@@ -201,10 +201,11 @@
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
 //   restart=starting|failed  the local project's kitchen went down on its own (a Mac restart) and
-//                       Yoke is starting its agents again, or couldn't; Try again then brings them back;
+//                       Yoke is starting its agents again, or couldn't;
 //                       mac-starting|mac-failed: the same for the other Mac's agents
 //   restart=off|exited  the local project's kitchen isn't running, or only its Concierge has exited;
 //                       mac-off|mac-exited: the other Mac's
+//   restart=closed|refused  the local project's kitchen was closed, or Kitchen refuses to say how it is
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
@@ -1946,10 +1947,6 @@ mockIPC(async (cmd, args) => {
         // A failure saved by yesterday's run.
         not_reopened_at: params.has("reopenfails") ? Date.now() - 86_400_000 : undefined,
       });
-    case "retry_kitchen_restart":
-      if (!mockRestart?.endsWith("failed")) return "These agents are already starting again.";
-      mockRestart = null;
-      return null;
     case "stop_retry_reopen":
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
@@ -2218,6 +2215,8 @@ mockIPC(async (cmd, args) => {
       if (p && p.kitchen.host === "local" && mockRestart === "starting") throw { kind: "restarting", message: "This project's agents are starting again." };
       if (p && p.kitchen.host === "local" && mockRestart === "failed") throw { kind: "restart_failed", message: "command failed: kitchen open on local: Claude is not logged in. Run claude in Terminal to sign in." };
       if (p && (p.kitchen.host === "local" ? mockRestart === "off" : p.id === "01SEEDREMOTE" && mockRestart === "mac-off")) throw { kind: "not_running", message: "command failed: kitchen status: ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" };
+      if (p?.kitchen.host === "local" && mockRestart === "closed") throw { kind: "kitchen_closed", message: "command failed: kitchen status: ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open in /work/chef" };
+      if (p?.kitchen.host === "local" && mockRestart === "refused") throw { kind: "failed", message: "command failed: kitchen status on local: ERR_KITCHEN supervisor unavailable: os error 35" };
       if (p?.id === "01SEEDREMOTE" && mockRestart === "mac-starting") throw { kind: "restarting", message: "This project's agents are starting again." };
       if (p?.id === "01SEEDREMOTE" && mockRestart === "mac-failed") throw { kind: "restart_failed", message: "command failed: kitchen open on imac: Claude is not logged in. Run claude in Terminal to sign in." };
       if (p && p.kitchen.host !== "local" && unreachable) {
@@ -3067,8 +3066,10 @@ mockIPC(async (cmd, args) => {
         const now = Date.now();
         link = { id, role: a.role, url: `https://yoke.is/join#mock-link-${a.role}-${id.slice(0, 6)}`, created: now, joined: 0, expires: a.lasts ? now + Number(a.lasts) : null };
         mockLinks.set(a.id, [...list, link]);
+        return link;
       }
-      return link;
+      // Already there: like the real one, handed out without its count.
+      return { ...link, joined: null };
     }
     case "room_link_lasts": {
       const link = (mockLinks.get(a.id) ?? []).find((l) => l.id === a.link);
