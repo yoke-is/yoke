@@ -184,9 +184,14 @@ impl HostRoom {
         };
         let old = RoomKey::decode(old)?.at(epoch);
         let room = &self.room.room;
-        let (id, plain) = old.open(Sender::Host, &f.kind, room, body).ok()?;
+        // A Library reply is sealed as the kind the relay hands it on as.
+        let kind = match f.kind.as_str() {
+            crate::library_room::REPLY_KIND => crate::library_room::KIND,
+            k => k,
+        };
+        let (id, plain) = old.open(Sender::Host, kind, room, body).ok()?;
         Some(Frame {
-            body: Some(self.key.seal(Sender::Host, &f.kind, room, &id, &plain)),
+            body: Some(self.key.seal(Sender::Host, kind, room, &id, &plain)),
             ..f.clone()
         })
     }

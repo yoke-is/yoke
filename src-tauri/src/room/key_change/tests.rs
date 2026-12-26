@@ -1299,6 +1299,10 @@ fn what_waits_to_be_sent_goes_under_the_new_key_after_a_change() {
     h.on_frame(hello(), &sous, &relay);
     let one = sealed(&h, crate::dm::KIND);
     let own = sealed(&h, crate::room::CHANNEL);
+    let refused = crate::library_room::Reply::Refused { error: "no".into() };
+    let part = crate::library_room::seal_reply(&h.key, "r1", "q1", ANN, true, &refused, &[])
+        .unwrap()
+        .remove(0);
     assert!(h.resealed(&one).is_none(), "the newest already");
     h.revoke(BO, &relay).unwrap();
     assert_eq!(h.key.epoch(), 2);
@@ -1309,6 +1313,10 @@ fn what_waits_to_be_sent_goes_under_the_new_key_after_a_change() {
         let opened = h.key.open(Sender::Host, &f.kind, "r1", body).unwrap();
         assert_eq!(opened, ("x1".to_string(), b"hi".to_vec()));
     }
+    let now = h.resealed(&part).unwrap();
+    assert_eq!((now.kind.as_str(), &now.to), ("library-reply", &part.to));
+    let body = now.body.as_deref().unwrap();
+    assert!(h.key.open(Sender::Host, "presence", "r1", body).is_ok());
     // A private channel's key is its own, whatever its number, and an announcement has none.
     assert!(h.resealed(&own).is_none());
     let told = Frame {
