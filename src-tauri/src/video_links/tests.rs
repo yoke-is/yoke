@@ -205,7 +205,7 @@ impl Relay {
 }
 
 fn token() -> Token {
-    Arc::new(|| Ok("host-token".into()))
+    Arc::new(|_| Ok("host-token".into()))
 }
 
 /// Yoke as launched on `dir`, with waits a thousandth as long.
@@ -803,7 +803,7 @@ fn against_a_local_relay() {
     let (base, room, dir) = (env("YOKE_RELAY"), env("VIDEO_ROOM"), env("VIDEO_DIR"));
     assert!(base.starts_with("http://127.0.0.1:"));
     let host = env("VIDEO_HOST_TOKEN");
-    let token: Token = Arc::new(move || Ok(host.clone()));
+    let token: Token = Arc::new(move |_| Ok(host.clone()));
     let room = crate::room::new_room(PROJECT, &base, &room, "org", 0);
     let api = Api::with_token(&room, token.clone());
     let links = launch(Path::new(&dir));

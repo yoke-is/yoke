@@ -1,70 +1,72 @@
 {
-  "version": "0.1.35",
-  "source": "f61b0d6f6c5742d92e44e18bf917884a09cc580f",
+  "version": "0.1.38",
+  "source": "1417c8a465de9418345d9743034f1d870cef304d",
   "images": [
     {
-      "id": "build-deploy-shipped",
-      "file": "build-deploy-shipped.png",
-      "alt": "The Discuss, Build, Ship and Use tabs in the top bar, with Chat and Sketch under Discuss",
+      "id": "choose-option",
+      "file": "choose-option.png",
+      "alt": "A picture offered as Option B in a thread, chosen with its check mark",
       "steps": [
         {
-          "text": "Chat and Sketch sit under Discuss. Click either one to switch.",
-          "x": 26.6,
-          "y": 10.4
+          "text": "Point at the option you want and press the check mark. Your latest choice stays marked.",
+          "x": 66.8,
+          "y": 40.4
         },
         {
-          "text": "Ship shows how this project ships.",
-          "x": 64.6,
-          "y": 3.8
-        },
-        {
-          "text": "Use lists what your projects have deployed.",
-          "x": 70.3,
-          "y": 3.8
+          "text": "Or press Annotate to draw on it. Your reply names that option too.",
+          "x": 73.8,
+          "y": 40.4
         }
       ]
     },
     {
-      "id": "help-ticket",
-      "file": "help-ticket.png",
-      "alt": "A support ticket open beside the chat, with its number and an answer from support",
+      "id": "keep-your-place",
+      "file": "keep-your-place.png",
+      "alt": "The Board after coming back to it, with the same card open and an unsent message in its box",
       "steps": [
         {
-          "text": "Your ticket’s number. Click it to open the ticket’s page.",
-          "x": 76.4,
-          "y": 22.6
+          "text": "Come back to the Board, and the card you had open is open.",
+          "x": 71.7,
+          "y": 23.8
         },
         {
-          "text": "Support’s answers show here, under what you wrote.",
-          "x": 80.1,
-          "y": 51.1
-        },
-        {
-          "text": "Write here to answer.",
-          "x": 82.5,
-          "y": 85.6
+          "text": "The message you hadn’t sent is still in its box.",
+          "x": 68.7,
+          "y": 86.7
         }
       ]
     },
     {
-      "id": "yoke-team-messages",
-      "file": "yoke-team-messages.png",
-      "alt": "A conversation with DROdio, the founder of Yoke, beside the chat",
+      "id": "epic-deploy",
+      "file": "epic-deploy.png",
+      "alt": "An epic’s Deploy section, with the project’s previews to choose from and a deploy button",
       "steps": [
         {
-          "text": "yoke.is keeps this conversation, and your agents don’t see it.",
-          "x": 82.3,
-          "y": 76.6
+          "text": "Choose which preview this epic goes to.",
+          "x": 32.6,
+          "y": 35
         },
         {
-          "text": "Answers show here, and in your Inbox.",
-          "x": 80.1,
-          "y": 42.8
+          "text": "Read who can open it and what it costs, then deploy.",
+          "x": 14.3,
+          "y": 72.7
+        }
+      ]
+    },
+    {
+      "id": "paired-macs",
+      "file": "paired-macs.png",
+      "alt": "Paired Macs in Settings, with this Mac first and two others",
+      "steps": [
+        {
+          "text": "Each Mac shows whether it’s online, or when it was last seen.",
+          "x": 10.3,
+          "y": 82.2
         },
         {
-          "text": "Write your message here.",
-          "x": 82.5,
-          "y": 86.9
+          "text": "Unpair the Mac you’re using here.",
+          "x": 7.7,
+          "y": 56.6
         }
       ]
     }
