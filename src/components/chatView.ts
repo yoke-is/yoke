@@ -726,9 +726,15 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
   const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
+  const question = (e: AgentChat) => {
+    const el = focusKept(agentMessage(p, e, true), `chat:${e.id}`);
+    // A bare number becomes a pull request's pill after the question is drawn.
+    el.addEventListener("focusin", () => focusKept(el, `chat:${e.id}`));
+    return el;
+  };
   const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
   done();
-  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: focusKept(agentMessage(p, e, true), `chat:${e.id}`) }))).map((r) => r.node);
+  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: question(e) }))).map((r) => r.node);
 }
 
 /** Mark the controls in `el`, an agent line drawn anew on each redraw, so the one with focus keeps it.
@@ -736,7 +742,8 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
 export function focusKept(el: HTMLElement, place: string): HTMLElement {
   const seen = new Map<string, number>();
   for (const c of el.querySelectorAll<HTMLElement>("button, a[href], summary")) {
-    if (c.dataset.focusKey) continue;
+    // One marked here before is marked again: a pill that came since can stand before it.
+    if (c.dataset.focusKey && !c.dataset.focusKey.startsWith("line:")) continue;
     // A task's or pull request's pill says its state too, which can change while it has focus.
     const name = c.closest<HTMLElement>("[data-bead-id]")?.dataset.beadId ?? c.querySelector(".pr-label")?.textContent ?? c.getAttribute("aria-label") ?? c.textContent ?? "";
     const n = seen.get(name) ?? 0;

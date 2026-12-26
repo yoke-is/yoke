@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { prPill, prText, rereadPrPills } from "./prPill";
 import { markdown } from "./markdownView";
 import { observeStop } from "../stopSignal";
@@ -279,4 +279,56 @@ it("confirms bare numbers through one look at the project's repository, and shar
     { id: "p", repo: "team/app", number: 811 },
     { id: "p", repo: "team/app", number: 812 },
   ]);
+});
+
+describe("a pull request already looked up", () => {
+  const info = (repo: string, state: string | null) => ({ repo, url: "", state });
+  const answers = (repo = "team/app") => vi.fn(async (_: string, args?: Record<string, unknown>) => info(repo, args?.destinationOnly ? null : "open"));
+  const drawn = (text: string, invoke: unknown) => { const line = document.createElement("p"); line.append(...prText(text, "p", t => [t], invoke as never, false, true)); return line; };
+  const pills = (line: HTMLElement) => [...line.querySelectorAll<HTMLButtonElement>(".pr-pill")];
+
+  it("is drawn as a pill that can take focus, even once its state is due to be read again", async () => {
+    const invoke = answers();
+    const forms = [["PR #12", 12], ["app#13", 13], ["see #1234", 1234]] as const;
+    const first = forms.map(([text]) => drawn(text, invoke));
+    // The bare number says nothing of a pull request, so it waits to be confirmed.
+    expect(first.map(line => pills(line).length)).toEqual([1, 1, 0]);
+    await vi.waitFor(() => expect(first.flatMap(pills).map(x => x.dataset.state)).toEqual(["open", "open", "open"]));
+    const realNow = Date.now.bind(Date);
+    for (const later of [0, 60_001]) {
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + later);
+      try {
+        const again = forms.map(([text]) => drawn(text, invoke)).flatMap(pills);
+        expect(again.map(x => [x.disabled, x.dataset.href])).toEqual(forms.map(([, n]) => [false, `https://github.com/team/app/pull/${n}`]));
+        await vi.waitFor(() => expect(again.every(x => x.dataset.state === "open")).toBe(true));
+      } finally { clock.mockRestore(); }
+    }
+  });
+
+  it("opens where its project's repository is now, once that is read again", async () => {
+    let repo = "team/app";
+    const invoke = vi.fn(async (_: string, args?: Record<string, unknown>) => info(args?.repo as string ?? repo, args?.destinationOnly ? null : "open"));
+    const first = drawn("PR #12", invoke);
+    await vi.waitFor(() => expect(pills(first)[0].dataset.state).toBe("open"));
+    repo = "team/moved";
+    const realNow = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 60_001);
+    try {
+      const [pill] = pills(drawn("PR #12", invoke));
+      await vi.waitFor(() => expect(pill.dataset.href).toBe("https://github.com/team/moved/pull/12"));
+      expect(pill.disabled).toBe(false);
+    } finally { clock.mockRestore(); }
+  });
+
+  it("stays text, or opens nothing, when the look found nothing", async () => {
+    const none = vi.fn(async () => null);
+    const nowhere = drawn("PR #12", none);
+    await vi.waitFor(() => expect(nowhere.textContent).toContain("state unavailable"));
+    const unconfirmed = vi.fn(async () => info("team/app", null));
+    const plain = drawn("see #1234", unconfirmed);
+    await vi.waitFor(() => expect(unconfirmed).toHaveBeenCalledTimes(2));
+    await new Promise(r => setTimeout(r));
+    expect(pills(drawn("PR #12", none)).map(x => x.disabled)).toEqual([true]);
+    expect([plain, drawn("see #1234", unconfirmed), drawn("see #1234", none)].map(x => pills(x).length)).toEqual([0, 0, 0]);
+  });
 });

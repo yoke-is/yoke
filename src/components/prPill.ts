@@ -16,7 +16,8 @@ const invokeApp: Invoke = async (cmd, args) => {
 type Info = { url: string; repo: string; state: "open" | "merged" | "closed" | null };
 const CACHE_MS = 60_000;
 const RETRY_MS = CACHE_MS + 250;
-type Cache = { round: number; entries: Map<string, { at: number; value: Promise<Info | null> }> };
+/** `known`: the last answer to each read, kept past its expiry, so a pill drawn again is whole at once. */
+type Cache = { round: number; entries: Map<string, { at: number; value: Promise<Info | null> }>; known: Map<string, Info> };
 const caches = new WeakMap<Invoke, Cache>();
 /** How many state reads run at once: the Mac asks GitHub about all of them in one call. */
 const SLOTS = 50;
@@ -35,21 +36,23 @@ function scheduled<T>(job: () => Promise<T>): Promise<T> {
     if (active < SLOTS) start(); else waiting.push(start);
   });
 }
+/** The origin is shared by every PR number in the same project and repository. */
+const keyOf = (project: string | null, repo: string | null, number: number, destinationOnly: boolean) =>
+  JSON.stringify([repo?.includes("/") ? null : project, repo, destinationOnly ? null : number]);
 /** Share queued reads; cache resolved values briefly and discard expired entries. They all expire
  *  together, once a minute, so the reads that follow are asked together too, however far apart
  *  their pills were drawn. */
 function read(project: string | null, repo: string | null, number: number, invoke: Invoke, destinationOnly = false): Promise<Info | null> {
   const now = Date.now();
   let cache = caches.get(invoke);
-  if (!cache) { cache = { round: now, entries: new Map() }; caches.set(invoke, cache); }
-  const pending = cache.entries;
+  if (!cache) { cache = { round: now, entries: new Map(), known: new Map() }; caches.set(invoke, cache); }
+  const { entries: pending, known } = cache;
   // The clock can also be set back, which would leave every read looking new.
   if (now - cache.round >= CACHE_MS || now < cache.round) {
     cache.round = now;
     for (const [key, entry] of pending) if (entry.at !== Infinity) pending.delete(key);
   }
-  // The origin is shared by every PR number in the same project and repository.
-  const key = JSON.stringify([repo?.includes("/") ? null : project, repo, destinationOnly ? null : number]);
+  const key = keyOf(project, repo, number, destinationOnly);
   const old = pending.get(key);
   if (old) return old.value;
   const entry = { at: Infinity, value: Promise.resolve<Info | null>(null) };
@@ -58,6 +61,7 @@ function read(project: string | null, repo: string | null, number: number, invok
   entry.value = (destinationOnly ? Promise.resolve().then(lookup) : scheduled(lookup)).then(info => {
     // Merged is final, so it is never read again.
     if (info?.state !== "merged") entry.at = Date.now();
+    if (info) known.set(key, info);
     return info;
   }, error => {
     if (error?.kind === "stopped" || error?.kind === "host_only") pending.delete(key);
@@ -66,6 +70,11 @@ function read(project: string | null, repo: string | null, number: number, invok
   });
   pending.set(key, entry);
   return entry.value;
+}
+
+/** The repository `ref` is in, as last read: null when it was never found. */
+function knownRepo(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, invoke: Invoke): string | null {
+  return ref.repo?.includes("/") ? ref.repo : caches.get(invoke)?.known.get(keyOf(project, ref.repo, ref.number, true))?.repo ?? null;
 }
 
 const reads = new WeakMap<Element, () => void>();
@@ -78,8 +87,10 @@ export function rereadPrPills(root: ParentNode): void {
 }
 
 export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, invoke: Invoke = invokeApp): HTMLElement {
-  let repo = ref.repo;
+  let repo = knownRepo(ref, project, invoke) ?? ref.repo;
   let url = ref.url ?? (repo?.includes("/") ? `https://github.com/${repo}/pull/${ref.number}` : null);
+  // A repository found by an earlier read is asked about again: the project's can change.
+  let settled = !!ref.url || !!ref.repo?.includes("/");
   const status = h("span", { class: "pr-state" }, " · …");
   let glyph = icon(GitPullRequest, 12);
   const pill = h("button", { type: "button", role: "link", class: "chip task-reference pr-pill", title: "Reading pull request state" }, glyph, h("span", { class: "pr-label" }, ref.text), status);
@@ -102,9 +113,10 @@ export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | nu
     status.textContent = ` · ${state ?? "state unavailable"}`;
   };
   const refresh = async (retries: number) => {
-    if (!url) {
-      const destination = await read(project, repo, ref.number, invoke, true);
+    if (!settled) {
+      const destination = await read(project, ref.repo, ref.number, invoke, true);
       if (destination) {
+        settled = true;
         repo = destination.repo;
         url = `https://github.com/${repo}/pull/${ref.number}`;
         pill.dataset.href = url;
@@ -126,8 +138,10 @@ export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | nu
 }
 
 /** A number that may be a pull request stays text until GitHub confirms one exists there, and
- *  then becomes its pill. */
-function confirmed(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, invoke: Invoke): Text {
+ *  then becomes its pill. Drawn again once confirmed, it is a pill from the start. */
+function confirmed(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, invoke: Invoke): Text | HTMLElement {
+  const found = knownRepo(ref, project, invoke);
+  if (found && caches.get(invoke)?.known.get(keyOf(project, found, ref.number, false))?.state) return prPill(ref, project, invoke);
   const text = document.createTextNode(ref.text);
   const check = async (retries: number) => {
     const repo = ref.repo?.includes("/") ? ref.repo : (await read(project, ref.repo, ref.number, invoke, true))?.repo;
