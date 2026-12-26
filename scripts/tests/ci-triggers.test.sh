@@ -259,10 +259,11 @@ app_checks=$(awk '
   step && /^          / { sub(/^          /, ""); print }
 ' <<<"$web_job")
 # Run the step with one check failing (or none): every check still runs, and the step fails with it.
+# Only a check run through webSink counts, so one that reaches a real host fails.
 app_checks_case() { # the check that fails, or none; then the status the step should have
   : > "$output"
   (
-    record() { grep -oE 'web[A-Za-z]+\.check' <<<"$*" >> "$output"; ! grep -q "$BROKEN" <<<"$*"; }
+    record() { sed -nE 's#.*--import \./dev/webSink\.mjs dev/(web[A-Za-z]+\.check)\.mjs.*#\1#p' <<<"$*" >> "$output"; ! grep -q "$BROKEN" <<<"$*"; }
     node() { record "$@"; }
     python3() { record "$@"; }
     export -f record node python3
@@ -272,9 +273,9 @@ app_checks_case() { # the check that fails, or none; then the status the step sh
   local got=$? ran
   ran=$(sort "$output" | paste -sd' ' -)
   if [ "$got" = "$2" ] && [ "$ran" = "webArrival.check webInvite.check webMacBanner.check webPhoneTaps.check webShell.check webStart.check" ]; then
-    echo "ok   web app checks with $1 broken: all six run, exit $2"
+    echo "ok   web app checks with $1 broken: all six run through webSink, exit $2"
   else
-    echo "FAIL web app checks with $1 broken must run all six and exit $2, ran [$ran] and exited $got"
+    echo "FAIL web app checks with $1 broken must run all six through webSink and exit $2, ran [$ran] and exited $got"
     fail=1
   fi
 }
@@ -285,6 +286,13 @@ if grep -A1 'name: Web project check' <<<"$web_job" | grep -qF "if: github.event
   echo "ok   web-project leaves the web project check to the merge queue"
 else
   echo "FAIL web-project must skip the web project check on a pull request"
+  fail=1
+fi
+
+if grep -A2 'name: Web project check' <<<"$web_job" | grep -qF 'run: node --import ./dev/webSink.mjs dev/webProject.check.mjs '; then
+  echo "ok   the web project check runs through webSink"
+else
+  echo "FAIL the web project check must run through dev/webSink.mjs, which fails it when it reaches a real host"
   fail=1
 fi
 
@@ -304,7 +312,7 @@ web_project_case() { # event, changed paths, want web_project
 # app's shared code (src/) changes in about a third of PRs, so it waits for the queue.
 for changed in src/web/main.ts src/web/shell.css src/guest.ts web/worker.mjs web.html vite.web.config.ts \
   dev/webArrival.check.mjs dev/webInvite.check.mjs dev/webMacBanner.check.mjs dev/webPhoneTaps.check.mjs dev/webProject.check.mjs \
-  dev/webShell.check.mjs dev/webStart.check.mjs dev/webBuild.mjs "docs/ci.md src/guest.ts"; do
+  dev/webShell.check.mjs dev/webStart.check.mjs dev/webBuild.mjs dev/webSink.mjs "docs/ci.md src/guest.ts"; do
   web_project_case pull_request "$changed" true
   web_project_case merge_group "$changed" true
 done
