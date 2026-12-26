@@ -2734,7 +2734,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (att.role === "host" && !this.meta("host_seen")) this.setMeta("host_seen", "1");
       this.hello(ws, att);
       this.replay(ws, att);
-      this.countInUse(true);
+      this.countInUse(true, att.admitted);
       await this.schedule();
       if (!owner) await this.listFor(token.user);
       return;
@@ -2878,18 +2878,19 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   async webSocketClose(ws: WebSocket, code: number): Promise<void> {
-    const { member, closed } = ws.deserializeAttachment() as Attachment;
+    const { member, admitted, closed } = ws.deserializeAttachment() as Attachment;
     try {
       ws.close(code === 1005 ? 1000 : code, "bye");
     } catch {
       // Already closed.
     }
-    if (member || closed) this.countInUse(true);
+    if (member || closed) this.countInUse(true, !!admitted);
   }
 
   /** Counts a project's room as in use this hour, with how many people are connected: at the hour's
-   *  first frame or change over HTTP, and each time someone comes or goes (`changed`). Nothing waits for it. */
-  private countInUse(changed = false) {
+   *  first frame or change over HTTP, and each time someone comes or goes (`changed`). Someone not `letIn` doesn't
+   *  make a room count, but may be why its number is due again. Nothing waits for it. */
+  private countInUse(changed = false, letIn = true) {
     if (!countsHours(this.env)) return;
     const hour = String(Math.floor(Date.now() / 3_600_000));
     if (!changed && this.countedHour === hour) return;
@@ -2903,8 +2904,7 @@ export class Room extends DurableObject<RoomEnv> {
       const att = ws.deserializeAttachment() as Attachment;
       if (ws.readyState === WebSocket.OPEN && att.member && att.admitted) people.add(att.member);
     }
-    // Someone who never got in doesn't make a room count.
-    if (changed && !counted && !people.size) return;
+    if (!counted && !letIn) return;
     if (!counted) this.setMeta("counted_hour", hour);
     this.ctx.waitUntil(countRoom(this.env, this.ctx.id.toString(), people.size));
   }

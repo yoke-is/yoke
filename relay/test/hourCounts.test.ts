@@ -297,6 +297,17 @@ describe("a project's room", () => {
     expect(said).toHaveLength(1);
   });
 
+  it("counts for the hour its only person leaves in", async () => {
+    vi.setSystemTime(vi.getRealSystemTime());
+    const { room, host, stub } = await project();
+    const said = await counting(stub);
+    const a = await socket(room, host, undefined, false);
+    await vi.waitFor(() => expect(said).toHaveLength(1));
+    vi.setSystemTime(Date.now() + HOUR);
+    a.ws.close(1000);
+    await vi.waitFor(() => expect(said.map((s) => [s.hour - said[0].hour, s.people])).toEqual([[0, 1], [1, 0]]));
+  });
+
   it("counts someone let in while they wait, connected", async () => {
     vi.setSystemTime(vi.getRealSystemTime());
     const { room, host, member, rooms, stub } = await project();
@@ -320,6 +331,9 @@ describe("a project's room", () => {
     await waiting.until((m) => m.type === "hello");
     const stranger = await socket(room, { user: "x", token: "nope" }, undefined, false);
     await stranger.closed;
+    stranger.ws.close(1000);
+    // The relay hears of that close on its own time.
+    await vi.waitFor(() => runInDurableObject(stub, (_, state) => expect(state.getWebSockets()).toHaveLength(1)));
     expect(said).toEqual([]);
     const off = await counting(stub, "");
     const a = await socket(room, host, undefined, false);
