@@ -312,6 +312,9 @@ function sealedItem(value: unknown): value is string {
   return typeof value === "string" && value.length >= 38 && value.length % 4 !== 1 && !/[^A-Za-z0-9_-]/.test(value);
 }
 
+/** One agent's output, by whose it is, their node and the agent's id there. */
+const OUTPUT_PATH = /^\/output\/(user_\w{1,64})\/(n-[0-9a-f]{16})\/([\w-]{1,64})$/;
+
 /** A project erased with its creator's account. */
 export interface ErasedProject { project: string; name: string | null; people: number }
 
@@ -1648,14 +1651,20 @@ export class Room extends DurableObject<RoomEnv> {
     if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), comments: this.log.commentCounts(), seq: this.log.head() } };
     if (path === "/memories") return { status: 200, body: { memories: this.log.memories(), seq: this.log.head() } };
     if (path === "/leases") return { status: 200, body: { leases: this.log.leases(), seq: this.log.head() } };
+    if (path === "/output") return { status: 200, body: { outputs: this.log.outputs() } };
+    const output = OUTPUT_PATH.exec(path);
+    if (output) return this.log.readOutput({ user: output[1], node: output[2], agent: output[3] }, seq("since", 0));
     const task = /^\/tasks\/([\w.-]+)$/.exec(path);
     if (task) return { status: 200, body: this.log.task(task[1]) };
     throw new Refused("not_found", 404);
   }
 
   private writeProject(method: string, path: string, user: string, role: RoomRole, body: unknown): Answer {
-    if (role === "viewer") throw new Refused("viewer", 403);
+    const output = method === "DELETE" ? OUTPUT_PATH.exec(path) : null;
+    // Someone since made a Viewer may still delete what their own agents printed.
+    if (role === "viewer" && !output) throw new Refused("viewer", 403);
     const { author, id, fields } = authored(user, body);
+    if (output) return this.log.once(author, id, () => this.log.deleteOutput(author, { user: output[1], node: output[2], agent: output[3] }, fields));
     const canWrite = (member: string) => (this.access(member) ?? "viewer") !== "viewer";
     const route = `${method} ${path}`;
     if (route === "POST /import") {
@@ -2123,6 +2132,18 @@ export class Room extends DurableObject<RoomEnv> {
       if (e instanceof Refused) return { status: e.status, body: { error: e.code } };
       throw e;
     }
+  }
+
+  /** Keeps a part of what an agent on `user`'s `node` printed, for the project's members to read, or
+   *  says why not: `user` must be let in here now, and able to write. */
+  async keepOutput(user: string, node: string, agent: string, start: number, data: Uint8Array): Promise<string | null> {
+    const may = await this.nodeRole(user);
+    if ("error" in may) return may.error;
+    if (may.role === "viewer") return "viewer";
+    const due = this.log.due();
+    this.log.keepOutput({ user, node, agent }, start, data);
+    if (this.log.due() < due) await this.schedule();
+    return null;
   }
 
   /** Renews what `user`'s `node` holds here. Someone who may no longer work in the project holds nothing. */
