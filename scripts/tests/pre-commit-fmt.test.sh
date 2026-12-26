@@ -6,6 +6,7 @@
 set -uo pipefail
 check="$(cd "$(dirname "$0")/../.." && pwd)/scripts/pre-commit-fmt.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 # Or a person's global hooks run on the throwaway commits.
 mkdir -p "$tmp/bin" "$tmp/repo/src-tauri/src" "$tmp/repo/relay"
 printf '#!/bin/sh\n[ "$2" = --version ] && exit 0\necho "$PWD $*" >> "%s/calls"\n[ -e "%s/fail" ] && { echo "Diff in main.rs"; exit 1; }\nexit 0\n' "$tmp" "$tmp" > "$tmp/bin/cargo"
 chmod +x "$tmp/bin/cargo"
