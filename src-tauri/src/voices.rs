@@ -2,7 +2,7 @@
 //!
 //! Voices are kept per source ("system" for the Mac's own voices), so a paid service's voices
 //! can sit beside them later. Nothing here is lost when a voice disappears from the Mac: the choice
-//! stays in the file and resolution (in `src/voiceLogic.ts`) falls back past it.
+//! stays in the file and resolution falls back past it.
 //!
 //! An earlier version also kept a voice and speed for each agent, keyed `<project id>/<agent
 //! name>`. Those are no longer used: they are read so Settings can say so, and the next change

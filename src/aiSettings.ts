@@ -1,9 +1,6 @@
 import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 
-/** Announced on the document with each AI Enabled status read or saved, for whatever follows it. */
-export const AI_STATUS_EVENT = "yoke-ai-status";
-
 export interface AiStatus {
   enabled: boolean;
   active: boolean;
@@ -42,7 +39,6 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
       if (disposed || current !== revision) return;
       status = result;
       readProblem = "";
-      document.dispatchEvent(new CustomEvent(AI_STATUS_EVENT, { detail: result }));
     } catch {
       if (disposed || current !== revision) return;
       readProblem = CREDITS_UNREADABLE_NOTICE;
@@ -64,7 +60,6 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
       await call("set_ai_enabled", { on });
       if (disposed) return;
       if (status) status = { ...status, enabled: on, active: on && status.balance_units !== null && status.balance_units > 0 };
-      document.dispatchEvent(new CustomEvent(AI_STATUS_EVENT, { detail: status ?? { enabled: on } }));
       message = on ? "AI Enabled is on." : AI_OFF_NOTICE;
     } catch {
       if (disposed) return;

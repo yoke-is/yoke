@@ -92,8 +92,6 @@ import { promptCards } from "./promptCard";
 import { channelsFrom } from "../attention";
 import { mentionChannels } from "./channelsPanel";
 import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
-import { listenButton, redrawListen } from "./listenButton";
-import { chatHidden, chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
 import { withImages } from "../chatImages";
 import { icon, iconButton } from "./icons";
@@ -109,10 +107,7 @@ import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
 import { deliveryDetail, deliveryUnconfirmed, lookedFor, noAnswerYet, unconfirmedSend } from "../thread";
-import { aiStatusNow } from "./listenButton";
-import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
-import { readAloudVoice } from "../voices";
 import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
 import { admittedOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
@@ -480,7 +475,6 @@ export function chatView(p: Project): HTMLElement {
   const refocus = drewAllAfterPress(s.win, start);
   const guest = isGuestIn(p.id);
   const prompts: RailPrompt[] = [];
-  chatShown(p.id, s.el.isConnected);
   // The column stays and only what changed in it is swapped, so the browser keeps the reader's place.
   const col = (s.col ??= h("div", { class: "col" }));
   // The messages are the slow part, made ahead of the change to the page. The rest is made with it:
@@ -492,7 +486,6 @@ export function chatView(p: Project): HTMLElement {
   const show = (): string | null => {
     mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
     placeHelpEmails(col);
-    redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
     s.grown?.disconnect();
     s.grown?.observe(col);
@@ -634,8 +627,6 @@ export function threadsView(p: Project): HTMLElement {
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
   const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, answerIds) || listedUnread(p, t));
   for (const t of shown) now.drawn.add(t.root.id);
-  // Replies waiting to be read aloud are the channel's, which is off screen.
-  chatHidden();
   mount(el, sameAsBefore(el, [
     h("h2", {}, "Threads"),
     ...(all.length ? [] : [h("p", { class: "note" }, "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
@@ -718,7 +709,7 @@ function windowed(p: Project, groups: TurnGroup[], start: number, end: number, w
 }
 
 /** The messages of `groups` with the line for each one's thread, and timestamped agent lines between.
- *  What is in the threads is drawn too, since a new answer is read aloud from it. */
+ *  What is in the threads is drawn too, since a wait or an interruption there shows on its line. */
 function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>, threads: Threads): Node[] {
   const rows: { at: number; node: Node }[] = [];
   drawing = { project: p.id, threads };
@@ -1065,7 +1056,6 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     [...chat.beadsUnread].map(([project, messages]) => [project, ...messages.keys()]),
     identity(savedMemoryList(p.id)),
     channelsOf(p.id).channels.map((c) => [c.id, c.name]),
-    readAloudOffered(aiStatusNow()),
     connectionsRunning(),
     readingsVersion(),
     canShareSecretItem(p.id),
@@ -1291,7 +1281,7 @@ function changeChannel(s: Scroller, left: ScrollRestore, to: string): ScrollRest
 // corrects the view for it (`putBack`), or for what grew without one (`regrow`), in one short piece
 // of work, and only when the position it reads is the reader's own. A redraw can hold the page for
 // seconds while macOS goes on scrolling it, so after one the step waits (`waitToStep`). Everything
-// else that moves the chat is something the reader pressed, or the reading aloud they follow.
+// else that moves the chat is something the reader pressed.
 
 /** Take the step once the reader's position has arrived, they aren't scrolling, and no press is
  *  under way that the step would take the element of. */
@@ -1683,7 +1673,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sent = h(
       "div",
       { class: `msg spoken ${mine ? "me" : "them"}`, "data-msg": t.id, ...only },
-      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
+      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), h("div", { class: "who-tools" }, reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -1739,7 +1729,6 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         h("span", { class: "who-at" }, `${where}${r.isFinal ? "" : " · progress"}`),
         reviewBadge(r.review),
         h("div", { class: "who-tools" },
-          r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
           reactionAdd(p, replyKey),
           copyButton(copyReply, "Copy message"),
           ...replyActions(replyKey, copyReply, replies, {
@@ -1756,7 +1745,6 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
     const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     if (settledBy !== undefined) out.push(settledNote(p, settledBy));
-    if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => (msg.isConnected ? msg : inThreadPanel(replyKey) ?? msg).querySelector(":scope > .reply-body"), readAloudVoice));
     return out;
   };
   for (const piece of foldReplies(t.replies)) {

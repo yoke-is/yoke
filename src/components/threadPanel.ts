@@ -10,7 +10,6 @@ import { channelName, currentChannel } from "./channelsPanel";
 import { ThreadIcon } from "./icons";
 import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
-import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
 
 interface Drawn { key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; count: number; beside: string }
@@ -107,7 +106,6 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   }
   mount(d.list, [...top, d.line, ...rest]);
   mount(d.box, [composer(p, open.root)]);
-  redrawListen(d.list);
   // Once the panel is on the page.
   queueMicrotask(() => watchMentions());
   if (sum && document.visibilityState === "visible") markThreadRead(p.id, open.root, sum.lastOther);

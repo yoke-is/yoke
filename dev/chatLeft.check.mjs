@@ -64,17 +64,6 @@ const measure = (page, scope) => page.evaluate((scope) => {
   };
 }, scope);
 
-/** Why a message can't be read aloud, put among its actions as listenButton.ts puts it: whether it
- *  makes `scope` scroll sideways, and whether the time and the words stay clear below it. */
-const noticeFits = (page, scope, key) => page.locator(`${scope} [data-msg="${key}"]`).evaluate((m, scope) => {
-  const notice = Object.assign(document.createElement('span'), { className: 'listen-notice', textContent: 'Credit-based AI is paused: no credits left. It resumes when credits are added.' });
-  m.querySelector('.who-tools').prepend(notice);
-  const list = m.closest(scope), n = notice.getBoundingClientRect(), at = m.querySelector('.who-at').getBoundingClientRect();
-  const got = { over: list.scrollWidth - list.clientWidth, clear: n.bottom <= at.top + 1 && at.bottom <= m.querySelector('.reply-body p').getBoundingClientRect().top };
-  notice.remove();
-  return got;
-}, scope);
-
 /** Which messages' More menu and reaction picker leave `scope`, with a full name and a very short
  *  one. The host's own message takes the name as Edit profile changes it. */
 async function popupsSpill(page, view, scope) {
@@ -141,7 +130,6 @@ async function run(engine, view, width, theme) {
       await page.keyboard.press('Escape');
       const covered = await last.evaluate((m) => { const n = m.querySelector('.who b').getBoundingClientRect(), a = m.querySelector('.who-tools').getBoundingClientRect(); return a.left < n.right && n.left < a.right && a.top < n.bottom - 1 && n.top + 1 < a.bottom; });
       assert.equal(covered, false, `${name}: the actions leave the name clear`);
-      assert.deepEqual(await noticeFits(page, '.thread', 'note2#0'), { over: 0, clear: true }, `${name}: the read-aloud notice fits over the time and the words`);
     }
     if (channel) assert.deepEqual(await popupsSpill(page, view, '.thread'), [], `${name}: each message's menu and reactions stay in the channel, whatever the length of the name`);
     await page.locator('.thread .thread-bar[data-thread="stop"]').click();
@@ -150,7 +138,6 @@ async function run(engine, view, width, theme) {
     if (out) await page.locator('.thread-panel').screenshot({ path: `${out}/${name}-thread${tag}.png` });
     if (!channel) return;
     const thread = await measure(page, '.thread-list');
-    assert.deepEqual(await noticeFits(page, '.thread-list', thread.rows[1].key), { over: 0, clear: true }, `${name}: the notice fits in the thread too`);
     assert.deepEqual(await popupsSpill(page, view, '.thread-list'), [], `${name}: each message's menu and reactions stay in the thread, whatever the length of the name`);
     console.log(`${name}: ${JSON.stringify(channel.rows.map((r) => [r.key, r.name, r.you, r.photo]))}`);
     const mine = view === 'host' ? ['stop'] : ['build'];

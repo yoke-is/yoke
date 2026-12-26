@@ -40,7 +40,6 @@ describe("copy on hover", () => {
     const { needsAnswer, waitingOnYou, HOST } = await import("../thread");
     const { quoteText } = await import("../replyLogic");
     const { replyQuote } = await import("./replyQuote");
-    const { prepareSpeech } = await import("../speech/prepare");
     const { chat } = await import("../chat");
     const text = `_${notice}_\n\n${replyBody}`;
     const el = await view(text);
@@ -49,7 +48,7 @@ describe("copy on hover", () => {
     const body = el.querySelector(".reply-body")!;
     const quote = replyQuote({ id: "m1", source: "reply|m1|m1.md", from: "Concierge", text }, null);
     const copied = await copyFrom(el.querySelector<HTMLButtonElement>(".msg:not(.me) .who button.copy")!);
-    const readable = [body.innerHTML, quote.textContent!, quoteText(text), copied, prepareSpeech(body).map(p => p.text).join(" ")];
+    const readable = [body.innerHTML, quote.textContent!, quoteText(text), copied];
     for (const surface of [el.textContent!, ...readable]) {
       expect(surface).not.toContain("<!--");
       expect(surface).not.toContain("yoke:");

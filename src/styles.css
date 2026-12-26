@@ -775,10 +775,6 @@ h4.md-heading { font-size: 17px; }
 main.chat.narrow .msg.spoken .who-tools { position: absolute; top: -23px; right: 0; padding: 1px 2px; }
 /* As wide as the narrowest chat, so it takes some of the margin. */
 main.chat.narrow .msg.spoken .who-tools .reaction-picker { right: -8px; }
-/* Why a message can't be read aloud is a sentence beside its button: the row grows to hold it. */
-.msg.spoken > .who:has(.listen-notice) { height: auto; min-height: var(--face); flex-wrap: wrap; }
-.msg.spoken > .who > .who-tools:has(.listen-notice) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
-main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position: static; }
 /* Its padding is for hover: the name itself starts where the words do. */
 .msg.spoken > .who > .person-pill { margin-left: -2px; }
 .msg.spoken > .who > .who-at { position: absolute; left: 0; bottom: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 16px; }
@@ -864,19 +860,6 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .msg .message-reply::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--reply-icon) center / contain no-repeat; mask: var(--reply-icon) center / contain no-repeat; }
 .secret-link-button::before { content: ""; display: block; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--secret-link-icon) center / contain no-repeat; mask: var(--secret-link-icon) center / contain no-repeat; }
 .msg .reply-body { display: contents; }
-.msg .listen-button { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
-.msg .listen-button::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--listen-icon) center / contain no-repeat; mask: var(--listen-icon) center / contain no-repeat; }
-.msg .listen-button.on::before { -webkit-mask-image: var(--listen-stop-icon); mask-image: var(--listen-stop-icon); }
-.msg .listen-button:hover { color: var(--ink); background: var(--side); }
-.msg:hover > .who .listen-button, .msg .listen-button:focus-visible, .msg .listen-button.on { opacity: 1; }
-/* Follow-along while a reply is read aloud: the word being said, and a faint tint on what was said. */
-::highlight(speaking) { background-color: rgba(255, 196, 0, 0.45); color: var(--ink); }
-::highlight(spoken) { background-color: rgb(var(--tint) / 0.05); }
-/* Where the Highlight API is missing, the paragraph being read is outlined instead. */
-.speaking-block { outline: 2px solid rgba(255, 196, 0, 0.6); outline-offset: 2px; border-radius: var(--radius-chip); }
-.msg .listen-button.on { color: var(--ink); }
-.msg .listen-button:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: var(--white); font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
-.msg .listen-notice { color: var(--muted); font-size: 11.5px; }
 .msg:hover > .who .copy, .msg .copy:focus-visible, .msg:hover > .who .message-reply, .msg .message-reply:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
 .msg:hover .message-secret-link, .msg .message-secret-link:focus-visible, .msg .message-secret-link.copied { opacity: 1; }
 .msg .copy.copied { color: var(--ok-text); }
@@ -901,8 +884,7 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
   /* Beside the time, which is short, so a long name keeps its row. A thread's panel has its own
      width, so it does this at any. */
   :is(main.chat.narrow, .thread-panel) .msg.spoken .who-tools { position: absolute; top: 15px; right: 0; padding: 0; }
-  .thread-panel .msg.spoken > .who > .who-tools:has(.listen-notice) { position: static; }
-  :is(main.chat.narrow, .thread-panel) .msg.spoken > .who > .who-at { max-width: calc(100% - 156px); }
+  :is(main.chat.narrow, .thread-panel) .msg.spoken > .who > .who-at { max-width: calc(100% - 130px); }
 }
 /* Just under the 52px toolbar; text only, so clicks pass through to what it covers. Above the
    expanded sketch (60) and the drag popovers (61), so what those do still shows; below the
@@ -918,9 +900,6 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .task-ask-chat { flex: none; padding: 4px 10px; border-radius: 6px; background: var(--ink); color: var(--white); font-size: 12.5px; }
 .task-ask-dismiss { flex: none; width: 22px; height: 22px; border-radius: 6px; color: var(--muted, inherit); font-size: 16px; line-height: 1; }
 .task-ask-dismiss:hover { background: var(--side); }
-.speak-refusal { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 14px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); color: var(--ink); font-size: 13px; }
-.speak-refusal span { flex: 1 1 240px; }
-.speak-refusal button { color: inherit; text-decoration: underline; white-space: nowrap; }
 .msg .copy.failed { color: var(--danger); }
 .msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after, .msg .message-reply:hover::after, .msg .message-secret-link:hover::after, .msg .message-secret-link.copied::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: var(--white); font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 /* Code and commands, Slack-style: monospace, dark red on light gray, rounded; a copy button after each. */

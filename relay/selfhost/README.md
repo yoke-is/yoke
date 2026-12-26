@@ -22,7 +22,7 @@ Rate limits are counted in the server's memory and reset when it restarts. Behin
 client's address and protocol: the limits per address count what it sets. Have it pass on the client's
 `Host` as well (nginx needs `proxy_set_header Host $host;`), or `NODE_SERVER_ORIGIN` (below) answers
 every request with 421. Yoke's hosted extras
-(credits, Memory, Google natural voice, preview deploys) are off on a server you run.
+(credits, Memory, preview deploys) are off on a server you run.
 
 Set `NODE_SERVER_ORIGIN` to the address people reach the server at (`https://yoke.example.com`). Paired
 Macs sign their connections to it, and the server then answers a request for any other host with 421,

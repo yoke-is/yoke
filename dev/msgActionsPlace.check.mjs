@@ -140,18 +140,6 @@ async function run(engine, width, theme, touch) {
     await page.waitForTimeout(300);
     const answer = await page.locator(`.thread-list [data-msg^="${first}#"]`).getAttribute('data-msg');
     if (!before) for (const key of [first, answer]) await check('.thread-list', key);
-    if (touch && !before) {
-      // Why it can't be read aloud is a sentence among the actions: the row grows, off the text.
-      const over = await page.locator(`.thread-list [data-msg="${answer}"]`).evaluate((m) => {
-        const tools = m.querySelector(':scope > .who > .who-tools');
-        const notice = Object.assign(document.createElement('span'), { className: 'listen-notice', textContent: 'This message is too long to read aloud here. Open Yoke on a Mac to hear all of it.' });
-        tools.append(notice);
-        const by = tools.getBoundingClientRect().bottom - m.querySelector(':scope > :is(.bubble, .reply-body) p').getBoundingClientRect().top;
-        notice.remove();
-        return Math.round(by);
-      });
-      assert.ok(over <= 0, `${name} thread: the read-aloud sentence stays off the text (${over}px over it)`);
-    }
     if (!touch) await page.locator(`.thread-list [data-msg="${answer}"] > .who`).hover();
     await page.waitForTimeout(250);
     await shot('thread', '.thread-panel');

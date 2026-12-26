@@ -8,13 +8,10 @@
 // In a build without the `voice` feature the voice modes are disabled and it is a plain composer.
 import "./voice.css";
 import { DRAFT_REPLACED } from "./draftReplaced";
-import { replyAudioNotice } from "../components/replyAudioNotice";
-import { createElement as createIcon, Volume2, VolumeX } from "lucide";
 import { onStop } from "../stopSignal";
-import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, setSpeakPolicy, speakPicked, type SpeechOutput } from "../speech/playback";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
-import { BACKGROUND, ELSEWHERE, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
+import { BACKGROUND, ELSEWHERE, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
 import { dropVoice, hearsVoice, onVoiceHolder, takeVoice, whereToTell } from "./holder";
 import { withSettingsLinks } from "../settingsLink";
@@ -123,7 +120,6 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   root.addEventListener("focusin", () => { shortcutRoots.delete(root); shortcutRoots.add(root); takeVoice(root); });
   // WebKit doesn't focus a button that is pressed, and the mode buttons are how voice is started.
   root.addEventListener("pointerdown", () => takeVoice(root), true);
-  let output: SpeechOutput = { active: false, muted: false, levels: [] };
 
   const listen = el("div", "vc-listen", { "aria-live": "polite" });
   const level = el("div", "vc-level", { "aria-hidden": "true" });
@@ -141,9 +137,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const returnKey = el("kbd", "kbd-pill", { "aria-label": "Return" });
   returnKey.textContent = "↩";
   void stateDot;
-  const muteBtn = el("button", "vc-mute", { type: "button" });
-  muteBtn.addEventListener("click", () => setRepliesMuted(!(output.active ? output.muted : repliesMuted())));
-  listen.append(level, stateEl, hintEl, muteBtn);
+  listen.append(level, stateEl, hintEl);
 
   const bannerEl = el("div", "vc-banner", { role: "status" });
   const bannerText = bannerEl.appendChild(el("span"));
@@ -175,7 +169,6 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     b.addEventListener("click", () => {
       if (m === "speak" && b.dataset.mic === "error") controller.retry();
       else controller.setMode(m);
-      if (m === "speak" && controller.view().mode === "speak") speakPicked();
     });
     return b;
   });
@@ -197,8 +190,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const liveEl = ghost.appendChild(el("span", "vc-interim"));
   field.append(text, ghost);
   box.append(...(opts.above ? [opts.above] : []), field, row);
-  const replyNotice = replyAudioNotice();
-  root.append(listen, bannerEl, heldEl, replyNotice.el, box);
+  root.append(listen, bannerEl, heldEl, box);
 
   let disabled = false;
 
@@ -273,47 +265,23 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       text.dispatchEvent(new Event(DRAFT_REPLACED));
     },
   });
+  activeControllers.add(controller);
   // Everything stopped: voice turns off, so the mic closes and a countdown doesn't send. The
   // draft stays in the box, and voice stays off until the person turns it on again.
-  const speakPolicy = {
-    eligible: () => root.isConnected && onScreen() && controller.canStartAutomaticReply(),
-    prepare: () => controller.prepareAutomaticReply(),
-    release: () => controller.releaseAutomaticReply(),
-  };
-  activeControllers.add(controller);
-  const unplayback = onSpeechOutput(state => {
-    output = state;
-    controller.setPlayback(state.active);
-    render(controller.view());
-  });
-  const unmute = onRepliesMuted(() => render(controller.view()));
   const unstop = onStop(() => controller.setMode("send"));
 
-  function publishSpeakMode(v: VoiceView) {
-    setSpeakPolicy(controller, speakPolicy);
-    setSpeakMode(v.mode === "speak", controller);
+  function publishHold(v: VoiceView) {
     holdFnFor(controller, v.mode === "ptt" && root.isConnected);
   }
-  const attachment = new MutationObserver(() => publishSpeakMode(controller.view()));
+  const attachment = new MutationObserver(() => publishHold(controller.view()));
   attachment.observe(document.body, { childList: true, subtree: true });
 
   function render(v: VoiceView) {
-    publishSpeakMode(v);
-    const shownBar = barState(v, output.muted);
+    publishHold(v);
+    const shownBar = barState(v);
     // Yoke is in front, but the person is using another message box.
     const elsewhere = shownBar.caption === BACKGROUND && !document.hidden && document.hasFocus() && !hears();
     const bar = elsewhere ? { ...shownBar, caption: ELSEWHERE } : shownBar;
-    const muted = output.active ? output.muted : repliesMuted();
-    muteBtn.hidden = v.mode !== "speak" || !v.available;
-    // One toggle: its name stays and its pressed state says whether it's on. Muted replies are
-    // still made and charged, only silent, so the tooltip says so.
-    if (muteBtn.getAttribute("aria-pressed") !== String(muted)) {
-      const glyph = createIcon(muted ? VolumeX : Volume2, { width: 14, height: 14, "aria-hidden": "true" });
-      muteBtn.replaceChildren(glyph);
-      muteBtn.setAttribute("aria-label", "Mute reply audio");
-      muteBtn.setAttribute("aria-pressed", String(muted));
-      muteBtn.title = muted ? "Reply audio is muted. Replies still play silently and use credits as usual." : "Mute reply audio. Muted replies still play silently and use credits as usual.";
-    }
     listen.hidden = !bar.visible;
     listen.dataset.tone = bar.tone;
     listen.toggleAttribute("data-notice", bar.caption === v.notice);
@@ -339,14 +307,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const hint = sendNow ? "↩ to send now" : bar.hint ?? "";
     if (hintEl.textContent !== hint) hintEl.replaceChildren(...(sendNow ? [returnKey, " to send now"] : [hint]));
     listen.style.setProperty("--vc-progress", `${Math.round((bar.progress ?? 0) * 100)}%`);
-    const response = bar.tone === "responding";
-    level.toggleAttribute("data-unmeasured", response && output.levels.length === 0);
-    const heights = response
-      ? [...Array(Math.max(0, LEVEL_HISTORY - output.levels.length)).fill(0), ...output.levels].map(height => ({ height, speech: height > 0 }))
-      : barHeights(bar.levels ? v.levels : [], LEVEL_HISTORY);
-    heights.forEach((h, i) => {
+    barHeights(bar.levels ? v.levels : [], LEVEL_HISTORY).forEach((h, i) => {
       bars[i].style.height = `${Math.max(2, Math.round(h.height * 14))}px`;
-      bars[i].classList.toggle("on", (bar.levels || response) && h.speech);
+      bars[i].classList.toggle("on", bar.levels && h.speech);
     });
 
     const b = banner(v);
@@ -373,11 +336,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const why = modeDisabledReason(m, v);
       btn.disabled = disabled || !!why;
       // The selected voice mode carries the mic's state: amber live, red failed.
-      const paused = m === "speak" && (v.background || v.outputPlaying);
-      const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld && !v.outputPlaying);
+      const paused = m === "speak" && v.background;
+      const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld);
       btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
       const failed = btn.dataset.mic === "error";
-      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : elsewhere ? ELSEWHERE : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : v.mode === "ptt" ? `Hold to talk, or hold ${talkKeyShort()}` : `Push to talk: choose it, then hold ${talkKeyShort()} to talk`) : m === "speak" ? SPEAK_TIP : "");
+      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (elsewhere ? ELSEWHERE : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : v.mode === "ptt" ? `Hold to talk, or hold ${talkKeyShort()}` : `Push to talk: choose it, then hold ${talkKeyShort()} to talk`) : m === "speak" ? SPEAK_TIP : "");
     });
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));
@@ -503,12 +466,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       unbindPtt();
       keyTarget.removeEventListener("keydown", onReturn);
       unstop();
-      unplayback();
-      unmute();
-      replyNotice.destroy();
       attachment.disconnect();
-      setSpeakMode(false, controller);
-      setSpeakPolicy(controller, null);
       activeControllers.delete(controller);
       shortcutRoots.delete(root);
       controller.destroy();

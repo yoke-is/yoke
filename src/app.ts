@@ -147,7 +147,7 @@ export function render(when?: unknown) {
   if (when instanceof Arrival) arrived.add(when.project);
   else whole = true;
   // A hidden window has no frames. What arrives there is drawn without one, so that on the way back it
-  // isn't all new, and read aloud (readAloudSwitch.ts).
+  // isn't all new.
   const saved = when instanceof Arrival && when.saved;
   if (when === SOON || (when instanceof Arrival && (saved || !document.hidden))) {
     if (when !== SOON) document.addEventListener("visibilitychange", drawBeforeHidden);

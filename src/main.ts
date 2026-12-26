@@ -28,7 +28,6 @@ import { leaveLibrary, libraryView } from "./components/libraryView";
 import { chatView, dropScrollers, threadsView, tickClocks } from "./components/chatView";
 import { watchChannels } from "./components/channelsPanel";
 import { threadsListed } from "./threadOpen";
-import { chatHidden } from "./components/readAloudSwitch";
 import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
@@ -276,12 +275,10 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     if (notice && bar) bar.after(notice);
     else if (notice) main.prepend(notice);
   }
-  // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
+  // Channel settings, the open thread and the mentions being read belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) {
-    chatHidden();
     leaveThread();
     dropChannelSettings();
-    // So are the mentions being read there.
     watchMentionsRead(null, [], () => false);
   }
   // The log and the task take turns when both are requested. The task is laid over the normal view.

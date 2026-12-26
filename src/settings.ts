@@ -5,7 +5,6 @@ import { scrollToShow } from "./settingsNavLogic";
 import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
-import { readAloudSection } from "./readAloudSettings";
 import { themeChoices } from "./theme";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, slideTo, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
@@ -270,8 +269,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const trySelect = h("select", { "aria-label": "Bot" });
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
   const ai = aiSettings(call);
-  const readAloud = readAloudSection(call);
-  disposeAi = () => { ai.dispose(); readAloud.dispose(); };
+  disposeAi = () => ai.dispose();
   const accounts = accountsSection(call, undefined, (list, sequence) => {
     if (view === el) onAccountsRead?.(list, sequence);
   });
@@ -713,7 +711,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       autonomySection,
       ai.element,
       h("section", {}, h("h2", {}, "Appearance"), themeChoices(), settingsHelp("System follows this Mac's light or dark setting, and changes when it does.")),
-      readAloud.element,
       h(
         "section",
         {},
