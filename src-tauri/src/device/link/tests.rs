@@ -1,6 +1,6 @@
 use super::*;
 use crate::device::code::{Answerer, Mismatches, Newcomer};
-use crate::device::Countersign;
+use crate::device::{Body, Countersign};
 use crate::seal::Sender;
 use std::cell::{Cell, RefCell};
 
@@ -652,6 +652,7 @@ fn the_new_mac_refuses_a_statement_that_isnt_its_own_addition() {
         restated(None, Some("another-chain")),
         elsewhere(|b| b.room = "room-2".into()),
         elsewhere(|b| b.member = "user_bob".into()),
+        elsewhere(|b| b.admission = "an-earlier-admission".into()),
     ] {
         assert_eq!(bad.open(&new, &mine).err(), Some(LinkRefusal::BadStatement));
     }
@@ -688,6 +689,7 @@ fn a_statement_held_for_the_old_macs_revocation_gets_no_row_and_raises_no_number
             room: ROOM.into(),
             member: ANN.into(),
             chain: w.view.chain.clone(),
+            admission: w.h.members[ANN].devices[&mini.id()].admission.clone(),
             claim: Claim::Revoke {
                 target: w.old.id(),
                 keep: Vec::new(),
@@ -811,6 +813,7 @@ fn a_mac_whose_revocation_waits_for_the_host_is_handed_nothing() {
             room: ROOM.into(),
             member: ANN.into(),
             chain: w.view.chain.clone(),
+            admission: w.h.members[ANN].devices[&w.old.id()].admission.clone(),
             claim: Claim::Revoke {
                 target: new.id(),
                 keep: Vec::new(),

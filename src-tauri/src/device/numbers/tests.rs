@@ -316,6 +316,7 @@ fn adds(h: &HostChains, by: &DeviceKey, new: &DeviceKey) -> Statement {
             room: ROOM.into(),
             member: ANN.into(),
             chain: h.chain_of(ANN).unwrap().into(),
+            admission: h.members[ANN].devices[&by.id()].admission.clone(),
             claim: Claim::Add {
                 device: new.public(),
                 name: "Ann's iMac".into(),
@@ -695,6 +696,7 @@ fn a_lost_revocation_still_stands_while_the_readmission_waits() {
             room: ROOM.into(),
             member: ANN.into(),
             chain: h.chain_of(ANN).unwrap().into(),
+            admission: h.members[ANN].devices[&b.id()].admission.clone(),
             claim: Claim::Revoke {
                 target: b.id(),
                 keep: vec![],
@@ -739,6 +741,7 @@ fn a_lost_revocation_undoes_no_readmission_that_waits() {
             room: ROOM.into(),
             member: ANN.into(),
             chain: h.chain_of(ANN).unwrap().into(),
+            admission: h.members[ANN].devices[&a.id()].admission.clone(),
             claim: Claim::Revoke {
                 target: b.id(),
                 keep: vec![],
