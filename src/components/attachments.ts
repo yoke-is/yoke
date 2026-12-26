@@ -16,7 +16,7 @@ import { button, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
-import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
+import { UNPLACED, channelsOf, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn, joinedIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
@@ -36,6 +36,9 @@ const attached = (id: string) => files.get(id) ?? [];
  *  as, so a message sent before that paste still clears it. */
 const firstAttached = new WeakMap<DraftAttachment, DraftAttachment>();
 const first = (f: DraftAttachment) => firstAttached.get(f) ?? f;
+/** The channel an attached sketch was drawn in and the chat row it started from, while its message
+ *  isn't sent. */
+const drawnFrom = new WeakMap<DraftAttachment, { channel: string; message?: string }>();
 /** Attached sketches whose channel nobody knows: an older kept draft, or one from the history. */
 const unplaced = new WeakSet<DraftAttachment>();
 const unplacedTracker = {
@@ -254,17 +257,26 @@ async function capture(p: Project, to: Spot) {
 
 /** What a sketch without a note is called. */
 const UNNAMED = "Sketch feedback";
-/** A sketch's draft as this Mac keeps it, with the chat channel it was drawn in. */
-type KeptDraft = SketchDraft & { channel?: string };
-/** Where each project's open sketch was started. */
-const sketchedIn = new Map<string, Spot>();
+/** A sketch's draft as this Mac keeps it, with the chat channel it was drawn in and the chat row
+ *  whose picture or sketch it started from. */
+type KeptDraft = SketchDraft & { channel?: string; message?: string };
+/** Where each project's open sketch was started, and the chat row it started from. */
+const sketchedIn = new Map<string, Spot & { message?: string }>();
 /** The thread whose message box shows project `id`'s sketch. */
 export const sketchPlace = (id: string) => sketchedIn.get(id)?.thread ?? "";
 /** `channel` is the one `id`'s sketch was drawn in, wherever the box that shows it is. */
-const drewIn = (id: string, channel: string) => void sketchedIn.set(id, { channel, thread: sketchPlace(id) });
+const drewIn = (id: string, channel: string, message?: string) => void sketchedIn.set(id, { channel, thread: sketchPlace(id), message });
 export function moveSketch(id: string, thread: string) {
   const at = sketchedIn.get(id);
   if (at) sketchedIn.set(id, { ...at, thread });
+}
+/** A sketch drawn on in a private channel is that channel's from then on, wherever it was started.
+ *  Drawn on in two, it is of no one channel. */
+function drawnOn(id: string) {
+  const was = sketchedIn.get(id), shown = currentChannel(id);
+  const isPrivate = (channel: string) => channelsOf(id).channels.some((c) => c.id === channel && c.people);
+  if (!was || was.channel === UNPLACED || was.channel === shown || !isPrivate(shown)) return;
+  drewIn(id, isPrivate(was.channel) ? UNPLACED : shown, was.message);
 }
 /** What a sketch is called, attached or kept in the Library. */
 const sketchName = (draft: SketchDraft) => draft.note.trim() || UNNAMED;
@@ -279,12 +291,13 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
 const isSketch = (f: DraftAttachment, sketch: string) => !!f.path?.includes(`Sketch-${sketch}.`);
 
 /** Open the attached sketch `sketch` in the editor again, with its drawing and its note (`name`).
- *  Attaching the new version takes the place of the old one when that is still in the composer. */
-export async function editSketch(p: Project, sketch: string, name: string) {
+ *  Attaching the new version takes the place of the old one when that is still in the composer.
+ *  `message` is the chat row it was opened from. */
+export async function editSketch(p: Project, sketch: string, name: string, message?: string) {
   const { channel, thread } = here(p);
   try {
     const scene = await call<string>("sketch_scene", { id: p.id, sketch });
-    await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread });
+    await draw(p, scene, channel, { sketch, note: name === UNNAMED ? "" : name, thread }, message);
   } catch (e) {
     notes.set(heldAt(p.id, thread), { kind: "error", text: `Couldn't open that sketch: ${why(e)}` });
     render();
@@ -295,9 +308,10 @@ export async function editSketch(p: Project, sketch: string, name: string) {
  *  `start` is a scene to draw over (a picture to annotate) in place of a blank canvas; a sketch
  *  already under way is kept and shown instead. True when the canvas is opening on `start` (the inline
  *  sketch reports a later failure to load in its own status line). `from`: the attached sketch
- *  `start` is the drawing of, its note, and the thread whose box it was opened in. */
-export async function draw(p: Project, start?: string, channel = currentChannel(p.id), from?: { sketch: string; note: string; thread: string }): Promise<boolean> {
-  const to = { channel, thread: from?.thread ?? placeOf(p.id) };
+ *  `start` is the drawing of, its note, and the thread whose box it was opened in. `message`: the
+ *  chat row `start` comes from. */
+export async function draw(p: Project, start?: string, channel = currentChannel(p.id), from?: { sketch: string; note: string; thread: string }, message?: string): Promise<boolean> {
+  const to: Spot & { message?: string } = { channel, thread: from?.thread ?? placeOf(p.id) };
   if (viewing(p.id)) {
     notes.set(p.id, { kind: "error", text: "Viewers can't attach sketches." });
     render();
@@ -311,7 +325,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     const load = () => call<KeptDraft | null>("sketch_draft", { id: p.id, draft: null, clear: false });
     // A draft reopened from this Mac is for the channel it was drawn in, wherever the chat is now.
     const reopen = () => load().then((saved) => {
-      if (draftInProgress(saved)) drewIn(p.id, saved!.channel ?? UNPLACED);
+      if (draftInProgress(saved)) drewIn(p.id, saved!.channel ?? UNPLACED, saved!.message);
       return saved;
     });
     // A sketch already under way stays the channel's it was started in.
@@ -327,16 +341,19 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       if (kept) notes.set(heldAt(p.id, to.thread), { kind: "error", text: `Attach the sketch you started first, or clear it and its note, then ${from ? "edit this one" : "annotate the image"}.` });
       else seed = { scene: start, note: from?.note ?? "" };
       // A new version of a sketch whose channel nobody knows is one too.
-      if (seed && from && attached(heldAt(p.id, to.thread)).some((f) => isSketch(f, from.sketch) && unplaced.has(first(f)))) drewIn(p.id, UNPLACED);
+      const old = seed && from ? attached(heldAt(p.id, to.thread)).filter((f) => isSketch(f, from.sketch)).map(first) : [];
+      const origin = old.map((f) => drawnFrom.get(f)).find(Boolean);
+      if (seed) drewIn(p.id, old.some((f) => unplaced.has(f)) ? UNPLACED : (origin?.channel ?? to.channel), message ?? origin?.message);
     }
     /** The attached sketch the next Attach takes the place of: only the one this editor opened on. */
     let replaces = seed ? from?.sketch : undefined;
     openInlineSketch(p.id, {
       load: () => (seed ? Promise.resolve(seed) : reopen()),
       seeded: !!seed,
+      drawing: () => drawnOn(p.id),
       save: draft => {
-        const drawnIn = sketchedIn.get(p.id)?.channel;
-        const kept: KeptDraft | null = draft && drawnIn && drawnIn !== UNPLACED ? { ...draft, channel: drawnIn } : draft;
+        const { channel: drawnIn, message: source } = sketchedIn.get(p.id) ?? {};
+        const kept: KeptDraft | null = draft && { ...draft, ...(drawnIn && drawnIn !== UNPLACED ? { channel: drawnIn } : {}), ...(source ? { message: source } : {}) };
         return call("sketch_draft", { id: p.id, draft: kept, clear: draft === null });
       },
       history: {
@@ -352,7 +369,10 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         // The history doesn't say which channel a past sketch was drawn in.
         drewIn(p.id, UNPLACED);
       },
-      snapshot: (draft, png) => keepSketchSnapshot(p.id, sketchName(draft), png),
+      snapshot: (draft, png) => {
+        const { channel: drawnIn, message: source } = sketchedIn.get(p.id) ?? to;
+        keepSketchSnapshot(p.id, sketchName(draft), png, drawnIn === UNPLACED ? null : drawnIn, source);
+      },
       adapter: () => canvasAdapter(),
       changed: render,
       running: () => connectionsRunning(),
@@ -374,6 +394,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         image.name = sketchName(draft);
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
         if (unknown) [image, editable].forEach((f) => unplaced.add(f));
+        [image, editable].forEach((f) => drawnFrom.set(f, { channel: drawnIn.channel, message: drawnIn.message }));
         const id = holding(p, { ...writtenIn(), thread: sketchPlace(p.id) });
         const old = (f: DraftAttachment) => !!replaces && isSketch(f, replaces);
         const at = attached(id).findIndex(old);

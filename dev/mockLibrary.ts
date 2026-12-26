@@ -71,7 +71,7 @@ async function imagePreview(mime: string, data: string): Promise<string | null> 
   return canvas.toDataURL("image/png");
 }
 
-type Opts = { demo: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null; priya?: boolean };
+type Opts = { demo: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null; priya?: boolean; refuses?: (a: Record<string, unknown>) => string | null };
 
 /** `?personpanel`: two things Priya added from her Mac over the room, so this Mac doesn't decode them
  *  unasked, and a picture the host added on this Mac, under the name host_name gives. */
@@ -100,6 +100,7 @@ const shown = (i: LibraryItem, guest: Opts["guest"]): LibraryItem => ({
 export function libraryMock(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
   const out = answer(cmd, a, opts);
   if (!["library_list", "library_add", "library_add_attachment", "library_add_sketch", "library_edit", "library_remove", "library_restore"].includes(cmd)) return out;
+  if (out === null) return null;
   return Array.isArray(out) ? out.map((i: LibraryItem) => shown(i, opts.guest)) : shown(out as LibraryItem, opts.guest);
 }
 
@@ -124,6 +125,8 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     case "library_list":
       return shelf.map((s) => s.item).sort((x, y) => y.added_at - x.added_at);
     case "library_add": {
+      const refused = opts.refuses?.(a);
+      if (refused) throw { kind: "invalid", message: refused };
       const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string; card?: string };
       const itemId = demoId(100 + ++seq);
       const base = { id: itemId, kind: n.kind, added_by: g?.name ?? "AD", added_at: Date.now(), host_added: !g, ...(n.card ? { card: n.card } : {}) };
@@ -147,6 +150,8 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     // The real one reads the file the message attached on the host's Mac; here, a 1x1 picture.
     case "library_add_attachment":
     case "library_add_sketch": {
+      // Sending it decides, in a project that has had a private channel (keep_attached_sketch in chat.rs).
+      if (cmd === "library_add_sketch" && opts.refuses?.({ drawn: { channel: null } })) return null;
       const name = cmd === "library_add_sketch" ? String(a.title) : String(a.path).split("/").pop() || "file";
       const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
       const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: cmd === "library_add_sketch" || /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, added_by: "AD", added_at: Date.now(), host_added: true }, data };

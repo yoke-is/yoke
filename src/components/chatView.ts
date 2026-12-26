@@ -24,7 +24,7 @@ import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
-import { splitChannelTags } from "../channelsLogic";
+import { channelOf, splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
@@ -1064,7 +1064,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     [...chat.beadReadPending].sort(),
     [...chat.beadsUnread].map(([project, messages]) => [project, ...messages.keys()]),
     identity(savedMemoryList(p.id)),
-    channelsOf(p.id).channels.map((c) => [c.id, c.name]),
+    channelsOf(p.id).channels.map((c) => [c.id, c.name, !!c.people]),
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
     readingsVersion(),
@@ -1573,7 +1573,15 @@ const hostOnlyRow = (project: string, key: string): boolean => hostOnlyIds(chat.
 /** Keeps a row's words in the Library, but for a row only the host sees, which the core refuses
  *  (`add_here`), since the project's people see the Library. */
 const keepRow: typeof keepMessageAction = (project, key, text, title) =>
-  hostOnlyRow(project, key) ? null : keepMessageAction(project, key, text, title);
+  hostOnlyRow(project, key) || inPrivateChannel(project, key) ? null : keepMessageAction(project, key, text, title);
+
+/** Whether row `key` is in a channel that is private now, so it isn't kept where everyone in the
+ *  project reads. The core also refuses what was written before a private channel was opened
+ *  (`is_private` in channels.rs and guest.rs). */
+function inPrivateChannel(project: string, key: string): boolean {
+  const view = channelsOf(project);
+  return !!view.channels.find((c) => c.id === channelOf({ id: key.split("#")[0]! }, view))?.people;
+}
 
 function messageSecretLink(p: Project, id: string, author: string, read: () => string): HTMLButtonElement | null {
   // The core refuses a link to a message only the host sees (`shared_message`).
@@ -1658,10 +1666,10 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // The host's own window, for a file the host attached: a guest can name any path.
     const hostFiles = roleIn(p.id) === "host" && t.author.role === "host";
     // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
-    const keepable = hostFiles && p.kitchen.host === "local" && !hostOnlyRow(p.id, t.id);
+    const keepable = hostFiles && p.kitchen.host === "local" && !hostOnlyRow(p.id, t.id) && !inPrivateChannel(p.id, t.id);
     const editFile = (f: SentFile) => {
       const sketch = hostFiles ? sketchId(f.path) : undefined;
-      return sketch ? () => void editSketch(p, sketch, f.name) : undefined;
+      return sketch ? () => void editSketch(p, sketch, f.name, t.id) : undefined;
     };
     // Each other person's message carries their photo, or their initials.
     const face = mine ? null : factsIn(p, t.author);
