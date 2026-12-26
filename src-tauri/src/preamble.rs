@@ -310,6 +310,8 @@ YOKE_MEMORY_JSON
 
 const AGENT_CHAT: &str =
     "- Reach other agents through Yoke agent chat, never over Plow or iMessage.
+  A question for another agent, a Concierge included, goes there too, never in an
+  outbox post for the General channel, which is for people.
   Plow carries only the external agents a \"Plow-chat agents\" list in this
   preamble names, and only through Yoke's outbox. To ask another project's Concierge (local or
   remote over SSH), write a new, single-use .md file in
@@ -3096,6 +3098,10 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
         assert!(
             head.contains("Use their @project-name in Yoke agent chat"),
+            "{t}"
+        );
+        assert!(
+            head.contains("never in an\n  outbox post for the General channel"),
             "{t}"
         );
         assert!(
