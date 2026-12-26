@@ -616,11 +616,11 @@ fn a_failed_keychain_write_says_so_with_try_again() {
         )
         .unwrap();
     assert_eq!(changed.keychain_message(), Some(KEYCHAIN_NOT_SAVED));
-    let halt = h.try_again(&w.host, &n, |_| Ok(())).unwrap_err();
+    let halt = h.try_again(&n, |_| Ok(())).unwrap_err();
     assert_eq!(halt.message(), KEYCHAIN_NOT_SAVED);
     assert!(halt.try_again());
     w.kc.no_write.set(false);
-    assert_eq!(h.try_again(&w.host, &n, |_| Ok(())).unwrap().len(), 1);
+    assert_eq!(h.try_again(&n, |_| Ok(())).unwrap().len(), 1);
 }
 
 #[test]
@@ -656,7 +656,7 @@ fn a_device_waiting_for_the_keychain_gets_no_row_until_its_release() {
     assert!(to(&w.h).contains(&w.a.id()));
 
     w.kc.no_write.set(false);
-    assert_eq!(w.h.try_again(&w.host, &n, |_| Ok(())).unwrap().len(), 2);
+    assert_eq!(w.h.try_again(&n, |_| Ok(())).unwrap().len(), 2);
     assert!(to(&w.h).contains(&new.id()));
 
     // Revoked, then admitted again: what it had before doesn't count.

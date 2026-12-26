@@ -10,7 +10,9 @@
 //! A change that adds trust waits in the file until the Keychain has its number; one that takes
 //! trust away goes ahead and the Keychain write is retried every minute and at launch.
 
-use super::{sign_countersign, Counted, CounterBody, Countersign, DeviceKey, HostChains, Vault};
+use super::{
+    sign_countersign, Counted, CounterBody, Countersign, DeviceKey, HostChains, Logged, Vault,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -300,8 +302,16 @@ impl HostChains {
     }
 
     /// What was ended before it was signed is never countersigned: neither what waits for the
-    /// Keychain nor what the change now running made or was asked for again.
+    /// Keychain nor what the change now running made or was asked for again. What was never signed
+    /// at all leaves the log too: it says nothing of who added a device, also to a new host key.
     pub(super) fn drop_unsigned(&mut self, ended: impl Fn(&CounterBody) -> bool) {
+        let waiting = self.waiting.iter().flat_map(|w| &w.bodies);
+        for b in waiting.chain(&self.gate.staged).filter(|b| ended(b)) {
+            if let Some(mc) = self.members.get_mut(&b.member) {
+                let same = |l: &Logged| (self.generation, l.number) == (b.generation, b.number);
+                mc.log.retain(|l| !same(l));
+            }
+        }
         for w in &mut self.waiting {
             w.bodies.retain(|b| !ended(b));
         }
@@ -315,13 +325,15 @@ impl HostChains {
         self.waiting.iter().map(|w| w.number).collect()
     }
 
-    /// Try again: raise the Keychain to the file's number, then countersign what was waiting.
+    /// Try again: raise the Keychain to the file's number, which releases what was waiting. It
+    /// returns the devices, by member and device id, whose additions may now be countersigned
+    /// ([`HostChains::additions`]), and signs none itself: some may be of a member who was removed
+    /// or may have been taken out, whose chain hasn't ended yet ([`crate::room::HostRoom::try_again`]).
     pub fn try_again<V: Vault>(
         &mut self,
-        host: &DeviceKey,
         numbers: &RoomNumbers<V>,
         save: impl FnOnce(&HostChains) -> Result<(), String>,
-    ) -> Result<Vec<Countersign>, Halt> {
+    ) -> Result<Vec<(String, String)>, Halt> {
         if !self.gate.ready {
             return Err(Halt::OutOfStep);
         }
@@ -332,7 +344,9 @@ impl HostChains {
         let mut after = self.clone();
         after.waiting.clear();
         save(&after).map_err(Halt::NotSaved)?;
-        Ok(self.release(host))
+        let released = self.waiting_devices();
+        self.waiting.clear();
+        Ok(released)
     }
 
     /// Every minute: raise the Keychain behind a removal that went ahead. It countersigns

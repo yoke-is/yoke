@@ -1,7 +1,7 @@
 use super::*;
 use crate::chat::Author;
 use crate::device::epochs::{fingerprint, DeviceKeys};
-use crate::device::numbers::OUT_OF_STEP;
+use crate::device::numbers::{OUT_OF_STEP, UNLOCK};
 use crate::device::{Body, Claim, Counted, MemberView, Statement};
 use crate::room::tests::{host_room, send, FakeLinks, FakeSous};
 use crate::room::{Frame, HostRoom, Links, Member, Sous};
@@ -1293,16 +1293,6 @@ fn a_decline_a_key_change_released_reaches_the_device_that_sends_its_revocation_
     );
 }
 
-/// The host presses Try again: what waited for the Keychain is countersigned.
-fn try_again(h: &mut HostRoom, dev: &Kc, kc: &Kc) -> Vec<Countersign> {
-    let k = keys(dev, kc);
-    let mut chains = h.room.chains.clone().unwrap();
-    let released = chains.try_again(&k.key, &k.numbers, |_| Ok(())).unwrap();
-    h.room.chains = Some(chains);
-    h.persist();
-    released
-}
-
 /// The epoch `device`, one of Ann's, can read from what the relay holds.
 fn epoch_read(h: &HostRoom, relay: &Relay, dev: &Kc, device: &DeviceKey) -> Option<u64> {
     let host = DeviceKey::load_or_make(dev).unwrap().public().sign;
@@ -1349,7 +1339,7 @@ fn a_device_released_during_a_key_change_can_read_the_new_epoch() {
         assert_eq!(h.key.epoch(), if stop == "links" { 2 } else { 1 });
 
         kc.1.store(false, SeqCst);
-        assert_eq!(try_again(&mut h, &dev, &kc).len(), 2);
+        h.try_again().unwrap();
         stopped(&mut h, &relay, stop, false);
         h.retry_key_change(&relay).unwrap();
         assert!(h.room.key_change.is_none(), "{stop}");
@@ -1376,7 +1366,7 @@ fn a_device_released_during_a_key_change_gets_no_row_once_its_member_is_removed(
         relay.no_epoch.set(true);
         h.revoke(CY, &relay).unwrap();
         kc.1.store(false, SeqCst);
-        try_again(&mut h, &dev, &kc);
+        h.try_again().unwrap();
         relay.rows.borrow_mut().clear();
         let list = relay.members.borrow().clone();
         h.revoke(BO, &relay).unwrap();
@@ -1433,7 +1423,7 @@ fn a_row_made_before_its_device_was_out_is_not_sent_after() {
         h.room.chains = Some(chains);
         relay.rows.borrow_mut().clear();
         kc.1.store(false, SeqCst);
-        try_again(&mut h, &dev, &kc);
+        h.try_again().unwrap();
         stopped(&mut h, &relay, stop, false);
         h.retry_key_change(&relay).unwrap();
         assert_eq!(h.key.epoch(), 3, "{stop}: that change, then one without Bo");
@@ -1534,7 +1524,7 @@ fn someone_who_may_have_been_taken_out_gets_no_more_rows_from_a_key_change() {
         h = HostRoom::load(d.path(), "P").unwrap().unwrap();
         h.use_device_keys(keys(&dev, &kc), 2);
         h.me = me;
-        try_again(&mut h, &dev, &kc);
+        h.try_again().unwrap();
         assert!(h.retry_key_change(&relay).is_err());
         let to = wrapped_to(&relay);
         let case = format!("{how}, unsent: {unsent}");
@@ -1573,7 +1563,7 @@ fn someone_who_left_by_themselves_during_a_key_change_gets_the_new_key_once_they
     h.merge_read(relay.list().unwrap(), h.changes());
     *relay.members.borrow_mut() = list;
     kc.1.store(false, SeqCst);
-    try_again(&mut h, &dev, &kc);
+    h.try_again().unwrap();
     h.on_frame(out(1, BO, Frame::default()), &FakeSous::default(), &relay);
     relay.no_rows.set(false);
     h.retry_key_change(&relay).unwrap();
@@ -1614,7 +1604,7 @@ fn a_leave_read_while_the_room_is_frozen_counts_at_once_and_only_once() {
             h.on_frame(out(7, BO, more.clone()), &sous, &relay);
         }
         kc.1.store(false, SeqCst);
-        try_again(&mut h, &dev, &kc);
+        h.try_again().unwrap();
         relay.no_epoch.set(false);
         h.retry_key_change(&relay).unwrap();
         // Someone who left by themselves and is back gets the key; a take-out changes it once more.
@@ -1782,7 +1772,7 @@ fn a_device_held_back_from_while_its_member_was_away_is_named_as_missed() {
     h.merge_read(relay.list().unwrap(), h.changes());
     *relay.members.borrow_mut() = list;
     kc.1.store(false, SeqCst);
-    try_again(&mut h, &dev, &kc);
+    h.try_again().unwrap();
     relay.no_epoch.set(false);
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 2);
@@ -1923,7 +1913,7 @@ fn a_room_file_older_than_the_keychain_sends_no_countersignature() {
     let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
     h.use_device_keys(keys(&dev, &kc), 9);
     assert_eq!(h.key_state().halt, Some(OUT_OF_STEP));
-    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.retry_key_change(&relay), Err(OUT_OF_STEP.to_string()));
     assert_eq!(sent_to(&relay), [""; 0]);
     assert_eq!(h.room.unsent_additions.len(), 2);
 }
@@ -2078,8 +2068,243 @@ fn a_release_the_file_missed_waits_again_after_a_restart_and_then_reads_the_new_
     assert!(h.halt.is_none(), "the file and the Keychain agree");
     assert_eq!(h.room.chains.as_ref().unwrap().waiting().len(), 2);
     assert_eq!(h.room.unsent_additions, []);
-    assert_eq!(try_again(&mut h, &dev, &kc).len(), 2);
+    h.try_again().unwrap();
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 2);
     assert_eq!(epoch_read(&h, &relay, &dev, &ann), Some(2));
+}
+
+/// Everything the host has sent the relay: rows, device chains, announcements, links made and
+/// links retired.
+fn all_sent(relay: &Relay) -> [usize; 5] {
+    let made = *relay.links.made.borrow() as usize;
+    [
+        relay.rows.borrow().len(),
+        relay.chain_after.borrow().len(),
+        relay.epochs.borrow().len(),
+        made,
+        relay.dropped.borrow().len(),
+    ]
+}
+
+#[test]
+fn a_halted_room_goes_on_with_no_key_change() {
+    for (stop, locked) in STOPS.iter().flat_map(|s| [(*s, true), (*s, false)]) {
+        let case = format!("stopped at its {stop}, locked: {locked}");
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let mut h = migrated(d.path(), &relay, &dev, &kc);
+        h.room.retire_links.push("an-old-link".into());
+        relay.no_drop.set(true);
+        stopped(&mut h, &relay, stop, true);
+        h.revoke(BO, &relay).unwrap();
+        assert!(h.room.key_change.is_some(), "{case}");
+        stopped(&mut h, &relay, stop, false);
+        relay.no_drop.set(false);
+        drop(h);
+
+        // At the next launch the Keychain is locked, or has a higher number than the room's file.
+        let good = kc.0.lock().unwrap().clone();
+        let bad = if locked { "not a map" } else { r#"{"r1": 99}"# };
+        *kc.0.lock().unwrap() = Some(bad.into());
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        h.use_device_keys(keys(&dev, &kc), 9);
+        let why = if locked { UNLOCK } else { OUT_OF_STEP };
+        assert_eq!(h.key_state().halt, Some(why), "{case}");
+        let (before, epoch) = (all_sent(&relay), h.key.epoch());
+        h.on_frame(hello(), &FakeSous::default(), &relay);
+        let tried = h.retry_key_change(&relay);
+        assert_eq!(all_sent(&relay), before, "{case}");
+        assert_eq!(tried, Err(why.to_string()), "{case}");
+        assert_eq!(h.key.epoch(), epoch, "{case}");
+        assert_eq!(h.key_state().failed.as_deref(), Some(why), "{case}");
+
+        // Unlocked, it goes on from where it stopped.
+        *kc.0.lock().unwrap() = good;
+        h.use_device_keys(keys(&dev, &kc), 10);
+        h.retry_key_change(&relay).unwrap();
+        assert!(h.room.key_change.is_none(), "{case}");
+        assert_eq!(h.key.epoch(), 2, "{case}");
+        assert_eq!(h.key_state().failed, None, "{case}");
+        assert!(h.room.retire_links.is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn a_keychain_that_locks_while_yoke_runs_stops_a_key_change_too() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    relay.no_rows.set(true);
+    h.revoke(BO, &relay).unwrap();
+    relay.no_rows.set(false);
+    let good = kc.0.lock().unwrap().replace("not a map".into());
+    let before = all_sent(&relay);
+    assert_eq!(h.retry_key_change(&relay), Err(UNLOCK.to_string()));
+    // Try again says to unlock it, not that it couldn't be written.
+    assert_eq!(h.try_again().unwrap_err().message(), UNLOCK);
+    assert_eq!(all_sent(&relay), before);
+    *kc.0.lock().unwrap() = good;
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    assert_eq!(relay.rows.borrow().len(), 2);
+}
+
+#[test]
+fn try_again_sends_nothing_of_someone_removed_whose_chain_hasnt_ended() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, ann, bo) = two_waiting(d.path(), &relay, &dev, &kc);
+    // A key change is under way, so Bo's removal waits for the next to end their chain.
+    relay.no_epoch.set(true);
+    h.revoke(CY, &relay).unwrap();
+    h.revoke(BO, &relay).unwrap();
+    assert!(h.room.chains.as_ref().unwrap().members.contains_key(BO));
+    kc.1.store(false, SeqCst);
+    h.try_again().unwrap();
+    assert!(h.retry_key_change(&relay).is_err());
+    assert!(!sent_to(&relay).contains(&bo.id()));
+    relay.no_epoch.set(false);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(sent_to(&relay), [ann.id()]);
+}
+
+#[test]
+fn a_device_released_with_no_key_change_under_way_is_missed_until_the_next() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, ann, bo) = two_waiting(d.path(), &relay, &dev, &kc);
+    assert!(h.key_state().missed.is_empty());
+    kc.1.store(false, SeqCst);
+    h.try_again().unwrap();
+    h.retry_key_change(&relay).unwrap();
+    let new = [(ANN.to_string(), ann.id()), (BO.to_string(), bo.id())];
+    assert_eq!(sent_to(&relay).len(), 2);
+    assert_eq!(epoch_read(&h, &relay, &dev, &ann), None);
+    assert_eq!(h.key_state().missed, new);
+    // Kept in the file as well.
+    let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+    assert_eq!(saved.room.key_missed, new);
+
+    h.revoke(CY, &relay).unwrap();
+    assert_eq!(epoch_read(&h, &relay, &dev, &ann), Some(2));
+    assert!(h.key_state().missed.is_empty());
+}
+
+#[test]
+fn try_again_misses_a_waiting_device_once_and_none_that_has_the_key() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    let k = keys(&dev, &kc);
+    let mut chains = h.room.chains.clone().unwrap();
+    // Ann's Mac got its row, and the host admits it again; Bo's new Mac is admitted twice.
+    let ann = chains.members[ANN].devices.values().next().unwrap();
+    let (ann, bo) = (ann.public.clone(), DeviceKey::random());
+    kc.1.store(true, SeqCst);
+    for (id, public) in [(ANN, ann), (BO, bo.public()), (BO, bo.public())] {
+        let admit = |c: &mut crate::device::HostChains, host: &DeviceKey| {
+            c.admit_device(host, id, public, "A Mac", 5).unwrap()
+        };
+        chains
+            .change(&k.key, &k.numbers, |_| Ok(()), 5, admit)
+            .unwrap();
+    }
+    assert_eq!(chains.waiting().len(), 3);
+    h.room.chains = Some(chains);
+    kc.1.store(false, SeqCst);
+    h.try_again().unwrap();
+    assert_eq!(h.key_state().missed, [(BO.to_string(), bo.id())]);
+    assert_eq!(h.room.unsent_additions.len(), 2, "one each for Ann and Bo");
+}
+
+#[test]
+fn try_again_in_a_room_that_ended_writes_nothing() {
+    for moved in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let (mut h, _, _) = two_waiting(d.path(), &relay, &dev, &kc);
+        kc.1.store(false, SeqCst);
+        if moved {
+            h.retire();
+        } else {
+            h.close().unwrap();
+        }
+        let (file, item) = (std::fs::read(&h.path).ok(), kc.0.lock().unwrap().clone());
+        assert_eq!(file.is_some(), moved);
+        h.try_again().unwrap();
+        assert_eq!(std::fs::read(&h.path).ok(), file);
+        assert_eq!(*kc.0.lock().unwrap(), item);
+    }
+}
+
+#[test]
+fn a_room_whose_devices_have_their_own_keys_cant_be_moved() {
+    let may_move = |h: &HostRoom| crate::rooms::may_move(h, crate::relay::PRODUCTION_RELAY);
+    let stays = Err(crate::rooms::KEYS_STAY.to_string());
+    for stop in STOPS.into_iter().chain(["nowhere"]) {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let mut h = migrated(d.path(), &relay, &dev, &kc);
+        h.room.relay = crate::relay::STAGING_RELAY.into();
+        if stop != "nowhere" {
+            stopped(&mut h, &relay, stop, true);
+        }
+        h.revoke(BO, &relay).unwrap();
+        assert_eq!(h.room.key_change.is_none(), stop == "nowhere", "{stop}");
+        assert_eq!(may_move(&h), stays, "{stop}");
+        // Nor once its file turns out older than the Keychain.
+        RoomNumbers::new(kc.clone()).raise("r1", 99).unwrap();
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        h.use_device_keys(keys(&dev, &kc), 9);
+        h.on_frame(hello(), &FakeSous::default(), &relay);
+        assert_eq!(may_move(&h), stays, "{stop}");
+    }
+
+    // Nor one whose first key change stopped partway, loaded again without the host's keys.
+    for stop in STOPS {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        let mut h = room(d.path(), &relay);
+        h.room.relay = crate::relay::STAGING_RELAY.into();
+        stopped(&mut h, &relay, stop, true);
+        // Ann has a device, so there is a row to stop at.
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let mut chains = crate::device::HostChains::new("r1");
+        let host = DeviceKey::load_or_make(&dev).unwrap();
+        chains
+            .admit_device(&host, ANN, DeviceKey::random().public(), "A Mac", 1)
+            .unwrap();
+        h.room.chains = Some(chains);
+        h.use_device_keys(keys(&dev, &kc), 1);
+        h.on_frame(hello(), &FakeSous::default(), &relay);
+        assert!(h.room.key_change.is_some() && h.migrating(), "{stop}");
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(h.host_keys.is_none());
+        h.me = Some(HOST_ID.into());
+        assert_eq!(may_move(&h), stays, "{stop}");
+    }
+
+    // One without them still can, until it is handed the host's.
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let mut h = room(d.path(), &relay);
+    h.room.relay = crate::relay::STAGING_RELAY.into();
+    h.on_frame(hello(), &FakeSous::default(), &relay);
+    assert_eq!(may_move(&h), Ok(HOST_ID.to_string()));
+    // Also when the Keychain can't be read, so there are no chains yet.
+    let locked = Kc::default();
+    *locked.0.lock().unwrap() = Some("not a map".into());
+    h.use_device_keys(keys(&Kc::default(), &locked), 1);
+    assert!(h.room.chains.is_none());
+    assert_eq!(may_move(&h), stays);
+    h.use_device_keys(keys(&Kc::default(), &Kc::default()), 1);
+    assert_eq!(may_move(&h), stays);
 }

@@ -599,11 +599,11 @@ pub struct Room {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub migrated: bool,
     /// Devices the last key change couldn't wrap its key to, or held it back from while their
-    /// member might have been out, by member and device id.
+    /// member might have been out, and those Try again released after it, by member and device id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     key_missed: Vec<(String, String)>,
     /// Devices, by member and device id, whose addition waited for the Keychain until a key
-    /// change released it, and whose countersignature the relay doesn't have yet.
+    /// change or Try again released it, and whose countersignature the relay doesn't have yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unsent_additions: Vec<(String, String)>,
     /// The host removed someone, or a domain took them out, since the last key change began:
@@ -722,6 +722,8 @@ pub struct EpochKey {
 impl Room {
     /// This room on `relay` as room `room` under `org`: the same key, members and records, and
     /// none of the old room's invites, which stay on its relay. `host` is the host's member id.
+    /// Not for a room with device keys ([`HostRoom::has_device_keys`]), which `may_move` refuses:
+    /// its device chains and its key's announcement would still name the old room.
     pub fn moved_to(&self, relay: &str, room: &str, org: &str, host: &str, at: u64) -> Room {
         let mut r = self.clone();
         r.moved_from = Some(MovedFrom {
@@ -14452,7 +14454,7 @@ pub(crate) mod tests {
     /// runs from its clock, `now`.
     #[derive(Default)]
     pub(crate) struct FakeLinks {
-        made: RefCell<u32>,
+        pub(crate) made: RefCell<u32>,
         held: RefCell<Vec<RelayInvite>>,
         dropped: RefCell<Vec<String>>,
         people: RefCell<Vec<Joiner>>,

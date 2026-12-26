@@ -557,13 +557,7 @@ impl Rooms {
         let (room, _, _) = self.live(project).ok_or("this project isn't shared")?;
         let (old, me) = {
             let h = room.lock().unwrap_or_else(|e| e.into_inner());
-            if h.is_closed() || h.is_cut_off() {
-                return Err("this project isn't shared".into());
-            }
-            if !movable(&h.room, &self.relay) {
-                return Err(NOT_MOVABLE.into());
-            }
-            let me = h.me().ok_or(MOVE_OFFLINE)?.to_string();
+            let me = may_move(&h, &self.relay)?;
             (h.room.clone(), me)
         };
         let picked = signed_in_org()?;
@@ -1115,7 +1109,7 @@ impl Rooms {
         }
         Some(RoomView {
             online: online.load(Ordering::Relaxed),
-            movable: movable(&h.room, &self.relay),
+            movable: movable(&h.room, &self.relay) && !h.has_device_keys(),
             moved: h.room.moved_from.is_some(),
             cut_off: h.is_cut_off(),
             members: h.room.members.clone(),
@@ -1952,6 +1946,27 @@ fn movable(room: &room::Room, base: &str) -> bool {
         && same_relay(&room.relay, relay::STAGING_RELAY)
         && same_relay(base, relay::PRODUCTION_RELAY)
 }
+
+/// The host's member id in `h`'s room when it can move to this app's relay `base` now, or why it
+/// can't. One whose key each device gets for itself can't: its device chains, key rows and
+/// announcement all name the old room and are on its relay, and the new room has no number in the
+/// Keychain, so a room file older than that number (K2a) would count there.
+pub(crate) fn may_move(h: &HostRoom, base: &str) -> Result<String, String> {
+    if h.is_closed() || h.is_cut_off() {
+        return Err("this project isn't shared".into());
+    }
+    if !movable(&h.room, base) {
+        return Err(NOT_MOVABLE.into());
+    }
+    if h.has_device_keys() {
+        return Err(KEYS_STAY.into());
+    }
+    Ok(h.me().ok_or(MOVE_OFFLINE)?.to_string())
+}
+
+/// Moving a room whose devices each have their own copy of its key.
+pub(crate) const KEYS_STAY: &str =
+    "Each Mac in this project has its own copy of the project's key, and those can't move to the live server yet.";
 /// Moving a room before its connection has said who the host is.
 pub const MOVE_OFFLINE: &str =
     "Wait until this project's sharing is connected, then move it again.";
@@ -4037,6 +4052,24 @@ mod tests {
                 l.link.replace("{room}", ROOM).replace("{token}", &token)
             );
         }
+    }
+
+    #[test]
+    fn share_offers_no_move_for_a_project_whose_devices_have_their_own_keys() {
+        use crate::stop::Halt;
+        let d = tempfile::tempdir().unwrap();
+        let mut r = rooms(d.path());
+        HostRoom::new(d.path(), room::new_room("p", NOWHERE, "r", "t", 0)).unwrap();
+        r.create("p").unwrap();
+        r.halt();
+        r.settle();
+        // Its connection has ended, so naming the real servers from here on reaches neither.
+        r.relay = relay::PRODUCTION_RELAY.into();
+        let (h, _, _) = r.live("p").unwrap();
+        h.lock().unwrap().room.relay = relay::STAGING_RELAY.into();
+        assert!(r.view("p").unwrap().movable);
+        h.lock().unwrap().room.chains = Some(crate::device::HostChains::new(ROOM));
+        assert!(!r.view("p").unwrap().movable);
     }
 
     #[test]
