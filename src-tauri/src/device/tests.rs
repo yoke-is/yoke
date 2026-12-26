@@ -967,3 +967,75 @@ fn a_member_device_signs_under_its_latest_admission_and_heeds_no_revocation_from
     assert!(v.note_revocation(&gone));
     assert_eq!(v.sign(&b, add(&DeviceKey::random())), None);
 }
+
+#[test]
+fn a_revocation_from_before_a_device_was_let_back_in_changes_nothing_when_delivered_again() {
+    let mut w = world();
+    let (b, _) = w.added_a();
+    let (c, add_c) = w.added_a();
+    let s = w.revoke_stmt(&b, &b, &[], &[]);
+    let earlier = countersigned(w.take(s));
+    assert_eq!(revoked_by(&earlier), [b.id()]);
+    let back = w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", 30);
+    // b starts over from the hand-over that let it back in.
+    let mut v = w.view();
+    v.apply(&add_c).unwrap();
+    v.apply(&back.unwrap()).unwrap();
+    // A newer revocation of b waits for the host.
+    let waiting = w.revoke_stmt(&w.a, &b, &[], &[]);
+    assert!(v.note_revocation(&waiting));
+    v.apply(&earlier).unwrap();
+    assert!(v.trusts(&b.id()));
+    assert!(!v.accepts_from(&b.id()), "the newer one still waits");
+    needs_confirmation(w.take(waiting.clone()));
+    for a in w.h.decline(&w.host, &waiting).unwrap() {
+        v.apply(&countersigned(Ok(a))).unwrap();
+    }
+    let add = Claim::Add {
+        device: DeviceKey::random().public(),
+        name: "Ann's iPad".into(),
+        added_at: 31,
+    };
+    countersigned(w.take(v.sign(&b, add).unwrap()));
+
+    // One from after it still ends b, and only b.
+    let later = w.h.host_revoke(&w.host, ANN, &b.id(), vec![], 40).unwrap();
+    v.apply(&later).unwrap();
+    assert!(!v.trusts(&b.id()) && v.trusts(&c.id()));
+}
+
+#[test]
+fn another_devices_revocation_from_before_the_target_was_let_back_in_refuses_it_no_more() {
+    let mut w = world();
+    let (b, _) = w.added_a();
+    let s = w.revoke_stmt(&w.a, &b, &[], &[]);
+    needs_confirmation(w.take(s.clone()));
+    let earlier =
+        countersigned(w.h.countersign_revocation(&w.host, &s, Some(Confirmation::default())));
+    let back = w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", 30);
+    let back = back.unwrap();
+    for statement_first in [true, false] {
+        let mut v = w.view();
+        v.apply(&back).unwrap();
+        if statement_first {
+            assert!(v.note_revocation(&s));
+            v.apply(&earlier).unwrap();
+        } else {
+            v.apply(&earlier).unwrap();
+            assert!(!v.note_revocation(&s));
+        }
+        assert!(v.accepts_from(&b.id()), "{statement_first}");
+        // A newer one holds at once.
+        let again = w.signed(
+            &w.a,
+            Claim::Revoke {
+                target: b.id(),
+                keep: vec![],
+                listed: vec![],
+                at: 60,
+            },
+        );
+        assert!(v.note_revocation(&again));
+        assert!(!v.accepts_from(&b.id()), "{statement_first}");
+    }
+}

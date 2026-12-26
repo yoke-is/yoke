@@ -160,6 +160,14 @@ fn hello() -> Frame {
     }
 }
 
+/// `hello`, when the room's newest frame is `seq`.
+fn hello_at(seq: u64) -> Frame {
+    Frame {
+        seq: Some(seq),
+        ..hello()
+    }
+}
+
 /// A room with Ann and Bo let in, and a live Viewer link.
 fn room(dir: &std::path::Path, relay: &Relay) -> HostRoom {
     let mut h = host_room(dir);
@@ -1673,7 +1681,7 @@ fn someone_who_left_and_is_back_while_the_host_was_offline_is_named_as_missed() 
     *relay.members.borrow_mut() = list;
     // The change ends as the host connects, and only then comes the frame about Bo.
     relay.no_epoch.set(false);
-    h.on_frame(hello(), &sous, &relay);
+    h.on_frame(hello_at(2), &sous, &relay);
     assert_eq!(h.key.epoch(), 2);
     assert_eq!(h.key_state().missed, []);
     for seq in [1, 2] {
@@ -1681,6 +1689,182 @@ fn someone_who_left_and_is_back_while_the_host_was_offline_is_named_as_missed() 
         assert!(h.let_in(BO));
         assert_eq!(h.key_state().missed, [(BO.to_string(), id(BO))]);
     }
+}
+
+/// The relay's word that `id` is in, with what else it says of it.
+fn back(seq: u64, id: &str, more: Frame) -> Frame {
+    Frame {
+        v: 1,
+        kind: "member".into(),
+        seq: Some(seq),
+        from: Some("relay".into()),
+        member: Some(id.into()),
+        name: Some("Bo".into()),
+        admitted: Some(true),
+        ..more
+    }
+}
+
+#[test]
+fn someone_back_while_the_room_is_frozen_is_noticed_missing_later() {
+    // Gone again by the time the key change ends, or only after it, with no list read between.
+    for gone_first in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        let sous = FakeSous::default();
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let mut h = migrated(d.path(), &relay, &dev, &kc);
+        let bos: Vec<_> = (h.trusted_now().into_iter())
+            .filter(|(m, _)| m == BO)
+            .map(|(m, d)| (m, d.id()))
+            .collect();
+        relay.no_epoch.set(true);
+        h.revoke(CY, &relay).unwrap();
+        assert!(h.frozen());
+        h.on_frame(out(7, BO, Frame::default()), &sous, &relay);
+        h.on_frame(back(8, BO, Frame::default()), &sous, &relay);
+        if gone_first {
+            relay.take_out(BO);
+        } else {
+            // A device the change already missed gets no row, so the change reads no list.
+            h.room.key_missed.extend(bos);
+        }
+        relay.no_epoch.set(false);
+        h.retry_key_change(&relay).unwrap();
+        assert!(!h.frozen());
+        assert_eq!(h.key.epoch(), 2);
+        // Every frame about Bo has aged out: only the list says they aren't there.
+        relay.take_out(BO);
+        h.merge_read(relay.list().unwrap(), h.changes());
+        a_minute_later(&mut h);
+        h.retry_key_change(&relay).unwrap();
+        assert_eq!(h.key.epoch(), 3);
+        let chains = &h.room.chains.as_ref().unwrap().members;
+        assert!(chains.contains_key(ANN) && !chains.contains_key(BO));
+    }
+}
+
+#[test]
+fn someone_not_let_in_while_the_room_is_frozen_isnt_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let sous = FakeSous::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    relay.no_epoch.set(true);
+    h.revoke(CY, &relay).unwrap();
+    assert!(h.frozen());
+    let listed = |h: &HostRoom, id: &str| h.room.listed.iter().any(|m| m == id);
+    h.on_frame(out(7, BO, Frame::default()), &sous, &relay);
+    assert!(!listed(&h, BO));
+    let waiting = Frame {
+        admitted: None,
+        ..back(8, BO, Frame::default())
+    };
+    h.on_frame(waiting, &sous, &relay);
+    assert!(!listed(&h, BO), "waiting for the host's Admit");
+    let returning = Frame {
+        returning: Some(true),
+        ..Frame::default()
+    };
+    h.on_frame(back(9, BO, returning), &sous, &relay);
+    assert!(!listed(&h, BO), "back after a removal");
+    h.room.returned.push(BO.into());
+    h.on_frame(back(10, BO, Frame::default()), &sous, &relay);
+    assert!(!listed(&h, BO), "not yet let in again by the host");
+    h.room.returned.clear();
+    let forged = Frame {
+        from: Some(ANN.into()),
+        ..back(11, BO, Frame::default())
+    };
+    h.on_frame(forged, &sous, &relay);
+    assert!(!listed(&h, BO), "only the relay says who is in");
+    h.on_frame(back(12, CY, Frame::default()), &sous, &relay);
+    assert!(!listed(&h, CY), "the host removed them");
+    h.on_frame(back(13, BO, Frame::default()), &sous, &relay);
+    assert!(listed(&h, BO));
+    // Kept in the room's file, for a Mac that quits here.
+    let kept = HostRoom::load(d.path(), "P").unwrap().unwrap();
+    assert!(listed(&kept, BO));
+}
+
+/// Cy's removal stopped after Bo's device was sent its row; then Bo left by themselves and came
+/// back while the host was offline. Also gives Bo's device.
+fn back_before_the_change_ends(
+    dir: &std::path::Path,
+    relay: &Relay,
+    dev: &Kc,
+    kc: &Kc,
+) -> (HostRoom, (String, String)) {
+    let mut h = migrated(dir, relay, dev, kc);
+    let bo = (h.trusted_now().into_iter())
+        .find(|(m, _)| m == BO)
+        .unwrap();
+    relay.no_epoch.set(true);
+    h.revoke(CY, relay).unwrap();
+    let list = relay.members.borrow().clone();
+    relay.take_out(BO);
+    *relay.members.borrow_mut() = list;
+    relay.no_epoch.set(false);
+    (h, (BO.into(), bo.1.id()))
+}
+
+#[test]
+fn a_leave_heard_only_on_a_later_connection_still_names_the_device_as_missed() {
+    for restarts in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        let sous = FakeSous::default();
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let (mut h, bo) = back_before_the_change_ends(d.path(), &relay, &dev, &kc);
+        // The change ends as the host connects, and the connection drops before Bo's frame.
+        h.on_frame(hello_at(1), &sous, &relay);
+        assert_eq!(h.key.epoch(), 2);
+        if restarts {
+            drop(h);
+            h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            h.use_device_keys(keys(&dev, &kc), 2);
+        }
+        h.on_frame(hello_at(5), &sous, &relay);
+        assert_eq!(h.key_state().missed, []);
+        h.on_frame(out(1, BO, Frame::default()), &sous, &relay);
+        assert_eq!(h.key_state().missed, [bo], "restarts: {restarts}");
+    }
+}
+
+#[test]
+fn a_leave_from_after_the_connect_a_key_change_ended_at_misses_nobody() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let sous = FakeSous::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, _) = back_before_the_change_ends(d.path(), &relay, &dev, &kc);
+    h.on_frame(hello_at(1), &sous, &relay);
+    assert_eq!(h.key.epoch(), 2);
+    h.on_frame(hello_at(5), &sous, &relay);
+    // Bo had the key by then; this leave is a later one.
+    h.on_frame(out(2, BO, Frame::default()), &sous, &relay);
+    assert!(h.let_in(BO));
+    assert_eq!(h.key_state().missed, []);
+}
+
+#[test]
+fn a_leave_from_before_a_second_key_change_that_reached_the_device_misses_nobody() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let sous = FakeSous::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, (_, bo)) = back_before_the_change_ends(d.path(), &relay, &dev, &kc);
+    // Ann's removal waits for Cy's change to end: the next connect runs both.
+    relay.no_epoch.set(true);
+    h.revoke(ANN, &relay).unwrap();
+    relay.no_epoch.set(false);
+    h.on_frame(hello_at(1), &sous, &relay);
+    assert_eq!(h.key.epoch(), 3);
+    assert_eq!(wrapped_to(&relay), [bo]);
+    h.on_frame(out(1, BO, Frame::default()), &sous, &relay);
+    assert!(h.let_in(BO));
+    assert_eq!(h.key_state().missed, []);
 }
 
 #[test]
@@ -1751,7 +1935,13 @@ fn someone_missing_when_the_room_moves_loses_their_devices() {
     let mut h = migrated(d.path(), &relay, &dev, &kc);
     relay.take_out(BO);
     h.merge_read(relay.list().unwrap(), h.changes());
+    // The new relay never had the rows the old one was sent.
+    h.room.sent_before = Some(SentBefore {
+        until: Some(9),
+        devices: vec![(ANN.into(), "mac".into())],
+    });
     h.room = (h.room).moved_to("https://other.test", "r1", "org_1", HOST_ID, 0);
+    assert_eq!(h.room.sent_before, None);
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 2);
     let chains = h.room.chains.as_ref().unwrap();

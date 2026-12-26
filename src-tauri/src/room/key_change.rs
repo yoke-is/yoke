@@ -85,6 +85,16 @@ pub struct KeyChange {
     pub failed: Option<String>,
 }
 
+/// The devices a key change under way at a connect had sent rows to by then. The relay's word of
+/// who left before that connect, which drops their rows, comes after it, and after the change if
+/// that ended meanwhile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct SentBefore {
+    /// The room's newest seq at that connect: a leave after it says nothing about these rows.
+    pub(super) until: Option<u64>,
+    pub(super) devices: Vec<(String, String)>,
+}
+
 /// Where a room's key stands, for the Share dialog.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct KeyState {
@@ -208,11 +218,15 @@ impl HostRoom {
         self.unlist(id);
         if let Some(c) = &mut self.room.key_change {
             c.sent.retain(|(m, _)| m != id);
-        } else {
-            let lost = self.sent_before.iter().filter(|(m, _)| m == id);
-            self.room.key_missed.extend(lost.cloned());
+        } else if let Some(b) = &self.room.sent_before {
+            if f.seq <= b.until {
+                let lost = b.devices.iter().filter(|(m, _)| m == id);
+                self.room.key_missed.extend(lost.cloned());
+            }
         }
-        self.sent_before.retain(|(m, _)| m != id);
+        if let Some(b) = &mut self.room.sent_before {
+            b.devices.retain(|(m, _)| m != id);
+        }
         if f.taken_out != Some(true) && f.left_domain.is_none() {
             return;
         }
@@ -227,6 +241,16 @@ impl HostRoom {
             self.room.outs_read.extend(f.seq);
         }
         self.taken_out(id);
+    }
+
+    /// The relay's frame `f`, read while the room is frozen, says someone is in: they can go missing
+    /// from its list again. Someone back after a removal isn't in until the host admits them.
+    pub(super) fn back_in(&mut self, f: &Frame) {
+        let Some(id) = &f.member else { return };
+        let removed = self.room.revoked.contains(id) || self.room.returned.contains(id);
+        if f.admitted == Some(true) && f.returning != Some(true) && !removed {
+            self.note_listed(id);
+        }
     }
 
     /// Whether `member` may have been taken out: their devices are sent nothing until that is known.
@@ -473,6 +497,7 @@ impl HostRoom {
         room.rekey = false;
         room.taken_out.clear();
         room.key_missed = rows.missed;
+        room.sent_before = None;
         let changed = chains
             .change(
                 &keys.key,
