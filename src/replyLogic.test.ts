@@ -61,3 +61,12 @@ it.each(sharedQuotes)("quotes $name consistently with agent context", ({ stored,
   expect(quoteText(stored)).toBe(preview);
   expect(decodeReply(encodeReply({ ...ref, text: quoteText(stored) }, true))?.text).toBe(preview);
 });
+
+it("quotes a page card by its title and address, without its embedded picture", () => {
+  const page = { id: "pricing", url: "https://example.com/pricing", title: "Pricing page", alt: "Pricing page", snapshot: "data:image/png;base64,iVBORw0KGgo=" };
+  const preview = quoteText("Here:\n\n```preview\n" + JSON.stringify(page) + "\n```");
+  expect(preview).toBe("Here:\n\nPricing page: https://example.com/pricing");
+  const context = encodeReply({ ...ref, text: preview }, true);
+  expect(context).toContain('"thread":true');
+  expect(decodeReply(context)?.text).toBe(preview);
+});

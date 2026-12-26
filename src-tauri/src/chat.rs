@@ -17,9 +17,9 @@ mod activity;
 mod ask_again;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::HANDOFF;
-mod agent;
+pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
-pub(crate) use agent::slug as project_handle;
+pub(crate) use agent::{slug as project_handle, uncertain_request};
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
 #[cfg(test)]
 pub(crate) mod agent_limits {
@@ -1062,6 +1062,8 @@ pub struct Threads {
     cancelling: Mutex<HashSet<String>>,
     /// Each thread's last outbox error, so a kitchen that stays down is logged once.
     outbox_errors: Mutex<HashMap<String, String>>,
+    /// When each project's outbox was last read, or first asked about (see `outbox_late`).
+    outbox_reads: Mutex<HashMap<String, std::time::Instant>>,
     /// Each thread's outgoing agent requests, read up to a byte of its append-only file.
     requests: Mutex<HashMap<String, agent_control::RequestIndex>>,
     /// Each thread's messages still waiting for an answer, read the same way.
@@ -1117,6 +1119,7 @@ impl Threads {
             polling: Mutex::new(HashSet::new()),
             cancelling: Mutex::new(HashSet::new()),
             outbox_errors: Mutex::new(HashMap::new()),
+            outbox_reads: Mutex::new(HashMap::new()),
             requests: Mutex::new(HashMap::new()),
             open: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
@@ -2075,12 +2078,7 @@ impl Threads {
                     id: crate::store::new_id(),
                     at: now_ms(),
                     file: unconfirmed_file(&id),
-                    // It notifies: only the person can check before sending it again.
-                    text: format!(
-                        "{}{}",
-                        crate::reply_review::URGENT_MARKER,
-                        unconfirmed_note(&label)
-                    ),
+                    text: unconfirmed_note(&label),
                     by_concierge: false,
                 })
             }
@@ -2558,24 +2556,60 @@ impl Threads {
         deliver: &dyn Fn() -> bool,
         since: Option<u64>,
     ) -> Result<Polled> {
+        let errors = self.read_outbox(bridge, thread, held, deliver);
+        self.snapshot(thread, since, errors)
+    }
+
+    /// Whether `thread`'s outbox isn't being read and was last read at least `after` ago. One
+    /// never read counts from the first time this is asked.
+    pub fn outbox_late(&self, thread: &str, after: std::time::Duration) -> bool {
+        let key = format!("outbox/{thread}");
+        let polling = self.polling.lock().unwrap_or_else(|e| e.into_inner());
+        if polling.contains(&key) {
+            return false;
+        }
+        drop(polling);
+        let mut reads = self.outbox_reads.lock().unwrap_or_else(|e| e.into_inner());
+        let last = reads
+            .entry(thread.to_string())
+            .or_insert_with(std::time::Instant::now);
+        last.elapsed() >= after
+    }
+
+    /// Post what the project's outbox holds, as `outbox_holding` does, without reading the thread
+    /// back; returns what failed. Does nothing while another read of the same outbox runs.
+    pub fn read_outbox(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        held: bool,
+        deliver: &dyn Fn() -> bool,
+    ) -> Vec<(String, String)> {
         // Outbox reads claim files on the source Mac. Serialize through dispatch
         // and acknowledgment as well, so overlapping polls cannot ticket twice.
         let key = format!("outbox/{thread}");
         let mut polling = self.polling.lock().unwrap_or_else(|e| e.into_inner());
         if !polling.insert(key.clone()) {
-            return self.snapshot(thread, since, Vec::new());
+            return Vec::new();
         }
         drop(polling);
-        struct Done<'a>(&'a Mutex<HashSet<String>>, String);
+        struct Done<'a>(&'a Threads, String, &'a str);
         impl Drop for Done<'_> {
             fn drop(&mut self) {
+                // Timed before it is released, so a read that just ended is never late.
                 self.0
+                    .outbox_reads
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(self.2.to_string(), std::time::Instant::now());
+                self.0
+                    .polling
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&self.1);
             }
         }
-        let _done = Done(&self.polling, key);
+        let _done = Done(self, key, thread);
         let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
             let read = self.poll_outbox(bridge, thread, &project, held, deliver);
@@ -2605,7 +2639,7 @@ impl Threads {
                 );
             }
         }
-        self.snapshot(thread, since, errors)
+        errors
     }
 
     /// Record the thread's outbox outcome; whether it's a new error worth logging.
@@ -2641,7 +2675,7 @@ impl Threads {
             if let Some((alias, body)) = plow_request(&post.text) {
                 if !deliver() {
                     if held {
-                        let id = format!("plow-outbox-{}-held", post.file);
+                        let id = format!("{}{}-held", crate::audit::PLOW_HANDOFF, post.file);
                         let key = format!("{thread}/{id}");
                         let mut noted = self.held_notes.lock().unwrap_or_else(|e| e.into_inner());
                         if noted.contains(&key) {
@@ -2675,7 +2709,7 @@ impl Threads {
                     held_back = true;
                     continue;
                 };
-                let id = format!("plow-outbox-{}", post.file);
+                let id = format!("{}{}", crate::audit::PLOW_HANDOFF, post.file);
                 let event = |id: &str, role: &str, text: String| Event::Bot {
                     id: id.to_string(),
                     at: now_ms(),
@@ -2851,6 +2885,7 @@ impl Threads {
                     continue;
                 }
                 let mut from = None;
+                let mut asked = None;
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
                         if let Err(error) = self.held_agent_note(thread, &post) {
@@ -2858,9 +2893,12 @@ impl Threads {
                         }
                         continue;
                     }
-                    if let Some((text, cook)) = agent::channel_post(bridge, project, &post.text) {
+                    if let Some((channel, text, cook)) =
+                        agent::channel_post(bridge, project, &post.text)
+                    {
                         self.held_agent_sent(thread, &post);
                         post.text = text;
+                        asked = Some(channel);
                         from = cook;
                     } else {
                         match self.agent_outbox(bridge, project, &post, deliver) {
@@ -2875,7 +2913,16 @@ impl Threads {
                         continue;
                     }
                 }
-                let (goes, text) = channel_post::split(&post.text);
+                let (mut goes, text) = channel_post::split(&post.text);
+                // A request's channel is used as it says it, never written into the text and read
+                // back. Its text naming one as well leaves it unclear which is meant.
+                let in_text = asked.is_none();
+                if let Some(channel) = asked {
+                    goes = match goes {
+                        channel_post::Goes::General => channel_post::Goes::To(channel),
+                        _ => channel_post::Goes::Unreadable,
+                    };
+                }
                 if goes != channel_post::Goes::General {
                     // Without the channels, a private one's post could go to everyone: it waits.
                     let view = match &mut channels {
@@ -2892,7 +2939,8 @@ impl Threads {
                         channel_post::Goes::To(name) => {
                             channel_post::find(view, name, from.as_deref())
                         }
-                        _ => Err("Yoke can't read the channel it names, which goes on its first line as <!-- yoke:channel NAME -->".into()),
+                        _ if !in_text => Err("its text names a channel too: name it only in the request's \"channel\"".into()),
+                        _ => Err("Yoke can't read the channel it names, which goes alone on its first line as <!-- yoke:channel NAME -->; a name with --> in it goes in an agent-chat request's \"channel\" instead".into()),
                     };
                     match found {
                         Ok(channel) => named.insert(post.file.clone(), channel.to_string()),
@@ -3070,7 +3118,8 @@ impl Threads {
     }
 }
 
-/// The name `project`'s lead goes by in the chat.
+/// The label on a message sent to `project`'s lead: its name, else the project's. Words that name
+/// the lead itself use [`desk_label`].
 fn lead_label(project: &Project) -> String {
     if project.chief.trim().is_empty() {
         project.name.clone()
@@ -3668,6 +3717,7 @@ fn blocked(agent: &crate::bridge::AgentState) -> bool {
     agent.state == "blocked" || agent.blocked.is_some()
 }
 
+/// What the chat calls `project`'s lead: its name, else "Concierge".
 fn desk_label(project: &Project) -> String {
     if project.chief.trim().is_empty() {
         "Concierge".into()
@@ -3676,9 +3726,17 @@ fn desk_label(project: &Project) -> String {
     }
 }
 
-/// The file name of the note that message `id` may not have arrived.
+/// The file name of the note that message `id` may not have arrived. The note is a detail of that
+/// message (`unconfirmedSend` in src/thread.ts), never a post people see.
 pub(crate) fn unconfirmed_file(id: &str) -> String {
-    format!("send-unconfirmed-{id}.md")
+    format!("{UNCONFIRMED}{id}.md")
+}
+
+const UNCONFIRMED: &str = "send-unconfirmed-";
+
+/// Whether `file` is that of a note that a message may not have arrived.
+pub(crate) fn is_unconfirmed_file(file: &str) -> bool {
+    file.starts_with(UNCONFIRMED)
 }
 
 pub(crate) fn unconfirmed_note(label: &str) -> String {
@@ -5329,7 +5387,7 @@ mod tests {
         assert!(
             matches!(&thread[..], [Event::Sent { id: sent, .. }, Event::Posted { file, text, .. }]
                 if sent == id && file == &format!("send-unconfirmed-{id}.md")
-                    && text.starts_with("<!-- yoke:urgent -->\nYoke couldn't confirm")
+                    && text.starts_with("Yoke couldn't confirm")
                     && !text.contains("supervisor response uses kitchen format")
                     && text.contains("before sending it again")),
             "{thread:?}"
@@ -5942,7 +6000,7 @@ exit 5
         let ask = |channel: &str| serde_json::json!({"from": chief, "text": "From a request.", "channel": channel});
         for (text, channel, shown) in [
             (
-                "\n<!-- yoke:channel Plans--> On one line.".to_string(),
+                "\n<!-- yoke:channel Plans-->\nOn one line.".to_string(),
                 "Plans",
                 "On one line.",
             ),
@@ -6025,6 +6083,7 @@ exit 5
             "<!-- a note -->\n<!--yoke:channel plans-->",
             "<!-- yoke:needs-answer ->\n<!-- yoke:channel plans -->",
             "<!-- yoke:channel product -->\n<!-- yoke:channel plans -->",
+            "<!-- yoke:channel plans --> On one line.",
         ] {
             let why = poll(&format!("{unreadable}\nThe secret."), true).unwrap();
             assert!(
@@ -6145,15 +6204,71 @@ exit 5
             .iter()
             .any(|e| matches!(e, Event::AgentChat { .. })));
         assert_eq!(
-            channel_post::plain(
-                "product",
-                Some("birch"),
-                "<!-- yoke:needs-answer -->\nShip it?"
-            ),
-            "<!-- yoke:channel product -->\n<!-- yoke:needs-answer -->\n**birch:**\n\nShip it?"
+            channel_post::signed(Some("birch"), "<!-- yoke:needs-answer -->\nShip it?"),
+            "<!-- yoke:needs-answer -->\n**birch:**\n\nShip it?"
         );
-        let said = channel_post::plain("product", Some("birch"), "Hi.");
-        assert_eq!(channel_post::split(&said).1, "**birch:**\n\nHi.");
+        assert_eq!(
+            channel_post::signed(Some("birch"), "Hi."),
+            "**birch:**\n\nHi."
+        );
+    }
+
+    #[test]
+    fn a_post_for_a_private_channel_never_shows_in_general_whatever_its_name() {
+        for name in [
+            "General -> Finance",
+            "General --> Finance",
+            "General -- Finance",
+            "General > Finance",
+            "General->",
+            "General -->",
+            "General--",
+            "--> General",
+            "> General",
+            "General --> -->",
+            "General --> <!-- yoke:needs-answer",
+            "General --> <!-- yoke:channel General",
+            "General --><!-- yoke:channel",
+        ] {
+            let (rig, p, outbox, t) = channel_rig();
+            let dir = rig.bridge.store().dir();
+            let people = Some(vec!["m1".to_string()]);
+            let (made, _) = crate::channels::add(dir, &p.id, name, None, people, "Ana").unwrap();
+            let mut shown = Vec::new();
+            let mut poll = |post: String, there: bool, text: &str| {
+                fs::write(outbox.join("post.md"), &post).unwrap();
+                t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                    .unwrap();
+                if there {
+                    shown.push((made.name.clone(), text.to_string()));
+                }
+                assert_eq!(posted(&rig, &p, &t), shown, "{post}");
+                assert_eq!(outbox.join("sent/post.md.why").exists(), !there, "{post}");
+                let _ = fs::remove_file(outbox.join("sent/post.md.why"));
+            };
+            // As people see it, and as its #tag.
+            let tag = format!("#{}", name.split_whitespace().collect::<Vec<_>>().join("-"));
+            for (n, written) in [name, &tag].into_iter().enumerate() {
+                for (m, close) in [" -->", "-->"].into_iter().enumerate() {
+                    let text = format!("The secret, {n}{m}.");
+                    let whole = !written.contains("-->");
+                    let post = format!("<!-- yoke:channel {written}{close}\n{text}");
+                    poll(post, whole, &text);
+                }
+            }
+            // A request has no marker to end, so it always gets there.
+            for channel in [&made.id, name, &tag] {
+                let text = format!("Asked of {channel}.");
+                let ask =
+                    serde_json::json!({"from": agent::chief(&p), "text": text, "channel": channel});
+                poll(format!("{}\n{ask}", agent::MARKER), true, &text);
+            }
+            // One whose text names another channel is refused.
+            let text = "<!-- yoke:channel general -->\nThe secret.";
+            let ask =
+                serde_json::json!({"from": agent::chief(&p), "text": text, "channel": made.id});
+            poll(format!("{}\n{ask}", agent::MARKER), false, text);
+        }
     }
 
     fn plow_rig() -> (crate::bridge::tests::Rig, Project, PathBuf, PathBuf) {
