@@ -3,11 +3,38 @@
 //! same for this Mac's banners (test-fixtures/agent-addressed-posts.json).
 use crate::bridge::KitchenBridge;
 use crate::mention::{handles, mention_key};
-use regex::Regex;
+use regex::{Captures, Regex};
 use std::collections::HashSet;
 use std::sync::OnceLock;
+use unicode_normalization::char::is_combining_mark;
 
-/// Who a message can name, as `mention_key`s.
+/// What names are compared by, however they are spaced, joined or marked: a handle's letters and
+/// digits alone. "李 雷" and "@李雷" are one name, as are "田中さくら" and "@田中-さくら".
+fn name_key(name: &str) -> String {
+    let lone_mark = |c: char| matches!(c, '\u{2B0}'..='\u{2FF}');
+    mention_key(name)
+        .chars()
+        .filter(|&c| (c.is_alphanumeric() || is_combining_mark(c)) && !lone_mark(c))
+        .collect()
+}
+
+/// Whether `said` is `name`, or one goes on from the other where a name can end: "李雷さん" and
+/// "김민수님" name them, and "田中" is 田中さくら. Latin letters run on ("Anabel" isn't Ana). Other
+/// scripts' longer names count too, so the host reads one message too many, never one too few.
+fn same_name(said: &str, name: &str) -> bool {
+    let goes_on = |short: &str, long: &str| {
+        let Some(next) = long.strip_prefix(short) else {
+            return false;
+        };
+        let (Some(last), Some(next)) = (short.chars().last(), next.chars().next()) else {
+            return !short.is_empty();
+        };
+        !next.is_ascii_digit() && !(last.is_ascii_alphanumeric() && next.is_ascii_alphanumeric())
+    };
+    goes_on(name, said) || (said.chars().count() > 1 && goes_on(said, name))
+}
+
+/// Who a message can name.
 #[derive(Default)]
 pub struct Names {
     /// Every project's Concierge: the only agents "For NAME:" can mean without an @, because other
@@ -15,7 +42,7 @@ pub struct Names {
     leads: HashSet<String>,
     /// What else reaches an agent after an @.
     agents: HashSet<String>,
-    /// The host's own handles. They win over an agent's, so nothing asked of the host is missed.
+    /// The host's own names, as `name_key`s. They win over an agent's, so nothing asked of the host is missed.
     host: HashSet<String>,
 }
 
@@ -28,7 +55,11 @@ impl Names {
         Self {
             leads: leads.into_iter().map(mention_key).collect(),
             agents: agents.into_iter().map(mention_key).collect(),
-            host: host.into_iter().flat_map(handles).collect(),
+            host: host
+                .into_iter()
+                .flat_map(handles)
+                .map(|h| name_key(&h))
+                .collect(),
         }
     }
 
@@ -76,20 +107,14 @@ impl Names {
     }
 
     fn is_host(&self, name: &str) -> bool {
-        self.host.contains(&mention_key(name))
+        self.host.contains(&name_key(name))
     }
 
-    /// Whether `@handle` reaches the host: their own, or a group's that no agent has as its name.
-    fn reaches_host(&self, handle: &str) -> bool {
-        let handle = handle.trim_matches('_');
-        let key = mention_key(handle);
-        // A handle ends where its letters change script: "@DROdioさん" is DROdio. Which script
-        // isn't read, so a longer name in the host's own non-Latin script counts as theirs too.
-        let ends = |rest: &str| {
-            !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || "_-.".contains(c))
-        };
-        (self.host.iter()).any(|h| key.strip_prefix(h.as_str()).is_some_and(ends))
-            || (matches!(key.as_str(), "all" | "all-people") && !self.agent(handle))
+    /// Whether `name` is the host's, or a group's that reaches them and no agent has as its name.
+    fn reaches_host(&self, name: &str) -> bool {
+        let said = name_key(name);
+        let group = |g: &&str| said == name_key(g) && !self.agent(g);
+        self.host.iter().any(|h| same_name(&said, h)) || ["all", "all-people"].iter().any(group)
     }
 
     /// Whether `words`, without Yoke's markers, code or quotes, open by speaking to an agent and
@@ -106,13 +131,22 @@ impl Names {
                 format!(
                     r"\A(?i:for\s+)?{HANDLE}(?:[\s,]+@[\w.-]+)*[*_]*(?:\s*[:,—–]|\s+(?i:please|what|which|who|when|where|why|how|(?:can|could|will|would|do|did|are|were|have|should|shall|may)\s+(?:you|we|i))\b)"
                 ),
-                format!(r"(?:^|[^\p{{L}}\p{{M}}\p{{N}}@]){HANDLE}"),
-                r"(?i)\A\s*for\s|[,;(]|\s(?:and|&|-)\s".into(),
-                r"[.?!](?:\s|\z)".into(),
+                format!(r"(?:^|[^A-Za-z0-9@]){HANDLE}((?:[^\S\n]+[\p{{L}}\p{{M}}\p{{N}}_.-]+){{0,3}})"),
+                r"(?i)\A\s*for\s|[,;(，、；（]|\s(?:and|&|-)\s".into(),
+                r"[.?!](?:\s|\z)|[。？！]".into(),
             ]
             .map(|p: String| Regex::new(&p).expect("valid"))
         });
-        if (mention.captures_iter(words)).any(|m| self.reaches_host(&m[1])) {
+        // An agent may write a whole name after the @, spaces and all: "@李 雷".
+        let mentioned = |m: Captures| {
+            let mut said = m[1].to_string();
+            self.reaches_host(&said)
+                || m[2].split_whitespace().any(|word| {
+                    said.push_str(word);
+                    self.reaches_host(&said)
+                })
+        };
+        if mention.captures_iter(words).any(mentioned) {
             return false;
         }
         let bare = |name: &str| {
@@ -128,14 +162,16 @@ impl Names {
                     .captures(said)
                     .is_some_and(|m| and.split(&m[1]).all(|name| self.listed(&bare(name))));
             // Everyone it opens by naming: "For Dragon, AP and DROdio: …".
-            let named = said.split([':', '—', '–', '\n']).next().unwrap_or_default();
+            let named = said
+                .split([':', '：', '—', '–', '\n'])
+                .next()
+                .unwrap_or_default();
             to_agent
                 && !and
                     .split(named)
                     // A full stop can end the list or be inside a name: "John Q. Public".
                     .flat_map(|name| std::iter::once(name).chain(stop.split(name)))
-                    .filter_map(|name| handles(&bare(name)).into_iter().next())
-                    .any(|name| self.reaches_host(&name))
+                    .any(|name| self.reaches_host(name))
         })
     }
 }

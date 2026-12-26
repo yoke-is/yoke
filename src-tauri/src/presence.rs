@@ -1139,7 +1139,8 @@ fn prose(text: &str) -> String {
 
 /// Whether a message asks something of another agent, which settles it without the person.
 fn asks_an_agent(text: &str, names: &Names) -> bool {
-    let words = prose(&copy_text(text));
+    // Joiners hold some scripts' names together and split none.
+    let words = prose(&copy_text(text)).replace(['\u{200C}', '\u{200D}'], "");
     let said: Vec<&str> = (words.lines())
         .filter(|l| !l.trim_start().starts_with('>'))
         .collect();
@@ -2005,6 +2006,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             name: String,
             text: String,
             notifies: bool,
+            host: Option<String>,
         }
         #[derive(Deserialize)]
         struct Fixture {
@@ -2015,13 +2017,13 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         }
         let cases = include_str!("../../test-fixtures/agent-addressed-posts.json");
         let f: Fixture = serde_json::from_str(cases).unwrap();
-        let names = Names::new(
-            [f.host.as_str()],
-            f.leads.iter().map(String::as_str),
-            f.agents.iter().map(String::as_str),
-        );
         let mut wrong = Vec::new();
         for case in &f.cases {
+            let names = Names::new(
+                [case.host.as_ref().unwrap_or(&f.host).as_str()],
+                f.leads.iter().map(String::as_str),
+                f.agents.iter().map(String::as_str),
+            );
             let post = Event::Posted {
                 id: "p1".into(),
                 at: 1,
