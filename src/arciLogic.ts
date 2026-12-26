@@ -11,7 +11,7 @@ export const ARCI_HELP: Record<ArciLetter, string> = {
   A: "Accountable: the one person who answers for the result. Yoke tells them when the task is blocked or done.",
   R: "Responsible: the agent or person doing the work. A task can't start until someone is Responsible for it.",
   C: "Consulted: people whose input the work should get. Yoke tells people you've let in when you add them, but doesn't tell agents.",
-  I: "Informed: people kept up to date. Yoke tells them when you add them, and when the task is blocked or done.",
+  I: "Informed: people kept up to date. Yoke tells them, and agents, when the task is blocked or done. It also tells people you've let in when you add them.",
 };
 
 export type ArciRun = { text: string } | { letter: ArciLetter };

@@ -29,5 +29,5 @@ describe("ARCI letters in a run of text", () => {
 
 it("a role's tooltip says who Yoke tells: a person put on either list, and not a Consulted agent", () => {
   expect(ARCI_HELP.C).toBe("Consulted: people whose input the work should get. Yoke tells people you've let in when you add them, but doesn't tell agents.");
-  expect(ARCI_HELP.I).toBe("Informed: people kept up to date. Yoke tells them when you add them, and when the task is blocked or done.");
+  expect(ARCI_HELP.I).toBe("Informed: people kept up to date. Yoke tells them, and agents, when the task is blocked or done. It also tells people you've let in when you add them.");
 });

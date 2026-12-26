@@ -92,7 +92,7 @@ it("names someone on the Informed list whom the host hasn't let in, as they aren
 
 it("doesn't say anyone is told of an epic, as no one is", async () => {
   const { list } = await setup(false, false, ["DROdio", "Cy"], "epic");
-  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Yoke tells people about tasks, not epics, for now.");
+  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Yoke doesn't tell anyone when an epic is blocked or done, for now.");
 });
 
 it("adding and removing save the whole list through Yoke, never bd, with an Undo", async () => {

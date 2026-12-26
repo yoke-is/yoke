@@ -3141,7 +3141,7 @@ class Board {
       });
     };
     const informed = this.lists[b.id]?.informed ?? [];
-    const said = isEpic(b) ? "Yoke tells people about tasks, not epics, for now." : informedNote(host, guests, arciPerson(accountable.name, accountable.id), informed, p.memberNames, this.informedAgents());
+    const said = isEpic(b) ? "Yoke doesn't tell anyone when an epic is blocked or done, for now." : informedNote(host, guests, arciPerson(accountable.name, accountable.id), informed, p.memberNames, this.informedAgents());
     return {
       consulted: row("consulted", "Consulted"),
       informed: [row("informed", "Informed"), said ? h("span", { class: "muted arci-note" }, said) : null],
