@@ -53,7 +53,7 @@ commits remain on that branch; the source branch gets no recurring binary commit
 
 ## Release feature captures
 
-What's new can show a real capture of each feature beside its bullet. For a release, give each
+What's new can show a real capture of each feature above its bullet. For a release, give each
 feature bullet a `<!-- demo:ID -->`, add a scene for that ID to `release-scenes.mjs`, and run
 from a clean checkout:
 
@@ -70,7 +70,7 @@ run ends by naming each scene that passed only on its second try, so the flake c
 It reads `docs/releases/vX.Y.Z.md`, refuses bullets with no ID or no scene, and replaces
 `src/assets/whats-new/release/` with that release's images and `captures.json`. A capture shows
 only in the release it was taken for; other releases keep their animated demos. Each scene's
-`steps` (two or more) become the cards that walk through the enlarged picture: the script finds each
+`steps` (two or more) become the cards that walk through the picture, in What's new and enlarged: the script finds each
 step's control and records where it is in the picture, and fails when it isn't there. `--notes` and
 `--out` let you try it against a draft without touching the bundled folder.
 

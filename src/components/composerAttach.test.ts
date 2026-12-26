@@ -89,7 +89,7 @@ describe("the composer's attachments", () => {
   });
 
   it.each(["owner", "collaborator"])("send an invited %s's picked picture inside the message, as a pasted one goes", async (access) => {
-    Object.assign(app.state, { role: "guest", joined: { room: "p", name: "Sam", access } });
+    Object.assign(app.state, { role: "guest", joined: [{ room: "p", name: "Sam", access }] });
     const usual = call.getMockImplementation()!;
     call.mockImplementation(async (cmd, a) => (cmd === "chat_attach" ? { path: a!.path, name: "shot.png", thumb: "data:image/png;base64,AAAA", image: "data:image/png;base64,BBBB" } : usual(cmd, a)));
     try {
@@ -110,7 +110,56 @@ describe("the composer's attachments", () => {
       expect(document.querySelector(".attach-strip")).toBeNull();
     } finally {
       call.mockImplementation(usual);
-      Object.assign(app.state, { role: "host", joined: undefined });
+      Object.assign(app.state, { role: "host", joined: [] });
+    }
+  });
+
+  it.each([
+    ["success", false, 1, true],
+    ["failure", false, 1, true],
+    ["success", true, 2, false],
+    ["failure", true, 1, true],
+  ] as const)("a later file after %s needs its own Send (pressed: %s)", async (outcome, pressAgain, sends, kept) => {
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    const usual = call.getMockImplementation()!;
+    let settle = () => {};
+    let held = false;
+    call.mockClear();
+    call.mockImplementation(async (cmd, args) => {
+      if (cmd === "chat_send" && !held) {
+        held = true;
+        return new Promise((resolve, reject) => {
+          settle = () => outcome === "success"
+            ? resolve({ type: "sent", id: "m-double", at: Date.now(), text: args!.text, to: "p", label: "AD" })
+            : reject({ kind: "send", message: "offline" });
+        });
+      }
+      return usual(cmd, args);
+    });
+    try {
+      const { composer } = await import("./composer");
+      const draw = () => document.body.replaceChildren(composer(p as never));
+      app.render.mockImplementation(draw);
+      draw();
+      const attach = async (name: string) => {
+        open.mockResolvedValue([`/Users/me/${name}`]);
+        document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+        await flush();
+      };
+      await attach("first.png");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+      expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(1);
+      await attach("later.png");
+      if (pressAgain) document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      settle();
+      await flush();
+      expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(sends);
+      expect(document.querySelector('.attach-strip [aria-label="Remove later.png"]') !== null).toBe(kept);
+    } finally {
+      call.mockImplementation(usual);
     }
   });
 });
@@ -336,7 +385,7 @@ it("retries only the editable half when the picture attached and the sketch file
 });
 
 it("refuses a Viewer's sketch without describing them as stopped",async()=>{
- const at=await import("./attachments");Object.assign(app.state,{role:"guest",joined:{room:"p",name:"Sam",access:"viewer"}});call.mockClear();
+ const at=await import("./attachments");Object.assign(app.state,{role:"guest",joined:[{room:"p",name:"Sam",access:"viewer"}]});call.mockClear();
  try{
   await at.draw(p as never);await flush();
   expect(call.mock.calls.some(([cmd])=>cmd==="sketch_draft")).toBe(false);
@@ -349,7 +398,7 @@ it("tells an invited person when a picked file isn't a picture or a message alre
  const pictures:Record<string,string|undefined>={"/c.tiff":undefined};
  for(const n of [1,2,3,4,5,6])pictures[`/${n}.png`]=small(String(n));
  call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>cmd==="chat_attach"?{path:args?.path,name:String(args?.path).slice(1),image:pictures[String(args?.path)]}:null);
- Object.assign(app.state,{role:"guest",joined:{room:"p",name:"Sam",access:"owner"}});
+ Object.assign(app.state,{role:"guest",joined:[{room:"p",name:"Sam",access:"owner"}]});
  try{
   open.mockResolvedValue(["/c.tiff"]);await at.attachFile(p as never);
   expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't attach that: Only pictures can be attached in a project you joined.");
@@ -371,7 +420,7 @@ it("attaches an invited person's sketch as its picture alone, inside the message
   if(cmd==="chat_attach"){const path=String(args?.path);attached.push(path);return{path,name:path.split("/").pop(),image:"data:image/png;base64,CCCC"};}
   return null;
  });
- Object.assign(app.state,{role:"guest",joined:{room:"p",name:"Sam",access:"collaborator"}});
+ Object.assign(app.state,{role:"guest",joined:[{room:"p",name:"Sam",access:"collaborator"}]});
  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
  try{
   document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
@@ -607,7 +656,7 @@ it("a paste that began as the host's still settles when the window becomes a gue
  call.mockImplementation(async(cmd:string)=>{
   if(cmd==="drawing_save")return "/tmp/shot.png";
   // The host leaves and joins as a guest while this file is read.
-  if(cmd==="chat_attach"){Object.assign(app.state,{role:"guest",joined:{room:"p",name:"Sam",access:"owner"}});return{path:"/tmp/shot.png",name:"shot.png",image:`data:image/png;base64,${png}`};}
+  if(cmd==="chat_attach"){Object.assign(app.state,{role:"guest",joined:[{room:"p",name:"Sam",access:"owner"}]});return{path:"/tmp/shot.png",name:"shot.png",image:`data:image/png;base64,${png}`};}
   return null;
  });
  Object.assign(app.state,{role:"host",joined:undefined});
