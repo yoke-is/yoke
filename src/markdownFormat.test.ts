@@ -47,26 +47,25 @@ describe("formatSpans: where a draft will show formatted once sent", () => {
     const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
     for (let i = 0; i < 6000; i++) {
       const s = Array.from({ length: 1 + next(14) }, () => bits[next(bits.length)]).join("");
-      const drawn = { strong: 0, em: 0, del: 0, code: 0, fence: 0, table: 0, ul: 0, ol: 0 };
+      const drawn = { strong: 0, em: 0, del: 0, code: 0, fence: 0, table: 0, ul: 0, ol: 0, heading: 0 };
       const inline = (xs: Inline[]) => xs.forEach((x) => {
-        // A heading with no words draws nothing.
-        if ("children" in x && !x.children.length) return;
         if (x.kind === "strong" || x.kind === "em" || x.kind === "del" || x.kind === "code") drawn[x.kind]++;
         if ("children" in x) inline(x.children);
       });
       const block = (b: Block): void => {
         if (b.kind === "p") inline(b.inline);
+        // A heading with no words draws nothing.
+        else if (b.kind === "heading") (b.inline.length && drawn.heading++, inline(b.inline));
         else if (b.kind === "quote") b.blocks.forEach(block);
         else if (b.kind === "code") drawn.fence++;
         else if (b.kind === "table") (drawn.table++, [b.header, ...b.rows].flat().forEach(inline));
         else if (b.kind === "ul" || b.kind === "ol") (drawn[b.kind] += b.items.length, b.items.forEach(inline));
       };
       parseMarkdown(s).forEach(block);
-      const found = { strong: 0, em: 0, del: 0, code: 0, fence: 0, table: 0, ul: 0, ol: 0 };
+      const found = { strong: 0, em: 0, del: 0, code: 0, fence: 0, table: 0, ul: 0, ol: 0, heading: 0 };
       for (const f of formatSpans(s)) {
         expect(f.start + f.open <= f.end - f.close, JSON.stringify([s, f])).toBe(true);
-        // The chat draws a heading as a bold line.
-        found[f.kind === "heading" ? "strong" : f.kind]++;
+        found[f.kind]++;
       }
       expect(found, JSON.stringify(s)).toEqual(drawn);
     }

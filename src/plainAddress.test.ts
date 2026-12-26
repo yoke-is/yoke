@@ -93,6 +93,14 @@ describe("routes an answer to the agent it answers", () => {
     expect(answeredCook(thread, "Y", HOST, { id: "m1", source: "message|m1" }, 5)).toBeUndefined();
   });
 
+  it("takes a Reply to what the Concierge posted or answered to the Concierge, past another agent's newer question", () => {
+    const post = { type: "posted", id: "p1", at: 1, file: "p.md", text: "Ship it?" } as ChatEvent;
+    const thread = turns([sent("m0", 0, "status?"), reply("m0", 1, "All green."), post, sent("m1", 2, "@otter fix", "otter"), reply("m1", 3, "Which branch?")]);
+    expect(answeredCook(thread, "Y", HOST, null, 5), "with no Reply").toBe("otter");
+    expect(answeredCook(thread, "Y", HOST, { id: "p1", source: "posted|p1" }, 5)).toBeUndefined();
+    expect(answeredCook(thread, "Y", HOST, { id: "m0", source: "reply|m0|m0.md" }, 5)).toBeUndefined();
+  });
+
   it("drops an answer for an agent that has left the project", () => {
     expect(routes("main", yoke, all, undefined, () => [], undefined, "otter")).toEqual(concierge);
   });

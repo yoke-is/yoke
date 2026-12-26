@@ -17,6 +17,10 @@ import { PASTED } from "../pasteLogic";
 import { sentPaste } from "./pastedPill";
 import { docLink } from "./docLink";
 
+/** A message's heading, two levels under the `#`s it was written with: the window's own h1 and h2 name the
+ *  project and its panels. The shared item page draws them at the same levels. */
+export const headingEl = (level: number, children: Child[]): HTMLElement => h(`h${Math.min(level + 2, 6)}` as "h3", { class: "md-heading" }, ...children);
+
 /** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
 export type Decorate = (text: string) => Child[];
 
@@ -42,11 +46,14 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
     if (b.kind === "table") return markdownTable(b, inl);
     if (b.kind === "image") return messageImage(b.src, literal(b.alt), project, imageTools, ++images);
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));
+    if (b.kind === "heading") return headingEl(b.level, inl(b.inline));
     if (b.kind === "code" && b.lang === "preview") {
       const page = pageMedia(b);
       const id = project ?? state.selected;
       const guest = roleIn(id) !== "host";
-      return page ? pagePreview(page, { ...pageDeployAccess(id, guest), scope: `${scope || state.selected || "window"}:${index}`, guest, running: () => connectionsRunning(), open: url => call("open_url", { url }), frame: url => call<string>("page_preview_open", { id: id ?? "", url }) }) : h("p", { class: "notice" }, pageSummary(b));
+      // The Ship tab names no scope for its note or for the agent's reply under it, and both can hold the same page.
+      const place = scope || `${state.selected || "window"}${agent ? ":agent" : ""}`;
+      return page ? pagePreview(page, { ...pageDeployAccess(id, guest), scope: `${place}:${index}`, guest, running: () => connectionsRunning(), open: url => call("open_url", { url }), frame: url => call<string>("page_preview_open", { id: id ?? "", url }) }) : h("p", { class: "notice" }, pageSummary(b));
     }
     if (b.kind === "code") return codeBlock(b.text, codeAction?.(b.text, b.lang));
     const items = b.items.map((it) => h("li", {}, ...inl(it)));

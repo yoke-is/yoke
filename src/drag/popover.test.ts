@@ -54,6 +54,20 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("says as a detail of its wait that a question may not have arrived, also once the note comes later", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const asked = { type: "sent", id: "u1", at: Date.now() + 1000, text: "What is this?", to: "p", label: "Concierge", context: "[Selected] u" } as const;
+    chat.threads.set("p", [asked]);
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] u", () => {});
+    const wait = () => pop.el.querySelector<HTMLElement>(".working")!.title;
+    expect(wait()).toBe("");
+    chat.threads.set("p", [asked, { type: "posted", id: "un", at: asked.at, file: "send-unconfirmed-u1.md", text: "x" }]);
+    await vi.waitFor(() => expect(wait()).toMatch(/^Yoke couldn't confirm that Concierge got this message\./), { timeout: 2000 });
+    await pop.close();
+  });
+
   it("counts its project's room-conversation answers while open, and hides the marker", async () => {
     const { chat } = await import("../chat");
     const { ROOM_MARKER } = await import("../thread");

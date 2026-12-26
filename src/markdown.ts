@@ -1,6 +1,6 @@
 // A small, safe Markdown subset for chat messages: paragraphs, bullet and
-// numbered lists, tables, fenced code, `>` quotes, headings (shown bold), bold, italic,
-// ~~strikethrough~~, inline code, http(s) links, links to a document in the project's folder, and bare domains such as yoke.is.
+// numbered lists, tables, fenced code, `>` quotes, headings, bold, italic, ~~strikethrough~~, inline
+// code, http(s) links, links to a document in the project's folder, and bare domains such as yoke.is.
 // It produces a tree of plain strings, never HTML, so
 // the renderer only ever creates text nodes: markup in a message shows as text.
 
@@ -20,6 +20,8 @@ export type Block =
   | TableBlock
   | { kind: "image"; src: string; alt: string }
   | { kind: "p"; inline: Inline[] }
+  /** `level`: how many `#` it was written with, 1 to 6. */
+  | { kind: "heading"; level: number; inline: Inline[] }
   | { kind: "ul"; items: Inline[][] }
   | { kind: "ol"; start: number; items: Inline[][] }
   /** `lang`: the fence's language tag (```sh), when it has one. */
@@ -165,7 +167,7 @@ const DOMAIN_AFTER = /[\p{L}\p{N}.@/_\\-]/u;
 
 // A fence closes on a line of at least as many of its marks, so a longer fence can hold a shorter one.
 const FENCE = /^\p{White_Space}*(`{3,}|~{3,})\s*([^\s`]*)/u;
-const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
+const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
 /** A quote line: up to three spaces, `>`, then a space before its words or nothing after it. A
@@ -209,11 +211,18 @@ export function codeFenceMarker(line: string): string | undefined {
   return FENCE.exec(line)?.[1];
 }
 
-/** `words` after `prefix`: on the next line when they open with a quote, list item or code fence, which draw only at a line's start. */
+/** `words` after `prefix`: on the next line when they open with a heading, quote, list item or code fence, which draw only at a line's start. */
 export function afterPrefix(prefix: string, words: string): string {
   const first = words.split("\n", 1)[0];
-  return [prefix, words].filter(Boolean).join(QUOTE.test(first) || FENCE.test(first) || listItem(first) ? "\n" : " ");
+  return [prefix, words].filter(Boolean).join(HEADING.test(first) || QUOTE.test(first) || FENCE.test(first) || listItem(first) ? "\n" : " ");
 }
+
+/** `text` with the heading and quote marks that open its lines taken off, for words shown where only a line's own words fit. */
+export const withoutLineMarks = (text: string): string => text.replace(/^[ \t]*(?:(?:#{1,6}|>)(?:[ \t]+|$))+/gm, "");
+
+/** `text` as a preview shows it, drawn as plain text: without its heading, quote, bold, italic, strikethrough and code marks. */
+export const previewWords = (text: string): string =>
+  withoutLineMarks(text).replace(/(?<![*\\])(\*{1,3})(?![\s*])([^*\n]*[^\s*])\1(?!\*)/g, "$2").replace(/(?<![~\\])~~(?![\s~])([^~\n]*[^\s~])~~(?!~)/g, "$1").replace(/(`+)([^`\n]+)\1/g, "$2");
 
 export const closesCodeFence = (line: string, marker: string) => trimSpace(line).startsWith(marker);
 
@@ -561,7 +570,7 @@ function parseBlocks(src: string, depth: number): Block[] {
     if (heading) {
       flushPara();
       flushList();
-      blocks.push({ kind: "p", inline: [{ kind: "strong", children: parseInline(heading[1] ?? "") }] });
+      blocks.push({ kind: "heading", level: (heading[1] ?? "#").length, inline: parseInline(heading[2] ?? "") });
       continue;
     }
     const item = listItem(line);

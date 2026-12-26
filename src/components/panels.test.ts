@@ -1129,7 +1129,7 @@ describe("remote agents", () => {
     expect(panel.textContent).not.toMatch(/No Concierge in swarm|Couldn't read agents/);
   });
 
-  it("says another Mac's agents couldn't start again, with a mark, Try again and the details", async () => {
+  it("says another Mac's agents couldn't start again, with a mark, the details and nothing that starts them", async () => {
     app.state.status.set("ph", { kind: "restart_failed", message: "command failed: kitchen open on imac: Claude is not logged in" });
     const { agentsPanel } = await import("./agentsPanel");
     const panel = agentsPanel(p as never);
@@ -1142,24 +1142,52 @@ describe("remote agents", () => {
     expect(panel.textContent).not.toMatch(/No Concierge in swarm|Couldn't read agents/);
     // On that Mac's own page the words are about its project, as for any other.
     expect(agentsPanel(ph as never).querySelector(".restart-failed p")!.textContent).toBe("Yoke couldn't start this project's agents again.");
-    // It is that Mac's agents that are tried again, not this project's.
-    click(note.querySelector(".restart-retry"));
-    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("retry_kitchen_restart", { id: "ph" }));
+    expect([...note.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Try again");
   });
 
   it.each([
     { whose: "a project's own", id: "p", at: "", says: "This project's agents aren't running." },
     { whose: "another Mac's", id: "ph", at: ".remote-cooks ", says: "Agents on imac aren't running." },
-  ])("says $whose agents aren't running in plain words, stopped or not, with nothing to press", async ({ id, at, says }) => {
+  ])("says $whose agents aren't running in plain words, with Kitchen's own under Details and nothing that starts them", async ({ id, at, says }) => {
     const { observeStop } = await import("../stopSignal");
     const { agentsPanel } = await import("./agentsPanel");
     app.state.status.set(id, { kind: "not_running", message: "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume" });
     for (const stopped of [false, true, false]) {
       observeStop(stopped);
       const panel = agentsPanel(p as never);
-      expect(panel.querySelector(`${at}.restart-off`)!.textContent).toBe(says);
+      const note = panel.querySelector<HTMLElement>(`${at}.restart-off`)!;
+      const details = note.querySelector<HTMLDetailsElement>("details")!;
+      expect([details.open, details.querySelector("p")!.textContent]).toEqual([false, "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume"]);
+      details.remove();
+      // Stopped, Resume is what brings them back.
+      expect(note.textContent).toBe(stopped ? says : `${says}This version of Yoke can't restart them safely yet. Report a problem`);
       expect(panel.textContent).not.toMatch(/ERR_KITCHEN|No Concierge in swarm|Couldn't read agents/);
       expect([...panel.querySelectorAll("button")].map((b) => b.textContent).filter((t) => /^(Start|Try again)/.test(t!))).toEqual([]);
+    }
+  });
+
+  it("offers no restart for a closed kitchen, which has no agents to bring back", async () => {
+    const { observeStop } = await import("../stopSignal");
+    const { agentsPanel } = await import("./agentsPanel");
+    observeStop(false);
+    app.state.status.set("p", { kind: "kitchen_closed", message: "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open" });
+    const note = agentsPanel(p as never).querySelector(".restart-off")!;
+    expect([...note.children].map((x) => x.tagName)).toEqual(["P", "DETAILS"]);
+    expect(note.querySelectorAll("button")).toHaveLength(0);
+  });
+
+  it("keeps any other Kitchen error under Details, for this Mac's agents and another's", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    const raw = "command failed: kitchen status on imac: ERR_KITCHEN supervisor unavailable: os error 35";
+    const { kitchenWorded } = await import("../kitchenWords");
+    for (const id of ["p", "ph"]) app.state.status.set(id, kitchenWorded({ kind: "failed", message: raw }));
+    for (const q of [p, ph]) {
+      const panel = agentsPanel(q as never);
+      const details = [...panel.querySelectorAll("details.restart-details")];
+      expect(details.some((d) => d.textContent!.includes("ERR_KITCHEN"))).toBe(true);
+      details.forEach((d) => d.remove());
+      expect(panel.textContent).not.toContain("ERR_KITCHEN");
+      expect(panel.textContent).toContain(q === p ? "Yoke couldn't read this project's agents." : "Swarm unavailable");
     }
   });
 
@@ -1226,6 +1254,22 @@ describe("remote agents", () => {
       await draw();
     });
 
+    it("is announced once while the panel is folded away, and not again when it is opened", async () => {
+      const { foldedRestarts } = await import("./agentsPanel");
+      const { announceRestarts } = await import("./kitchenRestart");
+      const root = document.querySelector("#root")!;
+      const folded = () => { root.replaceChildren(...foldedRestarts(p as never)); announceRestarts(root); };
+      folded();
+      const said = heard();
+      failed();
+      folded();
+      folded();
+      expect(said()).toEqual([says]);
+      expect([...root.children].every((x) => x.hasAttribute("hidden")), "nothing of it shows").toBe(true);
+      await draw();
+      expect(said(), "the panel opened again").toEqual([says]);
+    });
+
     it("is announced once, and again when it is new", async () => {
       const said = heard();
       failed();
@@ -1240,23 +1284,6 @@ describe("remote agents", () => {
       failed();
       await draw();
       expect(said(), "it failed again").toEqual([says, says]);
-    });
-
-    it("is announced again when Try again fails before the window saw it start", async () => {
-      failed();
-      await draw();
-      const said = heard();
-      let started: string[] | undefined;
-      // As the real one does: it draws what the window has, then reads the status and draws that.
-      app.refreshProject.mockImplementationOnce(async () => {
-        await draw();
-        started = [...said()];
-        failed();
-        await draw();
-      });
-      click(document.querySelector("#root .restart-retry"));
-      await vi.waitFor(() => expect(said()).toEqual([says]));
-      expect(started, "it has only just started").toEqual([]);
     });
 
     it("isn't announced again when the panel goes and comes back", async () => {
@@ -1277,19 +1304,6 @@ describe("remote agents", () => {
       failed();
       await draw();
       expect(said()).toEqual([says]);
-    });
-
-    it("says nothing new when Try again is refused", async () => {
-      failed();
-      await draw();
-      const said = heard();
-      call.mockResolvedValueOnce("These agents are already starting again.");
-      app.refreshProject.mockImplementationOnce(draw);
-      click(document.querySelector("#root .restart-retry"));
-      await vi.waitFor(() => expect(app.refreshProject).toHaveBeenCalledWith(id));
-      await draw();
-      expect(said()).toEqual([]);
-      expect(document.querySelector("#root .restart-failed > p")!.textContent, "nothing started").toBe(says);
     });
 
     it("keeps Details as the person left it, with the keyboard on it", async () => {
