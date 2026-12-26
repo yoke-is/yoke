@@ -100,6 +100,20 @@ impl RoomKey {
         Some(RoomKey { key, epoch: 0 })
     }
 
+    /// Which of `room`'s members an agent belongs to, for the agents snapshot: a member's id is
+    /// their account id, so the id itself never goes. Only who already knows an id can match it to
+    /// its tag; src/web/seal.ts works out the same one.
+    pub fn owner_tag(&self, room: &str, member: &str) -> String {
+        let mut tag = [0u8; 16];
+        hkdf::Hkdf::<sha2::Sha256>::new(None, &self.key)
+            .expand(
+                format!("yoke-agent-owner-v1\0{room}\0{member}").as_bytes(),
+                &mut tag,
+            )
+            .expect("16 bytes is a valid HKDF length");
+        B64.encode(tag)
+    }
+
     pub fn seal(&self, sender: Sender, kind: &str, room: &str, id: &str, plain: &[u8]) -> String {
         let mut nonce = [0u8; 24];
         getrandom::getrandom(&mut nonce).expect("the system random source failed");
@@ -236,6 +250,9 @@ mod tests {
             other => panic!("unknown sender {other}"),
         };
         let key = RoomKey::decode(&s(&v, "key")).unwrap();
+        for c in v["owner_tag"].as_array().unwrap() {
+            assert_eq!(key.owner_tag(&s(c, "room"), &s(c, "member")), s(c, "tag"));
+        }
         for c in v["seal"].as_array().unwrap() {
             let nonce: [u8; 24] = B64.decode(s(c, "nonce")).unwrap().try_into().unwrap();
             let (kind, room, id) = (s(c, "kind"), s(c, "room"), s(c, "id"));

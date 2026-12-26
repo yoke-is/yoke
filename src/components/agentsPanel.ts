@@ -19,7 +19,7 @@ import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } f
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
-import { callOwner, featuresIn, isGuestIn, onServer } from "../role";
+import { callOwner, featuresIn, isGuestIn, joinedIn, onServer } from "../role";
 import { BotPlus, ChevronRight, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
@@ -305,12 +305,14 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const signedIn = me ? shownName(me) : "";
   // A name recorded as an email shows as the email's local part, as a signed-in name does, unless
   // that would read as the viewer's own name on someone else's header.
-  const recorded = g.owner?.name.trim() ?? "";
+  // The host's agents recorded only under their Mac's account: a guest knows the host by name.
+  const host = guest && g.owner?.whose === "host" && g.owner.this_mac ? joinedIn(p.id)?.host?.name.trim() : "";
+  const recorded = host || (g.owner?.name.trim() ?? "");
   const local = /^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded;
   const viewer = signedInPerson();
   const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
   const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Someone unknown");
-  const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: callOwner(ownerTitle(g.owner, guest)) } : {};
+  const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : host ? { title: `${host}'s agents. ${host} is this project's owner.` } : g.owner ? { title: callOwner(ownerTitle(g.owner, guest), p.id) } : {};
   return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name));
 }
 

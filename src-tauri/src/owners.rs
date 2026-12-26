@@ -187,7 +187,7 @@ pub fn for_window(
 /// said it is ([`claim`]). A shown name proves nothing: with nothing else to go by, it is a reason
 /// to ask them. Only whose name agents show under may rest on one (see `named`); what may be done
 /// with them never does ([`stamp_mine`]). An owner's record never changes.
-fn earlier_accounts(store: &Store, me: &Person) -> Result<Earlier> {
+pub fn earlier_accounts(store: &Store, me: &Person) -> Result<Earlier> {
     let email = if me.email_verified {
         me.email.trim()
     } else {
@@ -255,12 +255,12 @@ fn earlier_in(all: &Owners, me: &Person, email: &str) -> Earlier {
 
 /// The ids of someone's earlier accounts ([`earlier_accounts`]).
 #[derive(Default)]
-struct Earlier {
+pub struct Earlier {
     /// Clerk verified the address they have now for these too, while they were signed in here, or
     /// they said these are theirs.
-    proven: BTreeSet<String>,
+    pub proven: BTreeSet<String>,
     /// Known only by a shown name that reads as that address, which anyone could have typed.
-    named: BTreeSet<String>,
+    pub named: BTreeSet<String>,
     /// Known only by a shown name, and not asked about yet.
     ask: BTreeSet<String>,
 }

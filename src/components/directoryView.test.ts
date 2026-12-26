@@ -291,18 +291,69 @@ it("shows an invited Owner the agents of the owner's Mac account as that Mac's, 
   }
 });
 
-it("shows an invited Owner the host's own agents under the host: the room sends an owner's name, never their account", async () => {
+it("never calls a signed-in owner a Mac's account to an invited Admin, and gives them no inbox", async () => {
+  const { directoryView, leaveDirectory } = await import("./directoryView");
+  leaveDirectory();
+  const kept = app.state.status.get("q");
+  try {
+    app.state.joined = [{ room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" }];
+    app.state.selected = "q";
+    for (const [whose, said] of [
+      ["other", "Not a member of this project; their agents are in it."],
+      ["tag-late", "A member of this project."],
+      [undefined, "Signed in to Yoke on DROdio's Mac when these agents were added."],
+    ]) {
+      app.state.status.set("q", { agents: [{ name: "kit", role: "eng", state: "idle", owner: { name: "Zed", this_mac: false, whose } }] });
+      await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
+      const card = directoryView().querySelector('section[aria-label="Zed"]')!;
+      expect(card.querySelector("h2")!.textContent).toBe("ZZed");
+      expect(card.textContent).toContain(said);
+      expect(card.querySelector(".dir-inbox")).toBeNull();
+      expect(card.querySelector(".dir-agent-count")!.textContent).toBe("1 agent");
+    }
+    // The viewer is in the project before the member list says so.
+    app.state.joined = [{ ...app.state.joined[0], member: "u9" }];
+    app.state.status.set("q", { agents: [{ name: "kit", role: "eng", state: "idle", owner: { name: "Me", this_mac: false, whose: "you" } }] });
+    expect(directoryView().querySelector('section[aria-label="Me"]')!.textContent).toContain("A member of this project.");
+    app.state.joined = [{ ...app.state.joined[0], member: "u1" }];
+    // An owner no one can place, named as a member is, takes nothing from the member's page.
+    app.state.status.set("q", { agents: [{ name: "kit", role: "eng", state: "idle", owner: { name: "Sam", this_mac: false } }] });
+    const sams = [...directoryView().querySelectorAll('section[aria-label="Sam"] .dir-person-name')] as HTMLButtonElement[];
+    expect(sams).toHaveLength(2);
+    const { openPerson } = await import("./directoryOpen");
+    const pages = sams.map((b) => {
+      b.click();
+      app.state.mode = { kind: "people", person: vi.mocked(openPerson).mock.lastCall![1] };
+      const page = directoryView();
+      app.state.mode = { kind: "people" };
+      return [!!page.querySelector(".ship-stats"), !!page.querySelector(".dir-shared-name"), !!page.querySelector(".dir-inbox")];
+    });
+    expect(pages).toEqual(expect.arrayContaining([[true, false, true], [false, false, false]]));
+  } finally {
+    app.state.status.set("q", kept);
+    app.state.mode = { kind: "people" };
+    app.state.joined = [];
+    app.state.selected = "p";
+    leaveDirectory();
+  }
+});
+
+it("shows an invited Owner the host's own agents under the host by the host's word, and one with only the host's name apart", async () => {
   const { directoryView, leaveDirectory } = await import("./directoryView");
   leaveDirectory();
   const kept = app.state.status.get("q");
   try {
     app.state.selected = "q";
     // As `shared_agents` in src-tauri/src/room.rs sends it.
-    app.state.status.set("q", { agents: [{ name: "fern", role: "eng", state: "idle", owner: { name: "DROdio", this_mac: false } }] });
+    app.state.status.set("q", { agents: [
+      { name: "fern", role: "eng", state: "idle", owner: { name: "DROdio", this_mac: false, whose: "host" } },
+      { name: "moss", role: "eng", state: "idle", owner: { name: "DROdio", this_mac: false, whose: "host" } },
+      { name: "twin", role: "eng", state: "idle", owner: { name: "DROdio", this_mac: false } },
+    ] });
     for (const host_id of [null, "host-id"]) {
       app.state.joined = [{ room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id }];
       await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
-      expect([...directoryView().querySelectorAll('section[aria-label="DROdio"] .dir-agent-count')].map((n) => n.textContent)).toEqual(["1 agent"]);
+      expect([...directoryView().querySelectorAll('section[aria-label="DROdio"] .dir-agent-count')].map((n) => n.textContent)).toEqual(["2 agents", "1 agent"]);
     }
   } finally {
     app.state.status.set("q", kept);

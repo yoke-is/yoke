@@ -1084,8 +1084,13 @@ pub trait Sous {
         )))
     }
     /// The agents snapshot. `beads`: the ids of the beads read just before it, so a busy
-    /// agent's ticket can name its task by one of them.
-    fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String>;
+    /// agent's ticket can name its task by one of them. `member`: the tag of the member with an
+    /// account id (`HostRoom::owner_tag`).
+    fn agents(
+        &self,
+        beads: &BTreeSet<String>,
+        member: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<serde_json::Value, String>;
     fn registry(&self) -> Option<crate::registry::Registry> {
         None
     }
@@ -6879,8 +6884,17 @@ impl HostRoom {
         if self.frozen() {
             return Vec::new();
         }
-        let found = gather(sous, snapshots, &|beads| self.due(beads));
+        let found = gather(sous, snapshots, &|beads| self.due(beads), &|id| {
+            self.owner_tag(id)
+        });
         self.apply(found)
+    }
+
+    /// The tag guests know member `id`'s agents by; None for anyone not let in now.
+    pub fn owner_tag(&self, id: &str) -> Option<String> {
+        (self.room.members.iter())
+            .any(|m| m.admitted && m.id == id)
+            .then(|| self.key.owner_tag(&self.room.room, id))
     }
 
     /// The tasks whose comments `gather` reads for the next `apply` (`Changes::due`).
@@ -6937,10 +6951,12 @@ const ASKS_PER_LOOK: usize = 8;
 const ASKS_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `due`: which tasks' comments to read, given the beads just read (`HostRoom::due`).
+/// `member`: as `Sous::agents` takes it.
 pub fn gather(
     sous: &dyn Sous,
     snapshots: bool,
     due: &dyn Fn(&[crate::beads::Bead]) -> Vec<String>,
+    member: &dyn Fn(&str) -> Option<String>,
 ) -> Gathered {
     // Read even for a project on its server: reading it collects the agents' replies.
     let events = sous
@@ -6975,7 +6991,7 @@ pub fn gather(
         picks = sous.picks();
         accountable = sous.accountable();
         let ids = beads.as_ref().map(bead_ids).unwrap_or_default();
-        let agents = sous.agents(&ids);
+        let agents = sous.agents(&ids, member);
         for (kind, v) in [("beads", beads), ("agents", agents)] {
             match v {
                 Ok(v) => snaps.push((kind, v)),
@@ -7335,7 +7351,11 @@ impl Sous for AppSous<'_> {
             .ok()
             .map(|(r, _)| r)
     }
-    fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
+    fn agents(
+        &self,
+        beads: &BTreeSet<String>,
+        member: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<serde_json::Value, String> {
         let p = self.project()?;
         let mut st = self.bridge.status(&p).map_err(|e| e.to_string())?;
         // Guests see whose agent each one is: the host's record, never a guest's say.
@@ -7362,7 +7382,11 @@ impl Sous for AppSous<'_> {
         let tasks = task_beads(&st.agents, &words, beads);
         drop(words);
         let signed_in = crate::auth::person().ok().flatten();
-        let host = shared_host(signed_in, &self.bridge.host_author().name);
+        let host = known_host(
+            self.bridge.store(),
+            signed_in,
+            &self.bridge.host_author().name,
+        );
         let jobs = self.jobs();
         let read = self.read.lock().unwrap_or_else(|e| e.into_inner()).take();
         // Whether each job's rules hold, worked out here so members see the host's view of them.
@@ -7374,7 +7398,7 @@ impl Sous for AppSous<'_> {
             .map_err(|e| eprintln!("yoke: room job status: {e}"))
             .ok()
         });
-        let mut v = shared_agents(st, &p.chief, &tasks, &host);
+        let mut v = shared_agents(st, &p.chief, &tasks, &host, member);
         if let (Some(jobs), Some(o)) = (jobs, v.as_object_mut()) {
             o.insert("jobs".into(), serde_json::json!(jobs));
             o.insert("job_status".into(), serde_json::json!(status));
@@ -7580,31 +7604,38 @@ fn task_beads(
 /// `chief` is what the host calls the project's Concierge ("" for the default name).
 /// `tasks`: the bead each agent's ticket names, shown to guests as `task`.
 /// `host`: whose messages the host's are, to guests.
+/// `member`: as `Sous::agents` takes it.
 fn shared_agents(
     mut st: crate::bridge::KitchenStatus,
     chief: &str,
     tasks: &BTreeMap<String, String>,
     host: &SharedHost,
+    member: &dyn Fn(&str) -> Option<String>,
 ) -> serde_json::Value {
+    let mut whose = Vec::new();
     st.agents.iter_mut().for_each(|a| {
         a.active_seconds = None;
-        // Only the host uses the account id to hide its own local attribution.
+        let of = a.owner.as_ref().and_then(|o| whose_agent(o, host, member));
+        // The account id stays on this Mac: guests get `whose` in its place.
         if let Some(owner) = &mut a.owner {
-            // A host with no name was recorded as owner by their email, which is theirs alone.
-            if holds_address(&owner.name) {
-                let theirs = owner.user_id.is_some() && owner.user_id == host.user;
-                owner.name = if theirs {
-                    host.name.clone()
-                } else {
-                    NO_NAME.into()
-                };
+            // The host's go by the name they share now, not the one each was recorded under, which
+            // for a host with no name was their email. An address is its owner's alone.
+            let hosts = of.as_deref() == Some(HOSTS);
+            if hosts && (!owner.this_mac || holds_address(&owner.name)) {
+                owner.name.clone_from(&host.name);
+            } else if holds_address(&owner.name) {
+                owner.name = NO_NAME.into();
             }
             owner.user_id = None;
         }
+        whose.push(of);
     });
     let mut v = serde_json::to_value(st).unwrap_or_default();
     if let Some(list) = v["agents"].as_array_mut() {
-        for a in list {
+        for (a, of) in list.iter_mut().zip(whose) {
+            if let Some(of) = of {
+                a["owner"]["whose"] = of.into();
+            }
             let task = a["name"].as_str().and_then(|n| tasks.get(n)).cloned();
             if let (Some(task), Some(o)) = (task, a.as_object_mut()) {
                 o.insert("task".into(), task.into());
@@ -7618,6 +7649,25 @@ fn shared_agents(
     v
 }
 
+/// `whose` for an agent of the host's, and for one of neither the host nor a member now.
+const HOSTS: &str = "host";
+const OTHERS: &str = "other";
+
+/// Whose agent it is, as guests are told: the host's, a member's (their tag), or someone else's.
+/// None when nobody is signed in to tell the host's accounts by. An agent owned by this Mac's own
+/// account is the host's, as in the host's own window.
+fn whose_agent(
+    owner: &crate::owners::OwnerView,
+    host: &SharedHost,
+    member: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    match &owner.user_id {
+        None => Some(HOSTS.into()),
+        Some(id) if host.accounts.contains(id) => Some(HOSTS.into()),
+        Some(id) => member(id).or_else(|| (!host.accounts.is_empty()).then(|| OTHERS.into())),
+    }
+}
+
 /// The host as guests see them, sent with the agents.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SharedHost {
@@ -7625,10 +7675,10 @@ pub struct SharedHost {
     /// Where their photo is, when they have one.
     #[serde(default)]
     pub photo: Option<String>,
-    /// Their account id, which stays on the host's Mac: never sent, so a guest's copy has none
-    /// and only the host's can match an agent's owner to them.
+    /// The ids of their accounts, now and earlier (`owners::earlier_accounts`), which stay on the
+    /// host's Mac: never sent, so a guest's copy has none. Empty while nobody is signed in.
     #[serde(skip)]
-    pub user: Option<String>,
+    pub accounts: BTreeSet<String>,
 }
 
 /// What guests are told for a person whose only name is an email address.
@@ -7703,15 +7753,44 @@ fn holds_address(name: &str) -> bool {
 /// The name and photo in the host's profile while they are signed in, else the name of the Mac's
 /// account (`mac`). What Yoke records stays under the Mac's: tasks and picks are matched by it.
 fn shared_host(signed_in: Option<crate::auth::Person>, mac: &str) -> SharedHost {
-    let (name, photo, user) = signed_in
-        .map(|p| (crate::chat::display_name(&p.name), p.photo, Some(p.user_id)))
+    let (name, photo, accounts) = signed_in
+        .map(|p| {
+            let name = crate::chat::display_name(&p.name);
+            (name, p.photo, BTreeSet::from([p.user_id]))
+        })
         .unwrap_or_default();
     let name = if name.is_empty() || holds_address(&name) {
         mac.into()
     } else {
         name
     };
-    SharedHost { name, photo, user }
+    SharedHost {
+        name,
+        photo,
+        accounts,
+    }
+}
+
+/// `shared_host` with their earlier accounts too.
+fn known_host(
+    store: &crate::store::Store,
+    signed_in: Option<crate::auth::Person>,
+    mac: &str,
+) -> SharedHost {
+    let earlier = signed_in.as_ref().map(|me| {
+        // The room is told only what a verified address or the host's own yes proves, not a
+        // name that reads as theirs.
+        match crate::owners::earlier_accounts(store, me) {
+            Ok(ids) => ids.proven,
+            Err(e) => {
+                eprintln!("yoke: couldn't tell which owners are the host: {e}");
+                BTreeSet::new()
+            }
+        }
+    });
+    let mut host = shared_host(signed_in, mac);
+    host.accounts.extend(earlier.unwrap_or_default());
+    host
 }
 
 /// How an Owner's agent's kind (`OWNER_RUNTIMES`) reads.
@@ -8252,7 +8331,11 @@ pub(crate) mod tests {
             }
             Ok(self.beads.borrow().clone())
         }
-        fn agents(&self, _: &BTreeSet<String>) -> Result<serde_json::Value, String> {
+        fn agents(
+            &self,
+            _: &BTreeSet<String>,
+            _: &dyn Fn(&str) -> Option<String>,
+        ) -> Result<serde_json::Value, String> {
             Ok(serde_json::json!({"agents": []}))
         }
         /// The project's agents besides its Concierge: `app`, `rev` and `dragon`.
@@ -10259,7 +10342,7 @@ pub(crate) mod tests {
             kitchen_id: "k".into(),
             agents: vec![],
         };
-        let sent = |chief| shared_agents(st(), chief, &BTreeMap::new(), &drodio());
+        let sent = |chief| shared_agents(st(), chief, &BTreeMap::new(), &drodio(), &|_| None);
         assert_eq!(sent(" AD ")["chief"], "AD");
         assert_eq!(sent("")["chief"], "");
     }
@@ -10268,7 +10351,7 @@ pub(crate) mod tests {
         SharedHost {
             name: "DROdio".into(),
             photo: Some("https://img.clerk.com/dan".into()),
-            user: Some("user_1".into()),
+            accounts: BTreeSet::from(["user_1".into()]),
         }
     }
 
@@ -10289,7 +10372,7 @@ pub(crate) mod tests {
         let by_mac = |photo, user: Option<&str>| SharedHost {
             name: "Dan Rodio".into(),
             photo,
-            user: user.map(Into::into),
+            accounts: user.map(Into::into).into_iter().collect(),
         };
         let unnamed = shared_host(Some(signed_in(" ")), "Dan Rodio");
         assert_eq!(unnamed, by_mac(host.photo.clone(), Some("user_1")));
@@ -10314,7 +10397,7 @@ pub(crate) mod tests {
             kitchen_id: "k".into(),
             agents: vec![],
         };
-        let sent = shared_agents(st, "", &BTreeMap::new(), &host);
+        let sent = shared_agents(st, "", &BTreeMap::new(), &host, &|_| None);
         let shown = serde_json::json!({"name": "DROdio", "photo": host.photo});
         assert_eq!(sent["host"], shown);
     }
@@ -10333,10 +10416,134 @@ pub(crate) mod tests {
                 ..Default::default()
             }],
         };
-        let v = shared_agents(st, "", &BTreeMap::new(), &drodio());
+        let v = shared_agents(st, "", &BTreeMap::new(), &drodio(), &|_| None);
         assert_eq!(v["agents"][0]["owner"]["name"], "DROdio");
         assert_eq!(v["agents"][0]["owner"]["this_mac"], false);
         assert!(v["agents"][0]["owner"].get("user_id").is_none());
+    }
+
+    #[test]
+    fn guests_are_told_whose_agent_each_one_is_and_never_an_account() {
+        let owned = |name: &str, user: Option<&str>| crate::bridge::AgentState {
+            name: name.into(),
+            owner: Some(crate::owners::OwnerView {
+                name: format!("{name}@example.com's older name"),
+                user_id: user.map(Into::into),
+                this_mac: user.is_none(),
+            }),
+            ..Default::default()
+        };
+        let st = || crate::bridge::KitchenStatus {
+            kitchen_id: "k".into(),
+            agents: vec![
+                owned("now", Some("user_1")),
+                owned("before", Some("user_0")),
+                owned("mac", None),
+                owned("member", Some("user_ana")),
+                owned("namesake", Some("user_x")),
+                crate::bridge::AgentState::default(),
+            ],
+        };
+        let whose = |host: &SharedHost| {
+            let member = |id: &str| (id == "user_ana").then(|| "tag-ana".to_string());
+            let v = shared_agents(st(), "", &BTreeMap::new(), host, &member);
+            assert!(!v.to_string().contains("user_"), "{v}");
+            assert!(!v.to_string().contains('@'), "{v}");
+            (v["agents"].as_array().unwrap().iter())
+                .map(|a| a["owner"]["whose"].as_str().map(String::from))
+                .collect::<Vec<_>>()
+        };
+        let is = |w: &str| Some(w.to_string());
+
+        // An agent recorded under another account whose name is the host's address.
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(d.path().to_path_buf());
+        let before = crate::owners::Who {
+            name: "dan@example.com".into(),
+            user_id: Some("user_0".into()),
+        };
+        crate::owners::hired(&store, "p", "before", Some(before)).unwrap();
+        let me = crate::auth::Person {
+            user_id: "user_1".into(),
+            name: "DROdio".into(),
+            email: "dan@example.com".into(),
+            email_verified: true,
+            photo: None,
+            org: None,
+            org_name: None,
+        };
+        // From before addresses were kept, when the host's own window goes by that name.
+        let file = d.path().join("owners.json");
+        let mut kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        kept.as_object_mut().unwrap().remove("accounts").unwrap();
+        std::fs::write(&file, kept.to_string()).unwrap();
+        let guessed = crate::owners::earlier_accounts(&store, &me).unwrap();
+        assert!(guessed.named.contains("user_0") && guessed.proven.is_empty());
+        let host = is("host");
+        // The name alone doesn't make that account the host's.
+        let by_name = whose(&known_host(&store, Some(me.clone()), "Dan"));
+        assert_eq!(by_name[1], is("other"));
+        // Having signed in on this Mac under the verified address does.
+        let earlier = crate::auth::Person {
+            user_id: "user_0".into(),
+            ..me.clone()
+        };
+        known_host(&store, Some(earlier), "Dan");
+        assert_eq!(
+            whose(&known_host(&store, Some(me.clone()), "Dan")),
+            [
+                host.clone(),
+                host.clone(),
+                host.clone(),
+                is("tag-ana"),
+                is("other"),
+                None
+            ]
+        );
+        // The host's signed-in agents carry the name they go by now; their Mac's account keeps its own.
+        let named = |name: &str, user: Option<&str>| crate::bridge::AgentState {
+            owner: Some(crate::owners::OwnerView {
+                name: name.into(),
+                user_id: user.map(Into::into),
+                this_mac: user.is_none(),
+            }),
+            ..Default::default()
+        };
+        let st = crate::bridge::KitchenStatus {
+            kitchen_id: "k".into(),
+            agents: vec![
+                named("Dan", Some("user_0")),
+                named("dan-mac", None),
+                named("Dan", Some("user_x")),
+            ],
+        };
+        let known = known_host(&store, Some(me.clone()), "dan-mac");
+        let v = shared_agents(st, "", &BTreeMap::new(), &known, &|_| None);
+        let names = [0, 1, 2].map(|i| v["agents"][i]["owner"]["name"].as_str().unwrap());
+        assert_eq!(names, ["DROdio", "dan-mac", "Dan"]);
+        // The address proves nothing until it is verified.
+        let unverified = crate::auth::Person {
+            user_id: "user_2".into(),
+            email_verified: false,
+            ..me
+        };
+        assert_eq!(
+            whose(&known_host(&store, Some(unverified), "Dan")),
+            [
+                is("other"),
+                is("other"),
+                host.clone(),
+                is("tag-ana"),
+                is("other"),
+                None
+            ]
+        );
+        // Signed out, the host's own accounts can't be told from anyone else's: nothing is said.
+        assert_eq!(
+            whose(&known_host(&store, None, "Dan")),
+            [None, None, host, is("tag-ana"), None, None]
+        );
     }
 
     #[test]
@@ -10360,7 +10567,7 @@ pub(crate) mod tests {
                 owned("Ada", "user_3"),
             ],
         };
-        let v = shared_agents(st, "", &BTreeMap::new(), &drodio());
+        let v = shared_agents(st, "", &BTreeMap::new(), &drodio(), &|_| None);
         let names: Vec<&str> = v["agents"]
             .as_array()
             .unwrap()
@@ -10420,7 +10627,7 @@ pub(crate) mod tests {
             vec![(&"app".to_string(), &"yoke-7k2.4".to_string())],
             "only a bead id the board knows"
         );
-        let v = shared_agents(st, "", &tasks, &drodio());
+        let v = shared_agents(st, "", &tasks, &drodio(), &|_| None);
         assert_eq!(v["agents"][0]["task"], "yoke-7k2.4");
         for i in 1..4 {
             assert!(v["agents"][i].get("task").is_none());
@@ -10565,13 +10772,13 @@ pub(crate) mod tests {
         assert!(h
             .snapshot(
                 "agents",
-                &shared_agents(busy(10), "", &BTreeMap::new(), &drodio())
+                &shared_agents(busy(10), "", &BTreeMap::new(), &drodio(), &|_| None)
             )
             .is_some());
         assert!(
             h.snapshot(
                 "agents",
-                &shared_agents(busy(70), "", &BTreeMap::new(), &drodio())
+                &shared_agents(busy(70), "", &BTreeMap::new(), &drodio(), &|_| None)
             )
             .is_none(),
             "only the clock moved"
@@ -14439,7 +14646,7 @@ pub(crate) mod tests {
         *sous.beads.borrow_mut() = serde_json::json!([]);
         let due: Vec<String> = (1..=8).map(|n| format!("t{n}")).collect();
         let started = std::time::Instant::now();
-        let found = gather(&sous, true, &|_| due.clone());
+        let found = gather(&sous, true, &|_| due.clone(), &|_| None);
         // The session thread answers the relay between looks: a bulk close on a slow tracker
         // mustn't hold it past HOST_GONE_AFTER. The tasks not read are absent, so they stay due.
         assert!(

@@ -118,21 +118,29 @@ function personHeading(p: Person, project: string | null): HTMLElement {
   return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null);
 }
 
+/** Of someone with no role listed, whether they are in the project. The viewer is, though the member
+ *  list hasn't come. */
+const OWNER_ONLY = {
+  member: "A member of this project.",
+  other: "Not a member of this project; their agents are in it.",
+  unknown: "Signed in to Yoke on the project owner's Mac when these agents were added.",
+};
+
 /** What People says of a person: their roles, then their agents and what each is on. */
 function personFacts(p: Person): HTMLElement[] {
   return [
     p.roles.length
       ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleName(r.role)), ` in ${r.projectName}: `, r.can)))
-      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not a member of this project; their agents are in it."),
+      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : callOwner(OWNER_ONLY[p.ownerOnly ?? (p.you ? "member" : "other")])),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
       : h("p", { class: "muted" }, "No agents."),
   ];
 }
 
-/** The way to a person's inbox; a Mac's account has none. */
+/** The way to a person's inbox; a Mac's account, and someone known only as an agent's owner, has none. */
 function inboxLink(p: Person, project: string): HTMLButtonElement | null {
-  if (p.mac) return null;
+  if (p.mac || p.ownerOnly) return null;
   const b = button("Inbox", () => openPersonInbox(project, p.key), "dir-inbox");
   b.title = p.you ? "Open your inbox" : `Open ${p.name}'s inbox`;
   return b;
@@ -178,16 +186,16 @@ function inboxPage(project: Project, p: Person, people: readonly Person[]): HTML
 /** One person's page: what they shipped in this project, then what People shows of them. Shipped
  *  work is counted by name, so a name two people share gets no graph rather than both of theirs. */
 function personPage(project: Project, p: Person, people: readonly Person[]): HTMLElement {
-  const shared = people.filter((x) => x.mac === null && x.name.toLowerCase() === p.name.toLowerCase()).length > 1;
+  const shared = people.filter((x) => x.mac === null && !x.ownerOnly && x.name.toLowerCase() === p.name.toLowerCase()).length > 1;
   const who = authorOf(p, p === people[0], (isGuestIn(project.id) && joinedIn(project.id)) || null);
-  // A Mac's account isn't a person anyone makes Accountable.
-  const graph = p.mac ? null : shared
+  // Neither a Mac's account nor someone known only as an agent's owner is a person anyone makes Accountable.
+  const graph = p.mac || p.ownerOnly ? null : shared
     ? h("p", { class: "muted dir-shared-name" }, `More than one person here is named ${p.name}, and shipped work is counted by name, so it isn't shown for either.`)
     : shippingSection(project, p.name);
   return h(
     "main",
     { class: "form-view directory person-page", "aria-label": `${p.name} in ${project.name}` },
-    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), graph, ...personFacts(p), p.mac ? null : h("p", { class: "dir-links" }, inboxLink(p, project.id))),
+    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), graph, ...personFacts(p), p.mac || p.ownerOnly ? null : h("p", { class: "dir-links" }, inboxLink(p, project.id))),
     // What needs them, what only they can do, their messages and Library items, as their side panel shows.
     who ? h("section", { class: "person-details", "aria-label": `About ${p.name}` }, ...personDetails(project, who)) : null,
   );

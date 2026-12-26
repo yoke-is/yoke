@@ -728,6 +728,25 @@ describe("agents panel", () => {
     expect(row(remote, "Concierge").querySelector(".owner")!.textContent).toBe("DROdio's agent · imac");
   });
 
+  it("heads the host's agents with the host's name for a guest, though recorded only under their Mac's account", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    const state = app.state as typeof app.state & { joined?: unknown };
+    const { role, joined } = state;
+    st.agents[0].owner = { name: "dro-mac", this_mac: true, whose: "host" };
+    st.agents[1].owner = { name: "Bo", this_mac: true };
+    state.role = "guest";
+    // Two joined projects: the name is the owner of the one shown.
+    state.joined = [["other", "Kim"], ["p", "DROdio"]].map(([room, name]) => ({ room, member: "u1", access: "collaborator", admitted: true, host: { name, photo: null } }));
+    try {
+      const heads = [...(await panel()).querySelectorAll<HTMLElement>(".owner-head")].map((n) => [n.querySelector(".owner-name")!.textContent, n.title]);
+      expect(heads).toContainEqual(["DROdio", "DROdio's agents. DROdio is this project's owner."]);
+      expect(heads).toContainEqual(["Bo", "Bo's agent, named from DROdio's Mac account (nobody was signed in to Yoke)"]);
+    } finally {
+      state.role = role;
+      state.joined = joined;
+    }
+  });
+
   it("hides a local account owner only on the host, keeping ownership visible to a guest", async () => {
     const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
     st.agents[1].owner = { name: "Dan Rodio", this_mac: true };
