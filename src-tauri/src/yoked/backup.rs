@@ -1282,10 +1282,6 @@ pub(super) fn answer(
     }
     s.backup.tried.clear();
     // While everything is stopped, no look comes to say what the answer changed.
-    let why = match allow {
-        true => s.stopped().then_some(STOPPED),
-        false => Some(REFUSED),
-    };
     if s.backup
         .saved
         .goes
@@ -1304,6 +1300,12 @@ pub(super) fn answer(
             .collect();
         for id in ids {
             let moved = s.backup.saved.takes[&id].moved;
+            let why = match allow {
+                false => Some(REFUSED),
+                // A yes comes too late for what this Mac no longer has.
+                true if !s.work.holds(&id) => Some(ended(&s, &id)),
+                true => s.stopped().then_some(STOPPED),
+            };
             if let Some(said) = s.backup.because(&id, why, moved) {
                 let _ = s.record(said);
             }

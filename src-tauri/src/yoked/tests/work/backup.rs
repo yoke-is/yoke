@@ -2225,3 +2225,32 @@ fn an_answer_given_while_everything_is_stopped_shows_at_once() {
     assert!(r.why().contains("Everything was stopped"), "{}", r.shown());
     assert_eq!(r.on_remote("t-1"), "");
 }
+
+#[test]
+fn a_yes_given_just_after_the_agent_finished_says_its_last_commit_didnt_go() {
+    let mut r = project(public, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    let id = r.n.shared.lock().work.holding("a1", "t-1").unwrap();
+    only_the_finish_looks(&r);
+    a.ask("finish_task", json!({"task": "t-1"}));
+    let finish = s.until("finish");
+    // The answer comes before the node settles the task.
+    r.n.shared.lock().backup.hold(&id);
+    s.answer(&finish, 200, json!({"task": "t-1"}));
+    assert_eq!(s.hears(&a)["ok"], true);
+    assert!(r.n.shared.lock().work.finished(&id));
+    assert!(r.why().contains("haven't said yet"), "{}", r.shown());
+    assert_eq!(r.may_go("y", true)["ok"], true);
+    r.n.shared.lock().backup.release(&id);
+    looks(&mut s);
+    assert!(
+        r.why().contains("The agent finished before"),
+        "{}",
+        r.shown()
+    );
+    assert_eq!(r.on_remote("t-1"), "");
+}
