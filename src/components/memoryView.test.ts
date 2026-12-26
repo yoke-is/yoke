@@ -509,7 +509,7 @@ describe("the Memory view", () => {
       [...editor.querySelectorAll("button")].find(b => b.textContent === "Save")!.click();
       await flush();
       [...el.querySelectorAll("button")].find(b => b.textContent === "Use local memories")!.click();
-      const dialog = document.querySelector("dialog.project-registry")!;
+      const dialog = document.querySelector("dialog.project-dialog")!;
       dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
       await flush();
       expect(calls.some(([c]) => c === "change_memory_provider")).toBe(false);
@@ -766,7 +766,7 @@ describe("the Memory view", () => {
       expect(heldLists).toHaveLength(1);
       leaveMemory();
       [...el.querySelectorAll("button")].find((b) => b.textContent === "Use local memories")!.click();
-      const dialog = document.querySelector("dialog.project-registry")!;
+      const dialog = document.querySelector("dialog.project-dialog")!;
       dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
       await flush();
       expect(calls.some(([c]) => c === "change_memory_provider")).toBe(true);
@@ -1659,7 +1659,7 @@ describe("Memory left open while the account changes", () => {
   };
   const useLocalMemories = (el: HTMLElement) => {
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Use local memories")!.click();
-    const dialog = document.querySelector("dialog.project-registry")!;
+    const dialog = document.querySelector("dialog.project-dialog")!;
     dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
     return dialog;
   };

@@ -99,7 +99,7 @@ async function run(name, engine) {
 
     // Drawn inside a dialog, an Ask window or a picture keeps its own look, not the dialog's.
     const restyled = await page.evaluate(async () => {
-      await Promise.all(['confirmDialog', 'projectRegistry', 'secretShare'].map((f) => import(`/src/components/${f}.css`)));
+      await Promise.all(['confirmDialog', 'projectDialog', 'secretShare'].map((f) => import(`/src/components/${f}.css`)));
       const props = ['color', 'fontSize', 'fontWeight', 'marginTop', 'marginRight', 'marginBottom', 'paddingTop', 'borderTopWidth', 'opacity', 'cursor', 'display'];
       const look = (dialogClass, layer) => {
         const dialog = Object.assign(document.createElement(dialogClass ? 'dialog' : 'div'), { className: dialogClass });
@@ -118,7 +118,7 @@ async function run(name, engine) {
       const wrong = [];
       for (const layer of ['yk-pop', 'image-scrim']) {
         const own = look('', layer);
-        for (const d of ['confirm-dialog', 'join-name', 'project-registry', 'secret-share-dialog']) {
+        for (const d of ['confirm-dialog', 'join-name', 'project-dialog', 'secret-share-dialog']) {
           look(d, layer).forEach((l, i) => { if (l !== own[i]) wrong.push(`${layer} in ${d}: ${l} | alone: ${own[i]}`); });
         }
       }

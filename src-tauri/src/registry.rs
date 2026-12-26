@@ -1,4 +1,4 @@
-//! The same allowlisted record feeds the host window, sealed room and agent tickets.
+//! The same allowlisted record feeds the sealed room and agent tickets.
 //! Never serialize Project, room keys, raw remotes or provider credentials into it.
 use crate::storage::{Chat, Plan};
 use serde::{Deserialize, Serialize};
@@ -16,21 +16,6 @@ pub struct Registry {
 pub(crate) struct Change {
     pub at: u64,
     pub repositories: Vec<String>,
-}
-
-#[derive(Deserialize)]
-pub struct Edit {
-    pub revision: usize,
-    pub repositories: Vec<String>,
-}
-
-#[derive(Serialize)]
-pub struct View {
-    pub registry: Registry,
-    pub previous: Option<Vec<String>>,
-    pub room: Option<String>,
-    pub online: bool,
-    pub supported: bool,
 }
 
 pub(crate) fn repositories(input: &[String]) -> io::Result<Vec<String>> {
@@ -107,7 +92,7 @@ mod tests {
     use super::*;
     use crate::store::{KitchenRef, Store};
     #[test]
-    fn registry_tracks_only_explicit_repos_and_rejects_stale_edits() {
+    fn registry_reads_the_latest_saved_repos_and_refuses_a_bad_list() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().into());
         let project = store
@@ -121,13 +106,10 @@ mod tests {
             )
             .unwrap();
         let id = &project.id;
-        let edit = |revision, repos: &[&str]| {
-            Some(Edit {
-                revision,
-                repositories: repos.iter().map(|r| r.to_string()).collect(),
-            })
-        };
-        assert!(store.registry("missing", None).is_err());
+        assert!(store.registry("missing").is_err());
+        let new = store.registry(id).unwrap();
+        assert!(new.repositories.is_empty());
+        assert_eq!(new.revision, 0);
         for bad in [
             "https://token@github.com/a/b",
             "x/..",
@@ -136,27 +118,20 @@ mod tests {
             "a/b/c",
             "git@github.com:a/b",
         ] {
-            assert!(store.registry(id, edit(0, &[bad])).is_err());
+            assert!(repositories(&[bad.to_owned()]).is_err());
         }
-        let (reg, prev) = store
-            .registry(id, edit(0, &["one/a", "One/A", "two/b"]))
-            .unwrap();
+        store.save_repositories(id, &["old/list"]);
+        store.save_repositories(id, &["one/a", "One/A", "two/b"]);
+        let reg = store.registry(id).unwrap();
         assert_eq!(reg.repositories, ["one/a", "two/b"]);
-        assert_eq!(reg.revision, 1);
-        assert!(prev.unwrap().is_empty());
+        assert_eq!(reg.revision, 2);
         assert!(!serde_json::to_string(&reg).unwrap().contains("private"));
-        assert!(store.registry(id, edit(0, &[])).is_err());
-        assert_eq!(store.registry(id, None).unwrap().0, reg);
         let brief = crate::storage::brief(&store, &project).unwrap();
         for item in [id.as_str(), "one/a", "two/b", "host JSONL", "Beads"] {
             assert!(brief.registry.contains(item));
         }
-        assert!(store
-            .registry(id, edit(1, &[]))
-            .unwrap()
-            .0
-            .repositories
-            .is_empty());
+        store.save_repositories(id, &["a/b/c"]);
+        assert!(store.registry(id).is_err());
         store.remove_project(id).unwrap();
         assert!(!std::fs::read_to_string(dir.path().join("projects.json"))
             .unwrap()
