@@ -65,7 +65,7 @@ impl Threads {
             ));
         }
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        if !targets(&self.load(thread)?).contains(target) {
+        if !self.outbox_index(thread, |seen| targets(&seen.events).contains(target))? {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "that message isn't in this thread",
@@ -104,7 +104,7 @@ impl Threads {
         if name.is_empty() || !known(&name)? {
             return Ok(None);
         }
-        let Some(target) = named(&self.load(thread)?, &r.to) else {
+        let Some(target) = self.outbox_index(thread, |seen| named(&seen.events, &r.to))? else {
             return Ok(None);
         };
         let author = Author {
