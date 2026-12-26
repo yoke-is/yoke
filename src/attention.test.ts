@@ -61,11 +61,15 @@ describe("what one agent asks another", () => {
       expect(!!banner).toBe(notifies);
     }
   });
-  it("knows a viewer whose name holds a zero-width joiner", () => {
+  it.each([
+    ["a zero-width joiner in the name", ["می\u200Cنا"], "For Dragon, می\u200Cنا: should we ship?"],
+    ["a joined emoji after the name", ["Ana"], "For Dragon, Ana 👩\u200D💻: should we ship?"],
+    ["a full stop in the name", ["John", "John-Q-Public"], "@Dragon, John Q. Public: should we ship?"],
+  ])("knows the viewer beside an agent: %s", (_, viewer, text) => {
     const a = new Attention();
-    const known = { leads: ["Dragon"], agents: [], viewer: ["می\u200Cنا"] };
+    const known = { leads: ["Dragon"], agents: [], viewer };
     a.observe("p", [], HOST, { ...away, known });
-    expect(a.observe("p", [posted("p1", "For Dragon, می\u200Cنا: should we ship?")], HOST, { ...away, known })).not.toBeNull();
+    expect(a.observe("p", [posted("p1", text)], HOST, { ...away, known })).not.toBeNull();
   });
   it("stays no news once the agent it was for is gone", () => {
     const events = [posted("p1", "@dune can you rebase #12?")];

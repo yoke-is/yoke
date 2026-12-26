@@ -21,7 +21,9 @@ const BY_NAME = /^for\s+([^\n:,—–]{1,80})[:,—–]/i;
 // A bare "@dune is stuck" or "@dune can't" is about the agent, not to it.
 const BY_HANDLE = /^(?:for\s+)?@([\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)(?:[\s,]+@[\p{L}\p{M}\p{N}_.-]+)*[*_]*(?:\s*[:,—–]|\s+(?:please|what|which|who|when|where|why|how|(?:can|could|will|would|do|did|are|were|have|should|shall|may)\s+(?:you|we|i))(?![\p{L}\p{N}_]))/iu;
 
-const AND = /^\s*for\s|[,;(]|\s(?:and|&|-)\s|[.?!](?:\s|$)/i;
+const AND = /^\s*for\s|[,;(]|\s(?:and|&|-)\s/i;
+// A full stop can end the list or be inside a name: "John Q. Public".
+const STOP = /[.?!](?:\s|$)/;
 const bare = (name: string) => name.replace(/^[\s*_]+|[\s*_]+$/g, "");
 
 /** Whether `text` opens by speaking to an agent and not to the viewer too, and @-mentions the
@@ -45,6 +47,6 @@ export function speaksToAgent(text: string, names: AgentNames): boolean {
     const name = BY_NAME.exec(said)?.[1];
     if (!(handle && agent(handle)) && !name?.split(AND).every((n) => listed(bare(n)))) return false;
     // Everyone it opens by naming: "For Dragon, AP and DROdio: …".
-    return !said.split(/[:—–\n]/)[0].split(AND).some((n) => isViewer(bare(n).split(/[^\p{L}\p{M}\p{N}_\u200C\u200D]+/u).filter(Boolean).join("-")));
+    return !said.split(/[:—–\n]/)[0].split(AND).flatMap((n) => [n, ...n.split(STOP)]).some((n) => isViewer(bare(n).split(/[^\p{L}\p{M}\p{N}_\u200C\u200D]+/u).map((w) => w.replace(/^[\p{M}\u200C\u200D]+|[\u200C\u200D]+$/gu, "")).filter(Boolean).join("-")));
   });
 }

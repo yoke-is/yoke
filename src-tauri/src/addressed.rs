@@ -95,8 +95,8 @@ impl Names {
     /// Whether `words`, without Yoke's markers, code or quotes, open by speaking to an agent and
     /// not to the host too, and @-mention the host nowhere.
     pub fn speaks_to_agent(&self, words: &str) -> bool {
-        static RE: OnceLock<[Regex; 5]> = OnceLock::new();
-        let [before, by_name, by_handle, mention, and] = RE.get_or_init(|| {
+        static RE: OnceLock<[Regex; 6]> = OnceLock::new();
+        let [before, by_name, by_handle, mention, and, stop] = RE.get_or_init(|| {
             const HANDLE: &str = r"@([\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)";
             [
                 // Who wrote it, the tasks it is about and an ARCI letter can come first.
@@ -107,7 +107,8 @@ impl Names {
                     r"\A(?i:for\s+)?{HANDLE}(?:[\s,]+@[\w.-]+)*[*_]*(?:\s*[:,—–]|\s+(?i:please|what|which|who|when|where|why|how|(?:can|could|will|would|do|did|are|were|have|should|shall|may)\s+(?:you|we|i))\b)"
                 ),
                 format!(r"(?:^|[^\p{{L}}\p{{M}}\p{{N}}@]){HANDLE}"),
-                r"(?i)\A\s*for\s|[,;(]|\s(?:and|&|-)\s|[.?!](?:\s|\z)".into(),
+                r"(?i)\A\s*for\s|[,;(]|\s(?:and|&|-)\s".into(),
+                r"[.?!](?:\s|\z)".into(),
             ]
             .map(|p: String| Regex::new(&p).expect("valid"))
         });
@@ -131,8 +132,23 @@ impl Names {
             to_agent
                 && !and
                     .split(named)
+                    // A full stop can end the list or be inside a name: "John Q. Public".
+                    .flat_map(|name| std::iter::once(name).chain(stop.split(name)))
                     .filter_map(|name| handles(&bare(name)).into_iter().next())
                     .any(|name| self.reaches_host(&name))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Names;
+
+    #[test]
+    fn a_host_whose_name_holds_a_full_stop_is_known_beside_an_agent() {
+        let names = Names::new(["John Q. Public"], ["Dragon"], []);
+        assert!(!names.speaks_to_agent("@Dragon, John Q. Public: should I ship it?"));
+        assert!(!names.speaks_to_agent("For Dragon, John. Should I ship it?"));
+        assert!(names.speaks_to_agent("For Dragon: should I ship it?"));
     }
 }
