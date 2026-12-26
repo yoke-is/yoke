@@ -5,8 +5,10 @@ import { h } from "../dom";
 import { observeStop } from "../stopSignal";
 
 const answers: Record<string, (args: Record<string, unknown>) => unknown> = {};
-const app = { call: vi.fn(async (cmd: string, args: Record<string, unknown> = {}) => answers[cmd]?.(args) ?? null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async (cmd: string, args: Record<string, unknown> = {}) => answers[cmd]?.(args) ?? null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "chat", mode: { kind: "view" }, joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
+const heard = vi.hoisted(() => new Map<string, (e: { payload: string }) => void>());
+vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, f: (e: { payload: string }) => void) => (heard.set(name, f), () => {}) }));
 vi.mock("./promptRail", () => ({ promptRail: () => ({ el: document.createElement("div"), update: () => {}, layout: () => {}, back: () => {} }) }));
 
 const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
@@ -72,6 +74,57 @@ it("makes one message again for a reaction, with 3,000 events drawn", () => {
   expect(c.msg("t9") === other).toBe(true);
   expect(c.draw().made).toBe(0);
 }, 60_000);
+
+it("makes one message again for an agent's progress line and for its answer, and one once the tasks are read", async () => {
+  const [{ chat, loadThreads, watchThreads }, { chatView, keepTurns }] = loaded;
+  // The check draws every message again, which this counts.
+  keepTurns.check = false;
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000_000);
+  const file: object[] = Array.from({ length: 26 }, (_, i) => [asked(`t${i}`, 990_000 + i * 2, `Please change part ${i} of the page`), ...(i < 25 ? [answer(`t${i}`, 990_001 + i * 2, `Changed part ${i}`)] : [])]).flat();
+  answers.chat_history = ({ since }) => ({ events: file.slice((since as number) ?? 0), errors: [], cursor: file.length, full: since === undefined });
+  // A read of the tasks is held until `tasksRead`; one that finds nothing new sends no list.
+  const reads: (() => void)[] = [];
+  answers.beads_list = ({ known }) => new Promise((done) => reads.push(() => done({ version: "1", beads: known === "1" ? null : [] })));
+  const tasksRead = async () => {
+    expect(reads).toHaveLength(1);
+    reads.pop()!();
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  const draw = () => {
+    const before = keepTurns.made;
+    const el = chatView(project as never);
+    return { made: keepTurns.made - before, notFiled: el.querySelectorAll(".not-filed").length };
+  };
+  chat.threads.delete("p");
+  try {
+    await loadThreads([project] as never);
+    watchThreads();
+    await vi.advanceTimersByTimeAsync(0);
+    await tasksRead();
+    draw();
+    // The last message still waits for its answer and shows how long, so every redraw makes it again.
+    expect(draw()).toEqual({ made: 1, notFiled: 25 });
+    const drawn: Record<string, unknown> = {};
+    for (const [what, is_final] of [["progress line", false], ["answer", true]] as const) {
+      file.push({ ...answer("t25", Date.now(), `The ${what}`), file: `${what}.md`, is_final });
+      heard.get("thread-changed")!({ payload: "p" });
+      // The tasks are read at most once in 4 seconds.
+      await vi.advanceTimersByTimeAsync(5_000);
+      const arrived = draw();
+      await tasksRead();
+      drawn[what] = { arrived, tasksRead: draw(), after: draw() };
+    }
+    expect(drawn).toEqual({
+      "progress line": { arrived: { made: 1, notFiled: 25 }, tasksRead: { made: 1, notFiled: 25 }, after: { made: 1, notFiled: 25 } },
+      // Whether a task was filed for it isn't known until they are read.
+      "answer": { arrived: { made: 1, notFiled: 25 }, tasksRead: { made: 1, notFiled: 26 }, after: { made: 0, notFiled: 26 } },
+    });
+  } finally {
+    chat.beadIds.delete("p");
+    chat.filedFor.delete("p");
+  }
+});
 
 it("shows a reaction to a picture, and the option chosen, on that message alone", async () => {
   const c = chatOf("a", asked("a", 1, "Which logo?"), answer("a", 2, `![Option A](${pixel})`), posted("b", 4, "Sure"));
