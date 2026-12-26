@@ -739,6 +739,12 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .msg.me { display: flex; justify-content: flex-end; }
 .bubble { font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble > :last-child { margin-bottom: 0; }
+/* Other people speak loudest: their words are a size up. */
+:is(.thread, .thread-list) .msg.them .bubble, :is(.thread, .thread-list) .msg.them .bubble :is(p, ul, ol) { font-size: 15px; }
+/* An agent's routine answer is quieter than one that needs the person. */
+:is(.thread, .thread-list) .msg.under-ask:not(.needs-person) > .reply-body { color: var(--muted); }
+/* A person speaking after agents' lines, or the line for their thread, starts the next conversation. */
+.thread :is(.msg:not(.me, .them), .chat-fold, .working, .thread-bar) + .msg.them { border-top: 1px solid var(--rule); padding-top: 20px; }
 /* A message in the chat, whoever wrote it: a picture at the left edge as tall as the two rows beside
    it, the name over the time, then the words under the name, all on the page's own ground. */
 .msg.spoken { --face: 36px; --words: 46px; display: block; padding-left: var(--words); }
@@ -772,15 +778,16 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 /* What says how a message stands lines up with its words. */
 :is(.thread, .thread-list) .working:not(.msg *) { margin-left: 46px; }
 .chat-fold > .chat-fold-line { margin-left: 40px; }
-.msg .who .answer-role { padding: 0 5px; border: 1px solid var(--rule); border-radius: var(--radius-chip); color: var(--muted); font-size: 11px; line-height: 16px; }
-.chat-fold { margin-bottom: 16px; }
-.chat-fold-line { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; border-radius: 6px; color: var(--muted); font-size: 12.5px; cursor: pointer; list-style: none; }
+.msg .who .answer-role { color: var(--muted); }
+.chat-fold { margin-bottom: 10px; }
+.chat-fold-line { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; border-radius: 6px; color: var(--muted); font-size: 12.5px; font-weight: 500; cursor: pointer; list-style: none; }
 .chat-fold-line::-webkit-details-marker { display: none; }
 .chat-fold-line::before { content: "›"; display: inline-block; width: 8px; transition: transform 0.12s; }
 .chat-fold[open] > .chat-fold-line::before { transform: rotate(90deg); }
 .chat-fold-line:hover { color: var(--ink); background: var(--side); }
-.chat-fold-line .kind { display: inline-grid; width: 14px; height: 14px; }
-.chat-fold-line .kind > svg { width: 14px; height: 14px; }
+.chat-fold-line > span:last-child { color: var(--faint); font-weight: 400; }
+.chat-fold-line > .kind { flex: none; align-self: center; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: var(--radius-chip); background: var(--side); color: var(--ink); }
+.chat-fold-line > .kind > svg { width: 12px; height: 12px; }
 .chat-fold-body { padding-top: 8px; }
 /* A line of the agent chat log: one short row in the log's own type (see .agent-chat-log). */
 .agent-chat > summary { position: relative; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 12px 0 18px; list-style: none; white-space: nowrap; cursor: pointer; }
