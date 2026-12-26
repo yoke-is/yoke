@@ -1694,7 +1694,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
           keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined,
-          (image, opener) => openChatScreenshot(p, t.id, image, opener), editFile,
+          (image, opener, step) => openChatScreenshot(p, t.id, image, opener, step), editFile,
         ) : null,
       ),
       reactionRow(p, t.id),

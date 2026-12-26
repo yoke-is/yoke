@@ -3652,7 +3652,53 @@ fn events_still_on_their_way_when_a_project_is_unfollowed_are_kept_when_it_is_fo
 }
 
 #[test]
-fn an_event_of_a_project_the_node_never_attached_or_the_server_ended_isnt_kept() {
+fn events_after_a_late_server_detach_and_refollow_are_kept_once() {
+    for reason in ["not_member", "no_project"] {
+        let mut t = TwoFollowed::new();
+        let (a, b) = (t.a.clone(), t.b.clone());
+        {
+            // Queue the old answer before changing the follow twice. Holding the lock keeps
+            // the connection from taking in either change before that answer is on its way.
+            let none = std::collections::BTreeMap::new();
+            let mut s = t.n.shared.lock();
+            post(
+                &mut t.ws,
+                json!({"type": "detached", "project": a, "reason": reason}),
+            );
+            s.follow
+                .set(&t.n.dir, std::slice::from_ref(&b), &none, None, &[])
+                .unwrap();
+            s.follow
+                .set(&t.n.dir, &[a.clone(), b.clone()], &none, None, &[])
+                .unwrap();
+            s.refollow = true;
+        }
+        t.read_so_far();
+        assert!(!t.n.shared.lock().follow.projects.contains_key(&a));
+        // The server accepted the newer follow. Its event crosses the old detach answer.
+        t.event(&a, 10);
+        t.event(&a, 10);
+        t.read_so_far();
+        t.follow_unseen(&[a.clone(), b.clone()]);
+        // Another event is already on its way before the third follow is sent.
+        t.event(&a, 11);
+        t.event(&a, 11);
+        t.read_so_far();
+        t.n.shared.lock().refollow = true;
+        assert_eq!(
+            answered(&mut t.ws),
+            json!({"type": "attach", "project": a, "since": 11})
+        );
+        t.event(&a, 12);
+        t.read_so_far();
+        assert_eq!(t.kept(&a), [9, 10, 11, 12], "{reason}");
+        assert_eq!(t.n.shared.lock().follow.projects[&a], 12);
+        t.end();
+    }
+}
+
+#[test]
+fn an_event_of_a_project_the_node_never_attached_isnt_kept() {
     let mut t = TwoFollowed::new();
     let (a, never) = (t.a.clone(), "c".repeat(32));
     t.event(&never, 3);
@@ -3663,7 +3709,7 @@ fn an_event_of_a_project_the_node_never_attached_or_the_server_ended_isnt_kept()
     t.event(&a, 10);
     t.read_so_far();
     assert_eq!(t.kept(&never), [0; 0]);
-    assert_eq!(t.kept(&a), [9]);
+    assert_eq!(t.kept(&a), [9, 10]);
     t.end();
 }
 

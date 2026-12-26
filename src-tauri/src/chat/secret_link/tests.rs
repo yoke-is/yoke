@@ -543,6 +543,24 @@ fn a_message_in_a_private_channel_stays_the_owners_to_share() {
     );
     assert!(d.beside("c.md.why").unwrap().contains("private channel"));
     assert!(d.asks().is_empty());
+    // Yoke's note about it, written once the channel is open, is no more the agent's to share.
+    crate::channels::set_people(dir, &d.p.id, &channel.id, None, "Pat").unwrap();
+    let note = Event::Posted {
+        id: "unsure".into(),
+        at: now_ms(),
+        file: unconfirmed_file("secretly"),
+        text: unconfirmed_note("Concierge"),
+        by_concierge: false,
+        answers: None,
+    };
+    d.t.append(&d.p.id, &[note]).unwrap();
+    d.ask(
+        "n.md",
+        r#"{"from":"AD","asked":"msg-ask","message":"msg-unsure"}"#,
+    );
+    let why = d.beside("n.md.why").unwrap_or_default();
+    assert!(why.contains("private channel"), "{why}");
+    assert!(d.asks().is_empty());
 }
 
 #[test]
