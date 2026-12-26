@@ -254,6 +254,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const invite = invites.find(i => i.project === args.project);
         if (!invite) throw { kind: 'project', message: failed ? "Yoke couldn't read your invites just now. Try again." : 'This invite was withdrawn or has run out. Ask for a new one.' };
         const { role, admitted } = await api.join(invite.project, invite.domain).catch((e: unknown) => {
+          if (e instanceof ApiError && e.code === 'name_needed') throw { kind: 'name_needed', message: e.message };
           throw e instanceof ApiError && e.code === 'not_at_domain' && invite.domain ? { kind: 'project', message: notAtDomain(invite.domain) } : e;
         });
         if (sub() !== person) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };

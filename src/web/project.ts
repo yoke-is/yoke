@@ -8,6 +8,7 @@ import type { GuestView, Pending as Waiting } from '../app';
 import type { RoomRole } from '../room';
 import type { Holder, ServerPerson as Person, StopOutcome, TaskLease } from '../serverProjectLogic';
 import type { GuestEnv } from './guest';
+import { NAME_NEEDED } from '../joinNameLogic';
 
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
 export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false }
@@ -41,6 +42,7 @@ const REFUSED: Record<string, string> = {
   no_agent: "That agent's owner isn't in this channel.", agent_not_in_channel: "This channel doesn't hold that agent.",
   no_task: 'That task is gone.', tasks_not_here: "This project hasn't moved to the server yet.", changed: 'Someone else just changed this. Try again.',
   not_invited: 'This invite was withdrawn or has run out. Ask for a new one.', is_host: 'You made this project, so you are already in it.',
+  name_needed: NAME_NEEDED,
   bad_email: "That isn't an email address Yoke can invite.", too_many_invites: 'Too many invites are waiting. Withdraw one first.',
   rate_limited: 'Too many tries just now. Wait a minute and try again.', identity_unavailable: "Yoke couldn't check your account just now. Try again.",
   not_stopped: "This task isn't stopped any more.",
@@ -100,8 +102,9 @@ export class ProjectApi {
     await this.call('PATCH', `/${room}/name`, { id: newId(), name });
     return room;
   }
-  /** `domain`: join through the domain the project is open to, rather than an invite to an address. */
-  join(project: string, domain?: string) { return this.call<{ role: RoomRole; admitted: boolean }>('POST', `/${project}/join`, { id: newId(), ...(domain && { domain }) }); }
+  /** `domain`: join through the domain the project is open to, rather than an invite to an address.
+   *  `asks_name`: the page can ask for a missing name, so the server says so instead of letting them in without. */
+  join(project: string, domain?: string) { return this.call<{ role: RoomRole; admitted: boolean }>('POST', `/${project}/join`, { id: newId(), asks_name: true, ...(domain && { domain }) }); }
 }
 
 export class ServerProject {

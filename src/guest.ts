@@ -230,7 +230,8 @@ async function accept(i: Invitation, start: () => void) {
   acceptError = null;
   render();
   try {
-    const room = await call<GuestView>("web_accept_invite", { project: i.project });
+    const room = await joinNamed(() => call<GuestView>("web_accept_invite", { project: i.project }));
+    if (!room) return;
     // An earlier project open can finish late. This one owns the selection.
     ++browserOpen;
     openingRoom = null;
@@ -297,10 +298,9 @@ export async function openBrowserRoom(id: string, start?: () => void) {
   }
 }
 
-/** Join with `invite`. The relay can still find no name it would show (one changed since this Mac
- *  read it): then ask, and use the same link once more. Null when the person closes the dialog. */
-async function redeemNamed(invite: string): Promise<GuestView | null> {
-  const join = () => call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
+/** Runs `join`. The relay can find no name it would show (one changed since the app read it): then
+ *  ask, and run the same join once more. Null when the person closes the dialog. */
+async function joinNamed(join: () => Promise<GuestView>): Promise<GuestView | null> {
   try {
     return await join();
   } catch (e) {
@@ -346,7 +346,7 @@ async function saveName(name: string): Promise<string | null> {
   }
 }
 
-/** `unnamed` runs when the person closes the question for their name, so nothing was tried. */
+/** `unnamed` runs when the person closes the question for their name, so they joined nothing. */
 async function joinRoom(invite: string, joined: (room: string) => void, failed: (error: UiError) => void, unnamed?: () => void) {
   if (busy) return;
   // The host learns who joined from the account's name, so one without a name adds it first.
@@ -359,8 +359,8 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
   joinError = null;
   render();
   try {
-    const room = await redeemNamed(invite);
-    if (!room) return;
+    const room = await joinNamed(() => call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) }));
+    if (!room) return unnamed?.();
     becomeGuest(room);
     if (browserGuest) {
       // An earlier project open can finish late. This successful join owns the selection.

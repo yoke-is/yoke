@@ -134,6 +134,34 @@ it("keeps the invite in the Join form when the person closes the question for th
   expect(joins).toEqual([]);
 });
 
+it("keeps the invite in the Join form when the person closes the question the server asked for", async () => {
+  vi.resetModules();
+  document.body.innerHTML = '<div id="app"></div>';
+  const invite = `https://yoke.is/join/${"9".repeat(32)}#k=fixture&i=synthetic`;
+  invoke.mockImplementation(async (command: string) => {
+    switch (command) {
+      case "app_mode": return { mode: "guest", rooms: [] };
+      case "list_projects": return [];
+      case "web_invites": return { invites: [], failed: false };
+      case "web_resume_join": return invite;
+      case "auth_available": return true;
+      case "auth_person": return { user_id: "test-member", name: "Sam", email: "", org: null, org_name: null };
+      case "guest_join": throw { kind: "name_needed", message: "Add your name to your account before you join: people in the project see it." };
+      case "dm_conversations": return notInBrowser();
+      default: return null;
+    }
+  });
+  await import("../main");
+  (await vi.waitFor(() => {
+    const cancel = document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel");
+    expect(cancel).not.toBeNull();
+    return cancel!;
+  })).click();
+  await vi.waitFor(() => expect(document.querySelector(".web-start-join .error")?.textContent).toBe("Add your name to join this project."));
+  expect(document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")?.value).toBe(invite);
+  expect(document.querySelector(".web-join-return")).toBeNull();
+});
+
 it("waits on the join still finishing, but leaves someone on another project they pick meanwhile", async () => {
   vi.resetModules();
   document.body.innerHTML = '<div id="app"></div>';

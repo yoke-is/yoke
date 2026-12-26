@@ -7,6 +7,9 @@ const ADDRESS = /[^\s@]+@[^\s@]+/;
 const DRAWS_NOTHING = /[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 const SEEN = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
+/** The server refused a join because the account has no name it would show. */
+export const NAME_NEEDED = "Add your name to your account before you join: people in the project see it.";
+
 /** The name to show for `name`: empty when it holds nothing anyone can see, or an email address. */
 export function usableName(name: string): string {
   const clean = name.trim().replace(/\s+/g, " ");
