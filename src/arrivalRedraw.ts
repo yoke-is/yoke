@@ -8,7 +8,7 @@ export function shows(project: string, turns: readonly Pick<Turn, "to">[], came:
 }
 
 /** What the clock tick (`tickClocks`) keeps current on the page by itself. */
-const TICKING = ".ring, [data-since], [data-held-at], [data-retires-at]";
+const TICKING = "[data-since], [data-held-at], [data-retires-at]";
 
 /** Whether two draws of a part read the same, but for how far its clocks have moved since. */
 export function readsSame(was: HTMLElement, now: HTMLElement): boolean {
