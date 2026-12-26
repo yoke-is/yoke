@@ -1,0 +1,10 @@
+.viewer-send-options:not([hidden]) { display: grid; }
+.viewer-send-options { align-self: center; flex: none; gap: 8px; box-sizing: border-box; width: min(320px, 100%); max-height: 45vh; overflow: auto; padding: 10px; border-radius: 6px; background: var(--white); color: var(--ink); font-size: 13px; }
+.viewer-send-options label { display: grid; gap: 4px; }
+.viewer-send-options select, .viewer-send-options textarea { box-sizing: border-box; width: 100%; min-width: 0; padding: 5px 7px; border: 1px solid var(--rule); border-radius: var(--radius-control); color: inherit; background: var(--white); font: inherit; }
+.viewer-send-options textarea { resize: vertical; }
+.viewer-send-options .help { margin: 0; color: var(--muted); }
+.viewer-send-options .btn { justify-self: start; }
+/* One row of the window's height, so a tall picture gives way to the panel under it. */
+.image-scrim:has(> .image-dialog > .viewer-send-options) { grid-template-rows: minmax(0, 1fr); }
+.image-dialog:has(> .viewer-send-options:not([hidden])) > img { min-height: 0; }

@@ -17,7 +17,7 @@ import { plainWords, type KitchenStatus, type Project, type UiError } from "./lo
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
 import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
-import { dropScrollers, showInChat, time } from "./components/chatView";
+import { dropScrollers, sentWords, showInChat, time } from "./components/chatView";
 import { ownSpeaker } from "./components/messageFace";
 import { dropComposers, editAgain } from "./components/composer";
 import { openJobs } from "./components/dialogs";
@@ -1056,7 +1056,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
-      h("div", { class: "bubble" }, m.text),
+      h("div", { class: "bubble" }, ...sentWords(p, m.text, [], `${p.id}:${m.id}`)),
       h(
         "div",
         { class: "working note" },

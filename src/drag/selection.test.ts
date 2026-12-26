@@ -199,6 +199,24 @@ it("keeps a public Chief share link in an asked-about message while hiding a key
   expect(parseContextBlock(contextBlock([msg], "Project “Yoke”"))).toEqual([{ ...msg, text: `Read ${link} with [REDACTED SECRET]` }]);
 });
 
+describe("the block of a selection sent to an agent", () => {
+  it("says the picture is attached, hides keys, reads back, and isn't an Ask window question", async () => {
+    const { isSelectionBlock, sentBlock } = await import("./selection");
+    const block = sentBlock([bead, { kind: "region", text: "key ghp_" + "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0iL" }], "Project “Yoke”, board view");
+    expect(block.split("\n").slice(0, 3)).toEqual([
+      "[Sent from a selection in Yoke]",
+      "Project “Yoke”, board view: the user dragged a box over part of the Yoke window and sent you what it covers. The picture of it is attached to the message.",
+      "Each line below is one element under the box, as Yoke describes it:",
+    ]);
+    expect(parseContextBlock(block)).toEqual([bead, { kind: "region", text: "key [REDACTED SECRET]" }]);
+    expect(isSelectionBlock(block)).toBe(false);
+  });
+  it("points to the picture when nothing under the box has a description", async () => {
+    const { sentBlock } = await import("./selection");
+    expect(sentBlock([], "Settings")).toContain("Nothing under the box has a description: go by the picture.");
+  });
+});
+
 describe("isSelectionBlock", () => {
   it("knows a drag's block, a screenshot's too, and nothing else", async () => {
     const { contextBlock, isSelectionBlock } = await import("./selection");

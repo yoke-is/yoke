@@ -126,7 +126,23 @@ export function selectionFor(items: YokeContext[], text: string): YokeContext[] 
 }
 
 const OPEN = "[Selected in Yoke]";
+/** Opens the block of a selection sent to an agent, which the chat shows like any message. */
+const OPEN_SENT = "[Sent from a selection in Yoke]";
 const CLOSE = "[End of selection]";
+
+/** The block for a selection sent to an agent with its picture: as [`contextBlock`], but not a question. */
+export function sentBlock(items: YokeContext[], where: string): string {
+  return [
+    OPEN_SENT,
+    `${redactSecrets(where)}: the user dragged a box over part of the Yoke window and sent you what it covers. The picture of it is attached to the message.`,
+    items.length ? "Each line below is one element under the box, as Yoke describes it:" : "Nothing under the box has a description: go by the picture.",
+    ...items.map(line),
+    CLOSE,
+  ].join("\n");
+}
+
+/** One element as a line of JSON, with anything that looks like a secret hidden. */
+const line = (c: YokeContext) => JSON.stringify(c, (_key, value) => typeof value === "string" ? redactSecrets(value) : value);
 
 /**
  * The block sent ahead of the message: a line saying what it is, then one JSON
@@ -141,7 +157,7 @@ export function contextBlock(items: YokeContext[], where: string, source: "selec
     source === "screenshot"
       ? "The line below identifies the original attachment:"
       : "Each line below is one element under the box, as Yoke describes it (no screenshot):",
-    ...items.map((c) => JSON.stringify(c, (_key, value) => typeof value === "string" ? redactSecrets(value) : value)),
+    ...items.map(line),
     CLOSE,
   ].join("\n");
 }
@@ -155,7 +171,7 @@ export function isSelectionBlock(context: string | undefined | null): boolean {
 export function parseContextBlock(block: string | undefined | null): YokeContext[] {
   if (!block) return [];
   const lines = block.split("\n");
-  if (lines[0] !== OPEN) return [];
+  if (lines[0] !== OPEN && lines[0] !== OPEN_SENT) return [];
   const out: YokeContext[] = [];
   for (const l of lines) {
     if (!l.startsWith("{")) continue;

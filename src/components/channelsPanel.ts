@@ -3,6 +3,7 @@
 // them (`GuestView.channels`), and can't change them, only join and leave the public ones.
 import { listen } from "@tauri-apps/api/event";
 import { call, render, state, type GuestView } from "../app";
+import { showsMessage } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, joinedIn, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
@@ -348,8 +349,8 @@ export function readableTurns<T extends { id: string }>(project: string, turns: 
 /** The channel message `key` (a message id, or a reply's `id#n`) is in, reading the channels first
  *  when they weren't yet; null when they can't be read, or its channel is gone. */
 export async function channelOfMessage(project: string, key: string): Promise<string | null> {
-  if (!views.has(project)) await loadChannels(project);
-  const view = views.get(project);
+  if (!known(project)) await loadChannels(project);
+  const view = known(project);
   const id = key.split("#")[0];
   if (!view || (view.placed[id] && channelGone(project, view.placed[id]))) return null;
   return channelOf({ id }, view);
@@ -642,14 +643,14 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   plus.title = "Add a channel";
   plus.setAttribute("aria-label", "Add a channel");
   plus.setAttribute("aria-expanded", String(open));
-  return h("nav", { class: "channels", "aria-label": "Channels" },
+  return showsMessage(h("nav", { class: "channels", "aria-label": "Channels" },
     threadsRow(p.id, listed, unreadThreads),
     dmSection(p.id),
     h("div", { class: "channels-head" }, h("span", {}, "Channels"), invited ? null : plus),
     h("ul", {}, ...rows),
     form,
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
-  );
+  ), p.id);
 }
 
 /** Above everything, the way to the threads the person is in, in every channel. */

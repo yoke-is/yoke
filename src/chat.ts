@@ -1039,6 +1039,12 @@ export function sendToLead(p: Project, text: string, context?: string, channel: 
   return sendTo(p, p.id, text, context, undefined, false, [], false, channel);
 }
 
+/** Send to the agent `cook` of `p`, or its Concierge itself without one, whoever else the words name: in
+ *  `channel`, or General. `message` is its id, which a retry of the same press reuses. */
+export function sendToAgent(p: Project, cook: string | undefined, text: string, context: string, channel: string | false, message: string): Promise<boolean> {
+  return sendTo(p, p.id, text, context, cook ?? "sous", false, [], false, channel, message);
+}
+
 async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = [], unwatched = false, inChannel: SaidIn = true, message?: string): Promise<boolean> {
   chat.sendError.delete(p.id);
   const channel = channelFor(p, inChannel);

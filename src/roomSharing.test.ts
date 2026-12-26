@@ -7,7 +7,7 @@ vi.mock("./app", () => app);
 const events = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
-vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
+vi.mock("./context", () => ({ controlContext: vi.fn(), showsMessage: (el: HTMLElement) => el, withContext: (el: HTMLElement) => el }));
 vi.mock("./signin", () => ({
   signedIn: (_purpose: string, action: () => void) => action(),
   signInAgain: (e: unknown) => (e as { kind?: string })?.kind === "auth",

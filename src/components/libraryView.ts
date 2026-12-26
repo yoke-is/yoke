@@ -5,6 +5,7 @@ import "../library.css";
 import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, Link, MessageSquarePlus, Mic, Pencil, Search, Square, Trash2, Upload } from "lucide";
 import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
+import { showsMessage } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
@@ -1103,7 +1104,7 @@ export function libraryView(p: Project): HTMLElement {
   ];
   const missing = focused?.project === p.id && Array.isArray(s.items) && !s.items.some((i) => i.id === focused!.item);
   if (missing) status.push(h("p", { class: "lib-status", role: "status" }, "That item isn't in this Library: it was removed, or belongs to another project."));
-  const main = h(
+  const main = showsMessage(h(
     "main",
     { class: "library", "aria-label": "Library" },
     h(
@@ -1119,7 +1120,7 @@ export function libraryView(p: Project): HTMLElement {
     ...status,
     libraryViews(views),
     body,
-  );
+  ), p.id);
   main.addEventListener("dragover", (ev) => {
     if (may.add && ev.dataTransfer?.types.includes("Files")) ev.preventDefault();
   });
