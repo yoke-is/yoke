@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [] } }));
 it("reveals and focuses a requested section after the initial settings load rebuilds its controls", async () => {
   const { settingsView, closeSettings, focusSettingsSection } = await import("./settings");
@@ -50,4 +50,46 @@ it("keeps the real Settings editors open after a save redraw", async () => {
     for (const name of ["Definitions", "Instructions", "Paths"])
       expect([...el.querySelectorAll("details")].find(d => d.querySelector("summary")?.textContent === name)?.open).toBe(true);
   } finally { closeSettings(); el.remove(); }
+});
+
+describe("the Macs section", () => {
+  const open = async () => {
+    const { settingsView, closeSettings, focusSettingsSection } = await import("./settings");
+    closeSettings();
+    const call = vi.fn(async (cmd: string) => cmd === "get_settings"
+      ? { bots: { aliases: {} }, tools: {}, guidelines: "", instructions: "" }
+      : cmd === "machine_state" ? { available: false, machines: [] }
+      : cmd === "accounts_list" || cmd === "kitchens_overview" || cmd === "node_macs" ? [] : null) as never;
+    const el = settingsView(call); document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelector("#settings-macs")).not.toBeNull());
+    return { el, focusSettingsSection, close: () => { closeSettings(); el.remove(); } };
+  };
+
+  it("is one entry in the index, with a part for each thing it does", async () => {
+    const { el, close } = await open();
+    try {
+      const index = [...el.querySelectorAll(".settings-nav button")].map((b) => b.textContent);
+      expect(index.filter((name) => /\bMacs\b/.test(name!))).toEqual(["Macs"]);
+      expect([...el.querySelectorAll("#settings-macs > section > h3")].map((part) => part.textContent)).toEqual([
+        "Agents and room on each Mac", "Paired with your account", "Other Macs that run agents",
+      ]);
+    } finally { close(); }
+  });
+
+  it.each([
+    ["Your Macs", "section.fleet"],
+    ["Paired Macs", "section.your-macs-section"],
+    ["Other Macs that run agents", "section.macs-section"],
+    ["Macs", "#settings-macs"],
+  ])("opens at the right part from the name %s", async (name, place) => {
+    const { el, focusSettingsSection, close } = await open();
+    const scrolled: Element[] = [];
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { scrolled.push(this); });
+    try {
+      focusSettingsSection(name);
+      await vi.waitFor(() => expect(scrolled.at(-1)).toBe(el.querySelector(place)));
+      expect(el.querySelector(place)!.contains(document.activeElement)).toBe(true);
+      expect(el.querySelector('.settings-nav [aria-current="location"]')?.textContent).toBe("Macs");
+    } finally { scroll.mockRestore(); close(); }
+  });
 });

@@ -1,6 +1,6 @@
 # Available agent room
 
-Settings → Your Macs shows each Mac's room for more agents. That room is the headroom estimate below, capped by the Mac's capacity minus the agents it already runs, so a Mac never reads more room than it has places left. Nothing here hires, retires, pauses or schedules agents.
+Settings → Macs, under Agents and room on each Mac, shows each Mac's room for more agents. That room is the headroom estimate below, capped by the Mac's capacity minus the agents it already runs, so a Mac never reads more room than it has places left. Nothing here hires, retires, pauses or schedules agents.
 
 The host-only `capacity_estimate` command measures this Mac and each distinct host in saved projects. It returns `{ agents, capacity, complete, hosts: [{ host, agents, capacity }] }`: `agents` is the uncapped headroom estimate and `capacity` is how many agents the Mac can run at once. A host with no usable measurement has `null` for both; `complete: false` means the totals cover only measured hosts. Remote measurements use the existing SSH bridge and a 10-second command timeout. No hostnames or shell commands come from the request. Stop refuses new measurements, including remote connections. Hosts are distinct by saved SSH name; aliases for the same physical Mac can overcount, so use one saved name per Mac.
 

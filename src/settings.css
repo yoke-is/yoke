@@ -26,7 +26,8 @@
 }
 .settings .settings-nav button[aria-current] { background: var(--side); color: var(--ink); font-weight: 600; }
 .settings-content { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-.settings-content > section { scroll-margin-top: 16px; }
+.settings-content > section, .settings-macs > section { scroll-margin-top: 16px; }
+.settings-macs > section > h3 { font-size: 13.5px; margin: 14px 0 4px; }
 .settings-search-highlight { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 @media (max-width: 700px) {
   .settings-layout { grid-template-columns: 126px minmax(0, 1fr); gap: 14px; }
@@ -129,6 +130,6 @@
 .settings .knightwatch-mode { flex-direction: row; align-items: center; justify-content: space-between; max-width: 28em; }
 .fleet-macs { list-style: none; margin: 8px 0 0; padding: 0; }
 .fleet-mac { margin: 0 0 12px; }
-.fleet-mac h3 { margin: 0 0 2px; font-size: 13px; }
+.fleet-mac h4 { margin: 0 0 2px; font-size: 13px; }
 .settings .fleet-mac p { margin: 0; }
 .fleet-claims { margin: 2px 0 0; padding-left: 18px; font-size: 12.5px; }

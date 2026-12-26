@@ -1,4 +1,4 @@
-// Headless check of Settings' Paired Macs in the mock: the person's Macs on Yoke's server, online or
+// Headless check of Settings → Macs, paired with your account, in the mock: the person's Macs on Yoke's server, online or
 // last seen, Pair this Mac followed to its row, and Unpair back; then a list that can't be read.
 //   python3 scripts/check-ui.py -- node dev/settingsYourMacs.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
@@ -26,9 +26,19 @@ try {
   assert.deepEqual(await rows(section).allTextContents(), ['StudioOnline', 'MacBook AirLast seen 3 h ago']);
   assert.equal(await section.locator('.your-macs-unpair').count(), 0, 'no Unpair for another Mac');
   const sections = await page.locator('section > h2').allTextContents();
-  assert.ok(sections.includes('Paired Macs'));
+  assert.deepEqual(sections.filter((name) => /Macs/.test(name)), ['Macs'], 'one section about Macs');
+  assert.deepEqual(await page.locator('.settings-macs > section > h3').allTextContents(), ['Agents and room on each Mac', 'Paired with your account', 'Other Macs that run agents']);
   assert.deepEqual(sections.filter((name, i) => sections.indexOf(name) !== i), [], 'no two sections share a name');
   await page.screenshot({ path: `${out}/your-macs-1-list.png` });
+  // A link to a name one of these parts had as a section still opens at that part.
+  for (const [name, part] of [['Your Macs', '.fleet'], ['Macs', '.settings-macs'], ['Paired Macs', '.your-macs-section']]) {
+    await page.evaluate((detail) => window.dispatchEvent(new CustomEvent('yoke:open-settings', { detail })), name);
+    await page.waitForFunction((selector) => ((top) => top >= 0 && top < 160)(document.querySelector(selector).getBoundingClientRect().top)
+      && document.querySelector(selector).contains(document.activeElement), part, { timeout: 5000 })
+      .catch(() => assert.fail(`Settings → ${name} opens at ${part}`));
+    assert.equal(await page.locator('.settings-nav [aria-current="location"]').textContent(), 'Macs');
+    await page.screenshot({ path: `${out}/macs-link-${name.toLowerCase().replaceAll(' ', '-')}.png` });
+  }
 
   await section.locator('.your-macs-pair').click();
   await section.locator('.your-macs-pair', { hasText: 'Confirm with Touch ID or your password' }).waitFor();

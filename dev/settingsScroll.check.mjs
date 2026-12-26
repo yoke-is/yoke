@@ -30,13 +30,12 @@ try {
   await setup.getByRole('button', { name: /^Sign in to Codex (on|for) / }).click();
   await setup.locator('.worker-code').waitFor();
 
-  // Bring the sign-in step into view, as someone reading it while setup waits would. Settings ends
-  // soon after it, so the view stops at the page's end, with the step and the next section's
-  // heading in it. A line that comes and goes above the heading moves it; one that shrinks the page
-  // there can't (the view is held at the end), so the setup's own height is read too.
+  // Bring the sign-in step into view, as someone reading it while setup waits would, and follow the
+  // next section's heading, below it: a line that comes and goes above the heading moves it. The
+  // setup's own height is read too, for a line below the step that changes size.
   const step = setup.locator('.worker-signin');
   await step.evaluate((el) => el.scrollIntoView({ block: 'start' }));
-  const marks = page.locator('section.macs-section ~ section h2').first();
+  const marks = page.locator('.settings-macs ~ section h2').first();
   const tops = [];
   const heights = [];
   for (let i = 0; i < 100; i++) {

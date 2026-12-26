@@ -13,6 +13,13 @@ describe("settingsPlaces", () => {
     ]);
   });
 
+  it("still finds the names the Macs section's parts had as sections", () => {
+    expect(settingsPlaces("See Settings → Your Macs, Settings → Paired Macs or Settings → Macs.")).toEqual([
+      "See ", { label: "Settings → Your Macs", section: "Your Macs" }, ", ", { label: "Settings → Paired Macs", section: "Paired Macs" },
+      " or ", { label: "Settings → Macs", section: "Macs" }, ".",
+    ]);
+  });
+
   it("leaves macOS's System Settings, another product's settings and plain text alone", () => {
     expect(settingsPlaces("Allow it in System Settings → Privacy & Security.")).toEqual(["Allow it in System Settings → Privacy & Security."]);
     expect(settingsPlaces("Open memory-stack.com and choose Settings → API Keys.")).toEqual(["Open memory-stack.com and choose Settings → API Keys."]);
