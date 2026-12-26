@@ -584,6 +584,16 @@ const listedUnread = (p: Project, { root, sum }: MyThread) =>
 const THREADS_PAGE = 50;
 /** `drawn`: the threads listed since it was opened, which stay however far down they are. */
 let list: { project: string; main: HTMLElement; box: HTMLElement; el: HTMLElement; drawn: Set<string> } | null = null;
+/** The threads the next draw of a project's list shows besides its first page (see `drawThreads`). */
+let relist: { project: string; ids: ReadonlySet<string> } | null = null;
+
+/** The threads listed in `project` since its list was opened. */
+export const threadsDrawn = (project: string): ReadonlySet<string> | null => (list?.project === project ? list.drawn : null);
+
+/** List `ids` in `project` again, for going back to a list that showed them. */
+export function drawThreads(project: string, ids: ReadonlySet<string>) {
+  relist = { project, ids };
+}
 
 /** The threads the viewer is in, in every channel, in place of the channel: each opens beside them. */
 export function threadsView(p: Project): HTMLElement {
@@ -594,6 +604,8 @@ export function threadsView(p: Project): HTMLElement {
   const { main, box, el } = list;
   const now = list;
   if (!main.isConnected) now.drawn = new Set();
+  if (relist?.project === p.id) for (const id of relist.ids) now.drawn.add(id);
+  relist = null;
   const all = myThreads(p);
   const answerIds = new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));

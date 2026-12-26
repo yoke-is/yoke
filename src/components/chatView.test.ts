@@ -1028,3 +1028,36 @@ describe("a question asked about a selection", () => {
     expect(chatView(p as never).querySelector(".chat-start h2")?.textContent).toBe("Ask the Concierge for something");
   });
 });
+
+describe("the Threads list past its first 50", () => {
+  it("lists what it had when gone back to, and one page when opened afresh", async () => {
+    const { chat } = await import("../chat");
+    const { drawThreads, threadsDrawn, threadsView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", Array.from({ length: 120 }, (_, i) => [
+      { type: "sent" as const, id: `s${i}`, at: 1 + i, text: `Question ${i}`, to: "p", label: "Concierge" },
+      { type: "reply" as const, id: `s${i}`, at: 1000 + i, file: `f${i}`, seq: 1, is_final: true, text: `Answer ${i}` },
+    ]).flat());
+    const listed = () => threadsView(p as never).querySelectorAll(".threads-item").length;
+    const open = () => { document.body.replaceChildren(threadsView(p as never)); return listed(); };
+    expect(open()).toBe(50);
+    document.querySelector<HTMLButtonElement>(".threads-more")!.click();
+    expect(listed()).toBe(100);
+    const left = new Set(threadsDrawn("p"));
+    document.body.replaceChildren();
+
+    drawThreads("p", left);
+    expect(open()).toBe(100);
+    document.body.replaceChildren();
+    expect(open()).toBe(50);
+    // Going back can draw the list once before it is asked for what it had.
+    drawThreads("p", left);
+    expect(listed()).toBe(100);
+    document.body.replaceChildren();
+    // Asked for in one project, it isn't another's.
+    drawThreads("q", left);
+    expect(open()).toBe(50);
+    document.body.replaceChildren();
+  });
+});
