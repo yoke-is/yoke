@@ -96,7 +96,7 @@ export function deviceAskRows(
         h("b", {}, `${name} wants this project on a new device`),
         h("span", { class: "share-person-role" }, r.device ? `${r.device} · ${at}` : at)),
       r.matched
-        ? h("p", { class: "device-ask-matched", role: "status" }, `Code matches. Tell ${name} so they can press “The host sees this code”, then press Admit.`)
+        ? h("p", { class: "device-ask-matched", role: "status" }, `Code matches. Tell ${name} so they can press “The owner sees this code”, then press Admit.`)
         : h("p", { class: "muted" }, `Call ${name} or ask in person for the code on that device, and type it here.`),
       h("div", { class: "device-ask-do" }, r.matched ? null : code, admit),
       error ? h("p", { class: "device-ask-error", role: "alert" }, error) : null,
@@ -117,15 +117,15 @@ export function deviceNotice(v: DeviceView, calls: { ask(): Promise<void>; confi
   type Said = [say: (Node | string | null)[], ...controls: HTMLElement[]];
   const steps: Record<DeviceView["step"], () => Said> = {
     needed: () =>
-      [["The host needs to confirm this Mac before you can read new messages or send any."], act("Ask the host", calls.ask, "btn primary")],
+      [["The owner needs to confirm this Mac before you can read new messages or send any."], act("Ask the owner", calls.ask, "btn primary")],
     asked: () =>
-      [["Asked the host's Mac. A code shows here when it answers, which it does while Yoke is open there."], again()],
+      [["Asked the owner's Mac. A code shows here when it answers, which it does while Yoke is open there."], again()],
     code: () =>
-      [["Read this code to the host by call or in person: ", code, ". Press the button only once they say their Yoke shows “Code matches”."],
-        act("The host sees this code", calls.confirm, "btn primary"), again()],
+      [["Read this code to the owner by call or in person: ", code, ". Press the button only once they say their Yoke shows “Code matches”."],
+        act("The owner sees this code", calls.confirm, "btn primary"), again()],
     confirmed: () =>
-      [["You confirmed ", code, ". New messages open here once the host presses Admit."], again()],
-    failed: () => [["Asking the host broke off."], again()],
+      [["You confirmed ", code, ". New messages open here once the owner presses Admit."], again()],
+    failed: () => [["Asking the owner broke off."], again()],
   };
   const [say, ...controls] = steps[v.step]();
   const error = errors.get(GUEST);

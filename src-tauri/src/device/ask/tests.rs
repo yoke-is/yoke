@@ -173,6 +173,27 @@ fn a_hand_over_the_relay_changed_or_made_is_refused_and_the_real_one_still_works
 }
 
 #[test]
+fn a_code_compared_for_something_else_takes_no_hand_over() {
+    let (mut h, me) = (host(), DeviceKey::random());
+    let (mut asking, code) = shown(&h, &me);
+    let body = h.body(&code, &me.public());
+    let keys = KeysFromHost::sign(&h.key, body);
+    asking.confirm();
+    let Some(Stage::Confirmed(compared)) = asking.stage else {
+        panic!("not confirmed");
+    };
+    assert!(keys.open(&me, &compared, ROOM, JANE).is_ok());
+    for other in ["", "yoke-link-device", &context(ROOM, "user_other")] {
+        let compared = Compared {
+            context: other.into(),
+            ..compared.clone()
+        };
+        let took = keys.open(&me, &compared, ROOM, JANE).map(|_| ());
+        assert_eq!(took, Err(NotTaken::NotCompared), "{other:?}");
+    }
+}
+
+#[test]
 fn each_part_the_host_signed_is_checked_again_under_its_own_key() {
     // The outer signature is the host's here, so only the parts' own checks are left.
     let (mut h, me) = (host(), DeviceKey::random());

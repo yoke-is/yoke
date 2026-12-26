@@ -107,11 +107,11 @@ it("shows the member the code only to read out, and confirms only on their press
   const calls = { ask: vi.fn(async () => {}), confirm: vi.fn(async () => {}) };
   const at = (v: DeviceView) => deviceNotice(v, calls, () => {});
   const labels = (el: HTMLElement) => [...el.querySelectorAll("button")].map((b) => b.textContent);
-  expect(labels(at({ step: "needed", code: null }))).toEqual(["Ask the host"]);
+  expect(labels(at({ step: "needed", code: null }))).toEqual(["Ask the owner"]);
   expect(labels(at({ step: "asked", code: null }))).toEqual(["Start over"]);
   const code = at({ step: "code", code: "012345" });
   expect(code.querySelector(".device-code")?.textContent).toBe("012 345");
-  expect(labels(code)).toEqual(["The host sees this code", "Start over"]);
+  expect(labels(code)).toEqual(["The owner sees this code", "Start over"]);
   expect(calls.confirm).not.toHaveBeenCalled();
   code.querySelector("button")!.click();
   expect(calls.confirm).toHaveBeenCalledTimes(1);

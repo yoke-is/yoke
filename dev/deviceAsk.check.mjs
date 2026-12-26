@@ -41,11 +41,11 @@ try {
 
     await open('mode=guest&devices');
     const notice = page.locator('.device-notice');
-    await notice.getByRole('button', { name: 'Ask the host' }).click();
+    await notice.getByRole('button', { name: 'Ask the owner' }).click();
     await notice.locator('.device-code', { hasText: '123 456' }).waitFor();
     await page.screenshot({ path: `${out}/${size}-3-code.png` });
-    await notice.getByRole('button', { name: 'The host sees this code' }).click();
-    await notice.getByText('once the host presses Admit').waitFor();
+    await notice.getByRole('button', { name: 'The owner sees this code' }).click();
+    await notice.getByText('once the owner presses Admit').waitFor();
     await page.screenshot({ path: `${out}/${size}-4-confirmed.png` });
     await page.evaluate(() => window.__deviceAdmitted());
     await notice.waitFor({ state: 'detached' });

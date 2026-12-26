@@ -542,9 +542,10 @@ impl HostRoom {
         self.save().map_err(|e| e.to_string())
     }
 
-    /// Send the relay the countersigned additions a key change released, for those devices to
-    /// read. What fails is tried again and doesn't hold up the change: a removal's can't wait.
-    fn send_additions(&mut self, members: &dyn Members) {
+    /// Send the relay the countersigned additions a key change or an Admit released, for those
+    /// devices to read. What fails is tried again and doesn't hold up the change: a removal's
+    /// can't wait.
+    pub(super) fn send_additions(&mut self, members: &dyn Members) {
         if self.room.unsent_additions.is_empty() {
             return;
         }

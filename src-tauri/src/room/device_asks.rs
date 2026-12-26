@@ -278,6 +278,7 @@ impl HostRoom {
         // Once more when the first round only let in the devices held up before this one.
         for _ in 0..2 {
             let released = self.add_device(&keys, id, now)?;
+            self.send_additions(members);
             self.hand_over(&keys, &released, members, frames)?;
             if !self.device_asks.waiting.iter().any(|w| w.commit == id) {
                 return Ok(());
@@ -318,7 +319,15 @@ impl HostRoom {
             .clone()
             .unwrap_or_else(|| crate::device::HostChains::new(&room.room));
         let path = self.path.clone();
+        let mut waited = chains.waiting_devices();
         let mut save = |c: &crate::device::HostChains| {
+            // What the Keychain now holds goes to the relay's chains too, as after a key change.
+            let still = c.waiting_devices();
+            for d in std::mem::replace(&mut waited, still.clone()) {
+                if !still.contains(&d) && !room.unsent_additions.contains(&d) {
+                    room.unsent_additions.push(d);
+                }
+            }
             room.chains = Some(c.clone());
             super::write_room(&path, &room).map_err(|e| e.to_string())
         };
@@ -339,6 +348,7 @@ impl HostRoom {
         // Kept whatever came of it: the change is in the file unless its save failed, when
         // `change` leaves the chains as they were.
         self.room.chains = Some(chains);
+        self.room.unsent_additions = room.unsent_additions;
         let released = done.map_err(|h| h.message().to_string())?;
         if let Step::Shown { added, .. } = &mut self.device_asks.waiting[i].step {
             *added = true;

@@ -185,7 +185,7 @@ impl GuestRoom {
             return Err(self.ended().into());
         }
         if !self.needs_device() {
-            return Err("This Mac doesn't need the host to confirm it.".into());
+            return Err("This Mac doesn't need the owner to confirm it.".into());
         }
         let key = self.device_key()?;
         let (asking, body) = Asking::start(&self.j.room, &self.j.member, &key, name);
@@ -194,7 +194,7 @@ impl GuestRoom {
         Ok(())
     }
 
-    /// The member pressed "The host sees this code": from here the host's hand-over is read.
+    /// The member pressed "The owner sees this code": from here the host's hand-over is read.
     pub fn host_sees_code(&mut self) -> Result<(), String> {
         let Some(a) = &mut self.device.asking else {
             return Err("There's no code on this Mac to confirm.".into());

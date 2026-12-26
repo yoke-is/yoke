@@ -270,6 +270,36 @@ fn a_keychain_that_cannot_be_written_holds_the_key_until_admit_is_pressed_again(
 }
 
 #[test]
+fn an_admitted_device_is_in_the_relays_chain_or_waits_to_be_sent() {
+    let mut w = world();
+    let me = DeviceKey::random();
+    let theirs = vec![(ANN.to_string(), me.id())];
+    let asking = w.ask(ANN, &me, "Mac");
+    let id = w.h.device_asks()[0].id.clone();
+    let code = asking.code().unwrap().to_string();
+    w.h.type_device_code(&id, &code, 1).unwrap();
+    w.kc.stuck(true);
+    w.admit(&id).unwrap_err();
+    assert!(
+        w.relay.chain.borrow().is_empty() && w.h.room.unsent_additions.is_empty(),
+        "not while the Keychain hasn't its number"
+    );
+    w.kc.stuck(false);
+    // A relay that can't take it doesn't hold up the key.
+    w.relay.no_chain.set(true);
+    assert_eq!(w.admit(&id).unwrap().len(), 1);
+    let back = HostRoom::load(w.dir.path(), "P").unwrap().unwrap();
+    assert_eq!(back.room.unsent_additions, theirs, "kept over a restart");
+    w.relay.no_chain.set(false);
+    w.h.on_frame(hello(), &FakeSous::default(), &w.relay);
+    let sent: Vec<_> = (w.relay.chain.borrow().iter())
+        .filter_map(|c| c.body.added())
+        .collect();
+    assert_eq!(sent, theirs);
+    assert!(w.h.room.unsent_additions.is_empty());
+}
+
+#[test]
 fn one_admit_sends_every_key_it_lets_through_and_its_own() {
     let mut w = world();
     let (ann, bo) = (DeviceKey::random(), DeviceKey::random());

@@ -5,7 +5,7 @@
 //! frames. The host types the code the member reads out to them; only then does the host's app
 //! trust the device and sign it a [`KeysFromHost`]: the countersignature that adds the device to
 //! the member's chain, the announcement of the room's current epoch, and that epoch's key wrapped
-//! to the device. The device opens one only after its member pressed "The host sees this code",
+//! to the device. The device opens one only after its member pressed "The owner sees this code",
 //! and only when the key that code covered signed it, so neither a relay nor anyone it answers as
 //! can hand the device a key or a host key to pin.
 
@@ -174,7 +174,8 @@ impl KeysFromHost {
         member: &str,
     ) -> Result<Seat, NotTaken> {
         let b = &self.body;
-        let ours = compared.new == me.public()
+        let ours = compared.context == context(room, member)
+            && compared.new == me.public()
             && b.device == compared.new
             && b.host == compared.other
             && b.code == compared.code
@@ -208,7 +209,7 @@ enum Stage {
     Asked(Newcomer),
     /// The code is on this screen.
     Shown(Shown),
-    /// The member pressed "The host sees this code".
+    /// The member pressed "The owner sees this code".
     Confirmed(Compared),
 }
 
@@ -292,7 +293,7 @@ impl Asking {
         self.stage.is_none()
     }
 
-    /// The member pressed "The host sees this code".
+    /// The member pressed "The owner sees this code".
     pub fn confirm(&mut self) {
         self.stage = match self.stage.take() {
             // The host's side counts mismatches (§4), so this one starts empty.
