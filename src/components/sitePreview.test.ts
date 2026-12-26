@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 import { open } from "@tauri-apps/plugin-dialog";
-import { checksNotice, previewSection, reloadPreview, sitePreview, unlistedSection, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
+import { checksNotice, noteDeployed, onPreviewChange, previewSection, reloadPreview, sitePreview, unlistedSection, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
 
 /** Pick `value` in the section's Access menu, as a person does. */
 function pick(view: HTMLElement, value: string): HTMLSelectElement {
@@ -142,6 +142,8 @@ it("deploys once, shows the new address, and shows the relay's reason when refus
   sitePreview(p);
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("site_deploy_state", { id: "site-one" }));
   await vi.waitFor(() => expect(sitePreview(p)).not.toBeNull());
+  const changed: string[] = [];
+  onTestFinished(onPreviewChange((id) => changed.push(id)));
   const btn = sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!;
   btn.click(); btn.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-2.yoke-is.workers.dev"));
@@ -153,6 +155,7 @@ it("deploys once, shows the new address, and shows the relay's reason when refus
   vi.mocked(call).mockRejectedValue({ kind: "stopped", message: "Everything is stopped. Resume to deploy a preview." });
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume to deploy a preview."));
+  expect(changed, "told after each deploy: published, refused and failed").toEqual(["site-one", "site-one", "site-one"]);
 });
 it("after a deploy, says what the next one sends from the fresh read, not the first", async () => {
   const p = { id: "site-plan" } as Project;
@@ -356,6 +359,8 @@ it("keeps the picked name and folder after a refusal and shows the product after
       pack: { state: "none", price_credits: 5, paid_until: null }, products: deployed ? [named] : [],
     };
   });
+  const changed: string[] = [];
+  onTestFinished(onPreviewChange((id) => changed.push(id)));
   const go = () => sitePreview(p)?.querySelector<HTMLButtonElement>(".deploy-add-product");
   const form = () => sitePreview(p)?.querySelector<HTMLFormElement>(".deploy-product-form");
   await vi.waitFor(() => expect(go()).toBeTruthy());
@@ -376,6 +381,7 @@ it("keeps the picked name and folder after a refusal and shows the product after
   form()!.dispatchEvent(new Event("submit", { cancelable: true }));
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector('section[aria-label="Metrics"] .deploy-live')?.getAttribute("href")).toBe("https://named.example.test"));
   expect(form()).toBeNull();
+  expect(changed, "told after the refused try and the one that published").toEqual([p.id, p.id]);
 });
 
 it.each([["down", false], ["down", true], ["paused", false], ["paused", true]] as const)("stops calling a preview %s once it is deployed again (read after it fails: %s)", async (state, fails) => {
@@ -507,6 +513,8 @@ it("shows a preview the relay has up but this Mac never logged, and takes it dow
     }
     return null;
   });
+  const changed: string[] = [];
+  onTestFinished(onPreviewChange((id) => changed.push(id)));
   const section = () => sitePreview(p)?.querySelector<HTMLElement>(".deploy-unlisted");
   await vi.waitFor(() => expect(section()).toBeTruthy());
   expect(section()!.getAttribute("aria-label")).toBe("Product missing from this Mac: ydp-lost.example.test");
@@ -522,6 +530,7 @@ it("shows a preview the relay has up but this Mac never logged, and takes it dow
   section()!.querySelector<HTMLButtonElement>(".deploy-take-down")!.click();
   await vi.waitFor(() => expect(section()).toBeNull());
   expect(call).toHaveBeenCalledWith("site_take_down", { id: lost.id, unlisted: true });
+  expect(changed, "told after each try").toEqual([lost.id, lost.id, lost.id]);
 });
 
 it("tells the owner how to keep their project's own preview when it went missing", () => {
@@ -534,6 +543,40 @@ it("tells the owner how to keep their project's own preview when it went missing
   expect(button({ busy: true }).disabled).toBe(true);
   expect(button(undefined, true).disabled, "while the project deploys").toBe(true);
   expect(button().disabled).toBe(false);
+});
+
+it("shows a deploy made from an epic's panel once the tab is drawn again", async () => {
+  const p = { id: "epic-deployed", name: "Yoke", folder: "/code/yoke" } as Project;
+  const url = "https://ydp-epic.example.test";
+  let live = false;
+  vi.mocked(call).mockImplementation(async () => ({ local: true, site: "dist", live: live ? url : null, access: "permissioned", pack: { state: live ? "live" : "none", price_credits: 5, paid_until: null } }));
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")?.textContent).toBe("Deploy preview"));
+  live = true;
+  noteDeployed(p.id);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-live")?.getAttribute("href")).toBe(url));
+  expect(sitePreview(p)?.querySelector(".deploy-site")?.textContent).toBe("Deploy again");
+});
+
+it("shows an outside deploy even when the tab's read was already on its way", async () => {
+  const p = { id: "epic-deployed-mid-read", name: "Yoke", folder: "/code/yoke" } as Project;
+  const url = "https://ydp-epic-mid.example.test";
+  const before = { local: true, site: "dist", live: null, access: "permissioned", pack: { state: "none", price_credits: 5, paid_until: null } };
+  let first!: (v: unknown) => void;
+  let reads = 0;
+  vi.mocked(call).mockImplementation(async () => {
+    reads += 1;
+    if (reads === 1) return before;
+    if (reads === 2) return new Promise((resolve) => { first = resolve; });
+    return { ...before, live: url, pack: { state: "live", price_credits: 5, paid_until: null } };
+  });
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")?.textContent).toBe("Deploy preview"));
+  // Refresh starts a read that answers only after the deploy below.
+  reloadPreview(p);
+  await vi.waitFor(() => expect(reads).toBe(2));
+  noteDeployed(p.id);
+  await vi.waitFor(() => expect(reads).toBe(3));
+  first(before);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-live")?.getAttribute("href")).toBe(url));
 });
 
 it("says what a picked product folder deploys, a Worker's build included, and only for the folder picked last", async () => {

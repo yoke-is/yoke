@@ -4,7 +4,7 @@ import { state, type GuestView } from "../app";
 import { chat } from "../chat";
 import { h } from "../dom";
 import type { Project } from "../logic";
-import { isGuestIn, shutOut } from "../role";
+import { isGuestIn, joinedIn, shutOut } from "../role";
 
 /** Whether this guest joined the project but isn't let in yet. */
 function waitsForAdmit(v: GuestView): boolean {
@@ -13,15 +13,15 @@ function waitsForAdmit(v: GuestView): boolean {
 
 /** Whether a joined project's first data can still arrive: this guest is let in, and both ends are connected. */
 export function onItsWay(p: Project): boolean {
-  const v = state.joined;
-  return !!v && isGuestIn(p.id) && v.room === p.id && v.admitted && !shutOut(v) && !v.problem && v.connected && v.host_online;
+  const v = joinedIn(p.id);
+  return !!v && isGuestIn(p.id) && v.admitted && !shutOut(v) && !v.problem && v.connected && v.host_online;
 }
 
 /** In place of a joined project's empty view: that this guest waits to be let in, or, in the chat of
  *  one let in, that nothing has come from the project yet. Null once there is anything to show. */
 export function waitingRoom(p: Project, where: "chat" | "board" | "library"): HTMLElement | null {
-  const v = state.joined;
-  if (!v || !isGuestIn(p.id) || v.room !== p.id || chat.threads.get(p.id)?.length) return null;
+  const v = joinedIn(p.id);
+  if (!v || !isGuestIn(p.id) || chat.threads.get(p.id)?.length) return null;
   if (waitsForAdmit(v)) {
     const writes = where === "chat" && v.access !== "viewer";
     return h("div", { class: "chat-start", role: "status" },
