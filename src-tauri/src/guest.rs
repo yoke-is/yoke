@@ -13725,11 +13725,14 @@ pub(crate) mod tests {
         assert_eq!(waits(&sous.events.borrow()), "m1");
         let (out, ok) = h.approve("m1", &id, &sous);
         ok.unwrap();
-        let [Ack::Sent { message }] = &crate::room::tests::acks(&h, &out)[..] else {
-            panic!("not sent");
-        };
+        let ack = out.iter().find(|f| f.kind == "ack").unwrap();
+        let opened = g
+            .key
+            .open(Sender::Host, "ack", ROOM, ack.body.as_deref().unwrap());
+        let ack: serde_json::Value = serde_json::from_slice(&opened.unwrap().1).unwrap();
+        let message = ack["ack"]["message"].as_str().expect("sent").to_string();
         sous.events.borrow_mut().push(Event::Delivery {
-            id: message.clone(),
+            id: message,
             at: 3,
             attempt: 1,
             state: crate::chat::Delivered::Queued,
