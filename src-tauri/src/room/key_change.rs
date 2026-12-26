@@ -328,7 +328,7 @@ impl HostRoom {
     /// The host's Try again, once the Keychain can be written: what waited for it counts from here
     /// on. The devices' countersignatures go to the relay with the next `retry_key_change`, which
     /// leaves out whoever was removed or may have been taken out meanwhile. A key change under way
-    /// makes them a row (`add_missing_rows`); with none, they are missed until the next.
+    /// makes them a row (`add_missing_rows`); with none, the new ones are missed until the next.
     pub fn try_again(&mut self) -> Result<(), Halt> {
         // The file at a closed room's path may be another room's by now.
         let Some(keys) = self.host_keys.clone().filter(|_| !self.closed) else {
@@ -339,13 +339,17 @@ impl HostRoom {
         let Some(mut chains) = room.chains.clone() else {
             return Ok(());
         };
-        let mut waited = chains.waiting_devices();
-        if room.key_change.is_none() {
-            let new = waited.iter().filter(|d| !self.room.key_missed.contains(d));
-            room.key_missed.extend(new.cloned());
+        // One trusted already, which the host admitted once more, has the key it was given then.
+        let had = chains.trusted_devices();
+        let had = |d: &(String, String)| had.iter().any(|(m, p)| *m == d.0 && p.id() == d.1);
+        for d in chains.waiting_devices() {
+            if room.key_change.is_none() && !had(&d) && !room.key_missed.contains(&d) {
+                room.key_missed.push(d.clone());
+            }
+            if !room.unsent_additions.contains(&d) {
+                room.unsent_additions.push(d);
+            }
         }
-        waited.retain(|d| !room.unsent_additions.contains(d));
-        room.unsent_additions.extend(waited);
         chains.try_again(&keys.numbers, |c| {
             room.chains = Some(c.clone());
             super::write_room(&self.path, &room).map_err(|e| e.to_string())

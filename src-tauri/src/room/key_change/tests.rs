@@ -2196,6 +2196,33 @@ fn a_device_released_with_no_key_change_under_way_is_missed_until_the_next() {
 }
 
 #[test]
+fn try_again_misses_a_waiting_device_once_and_none_that_has_the_key() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    let k = keys(&dev, &kc);
+    let mut chains = h.room.chains.clone().unwrap();
+    // Ann's Mac got its row, and the host admits it again; Bo's new Mac is admitted twice.
+    let ann = chains.members[ANN].devices.values().next().unwrap();
+    let (ann, bo) = (ann.public.clone(), DeviceKey::random());
+    kc.1.store(true, SeqCst);
+    for (id, public) in [(ANN, ann), (BO, bo.public()), (BO, bo.public())] {
+        let admit = |c: &mut crate::device::HostChains, host: &DeviceKey| {
+            c.admit_device(host, id, public, "A Mac", 5).unwrap()
+        };
+        chains
+            .change(&k.key, &k.numbers, |_| Ok(()), 5, admit)
+            .unwrap();
+    }
+    assert_eq!(chains.waiting().len(), 3);
+    h.room.chains = Some(chains);
+    kc.1.store(false, SeqCst);
+    h.try_again().unwrap();
+    assert_eq!(h.key_state().missed, [(BO.to_string(), bo.id())]);
+}
+
+#[test]
 fn try_again_in_a_room_that_ended_writes_nothing() {
     for moved in [true, false] {
         let d = tempfile::tempdir().unwrap();
@@ -2271,6 +2298,12 @@ fn a_room_whose_devices_have_their_own_keys_cant_be_moved() {
     h.room.relay = crate::relay::STAGING_RELAY.into();
     h.on_frame(hello(), &FakeSous::default(), &relay);
     assert_eq!(may_move(&h), Ok(HOST_ID.to_string()));
+    // Also when the Keychain can't be read, so there are no chains yet.
+    let locked = Kc::default();
+    *locked.0.lock().unwrap() = Some("not a map".into());
+    h.use_device_keys(keys(&Kc::default(), &locked), 1);
+    assert!(h.room.chains.is_none());
+    assert_eq!(may_move(&h), stays);
     h.use_device_keys(keys(&Kc::default(), &Kc::default()), 1);
     assert_eq!(may_move(&h), stays);
 }
