@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Bead } from "../boardLogic";
 
 const MSG = "01MADK2QG7A1B2C3D4E5F6G7H8";
@@ -58,6 +58,9 @@ beforeEach(() => {
   });
   list();
 });
+
+// Faking the clock again doesn't move back one a test has moved.
+afterEach(() => void vi.useRealTimers());
 
 const settle = () => new Promise((r) => setTimeout(r));
 const row = () => {
@@ -265,7 +268,33 @@ it.each(["Works", "Not yet"])("%s saved though bd was too slow to say so isn't p
   if (answer === "Not yet") expect(chat.tell.mock.calls[0][1]).toContain("Dan commented on t-1 “Blue button”:");
 });
 
-it("an Undo that closed the task though bd was too slow to say so is finished by trying again", async () => {
+it("an Undo whose close failed after the task was closed carries on", async () => {
+  await out();
+  await writeNote("It is still green");
+  fail = (w) => {
+    if (w.kind !== "close") return null;
+    Object.assign(task, { status: "closed", closed_at: new Date().toISOString(), close_reason: w.reason });
+    return refused;
+  };
+  await press("Undo");
+  expect(chat.tell).toHaveBeenCalledTimes(2);
+  expect(text()).toBe("The task is closed again. “Make the button blue”");
+});
+
+it("an Undo that was refused says so, and leaves a later close by someone else theirs", async () => {
+  await out();
+  await writeNote("It is still green");
+  fail = (w) => (w.kind === "close" ? refused : null);
+  await press("Undo");
+  expect(text()).toContain("That wasn't saved.");
+  fail = () => null;
+  Object.assign(task, { status: "closed", close_reason: "Not needed" });
+  await press("Undo");
+  expect(chat.tell).toHaveBeenCalledTimes(1);
+  expect(text()).toContain("Someone had already closed it.");
+});
+
+it("an Undo that closed the task though Yoke couldn't tell is finished by trying again", async () => {
   await out();
   await writeNote("It is still green");
   fail = (w) => {
@@ -273,9 +302,12 @@ it("an Undo that closed the task though bd was too slow to say so is finished by
     Object.assign(task, { status: "closed", closed_at: new Date().toISOString(), close_reason: w.reason });
     return slow;
   };
+  const real = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string, a: unknown) => { if (cmd === "bead_show" && task.status === "closed") throw slow; return real(cmd, a); });
   await press("Undo");
-  expect(text()).toContain("Yoke can't tell whether that was saved.");
+  expect(text()).toContain("Yoke can't tell whether the task was closed again.");
   expect(chat.tell).toHaveBeenCalledTimes(1);
+  app.call.mockImplementation(real);
   await press("Undo");
   expect(comments.at(-1)!.text).toContain("Took back “Not yet”.");
   expect(chat.tell).toHaveBeenCalledTimes(2);
