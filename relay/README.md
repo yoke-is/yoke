@@ -1335,8 +1335,10 @@ handler. An account already started keeps its balance. The grant is never renewe
 It goes once per mailbox, not per account: before the first entry the relay reads the
 person's verified addresses from Clerk and grants nothing when any of their mailboxes
 (lowercased, without a `+tag`, and without dots at Gmail) is marked as having had a
-grant, then marks them. Deleting an account whose ledger had the grant marks them too,
-so a new account with the same mailbox starts at zero. Each mark is a `CreditAccount`
+grant, then marks them. An account whose ledger had its grant before mailboxes were marked
+has them marked the next time it is used: at most one try an hour until one succeeds, and
+the request goes on whatever Clerk answers. Deleting an account whose ledger had the grant
+marks them too, so a new account with the same mailbox starts at zero. Each mark is a `CreditAccount`
 object named `signup-mailbox:` and the HMAC-SHA-256, in hex, of the mailbox under the
 Worker secret `SIGNUP_MAILBOX_KEY`, so a guessed address can't be matched to a record
 without that key. It stores no address, only the user id that claimed it, and is kept
@@ -1347,7 +1349,9 @@ an account whose ledger started with the grant keeps every claim its requests ma
 and one that started without it gives them back.
 
 While Clerk can't be read, or the person has no verified address, routes that would
-start the ledger refuse the request and decide nothing. Without `SIGNUP_MAILBOX_KEY`
+start the ledger refuse the request and decide nothing. Those tries are limited per person
+(`credits-start:<user>` on `ROOMS_RL`): past the limit `GET /api/credits` answers 429, and the
+other routes their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
 they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not
 set`; deleting an account then still goes ahead, keeping no mark for its mailboxes, and
 logs that too. Changing the key forgets

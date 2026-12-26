@@ -161,12 +161,97 @@ describe("the sign-up grant", () => {
     expect(await balance("user_grant_retry")).toBe(SIGNUP_UNITS);
   });
 
-  it("keeps an existing account's ledger as it was, without asking Clerk", async () => {
-    // An account from before the grant was counted per mailbox.
-    await env.CREDITS.get(env.CREDITS.idFromName("user_grant_old")).open(true);
-    addresses.user_grant_old = ["fay@example.test"];
+  // An account whose ledger had its grant before grants were counted per mailbox.
+  const older = (user: string) => env.CREDITS.get(env.CREDITS.idFromName(user)).open(true);
+
+  it("counts an older account's mailboxes the next time it is used, asking Clerk once, and leaves its ledger as it was", async () => {
+    await older("user_grant_old");
+    addresses.user_grant_old = ["fay@example.test", "fay@home.test"];
     expect(await balance("user_grant_old")).toBe(SIGNUP_UNITS);
+    const later = Date.now() + 61 * 60_000;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => later);
+    expect(await balance("user_grant_old")).toBe(SIGNUP_UNITS);
+    now.mockRestore();
+    expect(reads).toEqual(["user_grant_old"]);
+    for (const [user, address] of [["user_grant_old_tag", "fay+2@example.test"], ["user_grant_old_home", "Fay@home.test"]]) {
+      addresses[user] = [address];
+      expect(await balance(user)).toBe(0);
+    }
+  });
+
+  it("leaves an older account's mailbox with whoever was counted first", async () => {
+    addresses.user_grant_gwen = ["gwen@example.test"];
+    expect(await balance("user_grant_gwen")).toBe(SIGNUP_UNITS);
+    await older("user_grant_old_gwen");
+    addresses.user_grant_old_gwen = ["gwen+old@example.test"];
+    expect(await balance("user_grant_old_gwen")).toBe(SIGNUP_UNITS);
+    const mark = env.CREDITS.get(env.CREDITS.idFromName(await signupMarker(env, "gwen@example.test")));
+    expect(await mark.claimSignup("user_grant_gwen")).toBe(true);
+  });
+
+  it("doesn't count the mailboxes of an older account that had no grant", async () => {
+    await env.CREDITS.get(env.CREDITS.idFromName("user_grant_old_none")).open(false);
+    addresses.user_grant_old_none = ["hugo@example.test"];
+    expect(await balance("user_grant_old_none")).toBe(0);
     expect(reads).toEqual([]);
+  });
+
+  it("keeps an older account working while Clerk fails or knows no address, and counts its mailbox an hour later", async () => {
+    await older("user_grant_old_down");
+    addresses.user_grant_old_down = ["ines@example.test"];
+    const now = vi.spyOn(Date, "now");
+    const start = Date.now();
+    clerkUp = false;
+    expect(await balance("user_grant_old_down")).toBe(SIGNUP_UNITS);
+    clerkUp = true;
+    // Not on every request: the next try waits.
+    expect(await balance("user_grant_old_down")).toBe(SIGNUP_UNITS);
+    expect(reads).toEqual(["user_grant_old_down"]);
+    addresses.user_grant_old_down = [];
+    now.mockImplementation(() => start + 61 * 60_000);
+    expect(await balance("user_grant_old_down")).toBe(SIGNUP_UNITS);
+    addresses.user_grant_old_down = ["ines@example.test"];
+    now.mockImplementation(() => start + 122 * 60_000);
+    expect(await balance("user_grant_old_down")).toBe(SIGNUP_UNITS);
+    expect(reads.length).toBe(3);
+    now.mockRestore();
+    addresses.user_grant_old_down_again = ["ines+2@example.test"];
+    expect(await balance("user_grant_old_down_again")).toBe(0);
+  });
+
+  it("doesn't keep an older account waiting for a slow Clerk, and still counts its mailbox when Clerk answers", async () => {
+    await older("user_grant_old_slow");
+    addresses.user_grant_old_slow = ["jan@example.test"];
+    let release!: () => void;
+    holds.user_grant_old_slow = new Promise<void>((r) => { release = r; });
+    try {
+      expect(await balance("user_grant_old_slow")).toBe(SIGNUP_UNITS);
+    } finally {
+      release();
+    }
+    const old = env.CREDITS.get(env.CREDITS.idFromName("user_grant_old_slow"));
+    await vi.waitFor(async () => expect(await old.signupState()).toBe("settled"));
+    addresses.user_grant_old_slow_again = ["jan+2@example.test"];
+    expect(await balance("user_grant_old_slow_again")).toBe(0);
+  }, 4_000);
+
+  it("asks Clerk about an account that hasn't started only as often as the limit allows", async () => {
+    const keys: string[] = [];
+    let allow = true;
+    const limited = { ...env, ROOMS_RL: { limit: async ({ key }: { key: string }) => (keys.push(key), { success: allow }) } } as unknown as Env;
+    addresses.user_grant_limited = [];
+    expect(await balance("user_grant_limited", limited)).toBe(503);
+    allow = false;
+    expect(await balance("user_grant_limited", limited)).toBe(429);
+    expect(reads).toEqual(["user_grant_limited"]);
+    allow = true;
+    addresses.user_grant_limited = ["kai@example.test"];
+    expect(await balance("user_grant_limited", limited)).toBe(SIGNUP_UNITS);
+    // An account that has started isn't limited, nor counted.
+    allow = false;
+    expect(await balance("user_grant_limited", limited)).toBe(SIGNUP_UNITS);
+    expect(new Set(keys)).toEqual(new Set(["credits-start:user_grant_limited"]));
+    expect(keys.length).toBe(3);
   });
 
   it("is given back only by the account that claimed it", async () => {

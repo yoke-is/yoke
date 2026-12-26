@@ -4,5 +4,5 @@ import { env } from "cloudflare:test";
  * no earlier account used their mailbox, for tests of other things: the routes otherwise ask Clerk
  * for the person's addresses first. */
 export async function signedUp(user: string) {
-  await env.CREDITS.get(env.CREDITS.idFromName(user)).open(true);
+  await env.CREDITS.get(env.CREDITS.idFromName(user)).open(true, true);
 }
