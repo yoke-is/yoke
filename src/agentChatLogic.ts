@@ -66,7 +66,7 @@ export function agentPreview(e: AgentChat): string {
 }
 
 function oneLine(e: AgentChat): string {
-  const text = (b: Block): string => b.kind === "image" ? b.alt : b.kind === "code" ? b.text : b.kind === "p" ? inlineText(b.inline) : b.kind === "table" ? [b.header, ...b.rows].flat().map(inlineText).join(" ") : b.kind === "quote" ? b.blocks.map(text).join(" ") : b.items.map(inlineText).join(" ");
+  const text = (b: Block): string => b.kind === "image" ? b.alt : b.kind === "code" ? b.text : b.kind === "p" || b.kind === "heading" ? inlineText(b.inline) : b.kind === "table" ? [b.header, ...b.rows].flat().map(inlineText).join(" ") : b.kind === "quote" ? b.blocks.map(text).join(" ") : b.items.map(inlineText).join(" ");
   return parseMarkdown(stripMarkers(e.text)).map(text).join(" ").replace(/\s+/g, " ").trim();
 }
 

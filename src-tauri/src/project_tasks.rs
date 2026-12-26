@@ -109,6 +109,8 @@ pub(crate) const SIGN_IN_AGAIN: &str =
 /// One project on the relay at `relay`, asked with the signed-in person's token.
 pub struct Project {
     url: String,
+    /// The server `url` is on: the one the token is asked for.
+    relay: String,
     token: crate::relay::Token,
 }
 
@@ -116,6 +118,7 @@ impl Project {
     pub fn new(relay: &str, room: &str, token: crate::relay::Token) -> Project {
         Project {
             url: format!("{}/api/projects/{room}", relay.trim_end_matches('/')),
+            relay: relay.trim_end_matches('/').to_string(),
             token,
         }
     }
@@ -142,7 +145,7 @@ fn retried(status: u16) -> bool {
 
 impl Server for Project {
     fn person(&self) -> Option<String> {
-        crate::auth::sub_claim(&(self.token)().ok()?)
+        crate::auth::sub_claim(&(self.token)(&self.relay).ok()?)
     }
 
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
@@ -159,7 +162,7 @@ impl Server for Project {
         let mut tries = 0;
         loop {
             tries += 1;
-            let token = (self.token)().map_err(unasked)?;
+            let token = (self.token)(&self.relay).map_err(unasked)?;
             let request = agent
                 .request(method, &format!("{}{path}", self.url))
                 .set("Authorization", &format!("Bearer {token}"));
@@ -1079,9 +1082,11 @@ pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
     if !crate::relay::trusted(&saved.relay, &crate::relay::base()) {
         return Err(crate::rooms::UNTRUSTED.into());
     }
-    let token: crate::relay::Token =
-        std::sync::Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
-    Ok(Project::new(&saved.relay, &saved.room, token))
+    Ok(Project::new(
+        &saved.relay,
+        &saved.room,
+        crate::relay::clerk_token(),
+    ))
 }
 
 /// Saves `text` under `key` on the project server for `agent` (none for the person signed in), or
