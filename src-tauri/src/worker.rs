@@ -6101,7 +6101,7 @@ chmod 755 "$root/bin/$t""#,
         mac.move_tool("bd", "login-bin");
         mac.put(".local/bin/bd", "exit 1");
         assert_eq!(mac.install(), Some(0));
-        let probe = mac.run(include_str!("worker/probe.sh")).1;
+        let probe = mac.run(PROBE).1;
         assert!(probe.contains("bd=1\n"), "{probe}");
     }
     #[test]
