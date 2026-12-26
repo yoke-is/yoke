@@ -29,6 +29,9 @@ describe("what a command counts as", () => {
     expect(featureOf("site_deploy", { ok: true })).toBe("preview_deployed");
     expect(featureOf("accountable_set", { changed: false })).toBeNull();
     expect(featureOf("accountable_set", null)).toBe("task_changed");
+    // The role's live link, handed out again, has no count of who joined.
+    expect(featureOf("room_link", { role: "viewer", joined: null })).toBeNull();
+    expect(featureOf("room_link", { role: "viewer", joined: 0 })).toBe("person_invited");
     // A new link takes two of these: its address, then the item.
     expect(featureOf("item_share_create", { url: "https://yoke.is/s/x", sending: true })).toBeNull();
     expect(featureOf("item_share_create", { url: "https://yoke.is/s/x" })).toBe("item_link_made");
