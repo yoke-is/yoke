@@ -1361,7 +1361,8 @@ fn says(e: &crate::chat::Event) -> Option<&str> {
         | Event::Cancelled { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => None,
+        | Event::Delivery { .. }
+        | Event::Model { .. } => None,
         _ => message_of(e),
     }
 }
@@ -1385,6 +1386,7 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::Reaction { id, .. }
         | Event::AskedAgain { id, .. }
         | Event::Delivery { id, .. }
+        | Event::Model { id, .. }
         | Event::AgentChat { id, .. }
         | Event::Posted { id, .. } => Some(id),
     }

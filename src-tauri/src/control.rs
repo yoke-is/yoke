@@ -414,7 +414,8 @@ fn phone_event(e: &Event) -> Event {
         | Event::Cancelled { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => {}
+        | Event::Delivery { .. }
+        | Event::Model { .. } => {}
     }
     e
 }

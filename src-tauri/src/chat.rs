@@ -39,6 +39,7 @@ mod pickup;
 pub(crate) use pickup::phone_text;
 mod memory;
 mod reaction;
+mod reply_model;
 mod secret_link;
 pub use reaction::EMOJI as REACTIONS;
 pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
@@ -112,6 +113,7 @@ pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
             | Event::Reaction { .. }
             | Event::AskedAgain { .. }
             | Event::Delivery { .. }
+            | Event::Model { .. }
     ) || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
         || private_to_host(e)
 }
@@ -137,7 +139,8 @@ pub(crate) fn about_message(e: &Event) -> Option<&str> {
         | Event::Cancelled { id, .. }
         | Event::Interrupted { id, .. }
         | Event::AskedAgain { id, .. }
-        | Event::Delivery { id, .. } => Some(id),
+        | Event::Delivery { id, .. }
+        | Event::Model { id, .. } => Some(id),
         Event::AgentChat { reply_to, .. } => reply_to.as_deref(),
         Event::Posted { file, .. } => send_note_about(file),
         // `message|id`, `reply|id|file` or `posted|id`.
@@ -492,6 +495,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lead: Option<String>,
     },
+    /// The Concierge's reply `file` to message `id`, recorded at `at`, was written by `model`, as
+    /// its session log names it.
+    Model {
+        id: String,
+        at: u64,
+        file: String,
+        model: String,
+    },
 }
 
 /// Where a message is on its way to its agent (`chat/deliver.rs`).
@@ -545,7 +556,8 @@ impl Event {
             | Event::Cancelled { at, .. }
             | Event::Reaction { at, .. }
             | Event::AskedAgain { at, .. }
-            | Event::Delivery { at, .. } => *at,
+            | Event::Delivery { at, .. }
+            | Event::Model { at, .. } => *at,
         }
     }
 }
@@ -691,7 +703,8 @@ fn texts(e: &Event) -> Vec<&String> {
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => Vec::new(),
+        | Event::Delivery { .. }
+        | Event::Model { .. } => Vec::new(),
     }
 }
 
@@ -792,7 +805,8 @@ pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => Vec::new(),
+        | Event::Delivery { .. }
+        | Event::Model { .. } => Vec::new(),
     };
     for text in fields {
         let images = shown_images(text);
@@ -998,6 +1012,8 @@ pub struct Threads {
     sketch_names: Mutex<HashMap<PathBuf, String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
+    /// Each project's Concierge as its activity was last read, until its replies' models are looked up.
+    leads: Mutex<HashMap<String, reply_model::Lead>>,
     /// When each project on this Mac may next have its agent activity read.
     local_activity: Mutex<HashMap<String, std::time::Instant>>,
     /// When each project whose swarm wasn't open may have its agent activity read again.
@@ -1046,6 +1062,7 @@ impl Threads {
             outbox_notes: Mutex::new(HashSet::new()),
             sketch_names: Mutex::new(HashMap::new()),
             remote_activity: Mutex::new(HashMap::new()),
+            leads: Mutex::new(HashMap::new()),
             local_activity: Mutex::new(HashMap::new()),
             closed_swarms: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
