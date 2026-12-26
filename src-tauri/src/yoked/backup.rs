@@ -1143,7 +1143,9 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
         // It isn't tried again now, whatever is answered or resumed.
         let passing = t.why.as_deref().is_some_and(|w| PASSING.contains(&w));
         let gave_up = !t.over && !t.moved && !nothing && passing;
-        let left = any && (t.why.is_none() || t.moved || own);
+        // A yes came while its finish was on the way, and its folder isn't read again.
+        let answered = !t.over && finished && t.why.is_none() && !t.unsaved.is_empty();
+        let left = answered || any && (t.why.is_none() || t.moved || own);
         let mut s = shared.lock();
         if let (Some(all), Some(t)) = (now, s.backup.saved.takes.get_mut(&id)) {
             t.unsaved = all.map(|(_, all)| all).unwrap_or_default();
@@ -1303,7 +1305,7 @@ pub(super) fn answer(
             let why = match allow {
                 false => Some(REFUSED),
                 // A yes comes too late for what this Mac no longer has.
-                true if !s.work.holds(&id) => Some(ended(&s, &id)),
+                true if !s.work.holds(&id) => (!moved).then(|| ended(&s, &id)),
                 true => s.stopped().then_some(STOPPED),
             };
             if let Some(said) = s.backup.because(&id, why, moved) {
