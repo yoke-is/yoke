@@ -83,6 +83,17 @@ describe("pairing", () => {
 });
 
 describe("a node's connection", () => {
+  it("is told the lease in whole milliseconds, all a node reads, when its minutes are a fraction", async () => {
+    const ana = await person("ana"), k = await nodeKey();
+    const { body: { node } } = await pair(ana, k);
+    await runInDurableObject(hub(ana.user), (it) => {
+      const set = it as unknown as { env: Env };
+      set.env = { ...set.env, LEASE_MINUTES: "4.1" };
+    });
+    const conn = await connect(ana.user, node.id, k);
+    expect((await conn.until("hello")).lease_ms).toBe(246_000);
+  });
+
   it("signs in with its paired key alone, for its own person", async () => {
     const ana = await person("ana"), ben = await person("ben"), k = await nodeKey(), stranger = await nodeKey();
     const { body: { node } } = await pair(ana, k);

@@ -1118,7 +1118,6 @@ pub const REFUSED: &[(&str, &str)] = &[
         "pull_request_stage",
         "read where a pull request has shipped",
     ),
-    ("retry_kitchen_restart", "start the project's agents again"),
     (
         "set_front_desk",
         "Choose a front desk after resuming the swarm.",
