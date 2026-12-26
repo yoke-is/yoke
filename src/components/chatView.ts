@@ -19,7 +19,9 @@ import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, takeQuestion, threadTurns, writableAgents } from "../chat";
+import { canGiveBack, canTake, routeFor, routeWhy, routeWords, type RouteEvent } from "../questionRoutes";
+import { toast } from "./toast";
 import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
@@ -29,7 +31,7 @@ import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
-import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
+import { beadsLabel, kitchenLabel, plainWords, type KitchenStatus, type Project, type UiError } from "../logic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
@@ -1211,6 +1213,36 @@ function settledNote(p: Project, by: string, tag: "div" | "span" = "div", cls = 
   return h(tag, { class: cls }, "Settled in ", messagePill(by, show));
 }
 
+/** Whom the question with event key `key` waits on, with the Owner's Take it, or the way back once
+ *  they took it; null when it waits on everyone or is settled. */
+export function questionNote(p: Project, key: string): HTMLElement | null {
+  const events = chat.threads.get(p.id) ?? [];
+  const viewer = viewerIn(p.id);
+  const route = routeFor(events, key);
+  const words = route && routeWords(route, viewer);
+  if (!route || !words) return null;
+  const said = h("span", { class: "question-waiting" }, words, " · ", h("span", { "data-since": String(route.approval?.since ?? route.since) }, elapsed(Date.now() - (route.approval?.since ?? route.since))));
+  const why = routeWhy(route);
+  if (why) said.title = why;
+  return h("div", { class: "working note question-note" }, said, questionAction(p, route));
+}
+
+/** The Owner's Take it on a question that waits on someone else, or Hand it back after it. */
+export function questionAction(p: Project, route: RouteEvent): HTMLElement | null {
+  const viewer = viewerIn(p.id);
+  const back = canGiveBack(route, viewer);
+  if (!back && !canTake(route, viewer)) return null;
+  const press = button(back ? "Hand it back" : "Take it", () => {
+    press.disabled = true;
+    void takeQuestion(p, route, back).catch((e) => {
+      press.disabled = false;
+      toast(plainWords(call, e, { from: "Yoke", failed: "Couldn't move that question." }));
+    });
+  }, back ? "link question-hand-back" : "link question-take");
+  press.title = back ? "Let it wait on the person it was with again" : "Answer this yourself";
+  return press;
+}
+
 /** What the reader is reading, while the thread is laid out: the first message that starts in the
  *  upper half of the view, else the one the view starts inside. A message cut off at the top can
  *  still change height (a picture there loads only once it shows), which would move the one being
@@ -1778,6 +1810,10 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
     const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     if (settledBy !== undefined) out.push(settledNote(p, settledBy));
+    else if (r.isFinal && needsAnswer(r.text)) {
+      const note = questionNote(p, r.key);
+      if (note) out.push(note);
+    }
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => (msg.isConnected ? msg : inThreadPanel(replyKey) ?? msg).querySelector(":scope > .reply-body"), readAloudVoice));
     return out;
   };

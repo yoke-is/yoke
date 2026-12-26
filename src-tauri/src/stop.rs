@@ -1155,6 +1155,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("product_link_make", "add people to a product"),
     ("product_link_remove", "remove a product's link"),
     ("product_links", "read a product's links"),
+    ("question_take", "take a question over"),
     ("room_canvas_send_for", "send a canvas to agents"),
     ("session_connect", "connect a session"),
     ("ship_board", "read pull requests from GitHub"),

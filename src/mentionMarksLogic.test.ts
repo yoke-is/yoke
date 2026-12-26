@@ -85,7 +85,7 @@ describe("opened mentions", () => {
 
 describe("withMentionMarks", () => {
   const item = (key: string, at: number, extra: Partial<InboxItem> = {}): InboxItem => ({ project: "p", projectName: "Site", key, at, who: "Mark Lee", text: "@dan", ...extra });
-  const empty = (): Inbox => ({ answer: [], mentions: [], replies: [] });
+  const empty = (): Inbox => ({ answer: [], mentions: [], replies: [], others: [] });
 
   it("marks a listed mention blue, keyed to open it, and leaves the rest as they were", () => {
     const a = turn("a", "@dan one", mark, { at: 5 });

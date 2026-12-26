@@ -970,6 +970,8 @@ button.person-mention[aria-pressed="true"] { background: rgb(var(--tint) / 0.14)
 .working .dots-cancel:hover .cancel:disabled { opacity: 0.4; cursor: default; }
 .working .dots-cancel .cancel:hover { background: rgba(166, 27, 27, 0.08); }
 .working .poll-error { color: var(--faint); }
+.question-note { display: flex; align-items: baseline; gap: 10px; }
+.inbox-question-note { display: flex; align-items: baseline; gap: 10px; padding: 0 12px 8px 34px; color: var(--muted); font-size: 12px; }
 .working.note { color: var(--faint); margin: 0 0 20px; font-size: 12.5px; }
 .msg .chip, .filed .chip, .ref-chip .chip, .working.note .agent-pill { display: inline-block; font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); cursor: pointer; }
 .msg .chip:hover, .filed .chip:hover, .ref-chip .chip:hover, .working.note .agent-pill:hover { background: var(--side-sel); }
@@ -1762,7 +1764,7 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .inbox .inbox-section { margin-top: 18px; }
 /* Bigger than the rows and set out to their left, so each section stands out. */
 .inbox .inbox-section h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; margin: 0 0 6px -12px; }
-.inbox .inbox-count, .side .inbox-badge { min-width: 18px; padding: 0 5px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; }
+.inbox .inbox-count, .inbox .with-others-count, .side .inbox-badge { min-width: 18px; padding: 0 5px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; }
 /* Needs you and Only you can do open and close from their heading; the count stays in it, so a closed
    section still says how much waits there. */
 .needs-disclosure.collapsed > :not(:first-child, .needs-keep) { display: none; }

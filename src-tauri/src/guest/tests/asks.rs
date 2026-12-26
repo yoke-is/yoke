@@ -307,7 +307,7 @@ fn an_owners_own_message_goes_at_once_but_one_the_host_only_says_is_theirs_waits
     let node = FakeNode::new(false);
     {
         let mut g = t.g.lock().unwrap();
-        g.queue_to("mine", None, None, None, Some(&scout()), None)
+        g.queue_to("mine", None, None, None, Some(&scout()), None, None)
             .unwrap();
         g.note_own_ask(&scout(), "mine");
     }

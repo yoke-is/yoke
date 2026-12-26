@@ -1,5 +1,6 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
+import { answersIn, type RouteEvent } from "./questionRoutes";
 import { noteBlockStarts } from "./blockedFor";
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
@@ -1017,7 +1018,8 @@ function channelFor(p: Project, inChannel: SaidIn): string | undefined {
 
 async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[]; unwatched?: boolean; channel?: string; message?: string; taken?: () => void }) {
   const { context, cook, steer, groupId, sketches, unwatched, channel, message, taken } = options;
-  const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}), ...(groupId ? { groupId } : {}), ...(sketches?.length ? { sketches } : {}), ...(unwatched ? { unwatched } : {}), ...(channel ? { channel } : {}), ...(message ? { message } : {}) });
+  const answers = answersIn(chat.threads.get(p.id) ?? [], context);
+  const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}), ...(groupId ? { groupId } : {}), ...(sketches?.length ? { sketches } : {}), ...(unwatched ? { unwatched } : {}), ...(channel ? { channel } : {}), ...(message ? { message } : {}), ...(answers && !steer ? { answers } : {}) });
   if (e && channel) placeSent(p.id, e.id, channel);
   // A guest's message waits in the room's outbox until the host has it.
   if (e) {
@@ -1033,6 +1035,17 @@ async function deliver(p: Project, to: string, text: string, options: { context?
   render();
   // A busy lead's line says where the message waits, from a status read made after it was sent.
   if (to !== p.id || !isGuestIn(p.id)) refreshProject(to);
+}
+
+/** Take the question `route` is about over from whoever it waits on, or hand it `back` to them. */
+export async function takeQuestion(p: Project, route: RouteEvent, back: boolean) {
+  const line = await call<ChatEvent>("question_take", { id: p.id, question: { id: route.id, file: route.file ?? null }, back });
+  // The Inbox and the marks read the saved copy, the chat its own. A poll may have brought it already.
+  for (const copies of [chat.threads, savedCopies]) {
+    const events = copies.get(p.id) ?? [];
+    if (!events.some((e) => eventKey(e) === eventKey(line))) copies.set(p.id, [...events, line]);
+  }
+  render();
 }
 
 /** Send to the project's lead (its Concierge) always: an @-name in the words or the agent the chat

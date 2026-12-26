@@ -239,6 +239,8 @@ pub struct Rooms {
     /// Set by the global stop: rooms keep their place in `live` (the window still reads
     /// them) but no connection runs until Resume.
     halted: AtomicBool,
+    /// When everything was stopped, while it is.
+    halted_at: Mutex<Option<u64>>,
     /// Each room's connection thread, so Resume waits for a halted one to end first.
     loops: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
@@ -344,6 +346,7 @@ impl Rooms {
             canvas_notify: OnceLock::new(),
             creating: Mutex::new(()),
             halted: AtomicBool::new(false),
+            halted_at: Mutex::new(None),
             loops: Mutex::new(Vec::new()),
         }
     }
@@ -1182,6 +1185,80 @@ impl Rooms {
         Some((h.dms(), h.me().map(str::to_string)))
     }
 
+    /// Give each shared project's open questions back the time everything was stopped for, before
+    /// the rooms connect and look at them.
+    fn restart_question_clocks(&self) {
+        let mut at = self.halted_at.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(stopped_at) = at.take() else {
+            return;
+        };
+        let projects = self.bridge.store().load_projects().ok().flatten();
+        for p in projects.unwrap_or_default() {
+            if !room::path(&self.dir, &p.id).exists() {
+                continue;
+            }
+            let now = crate::chat::now_ms();
+            let shifted = (self.threads).add_routes(&p.id, &|events| {
+                crate::question_routes::resumed(events, stopped_at, now)
+            });
+            if let Err(e) = shifted {
+                eprintln!("yoke: restarting the clocks of {}'s questions: {e}", p.id);
+            }
+        }
+    }
+
+    /// The Owner's `message`, already sent, answers `question`.
+    pub fn owner_answered(
+        &self,
+        project: &str,
+        question: &crate::question_routes::Question,
+        message: &str,
+    ) -> Result<(), String> {
+        if self.live(project).is_some() {
+            return self.with(project, |h, _, _| {
+                h.owner_answered(question, message);
+                (Ok(()), Vec::new())
+            });
+        }
+        let now = crate::chat::now_ms();
+        let line = |events: &[crate::chat::Event]| {
+            crate::question_routes::answered_alone(events, question, message, now)
+                .into_iter()
+                .collect()
+        };
+        (self.threads.add_routes(project, &line))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// The Owner takes `question` over, or hands it back as an Undo (`back`).
+    pub fn take_question(
+        &self,
+        project: &str,
+        question: &crate::question_routes::Question,
+        back: bool,
+    ) -> Result<crate::chat::Event, String> {
+        use crate::question_routes::{give_back, take};
+        let host = self.bridge.host_author().name;
+        self.with(project, |_, _, _| {
+            let now = crate::chat::now_ms();
+            let line = |events: &[crate::chat::Event]| {
+                let r = match back {
+                    true => give_back(events, question, now),
+                    false => take(events, question, &host, now),
+                };
+                r.into_iter().collect()
+            };
+            let done = match self.threads.add_routes(project, &line) {
+                Ok(Some(mut events)) => Ok(events.pop().expect("the line just added")),
+                Ok(None) if back => Err("That question has moved on since.".into()),
+                Ok(None) => Err("That question isn't waiting on anyone else now.".into()),
+                Err(e) => Err(format!("Couldn't save that: {e}")),
+            };
+            (done, Vec::new())
+        })
+    }
+
     /// Run `f` on the room with its sous and relay routes; send the frames it
     /// returns, whether or not it also failed.
     pub fn with<T>(
@@ -1208,6 +1285,8 @@ impl Rooms {
         for fr in frames {
             let _ = outbox.send(fr);
         }
+        // An answer approved here, or a person removed, moves the questions it settles or leaves.
+        h.route_saved(&sous, self.halted.load(Ordering::SeqCst));
         t
     }
 
@@ -1614,6 +1693,17 @@ impl Rooms {
         closed.and(items)
     }
 
+    /// The project is no longer shared, so no question in it waits on anyone else.
+    fn questions_to_owner(&self, project: &str) {
+        let (host, now) = (self.bridge.host_author().name, crate::chat::now_ms());
+        let back = (self.threads).add_routes(project, &|events| {
+            crate::question_routes::unshared(events, &host, now)
+        });
+        if let Err(e) = back {
+            eprintln!("yoke: returning {project}'s questions to the owner: {e}");
+        }
+    }
+
     fn close_project_room(
         &self,
         project: &str,
@@ -1633,7 +1723,13 @@ impl Rooms {
                     // "Forget saved room"; a removed project's is kept for a later try.
                     None => {
                         return match HostRoom::load(&self.dir, project) {
-                            Ok(Some(h)) => shut_saved(&self.dir, &self.relay, h),
+                            Ok(Some(h)) => {
+                                let shut = shut_saved(&self.dir, &self.relay, h);
+                                if shut.is_ok() && !removed {
+                                    self.questions_to_owner(project);
+                                }
+                                shut
+                            }
                             Ok(None) => Ok(()),
                             Err(e) if removed => {
                                 Err(format!("its saved sharing details couldn't be read: {e}"))
@@ -1664,6 +1760,9 @@ impl Rooms {
         let told = h.shut(&api, removed);
         if h.is_closed() || removed {
             drop(h);
+            if !removed {
+                self.questions_to_owner(project);
+            }
             let mut live = self.live.lock().unwrap();
             // Only this room: one made since then stays.
             if live
@@ -2087,6 +2186,12 @@ impl crate::stop::Halt for Rooms {
     /// Each room's connection ends within a tick; rooms, keys and members are kept, and guests
     /// see the host away.
     fn halt(&self) {
+        // Stop's own record holds the time across a relaunch.
+        let at = crate::store::read_json::<crate::stop::Stopped>(&self.dir.join(crate::stop::FILE))
+            .ok()
+            .flatten()
+            .map_or_else(crate::chat::now_ms, |s| s.at);
+        *self.halted_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
         let all = self.live.lock().unwrap();
         self.halted.store(true, Ordering::SeqCst);
         for l in all.values() {
@@ -2101,6 +2206,7 @@ impl crate::stop::Halt for Rooms {
 
     /// Connect the saved rooms again, as at launch.
     fn resume(&self) {
+        self.restart_question_clocks();
         self.halted.store(false, Ordering::SeqCst);
         self.connect_saved();
     }

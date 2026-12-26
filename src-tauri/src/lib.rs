@@ -118,6 +118,8 @@ mod project_forget;
 pub mod project_tasks;
 mod prompt_route;
 pub mod pull_requests;
+pub mod question_count;
+pub mod question_routes;
 pub mod quote;
 mod readings;
 pub mod redact;
@@ -310,6 +312,8 @@ const HOST_ONLY: &[&str] = &[
     "sketch_scene",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
+    // The Owner's own: it takes a question from an invited person.
+    "question_take",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
     "chat_agent_action",
     // The host posts into the agent thread as themself; a guest reads it only.
@@ -3527,6 +3531,7 @@ async fn chat_send(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
+    rooms: RoomsState<'_>,
     id: String,
     to: String,
     text: String,
@@ -3538,6 +3543,7 @@ async fn chat_send(
     unwatched: Option<bool>,
     channel: Option<String>,
     message: Option<String>,
+    answers: Option<question_routes::Question>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
@@ -3568,13 +3574,13 @@ async fn chat_send(
             (true, None) => from_room(Err(STEER_ONE_AGENT.into())),
             (false, cook) => {
                 let cook = cook.filter(|c| *c != "sous");
-                from_room(g.send(&id, &text, context.as_deref(), cook, channel.as_deref()))
-                    .map(|()| None)
+                let (context, channel) = (context.as_deref(), channel.as_deref());
+                from_room(g.answer(&id, &text, context, cook, channel, answers)).map(|()| None)
             }
         })
         .await;
     }
-    let t = Arc::clone(t.inner());
+    let (t, rooms) = (Arc::clone(t.inner()), Arc::clone(rooms.inner()));
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let to = b.store().get_project(&to)?;
@@ -3649,6 +3655,12 @@ async fn chat_send(
                 || placed(message.clone()),
             )?
         };
+        if let (Some(question), Event::Sent { id: message, .. }) = (&answers, &sent) {
+            // The message went: failing here would only have it sent twice.
+            if let Err(e) = rooms.owner_answered(&id, question, message) {
+                eprintln!("yoke: keeping that a message answers a question: {e}");
+            }
+        }
         Ok(Some(sent))
     })
     .await
@@ -3863,6 +3875,23 @@ async fn chat_react(
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         Ok(t.react(&id, &target, &emoji, on, b.host_author())?)
+    })
+    .await
+}
+
+/// Take the agent's `question` in project `id` over from whoever it waits on, or with `back` hand
+/// it back to them, the Undo.
+#[tauri::command]
+async fn question_take(
+    b: State<'_, Bridge>,
+    rooms: RoomsState<'_>,
+    id: String,
+    question: question_routes::Question,
+    back: bool,
+) -> R<Event> {
+    let rooms = Arc::clone(rooms.inner());
+    blocking(&b, move |_| {
+        from_room(rooms.take_question(&id, &question, back))
     })
     .await
 }
@@ -10880,6 +10909,7 @@ pub fn run() {
             chat_cancel,
             chat_ask_again,
             chat_react,
+            question_take,
             chat_agent_action,
             agent_thread_post,
             beads_list,

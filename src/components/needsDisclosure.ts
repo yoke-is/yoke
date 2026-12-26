@@ -4,9 +4,11 @@ import { h, type Child } from "../dom";
  *  the person works through when they choose, so it starts closed. */
 export const NEEDS_YOU_TITLE = "Needs you";
 export const ONLY_YOU_TITLE = "Only you can do";
+/** Questions that wait on someone else: nothing here is the person's to do, so it starts closed. */
+export const WITH_OTHERS_TITLE = "With others";
 /** A task's Needs you ? explains the section. */
 export const NEEDS_YOU_HELP = "This task waits on something only you can do. Below are what blocks it, the fix the agent proposes and what you can do. It stays in Blocked until then.";
-const STARTS_OPEN: Record<string, boolean> = { [NEEDS_YOU_TITLE]: true, [ONLY_YOU_TITLE]: false };
+const STARTS_OPEN: Record<string, boolean> = { [NEEDS_YOU_TITLE]: true, [ONLY_YOU_TITLE]: false, [WITH_OTHERS_TITLE]: false };
 const STORE_KEY = "yoke.needs.open";
 
 /** Where the person opened or closed each section, by place and title. Views redraw on every poll,

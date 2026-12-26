@@ -741,6 +741,27 @@ pub fn from_event(e: &Event) -> Fact {
             f.link = Some(format!("message:{id}"));
             f
         }
+        Event::Route(r) => {
+            let taken = r.why.rule == crate::question_routes::why::TAKEN;
+            let actor = match r.waiting_on.first().filter(|_| taken) {
+                Some(owner) => Actor::person(&Author {
+                    name: owner.name.clone(),
+                    role: Role::Host,
+                    ..Author::default()
+                }),
+                None => Actor {
+                    name: "Yoke".into(),
+                    kind: "yoke".into(),
+                    id: None,
+                },
+            };
+            let mut f = Fact::new(r.at, "question", crate::question_routes::said(r), actor);
+            f.link = Some(match &r.question.file {
+                Some(_) => format!("message:{}", r.question.id),
+                None => format!("posted:{}", r.question.id),
+            });
+            f
+        }
     }
 }
 
