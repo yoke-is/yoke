@@ -647,7 +647,8 @@ const GREETING_WORD = String.raw`(?:hey|hi|hello|ok|okay|so|thanks|thank you)`;
 const ASKING = String.raw`(?:(?:can|could|would|will) you|please|pls)`;
 
 /** Bold, italic and strikethrough marks beside words: "**otter:** look" speaks to otter. A list's star has a space after it. */
-const EMPHASIS = /(?<=\S)\*+|\*+(?=\S)|~~|(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}_])/gu;
+const EMPHASIS = /(?<=\S)\*+|\*+(?=\S)|~~/gu;
+const UNDERSCORES = /(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?![\p{L}\p{N}_])/gu;
 
 /**
  * The project's own agent that `text` speaks to by plain name, with no "@": one it opens with
@@ -657,13 +658,15 @@ const EMPHASIS = /(?<=\S)\*+|\*+(?=\S)|~~|(?<![\p{L}\p{N}_])_+(?=\S)|(?<=\S)_+(?
  */
 export function addressedCook(text: string, cooks: readonly Cook[]): Cook | undefined {
   const prose = mentionSource(text).replace(/\0+/g, " ").replace(EMPHASIS, "");
+  // An underscore can be a mark or the name's own.
+  const read = [prose, prose.replace(UNDERSCORES, "")];
   for (const cook of cooks) {
     for (const said of new Set([cook.name, cook.label])) {
       if (!said || /\s/.test(said)) continue;
       const name = said.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const opens = new RegExp(String.raw`^\s*(?:${GREETING_WORD}[,!]?\s+)?${name}(?:\s*[,:!—–]|\s+-\s|\s+${ASKING}\b)`, "iu");
       const closes = new RegExp(String.raw`,\s*${name}\s*[?.!]*\s*$`, "iu");
-      if (opens.test(prose) || closes.test(prose)) return cook;
+      if (read.some((words) => opens.test(words) || closes.test(words))) return cook;
     }
   }
   return undefined;

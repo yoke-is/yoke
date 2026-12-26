@@ -444,9 +444,13 @@ function pastNames(text: string, start: number, end: number, f: Format, goesTo: 
   const edit = toggleFormat(text, start, end, f);
   // A pair at a caret shows who once words are in it, and taking a format off shows what it hid.
   if (!edit || (start === end && isInline(f)) || formatsAt(text, start, end).has(f)) return edit;
-  const now = goesTo(text);
-  const same = (e: DraftEdit) => goesTo(text.slice(0, e.start) + e.insert + text.slice(e.end)) === now;
-  if (same(edit)) return edit;
+  const now = goesTo(text).split("\n");
+  // Naming someone more is no harm: words that ask them can end just ahead of the code ("…, otter?").
+  const keeps = (e: DraftEdit) => {
+    const next = new Set(goesTo(text.slice(0, e.start) + e.insert + text.slice(e.end)).split("\n"));
+    return now.every((to) => !to || next.has(to));
+  };
+  if (keeps(edit)) return edit;
   const lines = linesAt(text, start, end);
   const from = isInline(f) ? start : lines[0].start;
   const words = [...text.slice(from, isInline(f) ? end : lines[f === "fence" ? lines.length - 1 : 0].end).matchAll(/\S+/g)];
@@ -457,7 +461,7 @@ function pastNames(text: string, start: number, end: number, f: Format, goesTo: 
   for (const w of named.slice(0, 40)) {
     const cut = from + w.index + w[0].length;
     let rest = cut;
-    while (/[ \t]/.test(text[rest] ?? "")) rest++;
+    while (/[^\S\n]/.test(text[rest] ?? "")) rest++;
     let e: DraftEdit | null;
     if (isInline(f)) e = rest < end ? toggleFormat(text, rest, end, f) : null;
     else {
@@ -473,7 +477,7 @@ function pastNames(text: string, start: number, end: number, f: Format, goesTo: 
       const { same: ahead, after } = unchanged(text, next ?? text);
       e = put && next !== null ? { start: ahead, end: text.length - after, insert: next.slice(ahead, next.length - after), from: put.from, to: put.to } : null;
     }
-    if (e && same(e)) return e;
+    if (e && keeps(e)) return e;
   }
   return null;
 }

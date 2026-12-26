@@ -53,6 +53,8 @@ describe("routes by plain name", () => {
 
   it("matches a name with other letters in it only whole", () => {
     expect(addressedCook("Zoë, look", [{ name: "zoe", label: "Zoë" }])?.name).toBe("zoe");
+    expect(addressedCook("_priv, look", [{ name: "_priv", label: "_priv" }])?.name).toBe("_priv");
+    expect(addressedCook("**docs_:** look", [{ name: "docs_", label: "docs_" }])?.name).toBe("docs_");
     expect(addressedCook("a.b, look", [{ name: "a.b", label: "A.B" }])?.name).toBe("a.b");
     expect(addressedCook("axb, look", [{ name: "a.b", label: "A.B" }])).toBeUndefined();
   });

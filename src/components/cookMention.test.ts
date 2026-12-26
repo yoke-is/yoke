@@ -608,6 +608,13 @@ describe("@ a cook", () => {
       ["**Builder, run npm ci**|", "Code block", "**Builder,**\n```\n**run npm ci**\n```"],
       ["please ***ask** @codex-1 to ~~run~~ npm ci*|", "Code block", "please ***ask** @codex-1*\n```\n*to ~~run~~ npm ci*\n```"],
       ["~~**Builder, ship it**~~|", "Bulleted list", "~~**Builder,**~~\n- ~~**ship it**~~"],
+      // Out of the way of the words that ask, code can let them name someone.
+      ["Can you run this, Builder?\nnpm ci|", "Code block", "Can you run this, Builder?\n```\nnpm ci\n```"],
+      ["Can you run these, Builder?\n[npm ci\nnpm test]", "Code block", "Can you run these, Builder?\n```\nnpm ci\nnpm test\n```"],
+      ["Can you run this, Builder?\n[deploy.sh]", "Code", "Can you run this, Builder?\n`deploy.sh`"],
+      ["[npm ci]\nBuilder, can you run this?", "Code block", "```\nnpm ci\n```\nBuilder, can you run this?"],
+      // WebKit types a space after a name as one that doesn't break.
+      ["@codex-1\u00A0npm ci|", "Code block", "@codex-1\n```\nnpm ci\n```"],
       ["[@codex-1 npm ci]", "Code", "@codex-1 `npm ci`"],
       ["[Builder, npm ci]", "Code", "Builder, `npm ci`"],
       ["[Builder, can you ship it]", "Bold", "**Builder, can you ship it**"],
