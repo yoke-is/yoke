@@ -30,7 +30,7 @@ import { dropThread, heldAt, openThread, parked, placeOf, places } from "../thre
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import { threadTurns } from "../chat";
 import type { DraftAttachment } from "../attachLogic";
-import { sourceAnchor, sourceAt, sourceImage } from "../replySources";
+import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
 import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
@@ -320,17 +320,24 @@ function toChannel(p: Project) {
 /** The one on its way from each project. */
 const going = new Map<string, Going>();
 
+/** Files, pastes and task mentions not already going out can be sent without words. */
+function canSendEmpty(id: string | undefined): boolean {
+  if (!id) return false;
+  const g = going.get(id);
+  return !!pastes.get(id)?.some((x) => !g?.pasted.includes(x))
+    || !!taskMentions.get(id)?.some((x) => !g?.mentions.includes(x))
+    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x));
+}
+
 /** Whether project `id`'s next message carries something besides its words; what a message on its
  *  way carries isn't the next one's. */
 function carries(id: string | undefined): boolean {
   if (!id) return false;
   const g = going.get(id);
   const reply = replyFor(id);
-  return !!pastes.get(id)?.some((x) => !g?.pasted.includes(x))
-    || !!taskMentions.get(id)?.some((x) => !g?.mentions.includes(x))
+  return canSendEmpty(id)
     || (refs.has(id) && refs.get(id) !== g?.about)
-    || (!!reply && reply !== g?.reply)
-    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x));
+    || (!!reply && reply !== g?.reply);
 }
 /** The project the box's words, spoken ones included, belong to until it has let them all go. */
 let wordsOf: string | null = null;
@@ -520,7 +527,7 @@ function showRef(b: Built) {
       clearReply(p.id);
       showRef(b);
       b.text.focus();
-    }, sourceImage(events, reply), p.id)] : []),
+    }, sourceImage(events, reply), p.id, sourceWords(events, reply))] : []),
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
   );
@@ -566,28 +573,28 @@ function showTo(b: Built) {
   const p = current;
   noteBox();
   showWhere(b);
-  const reply = p ? answering(p) : null;
+  const reply = p ? answeringWhom(p) : null;
   const text = b.text.value;
-  const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text) : [];
+  const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text, !!placeOf(p.id)) : [];
   const said = names.length ? `Goes to ${andList(names)}` : "";
   if (b.to.textContent !== said) b.to.textContent = said;
   b.to.hidden = !said;
 }
 
 /** What the box's message answers: the one chosen, else the thread it is written in. */
-const replied = (p: Project): ReplyReference | null => replyFor(p.id) ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
-
-/** The same, from whoever gets the reply: a helper's answer has the helper's name on it, but a reply
- *  goes to whoever was asked first. */
-function answering(p: Project): ReplyReference | null {
-  const ref = replied(p);
-  const asked = ref?.source.startsWith("reply|") && threadTurns(p.id).find((t) => t.id === ref.id)?.label;
-  return ref && asked ? { ...ref, from: asked } : ref;
-}
+const answering = (p: Project): ReplyReference | null => replyFor(p.id) ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
   return id ? afterPrefix(`re: ${id}`, text) : text;
+}
+
+/** What `answering` gives, from whoever gets the reply: a helper's answer has the helper's name on it,
+ *  but a reply goes to whoever was asked first. */
+function answeringWhom(p: Project): ReplyReference | null {
+  const ref = answering(p);
+  const asked = ref?.source.startsWith("reply|") && threadTurns(p.id).find((t) => t.id === ref.id)?.label;
+  return ref && asked ? { ...ref, from: asked } : ref;
 }
 
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
@@ -598,7 +605,7 @@ function label(b: Built, p: Project) {
   const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
   // With no agent named, a message in a project on the server is to its people: it has no Concierge.
   const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
-  const answered = placeOf(p.id) ? answering(p) : null;
+  const answered = placeOf(p.id) ? answeringWhom(p) : null;
   const whom = answered?.source.startsWith("reply|") ? ` to ${answered.from}` : "";
   b.text.placeholder = placeOf(p.id) ? `Reply${whom}… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
@@ -919,7 +926,7 @@ function build(): Built {
     tools: browserGuest ? [emoji.button] : [...attach, terminal, emoji.button],
     above: h("div", { class: "above-slot" }, ref, pasted, strip),
     // A drawing or screenshot alone is a message.
-    canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length || !!pastes.get(current.id)?.length),
+    canSendEmpty: () => canSendEmpty(current?.id),
     waits: () => !!current && !!waitingWords(current.id),
     place: () => (wordsOf ? currentChannel(wordsOf) : undefined),
     onWords: (channel) => {
@@ -1029,7 +1036,7 @@ function build(): Built {
       const { about, mentions, pasted, references, outgoing } = assemble(p, text);
       const chosen = replyFor(p.id);
       const place = placeOf(p.id);
-      const reply = replied(p);
+      const reply = answering(p);
       mine = { pasted, mentions: mentions ?? [], about, reply: chosen, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
       going.set(p.id, mine);
       // What is written while it goes is the next message's, unless it was already there: an earlier
@@ -1050,10 +1057,12 @@ function build(): Built {
       // and the channel. In another channel it is a new message, even if the first went out after all.
       const same = JSON.stringify([outgoing.message, chosen ? encodeReply(chosen) : place, channel]);
       const retry = retries.get(p.id);
-      const messageId = retry?.same === same && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
+      // One that certainly didn't go was taken back out of the thread, and its id stays hidden there.
+      const takenBack = retry && chat.threads.get(p.id)?.some((e) => e.type === "cancelled" && e.id === retry.id);
+      const messageId = retry?.same === same && !takenBack && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId, !!place);
       } catch (error) {
         failed = { error };
       }

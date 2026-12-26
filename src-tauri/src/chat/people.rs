@@ -11,7 +11,6 @@ use super::*;
 use crate::mention::{handles, mention_key};
 use regex::Regex;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 /// `MENTION` in src/thread.ts: an @handle at the start of a word.
 static MENTION: LazyLock<Regex> = LazyLock::new(|| {
@@ -20,10 +19,6 @@ static MENTION: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-
-/// How long the agents' names are waited for before a message goes: the message must not
-/// wait long on a slow swarm, and the names it last gave will do.
-const ROSTER_WAIT: Duration = Duration::from_secs(5);
 
 /// `text` with code and quoted lines blanked out, by `mentionSource`'s rules in src/thread.ts: a
 /// fence closes on at least as many of its marks, and a run of backticks on one just as long in
@@ -180,7 +175,8 @@ pub(super) fn says_name(text: &str, name: &str) -> bool {
 }
 
 /// Whether `text`, sent by `author`, @-mentions people of `project` and nobody else. A handle Yoke
-/// can't place counts as somebody else, so the message is waited on as usual.
+/// can't place counts as somebody else, so the message is waited on as usual. Asks the swarm nothing,
+/// since the message isn't saved yet: its agents are those it last listed.
 pub(super) fn only_people(
     bridge: &KitchenBridge,
     project: &Project,
@@ -229,7 +225,7 @@ fn only_people_by(
         .into_iter()
         .flat_map(|n| handles(n).into_iter().next())
         .collect();
-    let Some(mut spoken_to) = bridge.agent_names(project, ROSTER_WAIT) else {
+    let Some(mut spoken_to) = bridge.agent_names(project) else {
         return false;
     };
     // And the names they are shown under in this project.
@@ -284,6 +280,12 @@ mod tests {
             .collect();
         let status = serde_json::json!({"kitchen_id": "i1", "agents": agents});
         fs::write(s.rig.dir.path().join("status.json"), status.to_string()).unwrap();
+        s.rig.bridge.status(&s.project).unwrap();
+    }
+
+    /// The thread as people see it.
+    fn seen(s: &Swarm) -> Vec<Event> {
+        deliver::shown(&s.threads.load(&s.project.id).unwrap())
     }
 
     fn send(s: &Swarm, author: &Author, text: &str, context: Option<&str>) -> Event {
@@ -323,7 +325,7 @@ mod tests {
             fs::write(s.rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
             let e = send(&s, &author, "@Lee can you look at this?", None);
             assert!(to_people(&e), "{e:?}");
-            assert_eq!(s.threads.load(&s.project.id).unwrap(), vec![e]);
+            assert_eq!(seen(&s), vec![e]);
             // The lead is still told of it.
             let sent = s.rig.calls().iter().filter(|c| c[0] == "ticket").count();
             assert_eq!(sent, 1);
@@ -333,7 +335,7 @@ mod tests {
         fs::write(s.rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
         let e = send(&s, &guest(), "can you look at this?", None);
         assert!(!to_people(&e));
-        assert_eq!(s.threads.load(&s.project.id).unwrap().len(), 2);
+        assert_eq!(seen(&s).len(), 2);
     }
 
     #[test]
@@ -495,25 +497,48 @@ mod tests {
         assert!(of(&["Mark Ku", "DROdio"], "Mark Lee").contains("mark"));
     }
 
-    /// A slow swarm is known by the agents it last listed; one never read could have any name.
+    /// The message is saved before its swarm is asked anything, so its agents are those last listed;
+    /// a swarm never read could have an agent of any name.
     #[test]
-    fn a_swarm_that_does_not_answer_is_known_by_its_last_agents_within_seconds() {
+    fn whom_a_message_is_for_is_known_without_asking_the_swarm() {
         let s = shared();
-        let hang = || fs::write(s.rig.dir.path().join("on-status"), "exec sleep 60").unwrap();
-        let people = |text: &str| {
-            let started = std::time::Instant::now();
-            let (b, shown) = (&s.rig.bridge, || "Pat".to_string());
-            let people = only_people_by(b, &s.project, text, None, &guest(), shown);
-            assert!(started.elapsed() < ROSTER_WAIT * 4, "{text}");
-            people
+        let asked = s.rig.calls().len();
+        let people = |b: &KitchenBridge, text: &str| {
+            only_people_by(b, &s.project, text, None, &guest(), || "Pat".to_string())
         };
-        hang();
-        assert!(!people("@Lee, never read"));
-        fs::remove_file(s.rig.dir.path().join("on-status")).unwrap();
-        s.rig.bridge.status(&s.project).unwrap();
-        hang();
-        assert!(people("@Lee ready?"));
-        assert!(!people("can you get otter to help @Lee?"));
+        assert!(people(&s.rig.bridge, "@Lee ready?"));
+        assert!(!people(&s.rig.bridge, "can you get otter to help @Lee?"));
+        assert_eq!(s.rig.calls().len(), asked);
+        let unread = Swarm::on(LOCAL);
+        assert_eq!(unread.rig.bridge.agent_names(&unread.project), None);
+        assert!(!people(&unread.rig.bridge, "@Pat ready?"));
+    }
+
+    /// Yoke quit while the lead was being told: nobody warns that it may not have arrived.
+    #[test]
+    fn a_message_to_people_yoke_quit_on_leaves_no_delivery_warning() {
+        for (text, warned) in [("@Lee ready?", false), ("ready?", true)] {
+            let s = shared();
+            deliver::crash::AT.set(Some("sending"));
+            let quit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                send(&s, &Author::default(), text, None)
+            }));
+            assert!(quit.is_err());
+            let t = Threads::new(s.rig.bridge.store().dir());
+            t.ask_again_on_its_own();
+            t.poll(&s.rig.bridge, &s.project.id).unwrap();
+            let events = t.load(&s.project.id).unwrap();
+            let Event::Sent { id, .. } = &events[0] else {
+                panic!("{events:?}")
+            };
+            let state = deliver::handoff_of(&events, id).unwrap().state;
+            assert_eq!(state, Delivered::Unconfirmed, "{text}");
+            let notes = events
+                .iter()
+                .filter(|e| matches!(e, Event::Posted { .. }))
+                .count();
+            assert_eq!(notes, usize::from(warned), "{text}");
+        }
     }
 
     #[test]

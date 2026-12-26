@@ -3,7 +3,7 @@ import { authorName, eventKey, eventOf, readPart, stripMarkers, turns, type Chat
 import type { AgentChat } from "./agentChatLogic";
 import { AGENT_LINE } from "./epicDiscussionLogic";
 import { parseMarkdown } from "./markdown";
-import { quoteText, compactQuote, type ReplyReference } from "./replyLogic";
+import { quoteText, compactQuote, MAX_QUOTE, type ReplyReference } from "./replyLogic";
 
 type Row = Omit<ReplyReference, "text"> & { anchor: string; part: Turn | ReplyPart };
 
@@ -63,6 +63,15 @@ export function sourceAt(events: ChatEvent[], anchor: string): ReplyReference | 
   if (row) return { id: row.id, source: row.source, from: row.from, text: readPart(row.part, "quote", (text) => compactQuote(quoteText(text))) };
   const line = agentLine(events, anchor);
   return line ? { id: line.id, source: eventKey(line), from: line.from.name, text: compactQuote(quoteText(line.text)) } : null;
+}
+
+/** The quoted message as it was written, for a quote to draw as the chat draws it; null for a quote of
+ *  one image, when the message isn't in `events`, or when it is too long to quote whole: cut short, an
+ *  inline picture would show its encoded data, which the snapshot never holds. */
+export function sourceWords(events: ChatEvent[], ref: ReplyReference): string | null {
+  const row = ref.image === undefined ? rowOf(events, ref) : undefined;
+  const words = row && stripMarkers(row.part.text);
+  return words && words.length <= MAX_QUOTE ? words : null;
 }
 
 /** The picture a quote of one image points at, numbered as its message shows them; null when the
