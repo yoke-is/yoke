@@ -64,8 +64,10 @@ struct Relay {
 }
 
 impl Relay {
+    /// However someone leaves, the relay drops their rows with them.
     fn take_out(&self, id: &str) {
         self.members.borrow_mut().retain(|m| m.id != id);
+        self.rows.borrow_mut().retain(|(r, _)| r.body.member != id);
     }
 }
 
@@ -1635,6 +1637,58 @@ fn a_leave_read_while_the_room_is_frozen_counts_at_once_and_only_once() {
         h.retry_key_change(&relay).unwrap();
         assert_eq!(h.key.epoch(), epoch + 1);
     }
+}
+
+#[test]
+fn someone_who_left_and_is_back_during_a_key_change_is_sent_their_row_again() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    let bo = (h.trusted_now().into_iter())
+        .find(|(m, _)| m == BO)
+        .unwrap();
+    relay.no_epoch.set(true);
+    h.revoke(CY, &relay).unwrap();
+    assert!(h.frozen() && wrapped_to(&relay).contains(&bo.1.id()));
+    let list = relay.members.borrow().clone();
+    relay.take_out(BO);
+    assert!(!wrapped_to(&relay).contains(&bo.1.id()));
+    h.on_frame(out(1, BO, Frame::default()), &FakeSous::default(), &relay);
+    *relay.members.borrow_mut() = list;
+    relay.no_epoch.set(false);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    assert!(wrapped_to(&relay).contains(&bo.1.id()));
+    assert_eq!(h.key_state().missed, []);
+}
+
+#[test]
+fn someone_elses_leave_doesnt_make_a_person_the_host_has_yet_to_hear_of_missing() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let sous = FakeSous::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    // Ann left by herself, and is back when a key change reads the list, before her frame comes.
+    let list = relay.members.borrow().clone();
+    relay.take_out(ANN);
+    h.on_frame(out(1, ANN, Frame::default()), &sous, &relay);
+    assert!(h.member(ANN).is_none());
+    *relay.members.borrow_mut() = list;
+    h.revoke(CY, &relay).unwrap();
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    assert!(h.member(ANN).is_none());
+    // Then Bo leaves.
+    relay.take_out(BO);
+    h.on_frame(out(2, BO, Frame::default()), &sous, &relay);
+    a_minute_later(&mut h);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    let chains = h.room.chains.as_ref().unwrap();
+    assert!(chains.members.contains_key(ANN) && chains.members.contains_key(BO));
+    assert!(h.member(ANN).is_none());
 }
 
 #[test]

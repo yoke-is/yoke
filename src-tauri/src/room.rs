@@ -4660,11 +4660,12 @@ impl HostRoom {
             self.drop_waiting_not_in(&list, crate::chat::now_ms());
         }
         self.write_members_read(&list, fresh);
-        self.take_in(list, fresh);
+        self.take_in(list, fresh, true);
     }
 
-    /// Applies a member list to the room; `fresh` when no removal raced its read.
-    fn take_in(&mut self, list: Vec<Member>, fresh: bool) {
+    /// Applies the relay's whole member list to the room; `fresh` when no removal raced its read.
+    /// Without `new_too` it brings in nobody the room doesn't have.
+    fn take_in(&mut self, list: Vec<Member>, fresh: bool, new_too: bool) {
         // A list that raced a removal doesn't mark anyone it has as waiting here, so they are
         // left out by this instead.
         let unlisted = (self.room.members.iter())
@@ -4681,6 +4682,9 @@ impl HostRoom {
             self.note_missing(&list, crate::chat::now_ms() / 1000);
         }
         for m in list {
+            if !new_too && self.member(&m.id).is_none() {
+                continue;
+            }
             let unrecorded =
                 self.room.revoked.contains(&m.id) && !self.room.recorded.contains(&m.id);
             if (m.returning || unrecorded) && fresh {
@@ -6143,7 +6147,7 @@ impl HostRoom {
     fn left(&mut self, id: &str, members: &dyn Members) {
         if self.member(id).is_some_and(|m| m.admitted) {
             match members.list() {
-                Ok(mut list) => {
+                Ok(list) => {
                     self.write_members_read(&list, true);
                     // Listed but waiting (back through a single-use invite since): out too.
                     if !list.iter().any(|m| m.id == id && m.admitted) {
@@ -6151,8 +6155,7 @@ impl HostRoom {
                     }
                     // It may also give them, or anyone else here, another role. It brings in no
                     // one new.
-                    list.retain(|m| self.member(&m.id).is_some());
-                    self.take_in(list, true);
+                    self.take_in(list, true, false);
                     return;
                 }
                 Err(e) => {

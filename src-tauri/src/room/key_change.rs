@@ -67,8 +67,8 @@ pub struct KeyChange {
     /// Rows the relay doesn't have yet, one per device the host trusted when the change began or
     /// has trusted since.
     rows: Vec<KeyRow>,
-    /// The devices whose row the relay has, by member and device id. None is sent twice: the relay
-    /// drops the rows of someone taken out, whose devices are trusted no more even if they are back.
+    /// The devices whose row the relay has, by member and device id. It drops the rows of whoever
+    /// leaves: those of someone who left by themselves are sent again if they are back in time.
     #[serde(default)]
     sent: Vec<(String, String)>,
     /// Made just before it is first sent, so its cutoff is the last seq the host accepted
@@ -200,6 +200,9 @@ impl HostRoom {
     pub(super) fn how_they_left(&mut self, f: &Frame) {
         let Some(id) = &f.member else { return };
         self.unlist(id);
+        if let Some(c) = &mut self.room.key_change {
+            c.sent.retain(|(m, _)| m != id);
+        }
         if f.taken_out != Some(true) && f.left_domain.is_none() {
             return;
         }
