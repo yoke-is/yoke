@@ -37,6 +37,8 @@ export async function lookUrgent(project: string): Promise<void> {
     if (inDoubt(views.get(project))) lookedAt.delete(project);
     return;
   }
+  // An answer that isn't a list is no list: every read of the tasks looks, so none may throw.
+  if (!Array.isArray(view?.answers)) view = null;
   if (pressed.get(project) !== before) return;
   const had = JSON.stringify(views.get(project) ?? null);
   take(project, view);

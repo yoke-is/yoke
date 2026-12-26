@@ -109,6 +109,13 @@ it("keeps looking while ten are Urgent, so a task's wait isn't cut short", async
   expect(world.call).toHaveBeenCalledWith("urgent_look", { id: "p", beads: many(10).map((b) => b.id) });
 });
 
+it("takes an answer that isn't a list as no list", async () => {
+  const { lookUrgent, urgentIn } = await import("../urgent");
+  world.call.mockResolvedValueOnce([]);
+  await expect(lookUrgent("p")).resolves.toBeUndefined();
+  expect(urgentIn("p").rows).toEqual([]);
+});
+
 it("a look that began before a press doesn't put its list back", async () => {
   let late!: (v: UrgentView) => void;
   world.call.mockReturnValueOnce(new Promise((ok) => (late = ok)));
