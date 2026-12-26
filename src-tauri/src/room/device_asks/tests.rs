@@ -147,6 +147,10 @@ fn admit_opens_only_with_the_rows_own_code_and_hands_over_the_current_key_alone(
         .map(|(r, _)| (r.body.member.clone(), r.body.device.clone(), r.body.epoch))
         .collect();
     assert_eq!(stored, vec![(ANN.to_string(), me.id(), 2)]);
+    let chain: Vec<_> = (w.relay.chain.borrow().iter())
+        .filter_map(|c| c.body.added())
+        .collect();
+    assert_eq!(chain, vec![(ANN.to_string(), me.id())], "with that Admit");
     // Saved: the next key change wraps to this device too.
     let back = HostRoom::load(w.dir.path(), "P").unwrap().unwrap();
     assert_eq!(
@@ -273,13 +277,19 @@ fn a_keychain_that_cannot_be_written_holds_the_key_until_admit_is_pressed_again(
 fn an_admitted_device_is_in_the_relays_chain_or_waits_to_be_sent() {
     let mut w = world();
     let me = DeviceKey::random();
-    let theirs = vec![(ANN.to_string(), me.id())];
     let asking = w.ask(ANN, &me, "Mac");
     let id = w.h.device_asks()[0].id.clone();
     let code = asking.code().unwrap().to_string();
     w.h.type_device_code(&id, &code, 1).unwrap();
     w.kc.stuck(true);
     w.admit(&id).unwrap_err();
+    // Bo's Admit saves the room while Ann's device still waits.
+    let bo = DeviceKey::random();
+    let theirs_too = w.ask(BO, &bo, "Bo’s Mac");
+    let bos = w.h.device_asks()[1].id.clone();
+    let code = theirs_too.code().unwrap().to_string();
+    w.h.type_device_code(&bos, &code, 1).unwrap();
+    w.admit(&bos).unwrap_err();
     assert!(
         w.relay.chain.borrow().is_empty() && w.h.room.unsent_additions.is_empty(),
         "not while the Keychain hasn't its number"
@@ -287,7 +297,8 @@ fn an_admitted_device_is_in_the_relays_chain_or_waits_to_be_sent() {
     w.kc.stuck(false);
     // A relay that can't take it doesn't hold up the key.
     w.relay.no_chain.set(true);
-    assert_eq!(w.admit(&id).unwrap().len(), 1);
+    assert_eq!(w.admit(&id).unwrap().len(), 2);
+    let theirs = vec![(ANN.to_string(), me.id()), (BO.to_string(), bo.id())];
     let back = HostRoom::load(w.dir.path(), "P").unwrap().unwrap();
     assert_eq!(back.room.unsent_additions, theirs, "kept over a restart");
     w.relay.no_chain.set(false);
