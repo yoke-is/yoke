@@ -70,6 +70,7 @@ describe("Settings section navigation", () => {
       expect(buttons().length).toBeGreaterThan(10);
       expect(sections().map((s) => s.querySelectorAll(":scope h2 > button.help-ask").length), "one ? on each section heading").toEqual(sections().map(() => 1));
       expect(sections().every((s) => s.classList.contains("help-ask-host"))).toBe(true);
+      expect(new Set(buttons().map((b) => b.textContent)).size, "no two sections share a name").toBe(buttons().length);
       expect(buttons()[0].getAttribute("aria-current")).toBe("location");
       const agents = sections().find((s) => s.querySelector("h2")!.textContent === "Agents")!;
       const jump = vi.fn();
@@ -90,6 +91,31 @@ describe("Settings section navigation", () => {
     } finally {
       closeSettings();
       main.remove();
+    }
+  });
+});
+
+describe("Settings paired Macs", () => {
+  it("stops reading them once Settings closes", async () => {
+    vi.useFakeTimers();
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
+      if (cmd === "accounts_list" || cmd === "node_macs") return [];
+      return null;
+    });
+    const reads = () => call.mock.calls.filter(([cmd]) => cmd === "node_macs").length;
+    const { closeSettings, settingsView } = await import("./settings");
+    try {
+      closeSettings();
+      settingsView(call as never);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(reads()).toBe(2);
+      closeSettings();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(reads()).toBe(2);
+    } finally {
+      closeSettings();
+      vi.useRealTimers();
     }
   });
 });

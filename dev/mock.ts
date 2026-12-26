@@ -84,10 +84,10 @@
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
-//   invite              the Join form starts with an invite link
+//   invite[=2]          the Join form starts with an invite link (2: to Arcanist's room)
 //   itemsapart          secret links go to a room apart from the members (first shared on the test server)
 //   joinchannel         with demochannels, a public channel, engineering, that the guest Sam hasn't joined
-//   joined              this Mac has already joined Sam's room
+//   joined[=2]          this Mac has already joined Sam's room (2: and Arcanist's)
 //   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
 //   knightwatch=unreadable  Knightwatch's settings can't be read
 //   erases              with signedin: Delete account lists three projects on the server that go with the account
@@ -111,6 +111,8 @@
 //   idsshown            a host message in the chat has a link for anyone, hidden before Hide hid task,
 //                       epic and PR numbers
 //   media               a reply carries pictures
+//   nodemacs=paired|revoked|fail  Settings → Paired Macs (with signedin): this Mac is already paired, its
+//                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
@@ -212,6 +214,7 @@
 //   signincheck=fail    the saved sign-in can't be checked: the account row says Couldn't reach sign-in
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
+//   yokesignin=fail     signing in to Yoke fails once the browser has been open a second
 //   nopush              no word when a line is saved: only the 4-second poll brings it
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted|worker|without-worker|unreadable  the local project's preview site
@@ -219,6 +222,7 @@
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
 //   support=fail        Help's Create ticket fails: yoke.is support can't be reached
+//   support=replaced    a ticket's link stops working once it is made, as after Replace link on yoke.is
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopsharing=lost    Stop sharing gets no answer, and doesn't go through
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
@@ -226,6 +230,7 @@
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
 //   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
+//   streamelsewhere     a live stream is on a server this Yoke doesn't use: Stop only forgets it
 //   syncfail            GitHub sync on the Board stops with bd's reason (a missing token)
 //   tasknews            the Inbox has news that task-7k2.7, a needs-you task you're Accountable for, is blocked
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
@@ -248,8 +253,8 @@
 //   worker-no-macs      Worker setup finds no other Macs
 //   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
 //   worker-known-key    With worker-new-mac: the key it offers is already trusted here as 100.101.7.12
-//   worker-revoked-key  With worker-new-mac: a key it offers is marked revoked here, so there is no Trust
-//   worker-no-password=proxied|not_own_key  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
+//   worker-revoked-key[=login]  With worker-new-mac: a key it offers is marked revoked here, so there is no Trust (or, with =login, no password)
+//   worker-no-password=proxied|not_own_key|lists_apart|known_hosts_command|cant_check  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
@@ -277,6 +282,7 @@ import { streamMock } from "./mockStreams";
 import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
+import { putStreamsElsewhere } from "./mockStreams";
 import type { KitchenStatus, Project } from "../src/logic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import { REACTIONS } from "../src/reactionLogic";
@@ -287,16 +293,22 @@ const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
 let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
+if (params.has("streamelsewhere")) putStreamsElsewhere();
 /** Settings → Macs' pairings, by host, once the page has read or changed one. */
 let mockMachines: Map<string, Record<string, unknown>> | null = null;
-/** This Mac's node's pairing (`?nodepaired=`): true, false, or null when it can't be read. */
-let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? null : ["yes", "stuck"].includes(params.get("nodepaired") ?? "");
+/** Whether this Mac's node is paired (`?nodepaired=`, `?nodemacs=`), or null when it can't be read. Pair and Unpair change it. */
+let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? null
+  : ["yes", "stuck"].includes(params.get("nodepaired") ?? "") || ["paired", "revoked"].includes(params.get("nodemacs") ?? "");
+/** Settings → Paired Macs: the server revoked this Mac's key, and it still holds the pairing. */
+let mockNodeRevoked = params.get("nodemacs") === "revoked";
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
 const previewAccess = new Map<string, string>();
 const previewOnline = new Map<string, boolean>();
+/** `project/epic` → the named product that epic deploys to. */
+const epicTargets = new Map<string, { preview: string; name: string }>();
 const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
 const siteMode = params.get("site");
 let mockTicket: { number: number; subject: string; url: string; status: string; messages: { role: string; body: string; created_at: string }[] } | null = null;
@@ -326,7 +338,7 @@ function supportAsked(a: Record<string, unknown> | undefined) {
   if (!a?.expectedUser) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
 }
 
-/** Messages with the Yoke team (support_dm_*): DROdio is the one member. */
+/** Messages with the Yoke team (support_dm_*): DROdio is the first member. */
 const mockSupport: {
   ids: number;
   members: { handle: string; name: string }[];
@@ -339,6 +351,8 @@ if (params.has("supportdm")) {
     { id: 2, from: "them", body: "Thanks! Glad it helps. What would you change first?", created_at: new Date(Date.now() - 600e3).toISOString() },
   ] });
 }
+// Two more members, whom the @ menu offers too.
+mockSupport.members.push({ handle: "cs_0011223344556677", name: "Ada Park" }, { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" });
 const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `https://img.clerk.com/mock-${i}` } : {});
 if (params.has("members")) {
   const names = ["Sam Ortiz", params.has("namesakes") ? "Sam Ortiz" : "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
@@ -966,9 +980,13 @@ let ownerGuests = [
   { id: "user_ana", name: "Ana", admitted: true, role: "collaborator" },
 ];
 /** Set once the Join form's link is redeemed: from then on a first run answers as Sam's room, and a Mac
- *  with projects of its own has Sam's room, `INVITED`, next to them. `?joined` starts that way. */
-let joined = params.has("joined");
+ *  with projects of its own has Sam's room, `INVITED`, next to them. `?joined` starts that way. A
+ *  Mac can join another too: `SECOND`, Arcanist's room. */
 const INVITED = "a".repeat(32);
+const SECOND = "b".repeat(32);
+let joined: string[] = params.has("joined") ? (params.get("joined") === "2" ? [INVITED, SECOND] : [INVITED]) : [];
+/** The rooms this Mac is a guest in, first joined first. */
+const roomsIn = (): string[] => params.get("mode") === "guest" ? [load()[0].id, ...joined] : joined.length && firstRun ? [load()[0].id, ...joined.slice(1)] : joined;
 /** Each task's newest comment, counted back from now in turn: 1 h, 2 days, 21 min, 17 s. */
 const commentTimes = (ids: string[]) => {
   const ages = [3_600_000, 2 * 86_400_000, 21 * 60_000, 17_000];
@@ -981,7 +999,7 @@ const withLastComments = (list: Record<string, unknown>[]) => {
 };
 /** Whether this Mac is a guest in project `id`. A `?mode=guest` Mac that chose to host owns the
  *  projects it adds from then on. */
-const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || (joined && id === INVITED);
+const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || joined.includes(String(id));
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
 /** Sam's messages the host hasn't approved yet (`held`). */
@@ -1009,7 +1027,7 @@ let guestAgentAsks: { id: string; agent: string; text: string; name: string; at:
 /** The last Stop, message to an Owner's agent and answer, for a check to read. */
 const ownerAgentCalls: unknown[] = [];
 (window as unknown as { mockOwnerAgentCalls: unknown[] }).mockOwnerAgentCalls = ownerAgentCalls;
-const guestView = () => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), agent_asks: guestAgentAsks.map((x) => ({ ...x })), registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
+const guestView = (room = roomsIn()[0]) => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), agent_asks: room === roomsIn()[0] ? guestAgentAsks.map((x) => ({ ...x })) : [], registry: mockRegistry("01MOCKHOSTPROJECT"), room, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(room) });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.filter((e) => !(mockChannels(id).placed[e.id] && !params.has("oldhost") && !channelsForGuest(id).placed[e.id])).map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -1406,7 +1424,7 @@ function fillInvited() {
   record(INVITED, { type: "sent", id: "01INVITED", at, text: "Who is on the launch page?", to: INVITED, label: "AD" });
   record(INVITED, { type: "reply", id: "01INVITED", at: at + 60_000, file: "01INVITED.md", seq: null, is_final: true, text: "app is writing it now, as launch-1. The launch day, launch-2, is still open." });
 }
-if (joined) fillInvited();
+if (joined.length) fillInvited();
 
 // `?prompts=120`: the local project's thread starts with that many answered prompts, for the prompt rail.
 const longThread = Number(params.get("prompts") ?? 0);
@@ -1612,10 +1630,10 @@ const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK")
 /** Host setup steps installed so far; on a first run, none. */
 const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
 const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
-const find = (id: unknown) => load().find((p) => p.id === id) ?? (id === INVITED ? { ...seed[0], id: INVITED } : undefined);
+const find = (id: unknown) => load().find((p) => p.id === id) ?? (id === INVITED || id === SECOND ? { ...seed[0], id } : undefined);
 // The joined project borrows seed[0]'s fields (find), but its swarm is on the host's Mac: agents
 // added there never join this Mac's own swarm.
-const swarmOf = (p: Project | undefined) => !p ? "" : p.id === INVITED ? "invited" : JSON.stringify([p.kitchen.host, p.kitchen.name]);
+const swarmOf = (p: Project | undefined) => !p ? "" : p.id === INVITED || p.id === SECOND ? "invited" : JSON.stringify([p.kitchen.host, p.kitchen.name]);
 
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
 // `?voice=denied`: the mic fails to start, as when access was refused.
@@ -1853,6 +1871,7 @@ mockIPC(async (cmd, args) => {
       return !params.has("nosignin");
     case "auth_sign_in":
       await new Promise((r) => setTimeout(r, 1000));
+      if (params.get("yokesignin") === "fail") throw { kind: "auth", message: "Sign-in didn't finish. Try again." };
       return (person = MOCK_PERSON);
     case "auth_sign_out":
       if (a.expectedUser && a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
@@ -1871,6 +1890,7 @@ mockIPC(async (cmd, args) => {
       if (params.get("nodepaired") === "stuck") throw { kind: "refused", message: "This Mac's Yoke node isn't running." };
       if (!mockNodePaired) throw { kind: "invalid", message: "This Mac isn't paired." };
       mockNodePaired = false;
+      mockNodeRevoked = false;
       return null;
     // `?erases`: deleting the account takes projects on the server with it.
     case "auth_projects":
@@ -1937,30 +1957,31 @@ mockIPC(async (cmd, args) => {
           document.documentElement.dataset.appModePaused = "";
         });
       }
-      if (removedBy !== null && sessionStorage.getItem(LEFT_REMOVED)) return { mode: "fresh", room: null };
-      if (params.get("mode") === "guest" || (joined && firstRun)) return { mode: "guest", room: guestView() };
-      return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: joined ? guestView() : null };
+      if (removedBy !== null && sessionStorage.getItem(LEFT_REMOVED)) return { mode: "fresh", rooms: [] };
+      if (params.get("mode") === "guest" || (joined.length && firstRun)) return { mode: "guest", rooms: roomsIn().map(guestView) };
+      return { mode: params.get("mode") === "fresh" ? "fresh" : "host", rooms: roomsIn().map(guestView) };
     case "guest_view":
-      return params.get("mode") === "guest" || joined ? guestView() : null;
+      return roomsIn().includes(String(a.id)) ? guestView(String(a.id)) : null;
     // Join as Sam; `?joinerror=CODE` fails with the relay's CODE, worded as the core words it.
     case "guest_join": {
       await new Promise((r) => setTimeout(r, 400));
       const code = params.get("joinerror");
       if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the owner for a new link." };
-      joined = true;
+      const room = String(a.link).includes(SECOND) ? SECOND : INVITED;
+      joined = [...joined.filter((id) => id !== room), room];
       rejoined = true;
       fillInvited();
       // A first run that joins sees the host's projects.
       if (firstRun) firstRun = [...seed];
-      return guestView();
+      return guestView(firstRun && joined.length === 1 ? undefined : room);
     }
     case "guest_leave":
-      joined = false;
+      joined = joined.filter((id) => id !== a.id);
       if (removedBy !== null) sessionStorage.setItem(LEFT_REMOVED, "1");
       return null;
     // `?invite=1`: Yoke was opened with an invite link, which the window takes once.
     case "take_join_link": {
-      const link = params.has("invite") && !inviteTaken ? `yoke://join/${INVITED}#k=mock-key&i=mock-secret` : null;
+      const link = params.has("invite") && !inviteTaken ? `yoke://join/${params.get("invite") === "2" ? SECOND : INVITED}#k=mock-key&i=mock-secret` : null;
       inviteTaken = true;
       return link;
     }
@@ -1976,10 +1997,10 @@ mockIPC(async (cmd, args) => {
       save(p);
       // A guest's window lists only the room, shaped as guest.rs GuestRoom::project draws it.
       // ?project=NAME names it. Other commands still find the first seeded project by this id.
-      const shared = (id: string) => ({ id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the owner's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false });
-      if (params.get("mode") === "guest") return [shared(p[0].id), ...(hostsToo ? p.filter((q) => added(q.id)) : [])];
-      if (joined && firstRun) return [shared(p[0].id)];
-      return joined ? [...p, shared(INVITED)] : p;
+      const shared = (id: string) => ({ id, name: id === SECOND ? "Arcanist" : params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the owner's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false });
+      if (params.get("mode") === "guest") return [...roomsIn().map(shared), ...(hostsToo ? p.filter((q) => added(q.id)) : [])];
+      if (joined.length && firstRun) return roomsIn().map(shared);
+      return [...p, ...joined.map(shared)];
     }
     case "set_environment":
     case "change_memory_provider": {
@@ -2073,6 +2094,23 @@ mockIPC(async (cmd, args) => {
         }[flag] ?? { ...at, state: "unpaired" }]]);
       }
       return { available: flag !== "unavailable", machines: [...(mockMachines ?? new Map()).values()].filter((m) => m.state !== "unpaired") };
+    }
+    case "node_macs": {
+      if (!person) throw { kind: "invalid", message: "Sign up or log in to Yoke first, then try again." };
+      if (params.get("nodemacs") === "fail") throw { kind: "refused", message: "Yoke couldn't read your list of Macs. Try again." };
+      return [
+        ...(mockNodePaired ? [{ id: "node-this", name: "Ana's MacBook Pro", online: !mockNodeRevoked, seen: Date.now(), this_mac: true, ...(mockNodeRevoked ? { revoked: { at: Date.now(), reason: "revoked" } } : {}) }] : []),
+        { id: "node-studio", name: "Studio", online: true, seen: Date.now() - 4_000, this_mac: false },
+        { id: "node-air", name: "MacBook Air", online: false, seen: Date.now() - 3 * 3_600_000, this_mac: false },
+      ];
+    }
+    case "node_pair": {
+      if (!person) throw { kind: "invalid", message: "Sign up or log in to Yoke first, then try again." };
+      // The node's Touch ID prompt takes a moment.
+      await new Promise((r) => setTimeout(r, 1500));
+      mockNodePaired = true;
+      mockNodeRevoked = false;
+      return "node-this";
     }
     case "machine_pair":
     case "machine_update": {
@@ -2222,9 +2260,10 @@ mockIPC(async (cmd, args) => {
       if (cmd === "worker_trust" && workerContact === "trust") { workerContact = "login"; workerContactUndo = ["trust"]; }
       if (cmd === "worker_authorize" && workerContact === "login") { workerContact = "ready"; workerContactUndo = [...workerContactUndo, "authorize"]; }
       if (cmd === "worker_contact_undo") { workerContactUndo = workerContactUndo.filter((w) => w !== a.what); workerContact = a.what === "trust" ? "trust" : "login"; }
-      const noPassword = workerContact === "login" ? params.get("worker-no-password") : null;
-      if (noPassword) return { step: "own_key", no_password: noPassword, address: a.host, fingerprint: null, key_type: null, undo: workerContactUndo };
-      return { step: params.has("worker-revoked-key") && workerContact === "trust" ? "revoked" : workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", known_key: params.has("worker-known-key"), known_as: params.has("worker-known-key") ? "100.101.7.12" : null, undo: workerContactUndo };
+      const revoked = params.has("worker-revoked-key") && workerContact === (params.get("worker-revoked-key") || "trust");
+      const noPassword = workerContact === "login" && !revoked ? params.get("worker-no-password") : null;
+      const trust = workerContact === "trust" && !revoked, known = trust && params.has("worker-known-key");
+      return { step: revoked ? "revoked" : noPassword ? "own_key" : workerContact, no_password: noPassword === "cant_check" ? { cant_check: "/etc/ssh/ssh_known_hosts" } : noPassword, address: a.host, fingerprint: trust ? "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc" : null, key_type: trust ? "ssh-ed25519" : null, known_key: known, known_as: known ? "100.101.7.12" : null, undo: workerContactUndo };
     }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
     // Addresses that turn ssh away, for seeing worker setup's words: off.local has Remote Login off,
@@ -2236,8 +2275,8 @@ mockIPC(async (cmd, args) => {
       const tree: Record<string,string[]> = {"/Users/drodio":["Desktop","Documents","Downloads","Projects"],"/Users/drodio/Projects":["shop-app","yoke","notes-site"],"/Users":["drodio","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/drodio"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
     case "worker_repair_history": return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Set aside setup history Yoke couldn't read (pending cleanups), keeping copies of the originals in Yoke's data folder. The supervisor may still be running. Retry setup or disconnect this worker to confirm it stopped.",demo:true};
     case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
-    case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false}], demo: true };
-    case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true,for_yoke:true},{id:"Rust",ready:true},{id:"Node.js",ready:true,for_yoke:true},{id:"Swarm engine",ready:true,for_yoke:true},{id:"Session host",ready:true,for_yoke:true},{id:"Supervisor",ready:true,for_yoke:true}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
+    case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false},{id:"Task tracker",ready:false}], demo: true };
+    case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true,for_yoke:true},{id:"Rust",ready:true},{id:"Node.js",ready:true,for_yoke:true},{id:"Swarm engine",ready:true,for_yoke:true},{id:"Session host",ready:true,for_yoke:true},{id:"Supervisor",ready:true,for_yoke:true},{id:"Task tracker",ready:true,for_yoke:true}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
     case "worker_login": return workerSupervisorSigned ? { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true } : {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor, then Codex for workers.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true};
     case "worker_login_code": workerSupervisorSigned = true; return {provider:"codex",phase:"signin",free_gb:39.6,tools:[],detail:"Supervisor sign-in complete. Sign in to Codex for workers.",demo:true};
     case "worker_status": if (workerSupervisorSigned && params.has("worker-codex-waits")) return { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true };
@@ -2714,7 +2753,8 @@ mockIPC(async (cmd, args) => {
       // The denied request was never sent on, so the chat has no copy of it.
       if (entry === "a4" || entry === "a5") return "missing";
       const sent = thread(a.id).find((e) => e.type === "sent" && e.id === auditedMessage(a.id)) as { text?: string } | undefined;
-      return { text: entry === "a1" ? sent?.text ?? "" : entry.startsWith("old") ? "The build is **green**. Ready for review." : "Can dragon draft the launch post?" };
+      const words = entry === "a1" ? sent?.text ?? "" : entry.startsWith("old") ? "The build is **green**. Ready for review." : "Can dragon draft the launch post?";
+      return { text: { words, host_only: words.includes("<!-- yoke:imessage ") } };
     }
     case "audit_download":
       return `${(args as { name: string }).name}.md`;
@@ -2822,19 +2862,21 @@ mockIPC(async (cmd, args) => {
       return mockTicket;
     }
     case "support_ticket_read":
-      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "That ticket isn't on yoke.is any more." };
+      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
+      if (params.get("support") === "replaced") throw { kind: "support", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       if (mockTicket.messages.at(-1)?.role === "user") {
         mockTicket.messages.push({ role: "admin", body: "Thanks, we're looking into it. Which version of Yoke are you on?", created_at: new Date().toISOString() });
         mockTicket.status = "awaiting_user";
       }
       return mockTicket;
     case "support_ticket_send":
-      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "That ticket isn't on yoke.is any more." };
+      if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
+      if (params.get("support") === "replaced") throw { kind: "support", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       mockTicket.messages.push({ role: "user", body: String(a.message).trim(), created_at: new Date().toISOString() });
       mockTicket.status = "awaiting_support";
       return mockTicket;
     case "support_team":
-      return [{ handle: "cs_0011223344556677", name: "Ada Park" }, { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" }];
+      return mockSupport.members;
     case "whats_new":
       if (params.get("release") === releasedNotes.version) {
         const seen = localStorage.getItem("yoke-mock-release-seen");
@@ -3022,8 +3064,10 @@ mockIPC(async (cmd, args) => {
         const now = Date.now();
         link = { id, role: a.role, url: `https://yoke.is/join#mock-link-${a.role}-${id.slice(0, 6)}`, created: now, joined: 0, expires: a.lasts ? now + Number(a.lasts) : null };
         mockLinks.set(a.id, [...list, link]);
+        return link;
       }
-      return link;
+      // Already there: like the real one, handed out without its count.
+      return { ...link, joined: null };
     }
     case "room_link_lasts": {
       const link = (mockLinks.get(a.id) ?? []).find((l) => l.id === a.link);
@@ -3629,8 +3673,6 @@ mockIPC(async (cmd, args) => {
     case "set_default_instructions":
       setDefaultInstructions(a.text);
       return null;
-    case "set_allocation":
-      return null;
     case "set_guidelines":
       localStorage.setItem(GUIDELINES_KEY, a.text.trim());
       return null;
@@ -4026,6 +4068,21 @@ mockIPC(async (cmd, args) => {
       }
       previewOnline.set(id, true);
       return { at: Date.now() / 1000, project: id, action: "deploy", ok: true, url: previewUrl(id), undo: "take the preview down", skipped: ["/credentials.js"] };
+    }
+    // Where each epic deploys: the project's own preview, or a named product (`?site=several` has one).
+    case "epic_deploy_targets": {
+      const project = String(a.id);
+      const targets = [{ preview: project, name: find(project)?.name ?? "Preview" }, ...namedProducts(project).map((p) => ({ preview: p.id, name: p.name }))];
+      return { targets, chosen: Object.fromEntries([...epicTargets].filter(([key]) => key.startsWith(`${project}/`)).map(([key, t]) => [key.slice(project.length + 1), t])) };
+    }
+    case "epic_deploy_target_set": {
+      const project = String(a.id);
+      const key = `${project}/${a.epic}`;
+      if (a.preview == null || a.preview === project) { epicTargets.delete(key); return null; }
+      const named = namedProducts(project).find((p) => p.id === a.preview);
+      if (!named) throw { kind: "invalid", message: "That preview isn't one of this project's. Refresh, then choose again." };
+      epicTargets.set(key, { preview: named.id, name: named.name });
+      return null;
     }
     case "site_roll_back":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: previewUrl(String(a.id)), undo: "roll back again", by: "Wren Ito" };
