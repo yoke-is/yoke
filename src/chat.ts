@@ -136,7 +136,8 @@ export const SLOW_DRAW_MS = 1000;
 let slowDrawLogged = -Infinity;
 /** Log a redraw of `ms` milliseconds when it was slow, with how many events the thread on screen
  *  holds and never their words; at most once a minute, so a busy Mac doesn't fill the log.
- *  `building`: how much of it went on making the window's parts, before they went on the page.
+ *  `building`: how much of it went by before the window's parts were put on the page. A view that
+ *  is already there, as the chat is, updates itself in that time.
  *  `hidden`: nobody could see the window, which macOS then slows down. */
 export function noteDraw(ms: number, events: number, building: number, hidden: boolean, now = Date.now()) {
   if (ms < SLOW_DRAW_MS || now - slowDrawLogged < 60_000) return;

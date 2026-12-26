@@ -152,7 +152,7 @@ function settled<T extends HTMLElement | null>(parts: Map<string, HTMLElement>, 
   return part as T;
 }
 
-/** When the last draw had made the window's parts and began putting them on the page. */
+/** When the last draw had the window's parts ready and began putting them on the page. */
 let builtAt = 0;
 
 function render(came?: ReadonlySet<string>) {
