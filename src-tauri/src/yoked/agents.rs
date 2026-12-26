@@ -46,6 +46,16 @@ const REPORT: adapters::Tool = adapters::Tool {
     description: "Tell the people on this project something, in Yoke's log of your work.",
     input: r#"{"type":"object","properties":{"text":{"type":"string","description":"What to tell them."}},"required":["text"]}"#,
 };
+const TAKE_TASK: adapters::Tool = adapters::Tool {
+    name: "take_task",
+    description: "Take an open task of your project, before you start on it. Work on it only once this says you have it. You can have one task at a time, and you are ended if a person stops it.",
+    input: r#"{"type":"object","properties":{"task":{"type":"string","description":"The task's id."}},"required":["task"]}"#,
+};
+const FINISH_TASK: adapters::Tool = adapters::Tool {
+    name: "finish_task",
+    description: "Mark the task you took as done, once it is.",
+    input: r#"{"type":"object","properties":{"task":{"type":"string","description":"The task's id."}},"required":["task"]}"#,
+};
 const START_AGENT: adapters::Tool = adapters::Tool {
     name: "start_agent",
     description:
@@ -54,13 +64,14 @@ const START_AGENT: adapters::Tool = adapters::Tool {
 };
 
 /// The tools an agent in `role` is offered over its own stdin and stdout: those its per-agent
-/// connection answers, [`AGENT_TOOLS`], and [`CONCIERGE_TOOLS`] for a Concierge. They are fixed
-/// at launch, while a Concierge's level can change as it runs, so a Concierge is offered
-/// `start_agent` at any level and [`answer`] refuses it by the level at the time of each ask.
+/// connection answers, [`AGENT_TOOLS`], and [`CONCIERGE_TOOLS`] for a Concierge or [`TASK_TOOLS`]
+/// for any other. They are fixed at launch, while a Concierge's level can change as it runs, so a
+/// Concierge is offered `start_agent` at any level and [`answer`] refuses it by the level at the
+/// time of each ask.
 pub fn tools_for(role: Role) -> &'static [adapters::Tool] {
     match role {
         Role::Concierge => &[WHOAMI, REPORT, START_AGENT],
-        Role::Agent => &[WHOAMI, REPORT],
+        Role::Agent => &[WHOAMI, REPORT, TAKE_TASK, FINISH_TASK],
     }
 }
 

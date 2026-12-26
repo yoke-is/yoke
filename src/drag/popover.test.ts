@@ -68,6 +68,24 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("says when a question is still being sent, and when it couldn't be", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const at = Date.now() + 1000;
+    const step = (state: string) => ({ type: "delivery", id: "s1", at, attempt: 1, state });
+    const says = async (...steps: object[]) => {
+      chat.threads.set("p", [{ type: "sent", id: "s1", at, text: "What is this?", to: "p", label: "Concierge", context: "[Selected] s" }, ...steps] as never);
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] s", () => {});
+      const words = pop.el.querySelector(".working")!.textContent!.replace(/, .*$/, "");
+      await pop.close();
+      return words;
+    };
+    expect(await says(step("saved"))).toBe("Sending to Concierge");
+    expect(await says(step("saved"), step("refused"))).toBe("Not sent to Concierge. Ask again in the chat.");
+    expect(await says(step("saved"), step("queued"))).toBe("Waiting for Concierge");
+  });
+
   it("counts its project's room-conversation answers while open, and hides the marker", async () => {
     const { chat } = await import("../chat");
     const { ROOM_MARKER } = await import("../thread");

@@ -4,6 +4,7 @@
 
 import { ago } from "../agoLogic";
 import { button, focusKeyed, h } from "../dom";
+import { previewWords } from "../markdown";
 
 export { ago };
 
@@ -218,7 +219,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     if (!d) return;
     const p = prompts[d.first];
     const more = d.last > d.first ? ` · +${d.last - d.first} more here` : "";
-    card.replaceChildren(h("div", { class: "rail-text" }, p.text), h("div", { class: "rail-meta" }, `${p.who} · ${ago(Date.now() - p.at)}${more}`));
+    card.replaceChildren(h("div", { class: "rail-text" }, previewWords(p.text)), h("div", { class: "rail-meta" }, `${p.who} · ${ago(Date.now() - p.at)}${more}`));
     card.style.top = `${Math.max(0, Math.min(d.y - 20, thread.clientHeight - 110))}px`;
   };
   const jump = (i: number) => {
