@@ -17,7 +17,7 @@ mod activity;
 mod ask_again;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::HANDOFF;
-mod agent;
+pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::{slug as project_handle, uncertain_request};
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
@@ -2568,7 +2568,7 @@ impl Threads {
             if let Some((alias, body)) = plow_request(&post.text) {
                 if !deliver() {
                     if held {
-                        let id = format!("plow-outbox-{}-held", post.file);
+                        let id = format!("{}{}-held", crate::audit::PLOW_HANDOFF, post.file);
                         let key = format!("{thread}/{id}");
                         let mut noted = self.held_notes.lock().unwrap_or_else(|e| e.into_inner());
                         if noted.contains(&key) {
@@ -2602,7 +2602,7 @@ impl Threads {
                     held_back = true;
                     continue;
                 };
-                let id = format!("plow-outbox-{}", post.file);
+                let id = format!("{}{}", crate::audit::PLOW_HANDOFF, post.file);
                 let event = |id: &str, role: &str, text: String| Event::Bot {
                     id: id.to_string(),
                     at: now_ms(),
@@ -3011,7 +3011,8 @@ impl Threads {
     }
 }
 
-/// The name `project`'s lead goes by in the chat.
+/// The label on a message sent to `project`'s lead: its name, else the project's. Words that name
+/// the lead itself use [`desk_label`].
 fn lead_label(project: &Project) -> String {
     if project.chief.trim().is_empty() {
         project.name.clone()
@@ -3609,6 +3610,7 @@ fn blocked(agent: &crate::bridge::AgentState) -> bool {
     agent.state == "blocked" || agent.blocked.is_some()
 }
 
+/// What the chat calls `project`'s lead: its name, else "Concierge".
 fn desk_label(project: &Project) -> String {
     if project.chief.trim().is_empty() {
         "Concierge".into()

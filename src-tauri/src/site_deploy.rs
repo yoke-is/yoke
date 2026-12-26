@@ -786,7 +786,7 @@ pub fn prepare(
     let planned = plan(id, folder, &hosts);
     // Signed out, the relay can't be asked: say what to do about that.
     if planned == Plan::WorkerRefused(UNCHECKED.into()) {
-        token().map_err(no_token)?;
+        token(base).map_err(no_token)?;
     }
     match planned {
         Plan::Refused(why) | Plan::WorkerRefused(why) => Err(why),
@@ -794,7 +794,7 @@ pub fn prepare(
             config, settings, ..
         } => {
             // The build takes a while, so a signed-out person hears it first.
-            token().map_err(no_token)?;
+            token(base).map_err(no_token)?;
             let built = crate::worker_deploy::prepare(folder, &config, &settings, stopped)?;
             Ok(Ready {
                 files: built.assets,
@@ -824,7 +824,7 @@ pub fn send(
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
-    let token = match token() {
+    let token = match token(base) {
         Ok(token) => token,
         Err(e) => return refused(no_token(e)),
     };
@@ -888,7 +888,7 @@ pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
         .redirects(0)
         .build()
         .get(&url)
-        .set("Authorization", &format!("Bearer {}", token().ok()?))
+        .set("Authorization", &format!("Bearer {}", token(base).ok()?))
         .call()
         .ok()?;
     let value: serde_json::Value =
@@ -930,7 +930,10 @@ pub fn set_access_at(
             "Authorization",
             &format!(
                 "Bearer {}",
-                token().map_err(|_| "Log in to change preview access.")?
+                token(base).map_err(|e| crate::relay::token_refusal(
+                    e,
+                    "Log in to change preview access."
+                ))?
             ),
         )
         .send_json(body)
@@ -981,7 +984,10 @@ pub fn open_access_at(
         .post(&endpoint)
         .set(
             "Authorization",
-            &format!("Bearer {}", token().map_err(|_| fail())?),
+            &format!(
+                "Bearer {}",
+                token(base).map_err(|e| crate::relay::token_refusal(e, &fail()))?
+            ),
         )
         .call()
         .map_err(|_| fail())?;
@@ -1069,7 +1075,7 @@ impl Pack {
 /// waits for it, and a missing line costs less than a slow tab.
 pub fn pack_at(base: &str, token: &Token, id: &str) -> Option<Pack> {
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")).ok()?;
-    let token = token().ok()?;
+    let token = token(base).ok()?;
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(3))
         .redirects(0)
@@ -1104,7 +1110,7 @@ pub fn hosted_at(base: &str, token: &Token) -> Option<Vec<Hosted>> {
         previews: Vec<Hosted>,
     }
     let url = crate::ai::endpoint_for(base, "/api/deploys").ok()?;
-    let token = token().ok()?;
+    let token = token(base).ok()?;
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(3))
         .redirects(0)
@@ -1210,8 +1216,14 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
-    let Ok(token) = token() else {
-        return refused("Log in to Yoke to take the preview down.");
+    let token = match token(base) {
+        Ok(t) => t,
+        Err(e) => {
+            return refused(crate::relay::token_refusal(
+                e,
+                "Log in to Yoke to take the preview down.",
+            ))
+        }
     };
     match agent()
         .delete(&url)
@@ -1236,7 +1248,7 @@ pub fn roll_back_at(base: &str, token: &Token, id: &str) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/rollback")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
-    let token = match token() {
+    let token = match token(base) {
         Ok(token) => token,
         Err(e) => return not_rolled_back(e),
     };
@@ -1279,13 +1291,15 @@ pub struct Who {
 /// `DeployAccount`'s error once another account signed in; the two below word it for the person.
 const OTHER_ACCOUNT: &str = "someone else signed in";
 
-/// Why a deploy without a token to send isn't sent. Only someone signed out is told to log in.
+/// Why a deploy without a token to send isn't sent. Only someone signed out is told to log in, and
+/// a server this sign-in isn't for is named.
 pub(crate) fn no_token(e: String) -> String {
     use crate::auth::NoToken;
     if e == OTHER_ACCOUNT {
         return "Someone else signed in to Yoke after you pressed Deploy, so nothing was deployed. Deploy again to publish it from the account signed in now.".into();
     }
     match crate::auth::no_token(&e) {
+        NoToken::NotCovered => return e,
         NoToken::SignedOut => "Sign up or log in to Yoke to deploy.",
         NoToken::NotSetUp => "This copy of Yoke isn't set up for signing in, so it can't deploy.",
         NoToken::Keychain => "Yoke couldn't read or save your sign-in in the Keychain, so nothing was deployed. Deploy again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
@@ -1301,6 +1315,7 @@ pub(crate) fn not_rolled_back(e: String) -> Outcome {
         return refused("Someone else signed in to Yoke after you pressed Roll back, so nothing was rolled back. Log in with the account that deployed this preview to roll it back.");
     }
     refused(match crate::auth::no_token(&e) {
+        NoToken::NotCovered => return refused(e),
         NoToken::SignedOut => "Log in to Yoke to roll the preview back.",
         NoToken::NotSetUp => "This copy of Yoke isn't set up for signing in, so it can't roll the preview back.",
         NoToken::Keychain => "Yoke couldn't read or save your sign-in in the Keychain, so nothing was rolled back. Try again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
@@ -1311,9 +1326,9 @@ pub(crate) fn not_rolled_back(e: String) -> Outcome {
 /// Who is signed in, as their id and the name the log shows.
 pub(crate) type SignedIn = Arc<dyn Fn() -> Option<(String, String)> + Send + Sync>;
 
-/// The account one change to a preview is made with. Every request takes a current token, since a
-/// build can outlast the one before it, and only a token of the account that began the change: the
-/// log names that account as who published the preview.
+/// The account one change to a preview is made with. Every request takes a current token for the
+/// server it goes to, since a build can outlast the one before it, and only a token of the account
+/// that began the change: the log names that account as who published the preview.
 pub(crate) struct DeployAccount {
     /// Who began the change; `None` inside when their token doesn't say.
     began: Arc<OnceLock<Option<String>>>,
@@ -1325,14 +1340,13 @@ pub(crate) struct DeployAccount {
 
 impl Default for DeployAccount {
     fn default() -> Self {
-        let source = Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
         let known = || match crate::auth::local_user() {
             crate::auth::LocalUser::Known(user) => Some(user),
             _ => None,
         };
         Self {
             person: Arc::new(crate::signed_in),
-            ..Self::asking(source, known)
+            ..Self::asking(crate::relay::clerk_token(), known)
         }
     }
 }
@@ -1362,26 +1376,33 @@ impl DeployAccount {
 
     /// Settle now whose change this is, or give the error that kept anyone from being named: left
     /// open, it would be whoever is signed in by the first request.
-    pub(crate) fn settle(&self) -> Result<(), String> {
+    pub(crate) fn settle(&self, relay: &str) -> Result<(), String> {
         match (self.known)() {
             Some(user) => {
                 self.began.get_or_init(|| Some(user));
                 Ok(())
             }
-            None => self.token()().map(drop),
+            None => self.token()(relay).map(drop),
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn holding(token: &str) -> Self {
-        let token = token.to_string();
-        Self::asking(Arc::new(move || Ok(token.clone())), || None)
+    pub(crate) fn holding(token: &str, server: &str) -> Self {
+        let (token, only) = (token.to_string(), server.to_string());
+        let source: Token = Arc::new(move |server| {
+            if server == only {
+                Ok(token.clone())
+            } else {
+                Err(format!("{}{server}.", crate::auth::NOT_COVERED))
+            }
+        });
+        Self::asking(source, || None)
     }
 
     pub(crate) fn token(&self) -> Token {
         let began = Arc::clone(&self.began);
         let source = Arc::clone(&self.source);
-        Arc::new(move || match source() {
+        Arc::new(move |server| match source(server) {
             Ok(token) => {
                 let account = crate::auth::sub_claim(&token);
                 if *began.get_or_init(|| account.clone()) == account {
@@ -1907,7 +1928,45 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn token() -> Token {
-        Arc::new(|| Ok("test-token".into()))
+        Arc::new(|_| Ok("test-token".into()))
+    }
+
+    #[test]
+    fn a_deploy_token_had_for_one_server_is_not_handed_to_another() {
+        let account = DeployAccount::holding("t", "http://127.0.0.1:1");
+        let elsewhere = "This Mac's sign-in isn't for https://not-yoke.invalid.";
+        assert_eq!(
+            account.settle("https://not-yoke.invalid"),
+            Err(elsewhere.into())
+        );
+        let token = account.token();
+        assert_eq!(token("http://127.0.0.1:1"), Ok("t".into()));
+        assert_eq!(token("https://not-yoke.invalid"), Err(elsewhere.into()));
+        assert_eq!(account.settle("http://127.0.0.1:1"), Ok(()));
+    }
+
+    #[test]
+    fn each_preview_request_asks_for_the_token_of_the_relay_it_goes_to() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = Arc::clone(&asked);
+        let token: Token = Arc::new(move |server| {
+            log.lock().unwrap().push(server.to_string());
+            Err("not this server's sign-in".into())
+        });
+        assert_eq!(access_at(&base, &token, "p"), None);
+        assert!(set_access_at(&base, &token, "p", "public", None).is_err());
+        assert!(open_access_at(&base, &token, "p", "https://p.example", false).is_err());
+        assert_eq!(pack_at(&base, &token, "p"), None);
+        assert_eq!(hosted_at(&base, &token), None);
+        let _ = take_down_at(&base, &token, "p");
+        let _ = roll_back_at(&base, &token, "p");
+        let asked = asked.lock().unwrap();
+        assert!(asked.len() >= 7, "{asked:?}");
+        assert!(asked.iter().all(|s| *s == base), "{asked:?}");
+        assert!(l.accept().is_err(), "a request went out without a token");
     }
 
     /// The `n`th access token of `user`, one the stand-in relay takes.
@@ -1920,7 +1979,7 @@ pub(crate) mod tests {
     #[test]
     fn a_sign_in_that_cant_be_checked_is_not_called_signed_out() {
         let unchecked: Token =
-            Arc::new(|| Err("sign-in failed: couldn't reach Clerk (Dns)".into()));
+            Arc::new(|_| Err("sign-in failed: couldn't reach Clerk (Dns)".into()));
         let words = refused("Yoke couldn't check your sign-in, so nothing was deployed. Check the connection and deploy again.");
         let site = site(&[("index.html", "hi")]);
         let worker = worker_project(WORKER_CONFIG, BUILDS);
@@ -1935,7 +1994,15 @@ pub(crate) mod tests {
         use crate::auth::AuthError;
         let not_set_up = AuthError::NotConfigured("write /Users/x/clerk.json".into()).to_string();
         let keychain = AuthError::Failed("Keychain read failed (-128)".into()).to_string();
+        let not_covered = AuthError::NotCovered("https://keychain.example".into()).to_string();
+        let names_it = "This Mac's sign-in isn't for https://keychain.example, ";
+        assert!(not_covered.starts_with(names_it), "{not_covered}");
         for (error, deploy, roll_back) in [
+            (
+                not_covered.clone(),
+                not_covered.as_str(),
+                not_covered.as_str(),
+            ),
             (
                 not_set_up,
                 "This copy of Yoke isn't set up for signing in, so it can't deploy.",
@@ -1957,7 +2024,7 @@ pub(crate) mod tests {
         let asked = Arc::new(Mutex::new(0));
         let count = Arc::clone(&asked);
         let account = DeployAccount::asking(
-            Arc::new(move || {
+            Arc::new(move |_| {
                 let mut n = count.lock().unwrap();
                 *n += 1;
                 Ok(token_for("user_a", *n))
@@ -1965,9 +2032,9 @@ pub(crate) mod tests {
             || None,
         );
         let token = account.token();
-        assert_eq!(token(), Ok(token_for("user_a", 1)));
-        assert_eq!(token(), Ok(token_for("user_a", 2)));
-        assert_eq!(account.token()(), Ok(token_for("user_a", 3)));
+        assert_eq!(token("s"), Ok(token_for("user_a", 1)));
+        assert_eq!(token("s"), Ok(token_for("user_a", 2)));
+        assert_eq!(account.token()("s"), Ok(token_for("user_a", 3)));
     }
 
     fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -2305,7 +2372,7 @@ pub(crate) mod tests {
             .starts_with("GET /api/deploys/01P "));
         assert_eq!(pack_at(&base, &token(), "01P"), None);
         assert_eq!(pack_at(&base, &token(), "01P"), None);
-        let signed_out: Token = Arc::new(|| Err("signed out".into()));
+        let signed_out: Token = Arc::new(|_| Err("signed out".into()));
         assert_eq!(pack_at("http://127.0.0.1:9", &signed_out, "01P"), None);
     }
 
@@ -2899,7 +2966,7 @@ pub(crate) mod tests {
 
     #[test]
     fn asks_a_signed_out_person_to_log_in_before_building_the_worker() {
-        let signed_out: Token = Arc::new(|| Err(crate::auth::SIGNED_OUT.into()));
+        let signed_out: Token = Arc::new(|_| Err(crate::auth::SIGNED_OUT.into()));
         let words = refused("Sign up or log in to Yoke to deploy.");
         let d = worker_project(WORKER_CONFIG, &format!("touch built\n{BUILDS}"));
         assert_eq!(
@@ -2907,6 +2974,14 @@ pub(crate) mod tests {
                 false
             }),
             words
+        );
+        assert!(!d.path().join("built").exists());
+        // Signed in, but not for this server: it is named, and nothing is built.
+        let elsewhere: Token =
+            Arc::new(|server| Err(format!("{}{server}.", crate::auth::NOT_COVERED)));
+        assert_eq!(
+            deploy_at("http://127.0.0.1:9", &elsewhere, "01P", d.path(), &|| false),
+            refused("This Mac's sign-in isn't for http://127.0.0.1:9.")
         );
         assert!(!d.path().join("built").exists());
         let plain = site(&[("dist/index.html", "x")]);
