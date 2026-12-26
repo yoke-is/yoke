@@ -35,7 +35,8 @@ async function load(project: string) {
   try {
     const [agents, backup] = await Promise.all([
       call<NodeAgent[] | null>("node_agents", { id: project }),
-      call<NodeBackup | null>("node_backup", { id: project }),
+      // An agent and its Stop show whatever becomes of this one.
+      call<NodeBackup | null>("node_backup", { id: project }).catch(() => read.get(project)?.backup),
     ]);
     read.set(project, { at: Date.now(), agents: Array.isArray(agents) ? agents : [], backup: backup ?? {} });
   } catch {

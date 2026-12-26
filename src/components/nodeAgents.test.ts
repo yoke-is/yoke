@@ -3,7 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const listed = vi.hoisted(() => ({ agents: [] as { id: string; name: string; life: string; at: number }[], backup: null as unknown }));
 const app = vi.hoisted(() => ({
-  call: vi.fn(async (cmd: string) => (cmd === "node_agents" ? structuredClone(listed.agents) : cmd === "node_backup" ? structuredClone(listed.backup) : null)),
+  call: vi.fn(async (cmd: string) => {
+    if (cmd === "node_backup" && listed.backup instanceof Error) throw listed.backup;
+    return cmd === "node_agents" ? structuredClone(listed.agents) : cmd === "node_backup" ? structuredClone(listed.backup) : null;
+  }),
   render: vi.fn(),
   showNotice: vi.fn(),
 }));
@@ -89,6 +92,19 @@ it("doesn't keep saying Running once the node stops answering", async () => {
   await vi.advanceTimersByTimeAsync(5_000);
   document.body.replaceChildren(nodeAgents(p)!);
   expect(document.querySelector(".node-agent-state")!.textContent).toBe("Running");
+});
+
+it("still shows a running agent, with Stop, when only the read of its saved work fails", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  listed.agents = [{ id: "a1", name: "Atlas", life: "running", at: 1 }];
+  // A stopped node older than this app refuses the request it doesn't know as it does any other.
+  listed.backup = new Error("Everything is stopped.");
+  nodeAgents(p);
+  await settle();
+  const el = nodeAgents(p)!;
+  expect(el.hidden).toBe(false);
+  expect(el.querySelector(".node-agent-state")!.textContent).toBe("Running");
+  expect(el.querySelector(".node-agent-row-stop")).not.toBeNull();
 });
 
 it("leaves its next read alone once the page is gone, as after a test file's environment is torn down", async () => {
