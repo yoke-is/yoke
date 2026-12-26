@@ -704,8 +704,9 @@ export class Room extends DurableObject<RoomEnv> {
     // stay. So they do when the instance asked can't say: one that doesn't count for domains, or not the
     // one that knew them here.
     const via = this.sql.exec<{ domain: string | null }>("SELECT domain FROM members WHERE id = ?", user).toArray()[0]?.domain;
-    if (via && !(guest ? p?.domains?.includes(via) : await verifiedAt(this.env, user, issuer, via))) {
-      if (gone()) return null;
+    const stays = !via || (guest ? p?.domains?.includes(via) : await verifiedAt(this.env, user, issuer, via));
+    if (gone()) return null;
+    if (via && !stays) {
       if (!countsForDomains(this.env, issuer) || row?.issuer !== asked) throw new NotItsWord("another instance's word on a domain");
       await this.leftDomain(user, via);
       return null;
@@ -767,7 +768,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!read && !anyMember && actor.user !== this.meta("owner")) return error("host_only", 403);
     if (!this.shareMember(actor)) return error("not_member", 403);
     try {
-      if (!await this.person(actor.user, actor.issuer)) return error("not_member", 403);
+      if (!await this.person(actor.user, actor.issuer)) return this.exists() ? error("not_member", 403) : error("not_found", 404);
     } catch (e) {
       if (this.meta("kind") !== "project") return error("not_found", 404);
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
@@ -2389,7 +2390,8 @@ export class Room extends DurableObject<RoomEnv> {
     const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
     if (!token) return error("unauthorized", 401);
     try {
-      return (await this.person(token.user, token.issuer, true)) ? new Response(null, { status: 204 }) : error("not_member", 403);
+      if (await this.person(token.user, token.issuer, true)) return new Response(null, { status: 204 });
+      return this.exists() ? error("not_member", 403) : error("no_room", 404);
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;

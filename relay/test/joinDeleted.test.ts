@@ -99,10 +99,31 @@ it.each([["an email invite", "ownerDeleted"], ["a domain", "ownerDeleted"], ["a 
     expect(await tables(p)).toEqual([]);
   });
 
-it("tells a member whose membership is being read again that the project is gone, not that they are out of it", async () => {
+/** Clerk is asked about everyone again, as once its last answer is old. */
+const forget = (p: Project) => runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET checked = 0"));
+
+it.each([["their membership", 1], ["their address at the domain that let them in", 2]] as const)(
+  "tells a member of an older team's project that it is gone when it is deleted while Clerk is asked about %s", async (_, nth) => {
+    const p = await project();
+    const ada = await person("ada");
+    expect((await (await ways["a domain"](p, ada))()).status).toBe(201);
+    await older(p, ada);
+    await forget(p);
+    expect(await deletedDuring(p, () => call(ada, "GET", `/api/rooms/${p.room}/members`), nth)).toEqual({ answer: NO_ROOM, asked: nth });
+    expect(await tables(p)).toEqual([]);
+  });
+
+it("answers a member saving a new name as a deleted project does", async () => {
   const p = await project();
-  await older(p, p.host);
-  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET checked = 0"));
-  const read = () => p.rooms("GET", "/members");
-  expect(await deletedDuring(p, read, 1)).toEqual({ answer: NO_ROOM, asked: 1 });
+  const ada = await p.member("ada", "collaborator");
+  expect(await deletedDuring(p, () => call(ada, "POST", `/api/rooms/${p.room}/profile-changed`), 1)).toEqual({ answer: NO_ROOM, asked: 1 });
+});
+
+it("says a shared item is not found, not that its creator is no member, when the project is deleted meanwhile", async () => {
+  const p = await project();
+  const share = "5".repeat(32);
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("INSERT INTO item_shares (id, visibility, sealed, level) VALUES (?, 'members', 'x', 'full')", share));
+  await forget(p);
+  const revoke = () => p.rooms("DELETE", `/shares/${share}`);
+  expect(await deletedDuring(p, revoke, 1)).toEqual({ answer: { status: 404, body: { error: "not_found" } }, asked: 1 });
 });
