@@ -220,10 +220,10 @@
 .board-view .drawer .arci-toggle::after { content: "›"; font-weight: 400; }
 .board-view .drawer .arci-toggle[aria-expanded="true"]::after { transform: rotate(90deg); }
 .board-view .drawer :is(.arci-toggle, .blocked-button):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.blocked-dialog { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; width: min(480px, calc(100vw - 32px)); max-height: none; overflow: hidden; color: var(--ink); background: var(--white); box-shadow: 0 20px 80px rgb(var(--shade) / 0.19); }
-.blocked-dialog::backdrop { background: rgb(var(--shade) / 0.27); }
-/* The card scrolls, not the dialog: a press on the dialog itself closes it, scrollbar and all. */
-.blocked-dialog-card { position: relative; box-sizing: border-box; max-height: calc(100vh - 34px); overflow: auto; padding: 22px 26px 24px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.blocked-dialog { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: var(--dialog-radius); width: min(var(--dialog-medium), calc(100vw - 40px)); max-height: none; overflow: hidden; color: var(--ink); background: var(--white); box-shadow: var(--dialog-shadow); }
+.blocked-dialog::backdrop { background: var(--dialog-shade); }
+/* The card scrolls, not the dialog; the 2px are the dialog's border. */
+.blocked-dialog-card { position: relative; box-sizing: border-box; max-height: calc(var(--dialog-height) - 2px); overflow: auto; padding: 22px 26px 24px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .blocked-dialog h2 { font-size: 18px; margin: 0 28px 10px 0; }
 .blocked-dialog .unblock > * { margin: 0 0 10px; }
 .blocked-dialog .unblock > :last-child { margin-bottom: 0; }

@@ -5,6 +5,7 @@ import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { admittedOwner, isGuestIn } from "../role";
 import { browserGuest } from "../platform";
+import { holdsUnsaved } from "./dismiss";
 import { JOB_KEYS, JOB_NAMES, canEditJobs, choices, emptyJob, emptyRule, readJobs, ruleLine, splitNames, type Job, type JobKey, type JobsView, type Rule } from "../jobsLogic";
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
@@ -188,6 +189,8 @@ export function jobsForm(p: Project): HTMLElement {
     root.replaceChildren(h("p", { class: "help" }, lead), ...JOB_KEYS.map((k) => (edits ? editor(k) : reader(k))));
   };
 
+  /** A job as Save would send it, to tell an edit from what is saved. */
+  const saved = (j: Job) => JSON.stringify([j.on, j.lead ?? "", j.workers ?? [], j.rules ?? []]);
   void load();
-  return root;
+  return holdsUnsaved(root, () => [...drafts].some(([k, d]) => saved(d) !== saved(view.jobs[k] ?? emptyJob())));
 }

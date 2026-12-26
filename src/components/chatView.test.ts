@@ -609,6 +609,9 @@ describe("a sent message's attachments", () => {
     app.call.mockClear();
     edits(`/store/sketches/Sketch-${id}.png`)!.click();
     expect(app.call).toHaveBeenCalledWith("sketch_scene", { id: "p", sketch: id });
+    // Left open, the canvas would take the next test's Escape.
+    await vi.waitFor(() => expect(document.querySelector(".draw-scrim")).not.toBeNull());
+    document.querySelector(".draw-scrim")!.remove();
   });
 
   it("keep focus on a file name through a redraw, and don't take it back once it moved", async () => {

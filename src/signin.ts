@@ -6,6 +6,7 @@ import { call, render, showNotice } from "./app";
 import { button, focusAgain, focusKeyed, h, mount } from "./dom";
 import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
+import { dismissible, leave } from "./components/dismiss";
 import { modal } from "./components/modal";
 import { lostProjects, lostWith, readLost, type Lost } from "./components/lostProjects";
 import { agreement } from "./projectExportLogic";
@@ -236,7 +237,7 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
     a.agreed = agree.checked;
     render();
   });
-  return h(
+  return dismissible(h(
     "div",
     { class: "whats-new-scrim" },
     h(
@@ -269,7 +270,7 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
       a.error ? h("p", { class: "error", role: "alert" }, a.error) : null,
       h("div", { class: "actions" }, button("Cancel", close, "btn"), go, unpair),
     ),
-  );
+  ), { close });
 }
 
 /** What Sign out and Remove this Mac say about this Mac's pairing with Yoke's server. */
@@ -394,7 +395,7 @@ export function signInOverlay(): HTMLElement | null {
     step = null;
   }
   const s = (step ??= openStep());
-  const close = focusKeyed(closeX(cancel), "sign-in:close");
+  const close = focusKeyed(closeX(() => leave(s.scrim)), "sign-in:close");
   const heading = h("h2", {}, title(pending.what));
   // Nothing to offer but closing: a Sign in button here couldn't work.
   if (available === false) {
@@ -416,9 +417,20 @@ export function signInOverlay(): HTMLElement | null {
 function openStep(): NonNullable<typeof step> {
   const box = h("div", { class: "whats-new dialog signin", "aria-label": "Sign up or log in" });
   const scrim = h("div", { class: "whats-new-scrim" }, box);
+  let asked = pending;
+  dismissible(scrim, {
+    close: cancel,
+    stillOpen: () => waiting && pending === asked,
+    // Coming back from the browser with a click on the window mustn't end the sign-in there.
+    unsaved: () => waiting,
+    question: () => {
+      asked = pending;
+      return { title: "Stop signing in?", detail: "The page open in your browser won't sign you in to Yoke.", yes: "Stop signing in" };
+    },
+  });
   // An Enter held from the press that opened this must not go on to press Sign up.
   box.addEventListener("keydown", (e) => e.key === "Enter" && e.repeat && e.preventDefault());
-  const s: NonNullable<typeof step> = { scrim, box, alert: null, shown: false, release: modal(box, { escape: cancel }) };
+  const s: NonNullable<typeof step> = { scrim, box, alert: null, shown: false, release: modal(box) };
   // Not on the page yet: focus it once the redraw has mounted it.
   queueMicrotask(() => {
     s.shown = box.isConnected;

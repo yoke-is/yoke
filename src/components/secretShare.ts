@@ -2,6 +2,7 @@ import { AlignLeft, Check, ChevronRight, Link, List, Mail, Shield } from "lucide
 import { button, h } from "../dom";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { LINK_COPIED_MS, writeClipboard } from "./copyButton";
+import { dismissible } from "./dismiss";
 import { defaultHide, hideSensitiveControl, hideSensitiveShown, rememberHide } from "./hideSensitive";
 import { icon, type Icon } from "./icons";
 import { FORGOTTEN, streamEnds } from "../liveStreamLogic";
@@ -493,8 +494,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       if (dialog.open) email.value = "";
     }, true);
   });
-  confirmation.addEventListener("cancel", (event) => { event.preventDefault(); closeConfirmation(); });
-  dialog.addEventListener("cancel", (event) => { event.preventDefault(); finish(); });
+  dismissible(confirmation, { close: closeConfirmation });
+  dismissible(dialog, { close: () => finish() });
   dialog.addEventListener("close", cleanup, { once: true });
   refresh();
   document.body.append(dialog);

@@ -76,6 +76,8 @@ const click = (b: HTMLElement | null) => {
   b!.click();
   inClick = false;
 };
+/** Escape as the page hears it; true when something took it. */
+const escape = () => !document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 const press = (mod: Mod) => click(find(mod, "button.copy-logs-copy"));
 async function ready(mod: Mod) {
   pending.log_copy_text.at(-1)!.resolve(LOG);
@@ -161,12 +163,12 @@ describe("copy logs", () => {
 
   it("closed while cleaning, stays closed when the text arrives, and writes nothing", async () => {
     const mod = await opened();
-    expect(mod.escapeCopyLogs()).toBe(true);
+    expect(escape()).toBe(true);
     pending.log_copy_text[0].resolve(LOG);
     await Promise.resolve();
     expect(mod.copyLogsModal()).toBeNull();
     expect(written).toBeNull();
-    expect(mod.escapeCopyLogs()).toBe(false);
+    expect(escape()).toBe(false);
   });
 
   it("offers a link only once the text was copied, and says what it uploads before the press", async () => {
@@ -303,7 +305,7 @@ describe("copy logs", () => {
     const mod = await copied();
     find(mod, "button.copy-logs-make-link")!.click();
     const waited = asked!.then;
-    mod.escapeCopyLogs();
+    escape();
     expect(asked).toBeNull();
     mod.openCopyLogs();
     waited();
@@ -328,7 +330,7 @@ describe("copy logs", () => {
   it("closed while a refused sign-in is on its way back, asks for nothing", async () => {
     const mod = await copied();
     find(mod, "button.copy-logs-make-link")!.click();
-    mod.escapeCopyLogs();
+    escape();
     pending.log_link_make[0].reject({ kind: "auth", message: "signed out; sign in again" });
     await new Promise((r) => setTimeout(r));
     expect(asked).toBeNull();
@@ -337,7 +339,7 @@ describe("copy logs", () => {
   it("closed while the link is made, stays closed; reopened, lists the link from this Mac", async () => {
     const mod = await copied();
     find(mod, "button.copy-logs-make-link")!.click();
-    mod.escapeCopyLogs();
+    escape();
     saved = [LINK];
     pending.log_link_make[0].resolve(LINK);
     await Promise.resolve();

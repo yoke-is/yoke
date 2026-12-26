@@ -4,10 +4,11 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { heldAt, placeOf } from "../threadOpen";
 import { Paperclip, SquareDashed, X } from "lucide";
-import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
+import { canvasKeepsEscape, loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
 import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type RemovedSketch, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
+import { dismissible } from "./dismiss";
 import { keepAttachedSketch } from "./keepInLibrary";
 import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
@@ -411,13 +412,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
   let edits = 0;
   /** Asked once whether to throw a drawing away; the next Cancel, close or Escape does. */
   let confirming = false;
-  const onKey = (e: KeyboardEvent) => {
-    // Escape inside the canvas, or in one of its own popups, belongs to the canvas (it ends a tool).
-    const t = e.target as Element | null;
-    if (e.key !== "Escape" || e.repeat || e.defaultPrevented || host.contains(t) || t?.closest?.(".excalidraw, .excalidraw-modal-container")) return;
-    leave();
-  };
-  /** Cancel, the close button and Escape: a drawing is thrown away only when asked twice. */
+  /** Cancel and the close button: a drawing is thrown away only when asked twice. */
   function leave() {
     // While it is being attached, the drawing isn't Cancel's to throw away.
     if (busy) return;
@@ -442,7 +437,6 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
   }
   function close() {
     if (busy) return;
-    document.removeEventListener("keydown", onKey, true);
     editor?.destroy();
     scrim.remove();
   }
@@ -475,7 +469,12 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       status.textContent = `Couldn't attach the drawing: ${why(e)}`;
     }
   }
-  document.addEventListener("keydown", onKey, true);
+  dismissible(scrim, {
+    close,
+    unsaved: () => drawn && !busy,
+    question: () => ({ title: "Throw this drawing away?", detail: "It isn't attached to a message yet.", yes: "Discard" }),
+    keepsEscape: (at) => canvasKeepsEscape(host, editor, at),
+  });
   document.body.append(scrim);
   status.textContent = "Opening the canvas…";
   try {

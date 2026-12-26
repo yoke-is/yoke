@@ -3,6 +3,7 @@
 
 import { call, render } from "./app";
 import { closeX } from "./components/closeX";
+import { dismissible, typedIn } from "./components/dismiss";
 import { toast } from "./components/toast";
 import { button, focusKeyed, h } from "./dom";
 import { centredSquare } from "./photoLogic";
@@ -68,13 +69,6 @@ function close() {
   draft = null;
   render();
   document.querySelector<HTMLElement>(".account .account-row")?.focus();
-}
-
-/** Escape, from the app's one Escape handler (shortcuts.ts). True when the dialog was open. */
-export function escapeProfile(): boolean {
-  if (!draft) return false;
-  close();
-  return true;
 }
 
 /** For tests: no dialog, and no photo read. */
@@ -160,12 +154,19 @@ async function save(d: Draft) {
 export function profileOverlay(): HTMLElement | null {
   const d = draft;
   if (!d) return null;
-  const frame = (...body: (Node | null)[]) =>
-    h(
+  const frame = (...body: (Node | null)[]) => {
+    const scrim = h(
       "div",
       { class: "whats-new-scrim" },
       h("div", { class: "whats-new dialog signin edit-profile", role: "dialog", "aria-modal": "true", "aria-label": "Edit profile" }, closeX(close), h("h2", {}, "Edit profile"), ...body),
     );
+    return dismissible(scrim, {
+      close,
+      stillOpen: () => draft === d,
+      unsaved: () => d.busy !== "saving" && (d.photo !== undefined || typedIn(scrim)),
+      question: () => ({ title: "Discard your changes?", detail: "Your name and photo stay as they were.", yes: "Discard" }),
+    });
+  };
   const alert = (text: string) => h("p", { class: "error", role: "alert" }, text);
   const p = signedInPerson();
   // Nothing here may read or change someone else's account.

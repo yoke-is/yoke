@@ -446,14 +446,22 @@ describe("sign-in", () => {
     expect(app.call).toHaveBeenCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name: "Ana Lee" });
   });
 
-  it("the X closes the step, stops the browser wait, and runs nothing", async () => {
+  it("the X asks before stopping the browser wait, then closes the step and runs nothing", async () => {
     let finish!: (e: unknown) => void;
     await loadRoom(null, "p3");
     app.call.mockImplementation((cmd: string) => (cmd === "auth_sign_in" ? new Promise((_, no) => (finish = no)) : Promise.resolve(null)));
     click(roomFacts({ ...project, id: "p3" }), "Invite someone to this project");
     click(signInOverlay()!, "Sign up");
     expect(signInOverlay()!.textContent).toContain("Waiting for your browser");
-    signInOverlay()!.querySelector<HTMLElement>("[aria-label=Close]")!.click();
+    const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
+    const close = () => signInOverlay()!.querySelector<HTMLElement>("[aria-label=Close]")!.click();
+    close();
+    expect(asked()!.querySelector("h2")!.textContent).toBe("Stop signing in?");
+    asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+    expect(calls()).not.toContain("auth_cancel_sign_in");
+    expect(signInOverlay()!.textContent).toContain("Waiting for your browser");
+    close();
+    asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
     expect(calls()).toContain("auth_cancel_sign_in");
     finish({ kind: "cancelled", message: "Sign-in was cancelled" });
     await settle();

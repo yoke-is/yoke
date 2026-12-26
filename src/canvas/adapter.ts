@@ -13,6 +13,9 @@ export interface CanvasEditor {
   toPng(): Promise<Blob>;
   /** What's drawn, as `.excalidraw` file text. */
   toScene(): string;
+  /** Whether Escape pressed in the canvas has something of its own to end: a tool, an unfinished shape or
+   *  text, or an open menu or popup. Something selected isn't: Escape leaves it selected. Without it, never. */
+  takesEscape?(): boolean;
 }
 
 /** A canvas shared live with a room: this window's edits go out, others' come in. */
@@ -52,6 +55,13 @@ export interface CanvasAdapter {
   mount(host: HTMLElement, initial: string | null, onChange: (scene: CanvasScene) => void, link?: CanvasLink): CanvasEditor;
   /** A PNG of a scene's file text: at most `size` px on its longer side, else at full size. */
   preview(scene: string, size?: number): Promise<Blob>;
+}
+
+/** Whether Escape pressed at `at` belongs to the canvas in `host` or to one of its popups, which open
+ *  outside it, rather than to the dialog around it. */
+export function canvasKeepsEscape(host: HTMLElement, editor: CanvasEditor | null | undefined, at: Element): boolean {
+  if (host.contains(at)) return !!editor?.takesEscape?.();
+  return !!at.closest(".excalidraw-modal-container, .excalidraw-eye-dropper-container");
 }
 
 /** Fonts and other files the editor fetches, served from the app itself (see vite.config.ts). */

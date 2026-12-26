@@ -115,7 +115,7 @@ it("gives focus back to Search when Report a problem closes, though opening it r
     first.focus(); first.click(); search("report a problem"); key("Enter");
     expect(document.activeElement!.getAttribute("name")).toBe("email");
     expect(first.isConnected).toBe(false);
-    report.escapeReport();
+    key("Escape");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(document.querySelector(".command-launch"));
   } finally {

@@ -8,6 +8,7 @@ import { publishedPages } from "../pagePublicationLogic";
 import { connectionsRunning, connectionPauseReason, onStop } from "../stopSignal";
 import type { ChatEvent } from "../thread";
 import { packLine } from "./deployPackLogic";
+import { dismissible, leave } from "./dismiss";
 import { noteDeployed, readSite, type DeployEntry, type SiteState } from "./sitePreview";
 import type { PageAccess } from "./pagePreview";
 
@@ -28,7 +29,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
     let site: SiteState | undefined, busy = false, reading = false, cancelled = false, deployed: string | null = null;
     const status = h("p", { role: "status" }, "Reading preview settings…");
     const facts = h("div");
-    const close = button("Close", () => finish(), "btn");
+    const close = button("Close", () => leave(dialog), "btn");
     const deploy = button("Deploy and share", () => void act(), "btn primary");
     const refresh = button("Refresh", () => void load(), "btn");
     const dialog = h("dialog", { class: "page-deploy-dialog", "aria-label": "Share a built preview" },
@@ -85,7 +86,12 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
         if (!cancelled) status.textContent = deployed ? shareFailed : (error as Error)?.message || "The preview wasn't deployed. Try again.";
       } finally { busy = false; if (!cancelled) controls(); }
     }
-    dialog.addEventListener("cancel", e => { e.preventDefault(); finish(); });
+    dismissible(dialog, {
+      close: finish,
+      // Sharing under way, or a preview up whose link hasn't been shared yet.
+      unsaved: () => (busy && !reading) || !!deployed,
+      question: () => ({ title: "Close without sharing?", detail: "The preview's link won't be posted. Sharing later uploads the build again.", yes: "Close without sharing" }),
+    });
     document.body.append(dialog); dialog.showModal(); controls(); void load();
   });
 }

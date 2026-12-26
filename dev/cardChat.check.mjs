@@ -131,7 +131,7 @@ async function states(browser, engine, size) {
     await page.keyboard.press(i % 3 ? 'Tab' : 'Shift+Tab');
     assert.ok(await dialog.evaluate((d) => d.contains(document.activeElement)), `${name}: Tab stays in the dialog`);
   }
-  // A note longer than the window scrolls inside the card; the dialog, whose own press closes it, has no scrollbar.
+  // A note longer than the window scrolls inside the card; the dialog itself has no scrollbar.
   const long = await dialog.evaluate((d) => {
     const how = d.querySelector('.how'); const filler = document.createElement('p'); filler.style.height = '2000px'; how.after(filler);
     const card = d.firstElementChild; const r = d.getBoundingClientRect();

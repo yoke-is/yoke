@@ -1,5 +1,5 @@
 import { blobToBase64, PNG_URL } from "../base64";
-import { loadAdapter, type CanvasEditor } from "../canvas/adapter";
+import { canvasKeepsEscape, loadAdapter, type CanvasEditor } from "../canvas/adapter";
 import { button, h } from "../dom";
 import { annotationScene } from "../imageFeedbackLogic";
 import "./viewerAnnotation.css";
@@ -19,6 +19,7 @@ export function createViewerAnnotation(
 
   let editor: CanvasEditor | undefined;
   let disposed = false;
+  let changed = false;
   const active = () => !disposed && el.isConnected;
 
   async function load() {
@@ -28,7 +29,7 @@ export function createViewerAnnotation(
       const [adapter] = await Promise.all([loadAdapter(), image.decode()]);
       if (!active()) return;
       const scene = annotationScene(image.src, image.naturalWidth, image.naturalHeight);
-      editor = adapter.mount(host, scene, () => {});
+      editor = adapter.mount(host, scene, () => { changed = true; });
     } catch {
       if (!active()) return;
       complete();
@@ -58,6 +59,10 @@ export function createViewerAnnotation(
 
   return {
     el,
+    /** Whether the person has drawn anything. */
+    changed: () => changed,
+    /** Whether Escape pressed at `at` is the canvas's. */
+    keepsEscape: (at: Element) => canvasKeepsEscape(host, editor, at),
     mount() { void load(); },
     dispose() {
       disposed = true;

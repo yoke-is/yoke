@@ -207,8 +207,8 @@
 
 .remote-access-help { min-width: 0; margin-top: 4px; }
 .remote-access-help > summary { color: var(--ink); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-.remote-help-scrim { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgb(var(--shade) / 0.22); }
-.remote-access-guide { width: 620px; max-width: 100%; max-height: calc(100vh - 40px); overflow-y: auto; padding: 20px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); color: var(--ink); }
+.remote-help-scrim { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; padding: 20px; background: var(--dialog-shade); }
+.remote-access-guide { width: min(var(--dialog-large), calc(100vw - 40px)); max-height: var(--dialog-height); overflow-y: auto; padding: 20px; border: 1px solid var(--rule); border-radius: var(--dialog-radius); box-shadow: var(--dialog-shadow); background: var(--white); color: var(--ink); }
 .remote-access-guide > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .remote-access-guide h2 { margin: 0; font-size: 17px; text-transform: none; letter-spacing: normal; color: var(--ink); }
 .remote-access-guide h3 { margin: 16px 0 6px; font-size: 14px; }

@@ -29,6 +29,17 @@
   /* Corners (4-6px, src/radius.test.ts): a chip, badge or menu item; every other control. */
   --radius-chip: 4px;
   --radius-control: 6px;
+  /* Every dialog over the window takes one of these four widths, and the same corner, height limit,
+     shade and shadow. Small asks a question, medium holds a form, large something to read, and full
+     a picture, a page or a canvas. */
+  --dialog-small: 440px;
+  --dialog-medium: 524px;
+  --dialog-large: 680px;
+  --dialog-full: 960px;
+  --dialog-radius: 6px;
+  --dialog-height: calc(100vh - 40px);
+  --dialog-shade: rgb(var(--shade) / 0.32);
+  --dialog-shadow: 0 12px 40px rgb(var(--shade) / 0.22);
 }
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -254,9 +265,9 @@ input, select { font: inherit; color: inherit; }
 .update-prompt .update-auto { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; font-size: 12px; line-height: 1.45; }
 .update-prompt .update-auto input { flex: none; margin: 3px 0 0; accent-color: var(--amber); }
 .update-prompt .actions { display: flex; justify-content: flex-end; gap: 8px; }
-.whats-new-scrim { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background: rgb(var(--shade) / 0.32); }
+.whats-new-scrim { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background: var(--dialog-shade); }
 /* Taller content than the window scrolls inside the dialog rather than spilling out of reach. */
-.whats-new { position: relative; width: min(480px, calc(100vw - 40px)); max-height: calc(100vh - 80px); overflow-y: auto; display: flex; flex-direction: column; padding: 20px 22px 16px; border-radius: 6px; background: var(--white); box-shadow: 0 12px 40px rgb(var(--shade) / 0.22); }
+.whats-new { position: relative; width: min(var(--dialog-medium), calc(100vw - 40px)); max-height: var(--dialog-height); overflow-y: auto; display: flex; flex-direction: column; padding: 20px 22px 16px; border-radius: var(--dialog-radius); background: var(--white); box-shadow: var(--dialog-shadow); }
 .whats-new h2 { margin: 0 0 10px; padding-right: 28px; font: 600 17px/1.3 var(--display); }
 .dialog-x { position: absolute; top: 14px; right: 14px; display: inline-flex; padding: 4px; border-radius: 6px; color: var(--faint); }
 .dialog-x:hover { background: rgb(var(--tint) / 0.06); color: var(--ink); }
@@ -1316,7 +1327,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .attach-chip:not(.attach-image) .icon { flex: none; color: var(--muted); margin-right: 2px; }
 .attach-strip.sent .attach-chip:not(.attach-image) { padding-right: 8px; }
 /* The composer's Canvas: a large dialog around the drawing, Cancel and Done below it. */
-.draw-dialog { width: min(960px, calc(100vw - 40px)); height: min(680px, calc(100vh - 80px)); max-height: none; }
+.draw-dialog { width: min(var(--dialog-full), calc(100vw - 40px)); height: min(680px, var(--dialog-height)); }
 .draw-host { position: relative; flex: 1; min-height: 0; border-radius: 6px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--rule); }
 .draw-foot { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 .draw-status { flex: 1; margin: 0; font-size: 12.5px; color: var(--muted); }
@@ -1512,7 +1523,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .blog-list li { display: flex; align-items: center; gap: 8px; }
 .blog-list .muted { color: var(--muted); }
 /* A PDF: its pages one under another, scrolled inside the viewer. */
-.image-dialog.pdf { width: min(900px, 100%); height: calc(100vh - 48px); }
+.image-dialog.pdf { width: min(var(--dialog-full), 100%); height: calc(100vh - 48px); }
 .viewer-pages { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 2px; border-radius: 6px; }
 .viewer-pages:focus-visible { outline: 2px solid #f4f3ef; }
 .viewer-pages img { display: block; width: 100%; height: auto; border-radius: 4px; background: var(--sheet); box-shadow: 0 1px 4px #0006; }
@@ -1605,7 +1616,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .project-facts > summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; }
 .project-facts[open] > summary { margin-bottom: 12px; }
 /* Share this Project: a card per way to share, and a card per role's secret link. */
-.whats-new.dialog:has(.room.share) { width: min(680px, calc(100vw - 40px)); }
+.whats-new.dialog:has(.room.share) { width: min(var(--dialog-large), calc(100vw - 40px)); }
 .dialog .room.share { display: grid; gap: 12px; }
 .dialog .room.share > div { margin: 0; }
 .share-card { border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }

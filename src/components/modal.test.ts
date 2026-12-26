@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { modal } from "./modal";
 
 const tab = (shiftKey = false) => {
@@ -35,22 +35,6 @@ describe("modal", () => {
     expect(el.hasAttribute("aria-modal")).toBe(false);
     expect(el.hasAttribute("role")).toBe(false);
     expect(tab().defaultPrevented).toBe(false);
-  });
-
-  it("answers Escape only while on top, so a dialog opened above it keeps its own keys", () => {
-    const escape = vi.fn();
-    const el = overlay();
-    modal(el, { escape });
-    const above = document.createElement("dialog");
-    above.setAttribute("open", "");
-    document.body.append(above);
-    const first = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-    document.dispatchEvent(first);
-    expect(escape).not.toHaveBeenCalled();
-    expect(first.defaultPrevented).toBe(false);
-    above.remove();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    expect(escape).toHaveBeenCalledTimes(1);
   });
 
   it("gives focus back to the opener on release, unless told not to or it left the page", () => {

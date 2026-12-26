@@ -11,6 +11,7 @@ import { lightCounts, type Bead } from "../boardLogic";
 import { boardView as beadsBoard, stopBoard, type DetailPresentation } from "../board";
 import { openLinear } from "./dialogs";
 import { button, focusKeyed, h } from "../dom";
+import { dismissible } from "./dismiss";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project, UiError } from "../logic";
 import { callOwner, accessIn, isGuestIn, joinedIn, onServer, roleIn, viewerIn } from "../role";
@@ -140,6 +141,7 @@ export function syncButton(p: Project) {
         button("Cancel", () => dialog.close()),
         button("Sync with GitHub", () => { dialog.close(); void sync(); }, "primary")));
     dialog.addEventListener("close", () => dialog.remove());
+    dismissible(dialog, { close: () => dialog.close() });
     document.body.append(dialog);
     dialog.showModal();
   };

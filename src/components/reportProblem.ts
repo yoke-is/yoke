@@ -4,6 +4,7 @@ import { call, render } from "../app";
 import { button, focusAgain, h } from "../dom";
 import { closeX } from "./closeX";
 import { controlInUse } from "./controlInUse";
+import { dismissible, typedIn } from "./dismiss";
 import { browserGuest } from "../platform";
 
 type Preview = { version: string; os: string; diagnostics: string };
@@ -85,8 +86,7 @@ function build(): HTMLElement {
       h("div", { class: "actions" }, button("Cancel", close, "btn"), h("button", { type: "submit", class: "btn primary" }, "Send report")),
     ),
   );
-  // A click outside closes only a form with nothing typed yet.
-  scrim.addEventListener("click", (e) => e.target === scrim && !subject.value.trim() && !message.value.trim() && close());
+  dismissible(scrim, { close, unsaved: () => !state?.sending && !state?.url && typedIn(scrim) });
   const form = scrim.querySelector("form")!;
   form.addEventListener("submit", (e) => (e.preventDefault(), void send(email.value.trim(), subject.value, message.value, include.checked)));
   return scrim;
@@ -128,14 +128,6 @@ async function send(email: string, subject: string, message: string, include: bo
   }
   s.sending = false;
   if (state === s) draw();
-}
-
-/** Escape, from the app's one Escape handler (shortcuts.ts): true when the report was open.
- *  A report being sent stays open but still takes the key, so nothing beneath it closes. */
-export function escapeReport(): boolean {
-  if (!state) return false;
-  close();
-  return true;
 }
 
 export function reportModal(): HTMLElement | null {

@@ -4,6 +4,7 @@ import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { closeX } from "./closeX";
+import { dismissible } from "./dismiss";
 import "./projectRegistry.css";
 
 /** Where a project's memories go when that isn't this Mac: Postgres, or the Memory Stack an earlier
@@ -34,6 +35,7 @@ export function memoryStorage(p: Project, change: (apply: () => Promise<void>) =
       source, h("p", {}, `Memory Stack project · yoke-${p.id}`),
       h("div", { class:"registry-actions" }, confirm), status);
     modal.addEventListener("close", () => modal.remove());
+    dismissible(modal, { close: () => modal.close() });
     document.body.append(modal);
     modal.showModal();
   };

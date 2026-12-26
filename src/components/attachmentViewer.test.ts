@@ -230,6 +230,10 @@ describe("the attachment viewer", () => {
     expect(viewer.querySelector(".viewer-note")?.textContent).toContain("Use Copy caption");
     key("Escape");
     key("Escape");
+    // The caption goes with the viewer, so it asks.
+    expect(viewer.isConnected).toBe(true);
+    document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-yes")!.click();
+    expect(viewer.isConnected).toBe(false);
     const next = openViewer({ name: "Another.png", picture: page(2) })!;
     shareButton(next).click();
     expect(captionField(next).value).toBe("");
@@ -353,6 +357,9 @@ describe("the attachment viewer", () => {
     const drafts = blogCall.mock.calls.filter(([cmd]) => cmd === "blog_draft").map(([, a]) => (a as { id: string }).id);
     expect(drafts).toEqual(["b1", "b2"]);
     expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Draft saved on Two. It isn't published.");
+    // The draft keeps the words, so closing asks nothing.
+    viewer.click();
+    expect([document.querySelector("dialog.confirm-dialog"), viewer.isConnected]).toEqual([null, false]);
   });
 
   it("points to Settings when no blog is connected and says why a draft failed", async () => {
@@ -440,7 +447,7 @@ describe("the attachment viewer", () => {
 
   it("closes Share while editing and shares the applied annotation", async () => {
     call.mockResolvedValue(undefined);
-    const editor = { el: document.createElement("section"), mount: vi.fn(), dispose: vi.fn() };
+    const editor = { el: document.createElement("section"), changed: () => false, keepsEscape: () => false, mount: vi.fn(), dispose: vi.fn() };
     const annotation = vi.mocked(createViewerAnnotation).mockReturnValue(editor);
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) }, null, {
       copy: vi.fn(), download: vi.fn(), chat: vi.fn(),
@@ -458,8 +465,129 @@ describe("the attachment viewer", () => {
     expect(call).toHaveBeenCalledExactlyOnceWith("share_image", expect.objectContaining({ picture: page(1) }));
   });
 
+  it("asks before Escape or a click outside throws an annotation away", () => {
+    let tool = false;
+    const editor = { el: document.createElement("section"), changed: () => true, keepsEscape: () => tool, mount: vi.fn(), dispose: vi.fn() };
+    vi.mocked(createViewerAnnotation).mockReturnValue(editor);
+    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn() })!;
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
+    const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
+    viewer.click();
+    expect(asked()!.querySelector("h2")!.textContent).toBe("Discard your annotation?");
+    asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+    expect([viewer.isConnected, editor.dispose.mock.calls.length]).toEqual([true, 0]);
+    // An active tool ends first; the next Escape leaves the editor.
+    tool = true;
+    key("Escape");
+    expect(asked()).toBeNull();
+    tool = false;
+    key("Escape");
+    asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
+    // Escape ends the annotating and leaves the picture open.
+    expect([viewer.isConnected, editor.dispose.mock.calls.length]).toEqual([true, 1]);
+    key("Escape");
+    expect(viewer.isConnected).toBe(false);
+  });
+
+  it("asks before closing over an applied annotation until it is copied, downloaded, shared or drafted", async () => {
+    vi.mocked(createViewerAnnotation).mockReturnValue({ el: document.createElement("section"), changed: () => true, keepsEscape: () => false, mount: vi.fn(), dispose: vi.fn() });
+    call.mockResolvedValue(undefined);
+    blogCall.mockImplementation(async (cmd: string) => cmd === "blog_list" ? [{ id: "b1", name: "One", url: "https://a.example/mcp", can_undo: true }]
+      : cmd === "blog_draft" ? { content: "c1", undo: "delete the draft" } : null);
+    const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
+    let saves = false;
+    const annotated = () => {
+      const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy: async () => {}, download: async () => saves, chat: vi.fn() })!;
+      viewer.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
+      vi.mocked(createViewerAnnotation).mock.lastCall![1](page(1));
+      viewer.click();
+      expect(asked()!.querySelector("h2")!.textContent).toBe("Discard your annotated image?");
+      asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+      expect(viewer.isConnected).toBe(true);
+      return viewer;
+    };
+    const press = (viewer: HTMLElement, label: string) => viewer.querySelector<HTMLButtonElement>(`.viewer-actions [aria-label="${label}"]`)!.click();
+
+    let viewer = annotated();
+    press(viewer, "Download");
+    await flush();
+    viewer.click();
+    expect(asked(), "a cancelled download keeps nothing").not.toBeNull();
+    asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+    saves = true;
+    press(viewer, "Download");
+    await flush();
+    viewer.click();
+    expect([asked(), viewer.isConnected]).toEqual([null, false]);
+
+    viewer = annotated();
+    press(viewer, "Copy");
+    await flush();
+    viewer.click();
+    expect([asked(), viewer.isConnected]).toEqual([null, false]);
+
+    viewer = annotated();
+    shareButton(viewer).click();
+    shareChoice(viewer, "Share via macOS").click();
+    await flush();
+    viewer.click();
+    expect([asked(), viewer.isConnected]).toEqual([null, false]);
+
+    viewer = annotated();
+    shareButton(viewer).click();
+    await flush();
+    const pick = viewer.querySelector<HTMLInputElement>(".blog-picks input")!;
+    pick.checked = true;
+    pick.dispatchEvent(new Event("change"));
+    const title = viewer.querySelector<HTMLInputElement>('[aria-label="Post title"]')!;
+    title.value = "T";
+    title.dispatchEvent(new Event("input"));
+    shareChoice(viewer, "Save draft").click();
+    await flush();
+    [...viewer.querySelectorAll<HTMLButtonElement>(".blog-result button")].find((b) => b.textContent === "Undo")!.click();
+    await flush();
+    title.value = "";
+    viewer.click();
+    expect(asked(), "a deleted draft holds the picture no more").not.toBeNull();
+    asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+    title.value = "T";
+    title.dispatchEvent(new Event("input"));
+    shareChoice(viewer, "Save draft").click();
+    await flush();
+    viewer.click();
+    expect([asked(), viewer.isConnected]).toEqual([null, false]);
+  });
+
+  it("asks about a caption changed after its words were saved as a blog draft", async () => {
+    blogCall.mockImplementation(async (cmd: string) => cmd === "blog_list" ? [{ id: "b1", name: "One", url: "https://a.example/mcp", can_undo: true }]
+      : cmd === "blog_draft" ? { content: "c1", undo: "delete the draft" } : null);
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    shareButton(viewer).click();
+    setCaption(viewer, "First words");
+    await flush();
+    const pick = viewer.querySelector<HTMLInputElement>(".blog-picks input")!;
+    pick.checked = true;
+    pick.dispatchEvent(new Event("change"));
+    const title = viewer.querySelector<HTMLInputElement>('[aria-label="Post title"]')!;
+    title.value = "T";
+    title.dispatchEvent(new Event("input"));
+    shareChoice(viewer, "Save draft").click();
+    await flush();
+    pick.checked = false;
+    pick.dispatchEvent(new Event("change"));
+    setCaption(viewer, "Second words");
+    viewer.click();
+    const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
+    expect(asked()!.querySelector("h2")!.textContent).toBe("Discard what you typed?");
+    asked()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+    // Back to the words the draft holds: nothing would go.
+    setCaption(viewer, "First words");
+    viewer.click();
+    expect([asked(), viewer.isConnected]).toEqual([null, false]);
+  });
+
   it("makes Chat available for a selection with no text after applying an annotation", () => {
-    const editor = { el: document.createElement("section"), mount: vi.fn(), dispose: vi.fn() };
+    const editor = { el: document.createElement("section"), changed: () => false, keepsEscape: () => false, mount: vi.fn(), dispose: vi.fn() };
     const annotation = vi.mocked(createViewerAnnotation).mockReturnValue(editor);
     const ask = vi.fn();
     const viewer = openViewer({ name: "Selection", picture: page(0) }, null, {

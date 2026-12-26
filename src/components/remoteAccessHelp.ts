@@ -3,28 +3,26 @@ import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { RemoteAccessHelp } from "../remoteStatus";
 import { codeBlock } from "./codeSnippet";
+import { dismissible } from "./dismiss";
 import { withSettingsLinks } from "../settingsLink";
 
 // Retain native disclosure state and keyboard focus when status polling redraws its row.
 const guides = new Map<string, HTMLDetailsElement>();
-/** Another dialog that is actually showing owns Escape and Tab; a hidden or closed one doesn't. */
+/** Another dialog that is actually showing owns Tab; a hidden or closed one doesn't. */
 function otherModalShown(): boolean {
   return [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')].some((el) =>
     !el.classList.contains("remote-access-guide") && !el.closest('[hidden], [inert], [aria-hidden="true"]')
     && !(el instanceof HTMLDialogElement && !el.open));
 }
 document.addEventListener("keydown", (e) => {
-  if (e.defaultPrevented || (e.key !== "Escape" && e.key !== "Tab")) return;
+  if (e.defaultPrevented || e.key !== "Tab") return;
   const guide = [...guides.values()].find((g) => g.open && g.isConnected);
   if (!guide || otherModalShown()) return;
   e.preventDefault(); e.stopImmediatePropagation();
-  if (e.key === "Escape") { guide.open = false; guide.querySelector("summary")?.focus(); }
-  else {
-    const stops = [...guide.querySelectorAll<HTMLElement>(".remote-access-guide button, .remote-access-guide a[href]")];
-    const index = stops.indexOf(document.activeElement as HTMLElement);
-    const next = index < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (index + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
-    stops[next]?.focus();
-  }
+  const stops = [...guide.querySelectorAll<HTMLElement>(".remote-access-guide button, .remote-access-guide a[href]")];
+  const index = stops.indexOf(document.activeElement as HTMLElement);
+  const next = index < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (index + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
+  stops[next]?.focus();
 }, true);
 
 export function remoteAccessHelp(p: Project, kind: RemoteAccessHelp): HTMLDetailsElement {
@@ -36,7 +34,7 @@ export function remoteAccessHelp(p: Project, kind: RemoteAccessHelp): HTMLDetail
   const exit = button("Close", close, "link");
   const body = h("section", { class: "remote-access-guide", role: "dialog", "aria-label": `Connection help for ${p.name}` }, h("header", {}, h("h2", {}, "Connection help"), exit), h("p", {}, `From this Mac → ${destination}`));
   const scrim = h("div", { class: "remote-help-scrim" }, body);
-  scrim.addEventListener("click", (e) => { if (e.target === scrim) close(); });
+  dismissible(scrim, { close });
   guide.addEventListener("toggle", () => {
     if (guide.open) { body.setAttribute("aria-modal", "true"); queueMicrotask(() => { if (guide.open) exit.focus(); }); }
     else body.removeAttribute("aria-modal");

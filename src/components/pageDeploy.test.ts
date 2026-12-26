@@ -15,6 +15,13 @@ const url = "https://built.example.test/";
 const event = { type: "posted", id: "pub", file: "yoke-preview/pub.json", at: 1, text: "preview" };
 const site = { local: true, site: "dist", live: null as string | null, access: "permissioned", pack: { state: "none", price_credits: 5, paid_until: null } };
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>(".page-deploy-dialog button")].find(b => b.textContent === text)!;
+const question = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
+/** Press the dialog's own close button, and yes to its question. */
+const closeAnyway = (label: string) => {
+  button(label).click();
+  expect(question()!.querySelector("h2")!.textContent).toBe("Close without sharing?");
+  question()!.querySelector<HTMLButtonElement>(".confirm-dialog-yes")!.click();
+};
 beforeEach(() => {
   observeStop(false); app.call.mockReset(); app.render.mockClear(); chat.replaceThread.mockReset(); chat.chat.threads.clear();
   app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? site : cmd === "site_deploy" ? { ok: true, url } : event);
@@ -120,14 +127,14 @@ it("says closing after a failed share drops the retry, and reopening deploys aga
   button("Refresh").click();
   await vi.waitFor(() => expect(button("Retry sharing").disabled).toBe(false));
   expect(document.body.textContent).toContain("Closing or Stop drops this retry");
-  button("Close without sharing").click(); await first;
+  closeAnyway("Close without sharing"); await first;
   const second = deployPage(project, page);
   await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
   expect(button("Close")).toBeDefined();
   button("Deploy and share").click();
   await vi.waitFor(() => expect(button("Retry sharing").disabled).toBe(false));
   expect(app.call.mock.calls.filter(c => c[0] === "site_deploy")).toHaveLength(2);
-  button("Close without sharing").click(); await second;
+  closeAnyway("Close without sharing"); await second;
 });
 
 it("keeps the dropped-retry warning when a Refresh after a failed share can't read settings", async () => {
@@ -144,7 +151,7 @@ it("keeps the dropped-retry warning when a Refresh after a failed share can't re
   button("Refresh").click();
   await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't read preview settings"));
   expect(document.body.textContent).toContain("Closing or Stop drops this retry");
-  button("Close without sharing").click(); await done;
+  closeAnyway("Close without sharing"); await done;
 });
 
 it.each(["public", "permissioned"])("redeploys existing %s access through the current room before sharing", async access => {
@@ -186,4 +193,17 @@ it("does not share a refused deployment or a late upload after Stop and Resume",
   await Promise.resolve();
   expect(app.call.mock.calls.some(c => c[0] === "page_preview_share")).toBe(false);
   expect(chat.replaceThread).not.toHaveBeenCalled();
+});
+
+it("the Close button asks while a preview is being shared, and Cancel lets the sharing finish", async () => {
+  let finish!: (value: object) => void;
+  app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? site : cmd === "site_deploy" ? new Promise(resolve => { finish = resolve; }) : event);
+  const done = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  button("Deploy and share").click();
+  button("Close").click();
+  expect(question()!.querySelector("h2")!.textContent).toBe("Close without sharing?");
+  question()!.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+  finish({ ok: true, url }); await done;
+  expect(chat.replaceThread).toHaveBeenCalledWith("p", [event]);
 });

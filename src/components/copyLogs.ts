@@ -11,6 +11,7 @@ import { provideHelpOffer } from "../help";
 import { awaitsSignIn, dropSignIn, signedIn, signInAgain } from "../signin";
 import { closeX } from "./closeX";
 import { writeClipboard } from "./copyButton";
+import { dismissible } from "./dismiss";
 import { modal } from "./modal";
 
 export type LogLink = { url: string; expires_at: string };
@@ -74,7 +75,7 @@ export function openCopyLogs() {
   if (state) return;
   const box = h("div", { class: "whats-new copy-logs", "aria-label": "Copy logs" });
   const scrim = h("div", { class: "whats-new-scrim" }, box);
-  scrim.addEventListener("click", (e) => e.target === scrim && close());
+  dismissible(scrim, { close });
   // A held Enter presses once: its repeats would land on whatever has focus by then.
   box.addEventListener("keydown", (e) => e.key === "Enter" && e.repeat && e.preventDefault());
   const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -92,7 +93,7 @@ export function openCopyLogs() {
     focusNext: "close",
     scrim,
     box,
-    release: modal(box, { escape: () => close(), from }),
+    release: modal(box, { from }),
   };
   loadLinks(state);
   clean();
@@ -328,10 +329,4 @@ export function copyLogsModal(): HTMLElement | null {
     else queueMicrotask(() => next.isConnected && next.focus());
   }
   return s.scrim;
-}
-/** Escape, from the app's one Escape handler: true when the dialog was open. */
-export function escapeCopyLogs(): boolean {
-  if (!state) return false;
-  close();
-  return true;
 }

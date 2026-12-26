@@ -32,6 +32,8 @@ async function launch() {
   return mod;
 }
 
+const escape = () => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+
 describe("what's new", () => {
   beforeEach(() => {
     vi.resetModules();
@@ -100,25 +102,26 @@ describe("what's new", () => {
 
   it("Escape closes an enlarged demo first, then the dialog", async () => {
     backend.whats_new = () => ({ version: "0.2.0", notes: "### Agents\n- **Rows:** one line. <!-- demo:agent-row -->" });
-    const { whatsNewModal, escapeWhatsNew } = await launch();
+    const { whatsNewModal } = await launch();
     const modal = whatsNewModal()!;
     document.body.replaceChildren(modal);
     modal.querySelector<HTMLElement>(".demo-open")!.click();
     expect(modal.querySelector(".demo-zoom")).not.toBeNull();
-    expect(escapeWhatsNew()).toBe(true);
+    escape();
     expect(modal.querySelector(".demo-zoom")).toBeNull();
     expect(whatsNewModal()).not.toBeNull();
-    expect(escapeWhatsNew()).toBe(true);
+    escape();
     expect(whatsNewModal()).toBeNull();
-    expect(escapeWhatsNew()).toBe(false);
     document.body.replaceChildren();
   });
 
   it("closes on Escape and on a click outside, but not on a click inside", async () => {
     backend.whats_new = () => notes;
-    const { whatsNewModal, escapeWhatsNew } = await launch();
-    expect(escapeWhatsNew()).toBe(true);
+    const { whatsNewModal } = await launch();
+    document.body.replaceChildren(whatsNewModal()!);
+    escape();
     expect(whatsNewModal()).toBeNull();
+    document.body.replaceChildren();
     backend.whats_new = () => notes;
     const again = await launch();
     const scrim = again.whatsNewModal()!;
