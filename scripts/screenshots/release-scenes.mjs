@@ -1992,7 +1992,8 @@ export const SCENES = {
         };
         draw();
         setInterval(draw, 100);
-        navigator.mediaDevices.getUserMedia = async () => canvas.captureStream(10);
+        // On the prototype: WebKit drops one set on navigator.mediaDevices, and the page then asks for the real camera.
+        MediaDevices.prototype.getUserMedia = async () => canvas.captureStream(10);
       });
       await page.mouse.move(420, 130);
       await page.mouse.down();
