@@ -10,7 +10,7 @@ const sent = (id: string, at: number, over: object = {}) => ({ type: "sent", id,
 const said = (id: string, at: number, text = "ok", final = true) => ({ type: "reply", id, at, file: `${id}-${at}.md`, seq: null, is_final: final, text });
 const of = (id: string) => ({ context: encodeReply({ id, source: `message|${id}`, from: "AD", text: "words" }) });
 const view = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c-launch", name: "launch", at: 1 }], placed: { b: "c-launch", b2: "c-launch" } };
-const list = (viewer: Parameters<typeof threadsOf>[2], me: string[], ...events: object[]) => threadsOf(turns(events as ChatEvent[]), view, viewer, me);
+const list = (viewer: Parameters<typeof threadsOf>[2], me: string[], ...events: object[]) => threadsOf(turns(events as ChatEvent[]), view, viewer, me, "p");
 const rows = (...a: Parameters<typeof list>) => list(...a).map((t) => [t.root.id, t.channel]);
 
 it("lists threads you started or replied to in every channel, the newest reply first", () => {
@@ -34,6 +34,16 @@ it("says who wrote the newest reply and what, and when someone else last did", (
   const [t] = list(host, [], sent("a", 1), said("a", 2, "From the agent"), sent("a2", 3, { text: "Thanks", ...of("a") }));
   expect(t.sum.newest).toMatchObject({ text: "Thanks", own: true });
   expect([t.sum.last, t.sum.lastOther]).toEqual([3, 2]);
+});
+
+it("counts what an agent posts in a thread as the Concierge's, once, and lists a thread by one that mentions you", () => {
+  const post = (id: string, at: number, answers: string, text: string) => ({ type: "posted", id, at, file: `${id}.md`, text, answers });
+  const [t] = list(host, [], sent("a", 1), said("a", 2), post("f", 3, "a", "It is live."));
+  expect([t.sum.count, t.sum.who.length, t.sum.last, t.sum.lastOther]).toEqual([2, 1, 3, 3]);
+  expect(t.sum.newest).toMatchObject({ text: "It is live.", own: false, by: { turn: { id: "f" } } });
+  const others = sent("c", 1, { author: bo });
+  expect(rows(sam, ["Sam"], others, post("f", 3, "c", "It is live."))).toEqual([]);
+  expect(rows(sam, ["Sam"], others, post("f", 3, "c", "@Sam it is live."))).toEqual([["c", "general"]]);
 });
 
 it("shows what waits on the person however far down the list it is", () => {

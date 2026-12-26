@@ -567,9 +567,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!m) return;
     Object.assign(m, this.joinedNameless(user, m.name));
     const { photo, ring, ...rest } = m;
-    // The log keeps each name someone has had, for what a live stream must go on hiding.
-    const role = this.access(user);
-    if (role) this.openLog()?.member(user, role, personName(m.name));
+    this.logName(user);
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, name: hostsName(m.name), ...(photo && { photo }), ...(ring && { ring }), ...(this.isRemoved(user) && { returning: true }) });
     await this.schedule();
   }
@@ -1514,10 +1512,20 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Tells the log's clients when what `user` may do is no longer what it `was`. */
   private noteRole(user: string, was: RoomRole | undefined) {
+    if (this.access(user) !== was) this.logMember(user);
+  }
+
+  /** The log keeps each name someone let in has had, for what a live stream must go on hiding. */
+  private logName(user: string) {
+    if (this.access(user)) this.logMember(user);
+  }
+
+  /** Writes what `user` may do and their name to the log, which skips what it already says. The name of
+   *  someone who isn't let in is left out: everyone in the project reads the log. */
+  private logMember(user: string) {
     const role = this.access(user);
-    if (role === was) return;
     const person = this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", user).toArray()[0];
-    this.openLog()?.member(user, role ?? null, personName(person?.name ?? ""));
+    this.openLog()?.member(user, role ?? null, role && personName(person?.name ?? ""));
   }
 
   /** Everyone let in, the creator first. An Owner also sees who waits for Admit, and everyone's email;
@@ -1704,7 +1712,9 @@ export class Room extends DurableObject<RoomEnv> {
     const answer = this.log.once(author, id, () => {
       this.mayImport(author.user);
       if (this.deleting) throw new Refused("room_deleting", 409);
-      const done = this.log.finishImport(author, fields);
+      // Those let in before the log was made aren't in it yet, and a name they change is gone from here.
+      const members = this.sql.exec<{ id: string; role: string; name: string | null }>("SELECT m.id, m.role, p.name FROM members m LEFT JOIN people p USING (id) WHERE m.admitted = 1 ORDER BY m.created").toArray();
+      const done = this.log.finishImport(author, fields, members.map((m) => ({ ...m, name: personName(m.name ?? "") })));
       this.setMeta("tasks_on_server", "1");
       this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
       return done;
@@ -2417,6 +2427,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (admitted) this.admit(member, !removed);
       this.noteRole(member, had);
     }
+    if (changed) this.logName(member);
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
     // backlog like any frame, so a host back after longer than that reads /members once after its hello.
     // A new invite at the same role moves nothing, but GET /invites now lists them under it, so
