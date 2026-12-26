@@ -24,12 +24,13 @@ import { keepInlineSketch } from "./components/inlineSketch";
 import { hasAgentTalk, searchInbox, unreadCount } from "./components/inboxView";
 import { openReport } from "./components/reportProblem";
 import { openShortClip } from "./components/shortClip";
+import { openCopyLogs } from "./components/copyLogs";
 import { focusSettingsSection } from "./settings";
 import { featuresIn, roleIn } from "./role";
 
 interface Palette {
   el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
-  entries: PaletteEntry[]; results: PaletteEntry[]; selected: number; returnTo: HTMLElement | null;
+  entries: PaletteEntry[]; results: PaletteEntry[]; selected: number; explicitSelection: boolean; returnTo: HTMLElement | null;
   pending: Set<string>; failed: Map<string, string>;
   beforeActivate?: () => void;
 }
@@ -42,6 +43,8 @@ const icons: Record<keyof typeof headings, Icon> = {
 };
 /** The text each message result was found in, for its snippet. */
 const found = new Map<string, string>();
+/** Task rows before message hits; every remaining task is still listed below them. */
+const TASK_PREVIEW = 3;
 
 function destinations(): PaletteEntry[] {
   const entries: PaletteEntry[] = [];
@@ -89,6 +92,7 @@ function destinations(): PaletteEntry[] {
     action("record-short", "Record a short…", "Action", "video clip youtube shorts tiktok screen recording");
   }
   action("report", "Report a problem…", "Action", "help support");
+  action("copy-logs", "Copy logs", "Action", "help support diagnostics troubleshoot clipboard");
   return entries;
 }
 
@@ -105,11 +109,11 @@ export function openCommandPalette(beforeActivate?: () => void) {
   const el = h("div", { class: "command-scrim" }, h("section", { class: "command-palette", role: "dialog", "aria-modal": "true", "aria-label": "Command palette" },
     h("div", { class: "command-search" }, input, close), list, status,
     h("footer", { class: "command-footer" }, h("span", {}, h("kbd", {}, "↑ ↓"), " navigate"), h("span", {}, h("kbd", {}, "↵"), " open"), h("span", {}, h("kbd", {}, "esc"), " close"))));
-  const current: Palette = { el, input, list, status, entries: destinations(), results: [], selected: 0, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(state.projects.map((p) => p.id)), failed: new Map(), beforeActivate };
+  const current: Palette = { el, input, list, status, entries: destinations(), results: [], selected: 0, explicitSelection: false, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(state.projects.map((p) => p.id)), failed: new Map(), beforeActivate };
   palette = current;
-  input.addEventListener("input", () => { current.selected = 0; draw(current, false); });
+  input.addEventListener("input", () => { current.selected = 0; current.explicitSelection = false; draw(current, false); });
   el.addEventListener("click", (e) => { if (e.target === el) closeCommandPalette(); });
-  document.body.append(el); draw(current); input.focus();
+  document.body.append(el); place(el); draw(current); input.focus();
   if (state.role === "host") {
     const setting = (section: string, keywords: string) => {
       if (palette !== current) return;
@@ -127,11 +131,27 @@ export function openCommandPalette(beforeActivate?: () => void) {
   }
   for (const p of state.projects) void call<Bead[]>("beads_list", { id: p.id }).then((tasks) => {
     if (palette !== current) return;
-    current.entries.push(...tasks.map((task): PaletteEntry => ({ id: `task:${p.id}:${task.id}`, label: task.title, detail: `${beadLabel(task.id, task.issue_type === "epic")} · ${p.name} · ${task.status.replaceAll("_", " ")}`, keywords: `${task.id} ${task.assignee ?? ""}`, target: { kind: "task", project: p.id, task: task.id } })));
+    current.entries.push(...tasks.map((task): PaletteEntry => ({ id: `task:${p.id}:${task.id}`, label: task.title, detail: `${beadLabel(task.id, task.issue_type === "epic")} · ${p.name} · ${task.status.replaceAll("_", " ")}`, keywords: `${task.id} ${task.assignee ?? ""}`, identifiers: [task.id, beadLabel(task.id, task.issue_type === "epic")], target: { kind: "task", project: p.id, task: task.id } })));
   }).catch(() => { if (palette === current) current.failed.set(p.id, p.name); }).finally(() => {
     if (palette !== current) return;
     current.pending.delete(p.id); draw(current);
   });
+}
+
+/** The least room to the right of the magnifier, in px, that the palette opens in. */
+const BESIDE_MIN = 240;
+/** Put the palette to the right of the sidebar's magnifier, its search box level with it. With too
+ *  little room there it opens under the magnifier, and with none on screen, at the window's top. */
+function place(el: HTMLElement) {
+  const glass = document.querySelector<HTMLElement>(".command-launch")?.getBoundingClientRect();
+  const shown = !!glass && glass.width > 0 && glass.right > 0 && glass.left < window.innerWidth;
+  el.classList.toggle("beside", shown);
+  if (!shown) return;
+  const row = el.querySelector<HTMLElement>(".command-search")!.offsetHeight;
+  const right = glass.right + 8;
+  const fits = window.innerWidth - right - 12 >= BESIDE_MIN;
+  el.style.setProperty("--at-left", `${fits ? right : 12}px`);
+  el.style.setProperty("--at-top", `${fits ? Math.max(4, glass.top + (glass.height - row) / 2) : glass.bottom + 6}px`);
 }
 
 export function closeCommandPalette(restore = true) {
@@ -144,15 +164,22 @@ export function closeCommandPalette(restore = true) {
 }
 
 function draw(current: Palette, keepSelection = true) {
-  const selectedId = keepSelection ? current.results[current.selected]?.id : undefined;
-  current.results = [...byKind(paletteMatches(current.entries, current.input.value)), ...messageResults(current.input.value), ...inboxResult(current.input.value)];
-  current.selected = Math.max(0, current.results.findIndex((e) => e.id === selectedId));
+  const previousFirst = current.results[0]?.id;
+  const selectedId = keepSelection && current.explicitSelection ? current.results[current.selected]?.id : undefined;
+  const ranked = byKind(paletteMatches(current.entries, current.input.value));
+  const messages = messageResults(current.input.value);
+  const overflow = new Set(messages.length ? ranked.filter((e) => e.target.kind === "task").slice(TASK_PREVIEW).map((e) => e.id) : []);
+  current.results = [...ranked.filter((e) => !overflow.has(e.id)), ...messages, ...ranked.filter((e) => overflow.has(e.id)), ...inboxResult(current.input.value)];
+  const selected = current.results.findIndex((e) => e.id === selectedId);
+  current.selected = Math.max(0, selected);
+  if (selected < 0) current.explicitSelection = false;
   current.list.replaceChildren();
   let group = "";
   let container = current.list;
   for (const [index, entry] of current.results.entries()) {
     const kind = entry.target.kind;
-    if (kind !== group) { container = h("div", { class: "command-group", role: "group", "aria-label": headings[kind] }, h("h2", { role: "presentation" }, headings[kind])); current.list.append(container); group = kind; }
+    const heading = overflow.has(entry.id) ? "More tasks" : headings[kind];
+    if (heading !== group) { container = h("div", { class: "command-group", role: "group", "aria-label": heading }, h("h2", { role: "presentation" }, heading)); current.list.append(container); group = heading; }
     const label = h("span", { class: "command-option-label" }, entry.label);
     if (kind === "message") {
       const cut = snippet(found.get(entry.id) ?? "", current.input.value);
@@ -162,10 +189,14 @@ function draw(current: Palette, keepSelection = true) {
     // A name cut short on its one line is read in full on hover.
     row.title = entry.detail ? `${entry.label}\n${entry.detail}` : entry.label;
     row.id = `command-result-${index}`; row.setAttribute("role", "option"); row.setAttribute("tabindex", "-1"); row.setAttribute("aria-selected", String(index === current.selected));
-    row.addEventListener("pointermove", () => { current.selected = index; highlight(current); });
+    row.addEventListener("pointermove", () => { current.selected = index; current.explicitSelection = true; highlight(current); });
     container.append(row);
   }
   highlight(current);
+  if (!keepSelection || selectedId !== undefined || current.results[0]?.id !== previousFirst) {
+    if (current.selected === 0) current.list.scrollTop = 0;
+    else current.list.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }
   current.status.textContent = [!current.results.some((e) => e.target.kind !== "inbox") ? "No matching destinations." : "", current.pending.size ? "Loading tasks…" : "", current.failed.size ? `Tasks unavailable in ${[...current.failed.values()].join(", ")}.` : ""].filter(Boolean).join(" ");
   current.status.hidden = !current.status.textContent;
 }
@@ -214,6 +245,7 @@ function activate(entry: PaletteEntry) {
     else if (t.action === "settings") setMode({ kind: "settings" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();
+    else if (t.action === "copy-logs") openCopyLogs();
     else if (t.action === "record-short") openShortClip();
     else if (p && ["add-agent", "invite"].includes(t.action)) { setMode({ kind: "view" }); openDialog(t.action === "invite" ? "invite" : "bots", p.id); }
     else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus(); }
@@ -221,6 +253,8 @@ function activate(entry: PaletteEntry) {
 }
 
 export function installCommandPalette(beforeActivate?: () => void) {
+  // On the next frame, once the sidebar has taken its new width.
+  window.addEventListener("resize", () => requestAnimationFrame(() => { if (palette) place(palette.el); }));
   document.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     if (e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(beforeActivate); return; }
@@ -228,7 +262,7 @@ export function installCommandPalette(beforeActivate?: () => void) {
     if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); closeCommandPalette(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault(); e.stopImmediatePropagation();
-      const n = current.results.length; if (n) current.selected = (current.selected + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+      const n = current.results.length; if (n) { current.selected = (current.selected + (e.key === "ArrowDown" ? 1 : n - 1)) % n; current.explicitSelection = true; }
       highlight(current); current.list.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
     } else if (e.key === "Enter" && e.target === current.input) { e.preventDefault(); e.stopImmediatePropagation(); const entry = current.results[current.selected]; if (entry) activate(entry); }
     else if (e.key === "Tab") {

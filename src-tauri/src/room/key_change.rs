@@ -14,7 +14,7 @@
 use super::{EpochKey, HostRoom, Member, Members, RoomRole, SecretLink};
 use crate::device::epochs::{Announcement, KeyRow};
 use crate::device::numbers::{RoomNumbers, KEYCHAIN_NOT_SAVED};
-use crate::device::{DeviceKey, HostChains, Vault};
+use crate::device::{Countersign, DeviceKey, HostChains, Vault};
 use crate::seal::RoomKey;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -22,8 +22,10 @@ use std::sync::Arc;
 /// What the project shows while its key changes at migration.
 pub const CHANGING: &str = "Changing this project's key";
 
-/// The relay's routes for key rows and epoch announcements (chunk 2a).
+/// The relay's routes for device chains, key rows and epoch announcements (chunk 2a).
 pub trait KeyRelay {
+    /// Store the devices the host countersigned into their members' chains.
+    fn put_chain(&self, added: &[Countersign]) -> Result<(), String>;
     /// Store rows the host signed. `signer` is the host's Ed25519 key, as rows on the relay name
     /// their signer.
     fn put_rows(&self, rows: &[KeyRow], signer: &str) -> Result<(), String>;
@@ -249,7 +251,8 @@ impl HostRoom {
         let due = self.room.key_change.is_some()
             || !self.room.migrated
             || self.room.rekey
-            || !self.room.retire_links.is_empty();
+            || !self.room.retire_links.is_empty()
+            || !self.room.unsent_additions.is_empty();
         if !due {
             self.key_failed = None;
             return Ok(());
@@ -267,6 +270,7 @@ impl HostRoom {
         if !self.room.retire_links.is_empty() {
             self.retire_old_links(members);
         }
+        self.send_additions(members);
         // A removal while a change was under way needs one more: the rows it wrapped may
         // include the removed member's devices.
         for _ in 0..3 {
@@ -287,6 +291,7 @@ impl HostRoom {
                     return Err(e);
                 }
                 self.key_failed = None;
+                self.send_additions(members);
             }
             let done = self.key_change_steps(members);
             if let Err(e) = &done {
@@ -323,6 +328,7 @@ impl HostRoom {
         for m in &out {
             after.remove_member(m);
         }
+        let waited = after.waiting_devices();
         let rows = after
             .rows(&keys.key, &keys.numbers, &key)
             .map_err(|h| h.message().to_string())?;
@@ -352,6 +358,18 @@ impl HostRoom {
                 &keys.key,
                 &keys.numbers,
                 |c| {
+                    // The second save comes once the Keychain took the number, which releases
+                    // what waited for it: those devices get a row like the others, in the write
+                    // that says they wait no more.
+                    let still = c.waiting_devices();
+                    let released = waited.iter().filter(|d| !still.contains(d));
+                    let released: Vec<_> = released.cloned().collect();
+                    if let (false, Some(change)) = (released.is_empty(), &mut room.key_change) {
+                        let rows = c.rows_to(&keys.key, &key, c.trusted_devices());
+                        change.rows = rows.rows;
+                        room.key_missed = rows.missed;
+                        room.unsent_additions.extend(released);
+                    }
                     room.chains = Some(c.clone());
                     super::write_room(&self.path, &room).map_err(|e| e.to_string())
                 },
@@ -363,6 +381,8 @@ impl HostRoom {
                 },
             )
             .map_err(|h| h.message().to_string())?;
+        // The additions in `changed.released` are in `unsent_additions`. The relay has no row for a
+        // decline: the member's device gets a released one when it sends its revocation again.
         if let Some(e) = &changed.keychain_error {
             eprintln!("yoke: the room's number couldn't be saved to the Keychain: {e}");
         }
@@ -391,11 +411,7 @@ impl HostRoom {
             let list = members.list()?;
             let me = self.me.as_deref();
             let rows: Vec<KeyRow> = (c.rows.iter())
-                .filter(|r| {
-                    let to = r.body.member.as_str();
-                    me == Some(to)
-                        || (list.iter()).any(|m| m.id == to && m.admitted && !m.returning)
-                })
+                .filter(|r| on_relay(&list, me, &r.body.member))
                 .cloned()
                 .collect();
             // The host's own devices aren't on the list, and only its `hello` says who the host is.
@@ -482,6 +498,50 @@ impl HostRoom {
         self.save().map_err(|e| e.to_string())
     }
 
+    /// Send the relay the countersigned additions a key change released, for those devices to
+    /// read. What fails is tried again and doesn't hold up the change: a removal's can't wait.
+    fn send_additions(&mut self, members: &dyn Members) {
+        if self.room.unsent_additions.is_empty() {
+            return;
+        }
+        match self.sent_additions(members) {
+            Ok(unsent) if unsent == self.room.unsent_additions => {}
+            Ok(unsent) => {
+                self.room.unsent_additions = unsent;
+                self.persist();
+            }
+            Err(e) => eprintln!("yoke: sending a device's countersignature: {e}"),
+        }
+    }
+
+    /// `send_additions`, with those left for later: of someone the relay doesn't have let in, whom
+    /// it takes nothing for, or whose write it refused. A device no longer trusted has nothing to
+    /// send. Each member has a write of their own, since the relay takes all of one or none.
+    fn sent_additions(&self, members: &dyn Members) -> Result<Vec<(String, String)>, String> {
+        let keys = self.host_keys.as_ref().ok_or("no device key")?;
+        let chains = self.room.chains.as_ref().ok_or("no chains")?;
+        let relay = members
+            .keys()
+            .ok_or("This relay can't keep device chains yet.")?;
+        let list = members.list()?;
+        let due = chains
+            .additions(&keys.key, &keys.numbers, &self.room.unsent_additions)
+            .map_err(|h| h.message().to_string())?;
+        let mut unsent = Vec::new();
+        for theirs in due.chunk_by(|a, b| a.body.member == b.body.member) {
+            let sent = on_relay(&list, self.me.as_deref(), &theirs[0].body.member)
+                && (theirs.chunks(ROWS_PER_WRITE)).all(|part| {
+                    let put = relay.put_chain(part);
+                    put.inspect_err(|e| eprintln!("yoke: sending a device's countersignature: {e}"))
+                        .is_ok()
+                });
+            if !sent {
+                unsent.extend(theirs.iter().filter_map(|c| c.body.added()));
+            }
+        }
+        Ok(unsent)
+    }
+
     /// Retire at the relay the links a key change replaced, keeping those that fail to try again.
     pub fn retire_old_links(&mut self, members: &dyn Members) {
         let mut retired = false;
@@ -499,6 +559,11 @@ impl HostRoom {
             self.persist();
         }
     }
+}
+
+/// Whether the relay takes rows for `member`: someone its `list` has let in, or the host (`me`).
+fn on_relay(list: &[Member], me: Option<&str>, member: &str) -> bool {
+    me == Some(member) || (list.iter()).any(|m| m.id == member && m.admitted && !m.returning)
 }
 
 /// Seconds someone is missing from the relay's member list before they count as taken out: time for

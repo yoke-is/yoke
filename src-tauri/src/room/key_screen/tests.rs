@@ -1,6 +1,6 @@
 use crate::device::numbers::RoomNumbers;
 use crate::device::{DeviceKey, Vault};
-use crate::room::key_change::tests::{keys, room, Kc, Relay, ANN, BO};
+use crate::room::key_change::tests::{keys, room, two_waiting, Kc, Relay, ANN, BO};
 use crate::room::HostKeys;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -74,6 +74,28 @@ fn try_again_goes_on_with_a_key_change_that_stopped() {
     let s = h.key_state();
     assert_eq!((s.changing, s.failed), (false, None));
     assert_eq!(s.without_device, vec![ANN, BO]);
+}
+
+#[test]
+fn try_again_sends_a_devices_countersignature_the_relay_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, ann, _) = two_waiting(d.path(), &relay, &dev, &kc);
+    kc.1.store(false, Ordering::SeqCst);
+    relay.no_chain.set(true);
+    h.revoke(BO, &relay).unwrap();
+    assert!(relay.chain.borrow().is_empty());
+    relay.no_chain.set(false);
+    h.retry_key(&relay);
+    let sent: Vec<_> = (relay.chain.borrow().iter())
+        .map(|c| c.body.added().unwrap())
+        .collect();
+    assert_eq!(sent, [(ANN.to_string(), ann.id())]);
+    let epochs = relay.epochs.borrow().len();
+    h.retry_key(&relay);
+    assert_eq!(relay.chain.borrow().len(), 1, "sent once");
+    assert_eq!(relay.epochs.borrow().len(), epochs, "with no new key");
 }
 
 #[test]
