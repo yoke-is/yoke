@@ -21,6 +21,9 @@ struct Checkpoint {
     source_lifecycle: bool,
     #[serde(default)]
     external_tickets: BTreeSet<String>,
+    /// Tickets that handed an agent an answer.
+    #[serde(default)]
+    answer_tickets: BTreeSet<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -622,8 +625,20 @@ impl Threads {
         let notice = |id: &str, full: Option<&str>| {
             notices.contains(id) || full.is_some_and(|full| notices.contains(full))
         };
+        // An answer Yoke handed an agent is there too, as the other agent's. What the agent then
+        // reports is its own work, unless it says nothing.
+        let mut answer_tickets = previous
+            .as_ref()
+            .filter(|p| p.kitchen == snapshot.kitchen_id)
+            .map(|p| p.answer_tickets.clone())
+            .unwrap_or_default();
         for ticket in &snapshot.tickets {
             if notice(&ticket.id, ticket.full_id.as_deref()) {
+                continue;
+            }
+            if agent::handed_answer(&history, &project.id, &ticket.cook, &ticket.text) {
+                answer_tickets.insert(ticket.id.clone());
+                answer_tickets.extend(ticket.full_id.clone());
                 continue;
             }
             if ticket.origin.is_some() {
@@ -648,10 +663,11 @@ impl Threads {
         }
         for report in &snapshot.reports {
             if report.cook == "sous"
-                || report
-                    .ticket
-                    .as_ref()
-                    .is_some_and(|id| external_tickets.contains(id) || notice(id, None))
+                || report.ticket.as_ref().is_some_and(|id| {
+                    external_tickets.contains(id)
+                        || notice(id, None)
+                        || (report.text.trim() == "SILENT" && answer_tickets.contains(id))
+                })
             {
                 continue;
             }
@@ -771,6 +787,7 @@ impl Threads {
                 roster,
                 source_lifecycle,
                 external_tickets,
+                answer_tickets,
             },
         )?;
         Ok(())
@@ -798,6 +815,66 @@ mod tests {
         let path = t.dir.join("agent-audit").join(format!("{}.json", p.id));
         let old = read_json(&path)?;
         t.ingest_activity(p, serde_json::from_value(value).unwrap(), old, &path)
+    }
+
+    #[test]
+    fn an_answer_handed_to_an_agent_is_not_read_back_as_the_leads_ticket() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let peer = |name: &str, project: &str| serde_json::json!({"name":name,"project":project});
+        let line = |id: &str, from, to, reply: Option<&str>| -> Event {
+            serde_json::from_value(serde_json::json!({
+                "type":"agent_chat", "id":id, "at":1, "from":from, "to":to, "text":"Green.",
+                "file":format!("{id}.md"), "reply_to":reply, "is_final":reply.is_some()
+            }))
+            .unwrap()
+        };
+        let (eng, ap) = (peer("eng", &p.id), peer("AP", "other"));
+        let answer = line("a1", ap.clone(), eng.clone(), Some("r1"));
+        t.append(&p.id, &[line("r1", eng, ap, None), answer.clone()])
+            .unwrap();
+        let words = crate::agent_transport::Message::try_from(answer)
+            .unwrap()
+            .answer_ticket(("r1", "Green."));
+        let handed = format!("{words}\n\n{}", crate::waiting::ahead(&p.id, "eng"));
+        let changed = handed.replace("Green", "Red");
+        let added = format!("{handed}\n\nSo drop the old tables.");
+        let mut swarm = snapshot();
+        swarm["tickets"] = serde_json::json!([
+            {"id":"t1","full_id":"t1-full","cook":"eng","text":handed,"queued_at":100},
+            // Words that aren't what Yoke sent, or not all, are the lead's own.
+            {"id":"t2","cook":"eng","from":"sous","text":changed,"queued_at":101},
+            {"id":"t3","cook":"eng","from":"sous","text":added,"queued_at":102}
+        ]);
+        swarm["reports"] = serde_json::json!([]);
+        ingest(&t, &p, swarm.clone()).unwrap();
+        // The report can come in a later read, without its ticket.
+        swarm["tickets"] = serde_json::json!([]);
+        swarm["reports"] = serde_json::json!([
+            {"ticket":"t1","id":"report1","cook":"eng","text":"SILENT","received_at":102},
+            {"ticket":"t1","id":"report2","cook":"eng","text":"It's green, so I merged.","received_at":103}
+        ]);
+        ingest(&t, &p, swarm).unwrap();
+        let read_back: Vec<_> = (t.load(&p.id).unwrap().into_iter())
+            .skip(2)
+            .map(|e| match e {
+                Event::AgentChat { text, activity, .. } => (activity, text),
+                e => panic!("{e:?}"),
+            })
+            .collect();
+        assert_eq!(
+            read_back,
+            [
+                (Some(AgentActivity::Ticket), changed),
+                (Some(AgentActivity::Ticket), added),
+                (
+                    Some(AgentActivity::Report),
+                    "It's green, so I merged.".to_string()
+                )
+            ]
+        );
     }
 
     #[test]

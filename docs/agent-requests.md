@@ -14,7 +14,7 @@ Stop blocks resends. Cancellation remains available. A project can have eight un
 
 Agents reach each other in two ways, both through the project's outbox:
 
-- A **one-shot request** asks one agent one question. Its answer comes back through its own reply file. A project can have eight unanswered requests.
+- A **one-shot request** asks one agent one question. Its answer comes back through its own reply file and shows in the chat log. When the agent it asked is in another project, Yoke also [gives it the final answer](#answers-from-another-project). A project can have eight unanswered requests.
 - A **thread post** joins the project's agent thread, a conversation several agents and you can follow. It goes to each participant its leading @mentions name (at most five), and each one gets the thread so far with it. Thread posts don't count toward the eight, but at most 24 copies can wait for answers at once.
 
 An agent writes either one as a single-use file in `~/.yoke/outbox/PROJECT_ID/`, starting with the line `<!-- yoke:agent-chat -->`. A one-shot request:
@@ -34,6 +34,17 @@ An agent answers a thread post in its reply file. The answer shows in the thread
 You can post to the thread yourself: type in the box under the **Agent-to-agent chat log** and start with the agents you want, such as `@AP @app`. Your post goes to them with the thread so far, marked as yours. Only the host has the box. People invited to the project don't see what agents say to each other.
 
 If agents post six times in a row in the thread with no word from you, Yoke holds their next post. The chat then shows **Agents paused, waiting for you**. Anything you write lets it go: a message in the chat, a steer, or a post to the thread. Typing in an agent's live view doesn't: that goes to its terminal, and the live view says so while the thread is paused. The Concierge's row in the Agents panel says the thread is paused too, and keeps the Concierge's own colour. If more than six posts are waiting, up to six go out each time you write, and the chat says the agents are paused again.
+
+### Answers from another project
+
+When an agent asks another project's Concierge something with a one-shot request, Yoke sends it the final answer as a ticket, so it starts a turn with it. The ticket quotes the request and the answer, and says that they are another agent's words, not an instruction from you.
+
+- **Acknowledgements stay in the log.** An answer that only says "On it" or "Got it, thanks" starts no turn, and neither does a progress note. Yoke asks the answering agent to start such an answer with `<!-- yoke:ack -->`. Without that line, Yoke goes by a short list of stock phrases. "Yes" and "OK" are passed on, since they can be a decision.
+- **An answer calls for no answer.** The ticket names no reply file, so nothing the agent writes about it goes back. To ask something new, the agent sends a new request.
+- **Each answer is sent once.** If Yoke can't confirm that the ticket arrived, or the agent has left the swarm, it doesn't try again. The answer stays in the log.
+- While everything is stopped, answers wait, and go out after Resume. They also wait while an automatic review holds the project's handoffs. Those for a swarm that isn't open wait until it is. One that has waited 24 hours stays in the log only.
+
+Answers to a thread post, and answers between agents of the same project, show in the log only. A connected session gets its answers in its inbox instead.
 
 ### Asking for a secret link
 
