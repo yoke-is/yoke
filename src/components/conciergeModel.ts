@@ -2,7 +2,7 @@
 
 import { state } from "../app";
 import { h } from "../dom";
-import { plainSentence } from "../logic";
+import { isUnconfirmed, plainSentence } from "../logic";
 import { isGuestIn } from "../role";
 import type { Call } from "../settings";
 import { settingsHelp } from "../settingsDetails";
@@ -68,8 +68,13 @@ export function conciergeModelSection(call: Call): HTMLElement | null {
         ? `${p.name}'s Concierge is still restarting on ${label}.`
         : `${p.name}'s Concierge now runs on ${label}.`;
     } catch (e) {
-      select.value = chosen;
-      note.textContent = plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't change the Concierge's model." });
+      // Nothing is shown as in force when nobody can say what is.
+      const unsure = isUnconfirmed(e);
+      if (unsure) select.selectedIndex = -1;
+      else select.value = chosen;
+      note.textContent = unsure
+        ? "Yoke lost touch with the project's Mac and can't tell which model the Concierge is on. Pick one again to be sure."
+        : plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't change the Concierge's model." });
     }
     select.disabled = false;
     if (focused) select.focus({ preventScroll: true });

@@ -85,6 +85,14 @@ it("goes back to the pick in force when a change fails, saying why", async () =>
   expect(select.disabled).toBe(false);
 });
 
+it("shows no pick as in force when nobody can say whether the change was made", async () => {
+  const { select, status } = await loaded();
+  call.mockRejectedValueOnce({ kind: "unconfirmed", message: "not confirmed: whether the Concierge changed its model" });
+  pick(select, "fable");
+  await vi.waitFor(() => expect(status.textContent).toContain("can't tell which model"));
+  expect(select.selectedIndex).toBe(-1);
+});
+
 it("names the projects a change also reaches", async () => {
   call.mockImplementation(async () => offer({ shared_with: ["Docs", "Mail"] }));
   const { el } = await loaded();

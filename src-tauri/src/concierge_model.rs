@@ -2,7 +2,9 @@
 //! `concierge-models.json`. A project with no entry leaves it to Claude Code's own default model.
 
 use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::stop::Stop;
 use crate::store::{read_json, write_json, KitchenRef, Project, Store};
+use crate::yoked::log::now_secs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -182,38 +184,128 @@ const WAIT: Duration = Duration::from_secs(60);
 const LOOK: Duration = Duration::from_secs(1);
 /// How many times a Concierge that didn't start is asked back: its last process may still be exiting.
 const REOPENS: usize = 5;
+/// How many more looks find it unchanged before a change whose answer was lost counts as not taken.
+const SETTLED: u32 = 3;
+
+/// What became of a change kitchen was asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum End {
+    Already,
+    Switched,
+    Restarting,
+    /// It never left its old model, or was started again on it.
+    Kept,
+    /// It was asked back on its old model and hasn't been seen to come up.
+    AskedBack,
+    Down,
+    /// Kitchen's answer was lost, and nothing has said since what the Concierge runs on.
+    Unknown,
+}
 
 /// Restart `project`'s Concierge on pick `id`, then save the pick, so what is saved is what it was
-/// put on. It keeps its conversation and the messages waiting for it.
-pub fn switch(b: &KitchenBridge, project: &Project, id: &str) -> Result<Switch> {
-    switch_within(b, project, id, WAIT, LOOK)
+/// put on. It keeps its conversation and the messages waiting for it. The project's audit log
+/// gets an entry unless kitchen refused; picking the earlier model again is the undo.
+pub fn switch(b: &KitchenBridge, stop: &Stop, project: &Project, id: &str) -> Result<Switch> {
+    switch_within(b, stop, project, id, WAIT, LOOK)
 }
 
 fn switch_within(
     b: &KitchenBridge,
+    stop: &Stop,
     project: &Project,
     id: &str,
     wait: Duration,
     look: Duration,
 ) -> Result<Switch> {
     let model = pick(id)?.1.unwrap_or(DEFAULT);
-    let switch = restart(b, project, model, wait, look)?;
-    choose(b.store(), project, id)?;
-    Ok(switch)
+    let was = chosen(b.store(), project)?
+        .and_then(|c| c.model)
+        .unwrap_or_else(|| DEFAULT.into());
+    let end = restart(b, stop, project, model, wait, look)?;
+    let saved = match end {
+        End::Already | End::Switched | End::Restarting => choose(b.store(), project, id),
+        _ => Ok(()),
+    };
+    log(b, project, end, &was, model);
+    saved?;
+    let kept = "The Concierge couldn't start on that model, ";
+    Err(match end {
+        End::Already | End::Switched => return Ok(Switch::Done),
+        End::Restarting => return Ok(Switch::Pending),
+        End::Kept => BridgeError::Refused(format!("{kept}so it's still on the one it had.")),
+        End::AskedBack => BridgeError::Refused(format!("{kept}so Yoke asked for it to start again on the one it had. It hasn't come back yet.")),
+        End::Down => BridgeError::Refused(format!("{kept}and Yoke couldn't start it again on the one it had. Its conversation and waiting messages are kept.")),
+        End::Unknown => BridgeError::Unconfirmed("whether the Concierge changed its model".into()),
+    })
+}
+
+/// Enter what was done in the audit log of each project the Concierge works for.
+fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
+    let how = match end {
+        End::Already => return,
+        End::Switched => "done",
+        End::Restarting => "it was still restarting",
+        End::Kept => "it couldn't start on that, so it stayed on the model it had",
+        End::AskedBack => "it couldn't start on that, so it was asked back on the model it had",
+        End::Down => "it couldn't start on that, nor again on the model it had",
+        End::Unknown => "no answer, so it may have changed",
+    };
+    let dir = b.store().dir();
+    let host = crate::audit::Actor {
+        name: crate::audit::host_name(dir).unwrap_or_else(|| "The owner".into()),
+        kind: "person".into(),
+        id: None,
+    };
+    let action =
+        format!("Restarted the Concierge to change its model from {was} to {model}: {how}");
+    let fact = crate::audit::Fact::new(now_secs(), "concierge_model", action, host);
+    let shared = sharing(b.store(), project).unwrap_or_default();
+    for p in shared.iter().chain([project]) {
+        if let Err(e) = crate::audit::record(dir, &p.id, std::slice::from_ref(&fact)) {
+            crate::applog::write(&format!("audit log for {} not written: {e}", p.id));
+        }
+    }
+}
+
+/// The Concierge as `kitchen status` has it now.
+struct Lead {
+    kitchen: String,
+    model: Option<String>,
+    moving: bool,
+    blocked: bool,
+    ready: bool,
+}
+
+fn lead(b: &KitchenBridge, k: &KitchenRef) -> Result<Lead> {
+    let said = b.kitchen_call(&k.host, &k.name, &["status"])?;
+    let status: serde_json::Value =
+        serde_json::from_str(&said).map_err(|e| BridgeError::Parse(e.to_string()))?;
+    let agents = status["agents"].as_array();
+    let sous = agents
+        .and_then(|all| all.iter().find(|a| a["role"] == "sous"))
+        .ok_or_else(|| BridgeError::Parse("status names no Concierge".into()))?;
+    Ok(Lead {
+        kitchen: status["kitchen_id"].as_str().unwrap_or_default().into(),
+        model: sous["model"].as_str().map(Into::into),
+        moving: sous["lead_cutover"]["moving"] == true,
+        blocked: !sous["blocked"].is_null(),
+        ready: sous["ready"] == true,
+    })
 }
 
 fn restart(
     b: &KitchenBridge,
+    stop: &Stop,
     project: &Project,
     model: &str,
     wait: Duration,
     look: Duration,
-) -> Result<Switch> {
+) -> Result<End> {
     let k = b.kitchen_of(project)?;
-    let unsure = match b.kitchen_call(&k.host, &k.name, &["lead-model", model]) {
+    let lost = match b.kitchen_call(&k.host, &k.name, &["lead-model", model]) {
         Ok(_) => None,
         Err(BridgeError::Failed(said)) if said.contains("already runs on that model") => {
-            return Ok(Switch::Done)
+            return Ok(End::Already)
         }
         Err(e @ BridgeError::Failed(_)) => return Err(refusal(project, e)),
         // The answer was lost, so the change may have been taken: the status says.
@@ -221,68 +313,79 @@ fn restart(
         Err(e) => return Err(e),
     };
     let until = Instant::now() + wait;
+    let mut seen = false;
+    let mut unchanged = 0;
     loop {
-        match b.status(project) {
-            Ok(status) => {
-                let lead = status.sous();
-                let moving = lead
-                    .and_then(|a| a.lead_cutover())
-                    .is_some_and(|c| c.moving);
-                if !moving && lead.is_some_and(|a| a.model.as_deref() == Some(model)) {
-                    return Ok(Switch::Done);
+        match lead(b, &k) {
+            Ok(l) => {
+                seen = true;
+                if !l.moving && l.model.as_deref() == Some(model) {
+                    return Ok(End::Switched);
                 }
-                if !moving {
-                    let stopped = lead.is_some_and(|a| a.blocked.is_some());
-                    return Err(match unsure {
-                        Some(e) if !stopped => e,
-                        _ => put_back(b, &k, &status.kitchen_id, stopped, look),
-                    });
+                if !l.moving && l.blocked {
+                    return Ok(put_back(b, stop, &k, &l.kitchen, model, wait, look));
+                }
+                if !l.moving {
+                    match &lost {
+                        None => return Ok(End::Kept),
+                        // A command whose answer was lost may still be on its way in.
+                        Some(e) if unchanged == SETTLED => return Err(e.clone()),
+                        Some(_) => unchanged += 1,
+                    }
                 }
             }
-            Err(e) => {
-                if let Some(first) = unsure {
-                    return Err(first);
-                }
-                eprintln!(
-                    "yoke: reading {}'s Concierge as it changes model: {e}",
-                    project.id
-                );
-            }
+            Err(e) => eprintln!(
+                "yoke: reading {}'s Concierge as it changes model: {e}",
+                project.id
+            ),
         }
         if Instant::now() >= until {
-            return Ok(Switch::Pending);
+            return Ok(match lost {
+                Some(_) if !seen => End::Unknown,
+                _ => End::Restarting,
+            });
         }
         std::thread::sleep(look);
     }
 }
 
-/// What the person is told when the Concierge didn't start on the new model. One that is down
-/// (`stopped`) is first started again as it was.
+/// Start a Concierge that is down after a failed change again, on the model it had.
 fn put_back(
     b: &KitchenBridge,
+    stop: &Stop,
     k: &KitchenRef,
     id: &str,
-    stopped: bool,
+    failed: &str,
+    wait: Duration,
     look: Duration,
-) -> BridgeError {
-    let kept = "The Concierge couldn't start on that model, so it's still on the one it had.";
-    if !stopped {
-        return BridgeError::Refused(kept.into());
-    }
+) -> End {
+    let mut asked = false;
     for _ in 0..REOPENS {
-        // Everything was stopped meanwhile: Resume brings it back.
-        if crate::remote_recovery::running(b).is_err() {
-            break;
-        }
-        match b.reopen_kitchen(k, Some(id)) {
-            Ok(()) => return BridgeError::Refused(kept.into()),
-            Err(e) => eprintln!("yoke: starting the Concierge of {id} again: {e}"),
+        match stop.unless_stopped_in_turn(k, || b.reopen_kitchen(k, Some(id))) {
+            // Everything was stopped meanwhile: Resume brings it back.
+            None => return End::Down,
+            Some(Ok(())) => {
+                asked = true;
+                break;
+            }
+            Some(Err(e)) => eprintln!("yoke: starting the Concierge of {id} again: {e}"),
         }
         std::thread::sleep(look);
     }
-    BridgeError::Refused(
-        "The Concierge couldn't start on that model, and Yoke couldn't start it again on the one it had. Its conversation and waiting messages are kept.".into(),
-    )
+    if !asked {
+        return End::Down;
+    }
+    let until = Instant::now() + wait;
+    loop {
+        let up = |l: Lead| l.ready && !l.blocked && !l.moving && l.model.as_deref() != Some(failed);
+        if lead(b, k).is_ok_and(up) {
+            return End::Kept;
+        }
+        if Instant::now() >= until {
+            return End::AskedBack;
+        }
+        std::thread::sleep(look);
+    }
 }
 
 /// Kitchen's refusal of a change, in words for the person.
@@ -327,8 +430,9 @@ mod tests {
 
     /// The rig's Concierge, as `kitchen status` says it: `file` holds the status it answers.
     fn says(rig: &Rig, model: &str, moving: bool, blocked: &str) {
+        let ready = blocked == "null";
         let status = format!(
-            r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"idle","model":{model},"blocked":{blocked},"lead_cutover":{{"account":null,"moving":{moving}}}}}]}}"#
+            r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"idle","model":{model},"ready":{ready},"blocked":{blocked},"lead_cutover":{{"account":null,"moving":{moving}}}}}]}}"#
         );
         std::fs::write(rig.dir.path().join("lead.json"), status).unwrap();
     }
@@ -342,7 +446,14 @@ mod tests {
 
     fn try_switch(rig: &Rig, p: &Project, id: &str) -> Result<Switch> {
         let wait = Duration::from_millis(1500);
-        switch_within(&rig.bridge, p, id, wait, Duration::from_millis(20))
+        let stop = Stop::load(rig.bridge.store().dir());
+        switch_within(&rig.bridge, &stop, p, id, wait, Duration::from_millis(20))
+    }
+
+    /// What `p`'s audit log says was done to its Concierge.
+    fn logged(rig: &Rig, p: &Project) -> Vec<String> {
+        let log = crate::audit::read(rig.bridge.store().dir(), &p.id).unwrap();
+        log.entries.into_iter().map(|e| e.action).collect()
     }
 
     fn ran(rig: &Rig, sub: &str) -> Vec<Vec<String>> {
@@ -372,6 +483,13 @@ mod tests {
         assert_eq!(asked.len(), 2);
         assert_eq!(asked[0].last().unwrap(), "opus");
         assert_eq!(asked[1].last().unwrap(), "default");
+        assert_eq!(
+            logged(&rig, &p),
+            [
+                "Restarted the Concierge to change its model from default to opus: done",
+                "Restarted the Concierge to change its model from opus to default: done",
+            ]
+        );
     }
 
     #[test]
@@ -408,6 +526,7 @@ mod tests {
             assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
         }
         assert!(ran(&rig, "open").is_empty());
+        assert!(logged(&rig, &p).is_empty());
     }
 
     #[test]
@@ -432,7 +551,7 @@ mod tests {
         let p = rig.project("local", "chef", "/work/chef");
         says(&rig, "null", false, r#"{"reason":"it did not check in"}"#);
         // Its last process is still exiting the first time.
-        let open = r#"f="$(dirname "$0")/tried"; [ -e "$f" ] || { : > "$f"; exit 1; }; echo '{}'"#;
+        let open = r#"d="$(dirname "$0")"; [ -e "$d/tried" ] || { : > "$d/tried"; exit 1; }; sed -e 's/"ready":false,"blocked":{[^}]*}/"ready":true,"blocked":null/' "$d/lead.json" > "$d/next.json"; mv "$d/next.json" "$d/lead.json""#;
         answers(&rig, "echo '{}'", open);
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("still on the one it had"), "{e}");
@@ -445,6 +564,32 @@ mod tests {
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("still on the one it had"), "{e}");
         assert_eq!(ran(&rig, "open").len(), 2);
+    }
+
+    #[test]
+    fn a_concierge_asked_back_is_only_said_to_be_back_once_it_is() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        says(&rig, "null", false, r#"{"reason":"it did not check in"}"#);
+        answers(&rig, "echo '{}'", "echo '{}'");
+        let e = try_switch(&rig, &p, "opus").unwrap_err();
+        assert!(e.to_string().contains("hasn't come back yet"), "{e}");
+        assert_eq!(ran(&rig, "open").len(), 1);
+        assert!(logged(&rig, &p)[0].ends_with("asked back on the model it had"));
+    }
+
+    #[test]
+    fn a_concierge_isnt_started_again_once_everything_is_stopped() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        says(&rig, "null", false, r#"{"reason":"it did not check in"}"#);
+        answers(&rig, "echo '{}'", "echo '{}'");
+        let stop = std::sync::Arc::new(Stop::load(rig.bridge.store().dir()));
+        stop.stop("Dan");
+        let (wait, look) = (Duration::from_millis(100), Duration::from_millis(20));
+        let e = switch_within(&rig.bridge, &stop, &p, "opus", wait, look).unwrap_err();
+        assert!(e.to_string().contains("couldn't start it again"), "{e}");
+        assert!(ran(&rig, "open").is_empty());
     }
 
     #[test]
@@ -461,6 +606,10 @@ mod tests {
         )
         .unwrap();
         answers(&rig, ": > \"$(dirname \"$0\")/drop\"", "exit 1");
+        let dropped = r#": > "$(dirname "$0")/drop""#;
+        rig.kitchen_cases(&format!(
+            "  lead-model) {dropped} ;;\n  status) d=\"$(dirname \"$0\")\"; [ -e \"$d/read\" ] || {{ : > \"$d/read\"; {dropped}; }}; cat \"$d/lead.json\" ;;"
+        ));
         says(&rig, r#""opus""#, false, "null");
         assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
         says(&rig, r#""opus""#, false, "null");
@@ -471,6 +620,14 @@ mod tests {
             on("claude", Some("opus"))
         );
         assert!(ran(&rig, "open").is_empty());
+        // Nothing answers any more, so nobody can say.
+        rig.kitchen_cases(&format!("  lead-model|status) {dropped} ;;"));
+        let e = try_switch(&rig, &p, "fable").unwrap_err();
+        assert!(matches!(e, BridgeError::Unconfirmed(_)), "{e:?}");
+        assert!(logged(&rig, &p)
+            .last()
+            .unwrap()
+            .contains("may have changed"));
     }
 
     fn store() -> (tempfile::TempDir, Store) {
