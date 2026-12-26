@@ -277,6 +277,19 @@ it("names the stored recipient on a held message, and Approve sends it or Deny d
   expect(app.call).toHaveBeenCalledWith("room_act", { id: p.id, act: "discard", member: "user_sam", msg: "m1" });
 });
 
+it("shows a held message's picture between its words, never its data", async () => {
+  const p = project("sharing-held-picture");
+  const picture = "data:image/png;base64,iVBORw0KGgo=";
+  answers.mockImplementation(async (cmd: string) => cmd === "room_view" ? {
+    ...openRoom,
+    members: [{ id: "user_sam", name: "Sam", role: "collaborator", admitted: true }],
+    held: [{ member: "user_sam", id: "m1", text: `The totals overlap\n\n![Totals.png](${picture})`, cook: "app" }],
+  } : cmd === "room_links" ? [] : null);
+  mount(p);
+  await vi.waitFor(() => expect(document.querySelector(".room-held img")?.getAttribute("src")).toBe(picture));
+  expect(document.querySelector(".room-held")!.textContent).toBe("Sam → @app: The totals overlapTotals.png Approve · Deny");
+});
+
 it("says how long a held message has waited", async () => {
   const p = project("sharing-held-since");
   const at = Date.now() - 3 * 3_600_000;
