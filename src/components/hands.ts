@@ -1,4 +1,4 @@
-import { call, render, select, setMode, setView, state } from "../app";
+import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { chat } from "../chat";
 import { listsPrompts, realPrompts } from "../agentPrompts";
 import { promptCards } from "./promptCard";
@@ -6,6 +6,7 @@ import { button, h } from "../dom";
 import { connectionsRunning } from "../stopSignal";
 import { splitBeadIds } from "../thread";
 import { beadChip } from "./beadChip";
+import { openInboxTask, opensInboxTask, openProjectTask } from "./chatTaskPanel";
 import { priorityIcon } from "./chiclet";
 import { byPriority, type Priority } from "../inboxPriority";
 import { markdown } from "./markdownView";
@@ -93,7 +94,7 @@ async function setDone(item: HandsItem) {
   } catch { error = "That change wasn't saved. Try again."; }
   version++; saving = false;
   render();
-  queueMicrotask(() => document.querySelector<HTMLButtonElement>(`[data-hands-id="${CSS.escape(item.id)}"] button`)?.focus());
+  queueMicrotask(() => document.querySelector<HTMLButtonElement>(`[data-hands-id="${CSS.escape(item.id)}"] > button`)?.focus());
 }
 
 /** Leaves the Inbox for a project, as opening anything from it does. */
@@ -109,12 +110,13 @@ const taskOf = (item: HandsItem) => (item.source.startsWith("task/") ? item.sour
 /** One checklist item: its title, its task, its project, its steps, and Mark handled (Undo puts it back). */
 function handsRow(item: HandsItem, p: Priority): HTMLElement {
   const project = state.projects.find(x => x.id === item.project)?.name ?? "Project";
-  const beforeOpen = () => goTo(item.project);
+  const inInbox = inboxShown();
   const task = taskOf(item);
-  const decorate = (text: string) => splitBeadIds(text, chat.beadIds.get(item.project) ?? new Set()).map(run => run.bead ? beadChip(run.text, item.project, { beforeOpen }) : run.text);
+  const decorate = (text: string) => splitBeadIds(text, chat.beadIds.get(item.project) ?? new Set()).map(run => run.bead ? beadChip(run.text, item.project, { inInbox }) : run.text);
+  const title = task ? opensInboxTask(button(item.need.title, () => (inInbox ? openInboxTask : openProjectTask)(item.project, task, title as HTMLElement), "task-open"), item.project, task) : item.need.title;
   // A task's item is that task (or epic); any other came from a message in the chat.
   const kind = task ? beadKind(item.project, task) : "chat";
-  return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, inboxKindIcon(kind), priorityIcon(p), " ", item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), item.done && item.settled ? h("p", { class: "muted hands-settled" }, `Yoke marked this handled: ${item.settled}`) : null, h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
+  return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, inboxKindIcon(kind), priorityIcon(p), " ", title), task ? beadChip(task, item.project, { inInbox }) : null, h("p", { class: "muted" }, project), item.done && item.settled ? h("p", { class: "muted hands-settled" }, `Yoke marked this handled: ${item.settled}`) : null, h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
 }
 
 /** What only the host can do in one project, as the Inbox lists it there: each unhandled checklist

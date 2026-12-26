@@ -1,12 +1,16 @@
 // Project views outside the Board mount its task editor as a separate overlay.
-import { render, select, setView, state } from "../app";
+import { inboxShown, render, select, setMode, setView, state } from "../app";
 import { filterBoardLabel, openBead } from "../board";
 import type { Project } from "../logic";
+import { seenTaskNews } from "../taskNews";
 import { taskDetailsView } from "./boardView";
+import { leaveInboxFor } from "./inboxArrival";
 import { macOverChat } from "./macOverChat";
+import { rereadMergeAsks } from "./mergeApprovals";
 
-/** `over`: the project on screen when it was opened, which another Mac's task stays over. */
-interface Request { project: string; view: typeof state.view; id: string; back: HTMLElement | null; msg: string | undefined; over: string | null }
+/** `over`: the project on screen when it was opened, which another Mac's task stays over. A task
+ *  opened from the Inbox has the view "inbox": it shows there alone, whatever project it is in. */
+interface Request { project: string; view: typeof state.view | "inbox"; id: string; back: HTMLElement | null; msg: string | undefined; over: string | null }
 let requested: Request | null = null;
 let mounted: Request | null = null;
 /** The Board element the open task was shown in; a new one has no task open yet. */
@@ -17,23 +21,34 @@ export function openChatTask(project: string, id: string, back: HTMLElement | nu
   render();
 }
 
+/** Open a task of any project over the Inbox, which stays the page. */
+export function openInboxTask(project: string, id: string, back: HTMLElement | null) {
+  requested = { project, view: "inbox", id, back, msg: undefined, over: null };
+  render();
+}
+
+/** Marks a control of the Inbox that opens this task, so closing the task finds it again after a redraw. */
+export function opensInboxTask<T extends HTMLElement>(el: T, project: string, id: string): T {
+  el.dataset.inboxTask = `${project}/${id}`;
+  return el;
+}
+
 /** Tasks in the current project open where the person is, as do another Mac's over the chat. Other
  *  projects open their own Board. */
-export function openProjectTask(project: string, id: string, back: HTMLElement | null, beforeOpen?: () => void) {
-  // A caller's beforeOpen moves the window on purpose (the Inbox goes to the task's project).
-  if (!beforeOpen && state.selected !== project && state.mode.kind === "view" && state.view === "chat" && macOverChat(project)) {
+export function openProjectTask(project: string, id: string, back: HTMLElement | null) {
+  if (state.selected !== project && state.mode.kind === "view" && state.view === "chat" && macOverChat(project)) {
     openChatTask(project, id, back);
     return;
   }
-  const wasHere = state.selected === project && state.mode.kind === "view";
-  beforeOpen?.();
   const isHere = state.selected === project && state.mode.kind === "view";
-  if (wasHere && isHere && state.view !== "board") {
+  if (isHere && state.view !== "board") {
     openChatTask(project, id, back);
     return;
   }
-  if (!isHere) select(project);
-  if (!wasHere || !isHere) setView("board");
+  if (!isHere) {
+    select(project);
+    setView("board");
+  }
   void openBead(id);
 }
 
@@ -48,6 +63,10 @@ function macRequest(project: string): Request | null {
 
 /** A new request lets the task take precedence over an older agent chat log. */
 export const chatTaskRequest = (project: string): Request | null => requestInView(project) ?? macRequest(project);
+
+/** The task open over the Inbox, while the Inbox is the page and its project is still in Yoke. */
+export const inboxTaskRequest = (): Request | null =>
+  requested?.view === "inbox" && inboxShown() && state.projects.some((p) => p.id === requested!.project) ? requested : null;
 
 /** The task open over `project`'s current view. */
 export function chatTask(project: string): string | null {
@@ -68,7 +87,8 @@ function close() {
   // A redraw of the view can replace the pill while its details are open.
   const pills = old ? [...document.querySelectorAll<HTMLElement>(".bead-pill[data-bead-id]")].filter(el => el.dataset.beadId === old.id && !el.closest(".task-panel, [inert]")) : [];
   const same = pills.find(el => el.closest<HTMLElement>("[data-msg]")?.dataset.msg === old?.msg) ?? pills[0];
-  const back = old?.back?.isConnected ? old.back : same?.querySelector<HTMLElement>('button');
+  const row = old?.view === "inbox" ? document.querySelector<HTMLElement>(`[data-inbox-task="${CSS.escape(`${old.project}/${old.id}`)}"]`) : null;
+  const back = old?.back?.isConnected ? old.back : row ?? same?.querySelector<HTMLElement>('button');
   back?.focus({preventScroll:true});
 }
 
@@ -85,6 +105,39 @@ export function chatTaskPanel(p: Project): HTMLElement | null {
     setView("board");
     filterBoardLabel(label);
   });
+  openRequested(request, el);
+  return el;
+}
+
+/** The task open over the Inbox, in the same drawer, with what it needs from the person first. */
+export function inboxTaskPanel(): HTMLElement | null {
+  const request = inboxTaskRequest();
+  const p = request && state.projects.find((x) => x.id === request.project);
+  if (!request || !p) return null;
+  // A link in the task to somewhere else in its project leaves the Inbox, with the way back shown.
+  const leave = () => {
+    leaveInboxFor(p.id);
+    setMode({ kind: "view" });
+    select(p.id);
+  };
+  const el = taskDetailsView(p, close, (label) => {
+    leave();
+    setView("board");
+    filterBoardLabel(label);
+  }, {
+    leave,
+    needsFirst: true,
+    approved: (id) => {
+      seenTaskNews([{ project: p.id, id }]);
+      rereadMergeAsks(p.id);
+      render();
+    },
+  });
+  openRequested(request, el);
+  return el;
+}
+
+function openRequested(request: Request, el: HTMLElement) {
   // An agent chat log opened over the task stops its Board. Reopen the task when it comes back.
   if (mounted !== request || mountedEl !== el) {
     mounted = request;
@@ -93,5 +146,4 @@ export function chatTaskPanel(p: Project): HTMLElement | null {
       if (requested === request) openBead(request.id);
     });
   }
-  return el;
 }

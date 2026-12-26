@@ -37,7 +37,7 @@ import { chat, loadBots, noteDraw, startPolling, threadTurns, watchThreads } fro
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
 import { leaveThread, threadPanel } from "./components/threadPanel";
-import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
+import { chatTaskPanel, chatTaskRequest, clearChatTask, inboxTaskPanel, inboxTaskRequest } from "./components/chatTaskPanel";
 import { leaveBoard, onBoardTask } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
@@ -222,7 +222,8 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const later = chosen?.on_mac ? chosen : undefined;
   const p = later ? undefined : chosen;
   const guest = guestHere();
-  const taskRequest = p && state.mode.kind === "view" && state.view !== "board" ? chatTaskRequest(p.id) : null;
+  const inboxTask = inboxTaskRequest();
+  const taskRequest = p && state.mode.kind === "view" && state.view !== "board" ? chatTaskRequest(p.id) : inboxTask;
   if (!taskRequest) clearChatTask();
   const waiting = p && guest && (state.view === "board" || state.view === "library") ? waitingRoom(p, state.view) : null;
   let main: HTMLElement;
@@ -288,7 +289,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const folded = !side && !!p && main.classList.contains("chat") && !compact && agentsPanelCollapsed();
   const parts = new Map<string, HTMLElement>();
   const panel = settled(parts, "side", came, side) ?? settled(parts, "agents", came, p && main.classList.contains("chat") && !folded ? agentsPanel(p) : null);
-  const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
+  const taskPanel = inboxTask ? inboxTaskPanel() : p && taskRequest && !side ? chatTaskPanel(p) : null;
   const thread = p && main.classList.contains("chat") ? threadPanel(p, side ? `${side.dataset.panel}|${side.getAttribute("aria-label")}` : "") : null;
   if (p && guest && state.mode.kind === "view") {
     main.dataset.askProject = p.id;

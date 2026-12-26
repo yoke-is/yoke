@@ -63,8 +63,8 @@ function informedAgents(p: Project): string[] | null {
   return st.agents.filter((a) => a.role !== "sous").flatMap((a) => [a.name, agentName(p, a, agents.aliases[p.id])]);
 }
 
-export function taskDetailsView(p: Project, close: () => void, showLabel: (label: string) => void): HTMLElement {
-  return content(p, {close, showLabel});
+export function taskDetailsView(p: Project, close: () => void, showLabel: (label: string) => void, more: Omit<DetailPresentation, "close" | "showLabel"> = {}): HTMLElement {
+  return content(p, {close, showLabel, ...more});
 }
 
 function content(p: Project, presentation?: DetailPresentation) {
@@ -92,10 +92,17 @@ function content(p: Project, presentation?: DetailPresentation) {
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     // An agent's line to another agent is kept in the agent-to-agent chat log, not the chat.
-    show: (key) => (key.startsWith(AGENT_LINE) ? openAgentChatLog(p.id) : showInChat(p.id, key)),
-    refer: (id) => referTo(p, id),
+    show: (key) => {
+      presentation?.leave?.();
+      if (key.startsWith(AGENT_LINE)) openAgentChatLog(p.id);
+      else showInChat(p.id, key);
+    },
+    refer: (id) => {
+      presentation?.leave?.();
+      referTo(p, id);
+    },
     secretLink: (read) => secretLinkButton(p.id, read),
-    memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
+    memory: isGuestIn(p.id) ? undefined : (key) => { presentation?.leave?.(); focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_open_beads ?? joinedIn(p.id)?.omitted_beads ?? 0) : 0),
   }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p), () => informedAgents(p));
 }

@@ -4,7 +4,7 @@ import type { TextBox } from "../voice/textBox";
 
 const app = vi.hoisted(() => {
   const state = { role: "host", mode: { kind: "view" }, view: "chat", selected: "p", projects: [] as unknown[], status: new Map(), rooms: new Map(), beads: new Map() };
-  return { call: vi.fn(), render: vi.fn(), select: vi.fn((id: string) => { state.selected = id; }), setView: vi.fn((view: string) => { state.view = view; }), state };
+  return { call: vi.fn(), render: vi.fn(), setMode: vi.fn((mode: { kind: string }) => { state.mode = mode; }), inboxShown: () => state.mode.kind === "inbox", select: vi.fn((id: string) => { state.selected = id; }), setView: vi.fn((view: string) => { state.view = view; }), state };
 });
 vi.mock("../app", () => app);
 
@@ -15,7 +15,9 @@ afterEach(async () => {
   (await import("../board")).stopBoard();
   document.body.replaceChildren();
   app.state.view = "chat";
+  app.state.mode = { kind: "view" };
   app.state.selected = p.id;
+  localStorage.clear();
   vi.clearAllMocks();
   vi.resetModules();
 });
@@ -37,12 +39,11 @@ it("opens a same-project task over Library and clears it on view change", async 
   expect(chatTaskPanel(p)).toBeNull();
 });
 
-it("still navigates an explicitly selected other project's task to its Board", async () => {
+it("opens another project's task on its Board from a project's view", async () => {
   const { beadChip } = await import("./beadChip");
   const other = { ...p, id: "q" };
   app.state.projects = [p, other];
-  const beforeOpen = () => app.select(other.id);
-  const pill = beadChip(task.id, other.id, { beforeOpen });
+  const pill = beadChip(task.id, other.id);
   pill.querySelector<HTMLButtonElement>("button")!.click();
   expect(app.select).toHaveBeenCalledExactlyOnceWith(other.id);
   expect(app.setView).toHaveBeenCalledExactlyOnceWith("board");
@@ -137,4 +138,71 @@ it("uses the room snapshot for a guest and keeps its details read-only", async (
     expect(app.call.mock.calls.some(([cmd])=>cmd === "bead_show")).toBe(false);
     expect(panel.textContent).toContain("Comments stay on the project owner");
   } finally {app.state.role = "host";}
+});
+
+/** The Inbox with a task of project q open over it, while p is the project selected. */
+async function overInbox(b: Record<string, unknown>, comments: unknown[] = []) {
+  const { openInboxTask, inboxTaskPanel } = await import("./chatTaskPanel");
+  const q = { ...p, id: "q", name: "Atlas" };
+  app.state.projects = [p, q];
+  app.state.mode = { kind: "inbox" };
+  app.call.mockImplementation(async (cmd) => (cmd === "beads_list" ? [b] : cmd === "bead_show" ? { bead: b, comments } : cmd === "bead_write" ? "Robin" : null));
+  openInboxTask("q", String(b.id), null);
+  const panel = inboxTaskPanel()!;
+  document.body.append(panel);
+  await vi.waitFor(() => expect(panel.querySelector<HTMLTextAreaElement>('[name="title"]')?.value).toBe(b.title));
+  return { panel, inboxTaskPanel };
+}
+
+it("opens another project's task over the Inbox, which stays the page, and closes back to its row", async () => {
+  const { panel, inboxTaskPanel } = await overInbox(task);
+  const { opensInboxTask, chatTaskRequest } = await import("./chatTaskPanel");
+  expect(app.call).toHaveBeenCalledWith("bead_show", { id: "q", bead: task.id });
+  expect(panel.querySelector(".card-discussion")).not.toBeNull();
+  expect(panel.querySelector(".task-compose .vc-text")).not.toBeNull();
+  expect([app.state.mode.kind, app.state.selected, app.select.mock.calls, app.setView.mock.calls]).toEqual(["inbox", "p", [], []]);
+  // It belongs to the Inbox alone.
+  expect([chatTaskRequest("p"), chatTaskRequest("q")]).toEqual([null, null]);
+  const row = opensInboxTask(document.createElement("button"), "q", task.id);
+  document.body.append(row);
+  panel.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
+  await vi.waitFor(() => expect(inboxTaskPanel()).toBeNull());
+  expect(document.activeElement).toBe(row);
+});
+
+it("shows what a blocked task needs above its description, labelled needs-you or not, and approving it there settles its news", async () => {
+  const { addTaskNews, readTaskNews } = await import("../taskNews");
+  addTaskNews("q", [{ change: { id: "demo-1", title: "A real task", to: "blocked" }, why: "accountable" }], 1);
+  const note = { author: "vale", text: "Unblock: approve the new price.", created_at: "2026-12-17T10:00:00Z" };
+  const { panel } = await overInbox({ ...task, status: "blocked" }, [note]);
+  const parts = () => [...panel.querySelector(".task-meta")!.children].map((el) => (el.matches(".unblock") ? "needs" : el.getAttribute("data-task-section"))).filter((x) => x === "needs" || x === "description");
+  await vi.waitFor(() => expect(parts()).toEqual(["needs", "description"]));
+  expect(panel.querySelector(".unblock")!.textContent).toContain("approve the new price");
+  expect(readTaskNews()).toHaveLength(1);
+  const chat = await import("../chat");
+  const told = vi.spyOn(chat, "tellConcierge").mockResolvedValue(true);
+  panel.querySelector<HTMLButtonElement>(".unblock .approve")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("bead_write", { id: "q", bead: "demo-1", write: { kind: "comment", text: "Approved. Go ahead." } }));
+  await vi.waitFor(() => expect(readTaskNews()).toEqual([]));
+  told.mockRestore();
+});
+
+it("leaves approving a merge to Review, which checks its pull request; the task still says what it asks", async () => {
+  const note = { author: "vale", text: "Unblock: approve merging PR #50.", created_at: "2026-12-17T10:00:00Z" };
+  const { panel } = await overInbox({ ...task, status: "blocked", labels: ["needs-you"] }, [note]);
+  await vi.waitFor(() => expect(panel.querySelector(".unblock")?.textContent).toContain("approve merging PR #50"));
+  expect(panel.querySelector(".unblock")!.textContent).toContain("To approve it, press Review under Merge approvals.");
+  expect(panel.querySelector(".unblock .approve")).toBeNull();
+});
+
+it("a message link in an Inbox task leaves the Inbox for that project's chat", async () => {
+  const { chat } = await import("../chat");
+  chat.threads.set("q", [{ type: "sent", id: "01MADQTHXVTZV6469905F58PJ6", at: 1, text: "re: demo-1 which price?", to: "q", label: "AD" }] as never);
+  const { panel, inboxTaskPanel } = await overInbox(task);
+  await vi.waitFor(() => expect(panel.querySelector(".discussion-list [data-msg] .msg-pill, .discussion-list .msg-pill")).not.toBeNull());
+  const pill = panel.querySelector<HTMLElement>(".discussion-list .msg-pill")!;
+  (pill.matches("button") ? pill : pill.querySelector("button") ?? pill).click();
+  expect([app.state.mode.kind, app.state.selected, app.state.view]).toEqual(["view", "q", "chat"]);
+  expect(inboxTaskPanel()).toBeNull();
+  chat.threads.delete("q");
 });
