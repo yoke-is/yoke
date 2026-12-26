@@ -201,7 +201,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     const { relay, room, member } = record;
     if (!member || sub() !== person) return;
     const token = await env.token();
-    if (!await store.valid(person) || sub() !== person) return;
+    if (!await store.valid(person)) return;
+    // The leave has removed this browser's copy, so one saved now is a newer join, from another tab.
+    const again = (await store.rooms(person)).some(saved => saved.room === room);
+    if (again || sub() !== person) return;
     await env.fetch(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, keepalive: true });
   }
   function verifyRooms(records: RoomRecord[]) {

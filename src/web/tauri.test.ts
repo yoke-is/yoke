@@ -446,7 +446,7 @@ describe('the window reloads as soon as a leave returns', () => {
     const leaving = bridge.invoke('guest_leave').then(left);
     await asked;
     const told = () => fetch.mock.calls.filter(([url]) => url === `${relay}/api/rooms/${room}/leave`).length;
-    return { store, sub, renew: () => renew('new'), left, leaving, told, end: () => { bridge.dispose(); store.db.close(); } };
+    return { store, sub, room, relay, renew: () => renew('new'), left, leaving, told, end: () => { bridge.dispose(); store.db.close(); } };
   }
 
   it('so a leave waits for a sign-in token that is being renewed, and the relay hears of it', async () => {
@@ -457,6 +457,18 @@ describe('the window reloads as soon as a leave returns', () => {
       f.renew();
       await f.leaving;
       expect(f.told()).toBe(1);
+    } finally { f.end(); }
+  });
+
+  it('but the relay hears of no leave once another tab has joined the project again', async () => {
+    const f = await waitingRoom();
+    try {
+      const again = await f.store.stageJoin(f.sub, { room: f.room, relay: f.relay, key: 'key', name: 'A', secret: 'a new invite' });
+      f.renew();
+      await f.leaving;
+      expect(f.told()).toBe(0);
+      expect(again.existing).toBe(false);
+      expect(await f.store.rooms(f.sub)).toEqual([again.record]);
     } finally { f.end(); }
   });
 
