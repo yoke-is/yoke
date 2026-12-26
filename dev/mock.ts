@@ -78,6 +78,7 @@
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   agentasks           mode=guest&access=owner: two messages to this Mac's own agent probe wait for Approve or Deny; the second, which says MOCK-REFUSE, fails to answer
+//   shipped             a task you asked for is in a release: the Inbox asks whether it worked
 //   unclaimed           with myagents: the host's list has kestrel, which this Mac hasn't added; Add claims it
 //   guestowneragent     mode=guest: another Owner's own agent finch is in the project, for a message with @finch
 //   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
@@ -712,6 +713,12 @@ if (params.has("donestages")) {
     { id: "yoke-7k2.3", title: "Send on a long pause", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Closed on merge: yoke-is/yoke#330 merged as 4ba38eac0a" },
     { id: "yoke-7k2.8", title: "Cancel with Escape", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Merged in #213 (c38c9287)" },
   );
+}
+// `?shipped`: a task the host asked for in chat, closed with a pull request that is in a release.
+const SHIPPED_ASK = "01MADK2QG7A1B2C3D4E5F6G7H8";
+if (params.has("shipped")) {
+  SAMPLE_BEADS.push({ id: "yoke-7k2.9", title: "Stop recording with Escape", status: "closed", issue_type: "task", parent: "yoke-7k2", description: `Yoke msg-${SHIPPED_ASK}`, closed_at: new Date(Date.now() - 20 * 60_000).toISOString(), close_reason: "Merged in #213 (c38c9287)" } as never);
+  if (localStorage.getItem("yoke.inbox.shipped") === null) localStorage.setItem("yoke.inbox.shipped", JSON.stringify({ since: Date.now() - 3_600_000, answered: {} }));
 }
 // `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar, with mixed
 // priorities so the Inbox's order shows. Hooli's fixture is shared, so its list gets them where it
@@ -1460,6 +1467,9 @@ if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
   const text = "<!-- yoke:needs-answer -->\nShould the relay keep frames for 24 h or 7 days? I recommend 24 h: less to store, and guests rarely stay away longer.";
   record(asker, { type: "posted", id: "01ASKS", at: Date.now(), file: "relay-retention.md", text });
 }
+
+if (params.has("shipped") && !thread("01SEEDLOCAL").some((e) => e.id === SHIPPED_ASK))
+  record("01SEEDLOCAL", { type: "sent", id: SHIPPED_ASK, at: Date.now() - 26 * 3_600_000, text: "When I'm recording, pressing Escape should stop it.", to: "01SEEDLOCAL", label: "Concierge" } as ChatEvent);
 
 // `?settled`: the Concierge asks a question, then a later post of its own marks it settled.
 if (params.has("settled") && !thread(seed[0].id).some((e) => e.id === "01MA7K4A30SQ542A3WYBX82W3A")) {
@@ -2777,11 +2787,25 @@ mockIPC(async (cmd, args) => {
       if (b && w.kind === "status") {
         logField(a.bead, "status", b.status, w.status);
         b.status = w.status;
+        // As bd does: only a closed task has a reason and a time it was closed.
+        b.closed_at = w.status === "closed" ? new Date().toISOString() : null;
+        b.close_reason = null;
         const labels = (b.labels ?? []) as string[];
         if (w.status !== "blocked" && labels.includes("needs-you")) {
           logField(a.bead, "label", "needs-you", null);
           b.labels = labels.filter((label) => label !== "needs-you");
         }
+      }
+      // As the backend does: each only from the state it expects.
+      if (b && w.kind === "reopen") {
+        if (b.status !== "closed") throw { kind: "changed", message: "Someone had already reopened the task." };
+        logField(a.bead, "status", b.status, "open");
+        Object.assign(b, { status: "open", closed_at: null, close_reason: null });
+      }
+      if (b && w.kind === "close") {
+        if (b.status !== "open") throw { kind: "changed", message: "The task has changed since, so it wasn't closed. You can close it on the Board." };
+        logField(a.bead, "status", b.status, "closed");
+        Object.assign(b, { status: "closed", closed_at: new Date().toISOString(), close_reason: (w as { reason?: string }).reason });
       }
       if (b && w.kind === "rank") b.rank = (w as { rank?: number | null }).rank ?? null;
       if (b && w.kind === "assignee") {

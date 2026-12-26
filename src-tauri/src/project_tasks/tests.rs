@@ -985,6 +985,50 @@ fn a_whole_tracker_moves_to_a_live_server() {
 }
 
 #[test]
+fn closing_with_a_reason_puts_back_what_a_reopen_cleared() {
+    let server = Fake::default();
+    server.change(
+        "p-1",
+        json!({ "status": "closed", "close_reason": "Merged in #12", "labels": ["bug", "needs-you"] }),
+    );
+    let status = |s: &str| {
+        let w = crate::beads::Write::Status { status: s.into() };
+        board::write(&server, "p-1", &w).unwrap();
+        server.task("p-1")["close_reason"].clone()
+    };
+    // Closed again with no reason, it must not still name the pull request that didn't work.
+    assert_eq!(status("open"), Value::Null);
+    assert_eq!(status("closed"), Value::Null);
+    server.change("p-1", json!({ "close_reason": "Merged in #12" }));
+    assert_eq!(status("blocked"), Value::Null);
+    status("open");
+    let close = crate::beads::Write::Close {
+        reason: " Merged in #12 ".into(),
+    };
+    board::write(&server, "p-1", &close).unwrap();
+    let task = server.task("p-1");
+    assert_eq!(task["status"], "closed");
+    assert_eq!(task["close_reason"], "Merged in #12");
+    assert_eq!(task["labels"], json!(["bug"]));
+
+    // Someone else's change, whatever the bd copy still says, is left as it is.
+    let changed = |w: &crate::beads::Write| {
+        let before = server.task("p-1");
+        let e = board::write(&server, "p-1", w).unwrap_err();
+        assert!(matches!(e, crate::bridge::BridgeError::Changed(_)), "{e:?}");
+        assert_eq!(server.task("p-1"), before);
+    };
+    server.change("p-1", json!({ "close_reason": "Not needed" }));
+    changed(&close);
+    server.change(
+        "p-1",
+        json!({ "status": "in_progress", "close_reason": null }),
+    );
+    changed(&close);
+    changed(&crate::beads::Write::Reopen);
+}
+
+#[test]
 fn an_answer_the_app_cant_read_is_said_in_its_own_words() {
     use crate::site_deploy::tests::{relay, token};
     for body in ["<html>not json</html>", ""] {

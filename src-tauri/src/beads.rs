@@ -2039,6 +2039,13 @@ pub enum Write {
     Status {
         status: String,
     },
+    /// Opened again, only while it is closed.
+    Reopen,
+    /// Closed again with the reason it had, only while it is open: reopening a task clears the
+    /// reason, and with it the pull requests it names.
+    Close {
+        reason: String,
+    },
     Label {
         label: String,
     },
@@ -2061,6 +2068,41 @@ pub fn start_refusal(bead: &Bead) -> Option<String> {
         "Nobody is Responsible for this task yet. Pick who has it before it goes In progress."
             .to_string()
     })
+}
+
+impl Write {
+    /// The status this write gives the task, when it gives one.
+    pub fn status(&self) -> Option<&str> {
+        match self {
+            Write::Status { status } => Some(status),
+            Write::Reopen => Some("open"),
+            Write::Close { .. } => Some("closed"),
+            _ => None,
+        }
+    }
+
+    /// Whether a task with this status and close reason still needs this write: false when it is
+    /// already as the write would leave it, `Changed` when someone else has moved it on.
+    pub fn still_applies(&self, status: &str, reason: Option<&str>) -> Result<bool> {
+        let why = match (self, status) {
+            (Write::Reopen, "closed") | (Write::Close { .. }, "open") => return Ok(true),
+            (Write::Reopen, _) => "Someone had already reopened the task.",
+            (Write::Close { reason: ours }, "closed") => {
+                if reason.unwrap_or_default().trim() == ours.trim() {
+                    return Ok(false);
+                }
+                "Someone had already closed it."
+            }
+            (Write::Close { .. }, "in_progress") => {
+                "Work on the task has started again, so it wasn't closed. You can close it on the Board."
+            }
+            (Write::Close { .. }, _) => {
+                "The task has changed since, so it wasn't closed. You can close it on the Board."
+            }
+            _ => return Ok(true),
+        };
+        Err(BridgeError::Changed(why.into()))
+    }
 }
 
 /// Apply `w` to bead `id` as `actor`.
@@ -2108,21 +2150,50 @@ fn write_with(
     }
     if let Some(server) = moved_to(b, project, moved.servers)? {
         let done = project_tasks::board::write(server.as_ref(), id, w);
+        if matches!(done, Err(BridgeError::Changed(_))) {
+            // The bd copy the person was looking at is behind the server.
+            (moved.catch_up)(project);
+        }
         return moved.settled(project, done);
     }
-    for args in commands {
-        bd(
-            b,
-            project,
-            &args.iter().map(String::as_str).collect::<Vec<_>>(),
-        )?;
+    let run = || {
+        commands.iter().try_for_each(|args| {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            bd(b, project, &args).map(drop)
+        })
+    };
+    if !matches!(w, Write::Reopen | Write::Close { .. }) {
+        return run();
     }
-    Ok(())
+    // bd has no write that depends on the status, so it is read just before.
+    let now = || {
+        parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))
+    };
+    let bead = now()?;
+    if !w.still_applies(&bead.status, bead.close_reason.as_deref())? {
+        return Ok(());
+    }
+    let done = run();
+    if matches!(w, Write::Reopen) {
+        return done;
+    }
+    // `bd close` says it closed a task someone else had closed just before, and can fail after
+    // closing one, so the reason the task holds says whose close it was.
+    match now() {
+        Ok(bead) if bead.status == "closed" => w
+            .still_applies(&bead.status, bead.close_reason.as_deref())
+            .map(drop),
+        Ok(_) => done,
+        Err(e) => Err(BridgeError::Unconfirmed(e.to_string())),
+    }
 }
 
 fn write_commands(id: &str, w: &Write, actor: &str) -> Result<Vec<Vec<String>>> {
     let mut commands = vec![write_args(id, w, actor)?];
-    if matches!(w, Write::Status { status } if status == "closed") {
+    if w.status() == Some("closed") {
         commands.push(vec![
             "update".into(),
             id.into(),
@@ -2152,6 +2223,22 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
             s(&["comment", id, "--", text.trim()])
         }
         Write::Status { status } if status == "closed" => s(&["close", id]),
+        // `=` keeps a reason that starts with `-` the flag's value.
+        Write::Close { reason } if !reason.trim().is_empty() => {
+            vec![
+                "close".into(),
+                id.into(),
+                format!("--reason={}", reason.trim()),
+            ]
+        }
+        Write::Reopen => s(&[
+            "update",
+            id,
+            "--status",
+            "open",
+            "--remove-label",
+            "needs-you",
+        ]),
         Write::Status { status } if STATUSES.contains(&status.as_str()) => {
             if status == "blocked" {
                 s(&["update", id, "--status", status])
@@ -3188,6 +3275,120 @@ mod tests {
     }
 
     #[test]
+    fn reopen_and_close_leave_a_task_someone_else_moved_on() {
+        let close = Write::Close {
+            reason: "Merged in #12".into(),
+        };
+        let changed = |w: &Write, status, reason| {
+            matches!(
+                w.still_applies(status, reason),
+                Err(BridgeError::Changed(_))
+            )
+        };
+        assert_eq!(Write::Reopen.still_applies("closed", None), Ok(true));
+        for status in ["open", "in_progress", "blocked"] {
+            assert!(changed(&Write::Reopen, status, None), "{status}");
+        }
+        assert_eq!(close.still_applies("open", None), Ok(true));
+        // Ours, from a try whose answer was lost.
+        assert_eq!(
+            close.still_applies("closed", Some(" Merged in #12")),
+            Ok(false)
+        );
+        assert!(changed(&close, "closed", Some("Not needed")));
+        assert!(changed(&close, "closed", None));
+        assert!(changed(&close, "in_progress", None));
+        assert!(changed(&close, "blocked", None));
+    }
+
+    #[test]
+    fn a_bd_close_is_read_before_and_after() {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let show = |status: &str, reason: &str| {
+            std::fs::write(
+                rig.dir.path().join("show.json"),
+                format!(r#"[{{"id":"r-1","title":"T","status":"{status}","issue_type":"task","close_reason":"{reason}"}}]"#),
+            )
+            .unwrap()
+        };
+        let close = Write::Close {
+            reason: "Merged in #12".into(),
+        };
+        let ran = |verb: &str| rig.calls().iter().filter(|c| c[0] == verb).count();
+
+        show("in_progress", "");
+        let e = write(&rig.bridge, &p, "r-1", &close, "Pat").unwrap_err();
+        assert!(matches!(e, BridgeError::Changed(_)), "{e:?}");
+        show("closed", "Not needed");
+        let e = write(&rig.bridge, &p, "r-1", &close, "Pat").unwrap_err();
+        assert!(matches!(e, BridgeError::Changed(_)), "{e:?}");
+        assert_eq!(ran("close"), 0);
+
+        show("open", "");
+        write(&rig.bridge, &p, "r-1", &close, "Pat").unwrap();
+        assert_eq!(ran("close"), 1);
+        assert_eq!(ran("show"), 4, "read again after the close");
+
+        let e = write(&rig.bridge, &p, "r-1", &Write::Reopen, "Pat").unwrap_err();
+        assert!(matches!(e, BridgeError::Changed(_)), "{e:?}");
+        assert_eq!(ran("update"), 1, "only the close's own label step");
+        show("closed", "Merged in #12");
+        write(&rig.bridge, &p, "r-1", &Write::Reopen, "Pat").unwrap();
+        assert_eq!(ran("update"), 2);
+    }
+
+    #[test]
+    fn a_bd_close_says_whose_close_the_task_holds() {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let close = Write::Close {
+            reason: "Merged in #12".into(),
+        };
+        let task = |status: &str, reason: &str| {
+            format!(
+                r#"[{{"id":"r-1","title":"T","status":"{status}","issue_type":"task","close_reason":"{reason}"}}]"#
+            )
+        };
+        // What the task holds once `bd close` has run, and whether that says it failed.
+        let closing = |after: &str, fails: bool| {
+            std::fs::write(rig.dir.path().join("show.json"), task("open", "")).unwrap();
+            std::fs::write(rig.dir.path().join("show-after-close.json"), after).unwrap();
+            let marker = rig.dir.path().join("close-fails");
+            if fails {
+                std::fs::write(marker, "").unwrap();
+            } else {
+                let _ = std::fs::remove_file(marker);
+            }
+            write(&rig.bridge, &p, "r-1", &close, "Pat")
+        };
+        let ours = task("closed", "Merged in #12");
+        assert_eq!(closing(&ours, false), Ok(()));
+        assert_eq!(
+            closing(&ours, true),
+            Ok(()),
+            "closed, though bd failed after"
+        );
+        // bd exits 0 for a task someone else had closed.
+        let theirs = closing(&task("closed", "Not needed"), false);
+        assert!(matches!(theirs, Err(BridgeError::Changed(_))), "{theirs:?}");
+        let refused = closing(&task("open", ""), true);
+        assert!(
+            matches!(refused, Err(BridgeError::Failed(_))),
+            "{refused:?}"
+        );
+        let unread = closing("not json", false);
+        assert!(
+            matches!(unread, Err(BridgeError::Unconfirmed(_))),
+            "{unread:?}"
+        );
+    }
+
+    #[test]
     fn moving_a_task_nobody_holds_to_in_progress_is_refused_before_bd_writes() {
         let rig = crate::bridge::tests::Rig::new();
         let folder = rig.dir.path().join("proj");
@@ -3751,6 +3952,24 @@ mod tests {
             .unwrap(),
             "update yoke-5si.6 --status open --remove-label needs-you --actor Pat"
         );
+        assert_eq!(
+            write_args(
+                "yoke-5si.6",
+                &Write::Close {
+                    reason: "Merged in #12".into()
+                },
+                "Pat"
+            )
+            .unwrap(),
+            [
+                "close",
+                "yoke-5si.6",
+                "--reason=Merged in #12",
+                "--actor",
+                "Pat"
+            ]
+        );
+        assert!(w(Write::Close { reason: " ".into() }).is_err());
         // A title may start with a dash: it rides in the same argument as its flag.
         assert_eq!(
             write_args("yoke-5si.6", &Write::Title { title: "-x".into() }, "Pat").unwrap(),
