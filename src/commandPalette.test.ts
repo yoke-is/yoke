@@ -43,7 +43,7 @@ beforeEach(() => {
   app.select.mockImplementation((id: string) => { app.state.selected = id; });
   app.call.mockImplementation(async (_cmd, { id }) => [{ id: "yoke-abc", title: id === "remote" ? "Remote repair" : "Local repair", issue_type: "task", status: "open" }]);
 });
-afterEach(() => { closeCommandPalette(false); clearChatTask(); delete (app.state as any).joined; });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); closeCommandPalette(false); clearChatTask(); delete (app.state as any).joined; });
 it("opens from an editor with Cmd-K, supports arrows, traps Tab, and restores focus on Escape", async () => {
   const editor = document.createElement("textarea"); document.body.append(editor); editor.focus();
   key("k", { metaKey: true }); expect(document.activeElement).toBe(input());
@@ -378,4 +378,26 @@ it("names a project's Mac only when it is another Mac, with no word Project", ()
   openCommandPalette();
   const projects = [...document.querySelectorAll('[aria-label="Projects"] .command-option')];
   expect(projects.map((r) => [r.querySelector(".command-option-label")!.textContent, r.querySelector(".command-option-detail")!.textContent])).toEqual([["Yoke", ""], ["Pool House iMac", "imac"]]);
+});
+/** The sidebar's magnifier, as laid out at `rect`; jsdom lays nothing out itself. */
+function glassAt(rect: Partial<DOMRect>) {
+  const glass = commandPaletteButton(); document.body.append(glass);
+  glass.getBoundingClientRect = () => rect as DOMRect;
+}
+const placed = () => {
+  const el = document.querySelector<HTMLElement>(".command-scrim")!;
+  return [el.classList.contains("beside"), el.style.getPropertyValue("--at-left"), el.style.getPropertyValue("--at-top")];
+};
+it("opens to the right of the sidebar's magnifier, and under it where there is no room beside it", () => {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(40);
+  glassAt({ left: 14, right: 42, top: 12, bottom: 40, width: 28, height: 28 });
+  vi.stubGlobal("innerWidth", 302); openCommandPalette();
+  expect(placed()).toEqual([true, "50px", "6px"]);
+  closeCommandPalette(); vi.stubGlobal("innerWidth", 301); openCommandPalette();
+  expect(placed()).toEqual([true, "12px", "46px"]);
+});
+it("opens at the top of the window when the magnifier isn't on screen", () => {
+  openCommandPalette(); expect(placed()[0]).toBe(false); closeCommandPalette();
+  glassAt({ left: -218, right: -190, top: 12, bottom: 40, width: 28, height: 28 });
+  openCommandPalette(); expect(placed()[0]).toBe(false);
 });
