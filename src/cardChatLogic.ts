@@ -1,6 +1,7 @@
 // A conversation held inside an Inbox card: messages to the project lead about that card. Each one
 // is an ordinary chat message whose context names the card, so the lead reads what it is about and
 // the main chat can leave it out. Taking it to the main chat posts the exchange there in the open.
+import { withoutLineMarks } from "./markdown";
 import { authorName, stripMarkers, type Turn } from "./thread";
 
 export interface CardChat {
@@ -87,7 +88,7 @@ export function cardLines(turns: Turn[]): CardLine[] {
 
 /** The main-chat message that takes the conversation there: what it is about and what was said. */
 export function movedMessage(title: string, lines: CardLine[]): string {
-  const said = lines.map((l) => `**${l.who}:** ${l.text.trim().replace(/\n+/g, " ")}`).join("\n\n");
+  const said = lines.map((l) => `**${l.who}:** ${withoutLineMarks(l.text.trim()).replace(/\n+/g, " ")}`).join("\n\n");
   return [`Taking our discussion of “${title}” to the main chat.`, shorten(said)].filter(Boolean).join("\n\n");
 }
 
