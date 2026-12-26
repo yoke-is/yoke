@@ -53,6 +53,7 @@ describe("a project's chat lines", () => {
     const deleted = { type: "cancelled", id: "m1", at: 3, deleted: true };
     const ann = { author: { id: "u2", name: "Ann", role: "guest" } };
     expect(shown([sent("m1", "", 1), reply("m1", "Shipped.", 2), deleted])).toEqual([["You", "Message deleted"], ["Concierge", "Shipped."]]);
+    expect(chatLines([sent("m1", "", 1), reply("m1", "Shipped.", 2), deleted])[0].cancelled).toBeUndefined();
     expect(shown([sent("m1", "", 1, ann), reply("m1", "Shipped.", 2), deleted])).toEqual([["Ann", "Message deleted"], ["Concierge", "Shipped."]]);
     expect(shown([reply("m1", "Shipped.", 2), deleted])).toEqual([["Agent", "Shipped."]]);
   });

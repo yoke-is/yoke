@@ -50,7 +50,7 @@ export function chatLines(events: unknown[]): Line[] {
     const text = t.wordsGone && (t.to || t.bot) ? "Message deleted" : t.text;
     if (!t.posted && !t.interrupted && !repeat && text.trim()) {
       const mine = t.author.role === "host";
-      out.push({ key: `turn|${t.id}`, who: mine ? "You" : authorName(t.author), mine, agent: false, text, at: t.at, ...(t.cancelled ? { cancelled: true } : {}) });
+      out.push({ key: `turn|${t.id}`, who: mine ? "You" : authorName(t.author), mine, agent: false, text, at: t.at, ...(t.cancelled && !t.wordsGone ? { cancelled: true } : {}) });
     }
     for (const r of t.replies) {
       if (isRoomConversation(r.text)) continue;
