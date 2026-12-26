@@ -681,10 +681,6 @@ async function readStanding(token) {
 /** Read where a signed-in reader who isn't a member stands, and send a Request to join that waited
  *  on this sign-in. `button` puts Request to join beside the links, for a reader with no reply box. */
 async function offerRequest(token, button) {
-  // Another account starts from nothing known. The same one keeps what was known while the relay
-  // can't be asked; Request to join stays on offer then, and the relay keeps one request per account.
-  if (asker.token !== token) asker.standing = null;
-  asker.token = token;
   const read = await readStanding(token);
   if (asker.token !== token) return;
   if (read) asker.standing = read.standing;
@@ -764,7 +760,8 @@ async function requestToJoin(named = false) {
   // Listed already: whether admitted or still waiting for the owner, the relay says on a read.
   if (error === 'already_member') {
     const read = await readStanding(token);
-    if (read && asker.token === token) asker.standing = read.standing;
+    if (asker.token !== token) return status.textContent;
+    if (read) asker.standing = read.standing;
     return standingNote() || 'This account is already listed in the project. Open this item in Yoke.';
   }
   if (error === 'is_host') return 'This is your project. Open this item in Yoke.';
@@ -820,9 +817,9 @@ function askForName() {
 async function saveName(name, dismissals) {
   const from = asker.token;
   const token = await renewed(from);
+  // As in requestToJoin: a newer sign-in stands, and sends the request itself.
+  if (asker.token !== from) return status.textContent;
   if (asker.dismissals !== dismissals) return NAME_FIRST;
-  // Signed in again meanwhile: that sign-in sends the request itself.
-  if (asker.token !== from) return NAME_FIRST;
   asker.token = token;
   let response;
   try {
@@ -832,10 +829,9 @@ async function saveName(name, dismissals) {
       body: JSON.stringify({ name }),
     });
   } catch {
-    return 'Couldn\'t save your name. Check your connection and try again.';
+    return asker.token === token ? 'Couldn\'t save your name. Check your connection and try again.' : status.textContent;
   }
   const kept = await response.json().catch(() => ({}));
-  // As in requestToJoin: a newer sign-in stands, and sends the request itself.
   if (asker.token !== token) return status.textContent;
   if (response.ok) {
     showAccount(kept?.name);
@@ -892,6 +888,11 @@ function signInHref(key) {
       const token = event.data?.token;
       if (taken || typeof token !== 'string' || !token) return;
       taken = true;
+      // From here on, what was asked for the sign-in before says nothing here. Another account starts
+      // from nothing known. The same one keeps what was known while the relay can't be asked; Request
+      // to join stays on offer then, and the relay keeps one request per account.
+      if (asker.token !== token) asker.standing = null;
+      asker.token = token;
       showAccount(event.data.name);
       signIn = null;
       for (const link of document.querySelectorAll('a[data-sign-in]')) link.remove();
