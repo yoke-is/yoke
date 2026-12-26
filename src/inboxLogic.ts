@@ -3,7 +3,7 @@
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent } from "./thread";
+import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent, goneFrom, unconfirmedSend } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
 
 export interface InboxItem {
@@ -184,10 +184,11 @@ export function inboxOf(
       add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(drawn[at].key) ? { fresh: true as const } : {}) });
     }
     if (!(p.id in read)) continue;
+    const gone = goneFrom(events);
     // Newest first, so of several answers to one message the latest is the one listed.
     for (let i = events.length - 1; i >= from; i--) {
       const e = events[i];
-      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, viewer) || askWindow.has(e.id)) continue;
+      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, viewer) || askWindow.has(e.id) || gone(e)) continue;
       const by = who(e);
       if (!by) continue;
       if (mentions(e.text, names)) add(out.mentions, item(e, by));
@@ -200,8 +201,9 @@ export function inboxOf(
 }
 
 /** An agent's line it marked quiet, left for Hands: an urgent one, or one asking the viewer, isn't.
- *  Only agents' lines can be quiet, so a person's message that starts with the marker still counts. */
-const quiet = (e: ChatEvent) => (e.type === "reply" || e.type === "posted" || e.type === "agent_chat") && isQuiet(e.text);
+ *  Only agents' lines can be quiet, so a person's message that starts with the marker still counts.
+ *  Yoke's note that a message may not have arrived is no news either. */
+const quiet = (e: ChatEvent) => (e.type === "reply" || e.type === "posted" || e.type === "agent_chat") && (isQuiet(e.text) || unconfirmedSend(e) !== undefined);
 
 /** Cursors for projects that have none yet: read up to their last event, so only what comes after
  *  shows. Returns the cursors to add, or null when every loaded project has one. */
@@ -238,9 +240,10 @@ export const agentsCursor = (project: string) => `${project}#agents`;
 export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefined, viewer: Author, kind: UnreadKind): number {
   if (!cursor) return 0;
   let n = 0;
+  const gone = goneFrom(events);
   for (let i = firstNew(events, cursor); i < events.length; i++) {
     const e = events[i];
-    if (!("text" in e) || !e.text.trim() || isRoomConversation(e.text)) continue;
+    if (!("text" in e) || !e.text.trim() || isRoomConversation(e.text) || gone(e)) continue;
     if (kind === "agents") {
       if (e.type === "agent_chat" && e.activity !== "hired" && e.activity !== "clocked_out") n++;
       continue;
