@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
 import { encodeReply, decodeReply } from "../replyLogic";
 
@@ -313,6 +313,57 @@ describe("the thread panel", () => {
       await shared([sent("a", 1, '<!-- yoke:imessage {"sent":"2026-12-22T10:00:00Z"} -->\nPrivate'), ...events.slice(1)]);
       expect(document.querySelector(".thread-panel")).not.toBeNull();
       expect(link()).toBeNull();
+    });
+  });
+
+  describe("its copy button", () => {
+    const copy = () => document.querySelector<HTMLButtonElement>(".thread-panel .side-panel-head .thread-copy")!;
+    const when = "[^*\\n]*\\d:\\d\\d[^\\n]*";
+    async function copied(own: unknown[] = events) {
+      const writeText = vi.fn(async (_text: string) => {});
+      Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+      const t = await start();
+      t.chat.threads.set("p", own as never);
+      await t.to("a");
+      const button = copy();
+      t.draw();
+      expect(copy(), "kept across redraws").toBe(button);
+      button.click();
+      await flush();
+      expect(button.getAttribute("aria-label")).toBe("Copied");
+      return writeText.mock.calls[0][0];
+    }
+    afterEach(() => {
+      app.state.role = "host";
+      Object.assign(app.state, { joined: [] });
+    });
+
+    for (const role of ["host", "guest"]) it(`copies every message in the thread, with who wrote it and when, for a ${role}`, async () => {
+      app.state.role = role;
+      if (role === "guest") Object.assign(app.state, { joined: [{ member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access: "collaborator" }] });
+      const said = [["Owner", "Which logo\\?"], ["AD", "This one\\.\n\n\\[Image: Logo\\]"], ["Owner", "Nice"], ["AD", "Thanks\\."]];
+      expect(await copied()).toMatch(new RegExp(`^${said.map(([who, text]) => `\\*\\*${who}\\*\\* · ${when}\n\n${text}`).join("\n\n---\n\n")}$`));
+      expect(document.querySelector(".thread-panel [aria-label='Secret link']"), "no link without a way to share").toBeNull();
+    });
+
+    it("names a message's files, without where they are", async () => {
+      const text = await copied([sent("a", 1, "Look\n\nAttached:\n- /Users/me/plan.pdf"), answer("a", 2, "Read it.")]);
+      expect(text).toContain("Look\n\n[Attachment: plan.pdf]");
+      expect(text).not.toContain("/Users/me");
+    });
+
+    it("says so when the clipboard refuses", async () => {
+      vi.spyOn(console, "error").mockImplementationOnce(() => {});
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => { throw new Error("no"); } }, configurable: true });
+      await (await start()).to("a");
+      expect(copy().dataset.tip).toBe("Copy thread");
+      copy().click();
+      await flush();
+      expect([copy().dataset.tip, copy().getAttribute("aria-label")]).toEqual(["Copy failed", "Copy failed"]);
+    });
+
+    it("holds the host's own private messages, which the link leaves out", async () => {
+      expect(await copied([sent("a", 1, '<!-- yoke:imessage {"sent":"2026-12-22T10:00:00Z"} -->\nPrivate words'), answer("a", 2, "Private answer")])).toMatch(/Private words[^]*Private answer$/);
     });
   });
 

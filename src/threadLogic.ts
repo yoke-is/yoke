@@ -196,11 +196,14 @@ function closed(text: string): string {
   return fence ? `${words}\n${fence}` : words;
 }
 
+export type ThreadRow = { who: string; at: number; text: string };
+
 /** A thread as its link's page reads it: every message in turn, under who wrote it and when. The
  *  link's title says that of the first, so its card starts with the first's words; the
- *  card stops at the first line between messages (`first_message` in item_share_preview.rs). */
-export function threadText(rows: readonly { who: string; at: number; text: string }[]): string {
-  return rows.map((r, i) => `${i ? `**${r.who}** · ${threadTime(r.at)}\n\n` : ""}${closed(r.text)}`).join("\n\n---\n\n");
+ *  card stops at the first line between messages (`first_message` in item_share_preview.rs).
+ *  `titled`: false for text with no such title, where the first says it too. */
+export function threadText(rows: readonly ThreadRow[], titled = true): string {
+  return rows.map((r, i) => `${i || !titled ? `**${r.who}** · ${threadTime(r.at)}\n\n` : ""}${closed(r.text)}`).join("\n\n---\n\n");
 }
 
 export const repliesLabel = (n: number): string => (n ? `${n} ${n === 1 ? "reply" : "replies"}` : "See progress");

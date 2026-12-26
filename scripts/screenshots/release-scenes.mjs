@@ -154,7 +154,7 @@ export const SCENES = {
     steps: [
       { text: 'The message opens here with its replies.', at: '.thread-panel .thread-list .msg' },
       { text: 'Write here to answer in the thread.', at: '.thread-panel .vc-text' },
-      { text: 'Close it, or press Escape, to go back to the channel.', at: '.thread-panel .side-panel-head button' },
+      { text: 'Close it, or press Escape, to go back to the channel.', at: '.thread-panel .side-panel-close' },
     ],
     run: async ({ page }) => {
       // The picture's own shape, so the thread's message box is in it.
