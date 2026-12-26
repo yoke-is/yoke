@@ -564,12 +564,7 @@ export class Room extends DurableObject<RoomEnv> {
    *  project already, and their app said it can ask (`asks_name`). An app that can't would show them
    *  some other reason, so it lets them in as before. */
   private nameNeeded(user: string, person: Person, asks: unknown): boolean {
-    return asks === true && this.newNameless(user, person);
-  }
-
-  /** Whether Clerk's answer has no name for someone who isn't in the project yet. */
-  private newNameless(user: string, person: Person): boolean {
-    return !person.name && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length;
+    return asks === true && !person.name && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length;
   }
 
   /** Deploy membership is project-scoped even for legacy organization rooms. */
@@ -726,16 +721,18 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  /** `caller`, for someone coming in to an older team's room: one Clerk's team list has no name for
-   *  goes by their username, which that list leaves out. When that can't be looked up they are told to
-   *  try again, whatever their app can ask: let in now, they would stay without the name they have. */
+  /** `caller`, for someone coming in to an older team's room. Clerk's team list says neither whether
+   *  an account may be used nor its username, so until they are let in their account is looked up too:
+   *  one Clerk doesn't vouch for is refused, as in a newer project, and one the list has no name for
+   *  goes by its username. When it can't be looked up they are told to try again. */
   private async teamCaller(request: Request): Promise<{ user: string; person: Person } | Response> {
     const caller = await this.caller(request);
-    if (caller instanceof Response || caller.user === this.meta("owner") || !this.newNameless(caller.user, caller.person)) return caller;
+    if (caller instanceof Response || this.admitted(caller.user)) return caller;
     try {
       const found = await profile(this.env, caller.user, caller.person.issuer);
+      if (!found) return error("not_member", 403);
       // `addresses` too, so `endInvitesOnceIn` needn't ask for the same account again.
-      return { ...caller, person: { ...caller.person, name: found?.name ?? "", addresses: found?.addresses } };
+      return { ...caller, person: { ...caller.person, name: caller.person.name || found.name, addresses: found.addresses } };
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;

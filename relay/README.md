@@ -713,9 +713,10 @@ Someone with no name who isn't in the project yet then gets 409 `name_needed`, b
 their request is recorded, and the same request works once they have a name. In an older team's room, a valid link or a
 shared item's request has by then saved what Clerk's team list has for them (role, email and photo address). An app that
 doesn't send it lets them in as before. Nobody already in is refused for having no name, and Clerk not answering is 503
-`identity_unavailable`, never "no name". The team list leaves usernames out, so in an older team's room a link or a
-shared item's request looks up the username of anyone new it has no name for, whether or not the app sends `asks_name`;
-when that lookup fails, the answer is the same 503. The
+`identity_unavailable`, never "no name". The team list leaves out usernames, and whether an account is banned
+or locked, so in an older team's room a link or a shared item's request looks up the account of anyone not let in yet,
+whether or not the app sends `asks_name`. A banned, locked or deleted one gets 403 `not_member`, as in newer projects, and
+when the lookup fails the answer is the same 503. The
 hosted sign-in page also asks for a missing name when the person continues; if Clerk won't save it, sign-in goes on.
 
 Until a member has a name, the project's creator alone is told how they came in: `joined` on `GET /members` and on `member`
