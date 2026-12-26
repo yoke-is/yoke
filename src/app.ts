@@ -9,8 +9,9 @@ import { ensureBeadIds, loadThreads } from "./chat";
 import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
-import { isGuestIn } from "./role";
+import { callOwner, isGuestIn } from "./role";
 import { plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { closeThreadList, openThread } from "./threadOpen";
 
 export interface KitchenInfo {
   id: string;
@@ -72,6 +73,9 @@ export interface GuestView {
   outbox: Pending[];
   /** The host's own name, and where their photo is when they have one; none from an older Yoke. */
   host?: { name: string; photo?: string | null } | null;
+  /** Who else is in the project by name, as the host sent them with the tasks: the host too while
+   *  `host` is missing. Only the web app gives it. */
+  people?: string[];
   /** The host's member id once the relay has named it: whom a direct message to the host goes to. */
   host_id?: string | null;
   /** The channels this person can read, where each message is, and the names of the people the
@@ -207,7 +211,7 @@ export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingS
 // A view that reads on its first draw treats a "preparing" refusal as not read yet: refusedWhilePreparing (logic.ts).
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
-  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
+  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke", "message_timing_read"].includes(cmd) || (cmd === "room_act" && args.act === "close");
   if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || swarmPreparing(projectId))) {
     if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
@@ -215,7 +219,10 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
   try {
     return await invoke<T>(cmd, args);
   } catch (e) {
-    throw toUiError(e);
+    const error = toUiError(e);
+    // Joining and opening are about a project other than the one on screen.
+    const room = cmd === "guest_join" || cmd === "guest_open" ? null : args.id ?? (cmd.startsWith("guest_") ? state.joined?.room : null);
+    throw typeof room === "string" ? { ...error, message: callOwner(error.message, room) } : error;
   }
 }
 
@@ -236,6 +243,8 @@ export function setView(view: View) {
   // Leaving Chat or Board saves it too: a launch restored onto one never went through here.
   const build = [view, state.view].find((v) => v === "chat" || v === "board");
   if (build) localStorage.setItem("yoke.build", build);
+  // Asking for the chat shows its channel; a thread opened from the list keeps the list behind it.
+  if (view === "chat" && !(state.selected && openThread(state.selected))) closeThreadList();
   state.view = view;
   localStorage.setItem("yoke.view", view);
   render();
