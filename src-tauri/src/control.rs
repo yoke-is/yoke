@@ -3307,6 +3307,7 @@ mod tests {
                 result: crate::stop::Outcome::Running,
                 problem: None,
                 failed_at: None,
+                called: None,
             }],
             ..Default::default()
         };

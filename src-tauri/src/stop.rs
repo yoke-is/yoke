@@ -95,6 +95,10 @@ pub struct KitchenStop {
     /// relaunch or an update shows its age.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_at: Option<u64>,
+    /// The project's name for this kitchen, when `name` is its id because a namesake has the row
+    /// under that name (`suspend_started`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called: Option<String>,
 }
 
 impl KitchenStop {
@@ -106,7 +110,14 @@ impl KitchenStop {
     fn names(&self, k: &KitchenRef) -> bool {
         self.host == k.host
             && !k.name.is_empty()
-            && (self.name == k.name || self.id.as_deref() == Some(k.name.as_str()))
+            && (self.name == k.name
+                || self.id.as_deref() == Some(k.name.as_str())
+                || self.called.as_deref() == Some(k.name.as_str()))
+    }
+
+    /// What the person is shown.
+    fn shown(&self) -> &str {
+        self.called.as_deref().unwrap_or(&self.name)
     }
 
     /// Resume reopens only what this stop suspended.
@@ -436,7 +447,13 @@ impl Stop {
         let kitchens = saved
             .as_ref()
             .map(|s| s.kitchens.clone())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|k| KitchenStop {
+                name: k.shown().to_string(),
+                ..k
+            })
+            .collect::<Vec<_>>();
         let checked = saved.as_ref().is_some_and(|s| s.checked);
         let kitchens_problem = saved.as_ref().and_then(|s| s.kitchens_problem.clone());
         let settled = self.passing.load(Ordering::SeqCst) == 0
@@ -453,7 +470,14 @@ impl Stop {
             kitchens_problem,
             not_reopened: reopening
                 .iter()
-                .filter_map(|e| Some(format!("{} on {}: {}", e.name, e.host, e.problem.as_ref()?)))
+                .filter_map(|e| {
+                    Some(format!(
+                        "{} on {}: {}",
+                        e.shown(),
+                        e.host,
+                        e.problem.as_ref()?
+                    ))
+                })
                 .collect(),
             not_reopened_at: reopening
                 .iter()
@@ -468,12 +492,12 @@ impl Stop {
         }
     }
 
-    /// Whether `k` (by name or id) is a kitchen this stop has suspended.
+    /// Whether `k` (by name or id) is a kitchen this stop has suspended, with any namesake it
+    /// also has a row for.
     pub fn suspended(&self, k: &KitchenRef) -> bool {
         self.saved().as_ref().is_some_and(|s| {
-            s.kitchens
-                .iter()
-                .any(|e| e.names(k) && e.result == Outcome::Suspended)
+            let mut rows = s.kitchens.iter().filter(|e| e.names(k)).peekable();
+            rows.peek().is_some() && rows.all(|e| e.result == Outcome::Suspended)
         })
     }
 
@@ -677,13 +701,13 @@ impl Stop {
                         result: Outcome::Pending,
                         problem: None,
                         failed_at: None,
+                        called: None,
                     });
                 }
             }
             let mut todo = Vec::new();
             for e in s.kitchens.iter_mut() {
-                // One named by its id may be a started kitchen's own row (`suspend_started`).
-                let asked = targets.iter().any(|t| e.is(t)) || e.id.as_ref() == Some(&e.name);
+                let asked = targets.iter().any(|t| e.is(t)) || e.called.is_some();
                 if e.result != Outcome::Suspended && asked {
                     e.result = Outcome::Pending;
                     e.problem = None;
@@ -848,6 +872,7 @@ impl Stop {
                         result: Outcome::Suspended,
                         problem: None,
                         failed_at: None,
+                        called: None,
                     });
                 }
             }
@@ -949,13 +974,10 @@ impl Stop {
             // The pass may have taken a namesake for it. That one keeps its row, so Resume still
             // reopens it, and this one gets a row by its id.
             let other = |e: &KitchenStop| e.is(k) && e.id.as_deref().is_some_and(|i| i != id);
+            let called = s.kitchens.iter().any(other).then(|| k.name.clone());
             let row = KitchenRef {
                 host: k.host.clone(),
-                name: if s.kitchens.iter().any(other) {
-                    id.into()
-                } else {
-                    k.name.clone()
-                },
+                name: if called.is_some() { id } else { &k.name }.to_string(),
             };
             // Down when the pass came, and up since: Resume reopens it if it is suspended now.
             let before = match s.kitchens.iter().position(|e| e.is(&row)) {
@@ -970,6 +992,7 @@ impl Stop {
                 result: Outcome::Pending,
                 problem: None,
                 failed_at: None,
+                called,
             };
             s.kitchens.push(row.clone());
             self.save(&saved);
@@ -1026,7 +1049,7 @@ impl Stop {
                 self.dropped
                     .lock()
                     .unwrap()
-                    .push(format!("{} on {}", e.name, e.host));
+                    .push(format!("{} on {}", e.shown(), e.host));
                 self.reopened(e, Ok(()));
             } else {
                 self.reopened(e, Err(why));
@@ -2560,6 +2583,7 @@ mod tests {
                     result: Outcome::Pending,
                     problem: None,
                     failed_at: None,
+                    called: None,
                 },
                 KitchenStop {
                     host: "local".into(),
@@ -2569,6 +2593,7 @@ mod tests {
                     result: Outcome::Suspended,
                     problem: None,
                     failed_at: None,
+                    called: None,
                 },
             ],
         };
@@ -3107,6 +3132,7 @@ mod tests {
             result: Outcome::Suspended,
             problem: Some("can't reach box: ssh: Could not resolve hostname box".into()),
             failed_at: None,
+            called: None,
         };
         crate::store::write_json(&state.join(REOPEN_FILE), &vec![failed]).unwrap();
         let s = Arc::new(Stop::load(&state));
@@ -3142,19 +3168,31 @@ mod tests {
         fake.calls.lock().unwrap().clear();
         let chef = kref("local", "chef");
         assert_eq!(s.suspend_started(&chef, "k1"), Some(Outcome::Running));
+        assert!(!s.suspended(&chef), "k1 still runs");
         fake.refuse.lock().unwrap().clear();
         s.stop("key");
         until("Retry ended", || s.state().settled);
         assert_eq!(fake.calls(), ["suspend local k1", "suspend local k1"]);
-        let running = (Some(Before::Running), Outcome::Suspended);
-        assert_eq!(result_of(&s, "k1"), running);
-        assert_eq!(result_of(&s, "chef"), running);
+        for row in s.state().kitchens {
+            let got = (row.name.as_str(), row.before, row.result);
+            assert_eq!(got, ("chef", Some(Before::Running), Outcome::Suspended));
+        }
+        assert!(s.suspended(&chef));
         fake.calls.lock().unwrap().clear();
+        fake.refuse_reopen.lock().unwrap().push("k1".into());
         s.resume(&[]).unwrap();
-        until("both reopened", || {
+        until("both were asked", || {
             fake.calls().len() == 2 && s.kitchen_turn_free()
         });
         assert_eq!(fake.calls(), ["reopen local k1", "reopen local k2"]);
+        // One that wouldn't reopen is still the project's, and Retry reopens it.
+        let st = s.state();
+        assert!(st.left_suspended.is_empty(), "{:?}", st.left_suspended);
+        assert_eq!(st.not_reopened.len(), 1);
+        assert!(st.not_reopened[0].starts_with("chef on local"));
+        fake.refuse_reopen.lock().unwrap().clear();
+        s.retry_reopen().unwrap();
+        until("Retry reopened it", || s.state().not_reopened.is_empty());
     }
 
     #[test]
