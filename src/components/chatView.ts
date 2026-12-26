@@ -749,7 +749,11 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
   const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
   done();
-  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
+  return interleaveByTime(rows, asks.map((e) => {
+    const node = agentMessage(p, e, true);
+    keyPictures(node, p.id);
+    return { at: e.at, node };
+  })).map((r) => r.node);
 }
 
 /** Whether Yoke is in front with `p`'s chat on screen. */
@@ -989,6 +993,7 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
         const fresh = turn(p, t, known, after, group);
         // The channel can show this message too: its page cards' buttons are told apart by place.
         if (place !== p.id) for (const b of fresh.querySelectorAll<HTMLElement>(".page-preview [data-focus-key]")) b.dataset.focusKey = `${place} ${b.dataset.focusKey}`;
+        keyPictures(fresh, place);
         const nodes = [...fresh.childNodes];
         const was = drawn?.turns.get(t.id);
         // Drawn the same as last time: the nodes on the page stay, so the message being read is never
@@ -1003,6 +1008,20 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
       for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id.split("|")[0])) kept.delete(id);
     },
   };
+}
+
+/** Key the button of each picture in the messages of `drawn`, so a redraw that replaces one, even
+ *  while the image viewer it opened is up, gives focus to the new one. `place` tells apart the
+ *  copies of a message in the channel and in its thread. */
+function keyPictures(drawn: ParentNode, place: string) {
+  const count = new Map<string, number>();
+  for (const b of drawn.querySelectorAll<HTMLElement>(".message-image, .attach-open")) {
+    // A quoted picture can give way to words, which would move the count of the message's own.
+    const of = `${place} ${b.closest<HTMLElement>("[data-msg]")?.dataset.msg}${b.closest(".reply-quote-media") ? " quote" : ""}`;
+    const n = count.get(of) ?? 0;
+    count.set(of, n + 1);
+    focusKeyed(b, `picture:${of} ${n}`);
+  }
 }
 
 /** `nodes` with each new element that the column already shows drawn the same (the project's

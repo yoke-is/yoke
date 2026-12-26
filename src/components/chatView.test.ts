@@ -654,6 +654,39 @@ describe("a sent message's attachments", () => {
     other.remove();
   });
 
+  it("give focus back to the picture last shown large, though the message was drawn anew meanwhile or right after", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { keepingFocus } = await import("../dom");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const path = "/private/var/folders/x/Shot-1.png";
+    const sent = (words: string) => `${words}\n\nAttached:\n- ${path}\n- ${path}\n\n![Shot-1.png](${pic})\n\n![Shot-1.png](${pic})`;
+    const inWords = (words: string) => `${words}\n\n![Pier](${pic})\n\n![Boat](${pic})`;
+    const root = document.body.appendChild(document.createElement("main"));
+    const key = (name: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+    for (const [text, buttons] of [[sent, ".attach-open"], [inWords, ".message-image"]] as const) {
+      const draw = (words: string) => {
+        chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: text(words), to: "p", label: "Concierge" }]);
+        keepingFocus(() => root.replaceChildren(chatView(p as never)));
+      };
+      const pictures = () => [...root.querySelectorAll<HTMLButtonElement>(buttons)];
+      draw("Look");
+      expect(pictures()).toHaveLength(2);
+      const was = pictures()[1];
+      pictures()[0].click();
+      key("ArrowRight");
+      draw("Look here");
+      expect(pictures()[1]).not.toBe(was);
+      key("Escape");
+      expect(document.querySelector(".image-scrim")).toBeNull();
+      expect(document.activeElement).toBe(pictures()[1]);
+      draw("Look here again");
+      expect(document.activeElement).toBe(pictures()[1]);
+    }
+    root.remove();
+  });
+
   it("keep focus on the second of two pictures of the same file, not the first", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");
