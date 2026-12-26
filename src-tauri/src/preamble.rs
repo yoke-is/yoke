@@ -2971,7 +2971,7 @@ sleep() {{ command sleep 0.$1; }}; \
 date() {{ n=$(($(cat \"$HOME/now\") + {clock})); echo $n | tee \"$HOME/now\"; }}; \
 more() {{ echo $(($(cat \"$HOME/undone\") + 1)) > \"$HOME/undone\"; rm -f \"$HOME/claim\"; }}; \
 fits() {{ [ ! -e \"$HOME/claim\" ] || [ $(cat \"$HOME/undone\") -ge {conflicts} ]; }}; \
-bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) printf '%s' '{ready}';; 'where '*) echo \"$HOME\";; \
+bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) echo 'Order read.' >&2; printf '%s' '{ready}';; 'where '*) echo \"$HOME\";; \
 'dolt pull '*) {pulled};; 'dolt push '*) {pushed};; *--claim) : > \"$HOME/claim\";; esac; }}; \
 dolt() {{ case \"$*\" in fetch*) {fetched};; *CALL*) c=$(($(cat \"$HOME/tried\") + 1)); echo $c > \"$HOME/tried\"; [ $c -gt {failed_undos} ] && more;; sql*) printf 'assignee\\n{row}';; log*) echo 'abc123 bd: update (auto-commit) by nova [x-1]';; esac; }}; \
 kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
@@ -3053,6 +3053,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         let ready = r#"[{"id":"x-0","priority":1,"title":"Rust"},{"id":"x-1","priority":1,"title":"Docs","labels":["disk:light"]}]"#;
         let (code, out) = refused_on(ready, 15, "", 1, Push::Works, 0, 0);
         assert_eq!(code, 0, "{out}");
+        assert_eq!(out.matches("Order read.").count(), 2, "{out}");
         assert!(out.ends_with("Claimed x-1\n"), "{out}");
         assert!(!out.contains("x-0"), "{out}");
     }
