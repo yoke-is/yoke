@@ -9,8 +9,10 @@ const checkoutVariables = execFileSync("git", ["rev-parse", "--local-env-vars"],
 const unsigned: [string, string][] = [["commit.gpgsign", "false"], ["tag.gpgsign", "false"]];
 
 // Nor do they run the person's own hooks, from a global `core.hooksPath`: a hook that queues a review
-// of each commit queues one for a repo that is gone before it is read. This goes before the caller's
-// own entries, so a fixture can still name hooks of its own there.
+// of each commit queues one for a repo that is gone before it is read. An entry here also outranks the
+// fixture repo's own `core.hooksPath` and its `.git/hooks`, so a fixture that wants hooks names them in
+// its own `GIT_CONFIG_*` entries, which come after this one, or with `git -c`. Git drops these entries
+// on the receiving side of a push to a local repo: that repo needs `core.hooksPath` in its own config.
 const noHooks: [string, string] = ["core.hooksPath", "/dev/null"];
 
 /** The `GIT_CONFIG_COUNT` entries `env` holds, in order. */
