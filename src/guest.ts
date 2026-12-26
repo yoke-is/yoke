@@ -12,7 +12,7 @@ import { forgetList } from "./beadLists";
 import { tellOfAgentAsks } from "./components/agentAsks";
 import { cancelMessage, chat, forgetThread, isCancelling, readJoined, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
-import { button, h, img } from "./dom";
+import { button, focusKeyed, h, img } from "./dom";
 import { plainWords, type KitchenStatus, type Project, type UiError } from "./logic";
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
@@ -372,7 +372,7 @@ export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () 
 /** Join someone's room with their link; `joined` runs once the window is in it. */
 function joinForm(joined: (room: string) => void): HTMLElement {
   const link = linkField();
-  const join = h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join");
+  const join = focusKeyed(h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join"), "join-project");
   join.disabled = busy;
   const form = h(
     "form",

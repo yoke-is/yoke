@@ -48,7 +48,16 @@ async function run(engine, who) {
       do { now = await seen(); if (JSON.stringify(now) === JSON.stringify(want)) return; await page.waitForTimeout(100); } while (Date.now() < end);
       assert.deepEqual(now, want, why);
     };
+    // The settings of the channel the list takes the place of close with it. A guest has none.
+    if (!guest) {
+      await page.locator('.channel-row', { hasText: 'launch' }).click();
+      await page.locator('.channels .channel-settings').click();
+      await page.locator('.channel-settings-panel').waitFor();
+    }
     await row.click({ timeout: 10_000 });
+    await page.locator('.threads-list').waitFor();
+    if (out) await page.screenshot({ path: `${out}/settings-${process.env.SHOT_TAG ?? 'now'}-${name}.png` });
+    assert.equal(await page.locator('.channel-settings-panel').count(), 0, "a channel's settings close when the list of threads opens");
     await until([[launch, '#launch', false], ['g', '#General', false]], 'both channels, the newest reply first');
     assert.equal(await page.locator('.threads-item[data-thread="o"]').count(), 0, "others' own thread isn't listed");
     // Past the first 50, an unread thread is listed all the same, and stays once opened.

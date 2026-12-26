@@ -327,6 +327,8 @@ const SECRET_LINK: &str =
 
 const AGENT_CHAT: &str =
     "- Reach other agents through Yoke agent chat, never over Plow or iMessage.
+  A question for another agent, a Concierge included, goes there too, never in an
+  outbox post for the General channel, which is for people.
   Plow carries only the external agents a \"Plow-chat agents\" list in this
   preamble names, and only through Yoke's outbox. To ask another project's Concierge (local or
   remote over SSH), write a new, single-use .md file in
@@ -490,6 +492,28 @@ pub fn is_help(text: &str) -> bool {
     let t = text.trim_start();
     t.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("@help"))
         && !t[5..].starts_with(|c: char| c.is_alphanumeric() || "_.-".contains(c))
+}
+
+/// A name nobody here can be given: `@help` reaches Yoke's Help, not whoever has it.
+#[derive(Debug)]
+pub(crate) struct HelpName(String);
+
+impl std::fmt::Display for HelpName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is used by Yoke's Help: choose another name.", self.0)
+    }
+}
+
+impl std::error::Error for HelpName {}
+
+/// Refuse `name` for an agent, a session, a Concierge or a project when its handle (its other
+/// characters turned into `-`) is "help". Only for a name being given: one already in use stays.
+pub(crate) fn refuse_help(name: &str) -> Result<(), HelpName> {
+    let handle = name.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    if handle.eq_ignore_ascii_case("help") {
+        return Err(HelpName(name.trim().to_string()));
+    }
+    Ok(())
 }
 
 /// The next tasks to take, first line first: ready, unclaimed, non-retro tasks by
@@ -2790,9 +2814,11 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         let o = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(format!(
-                "sysctl() {{ return 1; }}; top() {{ echo \"top: $(cat \"$TOP_N\")\" >&2; }}; {}",
+                "sysctl() {{ return 1; }}; top() {{ echo \"top: $(cat \"$TOP_N\")\" >&2; }}; \
+df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'; }}; {}",
                 pull_next()
             ))
+            .env_remove("YOKE_CARGO_MIN_FREE_GIB")
             .env("KITCHEN_AGENT", "nova")
             .env("YOKE_ROOM_WAIT_S", "0")
             .env("TOP_N", "/dev/null")
@@ -3019,6 +3045,28 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
     }
 
     #[test]
+    fn only_a_name_whose_handle_is_help_is_refused() {
+        for name in ["help", "Help", "HELP", " Help ", "Help!", "-help-", "help_"] {
+            assert!(refuse_help(name).is_err(), "{name:?}");
+        }
+        for name in [
+            "helper",
+            "Help desk",
+            "help-2",
+            "myhelp",
+            "he-lp",
+            "hel",
+            "",
+        ] {
+            assert!(refuse_help(name).is_ok(), "{name:?}");
+        }
+        assert_eq!(
+            refuse_help(" Help ").unwrap_err().to_string(),
+            "Help is used by Yoke's Help: choose another name."
+        );
+    }
+
+    #[test]
     fn a_leading_at_help_asks_for_the_ticket_block() {
         let t = render("01J", "P", &host("Pat"), "@Help Yoke won't start");
         assert!(
@@ -3086,6 +3134,10 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
         assert!(
             head.contains("Use their @project-name in Yoke agent chat"),
+            "{t}"
+        );
+        assert!(
+            head.contains("never in an\n  outbox post for the General channel"),
             "{t}"
         );
         assert!(
