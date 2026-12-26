@@ -224,9 +224,11 @@ class Sketch {
     this.io.drawing?.();
   }
 
-  /** Tells of a line the editor hasn't reported yet, as it isn't finished. */
+  /** Tells of a line the editor hasn't reported yet, as it isn't finished. By id: opening a picture
+   *  raises its version, though nobody drew on it. */
   private tellLate(draft: SketchDraft) {
-    if (!unchanged(draft, this.told)) this.tell(draft);
+    const had = drawnIds(this.told.scene);
+    if (drawnIds(draft.scene).some((id) => !had.includes(id))) this.tell(draft);
   }
 
   private mount(scene: string | null) {
@@ -548,6 +550,8 @@ function unchanged(draft: SketchDraft, kept: SketchDraft | null): boolean {
     .map((e: { id?: string; version?: number }) => [e.id, e.version ?? 0]));
   try { return drawn(draft.scene) === drawn(kept.scene); } catch { return false; }
 }
+
+const drawnIds = (scene: string): (string | undefined)[] => (JSON.parse(scene).elements ?? []).map((e: { id?: string }) => e.id);
 
 /** Whether `draft` has anything on its canvas. */
 export function hasDrawing(draft: SketchDraft | null): boolean {

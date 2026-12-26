@@ -1430,6 +1430,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     await launch();
     panel.choose("p", "c1");
     await canvas();
+    // As Excalidraw does to a picture it opens.
+    drawn = scene.replace('"stroke"', '"stroke","version":2');
     expect(await kept()).toEqual({ drawn: { channel: "general" }, message: undefined });
     await keepDraft();
     expect(keptSketch).toMatchObject({ channel: "general" });
