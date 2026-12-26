@@ -303,6 +303,10 @@ type JoinStatus = (typeof JOIN_STATUSES)[number];
 const JOIN_REQUESTS_TABLE =
   "CREATE TABLE IF NOT EXISTS join_requests (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, photo TEXT, share TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL)";
 
+/** `people.addresses` for someone Clerk says has no verified address. `[]` there says only that the room
+ *  never learned which are: an older relay kept that for both. `json_each` reads neither as an address. */
+const NONE_VERIFIED = "{}";
+
 /** Always empty: a room that has it keeps nobody's details in `people` but its creator's and members'.
  *  A table, since looking for one on each wake reads no row. */
 const UNJOINED_DROPPED_TABLE = "CREATE TABLE IF NOT EXISTS unjoined_dropped (id TEXT PRIMARY KEY)";
@@ -542,7 +546,7 @@ export class Room extends DurableObject<RoomEnv> {
          photo = CASE WHEN ?2 = '' THEN photo ELSE ?6 END, issuer = ?7, addresses = coalesce(?8, addresses)`,
       user, p?.role ?? "", personName(p?.name ?? ""), p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? asked ?? "",
       // Only a project on the server invites addresses, so only it needs them.
-      p?.addresses && this.meta("tasks_on_server") ? JSON.stringify(p.addresses) : null,
+      p?.addresses && this.meta("tasks_on_server") ? (p.addresses.length ? JSON.stringify(p.addresses) : NONE_VERIFIED) : null,
       personName(had?.name ?? ""),
     );
     const name = personName(p?.name ?? "") || personName(had?.name ?? "");
@@ -644,10 +648,10 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** The addresses Clerk verified for someone the room keeps none of, for the invites waiting for them: they aren't in it,
-   *  or it knows only their account email, as Clerk's team list gives no others. That email when Clerk no
+   *  or it knows of no verified one, as Clerk's team list gives none. That email when Clerk no
    *  longer knows them. Clerk is asked only when an invite waits here. Throws ClerkUnavailable. */
   private async addressesOf(user: string, issuer: string | undefined): Promise<string[]> {
-    if (!this.exists() || this.sql.exec("SELECT 1 FROM people WHERE id = ? AND addresses != '[]'", user).toArray().length) return [];
+    if (!this.exists() || this.sql.exec("SELECT 1 FROM people WHERE id = ? AND addresses NOT IN ('[]', ?)", user, NONE_VERIFIED).toArray().length) return [];
     if (!this.sql.exec("SELECT 1 FROM address_invites LIMIT 1").toArray().length) return [];
     return await knownAddresses(this.env, user, issuer) ?? this.accountEmail(user);
   }
@@ -1441,17 +1445,15 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Ends every invite waiting for an address of `member`'s: the verified ones the room keeps or, where
-   *  it keeps none, their account email, which Clerk may not have verified. The addresses whose
-   *  invites it ended, for `unnote`. */
+   *  it never learned which are, their account email. The addresses whose invites it ended, for `unnote`. */
   private endInvitesTo(member: string): string[] {
-    const kept = this.keptAddresses(member);
-    return this.endInvitesAt(kept.length ? kept : this.accountEmail(member));
+    return this.endInvitesAt([...this.keptAddresses(member), ...this.accountEmail(member)]);
   }
 
-  /** The account email the room keeps for `member`, which Clerk may not have verified: for when nothing
-   *  says which addresses are theirs. */
+  /** The account email the room keeps for `member`, which Clerk may not have verified: only while the
+   *  room never learned which addresses are theirs, so none once Clerk said none is verified. */
   private accountEmail(member: string): string[] {
-    return this.sql.exec<{ email: string }>("SELECT lower(email) AS email FROM people WHERE id = ?", member).toArray().map((r) => r.email);
+    return this.sql.exec<{ email: string }>("SELECT lower(email) AS email FROM people WHERE id = ? AND addresses = '[]'", member).toArray().map((r) => r.email);
   }
 
   /** The addresses the room keeps for `member`, each verified when Clerk was asked. */

@@ -633,10 +633,38 @@ describe("an account email Clerk never verified", () => {
     expect(await waiting()).toEqual([how === "banned" ? mine : proven]);
   });
 
-  it.each(["leave", "remove"])("ends no invite when someone with a verified one goes by %s", async (how) => {
-    const { p, ann, mine, waiting } = await setUp(true, true);
+  it.each([["leave", true], ["remove", true], ["leave", false], ["remove", false]])("ends no invite when they go by %s (another one verified: %s)", async (how, also) => {
+    const { p, ann, mine, proven, waiting } = await setUp(also, true);
     expect((how === "leave" ? await p.api(ann, "POST", "/leave") : await p.api(p.host, "DELETE", `/members/${ann.user}`)).status).toBe(204);
-    expect(await waiting()).toEqual([mine]);
+    expect(await waiting()).toEqual(also ? [mine] : [mine, proven]);
+  });
+
+  it.each(["leave", "remove"])("ends its invite when they go by %s and the room never learned which are verified", async (how) => {
+    const { p, ann, proven, waiting } = await setUp(false, true);
+    // As an older relay, or Clerk's team list, leaves it.
+    await sql(p, "UPDATE people SET addresses = '[]' WHERE id = ?", ann.user);
+    expect((how === "leave" ? await p.api(ann, "POST", "/leave") : await p.api(p.host, "DELETE", `/members/${ann.user}`)).status).toBe(204);
+    expect(await waiting()).toEqual([proven]);
+  });
+
+  it("ends no invite when Clerk no longer knows them but had said none is verified", async () => {
+    const { p, ann, mine, proven, waiting } = await setUp(false, true);
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+      String(input instanceof Request ? input.url : input).endsWith(`/v1/users/${ann.user}`) ? Response.json({}, { status: 404 }) : answer(input, init));
+    await p.stub.forgetJoined(ann.user);
+    expect(await waiting()).toEqual([mine, proven]);
+  });
+
+  it("ends the invite at one they verified after the room last asked, when their account is deleted", async () => {
+    const { ann, mine, waiting } = await setUp(false, true);
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+      String(input instanceof Request ? input.url : input).endsWith(`/v1/users/${ann.user}`) && init?.method !== "DELETE"
+        ? Response.json({ id: ann.user, first_name: "Ann", primary_email_address_id: "m", email_addresses: [{ id: "m", email_address: mine, verification: { status: "verified", strategy: "email_code" } }] })
+        : answer(input, init));
+    await deleteAccount(ann);
+    expect(await waiting()).not.toContain(mine);
   });
 });
 
