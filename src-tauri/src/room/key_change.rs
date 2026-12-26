@@ -70,7 +70,7 @@ pub struct KeyChange {
     /// The devices whose row the relay has, by member and device id. It drops the rows of whoever
     /// leaves: those of someone who left by themselves are sent again if they are back in time.
     #[serde(default)]
-    sent: Vec<(String, String)>,
+    pub(super) sent: Vec<(String, String)>,
     /// Made just before it is first sent, so its cutoff is the last seq the host accepted
     /// under the old key; sent again unchanged on a retry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -202,7 +202,11 @@ impl HostRoom {
         self.unlist(id);
         if let Some(c) = &mut self.room.key_change {
             c.sent.retain(|(m, _)| m != id);
+        } else {
+            let lost = self.sent_before.iter().filter(|(m, _)| m == id);
+            self.room.key_missed.extend(lost.cloned());
         }
+        self.sent_before.retain(|(m, _)| m != id);
         if f.taken_out != Some(true) && f.left_domain.is_none() {
             return;
         }

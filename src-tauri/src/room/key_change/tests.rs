@@ -1664,6 +1664,46 @@ fn someone_who_left_and_is_back_during_a_key_change_is_sent_their_row_again() {
 }
 
 #[test]
+fn someone_who_left_and_is_back_while_the_host_was_offline_is_named_as_missed() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let sous = FakeSous::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    let trusted = h.trusted_now();
+    let id = |member| (trusted.iter().find(|(m, _)| m == member).unwrap().1).id();
+    relay.no_epoch.set(true);
+    h.revoke(CY, &relay).unwrap();
+    let list = relay.members.borrow().clone();
+    relay.take_out(BO);
+    *relay.members.borrow_mut() = list;
+    // The change ends as the host connects, and only then comes the frame about Bo.
+    relay.no_epoch.set(false);
+    h.on_frame(hello(), &sous, &relay);
+    assert_eq!(h.key.epoch(), 2);
+    assert_eq!(h.key_state().missed, []);
+    for seq in [1, 2] {
+        h.on_frame(out(seq, BO, Frame::default()), &sous, &relay);
+        assert!(h.let_in(BO));
+        assert_eq!(h.key_state().missed, [(BO.to_string(), id(BO))]);
+    }
+}
+
+#[test]
+fn someone_back_and_waiting_after_an_unchecked_leave_shows_when_somebody_else_leaves() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let mut h = room(d.path(), &relay);
+    // Ann's leave came while the list couldn't be read, and she is back through an invite.
+    h.unchecked_leaves.push(ANN.into());
+    relay.take_out(BO);
+    relay.members.borrow_mut()[0].admitted = false;
+    h.on_frame(out(1, BO, Frame::default()), &FakeSous::default(), &relay);
+    assert!(h.member(BO).is_none());
+    assert!(!h.member(ANN).unwrap().admitted);
+}
+
+#[test]
 fn someone_elses_leave_doesnt_make_a_person_the_host_has_yet_to_hear_of_missing() {
     let d = tempfile::tempdir().unwrap();
     let relay = Relay::default();
@@ -1700,12 +1740,7 @@ fn a_new_connection_gives_the_frame_that_says_how_someone_left_its_minute_again(
     relay.take_out(BO);
     h.merge_read(relay.list().unwrap(), h.changes());
     a_minute_later(&mut h);
-    let hello = Frame {
-        kind: "hello".into(),
-        member: Some(HOST_ID.into()),
-        ..Frame::default()
-    };
-    h.on_frame(hello, &FakeSous::default(), &relay);
+    h.on_frame(hello(), &FakeSous::default(), &relay);
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 1);
     // With no frame after all, it was a take-out.

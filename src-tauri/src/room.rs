@@ -1693,6 +1693,10 @@ pub struct HostRoom {
     /// People let in whose leave came while the member list couldn't be read: until a list
     /// read with no removal racing it says whether they are still in, their messages wait.
     unchecked_leaves: Vec<String>,
+    /// The devices a key change had sent rows to before this connection, when it ended as the
+    /// connection began: the relay's word of who left before that, which drops their rows, comes
+    /// after.
+    sent_before: Vec<(String, String)>,
     /// People `drop_waiting_not_in` took out this session. The relay's frame saying they left with
     /// their sharing domain comes after its list, and names only their id.
     dropped_waiting: Vec<Member>,
@@ -1890,6 +1894,7 @@ impl HostRoom {
             asks_sent: BTreeSet::new(),
             changes: 0,
             unchecked_leaves: Vec::new(),
+            sent_before: Vec::new(),
             dropped_waiting: Vec::new(),
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
@@ -2218,10 +2223,13 @@ impl HostRoom {
                 self.channel_relay = f.channels == Some(true);
                 self.me = f.member.clone().filter(|m| !m.is_empty());
                 self.wait_again_for_the_missing(crate::chat::now_ms() / 1000);
+                let change = self.room.key_change.as_ref();
+                let sent = change.map(|c| c.sent.clone()).unwrap_or_default();
                 // Each connect tries the room's key change again, from where it stopped.
                 if let Err(e) = self.drive_key_change(members, crate::chat::now_ms() / 1000) {
                     eprintln!("yoke: changing the room's key: {e}");
                 }
+                self.sent_before = sent;
                 return Vec::new();
             }
             // At migration epoch 0 proves nothing (§8), and see `frozen` for the rest. The seq
@@ -4673,6 +4681,7 @@ impl HostRoom {
             .map(|m| m.id.clone())
             .collect();
         self.unlisted = Some(unlisted);
+        let known: Vec<String> = self.room.members.iter().map(|m| m.id.clone()).collect();
         if fresh {
             for id in std::mem::take(&mut self.unchecked_leaves) {
                 if !list.iter().any(|m| m.id == id && m.admitted) {
@@ -4682,7 +4691,7 @@ impl HostRoom {
             self.note_missing(&list, crate::chat::now_ms() / 1000);
         }
         for m in list {
-            if !new_too && self.member(&m.id).is_none() {
+            if !new_too && !known.contains(&m.id) {
                 continue;
             }
             let unrecorded =
