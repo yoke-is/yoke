@@ -26,7 +26,7 @@ export function isDrag(from: Point, to: Point, threshold = DRAG_PX): boolean {
 
 /**
  * Whether a press may become a drag to chat. ⌥ forces it, even on something
- * draggable; ⌘ and ⌃ keep their clicks; only the primary button drags.
+ * draggable or in the blank space beside text; ⌘ and ⌃ keep their clicks; only the primary button drags.
  */
 export function mayStartDrag(e: { button: number; metaKey: boolean; ctrlKey: boolean }): boolean {
   return e.button === 0 && !e.metaKey && !e.ctrlKey;
@@ -59,11 +59,34 @@ type CaretDoc = Document & {
   caretRangeFromPoint?(x: number, y: number): Range | null;
 };
 
-/** Whether (x, y) lies on selectable text in `target`, where the cursor is the I-beam. */
-export function pressOnText(target: Element, x: number, y: number): boolean {
+/** What a person reads and selects from as one piece, the blank space inside it included: a message,
+ *  a document, and a task's description and comments. */
+const TEXTS = ".msg, .doc-body, .drawer .desc, .drawer .text";
+
+/** Whether `el` holds words of its own, as a paragraph does: in it, or in inline elements in it. */
+function holdsWords(el: Element): boolean {
+  return [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE ? !!n.textContent?.trim() :
+    n instanceof Element && !n.matches(CONTROLS) && getComputedStyle(n).display === "inline" && holdsWords(n));
+}
+
+/** Whether a press on `target` is in an element with text to select, though maybe beside its words. */
+function inText(target: Element): boolean {
+  if (target.closest(TEXTS)?.textContent?.trim()) return true;
+  let block: Element | null = target;
+  while (block && getComputedStyle(block).display === "inline") block = block.parentElement;
+  return !!block && holdsWords(block);
+}
+
+/**
+ * Whether a press on `target` at (x, y) selects text: anywhere in an element that holds some, so a
+ * drag can begin in the blank space past a line's end. With ⌥, only on a line of the text itself:
+ * the space around it is then for drag-to-ask.
+ */
+export function pressOnText(target: Element, x: number, y: number, altKey = false): boolean {
   if (target.closest(CONTROLS)) return false;
   const s = getComputedStyle(target);
   if (s.userSelect === "none" || (s.cursor !== "auto" && s.cursor !== "text" && s.cursor !== "")) return false;
+  if (!altKey && inText(target)) return true;
   const d = document as CaretDoc;
   const node = d.caretPositionFromPoint?.(x, y)?.offsetNode ?? d.caretRangeFromPoint?.(x, y)?.startContainer ?? null;
   // The caret snaps to the nearest text even from empty space: the point must be on a line of it.

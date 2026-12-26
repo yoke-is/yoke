@@ -140,12 +140,45 @@ describe("text keeps its own selection", () => {
     Object.assign(document, { caretRangeFromPoint: caret });
     const rects = vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([{ left: 0, top: 0, right: 100, bottom: 20 }] as unknown as DOMRectList);
     expect(pressOnText(p, 40, 10)).toBe(true);
-    // The caret snaps to the nearest text from empty space below it: still not text.
-    expect(pressOnText(p, 40, 60)).toBe(false);
+    // The caret snaps to the nearest text from empty space below it: with ⌥, still not text.
+    expect(pressOnText(p, 40, 10, true)).toBe(true);
+    expect(pressOnText(p, 40, 60, true)).toBe(false);
     node = label.firstChild!;
     expect(pressOnText(label, 10, 10)).toBe(false);
     rects.mockRestore();
     delete (document as { caretRangeFromPoint?: unknown }).caretRangeFromPoint;
+  });
+});
+
+describe("a press beside words", () => {
+  const press = (html: string, sel: string, altKey = false) => {
+    document.body.innerHTML = html;
+    return pressOnText(document.querySelector(sel)!, 500, 500, altKey);
+  };
+  it("selects text anywhere in an element that holds some, unless ⌥ is held", () => {
+    for (const [html, sel] of [
+      [`<p>One line</p>`, "p"],
+      [`<p><strong style="display: inline">Bold</strong></p>`, "p"],
+      [`<p><strong style="display: inline">Bold</strong></p>`, "strong"],
+      [`<div class="msg"><p>One</p><p>Two</p></div>`, ".msg"],
+      [`<div class="doc-body"><ul><li>One</li></ul></div>`, "ul"],
+      [`<aside class="drawer"><div class="desc"><p>One</p></div></aside>`, ".desc"],
+      [`<aside class="drawer"><div class="text"><p>One</p></div></aside>`, ".text"],
+    ]) {
+      expect(press(html, sel), `${sel} in ${html}`).toBe(true);
+      expect(press(html, sel, true), `⌥ on ${sel} in ${html}`).toBe(false);
+    }
+  });
+  it("leaves space that only surrounds elements with text, and a control's, to the box", () => {
+    for (const [html, sel] of [
+      [`<main><p>One</p></main>`, "main"],
+      [`<div class="thread"><div class="msg"><p>One</p></div></div>`, ".thread"],
+      [`<div class="bar"><button>Send</button></div>`, ".bar"],
+      [`<div class="msg"><button>Send</button><p>One</p></div>`, "button"],
+      [`<p style="user-select: none">One</p>`, "p"],
+      [`<p> </p>`, "p"],
+      [`<div class="msg"></div>`, ".msg"],
+    ]) expect(press(html, sel), `${sel} in ${html}`).toBe(false);
   });
 });
 

@@ -167,7 +167,7 @@ export function installTextSelection(
     if (!target || !mayStartDrag(e) || isResizeHandle(target)) return;
     const source = target.closest("[data-text-selection]");
     const read = source ? sources.get(source) : undefined;
-    if (!read && (target.closest(fields) || !pressOnText(target, e.clientX, e.clientY))) return;
+    if (!read && (target.closest(fields) || !pressOnText(target, e.clientX, e.clientY, e.altKey))) return;
     press = { at: { x: e.clientX, y: e.clientY }, origin: source ?? target, read };
     // A redraw would take the text out from under the selection being dragged.
     if (!read) holdWhileSelecting();
