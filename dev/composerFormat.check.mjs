@@ -285,6 +285,15 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.equal(await box.locator('.vc-mark').count(), pills);
       await shot('mention');
 
+      // A code block goes below the name it would hide.
+      await clear();
+      await page.keyboard.type('@app');
+      await page.keyboard.press('Enter');
+      await button('Code block').click();
+      await page.keyboard.type('npm ci');
+      assert.equal(await value(), '@app\n```\nnpm ci\n```');
+      await page.getByText('Goes to app').first().waitFor();
+
       // Words picked back to a name, which takes in no "@": the format starts after it, and Return sends.
       await clear();
       await page.keyboard.type('@app');

@@ -109,6 +109,15 @@ describe("inline formats", () => {
     expect((process.cpuUsage().user - start) / 1000).toBeLessThan(10_000);
   }, 120_000);
 
+  it("doesn't hold up the box over thousands of lines whose names a code block would hide", () => {
+    const text = "ask @app, then @sam\n".repeat(2400).trimEnd();
+    const start = process.cpuUsage().user;
+    const { edit } = pressIn(text, 0, text.length, "fence", [], (draft) => [...new Set(authoredMentions(draft))].join())!;
+    expect(text.slice(0, edit.start) + edit.insert).toContain("ask @app, then @sam\n```\nask @app");
+    // About a second; a try for each line takes minutes.
+    expect((process.cpuUsage().user - start) / 1000).toBeLessThan(15_000);
+  }, 60_000);
+
   it("doesn't hold up the box over a thousand lines with two formats on each", () => {
     const go = (text: string, e: DraftEdit) => text.slice(0, e.start) + e.insert + text.slice(e.end);
     const words = "words here\n".repeat(1000).trimEnd();

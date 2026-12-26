@@ -292,7 +292,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     controller.gesture();
     text.focus();
     follow();
-    const edit = press(text.value, text.selectionStart, text.selectionEnd, f, ends);
+    const edit = press(text.value, text.selectionStart, text.selectionEnd, f, ends, opts.goesTo);
     if (edit) apply(edit);
   };
   /** Each button says whether its format is on where the caret is. */

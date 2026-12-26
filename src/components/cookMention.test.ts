@@ -5,6 +5,8 @@ import type { TextBox } from "../voice/textBox";
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
   if (cmd === "chat_interrupt") return { type: "interrupted", id: "i1", at: Date.now(), to: a!.to, label: "Builder", cook: a!.cook };
   if (cmd === "chat_send" && a!.steer) return { type: "steered", id: "s1", at: Date.now(), text: a!.text, to: "p", label: "Builder", cook: a!.cook, entered: true };
+  // Refused, so no reply is waited for.
+  if (cmd === "bot_send") throw new Error("offline");
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: a!.cook ? "Builder" : "AD", ...(a!.cook ? { cook: a!.cook } : {}) };
   return null;
 });
@@ -562,6 +564,77 @@ describe("@ a cook", () => {
     text.dispatchEvent(paste);
     expect(paste.defaultPrevented).toBe(true);
     expect(to.hidden ? null : to.textContent).toBe("Goes to Builder");
+  });
+
+  /** Write `draft` (`|` at the caret, or `[` and `]` round the selection) in the box, press `format`
+   *  and send it with `typed` put in where the caret then is. */
+  const pressAndSend = async (draft: string, format: string, typed = "") => {
+    const box = document.querySelector<TextBox>(".composer-wrap .vc-text")!;
+    const at = draft.search(/[|[]/);
+    const words = draft.replace(/[|[\]]/g, "");
+    box.focus();
+    box.value = words;
+    box.dispatchEvent(new Event("input"));
+    box.setSelectionRange(at, draft.includes("|") ? at : draft.indexOf("]") - 1);
+    document.querySelector<HTMLButtonElement>(`.vc-format [aria-label="${format}"]`)!.click();
+    if (typed) box.setRangeText(typed, box.selectionStart, box.selectionEnd, "end");
+    box.dispatchEvent(new Event("input"));
+    const now = box.value;
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    const sent = call.mock.calls.filter(([c]) => c === "chat_send").at(-1)?.[1];
+    return [now, sent?.text === now.trim() ? sent.cook ?? sent.to : "not sent"];
+  };
+  const drawBox = async () => {
+    const m = await load();
+    const { composer } = await import("./composer");
+    m.chat.threads.set("p", []);
+    document.body.replaceChildren(composer(p as never));
+    return m;
+  };
+
+  it("keeps who a message goes to when a format is pressed on it", async () => {
+    await drawBox();
+    for (const [draft, format, now, typed] of [
+      ["@codex-1 |", "Code block", "@codex-1\n```\nnpm ci\n```", "npm ci"],
+      ["@codex-1 run this:|", "Code block", "@codex-1\n```\nrun this:\n```"],
+      ["@codex-1 run [npm ci]", "Code block", "@codex-1\n```\nrun npm ci\n```"],
+      ["[@codex-1\nnpm ci\nnpm test]", "Code block", "@codex-1\n```\nnpm ci\nnpm test\n```"],
+      ["please ask @codex-1 to run npm ci|", "Code block", "please ask @codex-1\n```\nto run npm ci\n```"],
+      ["Builder, run npm ci|", "Code block", "Builder,\n```\nrun npm ci\n```"],
+      ["Builder can you run npm ci|", "Code block", "Builder can you\n```\nrun npm ci\n```"],
+      ["can you please run npm ci on this branch, Builder?|", "Code block", "can you please run npm ci on this branch, Builder?\n```\nls\n```", "ls"],
+      ["[@codex-1 npm ci]", "Code", "@codex-1 `npm ci`"],
+      ["[Builder, npm ci]", "Code", "Builder, `npm ci`"],
+      ["[Builder, can you ship it]", "Bold", "**Builder, can you ship it**"],
+      ["[Builder], can you ship it", "Italic", "*Builder*, can you ship it"],
+      ["Builder, can you ship it|", "Bulleted list", "Builder,\n- can you ship it"],
+      ["@codex-1 can you ship it|", "Bulleted list", "- @codex-1 can you ship it"],
+    ])
+      expect(await pressAndSend(draft, format, typed), `${draft} ${format}`).toEqual([now, "codex-1"]);
+    // One that goes to the Concierge takes any format, and one in a format comes out of it.
+    expect(await pressAndSend("npm i @types/node|", "Code block")).toEqual(["```\nnpm i @types/node\n```", "p"]);
+    expect(await pressAndSend("[@types/node]", "Code")).toEqual(["`@types/node`", "p"]);
+    expect(await pressAndSend("```\n@codex-1 npm ci|\n```", "Code block")).toEqual(["@codex-1 npm ci", "codex-1"]);
+  });
+
+  it("leaves a name that has to come first ahead of a list", async () => {
+    const m = await drawBox();
+    m.chat.bots = { aliases: { ada: "cht_a" }, plow_home: null };
+    for (const [draft, now] of [
+      ["@ada can you look|", "@ada\n1. can you look"],
+      ["[@ada look at\nthe build\nthe docs]", "@ada\n1. look at\n2. the build\n3. the docs"],
+      ["@help can you look|", "@help\n1. can you look"],
+    ])
+      expect((await pressAndSend(draft, "Numbered list"))[0]).toBe(now);
+    expect(call.mock.calls.filter(([c]) => c === "bot_send").map(([, a]) => a)).toEqual([
+      { alias: "ada", text: "1. can you look" },
+      { alias: "ada", text: "1. look at\n2. the build\n3. the docs" },
+    ]);
+    Object.assign(app.state, { role: "guest", joined: [{ name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
+    await drawBox();
+    expect((await pressAndSend("@codex-1 can you look|", "Bulleted list"))[0]).toBe("@codex-1\n- can you look");
+    expect((await pressAndSend("@codex-1 |", "Bulleted list", "look"))[0]).toBe("@codex-1\n- look");
   });
 
   it("names the agent an invited person's draft will reach, and no one for a bare @name", async () => {

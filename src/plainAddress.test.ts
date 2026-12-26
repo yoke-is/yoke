@@ -19,6 +19,12 @@ describe("routes by plain name", () => {
     "otter please take the next task",
     "Can you check the failing test, otter?",
     "thanks, Otter",
+    "**otter, can you look at it**",
+    "**otter**, can you look",
+    "**Otter:** ship it",
+    "*Hey otter:* ship ~~it~~",
+    "__otter__ can you rerun CI",
+    "**Can you check it, otter?**",
   ])("sends %j to the agent it speaks to", (text) => {
     expect(routes(text, yoke, all, undefined, cooks)).toEqual(toOtter(text));
   });
@@ -30,6 +36,9 @@ describe("routes by plain name", () => {
     "otter will handle it tomorrow",
     "I think otters, like beavers, build dams",
     "`otter, run this` is the command",
+    "- otter: done\n- birch: blocked",
+    "* otter: done\n* birch: blocked",
+    "ask **otter** about it",
     "> otter, can you look?\nwhat did they mean",
     "hatch, can you look?",
   ])("leaves %j with the Concierge", (text) => {

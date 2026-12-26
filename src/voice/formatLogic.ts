@@ -438,11 +438,52 @@ function tidiedAt(text: string, at: number): string {
   return text;
 }
 
+/** `toggleFormat`, for a draft that has to go on reaching whoever it does. Words that name them, where
+ *  the format would hide them, stay ahead of it: on a line of their own, for a list or code block. */
+function pastNames(text: string, start: number, end: number, f: Format, goesTo: (draft: string) => string): DraftEdit | null {
+  const edit = toggleFormat(text, start, end, f);
+  // A pair at a caret shows who once words are in it, and taking a format off shows what it hid.
+  if (!edit || (start === end && isInline(f)) || formatsAt(text, start, end).has(f)) return edit;
+  // A name alone reaches no one yet, so ask with more words after it too.
+  const who = (draft: string) => [goesTo(draft), goesTo(`${draft}\nx`)];
+  const [now, later] = who(text);
+  const same = (e: DraftEdit) => {
+    const [a, b] = who(text.slice(0, e.start) + e.insert + text.slice(e.end));
+    return b === later && (a === now || (!now && a === later));
+  };
+  if (same(edit)) return edit;
+  const lines = linesAt(text, start, end);
+  const from = isInline(f) ? start : lines[0].start;
+  const words = [...text.slice(from, isInline(f) ? end : lines[f === "fence" ? lines.length - 1 : 0].end).matchAll(/\S+/g)];
+  // A name is among the first words, or the last, or has its "@". Each is tried once, and only so many:
+  // every try reads the whole draft.
+  const seen = new Set<string>();
+  const named = words.filter((w, i) => i < 6 || i === words.length - 1 || (w[0].includes("@") && !seen.has(w[0]) && seen.add(w[0])));
+  for (const w of named.slice(0, 40)) {
+    const cut = from + w.index + w[0].length;
+    let rest = cut;
+    while (/[ \t]/.test(text[rest] ?? "")) rest++;
+    let e: DraftEdit | null;
+    if (isInline(f)) e = rest < end ? toggleFormat(text, rest, end, f) : null;
+    else {
+      if (text[rest] === "\n" && end > rest) rest++;
+      const split = `${text.slice(0, cut)}\n${text.slice(rest)}`;
+      const moved = (at: number) => Math.max(at - rest, 0) + cut + 1;
+      const put = toggleFormat(split, moved(start), moved(end), f);
+      const next = put && split.slice(0, put.start) + put.insert + split.slice(put.end);
+      const { same: ahead, after } = unchanged(text, next ?? text);
+      e = put && next !== null ? { start: ahead, end: text.length - after, insert: next.slice(ahead, next.length - after), from: put.from, to: put.to } : null;
+    }
+    if (e && same(e)) return e;
+  }
+  return null;
+}
+
 /** What pressing `f` does in a box that follows `ends`. The formats the caret has left are tidied in
  *  the same edit: a mark of theirs beside a space would be read with the new one's. So are those a
  *  selection or a code block takes in, whose ends can't be followed through all it changes. A list
  *  at a caret changes only the start of its line, so only a mark right there is tidied. */
-export function press(text: string, start: number, end: number, f: Format, ends: Ends): Followed | null {
+export function press(text: string, start: number, end: number, f: Format, ends: Ends, goesTo: (draft: string) => string = () => ""): Followed | null {
   const all = start !== end || f === "fence";
   const list = !all && (f === "ul" || f === "ol") ? text.lastIndexOf("\n", start - 1) + 1 : null;
   let [left, from, to, still] = [text, start, end, ends];
@@ -456,7 +497,7 @@ export function press(text: string, start: number, end: number, f: Format, ends:
     const moved = (pos: number) => (pos <= same ? pos : next.length - Math.min(after, left.length - pos));
     [left, from, to, still] = [next, moved(from), moved(to), [...followEnds(still, left, next), ...movedEnds(still.filter((x) => x > same && x < left.length - after), left, next)]];
   }
-  const e = toggleFormat(left, from, to, f);
+  const e = pastNames(left, from, to, f, goesTo);
   if (!e) return null;
   const now = left.slice(0, e.start) + e.insert + left.slice(e.end);
   // Each format a selection takes ends where its own marks do, and so does one it had, whose marks

@@ -4,7 +4,7 @@
 
 import { beadLabel } from "../boardLogic";
 import { call, render, setMode, setView, state } from "../app";
-import { botSuggestions } from "../bots";
+import { botSuggestions, routeBot } from "../bots";
 import { andList } from "../addAgent";
 import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
@@ -584,6 +584,12 @@ function reaches(p: Project, text: string): string[] {
   return draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text);
 }
 
+/** Help or the Plow bot a draft starts by naming, which its "Goes to" line leaves out. */
+function firstNamed(text: string): string {
+  const bot = routeBot(text, chat.bots);
+  return bot ? bot.alias : leadingMention(text)?.[1].toLowerCase() === "help" ? "help" : "";
+}
+
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
   return id ? afterPrefix(`re: ${id}`, text) : text;
@@ -972,7 +978,7 @@ function build(): Built {
       return k ? kindIcon(k) : null;
     },
     format: true,
-    goesTo: (draft) => (current ? reaches(current, draft).join("\n") : ""),
+    goesTo: (draft) => (current ? [...reaches(current, draft), firstNamed(draft)].join("\n") : ""),
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
       const steer = steerNext;
