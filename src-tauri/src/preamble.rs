@@ -2940,6 +2940,19 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         clock: u32,
         failed_undos: u32,
     ) -> (i32, String) {
+        refused_on(READY, 100, row, conflicts, push, clock, failed_undos)
+    }
+
+    /// `refused` with this work order, on a Mac with `gib` GiB free.
+    fn refused_on(
+        ready: &str,
+        gib: u64,
+        row: &str,
+        conflicts: u32,
+        push: Push,
+        clock: u32,
+        failed_undos: u32,
+    ) -> (i32, String) {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("embeddeddolt/x")).unwrap();
         std::fs::write(
@@ -2953,15 +2966,16 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         let stubs = format!(
             "sysctl() {{ echo 80; }}; \
 top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, 90.0% idle'; done; }}; \
-df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'; }}; \
+df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 {kib} 84% /'; }}; \
 sleep() {{ command sleep 0.$1; }}; \
 date() {{ n=$(($(cat \"$HOME/now\") + {clock})); echo $n | tee \"$HOME/now\"; }}; \
 more() {{ echo $(($(cat \"$HOME/undone\") + 1)) > \"$HOME/undone\"; rm -f \"$HOME/claim\"; }}; \
 fits() {{ [ ! -e \"$HOME/claim\" ] || [ $(cat \"$HOME/undone\") -ge {conflicts} ]; }}; \
-bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) printf '%s' '{READY}';; 'where '*) echo \"$HOME\";; \
+bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) printf '%s' '{ready}';; 'where '*) echo \"$HOME\";; \
 'dolt pull '*) {pulled};; 'dolt push '*) {pushed};; *--claim) : > \"$HOME/claim\";; esac; }}; \
 dolt() {{ case \"$*\" in fetch*) {fetched};; *CALL*) c=$(($(cat \"$HOME/tried\") + 1)); echo $c > \"$HOME/tried\"; [ $c -gt {failed_undos} ] && more;; sql*) printf 'assignee\\n{row}';; log*) echo 'abc123 bd: update (auto-commit) by nova [x-1]';; esac; }}; \
 kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
+            kib = gib * 1_048_576,
             pushed = match push {
                 Push::Works | Push::NoFetch => "fits",
                 Push::Refused => "return 1",
@@ -2982,6 +2996,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
             .env("HOME", home.path())
             .env("YOKE_SYNC_S", "50")
             .env("YOKE_ROOM_WAIT_S", "0")
+            .env_remove("YOKE_CARGO_MIN_FREE_GIB")
             .output()
             .unwrap();
         (
@@ -3030,6 +3045,16 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
             assert_eq!(code, 0, "{row}: {out}");
             assert!(out.contains("Claimed x-1"), "{row}: {out}");
         }
+    }
+
+    /// The second round reads the work order again, builds and all.
+    #[test]
+    fn a_mac_short_of_disk_still_takes_no_build_after_a_claim_is_undone() {
+        let ready = r#"[{"id":"x-0","priority":1,"title":"Rust"},{"id":"x-1","priority":1,"title":"Docs","labels":["disk:light"]}]"#;
+        let (code, out) = refused_on(ready, 15, "", 1, Push::Works, 0, 0);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.ends_with("Claimed x-1\n"), "{out}");
+        assert!(!out.contains("x-0"), "{out}");
     }
 
     /// A claim in conflict that can't be undone gets no ticket, and no word that it will be sent.
