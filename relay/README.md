@@ -159,6 +159,25 @@ with a test that sums `cursor.rowsRead` over a fresh object built on a full stor
 `relay/test/relay.test.ts` does in "wakes a room with a full backlog reading only a few rows",
 as well as over the handler's own path.
 
+### Fair use of free sharing
+
+Sharing projects on yoke.is is free. Someone whose project rooms use far more than most gets an email
+about it, and nothing is refused, slowed or charged (`src/fairUse.ts`).
+
+- **Counted:** each project room counts the time it was awake in the UTC month: 10 seconds from each
+  request, socket message or alarm that comes after the time already counted ends, in one row write.
+  Control rooms aren't counted, nor is the time of a request that runs longer.
+- **Added up:** a room in use tells its owner's `Directory` its month's total and its database's size at
+  most once an hour. So the last part of an hour before a room goes quiet can be missed. Storage is the
+  rooms' databases and the owner's video links; a deleted room's hours stay counted until the month ends.
+- **The note:** past `FAIR_USE_HOURS` (1,000 on yoke.is) or `FAIR_USE_BYTES` (1 GB), the room that told
+  emails its owner through Resend, at the address the room has from Clerk, once a month for each limit.
+  If it can't be sent, the next hour's report tries again. It names no project.
+- **Off unless both are set** to positive integers in `wrangler.toml`. A server you run yourself takes
+  neither, so it counts nothing and sends nothing.
+
+Deleting the account deletes these counts.
+
 ### Staging and production share one Cloudflare account
 
 `yoke-relay-staging` and `yoke-relay` run in one account, so whatever Cloudflare counts per

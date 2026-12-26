@@ -43,6 +43,9 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # set, no one can use one.
 # Google Neural2 speech is off unless SPEECH_ENABLED=true, SPEECH_MONTHLY_CHARS and
 # SPEECH_UNITS_PER_CHAR are positive integers, and the GOOGLE_TTS_API_KEY Worker secret is set.
+# Fair use of free sharing: past FAIR_USE_HOURS (hours a month) or FAIR_USE_BYTES, both positive
+# integers, someone's project rooms get them one email a month about it. Nothing is refused. Unset,
+# nothing is counted.
 # A project's log (optional vars): PROJECT_REQUEST_DAYS (default 7) is how long a request to an agent
 # waits before it expires, and how long one taken has to be done before it ends unconfirmed,
 # PROJECT_ID_DAYS (default 14) how long an id is remembered. Ids are kept as long
@@ -77,6 +80,8 @@ WEB_JOIN_RELAY = "https://relay-staging.yoke.is"
 SPEECH_ENABLED = "true"
 SPEECH_MONTHLY_CHARS = "100000"
 SPEECH_UNITS_PER_CHAR = "3200"
+FAIR_USE_HOURS = "1000"
+FAIR_USE_BYTES = "1000000000"
 
 [[rules]]
 type = "Text"
@@ -153,7 +158,7 @@ simple = { limit = 600, period = 60 }
 
 [env.production]
 name = "yoke-relay"
-vars = { DEPLOY_ACCESS_SERVICE = "yoke-relay", DEPLOY_LOGIN_ORIGIN = "https://yoke.is" }
+vars = { DEPLOY_ACCESS_SERVICE = "yoke-relay", DEPLOY_LOGIN_ORIGIN = "https://yoke.is", FAIR_USE_HOURS = "1000", FAIR_USE_BYTES = "1000000000" }
 workers_dev = false
 routes = [
   { pattern = "yoke.is/api/deploys", zone_name = "yoke.is" },

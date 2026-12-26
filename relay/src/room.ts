@@ -30,6 +30,7 @@ import {
   underLimits,
   type InviteEmailEnv,
 } from "./inviteEmail";
+import { REPORT_MS, countAwake, fairUseLimits, fairUseMail, type Awake, type FairUseEnv, type FairUseLimits } from "./fairUse";
 
 const LIBRARY_REPLY = "library-reply";
 /** One person's sealed message to one other admitted person in the project, the host included. */
@@ -218,7 +219,7 @@ interface Attachment {
   log?: "behind" | "live";
 }
 
-interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
+interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv, FairUseEnv {
   AUTH_TIMEOUT_MS?: string;
   NODES?: DurableObjectNamespace<NodeHub>;
   DEPLOY_LOGIN_ORIGIN?: string;
@@ -314,6 +315,8 @@ export class Room extends DurableObject<RoomEnv> {
   private seq: number;
   /** The room's tables are known to exist: only destroy() removes them. */
   private made = false;
+  /** Until when this room's awake time is counted already (`countAwake`). */
+  private awakeUntil = 0;
   private projectLog?: ProjectLog;
   /** A poke to the members' nodes is due once the write under way is done. */
   private poking = false;
@@ -477,6 +480,35 @@ export class Room extends DurableObject<RoomEnv> {
 
   private setMeta(k: string, v: string) {
     this.sql.exec("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", k, v);
+  }
+
+  /** Counts that this project is awake now and, once an hour while it is in use, tells its owner's
+   *  Directory. It refuses nothing, and a failure here never reaches what woke the room. */
+  private countAwake() {
+    const now = Date.now();
+    // Kept in memory too, so most events read nothing.
+    if (now < this.awakeUntil) return;
+    const limits = fairUseLimits(this.env);
+    if (!limits || this.meta("kind") !== "project") return;
+    const kept = this.meta("awake");
+    const had: Awake | null = kept ? JSON.parse(kept) : null;
+    const next = countAwake(had, now);
+    this.awakeUntil = (next ?? had!).until;
+    if (!next) return;
+    const tell = now - next.told >= REPORT_MS;
+    if (tell) next.told = now;
+    this.setMeta("awake", JSON.stringify(next));
+    if (tell) this.ctx.waitUntil(this.tellUse(next, limits).catch((e) => console.error(`fair use: ${e instanceof Error ? e.name : "error"}`)));
+  }
+
+  private async tellUse(awake: Awake, limits: FairUseLimits): Promise<void> {
+    const owner = this.meta("owner")!;
+    const to = this.sql.exec<{ email: string }>("SELECT email FROM people WHERE id = ?", owner).toArray()[0]?.email;
+    const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner));
+    const { over, ...used } = await directory.roomUse(this.meta("room")!, awake.month, awake.ms, this.sql.databaseSize, limits);
+    if (!over.length) return;
+    const sent = !!to && isEmail(to) && (await sendInviteEmail(this.env, { to, ...fairUseMail(over, used, limits) })).ok;
+    if (!sent) await directory.fairUseUnsent(over);
   }
 
   /** Called once by the Worker when it creates the room for `owner`, a member of `org`. False if the room already exists. */
@@ -1154,6 +1186,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   async fetch(request: Request): Promise<Response> {
+    this.countAwake();
     const { pathname } = new URL(request.url);
     const streamPath = /^\/streams\/([0-9a-f]{32})$/.exec(pathname);
     if (streamPath || pathname === "/streams" || pathname.startsWith("/streams/")) {
@@ -2508,6 +2541,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Closes sockets that never authenticated, whose token expired, or whose person left the org. */
   async alarm(): Promise<void> {
+    this.countAwake();
     const now = Date.now();
     const ranOut = this.exists() ? this.prune(now) : [];
     this.openLog()?.expire(now);
@@ -2582,6 +2616,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    this.countAwake();
     // Not readyState: a client's own close leaves the frames it sent before it still to be read.
     const att = ws.deserializeAttachment() as Attachment;
     if (att.closed) return;
