@@ -992,6 +992,8 @@ pub struct Threads {
     sketch_names: Mutex<HashMap<PathBuf, String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
+    /// Each project's Concierge as its activity was last read, until its replies' models are looked up.
+    leads: Mutex<HashMap<String, reply_model::Lead>>,
     /// When each project on this Mac may next have its agent activity read.
     local_activity: Mutex<HashMap<String, std::time::Instant>>,
     /// When each project whose swarm wasn't open may have its agent activity read again.
@@ -1040,6 +1042,7 @@ impl Threads {
             outbox_notes: Mutex::new(HashSet::new()),
             sketch_names: Mutex::new(HashMap::new()),
             remote_activity: Mutex::new(HashMap::new()),
+            leads: Mutex::new(HashMap::new()),
             local_activity: Mutex::new(HashMap::new()),
             closed_swarms: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),

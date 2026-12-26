@@ -264,7 +264,7 @@ it("proposes short memorable names from one pool across runtimes", () => {
 });
 
 describe("an agent's model and effort in words", () => {
-  it("names what was chosen and nothing for the runtime's own defaults", () => {
+  it("shortens the model a session log names", () => {
     expect(writtenBy("claude-opus-5-5")).toBe("Opus 5.5");
     expect(writtenBy("claude-fable-5")).toBe("Fable 5");
     expect(writtenBy("claude-haiku-4-5-20251001")).toBe("Haiku 4.5");
@@ -272,6 +272,9 @@ describe("an agent's model and effort in words", () => {
     expect(writtenBy("us.anthropic.claude-opus-5-6")).toBe("Opus 5.6");
     expect(writtenBy("gpt-6.1-sol")).toBe("Codex");
     expect(writtenBy("someone-elses-model")).toBe("someone-elses-model");
+  });
+
+  it("names what was chosen and nothing for the runtime's own defaults", () => {
     expect(modelText("opus", "high")).toBe("Opus, high effort");
     expect(modelText("sol", "xhigh")).toBe("Sol, extra high effort");
     expect(modelText("sonnet", null)).toBe("Sonnet");

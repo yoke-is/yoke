@@ -120,7 +120,7 @@ struct Report {
 }
 
 /// A failure's kind without its text, for a log line.
-fn error_kind(error: &BridgeError) -> &'static str {
+pub(super) fn error_kind(error: &BridgeError) -> &'static str {
     match error {
         BridgeError::Unreachable(_) => "unreachable",
         BridgeError::Timeout(_) => "timed out",
@@ -199,6 +199,9 @@ impl Threads {
         stopped: &dyn Fn() -> bool,
     ) {
         self.capture_activity(bridge, thread, stopped, true);
+        if !stopped() {
+            self.name_models(bridge, thread);
+        }
         // Independent of delivery and of the lock that serializes local appends.
         let key = format!("archive:{thread}");
         if stopped()
@@ -488,15 +491,9 @@ impl Threads {
                 session: a.session.clone().unwrap_or_default(),
             });
         self.ingest_activity(project, snapshot, previous, &path)?;
-        if let Some(lead) = lead.filter(|_| !stopped()) {
-            // A reply whose model can't be read only goes without its label.
-            if let Err(e) = self.note_models(bridge, project, &lead) {
-                crate::applog::write(&format!(
-                    "which model wrote {}'s replies not read: {}",
-                    project.id,
-                    error_kind(&e)
-                ));
-            }
+        if let Some(lead) = lead {
+            let mut leads = self.leads.lock().unwrap_or_else(|e| e.into_inner());
+            leads.insert(project.id.clone(), lead);
         }
         Ok(())
     }

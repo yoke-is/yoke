@@ -15,12 +15,19 @@ const AT_ONCE: usize = 20;
 /// that names message ID in something the agent itself wrote, no later than UNTIL (UTC), or an empty
 /// one. An agent's reply file carries the message's id, so that turn is the reply's. A later turn
 /// that names the message, such as one after the agent was restarted on another model, isn't.
-/// Kitchen names no log for a Codex agent, which keeps its own under its session's id. Only the
-/// end of a log is read: one can be over a gigabyte, and the reply is minutes old.
+/// Kitchen names no log for a Codex agent, which keeps its own under its session's id, in the
+/// folder of the account it runs on: the usual one, or one `kitchen.json` names. Only the end of a
+/// log is read: one can be over a gigabyte, and the reply is minutes old.
 const SCRIPT: &str = r#"LC_ALL=C; export LC_ALL
 kind=$1 log=$2 session=$3; shift 3
 if [ "$kind" = codex ]; then
-  log=$(find "${CODEX_HOME:-$HOME/.codex}/sessions" -name "*-$session.jsonl" 2>/dev/null | head -n 1)
+  log=$({
+    printf '%s\n' "$HOME/.codex"
+    grep -o '"codex_home": *"[^"]*"' "$HOME/.kitchen/kitchen.json" 2>/dev/null | sed 's/^"codex_home": *"//; s/"$//'
+    [ -z "$CODEX_HOME" ] || printf '%s\n' "$CODEX_HOME"
+  } | while IFS= read -r home; do
+    find "$home/sessions" -name "*-$session.jsonl" 2>/dev/null
+  done | head -n 1)
 fi
 [ -f "$log" ] || exit 0
 while [ $# -ge 2 ]; do
@@ -94,13 +101,28 @@ fn unnamed(events: &[Event], project: &str, after: u64) -> Vec<(String, String, 
 }
 
 impl Threads {
+    /// Looks up the models of `thread`'s recent replies, once for each read of its activity. Only
+    /// for the background read: another Mac can take a while to answer, and no reply waits on this.
+    pub(super) fn name_models(&self, bridge: &KitchenBridge, thread: &str) {
+        let lead = {
+            let mut leads = self.leads.lock().unwrap_or_else(|e| e.into_inner());
+            leads.remove(thread)
+        };
+        let Some(lead) = lead else { return };
+        let noted = (bridge.store().get_project(thread))
+            .map_err(BridgeError::from)
+            .and_then(|project| self.note_models(bridge, &project, &lead));
+        // A reply whose model can't be read only goes without its label.
+        if let Err(e) = noted {
+            crate::applog::write(&format!(
+                "which model wrote {thread}'s replies not read: {}",
+                activity::error_kind(&e)
+            ));
+        }
+    }
+
     /// Notes in `project`'s thread which model wrote each recent reply of its Concierge, `lead`.
-    pub(super) fn note_models(
-        &self,
-        bridge: &KitchenBridge,
-        project: &Project,
-        lead: &Lead,
-    ) -> Result<()> {
+    fn note_models(&self, bridge: &KitchenBridge, project: &Project, lead: &Lead) -> Result<()> {
         let codex = lead.backend == "codex";
         let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
         if !(lead.backend == "claude" || codex && lead.session.chars().all(plain))
@@ -203,8 +225,7 @@ mod tests {
         for _ in 0..2 {
             // A second read finds the models noted and adds nothing.
             t.local_read_due();
-            let polled = t.poll_with_activity(&rig.bridge, &p.id, None, &|| false);
-            assert!(polled.unwrap().errors.is_empty());
+            t.poll_every_activity(&rig.bridge, &p.id, &|| false);
         }
         let events = t.load(&p.id).unwrap();
         events
@@ -300,10 +321,58 @@ mod tests {
             answered("01ONE", at),
             answered("01TWO", at),
         ];
-        assert_eq!(
-            noted(&rig, &p, &events),
-            [("01ONE".to_string(), "gpt-6.1-sol".to_string())]
-        );
+        let sol = [("01ONE".to_string(), "gpt-6.1-sol".to_string())];
+        assert_eq!(noted(&rig, &p, &events), sol);
+
+        // The same session in the folder of a saved account.
+        let other = rig.project(LOCAL, "local", "/");
+        let account = rig.dir.path().join("an account");
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::rename(
+            rig.dir.path().join(".codex/sessions"),
+            account.join("sessions"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(rig.dir.path().join(".kitchen")).unwrap();
+        let accounts = serde_json::json!({"accounts": {"a": {"codex_home": account}}});
+        std::fs::write(
+            rig.dir.path().join(".kitchen/kitchen.json"),
+            serde_json::to_string_pretty(&accounts).unwrap(),
+        )
+        .unwrap();
+        let events = [
+            asked("01ONE", at - 20_000, &other.id, None),
+            answered("01ONE", at),
+        ];
+        assert_eq!(noted(&rig, &other, &events), sol);
+    }
+
+    #[test]
+    fn a_poll_for_replies_never_waits_for_a_models_name() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let rig = led_by(serde_json::json!({
+            "backend": "claude", "session": "s", "transcript": log.path()
+        }));
+        let p = rig.project(LOCAL, "local", "/");
+        let at = now_ms() - 60_000;
+        std::fs::write(log.path(), claude(at, OPUS, "01ONE") + "\n").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        t.append(
+            &p.id,
+            &[asked("01ONE", at, &p.id, None), answered("01ONE", at)],
+        )
+        .unwrap();
+        let models = || {
+            let events = t.load(&p.id).unwrap();
+            let named = events.iter().filter(|e| matches!(e, Event::Model { .. }));
+            named.count()
+        };
+        t.poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+            .unwrap();
+        assert_eq!(models(), 0);
+        // The background read looks it up from what that poll read.
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
+        assert_eq!(models(), 1);
     }
 
     #[test]
