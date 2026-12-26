@@ -194,10 +194,12 @@ const notYet = (r: Row) => run(r, async () => {
 const undoNotYet = (r: Row) => run(r, async () => {
   const task = await taskNow(r.ask);
   // Closed with another reason, it was someone else, though this Undo had tried.
-  if (task.status === "closed" && !(r.closing && (task.close_reason ?? "").trim() === (r.reason ?? "").trim())) {
+  const notOurs = (t: Bead) => t.status === "closed" && !(r.closing && (t.close_reason ?? "").trim() === (r.reason ?? "").trim());
+  const theirs = () => {
     r.now = "closed";
     return "Someone had already closed it.";
-  }
+  };
+  if (notOurs(task)) return theirs();
   if (task.status !== "open" && task.status !== "closed") {
     return `${task.status === "in_progress" ? "Work on the task has started again" : "The task has changed since"}, so it wasn't closed. You can close it on the Board.`;
   }
@@ -210,6 +212,7 @@ const undoNotYet = (r: Row) => run(r, async () => {
       const after = await taskNow(r.ask).catch(() => null);
       if (!after) return "Yoke can't tell whether the task was closed again. Try again: it looks at the task first.";
       if (after.status !== "closed") throw e;
+      if (notOurs(after)) return theirs();
     }
   }
   setAnswered(r.ask, false, Date.now());

@@ -281,6 +281,20 @@ it("an Undo whose close failed after the task was closed carries on", async () =
   expect(text()).toBe("The task is closed again. “Make the button blue”");
 });
 
+it("an Undo beaten by someone else's close leaves it theirs", async () => {
+  await out();
+  await writeNote("It is still green");
+  fail = (w) => {
+    if (w.kind !== "close") return null;
+    Object.assign(task, { status: "closed", close_reason: "Not needed" });
+    return refused;
+  };
+  await press("Undo");
+  expect(writes).toHaveLength(2);
+  expect(chat.tell).toHaveBeenCalledTimes(1);
+  expect(text()).toContain("Someone had already closed it.");
+});
+
 it("an Undo that was refused says so, and leaves a later close by someone else theirs", async () => {
   await out();
   await writeNote("It is still green");
