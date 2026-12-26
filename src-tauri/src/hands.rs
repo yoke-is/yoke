@@ -855,8 +855,8 @@ fn settle_answered_replies(bridge: &KitchenBridge) -> Result<()> {
 type SettledKey = (std::path::PathBuf, String, String);
 
 /// What a task's list entry and the review policy were when it was read: when it was updated, its
-/// comment count, its labels, and the policy.
-type Seen = (String, u64, Vec<String>, String);
+/// comment count, its labels and priority, and the policy.
+type Seen = (String, u64, Vec<String>, Option<i64>, String);
 
 /// A task's settled review: what it was read at, and what the review found.
 #[derive(Clone)]
@@ -878,14 +878,24 @@ fn is_log_note(text: &str) -> bool {
     LOG.is_match(text) && !ASKS.is_match(text)
 }
 
-/// What a task's review reads, and so what asks for a new one when it changes. Audit-log notes
-/// and `updated_at`, which moves with a claim or a status, leave the ask as it was.
+/// The ask and its bounded evidence context. Audit evidence is excluded from review identity,
+/// so routine notes and status or claim updates leave the ask as it was.
 fn task_candidate(detail: &crate::beads::BeadDetail) -> String {
     let comments: Vec<_> = (detail.comments.iter())
         .filter(|c| !is_log_note(&c.text))
         .collect();
     let labels: BTreeSet<_> = detail.bead.labels.iter().collect();
-    serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"labels":labels,"comments":comments}).to_string()
+    // Recent audit evidence helps judge changed facts without making routine logs new asks.
+    let evidence: Vec<_> = detail
+        .comments
+        .iter()
+        .rev()
+        .filter(|c| is_log_note(&c.text))
+        .take(3)
+        // A clipped note could omit a qualification that reverses its meaning.
+        .filter(|c| c.text.chars().count() <= 4000)
+        .collect();
+    serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"priority":detail.bead.priority,"labels":labels,"comments":comments,"evidence":evidence}).to_string()
 }
 
 /// Labelled tasks are candidates, not proof that a person must act. Their latest
@@ -995,6 +1005,7 @@ fn sync_tasks_at(
                 task.updated_at.clone()?,
                 task.comment_count?,
                 task.labels.clone(),
+                task.priority,
                 policy.clone(),
             ))
         };
@@ -1134,8 +1145,9 @@ fn sync_tasks_at(
                 incomplete = true;
                 unknown.insert(source);
             } else {
-                let urgent = reviewed.is_ok_and(|text| {
-                    text.is_some_and(|text| text.starts_with(crate::reply_review::URGENT_MARKER))
+                let urgent = reviewed.as_ref().is_ok_and(|text| {
+                    text.as_deref()
+                        .is_some_and(|text| text.starts_with(crate::reply_review::URGENT_MARKER))
                 });
                 if urgent {
                     // The reviewed text contains task comments. Only the task title goes to attention.
@@ -1156,8 +1168,7 @@ fn sync_tasks_at(
                             crate::applog::write(&format!("Reading the review of {source}: {e}"));
                             None
                         });
-                // A correction that didn't go yet keeps the task unsettled, so a later sweep
-                // reads it again and tries once more.
+                // Retry a refused handoff; a confirmed proposal leaves the source ask intact.
                 let mut again = false;
                 if let Some(replacement) = replacement {
                     let passed = crate::unblock_replacement::pass_on(
@@ -1611,7 +1622,7 @@ mod task_intake_tests {
         sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
         answer_task_review(
             &rig,
-            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement_basis":"Unblock: Open Accounts and finish browser sign-in.","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
         );
         for minute in 1..4 {
             sync_tasks_at(
@@ -1650,7 +1661,7 @@ mod task_intake_tests {
         sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
         answer_task_review(
             &rig,
-            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement_basis":"Unblock: Open Accounts and finish browser sign-in.","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
         );
         let refused = rig.dir.path().join("ticket-refused");
         fs::write(&refused, "ERR_USAGE bad\n").unwrap();
@@ -1898,6 +1909,185 @@ mod task_intake_tests {
             .count()
     }
 
+    fn rejected_correction_keeps_the_original_ask(quoted: bool) {
+        let _sweep = lock_task_sweeps();
+        let (rig, project) = sign_in_task();
+        let original = if quoted {
+            "Unblock: <!-- yoke:needs-answer -->\nThe migration is done. What you can do: sign in to the live project now."
+        } else {
+            "Unblock: The migration is done. What you can do: sign in to the live project now."
+        };
+        set_task(&rig, ("Test the live sign-in", "An invited person must test sign-in.", "today"),
+            &["needs-you"], &["Unblock: Wait for task-move, which is open.",
+                "Log: The project is live and its member admitted; task-move is open only for a second-Mac check.", original]);
+        for file in ["list.json", "bead.json"] {
+            let path = rig.dir.path().join(file);
+            let mut tasks: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            tasks[0]["priority"] = 0.into();
+            fs::write(path, tasks.to_string()).unwrap();
+        }
+        let source = format!("task/{}/yoke-human", project.id);
+        // An active handled item hides its task from Needs you. Reusing the stale wait's
+        // acknowledgement would leave neither a pending Hands item nor the original task.
+        collect(
+            &rig.bridge,
+            "stale",
+            &project.id,
+            &source,
+            Need {
+                title: "Wait for the move".into(),
+                steps: vec!["Do nothing yet.".into()],
+            },
+        )
+        .unwrap();
+        set_done(&rig.bridge, "stale", true).unwrap();
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":false,"reason":"The related task is still open.",
+            "replacement_basis":quoted.then_some(original),
+            "replacement":"Unblock: Still on staging. What you can do: nothing yet.",
+            "human_only":{"title":"Wait for the move","steps":["Do nothing yet."]}}),
+        );
+        let swept = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+        assert_eq!(
+            asks(&rig).len(),
+            usize::from(quoted),
+            "only a quoted proposal is forwarded for author verification"
+        );
+        if quoted {
+            assert!(
+                !asks(&rig)[0].1.contains("<!-- yoke:needs-answer -->"),
+                "internal attention metadata must not become tracker comment text"
+            );
+        }
+        assert_eq!(
+            swept.warnings.len(),
+            1,
+            "the marker-free P0 ask keeps urgent attention"
+        );
+        for snapshot in [
+            swept,
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap(),
+        ] {
+            assert!(
+                snapshot.items.iter().all(|i| !i.active),
+                "stale checklist items must not hide the original task row"
+            );
+            assert!(
+                snapshot.problem.is_none(),
+                "the actionable task needs no global notice"
+            );
+        }
+        assert_eq!(reviews_sent(&rig), 1);
+        let comments = fs::read_to_string(rig.dir.path().join("comments.json")).unwrap();
+        let comments: serde_json::Value = serde_json::from_str(&comments).unwrap();
+        assert_eq!(
+            comments.as_array().unwrap().last().unwrap()["text"],
+            original
+        );
+        fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
+        let closed = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(183)).unwrap();
+        assert!(closed.items.iter().all(|i| !i.active));
+        assert!(
+            closed.problem.is_none(),
+            "resolved work can leave attention"
+        );
+    }
+
+    #[test]
+    fn an_unsupported_correction_keeps_the_original_p0_ask_and_attention() {
+        rejected_correction_keeps_the_original_ask(false);
+    }
+
+    #[test]
+    fn a_quoted_proposal_keeps_the_original_p0_ask_until_its_author_corrects_it() {
+        rejected_correction_keeps_the_original_ask(true);
+    }
+
+    #[test]
+    fn audit_evidence_is_review_context_but_priority_is_part_of_the_ask() {
+        let mut detail = crate::beads::BeadDetail {
+            bead: serde_json::from_value(
+                serde_json::json!({"id":"yoke-human","title":"Test sign-in","priority":0}),
+            )
+            .unwrap(),
+            comments: vec![
+                crate::beads::Comment {
+                    author: "cook".into(),
+                    created_at: None,
+                    text: "Unblock: Sign in to the live project.".into(),
+                },
+                crate::beads::Comment {
+                    author: "cook".into(),
+                    created_at: None,
+                    text: "Log: The migration is done; a second-Mac check remains.".into(),
+                },
+            ],
+        };
+        let text = task_candidate(&detail);
+        let data: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(data["priority"], 0);
+        assert!(data["evidence"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("migration is done"));
+        let hash = crate::reply_review::key("p", "task/p/yoke-human", &text, "policy");
+        detail.comments[1].text = format!("Log: {} not live after all.", "x".repeat(4000));
+        let oversized: serde_json::Value = serde_json::from_str(&task_candidate(&detail)).unwrap();
+        assert!(oversized["evidence"].as_array().unwrap().is_empty());
+        detail.comments[1].text = "Log: Another routine update.".into();
+        assert_eq!(
+            hash,
+            crate::reply_review::key("p", "task/p/yoke-human", &task_candidate(&detail), "policy")
+        );
+        detail.bead.priority = Some(1);
+        assert_ne!(
+            hash,
+            crate::reply_review::key("p", "task/p/yoke-human", &task_candidate(&detail), "policy")
+        );
+    }
+
+    #[test]
+    fn raising_priority_reviews_an_otherwise_unchanged_ask_again() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        set_task(
+            &rig,
+            ("Sign in", "Human sign-in", "today"),
+            &["needs-you"],
+            &[ASK],
+        );
+        let now = Instant::now();
+        let sweep = |n: u64| {
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61 * n)).unwrap()
+        };
+        sweep(0);
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"Sign in","steps":["Finish sign-in."]}}),
+        );
+        sweep(1);
+        sweep(2);
+        assert_eq!(reviews_sent(&rig), 1);
+        for file in ["list.json", "bead.json"] {
+            let path = rig.dir.path().join(file);
+            let mut tasks: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            tasks[0]["priority"] = 0.into();
+            fs::write(path, tasks.to_string()).unwrap();
+        }
+        sweep(3);
+        assert_eq!(reviews_sent(&rig), 2);
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"Sign in","steps":["Finish sign-in."]}}),
+        );
+        assert_eq!(sweep(4).warnings.len(), 1);
+    }
+
     #[test]
     fn only_a_changed_ask_sends_a_reviewed_task_for_review_again() {
         let _sweep = lock_task_sweeps();
@@ -2018,7 +2208,7 @@ mod task_intake_tests {
         sweep(0);
         answer_task_review(
             &rig,
-            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":corrected}),
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement_basis":"Unblock: Open Accounts and finish browser sign-in.","replacement":corrected}),
         );
         sweep(1);
         set_task(&rig, task, &["needs-you"], &[ASK, NOTE]);
@@ -2027,6 +2217,17 @@ mod task_intake_tests {
         set_task(&rig, task, &["needs-you"], &[ASK, NOTE, corrected]);
         sweep(3);
         assert_eq!(reviews_sent(&rig), 2, "the posted correction is reviewed");
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"The corrected action is supported.",
+                "human_only":{"title":"Finish sign-in","steps":["Open Accounts and press Sign in."]}}),
+        );
+        let corrected = sweep(4);
+        assert!(corrected.problem.is_none());
+        assert!(corrected
+            .items
+            .iter()
+            .any(|item| item.active && item.need.steps == ["Open Accounts and press Sign in."]));
     }
 
     #[test]

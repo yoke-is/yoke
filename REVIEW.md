@@ -38,6 +38,8 @@ Yoke can't do it in-app.
   adds them.
 - Commands are `async`; nothing slow runs on the main thread.
 
+- An Unblock correction is a proposal for its author to verify and post only if supported. Its proposed checklist does not replace the source task while that verification is outstanding.
+
 ## Spec and design PRs
 
 A spec's chunks must be buildable in the order `bd ready` hands out their tasks.
