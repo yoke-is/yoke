@@ -7,6 +7,7 @@ declare namespace Cloudflare {
     DEPLOY_METERS: DurableObjectNamespace<import("../src/deployMeter").DeployMeter>;
     NODES: DurableObjectNamespace<import("../src/nodes").NodeHub>;
     NODE_DATA: DurableObjectNamespace<import("../src/nodeData").NodeData>;
+    COUNTS: DurableObjectNamespace<import("../src/hourCounts").HourCounts>;
     VIDEOS: R2Bucket;
     CLERK_ISSUER: string;
     CLERK_AUDIENCE: string;

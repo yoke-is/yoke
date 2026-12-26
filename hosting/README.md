@@ -54,6 +54,10 @@ The event leaves out the page's address, path and project name, the referrer, th
 
 In a minute and Cloudflare location, about 60 views from one address count, 300 of one page, and 1,000 in all; the rest go uncounted. An office behind one address shares its 60. The shared limits hold down PostHog's bill, but a few addresses can use one up, and real views there then go uncounted: treat the counts as approximate. The limits are per location, so set a spending limit in PostHog as well.
 
+## Hourly totals
+
+With `POSTHOG_HOURLY_TOKEN` set as a secret too, the dispatcher sends PostHog one `hosting_hour` event an hour: `pages` (web pages served), `refusals` (visits Yoke turned away, a paused page's included) and `errors` (answers of 500 and up, the page's own included). Page files, redirects and a page's own 'not found' are none of them. It holds nothing about a page or a visitor. `relay/README.md`, 'Hourly totals', says how they are gathered. The two secrets are apart so that each kind can go to its own PostHog project.
+
 ## Isolation, versions and cleanup
 
 Each invocation sets a CPU budget of 50 ms and 50 subrequests; operator variables can select positive values up to 1,000. The dispatcher supplies the verified tenant to the outbound Worker. The policy refuses Yoke, Clerk and Sparkle hosts, numeric destinations and local/metadata names, and does not follow redirects around the check. Bindings bypass outbound interception, so the upload API supplies no privileged user bindings: a Worker project's own code (`relay/README.md`, `POST /api/deploys/<project>`) gets only its assets binding and plain-text variables, and goes only into the namespace. [Cloudflare custom limits](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/custom-limits/), [outbound controls](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/outbound-workers/).

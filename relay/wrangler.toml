@@ -66,6 +66,8 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 #   bucket_name = "..."
 # A deploy naming a bucket that doesn't exist fails, so make it first. Unbound, the relay answers
 # every video route but a revoke with 503 videos_unavailable.
+# Hourly totals (src/hourCounts.ts): POSTHOG_HOURLY_TOKEN is a Worker secret only, the token of the PostHog
+# project they go to. Until it is set, nothing is counted or sent.
 # The join page embeds joinPage's source; esbuild's name-keeping helper doesn't exist in the browser.
 keep_names = false
 
@@ -111,6 +113,10 @@ class_name = "NodeHub"
 name = "NODE_DATA"
 class_name = "NodeData"
 
+[[durable_objects.bindings]]
+name = "COUNTS"
+class_name = "HourCounts"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room"]
@@ -134,6 +140,10 @@ new_sqlite_classes = ["NodeHub"]
 [[migrations]]
 tag = "v6-node-data"
 new_sqlite_classes = ["NodeData"]
+
+[[migrations]]
+tag = "v7-hour-counts"
+new_sqlite_classes = ["HourCounts"]
 
 # Requests per person, or per client address (an IPv6 one by its /64) (per Cloudflare location, best effort).
 [[ratelimits]]
@@ -195,6 +205,7 @@ durable_objects.bindings = [
   { name = "DEPLOY_METERS", class_name = "DeployMeter" },
   { name = "NODES", class_name = "NodeHub" },
   { name = "NODE_DATA", class_name = "NodeData" },
+  { name = "COUNTS", class_name = "HourCounts" },
 ]
 ratelimits = [
   { name = "ROOMS_RL", namespace_id = "1003", simple = { limit = 10, period = 60 } },

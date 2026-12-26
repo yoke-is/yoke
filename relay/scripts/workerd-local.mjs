@@ -62,7 +62,7 @@ export async function localServer() {
 
   const text = JSON.stringify;
   const files = (await readdir(join(dir, "bundle"))).filter((f) => !/\.map$|^README|^index\.js$/.test(f));
-  const classes = { ROOMS: "Room", CREDITS: "CreditAccount", DIRECTORY: "Directory", MAILBOX: "Mailbox", DEPLOY_METERS: "DeployMeter", NODES: "NodeHub", NODE_DATA: "NodeData" };
+  const classes = { ROOMS: "Room", CREDITS: "CreditAccount", DIRECTORY: "Directory", MAILBOX: "Mailbox", DEPLOY_METERS: "DeployMeter", NODES: "NodeHub", NODE_DATA: "NodeData", COUNTS: "HourCounts" };
   await mkdir(join(dir, "data"));
   await writeFile(join(dir, "config.capnp"), `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (

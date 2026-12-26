@@ -13,6 +13,7 @@ import type { NodeHub } from "./nodes";
 import { cleanName, hostsName, personName } from "./text";
 import { domainAt, invitedAt } from "./projects";
 import { DOMAINS_MAX, sharingDomain } from "./emailDomain";
+import { countRoom, countsHours, type HourEnv } from "./hourCounts";
 import { webAppForRelay } from "./join";
 import { changeStream, createStream, endAllStreams, endStream, listStreams, type StreamAnswer } from "./streams";
 import { VIDEO_LINKS_TABLE, VIDEO_MAX, VideoLinks, chunkCount, chunkSize } from "./videoLinks";
@@ -220,7 +221,7 @@ interface Attachment {
   log?: "behind" | "live";
 }
 
-interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
+interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv, HourEnv {
   AUTH_TIMEOUT_MS?: string;
   NODES?: DurableObjectNamespace<NodeHub>;
   DEPLOY_LOGIN_ORIGIN?: string;
@@ -326,6 +327,8 @@ export class Room extends DurableObject<RoomEnv> {
   private passing = new Map<string, { person: Person; asked: string | undefined; checked: number }>();
   /** Whose request to join is being noted (`noteAsked`): another of theirs waits, as it may be dropped. */
   private noting = new Map<string, Promise<boolean>>();
+  /** The hour this room last counted itself as in use (`countInUse`). */
+  private countedHour = "";
   /** A poke to the members' nodes is due once the write under way is done. */
   private poking = false;
   /** The deletion under way, if any: no project may finish moving here meanwhile. */
@@ -2541,6 +2544,7 @@ export class Room extends DurableObject<RoomEnv> {
       ws.serializeAttachment(att);
       this.hello(ws, att);
       this.replay(ws, att);
+      this.countInUse(true);
     }
     this.noteRole(member, had);
     return new Response(null, { status: 204 });
@@ -2727,6 +2731,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (att.role === "host" && !this.meta("host_seen")) this.setMeta("host_seen", "1");
       this.hello(ws, att);
       this.replay(ws, att);
+      this.countInUse(true);
       await this.schedule();
       if (!owner) await this.listFor(token.user);
       return;
@@ -2804,6 +2809,7 @@ export class Room extends DurableObject<RoomEnv> {
     // Forward as ordinary, unstored presence so older guests can still read their own replies.
     const frame: Frame = { v: 1, from: att.member!, ...(device && { device }), type: type === LIBRARY_REPLY ? "presence" : type, body: msg.body, ...(typeof to === "string" && { to }) };
     this.forward(frame, ws);
+    if (att.admitted) this.countInUse();
     // A host's `notify` is the one thing that wakes the owner's phone (the relay only lets the host send
     // it); only a control room can hold devices.
     if (type === "notify") this.ctx.waitUntil(this.push(frame.seq!));
@@ -2869,11 +2875,35 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   async webSocketClose(ws: WebSocket, code: number): Promise<void> {
+    const { member, closed } = ws.deserializeAttachment() as Attachment;
     try {
       ws.close(code === 1005 ? 1000 : code, "bye");
     } catch {
       // Already closed.
     }
+    if (member || closed) this.countInUse(true);
+  }
+
+  /** Counts a project's room as in use this hour, with how many people are connected: at the hour's
+   *  first frame, and each time someone comes or goes (`changed`). Nothing waits for it. */
+  private countInUse(changed = false) {
+    if (!countsHours(this.env)) return;
+    const hour = String(Math.floor(Date.now() / 3_600_000));
+    if (!changed && this.countedHour === hour) return;
+    if (!this.exists() || this.meta("kind") !== "project") return;
+    // Kept, as a room forgets the field above each time it hibernates.
+    const counted = this.meta("counted_hour") === hour;
+    if (counted) this.countedHour = hour;
+    if (counted && !changed) return;
+    const people = new Set<string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment;
+      if (ws.readyState === WebSocket.OPEN && att.member && att.admitted) people.add(att.member);
+    }
+    // Someone who never got in doesn't make a room count.
+    if (!counted && !people.size) return;
+    if (!counted) this.setMeta("counted_hour", hour);
+    this.ctx.waitUntil(countRoom(this.env, this.ctx.id.toString(), people.size));
   }
 }
 
