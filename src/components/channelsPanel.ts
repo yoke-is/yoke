@@ -642,7 +642,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   plus.title = "Add a channel";
   plus.setAttribute("aria-label", "Add a channel");
   plus.setAttribute("aria-expanded", String(open));
-  return h("nav", { class: "channels", "aria-label": "Channels" },
+  const nav = h("nav", { class: "channels", "aria-label": "Channels" },
     threadsRow(p.id, listed, unreadThreads),
     dmSection(p.id),
     h("div", { class: "channels-head" }, h("span", {}, "Channels"), invited ? null : plus),
@@ -650,6 +650,18 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     form,
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
   );
+  nav.addEventListener("wheel", turnSideways, { passive: false });
+  return nav;
+}
+
+/** On one line the list scrolls only sideways and shows no scrollbar, so a mouse whose wheel only
+ *  turns up and down moves it along. At either end the wheel is left alone. */
+export function turnSideways(e: WheelEvent) {
+  const list = e.currentTarget as HTMLElement;
+  if (e.deltaX || !e.deltaY || e.ctrlKey || list.scrollWidth <= list.clientWidth || list.scrollHeight > list.clientHeight + 1) return;
+  const from = list.scrollLeft;
+  list.scrollLeft += e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1);
+  if (list.scrollLeft !== from) e.preventDefault();
 }
 
 /** Above everything, the way to the threads the person is in, in every channel. */
