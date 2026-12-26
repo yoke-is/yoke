@@ -7,7 +7,7 @@ import { provideHelpOffer } from "./help";
 import { provideSupportMention } from "./supportTeam";
 import { plainSentence } from "./logic";
 import { SOON } from "./renderSoon";
-import { founderOf, mergePage, unreadSupport, type SupportConversation, type SupportInboxItem, type SupportMember, type SupportPage } from "./supportDmLogic";
+import { blockedPeople, founderOf, mergePage, unreadSupport, type BlockedPerson, type SupportConversation, type SupportInboxItem, type SupportMember, type SupportPage } from "./supportDmLogic";
 
 const POLL_MS = 30_000;
 const READ_KEY = "yoke.support-dm.read";
@@ -96,6 +96,13 @@ export function openConversation(): SupportConversation | null {
 export function unreadSupportMessages(): SupportInboxItem[] {
   sameAccount();
   return unreadSupport(conversations, reads());
+}
+
+/** The people this member of the group blocked; no one once they have left it, though what was read
+ *  before is still in memory. */
+export function blockedSupport(): BlockedPerson[] {
+  sameAccount();
+  return member ? blockedPeople(conversations) : [];
 }
 
 /** Mark conversation `id` read up to its newest message. */

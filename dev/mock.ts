@@ -229,7 +229,8 @@
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
 //                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
-//   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
+//   supportdm[=blocked] one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
+//                       (blocked: you're on the team and blocked two people, one with no messages kept)
 //   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
 //   streamelsewhere     a live stream is on a server this Yoke doesn't use: Stop only forgets it
 //   syncfail            GitHub sync on the Board stops with bd's reason (a missing token)
@@ -342,10 +343,24 @@ function supportAsked(a: Record<string, unknown> | undefined) {
 /** Messages with the Yoke team (support_dm_*): DROdio is the first member. */
 const mockSupport: {
   ids: number;
+  /** Your handle while you're on the team. */
+  member: string | null;
   members: { handle: string; name: string }[];
-  conversations: { id: number; as: "user" | "member"; with: { handle?: string; name: string }; messages: { id: number; from: "me" | "them"; body: string; created_at: string }[] }[];
-} = { ids: 0, members: [{ handle: "cs_00000000000000d1", name: "DROdio" }], conversations: [] };
-if (params.has("supportdm")) {
+  conversations: { id: number; as: "user" | "member"; with: { handle?: string; name: string }; blocked?: boolean; messages: { id: number; from: "me" | "them"; body: string; created_at: string }[] }[];
+} = { ids: 0, member: null, members: [{ handle: "cs_00000000000000d1", name: "DROdio" }], conversations: [] };
+if (params.get("supportdm") === "blocked") {
+  mockSupport.ids = 1;
+  mockSupport.member = mockSupport.members[0].handle;
+  // window.__leaveSupportTeam(): you're taken off the team, so yoke.is lists none of its conversations.
+  (window as unknown as { __leaveSupportTeam: () => void }).__leaveSupportTeam = () => {
+    mockSupport.member = null;
+    mockSupport.conversations = mockSupport.conversations.filter((c) => c.as !== "member");
+  };
+  mockSupport.conversations.push(
+    { id: 1, as: "member", with: { name: "Bob Reyes" }, blocked: true, messages: [{ id: 1, from: "them", body: "Buy my course on agents!", created_at: new Date(Date.now() - 3600e3).toISOString() }] },
+    { id: 2, as: "member", with: { name: "Eve Larsen" }, blocked: true, messages: [] },
+  );
+} else if (params.has("supportdm")) {
   mockSupport.ids = 2;
   mockSupport.conversations.push({ id: 1, as: "user", with: mockSupport.members[0], messages: [
     { id: 1, from: "me", body: "Hey @DROdio, I wanted to share this with you: the Board feels great.", created_at: new Date(Date.now() - 3600e3).toISOString() },
@@ -2940,9 +2955,9 @@ mockIPC(async (cmd, args) => {
       const after = Number(a?.after ?? 0);
       const conversations = mockSupport.conversations
         .map((c) => ({ ...c, messages: c.messages.filter((m) => m.id > after) }))
-        .filter((c) => c.messages.length);
+        .filter((c) => c.messages.length || (after === 0 && c.blocked));
       const last = Math.max(after, ...conversations.flatMap((c) => c.messages.map((m) => m.id)));
-      return { ok: true, member: null, conversations, last, next: null };
+      return { ok: true, member: mockSupport.member, conversations, last, next: null };
     }
     case "support_dm_send": {
       supportAsked(a);
@@ -2961,6 +2976,7 @@ mockIPC(async (cmd, args) => {
     }
     case "support_dm_block":
       supportAsked(a);
+      for (const c of mockSupport.conversations) if (c.id === Number(a?.conversation)) c.blocked = Boolean(a?.on);
       return { ok: true, blocked: Boolean(a?.on) };
     case "dm_conversations":
     case "dm_conversation":

@@ -198,6 +198,15 @@ describe("the Yoke team panel", () => {
     expect(s.unreadSupportMessages()).toEqual([]);
   });
 
+  it("says a blocked person's messages are no longer kept once yoke.is deleted them, not that there were none", async () => {
+    const { s, panel } = await load();
+    app.call.mockResolvedValueOnce(page([{ id: 6, as: "member", with: { name: "Eve" }, blocked: true, messages: [] }], "cs_00000000000000aa"));
+    await s.refreshSupport();
+    s.openSupportConversation(6);
+    expect(panel().querySelector(".support-dm-lines")!.textContent).toBe("yoke.is no longer keeps your messages with Eve.");
+    expect(panel().querySelector(".support-dm-block")!.textContent).toBe("Unblock");
+  });
+
   it("says plainly that yoke.is can read the conversation", async () => {
     const { s, panel } = await load();
     app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
