@@ -1,5 +1,5 @@
 use super::*;
-use crate::device::{Accepted, Body, Claim, MemberView, Refusal, Statement};
+use crate::device::{Accepted, Body, Claim, Confirmation, MemberView, Refusal, Statement};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
@@ -493,4 +493,280 @@ fn a_statement_delivered_twice_in_one_change_is_countersigned_once_and_only_afte
     assert_eq!(h.try_again(&host, &n, disk.save(&kc)).unwrap().len(), 1);
     // Recorded now: asked for twice in one change, it still goes once.
     assert_eq!(twice(&mut h).released.len(), 1);
+}
+
+#[test]
+fn a_device_revoked_while_its_addition_waits_is_never_countersigned() {
+    let (kc, disk, host, a, b) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    kc.no_write.store(true, SeqCst);
+    admit(&mut h, &host, &n, &disk, &kc, &b);
+    let gone = h
+        .change(&host, &n, disk.save(&kc), 0, |h, host| {
+            h.host_revoke(host, ANN, &b.id(), vec![], 6).unwrap()
+        })
+        .unwrap();
+    assert_eq!(gone.released.len(), 1, "the revocation");
+    assert!(h.waiting().is_empty() && disk.load().waiting().is_empty());
+    kc.no_write.store(false, SeqCst);
+    assert_eq!(h.try_again(&host, &n, disk.save(&kc)).unwrap(), []);
+    // Nor when one change does both.
+    let c = DeviceKey::random();
+    let both = h
+        .change(&host, &n, disk.save(&kc), 0, |h, host| {
+            h.admit_device(host, ANN, c.public(), "Ann's iMac", 7)
+                .unwrap();
+            h.host_revoke(host, ANN, &c.id(), vec![], 8).unwrap();
+        })
+        .unwrap();
+    assert!(both.released.iter().all(|c| c.body.added().is_none()));
+    assert_eq!(both.released.len(), 1);
+}
+
+#[test]
+fn a_change_that_takes_a_statement_and_removes_its_member_countersigns_nothing() {
+    let (kc, disk, host, a) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    // A statement it takes for the first time, and one it countersigned before.
+    for before in [false, true] {
+        let mut h = HostChains::new(ROOM);
+        admit(&mut h, &host, &n, &disk, &kc, &a);
+        let s = adds(&h, &a, &DeviceKey::random());
+        if before {
+            take(&mut h, &host, &n, &disk, &kc, &s);
+        }
+        let gone = h
+            .change(&host, &n, disk.save(&kc), 0, |h, host| {
+                h.accept(host, s).unwrap();
+                h.remove_member(ANN);
+            })
+            .unwrap();
+        assert_eq!(gone.released, [], "taken before: {before}");
+        assert!(h.waiting().is_empty());
+    }
+}
+
+#[test]
+fn a_device_whose_readmission_waits_still_goes_with_the_one_that_added_it() {
+    let (kc, disk, host, a, b) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    for waits in [true, false] {
+        let mut h = HostChains::new(ROOM);
+        kc.no_write.store(false, SeqCst);
+        admit(&mut h, &host, &n, &disk, &kc, &a);
+        let s = adds(&h, &a, &b);
+        take(&mut h, &host, &n, &disk, &kc, &s);
+        kc.no_write.store(waits, SeqCst);
+        admit(&mut h, &host, &n, &disk, &kc, &b);
+        h.change(&host, &n, disk.save(&kc), 0, |h, host| {
+            h.host_revoke(host, ANN, &a.id(), vec![], 6).unwrap()
+        })
+        .unwrap();
+        let left: Vec<_> = (h.trusted_devices().into_iter())
+            .map(|(_, d)| d.id())
+            .collect();
+        // Once the host's own admission of b counts, b no longer rests on a.
+        let stays = if waits { vec![] } else { vec![b.id()] };
+        assert_eq!(left, stays, "waits: {waits}");
+    }
+}
+
+#[test]
+fn a_revoked_device_whose_readmission_waits_still_leads_to_those_it_added() {
+    let (kc, disk, host, a, b, c) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    for (by, new) in [(&a, &b), (&b, &c)] {
+        let s = adds(&h, by, new);
+        take(&mut h, &host, &n, &disk, &kc, &s);
+    }
+    let revoke = |h: &mut HostChains, d: &DeviceKey, keep: Vec<String>| {
+        h.change(&host, &n, disk.save(&kc), 0, |h, host| {
+            h.host_revoke(host, ANN, &d.id(), keep, 6).unwrap()
+        })
+        .unwrap();
+    };
+    revoke(&mut h, &b, vec![c.id()]);
+    kc.no_write.store(true, SeqCst);
+    admit(&mut h, &host, &n, &disk, &kc, &b);
+    // a added b, which added c: all three go, and so does b's readmission.
+    revoke(&mut h, &a, vec![]);
+    assert!(h.trusted_devices().is_empty());
+    assert!(h.waiting().is_empty());
+}
+
+#[test]
+fn the_hosts_own_revocation_is_countersigned_again_when_the_first_was_lost() {
+    let (kc, disk, host, a, b) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    let first = admit(&mut h, &host, &n, &disk, &kc, &a).released;
+    let s = adds(&h, &a, &b);
+    let added = take(&mut h, &host, &n, &disk, &kc, &s).released;
+    let revoke = |h: &mut HostChains, keep: Vec<String>| {
+        h.change(&host, &n, disk.save(&kc), 0, |h, host| {
+            h.host_revoke(host, ANN, &a.id(), keep, 6)
+        })
+        .unwrap()
+    };
+    let lost = revoke(&mut h, vec![b.id()]).released;
+    let again = revoke(&mut h, vec![b.id()]).released;
+    assert_eq!(again, lost);
+    let mut v = MemberView::pin(ROOM, ANN, h.chain_of(ANN).unwrap(), &host.public().sign);
+    for c in first.iter().chain(&added).chain(&again) {
+        v.apply(c).unwrap();
+    }
+    assert!(!v.trusts(&a.id()) && v.trusts(&b.id()));
+    // It revokes no more than it did: asked to take b out too, it says no.
+    let more = revoke(&mut h, vec![]);
+    assert_eq!(more.value, Err(Refusal::UnknownTarget));
+    assert_eq!(more.released, []);
+}
+
+#[test]
+fn a_new_generations_addition_isnt_taken_for_one_that_waited_under_the_same_number() {
+    let (kc, disk, host) = (Kc::default(), Disk::default(), DeviceKey::random());
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    kc.no_write.store(true, SeqCst);
+    // Each admission takes two numbers, so these wait as 2 and 4, and are 1 and 2 after.
+    for d in [DeviceKey::random(), DeviceKey::random()] {
+        admit(&mut h, &host, &n, &disk, &kc, &d);
+    }
+    assert!(h.trusted_devices().is_empty());
+    let numbers: Vec<_> = (h.rekey(&DeviceKey::random()).iter())
+        .map(|c| c.body.number)
+        .collect();
+    assert_eq!(numbers, [1, 2]);
+    assert_eq!(h.trusted_devices().len(), 2);
+}
+
+#[test]
+fn a_lost_revocation_still_stands_while_the_readmission_waits() {
+    let (kc, disk, host, a, b) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    let s = adds(&h, &a, &b);
+    take(&mut h, &host, &n, &disk, &kc, &s);
+    // b revokes itself, the countersignature is lost, and the host lets b back in.
+    let gone = Statement::sign(
+        &b,
+        Body {
+            room: ROOM.into(),
+            member: ANN.into(),
+            chain: h.chain_of(ANN).unwrap().into(),
+            claim: Claim::Revoke {
+                target: b.id(),
+                keep: vec![],
+                listed: vec![],
+                at: 6,
+            },
+        },
+    );
+    let lost = take(&mut h, &host, &n, &disk, &kc, &gone).released;
+    kc.no_write.store(true, SeqCst);
+    admit(&mut h, &host, &n, &disk, &kc, &b);
+    let again = take(&mut h, &host, &n, &disk, &kc, &gone);
+    assert_eq!(again.released, lost);
+    assert_eq!(h.waiting().len(), 1, "b's readmission still waits");
+    // Recorded, it ends that revocation.
+    kc.no_write.store(false, SeqCst);
+    h.try_again(&host, &n, disk.save(&kc)).unwrap();
+    let late = take(&mut h, &host, &n, &disk, &kc, &gone);
+    assert_eq!(late.value, Err(Refusal::Settled));
+}
+
+#[test]
+fn a_lost_revocation_undoes_no_readmission_that_waits() {
+    let (kc, disk, host, a, b, c) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    for (by, new) in [(&a, &b), (&b, &c)] {
+        let s = adds(&h, by, new);
+        take(&mut h, &host, &n, &disk, &kc, &s);
+    }
+    let gone = Statement::sign(
+        &a,
+        Body {
+            room: ROOM.into(),
+            member: ANN.into(),
+            chain: h.chain_of(ANN).unwrap().into(),
+            claim: Claim::Revoke {
+                target: b.id(),
+                keep: vec![],
+                listed: vec![c.id()],
+                at: 6,
+            },
+        },
+    );
+    // The host confirms it: both are out, and that is lost. c is let back in, and b's readmission
+    // waits.
+    take(&mut h, &host, &n, &disk, &kc, &gone);
+    h.change(&host, &n, disk.save(&kc), 0, |h, host| {
+        h.countersign_revocation(host, &gone, Some(Confirmation::default()))
+            .unwrap()
+    })
+    .unwrap();
+    assert_eq!(h.trusted_devices().len(), 1);
+    admit(&mut h, &host, &n, &disk, &kc, &c);
+    kc.no_write.store(true, SeqCst);
+    admit(&mut h, &host, &n, &disk, &kc, &b);
+    take(&mut h, &host, &n, &disk, &kc, &gone);
+    kc.no_write.store(false, SeqCst);
+    h.try_again(&host, &n, disk.save(&kc)).unwrap();
+    let mut trusted: Vec<_> = (h.trusted_devices().into_iter())
+        .map(|(_, d)| d.id())
+        .collect();
+    trusted.sort();
+    let mut all = vec![a.id(), b.id(), c.id()];
+    all.sort();
+    assert_eq!(trusted, all);
 }
