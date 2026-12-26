@@ -328,7 +328,11 @@ export function codeRanges(text: string, depth = 0): CodeRange[] {
     } else if (!line.trim()) {
       flush();
     } else {
+      // The message draws each heading and list item by itself, so no code runs from one into another.
+      const heading = HEADING.test(line);
+      if (heading || listItem(line)) flush();
       para = { start: para?.start ?? start, end };
+      if (heading) flush();
     }
     start = end + 1;
   }

@@ -87,6 +87,9 @@ describe("parseMarkdown blocks", () => {
     expect(previewWords("``a `*b*` c`` *d*")).toBe("a `*b*` c d");
     expect(previewWords("## Try\n```sh\n# list *all* files\n> out.txt\n```\n# Done")).toBe("Try\n```sh\n# list *all* files\n> out.txt\n```\nDone");
     expect(previewWords("> ~~~\n> # a *b*\n> ~~~\n> **c**")).toBe("~~~\n# a *b*\n~~~\nc");
+    // A lone backtick in one list item or heading doesn't pair with the next one's code.
+    expect(previewWords("- press ` to open\n- run `*.ts *.rs`\n- **Then** `go`")).toBe("- press ` to open\n- run *.ts *.rs\n- Then go");
+    expect(previewWords("# The ` key\nrun `*.ts *.rs`")).toBe("The ` key\nrun *.ts *.rs");
     // The character that stands in for code while the marks go, typed by a person.
     expect(previewWords("\ue000 `*x*` \ue000 *y*")).toBe("\ue000 *x* \ue000 y");
   });
