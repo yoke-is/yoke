@@ -1422,9 +1422,10 @@ export class Room extends DurableObject<RoomEnv> {
         if (e instanceof ClerkUnavailable) return;
         throw e;
       }
-      // Taken out while Clerk was being asked: what remains of them is for that to settle.
-      if (!this.sql.exec("SELECT 1 FROM members WHERE id = ? AND admitted = 1", member).toArray().length) return;
     }
+    // Taken out while their join was finishing: that ended the invites from before, so one waiting
+    // now was sent since.
+    if (!this.sql.exec("SELECT 1 FROM members WHERE id = ? AND admitted = 1", member).toArray().length) return;
     await this.unnote(this.endInvitesAt(addresses));
   }
 
