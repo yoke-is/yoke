@@ -1087,7 +1087,7 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     // Yoke's setup message and the Concierge's handoff to Plow go as the host's, but answer nothing.
-    if (yokesOwn(e)) continue;
+    if (yokeSentAsHost(e)) continue;
     // Only the host's word lets paused agents go on, whoever is looking ([`agentsPaused`]).
     if (hostSpoke(e)) hostWrote = true;
     // The host's own post into the agents' thread is the host writing, to the agent it went to.
@@ -1340,24 +1340,20 @@ function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): str
  *  in src-tauri/src/chat/agent.rs). */
 const isPauseNote = (e: ChatEvent): boolean => e.type === "posted" && /^agent-thread-paused-[0-9a-f]{16}\.md$/.test(e.file);
 
-/** A line Yoke sent under the host's name ([`yokeSentAsHost`]), and not the host's own to people, which
- *  is saved as unwatched too. */
-const yokesOwn = (e: ChatEvent): boolean => yokeSentAsHost(e) && !toPeople(e);
-
 /** Whether `e` is the host's own word, which lets paused agents go on: `person_spoke` in
  *  src-tauri/src/chat/agent.rs, which decides it. Yoke's setup messages, its handoffs to Plow for the
  *  Concierge and guests' messages don't. */
 function hostSpoke(e: ChatEvent): boolean {
   if (e.type === "agent_chat") return !!e.from.person && !e.reply_to;
-  if (yokesOwn(e) || (e.type !== "sent" && e.type !== "steered" && !(e.type === "bot" && e.role === "me"))) return false;
+  if (yokeSentAsHost(e) || (e.type !== "sent" && e.type !== "steered" && !(e.type === "bot" && e.role === "me"))) return false;
   return (e.author ?? HOST).role === "host";
 }
 
 /** Whether `e` is a line Yoke sent under the host's name that the host didn't write: an unwatched
  *  setup message (src/components/keepImproving.ts) or the Concierge's handoff to a Plow chat
  *  (`plow-outbox-` in PLOW_HANDOFF in src-tauri/src/audit.rs). */
-function yokeSentAsHost(e: ChatEvent): boolean {
-  return (e.type === "sent" && !!e.unwatched) || (e.type === "bot" && e.role === "me" && e.id.startsWith("plow-outbox-"));
+export function yokeSentAsHost(e: ChatEvent): boolean {
+  return (e.type === "sent" && !!e.unwatched && !toPeople(e)) || (e.type === "bot" && e.role === "me" && e.id.startsWith("plow-outbox-"));
 }
 
 /** Whether Yoke holds the project's agents' thread: its note is in the chat, and the host hasn't

@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 import written from "../test-fixtures/written-mentions.json";
-import { authoredMentions, oldestWaiting, queuedBehind, turns, type Author } from "./thread";
+import { authoredMentions, oldestWaiting, queuedBehind, turns, yokeSentAsHost, type Author, type ChatEvent } from "./thread";
 
 describe("messages to people", () => {
   const dana = (more = {}) => turns([{ type: "sent", id: "m1", at: 0, text: "@Dana hi", to: "Y", label: "AD", unwatched: true, ...more }])[0];
   const guest: Author = { id: "g", name: "Lee", role: "guest" };
+  it("are the host's own, unlike the setup message Yoke sends in their name", () => {
+    const sent = (text: string, more = {}) => ({ type: "sent", id: "m1", at: 0, text, to: "Y", label: "AD", unwatched: true, ...more }) as ChatEvent;
+    expect(yokeSentAsHost(sent("@Dana hi"))).toBe(false);
+    expect(yokeSentAsHost(sent("Keep improving is on."))).toBe(true);
+  });
+
   it("are the ones Yoke saves unwatched that a person wrote", () => {
     expect(dana().toPeople).toBe(true);
     expect(dana({ author: guest }).toPeople).toBe(true);
