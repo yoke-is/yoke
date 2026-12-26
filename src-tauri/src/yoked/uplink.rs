@@ -162,7 +162,7 @@ impl Follow {
     }
 }
 
-pub(super) fn valid_project(p: &str) -> bool {
+fn valid_project(p: &str) -> bool {
     p.len() == 32
         && p.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -571,9 +571,9 @@ fn follow_loop(
     // The lock is held only to read or change what is followed: socket writes and the disk's
     // syncs happen outside it, so a stalled server or a slow disk never holds up Stop or status.
     let mut attached: BTreeMap<String, bool> = BTreeMap::new();
-    // The projects this connection attached and the server hasn't ended. The server doesn't answer
-    // a detach, so events of one unfollowed since can still come. They are kept: one left out
-    // would be missing for good if the project is followed again and a later one is kept.
+    // Every project this connection attached: even a server detach may answer an older attach
+    // after a refollow. Keep events still on their way, or keeping a later one after another
+    // follow would leave a permanent gap.
     let mut sent: BTreeSet<String> = BTreeSet::new();
     // The first attach goes through the loop's refollow like every later one, so a project
     // still waiting out an unread backoff isn't attached at once.
@@ -700,7 +700,6 @@ fn follow_loop(
             // Only for a project this connection has attached: a late answer to the node's own
             // detach doesn't undo a follow made since.
             "detached" if attached.remove(&project).is_some() => {
-                sent.remove(&project);
                 unread.forget(&project);
                 let mut s = shared.lock();
                 s.follow.projects.remove(&project);
