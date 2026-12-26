@@ -424,20 +424,28 @@ impl Library {
         Self::of(store.dir(), project)?.add_item(new, by, now, None, &still)
     }
 
-    /// `add_for`, for what the window keeps on this Mac: `message` is the chat row it came from,
-    /// when it came from one. One that not everyone in the project may read isn't kept.
+    /// `add_for`, for what the window keeps on this Mac. What came `from` somewhere not everyone in
+    /// the project may read isn't kept.
     pub fn add_here(
         store: &Store,
         threads: &crate::chat::Threads,
         project: &str,
-        message: Option<&str>,
+        from: &Origin,
         new: NewItem,
         by: &str,
         now: u64,
     ) -> io::Result<Item> {
-        if let Some(message) = message {
+        if let Some(message) = &from.message {
             let events = threads.load(project)?;
             Self::for_everyone(store, project, &events, message)?;
+        }
+        if let Some(drawn) = &from.drawn {
+            let failed = |e: crate::bridge::BridgeError| io::Error::other(e.to_string());
+            let view = crate::channels::view(store.dir(), project).map_err(failed)?;
+            let had = crate::channels::had_private(store.dir(), project).map_err(failed)?;
+            if drawn.in_private(&view, had) {
+                return Err(invalid(PRIVATE_SKETCH));
+            }
         }
         Self::add_for(store, project, new, by, now)
     }
@@ -1618,6 +1626,19 @@ const PRIVATE: &str = "Only you see this message, so it can't be kept in the Lib
 pub const PRIVATE_CHANNEL: &str =
     "This message was written in a private channel, and everyone in the project sees the Library.";
 
+/// Why a sketch that may be a private channel's isn't kept.
+pub const PRIVATE_SKETCH: &str =
+    "This sketch may be from a private channel, and everyone in the project sees the Library.";
+
+/// Where something the window keeps came from.
+#[derive(Clone, Debug, Default)]
+pub struct Origin {
+    /// The chat row its words came from, or whose picture or sketch it started from.
+    pub message: Option<String>,
+    /// For a sketch, where it was drawn.
+    pub drawn: Option<crate::channels::Drawn>,
+}
+
 /// Whether `path` is one of the files message `msg` lists under "Attached:" (the list the
 /// composer writes), in a message the host sent. Anyone else's message can name any path on the
 /// host's Mac, and what's kept may be opened by the room's guests.
@@ -2130,6 +2151,65 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_of_a_sketch_from_a_private_channel_is_never_kept() {
+        use crate::chat::Threads;
+        let rig = crate::bridge::tests::Rig::with_status("{}");
+        let store = rig.bridge.store();
+        let p = rig.project("local", "chef", "/");
+        let threads = Threads::new(store.dir());
+        // As the window sends it.
+        let keep = |message: Option<&str>, drawn: serde_json::Value| {
+            let picture = NewItem {
+                kind: Some(Kind::File),
+                title: "Map.png".into(),
+                mime: "image/png".into(),
+                data: Some(b64(b"png")),
+                ..Default::default()
+            };
+            let from = Origin {
+                message: message.map(str::to_string),
+                drawn: Some(serde_json::from_value(drawn).unwrap()),
+            };
+            Library::add_here(store, &threads, &p.id, &from, picture, "AD", 5)
+                .map(|item| item.title)
+                .map_err(|e| e.to_string())
+        };
+        let at = |channel: &str| serde_json::json!({ "channel": channel });
+        let nowhere = || serde_json::json!({ "channel": null });
+        let kept = Ok("Map.png".to_string());
+        // Until the project has a private channel, one nobody can place is kept.
+        assert_eq!(keep(None, nowhere()), kept);
+
+        let add = |name: &str, people| {
+            crate::channels::add(store.dir(), &p.id, name, None, people, "Ana")
+                .unwrap()
+                .0
+                .id
+        };
+        let private = add("Plans", Some(vec!["m1".into()]));
+        let open = add("Launch", None);
+        crate::channels::place(store.dir(), &p.id, "old", &private).unwrap();
+        let file = store.dir().join("threads").join(format!("{}.jsonl", p.id));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let line = serde_json::json!({"type": "sent", "id": "old", "at": 1, "to": p.id, "label": "sous", "text": "Look"});
+        fs::write(&file, format!("{line}\n")).unwrap();
+        let said = "This sketch may be from a private channel, and everyone in the project sees the Library.";
+        for drawn in [at(&private), at("gone"), nowhere()] {
+            assert_eq!(keep(None, drawn.clone()), Err(said.into()), "{drawn}");
+        }
+        assert_eq!(keep(None, at(&open)), kept);
+        assert_eq!(keep(None, at("general")), kept);
+
+        // Opened to everyone: a new sketch there is kept, one started from what was written before
+        // isn't, nor is one nobody can place.
+        crate::channels::set_people(store.dir(), &p.id, &private, None, "Ana").unwrap();
+        assert_eq!(keep(None, at(&private)), kept);
+        let written = "This message was written in a private channel, and everyone in the project sees the Library.";
+        assert_eq!(keep(Some("old#0"), at(&private)), Err(written.into()));
+        assert_eq!(keep(None, nowhere()), Err(said.into()));
+    }
+
+    #[test]
     fn a_message_in_a_private_channel_is_never_kept_nor_is_its_file() {
         use crate::chat::Threads;
         let rig = crate::bridge::tests::Rig::with_status("{}");
@@ -2177,7 +2257,11 @@ mod tests {
                 text: Some("Look".into()),
                 ..Default::default()
             };
-            Library::add_here(store, &threads, &p.id, Some(id), words, "AD", 5)
+            let from = Origin {
+                message: Some(id.into()),
+                drawn: None,
+            };
+            Library::add_here(store, &threads, &p.id, &from, words, "AD", 5)
                 .map_err(|e| e.to_string())
         };
         let attach = |id: &str| {
@@ -2255,7 +2339,11 @@ mod tests {
                 text: Some("Thanks".into()),
                 ..Default::default()
             };
-            Library::add_here(store, &threads, &p.id, message, words, "AD", 5)
+            let from = Origin {
+                message: message.map(str::to_string),
+                drawn: None,
+            };
+            Library::add_here(store, &threads, &p.id, &from, words, "AD", 5)
                 .map_err(|e| e.to_string())
         };
         let said = "Only you see this message, so it can't be kept in the Library.";

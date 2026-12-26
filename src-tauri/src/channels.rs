@@ -1191,6 +1191,31 @@ pub fn is_private(
             .any(|(at, e)| message_of(e) == id && private_at(&view, &written, at, e).is_some()))
 }
 
+/// Whether any of the project's channels is private, or was.
+pub fn had_private(dir: &Path, project: &str) -> Result<bool> {
+    let view = view(dir, project)?;
+    Ok(view.channels.iter().any(|c| c.people.is_some()) || !written(dir, project)?.0.is_empty())
+}
+
+/// Where a sketch was drawn, as the window says.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Drawn {
+    /// The channel's id; none when nobody knows, as for one from the sketch history.
+    #[serde(default)]
+    pub channel: Option<String>,
+}
+
+impl Drawn {
+    /// Whether the sketch may be a private channel's: its channel is private now or isn't in `view`,
+    /// or nobody knows its channel and the project has `had_private` ones.
+    pub fn in_private(&self, view: &View, had_private: bool) -> bool {
+        let Some(id) = &self.channel else {
+            return had_private || view.channels.iter().any(|c| c.people.is_some());
+        };
+        (view.channels.iter().find(|c| &c.id == id)).is_none_or(|c| c.people.is_some())
+    }
+}
+
 /// Who may read what was written in private in channel `c`, besides the host: its people, or once
 /// it is open to everyone those it was for last. None when it never was private.
 pub fn private_people<'a>(written: &'a Written, c: &'a Channel) -> Option<&'a [String]> {

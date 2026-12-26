@@ -1548,7 +1548,7 @@ impl Threads {
 
     /// Keep the picture at `path`, a sketch the composer just attached, in the project's Library
     /// before its message is sent. None when the Library already took it, or when the thread holds
-    /// a message only the host sees or the project has a private channel: what this one will quote
+    /// a message only the host sees or the project has had a private channel: what this one will quote
     /// and where it goes aren't known yet, so sending it decides ([`Self::send_from_host`]).
     pub(crate) fn keep_attached_sketch(
         &self,
@@ -1558,12 +1558,9 @@ impl Threads {
         title: &str,
         by: &str,
     ) -> io::Result<Option<crate::library::Item>> {
-        let channels = crate::channels::view(store.dir(), thread)
-            .map_err(|e| io::Error::other(e.to_string()))?
-            .channels;
-        if channels.iter().any(|c| c.people.is_some())
-            || !private_ids(&self.load(thread)?).is_empty()
-        {
+        let had_private = crate::channels::had_private(store.dir(), thread)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        if had_private || !private_ids(&self.load(thread)?).is_empty() {
             let mut names = self.sketch_names.lock().unwrap_or_else(|e| e.into_inner());
             names.insert(path.into(), title.into());
             return Ok(None);
@@ -4466,6 +4463,13 @@ mod tests {
                 .collect();
             assert_eq!(titles, vec!["Map"; kept], "{channel:?}");
         }
+        // One attached may be drawn over what was private before the channel was opened, so it
+        // still waits to be sent.
+        crate::channels::set_people(store.dir(), &p.id, &private, None, "Ana").unwrap();
+        let scene = r#"{"type":"excalidraw","elements":[]}"#;
+        let path = crate::sketch::save(store.dir(), b"\x89PNG\r\n\x1a\nsketch", scene).unwrap();
+        let attached = t.keep_attached_sketch(store, &p.id, &path, "Map", "Ada");
+        assert!(attached.unwrap().is_none());
     }
 
     #[test]

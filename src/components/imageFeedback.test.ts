@@ -93,8 +93,9 @@ describe("an image's feedback toolbar", () => {
     expect(replyTo).toHaveBeenCalledWith(p, expect.objectContaining({ id: "m1", source, image: 2 }), "general");
     expect(moveSketch).toHaveBeenCalledWith("p", "");
     expect(draw).toHaveBeenCalledOnce();
-    const [project, scene] = draw.mock.calls[0] as unknown as [unknown, string];
+    const [project, scene, , , message] = draw.mock.calls[0] as unknown as [unknown, string, string, unknown, string];
     expect(project).toBe(p);
+    expect(message).toBe("m1#0");
     expect(Object.values(JSON.parse(scene).files)).toMatchObject([{ dataURL: PNG }]);
     expect(JSON.parse(scene).elements[0]).toMatchObject({ width: 400, height: 300 });
   });

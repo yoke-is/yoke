@@ -1288,6 +1288,13 @@ impl GuestRoom {
             })
     }
 
+    /// [`crate::channels::Drawn::in_private`], for a sketch this person drew.
+    fn drawn_in_private(&self, drawn: &crate::channels::Drawn) -> bool {
+        let shared = (self.j.shared.as_ref()).map_or(&[][..], |s| &s.channels);
+        let read = self.j.in_private.as_ref().is_some_and(|p| !p.is_empty());
+        drawn.in_private(&crate::channels::view_from(shared, BTreeMap::new()), read)
+    }
+
     /// Ask the host's app to invite, admit, remove or list members for this Owner. The
     /// socket sends it; `answer` gives the host's word. Its id.
     pub fn ask(&mut self, ask: OwnerAsk) -> Result<String, String> {
@@ -4117,6 +4124,15 @@ impl Guest {
     /// Whether row `key` of joined project `id`'s thread was written in a private channel.
     pub fn is_private(&self, id: &str, key: &str) -> Result<bool, String> {
         self.with(id, |r| r.is_private(key))
+    }
+
+    /// Whether a sketch drawn in joined project `id` may be a private channel's.
+    pub fn drawn_in_private(
+        &self,
+        id: &str,
+        drawn: &crate::channels::Drawn,
+    ) -> Result<bool, String> {
+        self.with(id, |r| r.drawn_in_private(drawn))
     }
 
     /// Ask the host's app for its Library and wait for the answer: as long as its parts keep
@@ -14322,6 +14338,13 @@ pub(crate) mod tests {
             g.on_frame(f, Instant::now());
         }
         assert!(g.is_private("s1") && g.is_private("s1#0") && !g.is_private("g1"));
+        let drawn = |g: &GuestRoom, channel: Option<&str>| {
+            g.drawn_in_private(&crate::channels::Drawn {
+                channel: channel.map(str::to_string),
+            })
+        };
+        assert!(drawn(&g, Some(&plans)) && drawn(&g, Some("gone")) && drawn(&g, None));
+        assert!(!drawn(&g, Some("general")));
         // A file written before these were kept, read as the app does on opening.
         let mut file = serde_json::to_value(&g.j).unwrap();
         file.as_object_mut().unwrap().remove("in_private").unwrap();
@@ -14338,6 +14361,7 @@ pub(crate) mod tests {
         }
         assert_eq!(texts(&g), ["first plan", "hello all", "out now"]);
         assert!(g.is_private("s1") && !g.is_private("s2"));
+        assert!(!drawn(&g, Some(&plans)) && drawn(&g, None));
         (older.j.shared, older.j.channel_keys) = (g.j.shared.clone(), BTreeMap::new());
         assert!(older.is_private("s1#0") && !older.is_private("g1"));
     }

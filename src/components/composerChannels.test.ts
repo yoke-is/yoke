@@ -1337,6 +1337,63 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     }
   });
 
+  /** Where the core is told the picture that Add snapshot to library keeps comes from. */
+  const kept = async () => {
+    call.mockClear();
+    document.querySelector<HTMLButtonElement>(".sketch-snapshot")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_add", expect.anything()));
+    const { drawn, message } = call.mock.calls.find(([cmd]) => cmd === "library_add")![1]!;
+    return { drawn, message };
+  };
+
+  it("a picture for the Library says the channel it was drawn in, wherever the chat is, and none for a past sketch", async () => {
+    pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
+    panel.choose("p", "c1");
+    draw();
+    await canvas();
+    change({ text: scene, empty: false });
+    expect(await kept()).toEqual({ drawn: { channel: "c1" }, message: undefined });
+    [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch-actions button")].find((b) => b.textContent === "Keep draft")!.click();
+    await flush();
+    await launch();
+    panel.choose("p", "general");
+    draw();
+    await canvas();
+    expect(await kept()).toEqual({ drawn: { channel: "c1" }, message: undefined });
+    pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
+    keptSketch = null;
+    await launch();
+    await canvas();
+    document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Secret plan"));
+    expect(await kept()).toEqual({ drawn: { channel: null }, message: undefined });
+  });
+
+  it("a picture for the Library names the message its sketch came from, after a restart and once attached again too", async () => {
+    const answer = call.getMockImplementation()!;
+    const id = "01JF0000000000000000000001";
+    call.mockImplementation(async (cmd, a) => (cmd === "drawing_save" ? `/tmp/Sketch-${id}.png` : cmd === "sketch_scene" ? scene : answer(cmd, a)));
+    try {
+      const { editSketch } = await import("./attachments");
+      await editSketch(p as never, "01JF0000000000000000000000", "Map", "m1");
+      await flush();
+      expect(await kept()).toEqual({ drawn: { channel: "general" }, message: "m1" });
+      change({ text: scene, empty: false });
+      [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch-actions button")].find((b) => b.textContent === "Keep draft")!.click();
+      await flush();
+      await launch();
+      await canvas();
+      expect(await kept()).toEqual({ drawn: { channel: "general" }, message: "m1" });
+      await attach();
+      const again = await import("./attachments");
+      await again.editSketch(p as never, id, "Map");
+      await flush();
+      expect(await kept()).toEqual({ drawn: { channel: "general" }, message: "m1" });
+    } finally {
+      call.mockImplementation(answer);
+    }
+  });
+
   it("a new version of an attached sketch whose channel nobody knows asks too, in its place", async () => {
     pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
     const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);
