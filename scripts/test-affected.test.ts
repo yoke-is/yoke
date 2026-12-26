@@ -167,7 +167,7 @@ it("names the changed files it found no test for", () => {
 });
 
 it("checks the self-hosted package when text rules or relay client scripts change", () => {
-  for (const f of ["relay/wrangler.toml", "relay/src/new-client.js", "relay/src/nested/client.js"])
+  for (const f of ["relay/wrangler.toml", "relay/src/new-client.js", "relay/src/nested/client.js", "relay/scripts/package-selfhost.mjs", "relay/scripts/selfhost-local.mjs", "relay/selfhost/front.mjs"])
     expect(picked(f).selfhost, f).toBe(true);
   for (const f of ["relay/src/room.ts", "relay/test/room.test.ts", "src/cart.ts"])
     expect(picked(f).selfhost, f).toBe(false);

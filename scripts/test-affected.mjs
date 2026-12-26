@@ -155,7 +155,7 @@ export function pick(files, read, changed, diff = "") {
     integration: changed.filter(integrationTest),
     binaries: changed.some(isBinary),
     relay: [...reached].some(isRelay),
-    selfhost: changed.some((f) => f === "relay/wrangler.toml" || /^relay\/src\/.+\.js$/.test(f)),
+    selfhost: changed.some((f) => f.startsWith("relay/selfhost/") || /^relay\/(?:wrangler\.toml|src\/.+\.js|scripts\/(?:package-selfhost|selfhost-local)\.mjs)$/.test(f)),
     phone: changed.some(isPhone),
     checks: checksFor(files, read, changed, diff),
     untested: changed.filter((f) => ![runsAllUi, runsAllRust, isBinary, isRelay, isPhone, isTested].some((is) => is(f))),
@@ -302,7 +302,7 @@ function main() {
     return texts.get(f);
   };
   const picked = pick(files, read, changed, diff);
-  if (values.ui) Object.assign(picked, { shell: [], integration: [], rust: [], voice: [], voiceLeftToCi: [], relay: false, selfhost: false, binaries: false, phone: false });
+  if (values.ui) Object.assign(picked, { shell: [], integration: [], rust: [], voice: [], voiceLeftToCi: [], relay: false, binaries: false, phone: false });
   // A deleted file counts as changed, but there is nothing left of it to run.
   const here = (tests) => (tests === "all" ? tests : tests.filter((f) => existsSync(join(root, f))));
   const ui = here(picked.ui), shell = here(picked.shell), integration = integrationArgs(here(picked.integration), read);
@@ -318,7 +318,7 @@ function main() {
   if (picked.voice.length) console.log(`Rust modules in the voice build: ${picked.voice.join(" ")}`);
   for (const args of integration) console.log(`Rust integration tests: ${args.join(" ")}`);
   if (picked.relay) console.log("Relay: all of its tests");
-  if (picked.selfhost) console.log("Self-hosted server: package and end-to-end tests");
+  if (picked.relay && picked.selfhost) console.log("Self-hosted server: package and end-to-end tests");
   const left = [...picked.voiceLeftToCi.map((m) => `${m} (needs the voice build)`), ...(picked.phone ? ["src-tauri-ios (needs the phone page built)"] : [])];
   if (left.length) console.log(`Also use ${changed.length === 1 ? "it" : "them"}, but left to CI: ${left.join(", ")}`);
   if (picked.untested.length) console.log(`No test found for: ${picked.untested.join(" ")}`);
