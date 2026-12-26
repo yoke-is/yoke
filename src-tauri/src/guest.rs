@@ -13654,6 +13654,13 @@ pub(crate) mod tests {
                 "from": "AP", "text": "hi"}),
             )
         };
+        let posted = |id: &str, file: &str| Event::Posted {
+            id: id.into(),
+            at: 1,
+            file: file.into(),
+            text: "hi".into(),
+            by_concierge: true,
+        };
         let mut notice = said("notice", "for an agent");
         if let Event::Sent { author, .. } = &mut notice {
             author.role = crate::chat::Role::Notice;
@@ -13669,6 +13676,8 @@ pub(crate) mod tests {
             bot("bot-noted", "note"),
             v(serde_json::json!({"type": "cancelled", "id": "cancelled", "at": 1})),
             notice,
+            posted("posted", "build.md"),
+            posted("unconfirmed", &crate::chat::unconfirmed_file("sent")),
         ];
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
@@ -13677,7 +13686,7 @@ pub(crate) mod tests {
             crate::channels::name_thread(&d.path().join("host"), "P", id, id, "Dan").unwrap();
         }
         let handed = names_handed(&mut h, &mut g, &events);
-        assert_eq!(handed, ["asked", "sent", "steered"]);
+        assert_eq!(handed, ["asked", "posted", "sent", "steered"]);
     }
 
     #[test]

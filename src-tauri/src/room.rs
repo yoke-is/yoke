@@ -7647,11 +7647,13 @@ fn hidden_messages(
 }
 
 /// Which of the threads `named` hang from a message among `events`, those since sharing began, that
-/// the room is sent. A reply or a cancel there of an older message doesn't count.
+/// the room is sent. A reply or a cancel there of an older message doesn't count, nor does Yoke's
+/// note that a message may not have arrived: its thread is that message's.
 fn sent_threads(events: &[Event], named: &BTreeMap<String, String>) -> BTreeSet<String> {
     (events.iter())
         .filter(|e| match e {
-            Event::Sent { .. } | Event::Steered { .. } | Event::Posted { .. } => true,
+            Event::Sent { .. } | Event::Steered { .. } => true,
+            Event::Posted { file, .. } => !crate::chat::is_unconfirmed_file(file),
             Event::Bot { role, .. } => role == "me",
             _ => false,
         })
