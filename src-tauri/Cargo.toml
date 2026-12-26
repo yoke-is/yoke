@@ -115,9 +115,8 @@ hmac = "0.12"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 base64 = "0.22"
 getrandom = "0.2"
-# Host setup: checking kitchen's signed and bd's checksummed releases.
+# Host setup: checking kitchen's and bd's releases against their checksums.
 sha2 = "0.10"
-minisign-verify = "0.3"
 # Deploys leave out what a site's `.assetsignore` names (site_deploy.rs).
 ignore = "0.4"
 portable-pty = "0.9"
@@ -209,6 +208,8 @@ update-e2e = []
 voice = ["dep:reqwest", "dep:rustls", "dep:cpal", "dep:sherpa-onnx", "dep:bzip2", "dep:tar", "dep:hound", "dep:objc2-av-foundation", "dep:objc2-avf-audio", "dep:dispatch2"]
 
 [dev-dependencies]
+# The kitchen Yoke names is the one its release signed (setup.rs).
+minisign-verify = "0.3"
 # The menu's accelerator parser (the one Tauri uses), to check the stop key's string.
 muda = "0.22"
 

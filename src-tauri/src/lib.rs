@@ -10335,8 +10335,8 @@ pub fn run() {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         let copies = presence::AgentCopies::default();
         let logged = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
-        // The idle check and backlog drain scripts go to each agent Mac once a launch, a failed
-        // write again after `AGENT_RETRY`.
+        // The idle check and backlog drain scripts go to each agent Mac once a launch and
+        // when the kitchen the app runs there changes, a failed write again after `AGENT_RETRY`.
         let scripts = std::sync::Mutex::new(std::collections::BTreeMap::<
             String,
             (bool, std::time::Instant),
@@ -10362,9 +10362,10 @@ pub fn run() {
             );
             let mut scripts = scripts.lock().unwrap_or_else(|e| e.into_inner());
             for h in &hosts {
-                let done = scripts
-                    .get(*h)
-                    .is_some_and(|(ok, at)| *ok || at.elapsed() < presence::AGENT_RETRY);
+                let done = b.keep_busy_is_current(h)
+                    || scripts
+                        .get(*h)
+                        .is_some_and(|(ok, at)| !*ok && at.elapsed() < presence::AGENT_RETRY);
                 if done || !go() {
                     continue;
                 }

@@ -213,25 +213,35 @@ fn kitchen_new_enough(version: &str) -> bool {
     build == "local" || build.parse::<u32>().is_ok_and(|n| n >= MIN_KITCHEN)
 }
 
+/// The PATH a login shell starts from, for its profile to add to: Yoke's own, then the folder of the
+/// kitchen setup installs (`install_kitchen` in setup.rs), which no profile names.
+pub(crate) fn login_path(home: &Path) -> String {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let kitchen = home.join(".yoke/kitchen/current");
+    format!("{path}:{}", kitchen.display())
+}
+
+/// Whether `cmd` succeeded in the login shell `shell`, and its stdout.
+fn in_login_shell(shell: &str, home: &Path, cmd: &str) -> Option<(bool, String)> {
+    let args = vec!["-lc".to_string(), cmd.to_string()];
+    crate::exec::run(crate::exec::Spec {
+        program: shell,
+        args: &args,
+        cwd: Path::new("/"),
+        path: &login_path(home),
+        stdin: None,
+        timeout: Duration::from_secs(20),
+    })
+    .ok()
+    .map(|out| (out.success(), out.stdout))
+}
+
 /// `check` on this Mac, running each command in the person's login shell so it finds the
 /// same tools their Terminal does.
 pub fn check_this_mac(dir: &Path) -> io::Result<Setup> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let path = std::env::var("PATH").unwrap_or_default();
-    let run = |cmd: &str| {
-        let args = vec!["-lc".to_string(), cmd.to_string()];
-        crate::exec::run(crate::exec::Spec {
-            program: &shell,
-            args: &args,
-            cwd: Path::new("/"),
-            path: &path,
-            stdin: None,
-            timeout: Duration::from_secs(20),
-        })
-        .ok()
-        .map(|out| (out.success(), out.stdout))
-    };
     let home = crate::store::home();
+    let run = |cmd: &str| in_login_shell(&shell, &home, cmd);
     let config = std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|d| !d.is_empty())
         .map_or_else(|| home.clone(), PathBuf::from);
@@ -380,6 +390,24 @@ mod tests {
         let parent = r#"{"projects":{"/h":{"hasTrustDialogAccepted":true}}}"#;
         let s = check(true, &noisy, Some(parent), Path::new("/h"));
         assert!(s.ready, "{s:?}");
+    }
+
+    #[test]
+    fn a_login_shell_finds_the_kitchen_setup_installed() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join(".yoke/kitchen/current");
+        fs::create_dir_all(&folder).unwrap();
+        let tool = folder.join("yoke-test-kitchen");
+        fs::write(&tool, "#!/bin/sh\necho 'kitchen 0.1.0 (39)'\n").unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            in_login_shell("/bin/zsh", home.path(), "yoke-test-kitchen --version")
+                .map(|(ok, out)| (ok, last_line(&out, "kitchen ").map(str::to_string))),
+            Some((true, Some("kitchen 0.1.0 (39)".into())))
+        );
+        // After every folder Yoke started with, so a kitchen of the person's own there comes first.
+        assert!(login_path(home.path()).ends_with(&format!(":{}", folder.display())));
     }
 
     #[test]
