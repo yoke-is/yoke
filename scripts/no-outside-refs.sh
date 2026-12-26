@@ -16,34 +16,56 @@ import json, os, re, sys
 OUTSIDE = re.compile(
     r"(?<![\w./-])(?!yoke-is/)([a-z\d][\w-]*/[\w.-]+)#\d+(?!\w)"
     r"|(?<![\w.-])(?:www\.)?github\.com/(?!yoke-is/)([\w-]+/[\w.-]+)/(?:pull|issues|discussions)/\d+", re.I)
+ADDRESS = re.compile(r"https://github\.com/([^/]+/[^/]+)/(?:pull|issues)/\d+\S*")
 HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1(.*)\n(?:.*\n)*?[ \t]*\2[ \t]*(?=\n|\Z)")
-QUOTED = r"'[^']*'|\"(?:\\.|[^\"\\])*\""
-TOKEN = re.compile(rf"(?<![^\s;&|()])#[^\n]*|((?:{QUOTED}|\\.|[^\s;&|()'\"\\])+)|([;&|()\n])", re.S)
 POSTS = {"pr": "create new edit comment review merge close reopen", "issue": "create new edit comment close reopen", "release": "create new edit"}
 
 
-def plain(word):
-    word = re.sub(rf"({QUOTED})|\\(.)", lambda m: m[1][1:-1] if m[1] else m[2], word, flags=re.S)
-    return re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: names.get(m[1] or m[2], m[0]), word)
+def commands(text):
+    """Each command's words, unquoted, and whether its output goes into another one: $(cat FILE)."""
+    found = []
 
+    def scan(i, inside, nested):
+        """Reads from i to the ) that closes this level, or the end; returns where it stopped."""
+        words, word, quoted = [], None, False
+        while i < len(text):
+            c = text[i]
+            if c == "\\":
+                word, i = (word or "") + text[i + 1:i + 2], i + 2
+            elif text.startswith("$(", i):
+                word, i = (word or "") + "$()", scan(i + 2, True, True)
+            elif c == '"':
+                word, quoted, i = word or "", not quoted, i + 1
+            elif quoted:
+                word, i = word + c, i + 1
+            elif c == "'":
+                end = text.find("'", i + 1) % (len(text) + 1)
+                word, i = (word or "") + text[i + 1:end], end + 1
+            elif c == "#" and word is None:
+                i = text.find("\n", i) % (len(text) + 1)
+            elif c in " \t;|()\n" or c == "&" and ">" not in (text[i - 1:i], text[i + 1:i + 2]):
+                words += [word] * (word is not None)
+                word, i = None, i + 1
+                if c in " \t":
+                    continue
+                found.append((words, inside))
+                words = []
+                if c == "(":
+                    i = scan(i, inside, True)
+                elif c == ")" and nested:
+                    return i
+            else:
+                word, i = (word or "") + c, i + 1
+        found.append((words + [word] * (word is not None), inside))
+        return i
 
-def commands(text, inside=False):
-    """Each command's words, and whether its output goes into another one: $(cat FILE)."""
-    words = []
-    for m in TOKEN.finditer(text + "\n"):
-        if m[1]:
-            words.append(m[1])
-            if m[1].find("$(") > 0:
-                yield from commands(m[1].split("$(", 1)[1], True)
-        elif m[2]:
-            yield words, inside
-            inside = m[2] == "(" and bool(words) and words[-1].endswith("$") or inside and m[2] != ")"
-            words = []
+    scan(0, False, False)
+    return found
 
 
 def reads(words, inside):
     """Whether these words post text, then the files it comes from."""
-    words = [plain(w) for w in words]
+    words = [re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: names.get(m[1] or m[2], m[0]), w) for w in words]
     given = [m[1] or after for w, after in zip(words, words[1:] + [""]) if (m := re.fullmatch(r"<(?!<)(.*)", w, re.S))]
     at = next((i for i, w in enumerate(words) if os.path.basename(w) in ("git", "gh")), None)
     if at is None:
@@ -72,8 +94,9 @@ def reads(words, inside):
         targets.append(set())
         for m in re.finditer(r"(?:^|\n)(?:-R|--repo)[=\n]?(?:(?:https://)?github\.com/)?([^\n]+)", "\n".join(rest)):
             targets[-1].add(m[1].lower())
-        if len(verbs) > 2 and rest[rest.index(verbs[1]) + 1:][:1] == verbs[2:3] and (m := OUTSIDE.search(verbs[2])):
-            targets[-1].add((m[1] or m[2]).lower())
+        for before, w in zip(rest, rest[1:]):
+            if before not in ("-b", "--body", "-t", "--title", "-c", "--comment", "--subject", "-n", "--notes") and (m := ADDRESS.fullmatch(w)):
+                targets[-1].add(m[1].lower())
     else:
         targets.append(set())
     for w, after in zip(rest, rest[1:] + [""]):
