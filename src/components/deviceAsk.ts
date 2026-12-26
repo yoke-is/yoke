@@ -18,8 +18,8 @@ export interface DeviceView {
   code: string | null;
 }
 
-/** The joined project's own ask, among the host's rows. */
-const GUEST = "guest";
+/** A joined project's own ask, among the host's rows. */
+const guestAsk = (room: string) => `guest\n${room}`;
 
 /** Asks with a call out, and what the last one said when it failed, by ask. */
 const busy = new Set<string>();
@@ -55,7 +55,7 @@ export function deviceAskRows(
   calls: { check(id: string, code: string): Promise<void>; admit(id: string): Promise<void> },
   redraw: () => void,
 ): HTMLElement[] {
-  for (const kept of [errors, typing, sent]) for (const id of kept.keys()) if (id !== GUEST && !rows.some((r) => r.id === id)) kept.delete(id);
+  for (const kept of [errors, typing, sent]) for (const id of kept.keys()) if (!id.startsWith(guestAsk("")) && !rows.some((r) => r.id === id)) kept.delete(id);
   return rows.map((r) => {
     const name = nameOf(r.member);
     const waits = busy.has(r.id);
@@ -104,11 +104,12 @@ export function deviceAskRows(
   });
 }
 
-/** The joined project's notice while the host needs to confirm this Mac. */
-export function deviceNotice(v: DeviceView, calls: { ask(): Promise<void>; confirm(): Promise<void> }, redraw: () => void): HTMLElement {
-  const waits = busy.has(GUEST);
+/** Joined project `room`'s notice while the host needs to confirm this Mac. */
+export function deviceNotice(room: string, v: DeviceView, calls: { ask(): Promise<void>; confirm(): Promise<void> }, redraw: () => void): HTMLElement {
+  const id = guestAsk(room);
+  const waits = busy.has(id);
   const act = (label: string, f: () => Promise<void>, cls: string) => {
-    const b = button(label, () => void during(GUEST, f, redraw), cls) as HTMLButtonElement;
+    const b = button(label, () => void during(id, f, redraw), cls) as HTMLButtonElement;
     b.disabled = waits;
     return b;
   };
@@ -128,6 +129,6 @@ export function deviceNotice(v: DeviceView, calls: { ask(): Promise<void>; confi
     failed: () => [["Asking the owner broke off."], again()],
   };
   const [say, ...controls] = steps[v.step]();
-  const error = errors.get(GUEST);
+  const error = errors.get(id);
   return h("div", { class: "banner device-notice" }, h("span", { class: "device-notice-say" }, ...say, error ? h("span", { class: "device-ask-error", role: "alert" }, ` ${error}`) : null), h("span", { class: "device-notice-do" }, ...controls));
 }

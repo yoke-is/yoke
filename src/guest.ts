@@ -765,7 +765,7 @@ export function guestBanner(p: Project): HTMLElement | null {
       const now = await call<GuestView | null>(cmd, { id: v.room });
       if (now && joinedIn(now.room)) keepView(now);
     };
-    return deviceNotice(v.device, { ask: did("guest_device_ask"), confirm: did("guest_device_confirm") }, render);
+    return deviceNotice(v.room, v.device, { ask: did("guest_device_ask"), confirm: did("guest_device_confirm") }, render);
   }
   const why = v.server && v.deleted
     ? "This project was deleted. Leave it to close it here."

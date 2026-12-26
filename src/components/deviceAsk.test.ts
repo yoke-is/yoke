@@ -105,7 +105,7 @@ it("admits once however often it is pressed, and can be pressed again after a fa
 
 it("shows the member the code only to read out, and confirms only on their press", async () => {
   const calls = { ask: vi.fn(async () => {}), confirm: vi.fn(async () => {}) };
-  const at = (v: DeviceView) => deviceNotice(v, calls, () => {});
+  const at = (v: DeviceView) => deviceNotice("r1", v, calls, () => {});
   const labels = (el: HTMLElement) => [...el.querySelectorAll("button")].map((b) => b.textContent);
   expect(labels(at({ step: "needed", code: null }))).toEqual(["Ask the owner"]);
   expect(labels(at({ step: "asked", code: null }))).toEqual(["Start over"]);
@@ -117,4 +117,19 @@ it("shows the member the code only to read out, and confirms only on their press
   expect(calls.confirm).toHaveBeenCalledTimes(1);
   expect(labels(at({ step: "confirmed", code: "012345" }))).toEqual(["Start over"]);
   expect(labels(at({ step: "failed", code: null }))).toEqual(["Start over"]);
+});
+
+it("keeps one joined project's pending ask and its failure out of another's notice", async () => {
+  const first = held();
+  const calls = { ask: vi.fn(() => first.p), confirm: vi.fn(async () => {}) };
+  const at = (room: string) => deviceNotice(room, { step: "needed", code: null }, calls, () => {});
+  at("a").querySelector("button")!.click();
+  expect(at("a").querySelector("button")!.disabled).toBe(true);
+  expect(at("b").querySelector("button")!.disabled).toBe(false);
+  first.fail({ kind: "failed", message: "No answer." });
+  await vi.waitFor(() => expect(at("a").textContent).toContain("No answer."));
+  expect(at("b").textContent).not.toContain("No answer.");
+  // The host's own list, drawn meanwhile, leaves it there.
+  host([row("x", "m1")]);
+  expect(at("a").textContent).toContain("No answer.");
 });
