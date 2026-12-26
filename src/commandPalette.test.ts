@@ -264,6 +264,27 @@ it("leaves the list where the person scrolled it when later tasks don't move the
     expect(list.scrollTop).toBe(500);
   } finally { scroll.mockRestore(); }
 });
+it("goes back to the top with the highlight when the chosen message is no longer listed", async () => {
+  const thread = Array.from({ length: 50 }, (_, n) => ({ type: "sent", id: `m-old-${n}`, at: n, text: "repair notes", to: "local", label: "AD" }));
+  chat.threads = new Map([["local", thread]]);
+  let finish!: (tasks: object[]) => void;
+  const pending = new Promise<object[]>((resolve) => { finish = resolve; });
+  app.call.mockImplementation(async (cmd: string, args: { id?: string } = {}) => cmd !== "beads_list" ? [] : args.id === "remote" ? pending : [{ id: "yoke-local", title: "Repair first", issue_type: "task", status: "open" }]);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Repair first"));
+  const list = document.querySelector<HTMLElement>(".command-results")!;
+  const chosen = () => list.querySelector('[aria-selected="true"]')!;
+  search("repair");
+  // Up from the first: the Inbox search, then the oldest message listed.
+  key("ArrowUp"); key("ArrowUp");
+  expect(chosen().closest('[role="group"]')!.getAttribute("aria-label")).toBe("Messages");
+  list.scrollTop = 500;
+  thread.push({ type: "sent", id: "m-new", at: 99, text: "repair notes", to: "local", label: "AD" });
+  finish([{ id: "yoke-remote", title: "Discuss repair", issue_type: "task", status: "open" }]);
+  await vi.waitFor(() => expect(list.textContent).toContain("Discuss repair"));
+  expect(chosen()).toBe(list.querySelector(".command-option"));
+  expect(list.scrollTop).toBe(0);
+});
 it("shows the first result's group heading after a new query", async () => {
   chat.threads = new Map([["local", Array.from({ length: 50 }, (_, n) => ({ type: "sent", id: `m-scroll-${n}`, at: n, text: "repair notes", to: "local", label: "AD" }))]]);
   openCommandPalette();

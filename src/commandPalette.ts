@@ -195,7 +195,7 @@ function draw(current: Palette, keepSelection = true) {
   }
   highlight(current);
   // A chosen result that kept its place leaves the list where the person scrolled it.
-  if (!keepSelection || (selected >= 0 ? selected !== previousSelected : current.results[0]?.id !== previousFirst)) {
+  if (!keepSelection || (selectedId !== undefined ? selected !== previousSelected : current.results[0]?.id !== previousFirst)) {
     if (current.selected === 0) current.list.scrollTop = 0;
     else current.list.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
