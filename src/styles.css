@@ -1723,9 +1723,11 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .shipped-people p { margin: 0; }
 .shipped-people button.link { flex: none; padding: 0; }
 .shipped-people button.link:disabled { color: var(--muted); }
-.shipped-people .row { display: flex; align-items: center; gap: 8px; }
+.shipped-people .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.shipped-members { display: flex; align-items: center; gap: 6px; }
+.shipped-way { display: inline-flex; align-items: center; gap: 6px; }
 .shipped-add { display: grid; gap: 6px; }
-.shipped-add .row { justify-content: space-between; }
+.shipped-add .row { flex-wrap: nowrap; justify-content: space-between; }
 .shipped-add input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
 .shipped-go { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
 
