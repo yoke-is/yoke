@@ -1,17 +1,16 @@
-// What's new's body: the release notes in their sections, each with the slot for its banner,
-// and beside each bullet that names one, its demo: a small looping thumbnail that a click
-// enlarges, over the dialog, with the bullet's words under it. A real capture's notes walk
-// through the enlarged picture, one step card at a time.
+// What's new's body: the release notes in their sections, and above each bullet that names one,
+// its demo, as wide as the dialog. A click enlarges it, over the dialog, with the bullet's words
+// under it. A real capture's notes walk through the picture, one step card at a time.
 
 import { demoTour } from "./demoTour";
 import { BUNDLED_CAPTURES, type Captures, type Step, captureFor, captureScene } from "./releaseCaptures";
-import { DEMO_MARK, notesParts, sectionKey } from "../whatsNewLogic";
+import { DEMO_MARK, notesParts } from "../whatsNewLogic";
 import { h } from "../dom";
 import { closeX } from "./closeX";
 import { dismissible } from "./dismiss";
 import { topModal } from "./modal";
 import { markdown } from "./markdownView";
-import { demo, sectionBanner } from "./whatsNewDemos";
+import { demo } from "./whatsNewDemos";
 
 /** `version` is the release the notes are for: a bullet shows a real capture only in its own release. */
 export function releaseNotes(notes: string, version?: string, captures: Captures = BUNDLED_CAPTURES): HTMLElement[] {
@@ -24,8 +23,7 @@ export function releaseNotes(notes: string, version?: string, captures: Captures
       }
     }
     if (part.section === null) return body;
-    const key = sectionKey(part.section);
-    return [h("section", { class: "notes-section", "data-section": key }, h("div", { class: "section-banner" }, sectionBanner(key)), h("h3", {}, part.section), ...body)];
+    return [h("section", { class: "notes-section" }, h("h3", {}, part.section), ...body)];
   });
 }
 
@@ -49,22 +47,29 @@ function takeMarks(root: HTMLElement): Map<HTMLLIElement, string> {
 function withDemo(li: HTMLLIElement, scene: HTMLElement | null, steps: readonly Step[] = []) {
   if (!scene) return;
   const words = h("div", { class: "demo-words" }, ...li.childNodes);
-  li.replaceChildren(thumb(scene, words, steps), words);
+  li.replaceChildren(shot(scene, words, steps), words);
   li.classList.add("has-demo");
   li.parentElement?.classList.add("with-demos");
 }
 
-function thumb(scene: HTMLElement, words: HTMLElement, steps: readonly Step[]): HTMLElement {
+/** The demo in its place above the words. Its step cards sit over the button that enlarges it. */
+function shot(scene: HTMLElement, words: HTMLElement, steps: readonly Step[]): HTMLElement {
   const title = words.querySelector("strong")?.textContent?.replace(/:$/, "") ?? scene.getAttribute("aria-label") ?? "";
-  const open = h("button", { type: "button", class: "demo-open", "aria-label": `Show how it works: ${title}` });
-  open.addEventListener("click", () => openDemo(scene, words, open, steps));
-  return h("span", { class: "demo-thumb" }, h("span", { class: "demo-frame", "aria-hidden": "true" }, scene), open);
+  const stage = h("div", { class: "demo-stage" }, scene);
+  const tour = steps.length ? demoTour(stage, scene, steps) : null;
+  tour?.playInView();
+  const open = h("button", { type: "button", class: "demo-open", "aria-label": `Enlarge: ${title}` });
+  open.addEventListener("click", () => {
+    tour?.takeOver();
+    openDemo(scene, words, open, steps, tour?.step());
+  });
+  return h("div", { class: "demo-shot" }, stage, open);
 }
 
 // The enlarged demo, over the dialog; one at a time.
 let zoom: { el: HTMLElement; back: HTMLElement; stop: () => void } | null = null;
 
-function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement, steps: readonly Step[]) {
+function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement, steps: readonly Step[], start = 0) {
   closeDemo();
   const dialog = back.closest(".whats-new-scrim");
   if (!dialog) return;
@@ -72,7 +77,7 @@ function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement, ste
   const stage = h("div", { class: "demo-stage" }, big);
   const close = () => void closeDemo();
   // With step cards, the X is on the card.
-  const tour = steps.length ? demoTour(stage, big, steps, close) : null;
+  const tour = steps.length ? demoTour(stage, big, steps, { close, start }) : null;
   const x = tour ? null : closeX(close);
   const el = h(
     "div",

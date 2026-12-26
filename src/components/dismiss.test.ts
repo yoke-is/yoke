@@ -230,7 +230,6 @@ describe("the list of dialogs", () => {
     ]);
     expect(names(true)).toEqual([
       "commandPalette.ts: command-palette",
-      "components/allocation.ts: whats-new dialog alloc",
       "components/attachmentViewer.ts: v.pdf ? image-dialog viewer pdf : image-dialog viewer",
       "components/attachments.ts: whats-new dialog draw-dialog",
       "components/blockedDialog.ts: blocked-dialog",

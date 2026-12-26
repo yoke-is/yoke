@@ -100,7 +100,6 @@ const scenes = [
   ['autonomy', dialogs('openAutonomy', P, 'mock', 'mock'), '.whats-new.dialog', MEDIUM],
   ['session', dialogs('openSessionSetup', P, 'mine'), '.whats-new.dialog', MEDIUM],
   ['linear', dialogs('openLinear', P), '.whats-new.dialog', MEDIUM],
-  ['split', run('/src/components/allocation.ts', 'm.openAllocation()'), '.dialog.alloc', LARGE],
   ['report', run('/src/components/reportProblem.ts', 'm.openReport()'), '.report', MEDIUM, '[name=message]'],
   ['record-short', run('/src/components/shortClip.ts', 'm.openShortClip()'), '.short-clip', MEDIUM],
   ['edit-profile', run('/src/profile.ts', 'm.openProfile()'), '.edit-profile', MEDIUM, 'input:not([type=file])'],

@@ -350,7 +350,7 @@ pub fn look(
     // That may have asked another swarm, long enough for work to arrive.
     crate::agents::check_idle(b, project, cook)?;
     // Stop or Keep can have been pressed during those reads.
-    if stopped() || crate::autoscale::is_kept(b.store().dir(), &project.id, cook).unwrap_or(true) {
+    if stopped() || crate::autoscale::may_be_kept(b.store().dir(), &project.id, cook) {
         return Ok(Look::Waiting);
     }
     crate::agents::clock_out_checked(b, project, cook)?;
@@ -944,6 +944,56 @@ mod tests {
         std::fs::write(&kept, "not json").unwrap();
         s.kept();
         std::fs::remove_file(kept).unwrap();
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
+    }
+
+    #[test]
+    fn a_message_whose_thread_cant_be_read_keeps_an_agent_for_a_day_at_most() {
+        const DAY: u64 = 24 * 3_600_000;
+        for (ago, holds) in [(DAY - 60_000, true), (DAY + 60_000, false)] {
+            let s = Swarm::new(EMPTY);
+            joined(&s, "m2", &s.project.id, "ph-74", ago);
+            let threads = s.rig.bridge.store().dir().join("threads");
+            let log = threads.join(format!("{}.jsonl", s.project.id));
+            std::fs::remove_file(&log).unwrap();
+            std::fs::create_dir(&log).unwrap();
+            assert!(s.threads.load(&s.project.id).is_err());
+            let held = (s.threads).holds_message(&s.rig.bridge, &s.project, "ph-74");
+            assert_eq!(held, holds, "sent {ago} ms ago");
+        }
+    }
+
+    #[test]
+    fn a_keep_list_that_cant_be_read_keeps_every_agent_and_is_logged_once() {
+        let s = Swarm::new(EMPTY);
+        let list = s.rig.bridge.store().dir().join("autoscaler.json");
+        let logged = || {
+            let lines = crate::report::recent_lines();
+            let named = |l: &&String| l.contains(list.to_str().unwrap());
+            lines.iter().filter(named).cloned().collect::<Vec<_>>()
+        };
+        std::fs::write(&list, "not json").unwrap();
+        s.kept();
+        s.kept();
+        let said = logged();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("The Keep list can't be read, so auto-retire keeps every agent: ")
+        );
+        // Read again since, so the next time it can't be is news.
+        std::fs::write(
+            &list,
+            format!(
+                r#"{{"enabled":false,"note":"","kept":["{}:ph-74"]}}"#,
+                s.project.id
+            ),
+        )
+        .unwrap();
+        s.kept();
+        std::fs::write(&list, "not json").unwrap();
+        s.kept();
+        assert_eq!(logged().len(), 2);
+        std::fs::remove_file(&list).unwrap();
         assert_eq!(s.look(WAITS[0]), Look::Retired);
     }
 
