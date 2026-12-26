@@ -1442,7 +1442,7 @@ fn a_device_revoked_and_let_back_in_during_a_key_change_can_read_the_new_epoch()
     relay.no_rows.set(true);
     h.revoke(CY, &relay).unwrap();
     let k = keys(&dev, &kc);
-    let mut change = |h: &mut HostRoom, op: &dyn Fn(&mut HostChains, &DeviceKey)| {
+    let change = |h: &mut HostRoom, op: &dyn Fn(&mut HostChains, &DeviceKey)| {
         let mut chains = h.room.chains.clone().unwrap();
         chains
             .change(&k.key, &k.numbers, |_| Ok(()), 6, |c, host| op(c, host))
