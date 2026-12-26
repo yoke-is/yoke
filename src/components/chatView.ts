@@ -1010,14 +1010,16 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
   };
 }
 
+/** `keyPictures`'s place for the agent-to-agent log. */
+export const logPlace = (p: Project) => `${p.id}|log`;
+
 /** Key the button of each picture in the messages of `drawn`, so a redraw that replaces one, even
  *  while the image viewer it opened is up, gives focus to the new one. `place` tells apart the
- *  copies of a message in the channel and in its thread. */
-function keyPictures(drawn: ParentNode, place: string) {
+ *  copies of a message in the channel, in its thread and in the agent-to-agent log. */
+export function keyPictures(drawn: ParentNode, place: string) {
   const count = new Map<string, number>();
   for (const b of drawn.querySelectorAll<HTMLElement>(".message-image, .attach-open")) {
-    // A quoted picture can give way to words, which would move the count of the message's own.
-    const of = `${place} ${b.closest<HTMLElement>("[data-msg]")?.dataset.msg}${b.closest(".reply-quote-media") ? " quote" : ""}`;
+    const of = `${place} ${b.closest<HTMLElement>("[data-msg]")?.dataset.msg}`;
     const n = count.get(of) ?? 0;
     count.set(of, n + 1);
     focusKeyed(b, `picture:${of} ${n}`);
@@ -1216,7 +1218,10 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   }
   const body = row.querySelector<HTMLElement>(".agent-chat-body")!;
   const controls = row;
-  const draw = () => body.replaceChildren(h("div", { class: "who" }, where ? h("span", {}, where) : null, ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
+  const draw = () => {
+    body.replaceChildren(h("div", { class: "who" }, where ? h("span", {}, where) : null, ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
+    keyPictures(row!, logPlace(p));
+  };
   row.ontoggle = () => { stops(); if (row!.open) draw(); else body.replaceChildren(); };
   if (row.open) draw(); else body.replaceChildren();
   return withContext(row, context);
