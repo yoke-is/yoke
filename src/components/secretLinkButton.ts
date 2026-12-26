@@ -1,4 +1,3 @@
-import { imageCaptions } from "../embeddedImage";
 import { Check, Link } from "lucide";
 import { render } from "../app";
 import { button } from "../dom";
@@ -8,6 +7,9 @@ import { maskUrl } from "./icons";
 
 document.documentElement.style.setProperty("--secret-link-icon", maskUrl(Link));
 document.documentElement.style.setProperty("--secret-link-copied-icon", maskUrl(Check));
+
+// The shared text keeps image captions without including local references or image bytes.
+const EMBEDDED_IMAGE = /!\[([^\]\r\n]*)\]\((?:data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+(?:\.\d+)+)\)/gi;
 
 /** Only the selected item and its canonical navigation key. */
 export type SecretLinkTarget = {
@@ -69,7 +71,7 @@ export function secretLinkButton(
     const current = publisher;
     if (roleIn(project) !== "host" || !current?.canShare(project)) return;
     const target = read();
-    const text = imageCaptions(target.text).trim();
+    const text = target.text.replace(EMBEDDED_IMAGE, (_image, caption: string) => `[Image: ${caption || "image"}]`).trim();
     const remake = again !== null && again === control.dataset.focusKey;
     const item = { ...target, text, project };
     void Promise.resolve(remake ? current.open(item, control, true) : current.open(item, control)).then((copied) => {

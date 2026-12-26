@@ -13,19 +13,18 @@ export function messagePill(key: string, show: (key: string) => void): HTMLButto
   return pill;
 }
 
-/** Decorate explicit Yoke message citations, each a message's id or its reply's `id#n`
- *  (`s-` starts the id of one read from the project's server);
- *  other text keeps its caller's bead/code rendering. */
+/** Decorate explicit Yoke message citations; other text keeps its caller's bead/code rendering. */
 export function messageReferences(text: string, show: (id: string) => void, decorate: (text: string) => (Node | string)[] = (t) => [t]): (Node | string)[] {
-  const refs = /(?<![\w./:-])(?:Yoke msg |msg-)((?:s-)?[0-7][0-9A-HJKMNP-TV-Z]{25}(?:#\d+)?)(?![\w-])/g;
+  const refs = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/g;
   const parts: (Node | string)[] = [];
   let at = 0;
   for (const match of text.matchAll(refs)) {
     parts.push(...decorate(text.slice(at, match.index)));
-    const id = match[1];
-    const pill = messagePill(id, show);
-    parts.push(pill);
     at = match.index! + match[0].length;
+    // `#n` after it names that reply to the message.
+    const reply = /^#\d+(?![\w-])/.exec(text.slice(at))?.[0] ?? "";
+    parts.push(messagePill(match[1] + reply, show));
+    at += reply.length;
   }
   parts.push(...decorate(text.slice(at)));
   return parts;
