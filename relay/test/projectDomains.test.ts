@@ -99,6 +99,34 @@ it("keeps the device chain of a member whose address at the domain lapsed, and e
   expect(await chain()).toBe(0);
 });
 
+it("removing a domain ends the chains kept for those it let in who are gone, not for one who came back another way", async () => {
+  const p = await openTo();
+  const [ada, bo, cy, dee, eli] = [await person("ada"), await person("bo"), await person("cy"), await person("dee"), await person("eli")];
+  await p.join(dee, "collaborator");
+  for (const who of [ada, bo, cy, eli]) {
+    at(who, `${who.user}@ibm.com`, "email_code");
+    await p.api(who, "POST", "/join", { domain: "ibm.com" });
+  }
+  for (const who of [ada, bo, cy, dee, eli]) {
+    const row = { member: who.user, device: `dev${"0".repeat(19)}`, statement: "T".repeat(300), signature: "G".repeat(86), signer: "S".repeat(22), revoked: null };
+    expect((await p.rooms("PUT", "/chain", { rows: [row] })).status).toBe(204);
+    expect((await call(who, "PUT", `/api/rooms/${p.room}/chain`, { rows: [{ ...row, revoked: "R".repeat(200) }] })).status).toBe(204);
+  }
+  const held = (table: string) => runInDurableObject(p.stub, (_, ctx) =>
+    ctx.storage.sql.exec<{ member: string }>(`SELECT member FROM ${table} ORDER BY member`).toArray().map((r) => r.member));
+  // Ada's address lapses, Bo and Cy leave, and so does Dee, whom the domain never let in.
+  at(ada, `${ada.user}@ibm.com`, null);
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET checked = 0 WHERE id = ?", ada.user));
+  expect((await p.api(ada, "GET", "/tasks")).body).toEqual({ error: "not_member" });
+  for (const who of [bo, cy, dee, eli]) expect((await p.api(who, "POST", "/leave")).status).toBe(204);
+  for (const who of [cy, eli]) await p.join(who, "collaborator");
+  // Eli leaves again, this time as someone an invite let in.
+  expect((await p.api(eli, "POST", "/leave")).status).toBe(204);
+  expect(await held("device_chain")).toEqual([ada, bo, cy, dee, eli].map((w) => w.user).sort());
+  expect((await p.api(p.host, "DELETE", "/domains/ibm.com")).body, "only members are taken out").toEqual({ domain: "ibm.com", removed: [] });
+  for (const table of ["device_chain", "chain_revocations"]) expect(await held(table), table).toEqual([cy, dee, eli].map((w) => w.user).sort());
+});
+
 it("normalizes a domain on entry, refuses free mail and caps the list", async () => {
   const p = await project();
   expect((await p.api(p.host, "POST", "/domains", { domain: "IBM.com ", role: "viewer" })).body).toMatchObject({ domain: "ibm.com", role: "viewer" });

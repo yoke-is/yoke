@@ -180,16 +180,21 @@ pub fn set_copied(dir: &Path, entry: &Entry, copy: Copied) -> io::Result<bool> {
     })
 }
 
-/// What is kept of message `id`.
+/// What is kept of message `id`, as far as that can be read.
 pub fn kept(dir: &Path, id: &str) -> Option<Entry> {
-    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let entries = read(dir).ok()?.entries;
-    entries.into_iter().find(|e| e.id == id)
+    try_kept(dir, id).ok()?
 }
 
-/// Whether `entry` is still what is kept of its message: it wasn't cancelled or sent again since.
-pub fn is_kept(dir: &Path, entry: &Entry) -> bool {
-    kept(dir, &entry.id).is_some_and(|e| e.is(entry))
+/// What is kept of message `id`. On an error it may be kept, with a file in the folder.
+pub fn try_kept(dir: &Path, id: &str) -> io::Result<Option<Entry>> {
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let entries = read(dir)?.entries;
+    Ok(entries.into_iter().find(|e| e.id == id))
+}
+
+/// `entry` as it is kept now, unless its message was cancelled or sent again since it was read.
+pub fn current(dir: &Path, entry: &Entry) -> Option<Entry> {
+    kept(dir, &entry.id).filter(|e| e.is(entry))
 }
 
 /// The messages kept for `thread`, oldest first.

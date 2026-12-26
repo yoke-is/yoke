@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ago, currentPrompt, lineLength, placeDots, promptRail, stepTarget, type RailPrompt } from "./promptRail";
 import { textBox } from "../voice/textBox";
 
@@ -99,6 +99,13 @@ describe("the rail", () => {
     return r.el;
   };
   const pointer = (el: HTMLElement, type: string, y: number) => el.dispatchEvent(new PointerEvent(type, { clientY: y, bubbles: true }));
+
+  it("previews a prompt's words without its Markdown marks", () => {
+    prompts[0].text = "## Testing (ignore)\n> **A. The agent**";
+    const el = mount();
+    pointer(el, "pointermove", 0);
+    expect(document.querySelector(".rail-text")?.textContent).toBe("Testing (ignore)\nA. The agent");
+  });
 
   it("measures everything before it writes, and nothing when told of a place to go back to", () => {
     const r = promptRail(thread, prompts);
@@ -507,5 +514,39 @@ describe("the place a send left", () => {
     expect(late).toBe(0);
     r.back(null);
     expect(r.el.querySelector(".rail-back")).toBeNull();
+  });
+});
+
+describe("a resized thread", () => {
+  it("is measured for its marks once, on the next frame, never in the observer", () => {
+    const resized: (() => void)[] = [], frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("ResizeObserver", class { constructor(cb: () => void) { resized.push(cb); } observe() {} disconnect() {} });
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    try {
+      const thread = document.createElement("div"), msg = document.createElement("div");
+      thread.append(msg);
+      document.body.append(thread);
+      let height = 1000, measured = 0;
+      Object.defineProperty(msg, "offsetTop", { get: () => 500 });
+      Object.defineProperty(thread, "clientHeight", { get: () => 400 });
+      Object.defineProperty(thread, "scrollHeight", { get: () => { measured++; return height; } });
+      const rail = promptRail(thread, [{ el: msg, text: "Pick an icon", at: 0, who: "You" }]);
+      rail.layout();
+      const top = () => rail.el.querySelector<HTMLElement>(".rail-line:not(.rail-answers) i")!.style.top;
+      expect(top()).toBe("200px");
+      expect(resized).toHaveLength(1);
+      height = 2000;
+      measured = 0;
+      resized[0]();
+      resized[0]();
+      expect(measured).toBe(0);
+      expect(frames).toHaveLength(1);
+      frames.shift()!(0);
+      expect(top()).toBe("100px");
+      resized[0]();
+      expect(frames).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

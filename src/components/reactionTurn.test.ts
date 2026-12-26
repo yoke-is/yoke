@@ -18,6 +18,7 @@ async function view(...events: unknown[]) {
   const { threadMessages } = await import("./chatView");
   app.state.projects = [p];
   chat.beadIds.set("p", new Set(["yoke-7k2"]));
+  chat.filedFor.set("p", new Map());
   chat.threads.set("p", [...asked, ...events] as never);
   const inThread = threadMessages(p as never, "m1")!.replies as HTMLElement[];
   const at = inThread.findIndex((n) => n.dataset.msg === "r1");
@@ -53,6 +54,7 @@ describe("a reaction to an image is feedback, not a question", () => {
   });
 
   it("still waits for an answer to a reply that only quotes a message", async () => {
+    (await import("../chat")).chat.stillAsking.set("p", new Set());
     expect(await view({ type: "sent", id: "r1", at: Date.now(), text: "👍", to: "p", label: "Concierge", context: message })).toContain("Waiting for");
     expect(await view({ type: "sent", id: "r1", at: Date.now() - 11 * 60 * 1000, text: "👍", to: "p", label: "Concierge", context: message })).toContain("No answer");
   });

@@ -76,6 +76,7 @@ it("shows a taken task as its agent's, and closes it when the Mac finishes", asy
   expect((await (await (await mac(ada, p)).open()).take(task)).body.fence).toBe(2);
   // Which isn't a takeover: the first Mac had finished.
   expect((await about(p, task)).at(-1)![0]).toBe("lease.taken");
+  expect((await p.api(p.host, "GET", "/leases")).body.leases[0]).not.toHaveProperty("takeover");
 });
 
 it("keeps a lease a ping renews, and tells a Mac what it lost", async () => {
@@ -137,6 +138,10 @@ it("lets another member's Mac take the work over, and refuses the first when it 
   const { body } = await second.take(task, "web");
   expect(Object.keys(body).sort()).toEqual(["expires", "fence", "task"]);
   expect((await about(p, task)).at(-1)).toEqual(["lease.takeover", ada.user, { node: hers.node, agent: "web", fence: 2, from: { user: p.host.user, node: mine.node, agent: "app" } }]);
+  // Someone who opens the project later still reads who took it over, from whom and when.
+  const listed = async () => (await p.api(p.host, "GET", "/leases")).body.leases;
+  const { at } = (await p.api(p.host, "GET", "/events")).body.events.findLast((e: Msg) => e.kind === "lease.takeover");
+  expect(await listed()).toMatchObject([{ task, user: ada.user, agent: "web", takeover: { at, from: { user: p.host.user, node: mine.node, agent: "app" } } }]);
   const back = await mine.open();
   expect(await back.ping({ task, fence: 1 })).toEqual({ lost: [task], stops: [] });
   for (const fence of [1, 2]) expect(await back.say("finish", { task, fence })).toEqual({ status: 409, body: { error: "stale_lease" } });

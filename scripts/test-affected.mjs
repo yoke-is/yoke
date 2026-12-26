@@ -3,6 +3,8 @@
 //   npm run test:affected                  for what changed since origin/main, committed or not
 //   npm run test:affected -- --list        name the tests without running them
 //   npm run test:affected -- --base REF    compare with REF instead of origin/main
+//   npm run test:affected -- --ui          only the UI tests among them
+//   npm run test:affected -- --anyway      run the rest even if the UI tests can't run; it still fails
 //
 // A test is picked when it changed, when it uses a changed file, or when it uses a file that uses
 // one. A file uses what it imports; a test or script also uses the files it names; a Rust module
@@ -11,10 +13,11 @@
 // is. A change to a package, a build setting or the test setup picks everything. The rest is left
 // to CI. The browser checks in dev/, almost none of which CI runs, are named with their commands, not run.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, posix as path } from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, stripVTControlCharacters } from "node:util";
 
 /** How many uses away from the change a test may be. */
 const STEPS = 2;
@@ -190,10 +193,20 @@ export function knownFlakes(output, list) {
   return [...failed].filter((t) => beads.has(t)).map((t) => `${t} is a known flake: ${beads.get(t)} tracks it.`);
 }
 
+/** Whether a Vitest run failed only because its worker gave up waiting for the main process, as on a
+ *  busy Mac: every test passed, and every error it caught is that timeout, whichever call it names. */
+export function onlyWorkerTimedOut(output) {
+  const text = stripVTControlCharacters(output);
+  const errors = Number(text.match(/^ +Errors +(\d+) errors?$/m)?.[1] ?? 0);
+  const timeouts = text.match(/^Error: \[vitest-worker\]: Timeout calling "/gm)?.length ?? 0;
+  return errors > 0 && timeouts === errors && /^ +Tests +\d+ passed/m.test(text) && !/^ +(Test Files|Tests) .*failed/m.test(text);
+}
+
 /** The files that differ from where this branch left `base`, including uncommitted and deleted
  *  ones, and every file here. Null when `base` isn't a commit in this checkout. During a merge that
  *  isn't committed yet, "where it left" counts the commit being merged in, as the merge commit will:
- *  otherwise a merge of main lists everything main changed since the old fork point. */
+ *  otherwise a merge of main lists everything main changed since the old fork point. `leftOut` counts
+ *  the files left out because, on a branch stacked on `base`, they only changed by merging main in. */
 function changedSince(root, base) {
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] });
   const names = (...args) => git(...args).split("\0").filter(Boolean);
@@ -201,9 +214,28 @@ function changedSince(root, base) {
   let merging = [];
   try { merging = [git("rev-parse", "-q", "--verify", "MERGE_HEAD").trim()]; } catch {}
   try { from = git("merge-base", base, "HEAD", ...merging).trim(); } catch { return null; }
-  const changed = [...names("diff", "--name-only", "--no-renames", "-z", from), ...names("ls-files", "-o", "--exclude-standard", "-z")];
-  const diff = git("diff", "-U0", "--no-renames", "--no-prefix", "--no-ext-diff", "--no-color", from, "--", "src", ":!*.test.ts");
-  return { from, changed, diff, files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
+  const differ = (since) => names("diff", "--name-only", "--no-renames", "-z", since);
+  // The main merged in last. When it doesn't hold `from`, `base` is a branch of its own, and this one
+  // is compared with the two merged, or merging main would count as its work. A file they conflict
+  // in counts as changed whatever became of it, since this branch had to settle it.
+  let start = from, conflicts = [];
+  try {
+    const main = git("merge-base", "origin/main", "HEAD", ...merging).trim();
+    if (git("merge-base", from, main).trim() !== from) ({ tree: start, conflicts } = mergedTree(root, from, main));
+  } catch { /* No origin/main here, or a git too old to merge without a checkout: compare with `from`. */ }
+  const own = [...new Set([...differ(start), ...conflicts])], counted = new Set(own);
+  const leftOut = start === from ? 0 : differ(from).filter((f) => !counted.has(f)).length;
+  const changed = [...own, ...names("ls-files", "-o", "--exclude-standard", "-z")];
+  const diff = git("diff", "-U0", "--no-renames", "--no-prefix", "--no-ext-diff", "--no-color", start, "--", "src", ":!*.test.ts");
+  return { from, changed, leftOut, diff, files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
+}
+
+/** The tree git gets by merging two commits, and the files they conflict in. */
+function mergedTree(root, ours, theirs) {
+  const { stdout, status } = spawnSync("git", ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", ours, theirs], { cwd: root, encoding: "utf8" });
+  if (status !== 0 && status !== 1) throw new Error("git merge-tree failed");
+  const [tree, ...conflicts] = stdout.split("\0").filter(Boolean);
+  return { tree, conflicts };
 }
 
 /** Whether DIR/node_modules is a folder of packages. A link to a file isn't (say, to the script that
@@ -250,14 +282,15 @@ function lacksWasmTarget(root) {
 const WASM_ADVICE = "\nThe relay tests need relay/src/redact.wasm, and Rust's wasm32-unknown-unknown target, which builds it, doesn't seem to be installed. If that is what failed, whoever looks after this computer runs `rustup target add wasm32-unknown-unknown` once; then run this again, which builds the file itself. Until then, CI's relay job runs these tests.";
 
 function main() {
-  const { values } = parseArgs({ options: { base: { type: "string", default: "origin/main" }, list: { type: "boolean", default: false } } });
+  const { values } = parseArgs({ options: { base: { type: "string", default: "origin/main" }, list: { type: "boolean", default: false }, ui: { type: "boolean", default: false }, anyway: { type: "boolean", default: false } } });
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
   const since = changedSince(root, values.base);
   if (!since) {
     console.error(`${values.base} isn't a commit in this checkout, so there is nothing to compare with. Fetch it, or pass --base REF.`);
     return 2;
   }
-  const { from, changed, diff, files } = since;
+  const { from, changed, leftOut, diff, files } = since;
+  if (leftOut) console.log(`Left out ${leftOut} ${leftOut === 1 ? "file" : "files"} that only changed by merging main in since this branch left ${values.base}.`);
   if (!changed.length) {
     console.log(`Nothing changed since ${values.base} (${from.slice(0, 8)}), so there is nothing to test.`);
     return 0;
@@ -268,6 +301,7 @@ function main() {
     return texts.get(f);
   };
   const picked = pick(files, read, changed, diff);
+  if (values.ui) Object.assign(picked, { shell: [], integration: [], rust: [], voice: [], voiceLeftToCi: [], relay: false, binaries: false, phone: false });
   // A deleted file counts as changed, but there is nothing left of it to run.
   const here = (tests) => (tests === "all" ? tests : tests.filter((f) => existsSync(join(root, f))));
   const ui = here(picked.ui), shell = here(picked.shell), integration = integrationArgs(here(picked.integration), read);
@@ -275,8 +309,11 @@ function main() {
   const say = (name, tests, total) => console.log(`${name}: ${tests === "all" ? `all ${total}` : `${tests.length} of ${total}${values.list && tests.length ? `: ${tests.join(" ")}` : ""}`}`);
   console.log(`${changed.length} ${changed.length === 1 ? "file" : "files"} changed since ${values.base} (${from.slice(0, 8)}). Tests that use ${changed.length === 1 ? "it" : "them"}, directly or through one other file:`);
   say("UI test files", ui, here(files.filter(isUiTest)).length);
-  say("Rust modules", picked.rust, new Set(files.map(moduleOf).filter(Boolean)).size);
-  say("Script tests", shell, here(files.filter(isShellTest)).length);
+  if (values.ui) console.log(`Only the UI tests (--ui): the Rust, script and relay tests that use ${changed.length === 1 ? "it" : "them"} aren't looked at.`);
+  else {
+    say("Rust modules", picked.rust, new Set(files.map(moduleOf).filter(Boolean)).size);
+    say("Script tests", shell, here(files.filter(isShellTest)).length);
+  }
   if (picked.voice.length) console.log(`Rust modules in the voice build: ${picked.voice.join(" ")}`);
   for (const args of integration) console.log(`Rust integration tests: ${args.join(" ")}`);
   if (picked.relay) console.log("Relay: all of its tests");
@@ -293,6 +330,17 @@ function main() {
   }
   if (values.list) return 0;
 
+  // Said before the Rust tests, which can take many minutes, rather than after them.
+  const uiCantRun = ui.length > 0 && !hasPackages(root);
+  if (uiCantRun && !values.anyway) {
+    console.log(installAdvice(root));
+    const relayCantRun = picked.relay && !hasPackages(join(root, "relay"));
+    if (relayCantRun) console.log(installAdvice(root, "relay/"));
+    const others = shell.length || integration.length || picked.rust.length || picked.voice.length || picked.binaries || (picked.relay && !relayCantRun);
+    console.log(`\nNo tests were run.${others ? ` To run all but the UI tests as things are: npm run test:affected -- --anyway${values.base === "origin/main" ? "" : ` --base ${values.base}`}` : ""}`);
+    return 1;
+  }
+
   const failed = [], advice = [], flakes = [];
   const cantRun = (name, text) => { console.log(text); advice.push(text); failed.push(name); };
   // `keep` takes the command's output, printed when it ends, instead of letting it through as it comes.
@@ -307,11 +355,22 @@ function main() {
   // still shows as it goes; the tests' own output, kept to read the failures, prints when they end.
   const cargo = (name, args, filters = []) =>
     run(name, "src-tauri", "../scripts/cargo-slot.sh", ["test", ...args, "--", "--quiet", ...filters], (out) => flakes.push(...knownFlakes(out, read("scripts/known-flaky.txt"))));
+  // Its output shows as it comes, and a copy is kept to tell a failed test from a worker that timed out.
+  const uiTests = (args) => {
+    const kept = mkdtempSync(join(tmpdir(), "test-affected-"));
+    const command = ["npm", "--silent", "test", ...args];
+    console.log(`\n$ ${[...command.slice(0, 10), ...(command.length > 10 ? [`… ${command.length - 10} more`] : [])].join(" ")}`);
+    const r = spawnSync("bash", ["-c", 'set -o pipefail; log=$1; shift; "$@" 2>&1 | tee "$log"', "-", join(kept, "log"), ...command], { cwd: root, stdio: "inherit", env: process.stdout.isTTY && !process.env.NO_COLOR ? { FORCE_COLOR: "1", ...process.env } : process.env });
+    const timedOut = r.status !== 0 && existsSync(join(kept, "log")) && onlyWorkerTimedOut(readFileSync(join(kept, "log"), "utf8"));
+    rmSync(kept, { recursive: true, force: true });
+    if (!timedOut) return void (r.status !== 0 && failed.push("UI tests"));
+    failed.push("UI tests (every test passed, but Vitest's worker timed out)");
+    advice.push(`No UI test failed: this Mac was too busy to answer Vitest's worker in time. That isn't a clean run yet. Run the UI tests again by themselves: npm run test:affected -- --ui${values.base === "origin/main" ? "" : ` --base ${values.base}`}`);
+  };
   const usual = ["--features", USUAL.join()];
-  if ((ui === "all" || ui.length) && !hasPackages(root)) {
-    cantRun("UI tests", installAdvice(root));
-  } else if (ui === "all") run("UI tests", "", "npm", ["--silent", "test"]);
-  else if (ui.length) run("UI tests", "", "npm", ["--silent", "test", "--", ...ui]);
+  if (uiCantRun) cantRun("UI tests", installAdvice(root));
+  else if (ui === "all") uiTests([]);
+  else if (ui.length) uiTests(["--", ...ui]);
   for (const f of shell) run(f, "", "bash", [f]);
   if (picked.relay && !hasPackages(join(root, "relay"))) cantRun("relay tests", installAdvice(root, "relay/"));
   else if (picked.relay) {
@@ -326,7 +385,7 @@ function main() {
   // Every Rust test in the usual build includes its integration tests.
   for (const args of integration) if (picked.rust !== "all" || args[1] !== usual[1]) cargo("Rust integration tests", args);
   if (picked.voice.length) cargo("voice build's tests", ["--lib", "--features", "voice,dev-tools"], rustFilters(picked.voice, read));
-  console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : `\nEverything picked passed${picked.untested.length ? `, but no test was found for: ${picked.untested.join(" ")}` : "."}`);
+  console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : `\n${values.ui ? "The UI tests picked passed; --ui runs no others" : "Everything picked passed"}${picked.untested.length ? `, but no test was found for: ${picked.untested.join(" ")}` : "."}`);
   // Said again here: the Rust tests' output may have pushed it out of sight.
   for (const text of [...new Set(flakes), ...advice]) console.log(text);
   return failed.length ? 1 : 0;

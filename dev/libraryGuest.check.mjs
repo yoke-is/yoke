@@ -1,6 +1,6 @@
 // Headless check of a guest's Library in the mock: a Viewer opens items and adds nothing; a
 // Collaborator adds under their own name and can't edit or remove; a Team lead edits and removes
-// only what neither an Owner nor the host added; an Owner edits and removes.
+// only what neither an Owner nor DROdio added; an Owner edits and removes.
 //   python3 scripts/check-ui.py -- node dev/libraryGuest.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -19,24 +19,24 @@ try {
     await items.first().waitFor();
     assert.equal(await items.count(), 5);
     const owner = access === 'owner';
-    assert.equal(await page.locator('main.library [aria-label^="Remove"]').count(), owner ? 5 : 0, 'only Owners remove');
-    assert.equal(await page.locator('main.library [aria-label^="Edit"]').count(), owner ? 5 : 0, 'only Owners edit');
+    assert.equal(await page.locator('main.library [aria-label^="Remove"]').count(), owner ? 5 : 0, 'only Admins remove');
+    assert.equal(await page.locator('main.library [aria-label^="Edit"]').count(), owner ? 5 : 0, 'only Admins edit');
     await page.getByRole('button', { name: 'Expanded', exact: true }).click();
     await page.locator('.lib-preview.image img').waitFor();
     if (access === 'viewer') {
       assert.equal(await page.locator('.lib-adders').count(), 0, 'a Viewer adds nothing');
-      assert.equal(await page.locator('.lib-guest').textContent(), "Kept on the project owner's Mac.");
+      assert.equal(await page.locator('.lib-guest').textContent(), "Kept on DROdio's Mac.");
       await page.screenshot({ path: `${out}/guest-viewer.png` });
     } else if (owner) {
       await page.getByRole('button', { name: 'Edit Launch checklist' }).click();
       const words = page.locator('.lib-editor textarea[aria-label="Words"]');
       await page.waitForFunction(() => { const t = document.querySelector('.lib-editor textarea'); return t && !t.disabled && t.value.length > 0; });
       await page.locator('.lib-editor input[aria-label="Title"]').fill('Launch checklist v2');
-      await words.fill('1. Ship the Library to guests\n2. Owners edit and remove');
+      await words.fill('1. Ship the Library to guests\n2. Admins edit and remove');
       await page.screenshot({ path: `${out}/guest-owner-editing.png` });
       await page.locator('.lib-editor').getByRole('button', { name: 'Save' }).click();
       await page.locator('.lib-status', { hasText: 'Changed Launch checklist.' }).waitFor();
-      await page.locator('.lib-item', { hasText: 'Launch checklist v2' }).locator('pre', { hasText: 'Owners edit and remove' }).waitFor();
+      await page.locator('.lib-item', { hasText: 'Launch checklist v2' }).locator('pre', { hasText: 'Admins edit and remove' }).waitFor();
       await page.screenshot({ path: `${out}/guest-owner-edited.png` });
       await page.locator('.lib-status', { hasText: 'Changed Launch checklist.' }).getByRole('button', { name: 'Undo' }).click();
       await page.locator('.lib-item', { hasText: 'Launch checklist' }).locator('pre', { hasText: 'Freeze the release branch' }).waitFor();
@@ -44,7 +44,7 @@ try {
       await page.locator('.lib-status', { hasText: 'Removed yoke.is.' }).getByRole('button', { name: 'Undo' }).click();
       await page.locator('.lib-item', { hasText: 'yoke.is' }).waitFor();
     } else if (access === 'lead') {
-      assert.equal(await page.locator('.lib-guest').textContent(), "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Owner nor the host added.");
+      assert.equal(await page.locator('.lib-guest').textContent(), "Kept on DROdio's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Admin nor DROdio added.");
       await page.getByRole('button', { name: 'Paste content' }).click();
       await page.getByLabel('Title').fill('Sam’s agenda');
       await page.getByLabel('Content to add').fill('Walk the team through the launch plan.');
