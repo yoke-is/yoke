@@ -1,0 +1,11 @@
+/* In the window's corner, so they hold still while the picture and the viewer change size. */
+.viewer-zoom { position: fixed; right: 14px; bottom: 24px; z-index: 1; display: grid; }
+.image-dialog:has(> .viewer-annotation) > .viewer-zoom { display: none; }
+
+/* The picture lies under the viewer's controls, and a click beside it still reaches the backdrop. */
+.image-dialog.zoomed { position: relative; isolation: isolate; width: 100%; height: 100%; pointer-events: none; }
+.image-dialog.zoomed > * { pointer-events: auto; }
+.image-dialog.zoomed > img { position: absolute; top: 0; left: 0; z-index: -1; transform-origin: 0 0; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.image-dialog.zoomed > img.panning { cursor: grabbing; }
+.image-dialog.zoomed > img + * { margin-top: auto; }
+.image-dialog.zoomed > .viewer-head, .image-dialog.zoomed > .viewer-note:not(:empty) { border-radius: 2px; background: #15140fd9; box-shadow: 0 0 0 6px #15140fd9; }
