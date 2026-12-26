@@ -220,9 +220,24 @@ export function afterPrefix(prefix: string, words: string): string {
 /** `text` with the heading and quote marks that open its lines taken off, for words shown where only a line's own words fit. */
 export const withoutLineMarks = (text: string): string => text.replace(/^[ \t]*(?:(?:#{1,6}|>)(?:[ \t]+|$))+/gm, "");
 
-/** `text` as a preview shows it, drawn as plain text: without its heading, quote, bold, italic and code marks. */
-export const previewWords = (text: string): string =>
-  withoutLineMarks(text).replace(/(?<![*\\])(\*{1,3})(?![\s*])([^*\n]*[^\s*])\1(?!\*)/g, "$2").replace(/(`+)([^`\n]+)\1/g, "$2");
+/** `text` as a preview shows it, drawn as plain text: without its heading, quote, bold, italic and code marks. What code holds stays as typed. */
+export function previewWords(text: string): string {
+  // While the marks go, U+E000 stands in for each line of code, and for itself, so that putting the
+  // kept pieces back in order puts each in its own place.
+  const kept: string[] = [];
+  const keep = (piece: string) => (kept.push(piece), "\ue000");
+  let masked = "";
+  let at = 0;
+  for (const { start, end, kind } of codeRanges(text)) {
+    if (kind !== "code") continue;
+    masked += text.slice(at, start).replace(/\ue000/g, keep) + text.slice(start, end).replace(/[^\n]+/g, keep);
+    at = end;
+  }
+  masked += text.slice(at).replace(/\ue000/g, keep);
+  let next = 0;
+  return withoutLineMarks(masked).replace(/(?<![*\\])(\*{1,3})(?![\s*])([^*\n]*[^\s*])\1(?!\*)/g, "$2").replace(/(`+)([^`\n]+)\1/g, "$2")
+    .replace(/\ue000/g, () => kept[next++] ?? "");
+}
 
 export const closesCodeFence = (line: string, marker: string) => trimSpace(line).startsWith(marker);
 
