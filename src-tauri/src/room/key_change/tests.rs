@@ -2,7 +2,7 @@ use super::*;
 use crate::chat::Author;
 use crate::device::epochs::{fingerprint, DeviceKeys};
 use crate::device::numbers::{OUT_OF_STEP, UNLOCK};
-use crate::device::{Body, Claim, Counted, MemberView, Statement};
+use crate::device::{Accepted, Body, Claim, Counted, MemberView, Refusal, Statement};
 use crate::room::tests::{host_room, send, FakeLinks, FakeSous};
 use crate::room::{Frame, HostRoom, Links, Member, Sous};
 use std::cell::{Cell, RefCell};
@@ -581,7 +581,8 @@ fn nobody_is_taken_out_for_not_having_come_to_a_moved_room_yet() {
     h.merge_read(relay.list().unwrap(), h.changes());
     a_minute_later(&mut h);
     h.retry_key_change(&relay).unwrap();
-    assert_eq!(h.key.epoch(), 1);
+    // Its key changed once, for the move.
+    assert_eq!(h.key.epoch(), 2);
     assert_eq!(h.room.chains.as_ref().unwrap().members.len(), 3);
 }
 
@@ -2151,18 +2152,24 @@ fn a_keychain_that_locks_while_yoke_runs_stops_a_key_change_too() {
 }
 
 #[test]
-fn a_room_that_moves_during_a_key_change_makes_it_again_for_its_new_relay() {
-    for stop in STOPS {
+fn a_room_that_moves_gives_its_new_relay_a_key_of_its_own_also_during_a_key_change() {
+    for stop in STOPS.into_iter().chain(["nowhere"]) {
         let d = tempfile::tempdir().unwrap();
         let old = Relay::default();
         let (dev, kc) = (Kc::default(), Kc::default());
         let mut h = migrated(d.path(), &old, &dev, &kc);
-        stopped(&mut h, &old, stop, true);
+        if stop != "nowhere" {
+            stopped(&mut h, &old, stop, true);
+        }
         h.revoke(BO, &old).unwrap();
-        assert!(h.room.key_change.is_some(), "{stop}");
+        assert_eq!(h.room.key_change.is_none(), stop == "nowhere", "{stop}");
         let was = h.key.epoch();
 
         h.room = (h.room).moved_to("https://other.test", "r2", "org_1", HOST_ID, 0);
+        assert!(
+            h.room.announcement.is_none(),
+            "it names the old room: {stop}"
+        );
         h.persist();
         let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
         h.use_device_keys(keys(&dev, &kc), 9);
@@ -2259,4 +2266,86 @@ fn a_room_out_of_step_with_the_keychain_cant_be_moved() {
     h.on_frame(hello(), &FakeSous::default(), &relay);
     let refused = crate::rooms::may_move(&h, base);
     assert_eq!(refused, Err(OUT_OF_STEP.to_string()));
+}
+
+#[test]
+fn what_a_moved_room_held_still_counts_when_its_revocation_is_declined() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    let host = keys(&dev, &kc);
+    let (one, two, new) = (
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let mut chains = h.room.chains.take().unwrap();
+    for d in [&one, &two] {
+        chains
+            .admit_device(&host.key, ANN, d.public(), "A Mac", 5)
+            .unwrap();
+    }
+    let says = |chains: &HostChains, by: &DeviceKey, claim: Claim| {
+        let body = Body {
+            room: "r1".into(),
+            member: ANN.into(),
+            chain: chains.chain_of(ANN).unwrap().into(),
+            admission: chains.members[ANN].devices[&by.id()].admission.clone(),
+            claim,
+        };
+        Statement::sign(by, body)
+    };
+    let revoke = |target: &DeviceKey| Claim::Revoke {
+        target: target.id(),
+        keep: vec![],
+        listed: vec![],
+        at: 6,
+    };
+    // One asks to revoke two; two then adds a Mac and revokes one, and both wait for the host.
+    let gone = says(&chains, &one, revoke(&two));
+    chains.accept(&host.key, gone.clone()).unwrap();
+    let add = Claim::Add {
+        device: new.public(),
+        name: "Ann's iPad".into(),
+        added_at: 7,
+    };
+    for held in [add, revoke(&one)] {
+        let s = says(&chains, &two, held);
+        assert_eq!(chains.accept(&host.key, s), Ok(Accepted::Held));
+    }
+    h.room.chains = Some(chains);
+    h.room = (h.room).moved_to("https://other.test", "r2", "org_1", HOST_ID, 0);
+
+    let chains = h.room.chains.as_mut().unwrap();
+    let after = chains.decline(&host.key, &gone).unwrap();
+    assert_eq!(after.len(), 3);
+    assert!(matches!(&after[1], Accepted::Countersigned(c) if c.body.room == "r2"));
+    assert!(matches!(&after[2], Accepted::NeedsConfirmation(_)));
+    let trusted = chains.trusted_devices();
+    assert!(trusted.iter().any(|(_, d)| d.id() == new.id()));
+    // One sent for the old room from here on doesn't count.
+    let late = says(chains, &two, revoke(&new));
+    assert_eq!(chains.accept(&host.key, late), Err(Refusal::WrongRoom));
+}
+
+#[test]
+fn try_again_in_a_room_that_ended_writes_nothing() {
+    for moved in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let (mut h, _, _) = two_waiting(d.path(), &relay, &dev, &kc);
+        kc.1.store(false, SeqCst);
+        if moved {
+            h.retire();
+        } else {
+            h.close().unwrap();
+        }
+        let (file, item) = (std::fs::read(&h.path).ok(), kc.0.lock().unwrap().clone());
+        assert_eq!(file.is_some(), moved);
+        h.try_again().unwrap();
+        assert_eq!(std::fs::read(&h.path).ok(), file);
+        assert_eq!(*kc.0.lock().unwrap(), item);
+    }
 }

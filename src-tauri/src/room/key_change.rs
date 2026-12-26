@@ -323,7 +323,8 @@ impl HostRoom {
     /// on. The devices' countersignatures go to the relay with the next `retry_key_change`, which
     /// leaves out whoever was removed or may have been taken out meanwhile.
     pub fn try_again(&mut self) -> Result<(), Halt> {
-        let Some(keys) = self.host_keys.clone() else {
+        // The file at a closed room's path may be another room's by now.
+        let Some(keys) = self.host_keys.clone().filter(|_| !self.closed) else {
             return Ok(());
         };
         self.may_act(&keys)?;
