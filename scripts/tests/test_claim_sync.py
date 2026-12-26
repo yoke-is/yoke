@@ -225,6 +225,32 @@ dolt() { case "$*" in *"SELECT count(*)"*) printf '%s\\n' "$*" >> "$HOME/confirm
                 self.assertEqual((row[0] if isinstance(row, list) else row)["status"], status)
 
 
+    def test_a_new_defer_merges_with_an_unrelated_title_edit(self):
+        task = self.ids[0]
+        self.run_at("a", "bd", "update", task, "--title", "Local title")
+        self.run_at("b", "bd", "update", task, "--status", "deferred")
+        self.run_at("b", "bd", "dolt", "push", "--remote", "origin")
+        code, out = self.pull()
+        self.assertEqual(code, 0, out)
+        row = json.loads(self.run_at("a", "bd", "show", task, "--json"))
+        row = row[0] if isinstance(row, list) else row
+        self.assertEqual((row["status"], row["title"]), ("deferred", "Local title"))
+
+    def test_a_reopen_merges_with_an_unrelated_title_edit(self):
+        task = self.ids[0]
+        self.run_at("a", "bd", "update", task, "--status", "deferred")
+        self.run_at("a", "bd", "dolt", "push", "--remote", "origin")
+        self.run_at("b", "bd", "dolt", "pull", "--remote", "origin")
+        self.run_at("a", "bd", "update", task, "--title", "Local title")
+        self.run_at("b", "bd", "update", task, "--status", "open")
+        self.run_at("b", "bd", "dolt", "push", "--remote", "origin")
+        code, out = self.pull()
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"Claimed {task}", out)
+        row = json.loads(self.run_at("a", "bd", "show", task, "--json"))
+        row = row[0] if isinstance(row, list) else row
+        self.assertEqual((row["status"], row["title"]), ("in_progress", "Local title"))
+
     def test_deferred_field_edits_merge_without_changing_the_status(self):
         task = self.ids[0]
         self.run_at("a", "bd", "update", task, "--status", "deferred")

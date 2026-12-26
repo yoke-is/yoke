@@ -43,7 +43,6 @@ violations=$(val 'select count(*) from dolt_constraint_violations')
 [ "$(val "select count(*) from dolt_conflicts_issues where our_diff_type <> 'modified' or their_diff_type <> 'modified'")" = 0 ] || refuse 'conflicting issue added or deleted'
 count=$(val 'select count(*) from dolt_conflicts_issues')
 [ "$count" != 0 ] || { echo 'claim sync: no issue conflict remains; pull again' >&2; exit 0; }
-[ "$(val "select count(*) from dolt_conflicts_issues where not (our_status <=> their_status) and coalesce(our_status, '') <> 'closed' and coalesce(their_status, '') <> 'closed' and (coalesce(our_status, '') not in ('open','in_progress') or coalesce(their_status, '') not in ('open','in_progress'))")" = 0 ] || refuse 'conflicting issue status would discard a hold'
 claim_cols='status assignee closed_at close_reason closed_by_session started_at'
 our_claim=false; their_claim=false
 for col in $claim_cols; do
@@ -53,6 +52,7 @@ for col in $claim_cols; do
   our_claim="$our_claim or not ($our <=> $old)"
   their_claim="$their_claim or not ($their <=> $old)"
 done
+[ "$(val "select count(*) from dolt_conflicts_issues c where ($our_claim) and ($their_claim) and not (our_status <=> their_status) and coalesce(our_status, '') <> 'closed' and coalesce(their_status, '') <> 'closed' and (coalesce(our_status, '') not in ('open','in_progress') or coalesce(their_status, '') not in ('open','in_progress'))")" = 0 ] || refuse 'conflicting issue status would discard a hold'
 closed="((c.our_status = 'closed') <> (c.their_status = 'closed'))"
 raced="(coalesce(c.base_assignee, '') = '' and coalesce(c.our_assignee, '') <> '' and coalesce(c.their_assignee, '') <> '' and c.our_assignee <> c.their_assignee and c.our_status <> 'closed' and c.their_status <> 'closed')"
 claim_theirs="case when $closed then c.their_status = 'closed' when not ($our_claim) then true when not ($their_claim) then false when (coalesce(c.our_assignee, '') <> '') <> (coalesce(c.their_assignee, '') <> '') then coalesce(c.their_assignee, '') <> '' when $raced then coalesce(c.their_started_at <= c.our_started_at, true) else c.their_updated_at > c.our_updated_at end"
