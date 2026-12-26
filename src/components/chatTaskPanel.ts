@@ -5,15 +5,18 @@ import type { Project } from "../logic";
 import { taskDetailsView } from "./boardView";
 import { macOverChat } from "./macOverChat";
 
-/** `over`: the project on screen when it was opened, which another Mac's task stays over. */
-interface Request { project: string; view: typeof state.view; id: string; back: HTMLElement | null; msg: string | undefined; over: string | null }
+/** `panel`: the side panel it was opened from, if any; the chat can show the same message.
+ *  `over`: the project on screen when it was opened, which another Mac's task stays over. */
+interface Request { project: string; view: typeof state.view; id: string; back: HTMLElement | null; msg: string | undefined; panel: string | undefined; over: string | null }
+const msgOf = (el: HTMLElement | null) => el?.closest<HTMLElement>("[data-msg]")?.dataset.msg;
+const panelOf = (el: HTMLElement | null) => el?.closest<HTMLElement>("[data-panel]")?.dataset.panel;
 let requested: Request | null = null;
 let mounted: Request | null = null;
 /** The Board element the open task was shown in; a new one has no task open yet. */
 let mountedEl: HTMLElement | null = null;
 
 export function openChatTask(project: string, id: string, back: HTMLElement | null) {
-  requested = { project, view: state.view, id, back, msg: back?.closest<HTMLElement>("[data-msg]")?.dataset.msg, over: state.selected };
+  requested = { project, view: state.view, id, back, msg: msgOf(back), panel: panelOf(back), over: state.selected };
   render();
 }
 
@@ -67,7 +70,8 @@ function close() {
   render();
   // A redraw of the view can replace the pill while its details are open.
   const pills = old ? [...document.querySelectorAll<HTMLElement>(".bead-pill[data-bead-id]")].filter(el => el.dataset.beadId === old.id && !el.closest(".task-panel, [inert]")) : [];
-  const same = pills.find(el => el.closest<HTMLElement>("[data-msg]")?.dataset.msg === old?.msg) ?? pills[0];
+  const copies = pills.filter(el => msgOf(el) === old?.msg);
+  const same = copies.find(el => panelOf(el) === old?.panel) ?? copies[0] ?? pills[0];
   const back = old?.back?.isConnected ? old.back : same?.querySelector<HTMLElement>('button');
   back?.focus({preventScroll:true});
 }
