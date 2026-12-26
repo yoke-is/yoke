@@ -82,9 +82,14 @@ export interface GuestEnv {
   /** Hello turned this connection's pending invite into a membership. */
   joined?: (room: GuestRoom) => void;
 }
+const LATER = "Yoke couldn't join this project just now. Try again.";
+const GONE = "This project can't be opened any more. Ask the owner for a new link.";
 export class GuestRoom {
   socket: WebSocket | null = null; connected = false; host: string | null = null; hostSeen = 0;
   removed = false; deleted = false; left_org = false; problem: string | null = null;
+  /** A join still waiting to finish: whether its last try failed, and the reason once it is refused for good. */
+  joinFailed = false;
+  refused: string | null = null;
   private stopped = false; private backoff = 1000; private timer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
   private frames = Promise.resolve(); private inbox: { ws: WebSocket; data: string }[] = []; private rejoin = false; private recovered = false;
@@ -113,21 +118,62 @@ export class GuestRoom {
       return true;
     } catch (e) { if (badFrame) throw e; this.stoppedWriting(e); return false; }
   }
+  /** Ends a waiting join for good, unless it has moved on by now. */
+  private async refuse(pending: RoomRecord, why: string, gone = false) {
+    // Whoever finds the join gone says why, so the reason comes first.
+    this.refused = why;
+    if (!await this.store.removePending(this.sub, pending, gone).catch(() => false)) this.refused = null;
+  }
+  /** Whether the relay has this person in the room, which it says with a hello; null when it can't be asked.
+   *  It takes someone in and spends their invite in one step, so after "already used" the answer is final. */
+  private askIfIn(token: string): Promise<boolean | null> {
+    return new Promise(resolve => {
+      let ws: WebSocket;
+      try { ws = this.env.socket(this.socketUrl()); } catch { return resolve(null); }
+      const answer = (isIn: boolean | null) => {
+        clearTimeout(late);
+        ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+        ws.close(); resolve(isIn);
+      };
+      const late = setTimeout(() => answer(null), 10_000);
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token, since: this.record.last_seq ?? 0 }));
+      ws.onmessage = e => { try { if (JSON.parse(String(e.data))?.type === 'hello') answer(true); } catch { /* not the answer */ } };
+      ws.onclose = e => answer(e.code === 4003 || e.code === 4005 || (e.code === 4001 && e.reason === 'unauthorized') ? false : null);
+      ws.onerror = () => answer(null);
+    });
+  }
+  private socketUrl() { return `${this.record.relay.replace(/^http/, 'ws')}/api/rooms/${this.record.room}/ws`; }
+  /** Joins with the saved invite. The join still waits for its hello when another try had used it. */
   async redeem() {
     const token = await this.env.token();
     // Redeeming means the relay holds no membership from the saved invite, so a newer one goes instead.
-    if (!await this.save(takeFallback)) throw new RoomChangedError();
+    if (!await this.save(record => { takeFallback(record); if (record.secret) record.tries = (record.tries ?? 0) + 1; })) throw new RoomChangedError();
     const pending = this.record;
     if (!pending.secret) return;
-    const r = await this.env.fetch(`${pending.relay}/api/rooms/${pending.room}/redeem`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ invite: pending.secret, name: pending.name }) });
+    const r = await this.env.fetch(`${pending.relay}/api/rooms/${pending.room}/redeem`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ invite: pending.secret, name: pending.name }) })
+      .catch(() => { throw new Error(LATER); });
     if (!r.ok) {
-      if (r.status === 403 || r.status === 410) await this.store.removePending(this.sub, pending);
       const code = await r.json().then(v => v?.error).catch(() => '');
-      const message = code === 'removed' ? "The owner removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the owner for a new link." : r.status === 410 ? 'This invite has expired. Ask the owner for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the owner for a new link." : "Yoke couldn't join this project just now. Try again.";
+      const message = code === 'no_room' ? GONE : code === 'removed' ? "The owner removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the owner for a new link." : r.status === 410 ? 'This invite has expired. Ask the owner for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the owner for a new link." : LATER;
+      if (code === 'invite_used_or_unknown') {
+        // Another tab, or an earlier try whose answer never came, may be what used it. With no other
+        // try, someone who is in joined from another app, and a link without the project's key gives
+        // the key to that app alone.
+        this.refused = message;
+        if (!await this.save()) throw new Error(message);
+        this.refused = null;
+        if (this.record.member) return;
+        if ((this.record.tries ?? 0) > 1 || !this.record.key_ask) {
+          const isIn = await this.askIfIn(token);
+          if (isIn) return;
+          if (isIn === null) throw new Error(LATER);
+        }
+      }
+      if (r.status === 403 || r.status === 410 || code === 'no_room') await this.refuse(pending, message, code === 'no_room');
       throw new Error(message);
     }
     const reply = await r.json();
-    if (typeof reply.member !== 'string' || typeof reply.name !== 'string') throw new Error("Yoke couldn't join this project just now. Try again.");
+    if (typeof reply.member !== 'string' || typeof reply.name !== 'string') throw new Error(LATER);
     try {
       this.record = await this.store.commitJoin(this.sub, pending, { access: reply.role, admitted: !!reply.admitted, member: reply.member, name: reply.name });
     } catch (e) { this.stoppedWriting(e); throw e; }
@@ -139,7 +185,7 @@ export class GuestRoom {
       if (!await this.save()) return;
       const token = await this.env.token(refresh);
       if (this.stopped || !await this.save() || this.stopped) return;
-      const ws = this.env.socket(`${this.record.relay.replace(/^http/, 'ws')}/api/rooms/${this.record.room}/ws`);
+      const ws = this.env.socket(this.socketUrl());
       this.socket = ws; this.heard = this.env.now(); this.sent.clear();
       ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token, since: this.record.last_seq ?? 0 }));
       // A frame left over from a socket given up for the key's rejoin waits for the relay's replay.
@@ -160,7 +206,10 @@ export class GuestRoom {
         else void this.sayReads().catch(() => {});
         this.env.changed();
       }, 20000);
-    } catch { this.retry(refresh); }
+    } catch {
+      if (this.record.secret) { this.joinFailed = true; this.env.changed(); }
+      this.retry(refresh);
+    }
   }
   private retry(refresh = false) {
     if (this.stopped || this.removed) return;
@@ -175,11 +224,22 @@ export class GuestRoom {
     // The key came: connect again at once, so the relay replays what came while waiting for it.
     if (this.rejoin) { this.rejoin = false; void this.connect(); return; }
     if ((code === 4003 || (code === 4001 && reason === 'unauthorized')) && this.record.secret) {
-      try { await this.redeem(); this.retry(); } catch (e) { this.problem = (e as Error).message; this.env.changed(); } return;
+      try { await this.redeem(); this.retry(); } catch {
+        this.joinFailed = true; this.env.changed();
+        if (!this.refused) this.retry();
+      }
+      return;
+    }
+    if (this.record.secret && code === 4005) {
+      await this.refuse(this.record, GONE, true);
+      this.env.changed();
+      if (!this.refused) this.retry();
+      return;
     }
     if (code === 4005 || code === 4004 || code === 4003 || (code === 4001 && reason === 'unauthorized')) {
       this.library.stop(); this.removed = true; this.deleted = code === 4005; this.left_org = code === 4004; this.env.changed(); return;
     }
+    if (this.record.secret && code !== 4002) { this.joinFailed = true; this.env.changed(); }
     this.retry(code === 4002 || code === 4013);
   }
   /** Takes what has arrived, in order. Frames that only change the stored room go together: a new
@@ -223,7 +283,7 @@ export class GuestRoom {
           if (!pending.ack) pending.ack = { status: 'refused', error: 'Viewers can read this project but cannot send messages.' };
         }
         finishedJoin = !!record.secret;
-        delete record.secret; delete record.fallback;
+        delete record.secret; delete record.fallback; delete record.tries;
       })) return;
       if (!this.record.admitted) this.cancelAsks();
       else if (this.record.access !== 'owner') this.cancelAsks(true);
@@ -613,5 +673,10 @@ export class GuestRoom {
     const now = Array.isArray(choices) ? choices.find((c: any) => c?.id && c.id === this.record.member)?.name : null;
     return typeof now === 'string' && now.trim() && now !== NO_NAME ? now : this.record.name;
   }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
+  private joinTrouble() {
+    if (!this.record.secret || this.refused) return this.refused;
+    if (this.left_org) return "Your Yoke account can't open this project now. Ask the owner.";
+    return this.joinFailed ? "Yoke couldn't join this project yet. Trying again…" : null;
+  }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem ?? this.joinTrouble(), outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
 }
