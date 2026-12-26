@@ -998,6 +998,8 @@ async function post(key) {
     const from = session;
     const token = await renewed(from);
     if (session === from) session = token;
+    // That sign-in was someone who isn't a member: Post now asks them to join.
+    if (!session) return replyNote('');
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
     let response = await sendReply({ id, sealed: encodeBase64Url(new Uint8Array([...iv, ...cipher])) });

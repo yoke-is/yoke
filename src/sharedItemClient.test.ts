@@ -945,7 +945,10 @@ it("a sign-in tab that closes while asked for a token doesn't keep the reply wai
   tab.close();
 });
 
-it("a sign-in finished while an old, silent sign-in tab is waited for is the one the reply goes with", async () => {
+it.each([
+  ["is the one the reply goes with", true],
+  ["sends nothing when it isn't a member's", false],
+])("a sign-in finished while an old, silent sign-in tab is waited for %s", async (_what, isMember) => {
   let old: string | null | undefined = null;
   const { tab, asks } = await memberWithSignInTab(() => old);
   replyBox().value = "Mine";
@@ -961,12 +964,23 @@ it("a sign-in finished while an old, silent sign-in tab is waited for is the one
     postButton().click();
     await vi.waitFor(() => expect(asks).toHaveLength(2));
     const newer = sessionToken(60);
-    answers = [member];
+    answers = isMember ? [member] : [notMember, json({ status: "none" })];
+    const handedBack = new Promise((r) => newTab.addEventListener("message", (event) => event.data?.done && r(null)));
     newTab.postMessage({ token: newer });
-    await vi.waitFor(() => expect(fetched.at(-1)).toBe(newer));
-    await vi.waitFor(() => expect(link("Open in app")).toBeDefined());
+    await handedBack;
+    expect(fetched.at(-1)).toBe(newer);
     answers = [accepted];
+    const posts = () => requests.filter((r) => r.method === "POST").length;
+    const before = posts();
     await vi.advanceTimersByTimeAsync(5000);
+    if (!isMember) {
+      await vi.waitFor(() => expect(postButton().disabled).toBe(false));
+      expect(posts()).toBe(before);
+      expect(document.querySelector(".reply-status")!.textContent).toBe("");
+      expect(link("Sign up or log in to post")).toBeUndefined();
+      expect(replyBox().value).toBe("Mine");
+      return;
+    }
     await vi.waitFor(() => expect(sent()).toEqual(["Mine"]));
     expect(fetched.at(-1)).toBe(newer);
   } finally {
