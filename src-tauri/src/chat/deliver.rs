@@ -701,12 +701,7 @@ fn maybe_sent_note(id: &str, label: &str) -> Event {
         id: crate::store::new_id(),
         at: now_ms(),
         file: unconfirmed_file(id),
-        // It notifies: only the person can check before sending it again.
-        text: format!(
-            "{}{}",
-            crate::reply_review::URGENT_MARKER,
-            unconfirmed_note(label)
-        ),
+        text: unconfirmed_note(label),
         by_concierge: false,
     }
 }

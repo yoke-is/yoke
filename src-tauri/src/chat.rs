@@ -3514,9 +3514,17 @@ fn desk_label(project: &Project) -> String {
     }
 }
 
-/// The file name of the note that message `id` may not have arrived.
+/// The file name of the note that message `id` may not have arrived. The note is a detail of that
+/// message (`unconfirmedSend` in src/thread.ts), never a post people see.
 pub(crate) fn unconfirmed_file(id: &str) -> String {
-    format!("send-unconfirmed-{id}.md")
+    format!("{UNCONFIRMED}{id}.md")
+}
+
+const UNCONFIRMED: &str = "send-unconfirmed-";
+
+/// Whether `file` is that of a note that a message may not have arrived.
+pub(crate) fn is_unconfirmed_file(file: &str) -> bool {
+    file.starts_with(UNCONFIRMED)
 }
 
 pub(crate) fn unconfirmed_note(label: &str) -> String {
@@ -5170,7 +5178,7 @@ mod tests {
         assert!(
             matches!(&thread[..], [Event::Sent { id: sent, .. }, Event::Posted { file, text, .. }]
                 if sent == id && file == &format!("send-unconfirmed-{id}.md")
-                    && text.starts_with("<!-- yoke:urgent -->\nYoke couldn't confirm")
+                    && text.starts_with("Yoke couldn't confirm")
                     && !text.contains("supervisor response uses kitchen format")
                     && text.contains("before sending it again")),
             "{thread:?}"
