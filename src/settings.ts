@@ -15,6 +15,7 @@ import { DEFAULT_DELAY_MS, STANDBY_MS, optIn, saveAutoRetire, setDelay, shortTim
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
 import { macsSection } from "./components/macsSection";
+import { yourMacsSection } from "./components/yourMacsSection";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
@@ -60,6 +61,8 @@ interface SettingsData {
   /** Whether the watcher moves agents paused on a limit to another of the person's accounts. */
   move_paused?: boolean;
   backlog_sweep: boolean;
+  /** Whether one of each project's agents audits the Concierge's answers to the host every hour. */
+  lead_audit?: boolean;
   /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
   agent_sessions?: boolean;
   /** Whether this Mac's Claude Code and Codex token use goes to the Builder Index; off unless turned on. */
@@ -228,6 +231,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let data: SettingsData | null = null;
   let status = "";
   let pendingSweep: boolean | null = null;
+  let pendingLeadAudit: boolean | null = null;
+  const leadAuditSlot = h("div", { class: "lead-audit" });
   let pendingSessions: boolean | null = null;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
@@ -270,7 +275,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   });
   stopMacs?.();
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) }, async (id, part) => (await import("./components/dialogs")).openAddOnMac(id, part));
-  stopMacs = macs.stop;
+  const yourMacs = yourMacsSection(call);
+  stopMacs = () => { macs.stop(); yourMacs.stop(); };
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);
   const phone = phoneSection(call);
@@ -293,6 +299,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
   const ownerMerges = h("input", { type: "checkbox", "aria-label": "Merge what Admins ask for without asking me", "aria-describedby": "owner-merges-help" });
+  const othersTask = h("input", { type: "checkbox", "aria-label": "Let people task my own agents without asking me", "aria-describedby": "others-task-help" });
   const autonomyTitle = h("strong", { class: "autonomy-title" });
   const autonomyDescription = h("p", { class: "help", id: "autonomy-level-help" });
   const overrides = h("ul", { class: "autonomy-overrides", "aria-label": "Autonomy overrides" });
@@ -332,7 +339,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const drawOwnerMerges = () => { ownerMerges.disabled = risksSaving || !data?.risk_levels || !!data.risk_levels_error || shownLevel().code !== "yolo"; };
   const updateAutonomy = () => {
     const index = Number(autonomySlider.value), profile = AUTONOMY_LEVELS[index];
-    const custom = autonomyOverrides(index, mergeThreshold.value as RiskCode, actionThreshold.value as RiskCode, automaticDeploys.checked, ownerMerges.checked);
+    const custom = autonomyOverrides(index, mergeThreshold.value as RiskCode, actionThreshold.value as RiskCode, automaticDeploys.checked, ownerMerges.checked, othersTask.checked);
     drawOwnerMerges();
     const label = profile.name + (custom.length ? "-ish" : "");
     autonomyTitle.textContent = label;
@@ -349,20 +356,20 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     mergeThreshold.value = profile.merge;
     actionThreshold.value = profile.act;
     automaticDeploys.checked = profile.deploy;
-    ownerMerges.checked = profile.code === "yolo";
+    ownerMerges.checked = othersTask.checked = profile.code === "yolo";
     updateAutonomy();
   });
-  for (const input of [mergeThreshold, actionThreshold, automaticDeploys, ownerMerges]) input.addEventListener("change", updateAutonomy);
+  for (const input of [mergeThreshold, actionThreshold, automaticDeploys, ownerMerges, othersTask]) input.addEventListener("change", updateAutonomy);
   const setRiskSaving = (busy: boolean) => {
     risksSaving = busy;
-    for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
+    for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys, othersTask]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
     drawOwnerMerges();
     levelInstructions.disabled = busy || !data?.risk_levels || !!data.risk_levels_error || !shownSaved();
     for (const button of el.querySelectorAll<HTMLButtonElement>(".save-risk-levels, .save-autonomy")) button.disabled = busy || (button.classList.contains("save-autonomy") && (!data?.risk_levels || !!data.risk_levels_error));
   };
   const autonomySave = btn("Save autonomy", async () => {
     if (risksSaving || !data?.risk_levels || data.risk_levels_error) return;
-    const definitions = { ...data.risk_levels, autonomy: AUTONOMY_LEVELS[Number(autonomySlider.value)].code, ask_before_merging_at: mergeThreshold.value, ask_before_acting_at: actionThreshold.value, automatic_deploys: automaticDeploys.checked, owner_merges: shownLevel().code === "yolo" && !ownerMerges.checked ? false : null };
+    const definitions = { ...data.risk_levels, autonomy: AUTONOMY_LEVELS[Number(autonomySlider.value)].code, ask_before_merging_at: mergeThreshold.value, ask_before_acting_at: actionThreshold.value, automatic_deploys: automaticDeploys.checked, owner_merges: shownLevel().code === "yolo" && !ownerMerges.checked ? false : null, others_task: othersTask.checked === (shownLevel().code === "yolo") ? null : othersTask.checked };
     // Every level with an unsaved edit, not only the one shown: the slider keeps each level's.
     const pending = AUTONOMY_LEVELS.flatMap(p => {
       const text = instructionsToSave(data?.autonomy_instructions ?? [], instructionDrafts, p.code);
@@ -403,7 +410,10 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("label", { class: "check" }, automaticDeploys, "Automatic deploys"),
       h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults."),
       h("label", { class: "check" }, ownerMerges, "Merge what Admins ask for without asking me"),
-      h("p", { class: "help", id: "owner-merges-help" }, "Only at YOLO, and only for people let in to the project as an Admin, whether by you or by another Admin. Their PRs merge below your merge threshold, after checks and review. At or above it, they wait for you.")),
+      h("p", { class: "help", id: "owner-merges-help" }, "Only at YOLO, and only for people let in to the project as an Admin, whether by you or by another Admin. Their PRs merge below your merge threshold, after checks and review. At or above it, they wait for you."),
+      h("label", { class: "check" }, othersTask, "Let people task my own agents without asking me"),
+      h("p", { class: "help", id: "others-task-help" }, "For agents of yours that you added to a project someone else runs. On, a message to one from anyone there who can write starts it at once, on this Mac and your login. Off, each message waits for your Approve, except from people you let through for one agent in its Autonomy, whose messages always start at once: remove them there to hold theirs too. On by default only at YOLO. An agent you gave a level of its own keeps to that: at YOLO it starts at once, below that each message waits. Turned off at YOLO, messages to every agent of yours wait, with that same exception.")),
+    leadAuditSlot,
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
     h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. At YOLO, requests from people in your projects go to your agents without your Approve, including ones already waiting, except agents you set to another level. PRs an Admin asked for merge below your merge threshold without asking you; Fine-tune this level turns that off. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
@@ -514,6 +524,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       actionThreshold.value = saved.act;
       automaticDeploys.checked = saved.deploy;
       ownerMerges.checked = saved.owners;
+      othersTask.checked = saved.others;
       autonomyLoaded = true;
       updateAutonomy();
     }
@@ -609,6 +620,21 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       sweepBox.disabled = true;
       void save(() => call("set_backlog_sweep", { enabled }), "", () => { pendingSweep = null; });
     });
+
+    const leadAuditBox = h("input", { type: "checkbox", name: "lead_audit" });
+    leadAuditBox.checked = pendingLeadAudit ?? d?.lead_audit ?? false;
+    leadAuditBox.disabled = d === null || pendingLeadAudit !== null;
+    leadAuditBox.addEventListener("change", () => {
+      if (!d || pendingLeadAudit !== null) return;
+      const on = leadAuditBox.checked;
+      pendingLeadAudit = on;
+      leadAuditBox.disabled = true;
+      void save(() => call("set_lead_audit", { on }), "", () => { pendingLeadAudit = null; });
+    });
+    leadAuditSlot.replaceChildren(
+      h("label", { class: "check" }, leadAuditBox, "Audit the Concierge's answers to me every hour"),
+      settingsHelp("Once an hour, Yoke sends the hour's messages from you to each project's Concierge, with its answers, to another of the project's agents. It scores how much admin you did that the Concierge should have, and files a task for each lesson it learns. The score shows in the project's chat. That agent sends what it reads to its own model provider. Stop and AI off pause it."),
+    );
 
     const sessionsBox = h("input", { type: "checkbox", name: "agent_sessions" });
     sessionsBox.checked = pendingSessions ?? d?.agent_sessions ?? true;
@@ -835,6 +861,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("label", { class: "check" }, movePausedBox, "Also move agents already paused on a limit"),
         settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name, so a paused agent's queued tickets, however old, start again. On its own, Yoke lets an agent whose limit resets within 15 minutes wait for it instead, and resumes an agent on its own account once its limit has reset. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
       ),
+      yourMacs.element,
       macs.element,
       h(
         "section",

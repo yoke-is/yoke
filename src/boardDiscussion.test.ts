@@ -1,9 +1,15 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { boardView, openBead, stopBoard, type ChatLinks } from "./board";
+import { boardTask, boardView, filterBoardLabel, landOn, leaveBoard, openBead, stopBoard, type ChatLinks } from "./board";
 import { room, beads, cardBox, cardSend, typeInCard } from "./boardTestFixtures";
+import * as composers from "./cardComposer";
+import { cardDraft, forgetCardDrafts } from "./cardDrafts";
 import type { DiscussionLine } from "./epicDiscussionLogic";
-afterEach(() => stopBoard());
+const savedDrafts = () => localStorage.getItem(`yoke.card-drafts.${room.id}`);
+afterEach(() => {
+  stopBoard();
+  forgetCardDrafts(room.id);
+});
 
 const MSG = "01MA2R7PVQZH4EQDN36ZJBBQ8H";
 const epic = { ...beads[0], id: "demo-ep", title: "Epic panel", issue_type: "epic" };
@@ -173,7 +179,7 @@ it("draws a line's Markdown, not its markers, with the board's ids as pills", as
   expect(text.textContent).not.toContain("**");
 });
 
-it("drops a card's unsent post when the card closes, and keeps it while the card stays open", async () => {
+it("keeps a card's unsent post while it stays open, when it closes and on this Mac, until it is sent", async () => {
   const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
   await ready;
   typeInCard(el, "unsent");
@@ -183,6 +189,10 @@ it("drops a card's unsent post when the card closes, and keeps it while the card
   await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
   await openBead("demo-2");
   await vi.waitFor(() => expect(cardBox(el)).not.toBeNull());
+  expect(cardBox(el)!.value).toBe("unsent");
+  expect(localStorage.getItem(`yoke.card-drafts.${room.id}`)).toBe('{"demo-2":"unsent"}');
+  cardSend(el).click();
+  await vi.waitFor(() => expect(localStorage.getItem(`yoke.card-drafts.${room.id}`)).toBeNull());
   expect(cardBox(el)!.value).toBe("");
 });
 
@@ -258,4 +268,193 @@ it("marks a message on its way as Sending…, then gives it its pill once it has
   boardView({ ...room, folder: "/work" }, vi.fn() as never, false);
   expect(line().textContent).not.toContain("Sending…");
   expect(line().querySelector(".msg-pill")).not.toBeNull();
+});
+
+it("comes back with the card and unsent post it had when the person left, without taking the focus", async () => {
+  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  await ready;
+  typeInCard(el, "unsent");
+  leaveBoard();
+  const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: other, comments: [] } : []);
+  const back = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, discussion: () => [], discuss: async () => null });
+  document.body.append(back);
+  await vi.waitFor(() => expect(cardBox(back)?.value).toBe("unsent"));
+  expect(document.activeElement).toBe(document.body);
+  back.remove();
+});
+
+it("opens the card it was sent to, not the one left open", async () => {
+  const { ready } = open({ discussion: () => [] }, "demo-2");
+  await ready;
+  leaveBoard();
+  landOn("demo-ep.1", false);
+  const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: filed, comments: [] } : []));
+  boardView({ ...room, folder: "/work" }, call as never);
+  await vi.waitFor(() => expect(boardTask(room.id)).toBe("demo-ep.1"));
+  expect(call.mock.calls).not.toContainEqual(["bead_show", { id: room.id, bead: "demo-2" }]);
+});
+
+it("still comes back to its card and label after a task was opened over the chat", async () => {
+  const { el, ready } = open({ discussion: () => [] }, "demo-2");
+  await ready;
+  filterBoardLabel("bug");
+  await openBead("demo-2");
+  expect(el.querySelector(".board-filter")?.textContent).toContain("bug");
+  leaveBoard();
+  const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: filed, comments: [] } : []);
+  const project = { ...room, folder: "/work" };
+  boardView(project, call as never, false, undefined, undefined, undefined, undefined, undefined, { close: () => {}, showLabel: () => {} });
+  await openBead("demo-ep.1");
+  leaveBoard();
+  const back = boardView(project, call as never);
+  await vi.waitFor(() => expect(boardTask(room.id)).toBe("demo-2"));
+  expect(back.querySelector(".board-filter")?.textContent).toContain("bug");
+});
+
+it.each([[null, "", undefined], ["The chat is stopped.", "Going now", "The chat is stopped."]])("a post on its way when the person left can't be sent twice, and ends on the Board they came back to (%s)", async (answer, left, why) => {
+  let finish!: (failure: string | null) => void;
+  const discuss = vi.fn(() => new Promise<string | null>((done) => (finish = done)));
+  const { el, ready } = open({ discussion: () => [], discuss }, "demo-2");
+  await ready;
+  typeInCard(el, "Going now");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  leaveBoard();
+  // Saved until it has gone, in case Yoke quits first.
+  expect(savedDrafts()).toBe('{"demo-2":"Going now"}');
+  const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: other, comments: [] } : []);
+  const back = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, discussion: () => [], discuss });
+  await vi.waitFor(() => expect(cardBox(back)).not.toBeNull());
+  expect(cardBox(back)!.value).toBe("");
+  cardSend(back).click();
+  expect(discuss).toHaveBeenCalledTimes(1);
+  finish(answer);
+  await new Promise((r) => setTimeout(r, 0));
+  await vi.waitFor(() => expect(cardBox(back)!.value).toBe(left));
+  expect(cardDraft(room.id, "demo-2")).toBe(left);
+  expect(savedDrafts()).toBe(left ? '{"demo-2":"Going now"}' : null);
+  expect(back.querySelector(".discussion-error")?.textContent).toBe(why);
+  typeInCard(back, "Another way");
+  expect(back.querySelector(".discussion-error")).toBeNull();
+});
+
+it("keeps a post's words until it has gone, and gives them back when it fails", async () => {
+  let finish!: (failure: string | null) => void;
+  const discuss = vi.fn(() => new Promise<string | null>((done) => (finish = done)));
+  const { el, ready } = open({ discussion: () => [], discuss }, "demo-2");
+  await ready;
+  typeInCard(el, "Going now");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  expect(cardBox(el)!.value).toBe("");
+  expect(savedDrafts()).toBe('{"demo-2":"Going now"}');
+  finish("The chat is stopped.");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("Going now"));
+  expect(cardDraft(room.id, "demo-2")).toBe("Going now");
+});
+
+it("adds words still being heard when the card closed after its earlier ones, in the box opened meanwhile", async () => {
+  let heard!: (words: string) => void;
+  const real = composers.cardComposer;
+  const made = vi.spyOn(composers, "cardComposer").mockImplementationOnce((opts) => {
+    const card = real(opts);
+    return { ...card, release: () => new Promise((done) => (heard = done)) };
+  });
+  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  await ready;
+  typeInCard(el, "Ship the memo.");
+  await openBead("demo-ep");
+  await openBead("demo-2");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("Ship the memo."));
+  heard("Then tell Ana.");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("Ship the memo. Then tell Ana."));
+  expect(cardDraft(room.id, "demo-2")).toBe("Ship the memo. Then tell Ana.");
+  made.mockRestore();
+});
+
+it("keeps nothing of a removed project when a post about its card then fails, even once it is added again", async () => {
+  let finish!: (failure: string | null) => void;
+  const links = { discussion: () => [], discuss: () => new Promise<string | null>((done) => (finish = done)) };
+  const { el, ready } = open(links, "demo-2");
+  await ready;
+  typeInCard(el, "Going now");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  leaveBoard();
+  forgetCardDrafts(room.id);
+  const again = open(links, "demo-2");
+  await again.ready;
+  finish("Not sent.");
+  await new Promise((r) => setTimeout(r, 0));
+  expect(savedDrafts()).toBeNull();
+  expect(cardBox(again.el)!.value).toBe("");
+  expect(again.el.querySelector(".discussion-error")).toBeNull();
+});
+
+it.each([["before", true], ["after", false]])("keeps nothing of a project removed %s its card closed when words still being heard come in", async (_when, first) => {
+  let heard!: (words: string) => void;
+  const real = composers.cardComposer;
+  const made = vi.spyOn(composers, "cardComposer").mockImplementationOnce((opts) => ({ ...real(opts), release: () => new Promise((done) => (heard = done)) }));
+  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  await ready;
+  typeInCard(el, "Ship the memo.");
+  if (first) forgetCardDrafts(room.id);
+  leaveBoard();
+  if (!first) forgetCardDrafts(room.id);
+  heard("Then tell Ana.");
+  await new Promise((r) => setTimeout(r, 0));
+  expect(savedDrafts()).toBeNull();
+  made.mockRestore();
+});
+
+it("saves nothing typed or sent on a card still open when its project is removed", async () => {
+  const discuss = vi.fn(() => new Promise<string | null>(() => {}));
+  const { el, ready } = open({ discussion: () => [], discuss }, "demo-2");
+  await ready;
+  forgetCardDrafts(room.id);
+  typeInCard(el, "Going now");
+  expect(savedDrafts()).toBeNull();
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  expect(savedDrafts()).toBeNull();
+});
+
+it("drops why a post failed with the drafts of a removed project", async () => {
+  let finish!: (failure: string | null) => void;
+  const links = { discussion: () => [], discuss: () => new Promise<string | null>((done) => (finish = done)) };
+  const { el, ready } = open(links, "demo-2");
+  await ready;
+  typeInCard(el, "Going now");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  leaveBoard();
+  finish("Not sent.");
+  await vi.waitFor(() => expect(cardDraft(room.id, "demo-2")).toBe("Going now"));
+  forgetCardDrafts(room.id);
+  const again = open(links, "demo-2");
+  await again.ready;
+  expect(cardBox(again.el)!.value).toBe("");
+  expect(again.el.querySelector(".discussion-error")).toBeNull();
+});
+
+it("marks the lines of a discussion only the host sees", async () => {
+  const { chat } = await import("./chat");
+  chat.threads.set(room.id, [{ type: "sent", id: MSG, at: 1, to: room.id, label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nwhat goes first?' }]);
+  const { el, ready } = open({ discussion: () => [{ ...lines[0], mine: true }, ...lines.slice(1), { ...lines[0], key: "m2", turn: "m2" }] });
+  await ready;
+  expect([...el.querySelectorAll(".discussion-line")].map((li) => li.classList.contains("mine"))).toEqual([true, false, false]);
+  expect([...el.querySelectorAll<HTMLElement>(".discussion-line")].map((li) => li.dataset.hostOnly)).toEqual(["", "", undefined]);
+  chat.threads.delete(room.id);
+});
+
+it("marks a message on its way as the host's own when it quotes a line only the host sees", async () => {
+  const { chat } = await import("./chat");
+  chat.threads.set(room.id, [{ type: "sent", id: MSG, at: 1, to: room.id, label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nwhat goes first?' }]);
+  const on = (id: string, context?: string) => ({ id, at: 2, text: "And this?", channel: "", ...(context ? { context } : {}) });
+  chat.sending.set(room.id, [on("s1", `Quoting msg-${MSG}`), on("s2")]);
+  const { el, ready } = open({ discussion: () => ["s1", "s2"].map((id) => ({ ...lines[0], key: id, turn: id, sending: true as const })) });
+  await ready;
+  expect([...el.querySelectorAll<HTMLElement>(".discussion-line")].map((li) => li.dataset.hostOnly)).toEqual(["", undefined]);
+  chat.threads.delete(room.id);
+  chat.sending.delete(room.id);
 });
