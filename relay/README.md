@@ -1300,7 +1300,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    deleted (step 4) no room takes them in again: one that lets them in as the mark lands takes them out and answers
    403 `not_member`.
    A room whose note in a joiner's directory failed tries again every 30 seconds, also once they are out: it is noted, or, if
-   they deleted their account meanwhile, clears them then.
+   they deleted their account meanwhile, clears them then. Known limit: someone removed from a project it had noted keeps
+   their name in its member events if they list their projects before deleting their account, as that drops the note.
    A room never takes out its own creator this way. Each room leaves the list once done; if one
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
    that room. Known limits: a request to join made before requests were noted (2026-12-24) goes only when it
