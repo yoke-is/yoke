@@ -176,6 +176,22 @@ async function check(name, type, viewport, host, visitor) {
     assert.equal(await page.getByText(/Waiting for|Not filed yet/).count(), 0, 'a message to people waits on nobody');
     await fits(); await shot('2-chat');
 
+    // This route has channel messages but no structured reply context yet. A failed thread send
+    // keeps the draft and never publishes the quote's metadata as another channel message.
+    const own = page.locator('.thread .msg.me:not(.pending)', { hasText: 'Hello from a browser' });
+    await own.hover();
+    await own.locator('.message-reply').click();
+    const thread = page.locator('.thread-panel');
+    const draft = thread.locator('.vc-text');
+    await page.waitForFunction(() => document.activeElement?.closest('.thread-panel .vc-text'));
+    await page.keyboard.type('An unfinished thread reply');
+    await draft.press('Enter');
+    await page.getByText(/Copy your draft, then write in the channel/).first().waitFor();
+    assert.equal(await draft.evaluate(el => el.value), 'An unfinished thread reply', 'the failed send keeps its words');
+    assert.ok(!(await api(host, 'GET', `${p.at}/channels/general/messages`)).messages.some(m => m.data.text.includes('An unfinished thread reply')), 'no thread metadata was posted');
+    await shot('2b-thread-not-supported');
+    await thread.locator('.side-panel-close').click();
+
     await page.locator(`[data-channel="${p.design}"]`).click();
     await chat.getByText('Drawings go here.').waitFor();
     assert.equal(await page.getByText('Hello from a browser').count(), 0);

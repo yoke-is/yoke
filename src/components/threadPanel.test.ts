@@ -102,6 +102,7 @@ describe("the thread panel", () => {
     line.click();
     await flush();
     expect(inPanel()).toEqual(["a", "a#0", "b", "b#0"]);
+    expect(document.activeElement).toBe(box());
     expect(document.querySelector(".thread-panel .thread-count")!.textContent).toBe("3 replies");
     expect([...document.querySelectorAll<HTMLElement>(".thread [data-msg]")].map((m) => m.dataset.msg)).toEqual(["a", "z"]);
   });
@@ -208,6 +209,10 @@ describe("the thread panel", () => {
     await flush();
     expect(sends().map((s) => s.text)).toEqual(["Make it blue"]);
     expect(decodeReply(sends()[0].context)).toMatchObject({ id: "b", source: "reply|b|b.md" });
+    expect(sends()[0].context).toContain('"thread":true');
+    expect(sends()[0].context).not.toContain("Which logo?");
+    expect(sends()[0].context).not.toContain("Something else");
+    expect(sends()[0].context).not.toContain(png);
     expect(box().value).toBe("");
     await to(null);
     expect(box().value).toBe("for the channel");
@@ -307,6 +312,7 @@ describe("the thread panel", () => {
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
     expect(decodeReply(sends()[0].context)).toMatchObject({ id: "a", source: "reply|a|a.md" });
+    expect(sends()[0].context).toContain('"thread":true');
   });
 
   it("answers whichever message was picked last, and the newest again once that is taken back", async () => {

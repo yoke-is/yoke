@@ -650,6 +650,118 @@ fn shown_images(text: &str) -> Vec<ShownImage> {
     found
 }
 
+/// Record-derived words for common rendered quotes. An unmatched preview lets callers supply
+/// history without claiming a confirmed selection or blocking the person's next message.
+pub(crate) fn quote_basis(text: &str) -> String {
+    static RULES: std::sync::OnceLock<(
+        regex::Regex,
+        regex::Regex,
+        regex::Regex,
+        regex::Regex,
+        regex::Regex,
+    )> = std::sync::OnceLock::new();
+    let (fence, markers, links, numbered, ticks) = RULES.get_or_init(|| {
+        (
+            regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap(),
+            regex::Regex::new(r"(?s)<!--\s*yoke:.*?-->").unwrap(),
+            regex::Regex::new(
+                r#"\[([^\]\n]+)\]\(\s*([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"]*")?\s*\)"#,
+            )
+            .unwrap(),
+            regex::Regex::new(r"^\s*([0-9]{1,9})[.)]\s+(.*)$").unwrap(),
+            regex::Regex::new(r"`+").unwrap(),
+        )
+    });
+    let text = markers.replace_all(text, "");
+    let mut open: Option<&str> = None;
+    let mut next_number = None;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(marker) = open {
+            if trimmed.starts_with(marker) {
+                open = None;
+            } else {
+                lines.push(line.to_string());
+            }
+            continue;
+        }
+        if let Some(c) = fence.captures(line) {
+            open = Some(c.get(1).unwrap().as_str());
+            next_number = None;
+            continue;
+        }
+        if let Some((alt, data)) = image_line(trimmed) {
+            next_number = None;
+            let alt = &trimmed[alt];
+            lines.push(if data.len() <= 6 * 1024 * 1024 {
+                format!("[Image: {}]", if alt.is_empty() { "image" } else { alt })
+            } else {
+                "Image too large to display.".into()
+            });
+            continue;
+        }
+        let mut code = Vec::new();
+        let tick_runs: Vec<_> = ticks.find_iter(line).collect();
+        let mut runs = tick_runs.iter();
+        while let Some(open) = runs.next() {
+            let mut probe = runs.clone();
+            if let Some(close) = probe.find(|close| close.len() == open.len()) {
+                code.push(open.start()..close.end());
+                runs = probe;
+            }
+        }
+        // A link can wrap code in its label; only its opening decides whether it is literal.
+        let line = links
+            .replace_all(line, |c: &regex::Captures<'_>| {
+                let all = c.get(0).unwrap();
+                if code.iter().any(|range| range.contains(&all.start())) {
+                    return all.as_str().to_string();
+                }
+                let (label, dest) = (&c[1], &c[2]);
+                if crate::links::is_web_url(dest) {
+                    if label == dest || format!("https://{label}") == dest {
+                        label.to_string()
+                    } else {
+                        format!("{label} ({dest})")
+                    }
+                } else {
+                    let path = dest.split('#').next().unwrap_or(dest).to_ascii_lowercase();
+                    if !path.contains(':')
+                        && [".md", ".markdown", ".txt"]
+                            .iter()
+                            .any(|suffix| path.ends_with(suffix))
+                    {
+                        label.to_string()
+                    } else {
+                        c[0].to_string()
+                    }
+                }
+            })
+            .into_owned();
+        if let Some(c) = numbered.captures(&line) {
+            let number = next_number.unwrap_or_else(|| c[1].parse::<u64>().unwrap());
+            next_number = Some(number + 1);
+            lines.push(format!("{number}. {}", &c[2]));
+        } else {
+            if !trimmed.is_empty() && !line.starts_with(char::is_whitespace) {
+                next_number = None;
+            }
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
+/// The selected picture's label, using the same top-level image numbering as the window.
+pub(crate) fn image_alt(text: &str, number: usize) -> Option<&str> {
+    let image = shown_images(text)
+        .into_iter()
+        .filter(|image| image.data.len() <= 6 * 1024 * 1024)
+        .nth(number.checked_sub(1)?)?;
+    Some(&text[image.alt])
+}
+
 /// The texts of an event the window draws, in the order image references number them.
 fn texts(e: &Event) -> Vec<&String> {
     match e {

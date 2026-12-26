@@ -1,6 +1,19 @@
+import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { quoteText, encodeReply, decodeReply, type ReplyReference } from "./replyLogic";
 const ref: ReplyReference = { id: "01M9MAJBPEPKKS6V7RJBGMYF46", source: "reply|01M9MAJBPEPKKS6V7RJBGMYF46|answer.md", from: "Concierge", text: "The original message\nwith its second line." };
+it("keeps a shortened Unicode quote valid across the UTF-8 agent boundary", () => {
+  const context = encodeReply({ ...ref, text: `x${"🦆".repeat(5000)}` }, true);
+  const quote = decodeReply(context)!.text;
+  expect(new TextDecoder().decode(new TextEncoder().encode(quote))).toBe(quote);
+});
+it("requests thread context without copying history into the saved message", () => {
+  const context = encodeReply(ref, true);
+  expect(context).toContain('"thread":true');
+  expect(context.length).toBeLessThan(1000);
+  expect(context.match(/\n\[End quoted Yoke message\]/g)).toHaveLength(1);
+  expect(decodeReply(context)).toEqual(ref);
+});
 it("keeps the exact quote and source across a persisted context round trip", () => {
   const context = encodeReply(ref);
   expect(context).toContain(ref.id);
@@ -43,7 +56,17 @@ it("quotes a link to a local document by its words, never where the file is", ()
   expect(quoteText("See [the plan](/Users/ada/site/docs/plan.md)")).toBe("See the plan");
 });
 
+const sharedQuotes = JSON.parse(readFileSync(new URL("../test-fixtures/thread-quotes.json", import.meta.url), "utf8")) as { name: string; stored: string; preview: string }[];
+it.each(sharedQuotes)("quotes $name consistently with agent context", ({ stored, preview }) => {
+  expect(quoteText(stored)).toBe(preview);
+  expect(decodeReply(encodeReply({ ...ref, text: quoteText(stored) }, true))?.text).toBe(preview);
+});
+
 it("quotes a page card by its title and address, without its embedded picture", () => {
   const page = { id: "pricing", url: "https://example.com/pricing", title: "Pricing page", alt: "Pricing page", snapshot: "data:image/png;base64,iVBORw0KGgo=" };
-  expect(quoteText("Here:\n\n```preview\n" + JSON.stringify(page) + "\n```")).toBe("Here:\n\nPricing page: https://example.com/pricing");
+  const preview = quoteText("Here:\n\n```preview\n" + JSON.stringify(page) + "\n```");
+  expect(preview).toBe("Here:\n\nPricing page: https://example.com/pricing");
+  const context = encodeReply({ ...ref, text: preview }, true);
+  expect(context).toContain('"thread":true');
+  expect(decodeReply(context)?.text).toBe(preview);
 });

@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { tellAboutRequest } from "./attention";
 import { approveTip, denyTip, heldNews, heldTo, heldSince } from "./heldLogic";
 import { call, render, state } from "./app";
+import { requestContext } from "./replyLogic";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
@@ -1067,13 +1068,14 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     r.held.length ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {
       const recipient = x.cook || x.hire || x.offer ? heldTo(x) : null;
+      const context = x.context ? requestContext(x.context) : null;
       return h(
         "div",
         { class: "room-held" },
         h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}${x.hire || x.offer ? "" : ": "}` : `${nameOf(x.member)}: `),
         ...(x.hire || x.offer ? [] : heldWords(x.text, p.id, `share ${p.id} ${x.member} ${x.id}`)),
         // The host approves the destination and the accompanying context.
-        x.context ? h("pre", { class: "room-context" }, x.context) : null,
+        context ? h("pre", { class: `room-context${context.thread ? " thread-context" : ""}`, ...(context.thread ? { tabindex: "0" } : {}) }, context.text) : null,
         " ",
         ...heldSinceParts(x),
         admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",

@@ -750,8 +750,10 @@ it("lists a joined project for its own tasks and questions too, which have no ot
 
 it("a message from someone you invited waits under Requests to your agents, counted, for Approve or Deny", async () => {
   const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
+  const { encodeReply } = await import("../replyLogic");
   const before = [inboxBadge(), inboxUnreadCount()];
-  const sam = { project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "@app please delete the old logs", cook: "app" }, who: "Sam", admitted: true };
+  const picture = "data:image/png;base64,iVBORw0KGgo=";
+  const sam = { project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: `@app please delete the old logs\n\n![Sketch](${picture})`, cook: "app", context: encodeReply({ id: "prior", source: "message|prior", from: "AD", text: "Existing discussion" }, true) }, who: "Sam", admitted: true };
   const heldAt = Date.now() - 5 * 60_000;
   const wren = { project: { id: "p", name: "Yoke" }, held: { member: "m2", id: "c2", text: "hi", held_at: heldAt }, who: "Wren", admitted: false };
   room.held = [sam, wren];
@@ -760,6 +762,11 @@ it("a message from someone you invited waits under Requests to your agents, coun
   const rows = [...el.querySelectorAll<HTMLElement>("section[aria-label='Requests to your agents'] .inbox-request")];
   expect(rows.map((r) => r.querySelector(".inbox-who")!.textContent)).toEqual(["Sam → @app", "Wren → the Concierge"]);
   expect(rows[0].textContent).toContain("@app please delete the old logs");
+  expect(rows[0].querySelector(".room-context")!.textContent).toContain("Quoted message:\nExisting discussion");
+  expect(rows[0].querySelector("img")!.getAttribute("src")).toBe(picture);
+  expect(rows[0].querySelector<HTMLElement>(".thread-context")!.tabIndex).toBe(0);
+  expect(rows[0].textContent).toContain("Approving also gives the agent earlier messages in this thread as context.");
+  expect(rows[0].querySelector(".room-context")!.textContent).not.toContain('"thread"');
   // How long it has waited, beside its buttons; none for one an older Yoke held.
   expect(rows.map((r) => r.querySelector(".inbox-held-since")?.textContent ?? null)).toEqual([null, "held 5 min ago"]);
   // The clock tick redraws it from this.
