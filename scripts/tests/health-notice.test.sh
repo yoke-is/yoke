@@ -39,6 +39,9 @@ expect "and has the title the next run looks for" 1 "$(grep -cF -- "--title $tit
 jq -n --arg t "$title" '[{number: 7, title: $t}, {number: 9, title: "Something else"}]' > "$tmp/open.json"
 run red
 expect "red with the issue open: comments on it, opens no second one" "0:comment 7;" "$(cat "$tmp/status"):$(writes)"
+expect "and says no more than that" "issue comment 7 --body Still red today: $RUN_URL" "$(cat "$tmp/args")"
+TODAY="threadPush fails" run red
+expect "or what this run found, when it is told" 1 "$(grep -cx "threadPush fails" "$tmp/args")"
 
 run green
 expect "green with the issue open: closes it" "0:close 7;" "$(cat "$tmp/status"):$(writes)"

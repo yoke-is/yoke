@@ -41,7 +41,9 @@ it("runs a failed check once more, and keeps what a failure printed", () => {
   const dir = mkdtempSync(join(tmpdir(), "browser-checks-"));
   const statuses = { "dev/library.check.mjs": [0], "dev/threadPush.check.mjs": [1, 0], "dev/chatInsets.check.mjs": [1, 1] };
   const run = (command) => ({ status: statuses[command[6]].shift(), output: "the poll brings it" });
-  const results = runAll(Object.keys(statuses), dir, run);
+  const saved = [];
+  const results = runAll(Object.keys(statuses), dir, run, (soFar) => saved.push(soFar.length));
+  expect(saved).toEqual([1, 2, 3]);
   expect(results.map((r) => r.result)).toEqual(["passed", "flaky", "failed"]);
   expect(readFileSync(join(dir, "chatInsets.log"), "utf8").match(/the poll brings it\nexit 1/g)).toHaveLength(2);
 });

@@ -81,8 +81,12 @@ export function shareOf({ nightly, mac }, share) {
 
 const shown = (command) => command.map((word) => (/^[\w./:=-]+$/.test(word) ? word : `'${word}'`)).join(" ");
 
-/** Runs each of `files`, a failed one once more, so a slow moment on the runner isn't taken for a broken check. */
-export function runAll(files, dir, run) {
+/** Past any check's own limit (900 s): it stops one that has none, as those with a relay. */
+const LONGEST_MS = 20 * 60_000;
+
+/** Runs each of `files`, a failed one once more, so a slow moment on the runner isn't taken for a broken check.
+ *  `save` gets the results so far after each, so a run that is cut short keeps them. */
+export function runAll(files, dir, run, save = () => {}) {
   const results = [];
   for (const file of files) {
     const out = resolve(dir, "pictures", nameOf(file));
@@ -100,6 +104,7 @@ export function runAll(files, dir, run) {
     if (again) failures.push(again);
     results.push({ file, result: ["passed", "flaky", "failed"][failures.length], seconds: Math.round((Date.now() - started) / 1000) });
     if (failures.length) writeFileSync(join(dir, `${nameOf(file)}.log`), failures.map((f) => `$ ${f.command}\n${f.output}\nexit ${f.status}\n`).join("\n"));
+    save(results);
     console.log(`${results.at(-1).result} ${file} (${results.at(-1).seconds}s)`);
   }
   return results;
@@ -134,11 +139,11 @@ function main([mode, dir, share]) {
     mkdirSync(dir, { recursive: true });
     // The voice checks take their picture folder from VOICE_SHOTS, and some stop without it.
     const run = ([bin, ...args], out) => {
-      const r = spawnSync(bin, args, { encoding: "utf8", maxBuffer: 64 << 20, env: { ...process.env, FORCE_COLOR: "0", VOICE_SHOTS: out } });
+      const r = spawnSync(bin, args, { encoding: "utf8", maxBuffer: 64 << 20, timeout: LONGEST_MS, env: { ...process.env, FORCE_COLOR: "0", VOICE_SHOTS: out } });
       return { status: r.status ?? r.signal ?? 1, output: `${r.stdout ?? ""}${r.stderr ?? ""}${r.error ?? ""}` };
     };
-    const results = runAll(shareOf(checks, share), dir, run);
-    writeFileSync(join(dir, `results-${share.split("/")[0]}.json`), JSON.stringify(results, null, 1));
+    const file = join(dir, `results-${share.split("/")[0]}.json`);
+    runAll(shareOf(checks, share), dir, run, (results) => writeFileSync(file, JSON.stringify(results, null, 1)));
     // The report job decides, once it has every share.
     return 0;
   }

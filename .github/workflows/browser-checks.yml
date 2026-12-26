@@ -98,9 +98,10 @@ jobs:
       - name: Tell someone it is red
         if: failure() && github.ref == 'refs/heads/main'
         run: |
+          export TODAY="$(cat results/report.md 2>/dev/null || echo 'The run ended before it had results.')"
           BODY="Headless browser checks that CI doesn't run on a PR or in the merge queue fail on main. Run one with its usage line, at the top of its file.
 
-          $(cat results/report.md 2>/dev/null || echo 'The run ended before it had results.')" bash scripts/ci/health-notice.sh red
+          $TODAY" bash scripts/ci/health-notice.sh red
       - name: Close the issue once it passes
         if: success() && github.ref == 'refs/heads/main'
         run: bash scripts/ci/health-notice.sh green
