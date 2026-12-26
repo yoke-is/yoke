@@ -16,8 +16,8 @@ use super::code::Compared;
 use super::epochs::{Announcement, DeviceKeys, KeyRow, RowRefusal, Rows};
 use super::numbers::{Changed, Halt, RoomNumbers};
 use super::{
-    Accepted, Body, Claim, Countersign, DeviceKey, DevicePublic, HostChains, MemberView, Refusal,
-    Signer, Statement, Vault,
+    Accepted, Claim, Countersign, DeviceKey, DevicePublic, HostChains, MemberView, Refusal, Signer,
+    Statement, Vault,
 };
 use crate::seal::RoomKey;
 use serde::{Deserialize, Serialize};
@@ -150,19 +150,12 @@ impl HandOver {
             .map(|(k, _)| KeyRow::by_device(me, k, &view.room, &view.member, &to.new))
             .collect::<Result<Vec<_>, _>>()
             .map_err(LinkRefusal::Wrap)?;
-        let statement = Statement::sign(
-            me,
-            Body {
-                room: view.room.clone(),
-                member: view.member.clone(),
-                chain: view.chain.clone(),
-                claim: Claim::Add {
-                    device: to.new.clone(),
-                    name: name.into(),
-                    added_at: now,
-                },
-            },
-        );
+        let claim = Claim::Add {
+            device: to.new.clone(),
+            name: name.into(),
+            added_at: now,
+        };
+        let statement = view.sign(me, claim).ok_or(LinkRefusal::NotTrusted)?;
         let body = HandBody {
             code: to.code.clone(),
             room: view.room.clone(),
@@ -243,11 +236,10 @@ impl HandOver {
         let s = &b.statement;
         let adds_me = matches!(&s.body.claim, Claim::Add { device, .. } if *device == compared.new);
         let ok = adds_me
-            && s.signer == Signer::Device(old)
             && s.body.room == b.room
             && s.body.member == b.member
             && s.body.chain == b.chain
-            && s.verify(&compared.other);
+            && view.signed(s, &old);
         if !ok {
             return Err(LinkRefusal::BadStatement);
         }

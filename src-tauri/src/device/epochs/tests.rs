@@ -80,6 +80,7 @@ fn world() -> World {
             room: ROOM.into(),
             member: ANN.into(),
             chain,
+            admission: h.members[ANN].devices[&a.id()].admission.clone(),
             claim: Claim::Add {
                 device: b.public(),
                 name: "Ann's iMac".into(),
@@ -287,6 +288,7 @@ fn a_row_signed_outside_the_chain_or_by_a_revoked_device_is_not_opened() {
             room: ROOM.into(),
             member: ANN.into(),
             chain,
+            admission: w.h.members[ANN].devices[&w.a.id()].admission.clone(),
             claim: Claim::Revoke {
                 target: w.b.id(),
                 keep: vec![],

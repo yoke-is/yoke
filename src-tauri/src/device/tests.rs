@@ -52,18 +52,32 @@ impl World {
             room: ROOM.into(),
             member: ANN.into(),
             chain: self.chain(),
+            admission: String::new(),
             claim,
         }
     }
 
-    fn add_stmt(&self, by: &DeviceKey, new: &DeviceKey, added_at: u64) -> Statement {
+    /// `claim` signed by `by`, under the admission the host has for it when it has one.
+    fn signed(&self, by: &DeviceKey, claim: Claim) -> Statement {
+        let known = self.h.members[ANN].devices.get(&by.id());
+        let admission = known.map(|r| r.admission.clone()).unwrap_or_default();
         Statement::sign(
             by,
-            self.body(Claim::Add {
+            Body {
+                admission,
+                ..self.body(claim)
+            },
+        )
+    }
+
+    fn add_stmt(&self, by: &DeviceKey, new: &DeviceKey, added_at: u64) -> Statement {
+        self.signed(
+            by,
+            Claim::Add {
                 device: new.public(),
                 name: "Ann's iMac".into(),
                 added_at,
-            }),
+            },
         )
     }
 
@@ -74,14 +88,14 @@ impl World {
         keep: &[&DeviceKey],
         listed: &[&DeviceKey],
     ) -> Statement {
-        Statement::sign(
+        self.signed(
             by,
-            self.body(Claim::Revoke {
+            Claim::Revoke {
                 target: target.id(),
                 keep: keep.iter().map(|k| k.id()).collect(),
                 listed: listed.iter().map(|k| k.id()).collect(),
                 at: 50,
-            }),
+            },
         )
     }
 
@@ -614,16 +628,16 @@ fn a_second_revocation_of_a_device_already_revoked_is_dropped() {
 #[test]
 fn an_addition_with_a_key_that_doesnt_decode_is_refused() {
     let mut w = world();
-    let s = Statement::sign(
+    let s = w.signed(
         &w.a,
-        w.body(Claim::Add {
+        Claim::Add {
             device: DevicePublic {
                 sign: "not-a-key".into(),
                 kx: String::new(),
             },
             name: "x".into(),
             added_at: 1,
-        }),
+        },
     );
     assert_eq!(w.take(s), Err(Refusal::BadKey));
 }
@@ -673,13 +687,13 @@ fn a_device_whose_exchange_key_doesnt_decode_is_refused_at_admit_and_at_addition
         Err(Refusal::BadKey)
     );
     assert!(w.h.chain_of("user_bo").is_none());
-    let s = Statement::sign(
+    let s = w.signed(
         &w.a,
-        w.body(Claim::Add {
+        Claim::Add {
             device: bad,
             name: "x".into(),
             added_at: 1,
-        }),
+        },
     );
     assert_eq!(w.take(s), Err(Refusal::BadKey));
 }
@@ -804,4 +818,150 @@ fn a_lost_revocation_of_several_devices_still_tells_of_those_not_let_back_in() {
         .unwrap();
     assert_eq!(w.take(s), Err(Refusal::Settled));
     assert!(!w.revoked(&b) && !w.revoked(&c));
+}
+
+/// Ann's iMac `b`, which the host revoked, and what it signed: an addition, a revocation of
+/// Ann's first Mac and one of itself.
+fn signed_by_a_revoked_mac(w: &mut World) -> (DeviceKey, DeviceKey, Vec<Statement>) {
+    let (b, _) = w.added_a();
+    let c = DeviceKey::random();
+    w.h.host_revoke(&w.host, ANN, &b.id(), vec![], 20).unwrap();
+    let signed = vec![
+        w.add_stmt(&b, &c, 21),
+        w.revoke_stmt(&b, &w.a, &[], &[]),
+        w.revoke_stmt(&b, &b, &[], &[]),
+    ];
+    (b, c, signed)
+}
+
+#[test]
+fn a_statement_refused_while_its_device_was_revoked_is_refused_once_the_device_is_back() {
+    let mut w = world();
+    let (b, c, signed) = signed_by_a_revoked_mac(&mut w);
+    let revoked = w.h.clone();
+    for s in &signed {
+        assert_eq!(w.take(s.clone()), Err(Refusal::SignerRevoked));
+    }
+    assert_eq!(w.h, revoked, "a refused statement leaves nothing behind");
+
+    w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", 30)
+        .unwrap();
+    let back = w.h.clone();
+    let again: Vec<_> = (signed.iter())
+        .map(|s| {
+            w.h = back.clone();
+            (w.take(s.clone()), w.h == back)
+        })
+        .collect();
+    let refused = (Err(Refusal::WrongAdmission), true);
+    assert_eq!(again, [refused.clone(), refused.clone(), refused]);
+
+    // What it signs now it is back counts.
+    let s = w.add_stmt(&b, &c, 31);
+    countersigned(w.take(s));
+    let s = w.revoke_stmt(&b, &w.a, &[], &[]);
+    needs_confirmation(w.take(s));
+}
+
+#[test]
+fn a_statement_from_before_a_revocation_that_comes_once_the_device_is_back_is_refused() {
+    let mut w = world();
+    let (b, _) = w.added_a();
+    let (c, d) = (DeviceKey::random(), DeviceKey::random());
+    let late = w.add_stmt(&b, &c, 11);
+    // This one was held for the host, who then confirmed the revocation.
+    let held = w.add_stmt(&b, &d, 12);
+    let gone = w.revoke_stmt(&w.a, &b, &[], &[]);
+    needs_confirmation(w.take(gone.clone()));
+    assert_eq!(w.take(held.clone()), Ok(Accepted::Held));
+    countersigned(w.h.countersign_revocation(&w.host, &gone, Some(Confirmation::default())));
+
+    w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", 30)
+        .unwrap();
+    let back = w.h.clone();
+    assert_eq!(w.take(late), Err(Refusal::WrongAdmission));
+    assert_eq!(w.take(held), Err(Refusal::WrongAdmission));
+    assert_eq!(w.h, back);
+}
+
+#[test]
+fn each_time_a_revoked_device_comes_back_it_gets_an_admission_never_seen_before() {
+    let mut w = world();
+    let mut seen = vec![admission(&w.first)];
+    for at in 0..3 {
+        let a = w.a.id();
+        w.h.host_revoke(&w.host, ANN, &a, vec![], at).unwrap();
+        let back =
+            w.h.admit_device(&w.host, ANN, w.a.public(), "Ann's MacBook", at);
+        seen.push(admission(&back.unwrap()));
+    }
+    let distinct: BTreeSet<_> = seen.iter().collect();
+    assert_eq!(distinct.len(), 4);
+    assert!(seen.iter().all(|a| B64.decode(a).unwrap().len() == 16));
+    // Added by another device, it gets one of its own too.
+    let (_, added) = w.added_a();
+    assert!(!seen.contains(&admission(&added)) && admission(&added).len() == 22);
+}
+
+fn admission(c: &Countersign) -> String {
+    match &c.body.counted {
+        Counted::Add { admission, .. } => admission.clone(),
+        other => panic!("not an addition: {other:?}"),
+    }
+}
+
+#[test]
+fn what_a_device_signed_still_counts_when_the_host_admits_it_again_without_a_revocation() {
+    let mut w = world();
+    let c = DeviceKey::random();
+    let s = w.add_stmt(&w.a, &c, 5);
+    let again =
+        w.h.admit_device(&w.host, ANN, w.a.public(), "Ann's MacBook", 6);
+    assert_eq!(admission(&again.unwrap()), admission(&w.first));
+    countersigned(w.take(s));
+}
+
+#[test]
+fn admissions_outlast_a_restart_and_a_new_host_key() {
+    let mut w = world();
+    let (b, c, signed) = signed_by_a_revoked_mac(&mut w);
+    w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", 30)
+        .unwrap();
+    let now = w.add_stmt(&b, &c, 31);
+    let file = serde_json::to_vec(&w.h).unwrap();
+    w.h = serde_json::from_slice(&file).unwrap();
+    w.h.gate = numbers::Gate::ready();
+    w.host = DeviceKey::random();
+    w.h.rekey(&w.host);
+    for s in signed {
+        assert_eq!(w.take(s), Err(Refusal::WrongAdmission));
+    }
+    countersigned(w.take(now));
+}
+
+#[test]
+fn a_member_device_signs_under_its_latest_admission_and_heeds_no_revocation_from_before() {
+    let mut w = world();
+    let (b, _) = w.added_a();
+    let old = w.revoke_stmt(&b, &w.a, &[], &[]);
+    w.h.host_revoke(&w.host, ANN, &b.id(), vec![], 20).unwrap();
+    let back = w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", 30);
+    // b starts over from the hand-over that let it back in.
+    let mut v = w.view();
+    v.apply(&back.unwrap()).unwrap();
+    assert!(!v.note_revocation(&old));
+    assert!(v.accepts_from(&w.a.id()));
+
+    let add = |k: &DeviceKey| Claim::Add {
+        device: k.public(),
+        name: "Ann's iPad".into(),
+        added_at: 31,
+    };
+    let s = v.sign(&b, add(&DeviceKey::random())).unwrap();
+    countersigned(w.take(s));
+    assert_eq!(v.sign(&DeviceKey::random(), add(&b)), None);
+    // While a revocation of b waits for the host, its own Mac signs nothing more either.
+    let gone = w.revoke_stmt(&w.a, &b, &[], &[]);
+    assert!(v.note_revocation(&gone));
+    assert_eq!(v.sign(&b, add(&DeviceKey::random())), None);
 }

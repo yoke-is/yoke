@@ -203,6 +203,9 @@ pub struct Body {
     pub member: String,
     /// The member's chain id in the room (K2).
     pub chain: String,
+    /// The signer's admission it was signed under ([`Record::admission`]); empty for the host's
+    /// own.
+    pub admission: String,
     pub claim: Claim,
 }
 
@@ -266,10 +269,11 @@ impl Statement {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Counted {
     /// A device joins the chain; `added_by` is None for one the host's Admit or a K4 code put
-    /// there.
+    /// there. `admission` is what the device names in all it signs from here on.
     Add {
         device: DevicePublic,
         added_by: Option<String>,
+        admission: String,
     },
     /// These devices are revoked from this countersignature on.
     Revoke {
@@ -358,6 +362,9 @@ pub enum Refusal {
     NoChain,
     /// The statement names another chain id: from before a Remove or a host reinstall.
     WrongChain,
+    /// The statement doesn't name its signer's current admission: signed before the host let that
+    /// device back in.
+    WrongAdmission,
     /// The signer isn't a trusted device in this member's chain, as a self-made first device
     /// isn't.
     UnknownSigner,
@@ -392,6 +399,10 @@ pub struct Record {
     pub held: bool,
     /// The number of the countersigned revocation that ended it.
     pub revoked: Option<u64>,
+    /// 16 random bytes that stand for this stay in the chain, made again when the host lets a
+    /// revoked device back in. A statement names its signer's, so one from before a revocation
+    /// never counts after it, and a revoked device can't guess the next to sign one ahead.
+    pub admission: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -473,6 +484,10 @@ pub struct Confirmation {
     pub keep: Vec<String>,
 }
 
+fn new_admission() -> String {
+    B64.encode(random::<16>())
+}
+
 /// Every member's chain in one room the host's app hosts, kept in its room file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostChains {
@@ -550,7 +565,9 @@ impl HostChains {
     fn adder<'a>(&self, mc: &'a MemberChain, id: &str) -> Option<&'a str> {
         let counted = mc.log.iter().rev().filter(|l| !self.waits(l.number));
         let added = counted.filter_map(|l| match &l.counted {
-            Counted::Add { device, added_by } if device.id() == id => Some(added_by),
+            Counted::Add {
+                device, added_by, ..
+            } if device.id() == id => Some(added_by),
             _ => None,
         });
         let recorded = || mc.devices.get(id).map(|r| &r.added_by);
@@ -680,6 +697,9 @@ impl HostChains {
                 pending: Vec::new(),
                 log: Vec::new(),
             });
+        // Admitted again while still trusted, it never left.
+        let stays = mc.devices.get(&device.id()).filter(|r| r.revoked.is_none());
+        let admission = stays.map_or_else(new_admission, |r| r.admission.clone());
         mc.devices.insert(
             device.id(),
             Record {
@@ -691,6 +711,7 @@ impl HostChains {
                 countersigned: true,
                 held: false,
                 revoked: None,
+                admission: admission.clone(),
             },
         );
         Ok(self.countersign(
@@ -700,6 +721,7 @@ impl HostChains {
             Counted::Add {
                 device,
                 added_by: None,
+                admission,
             },
         ))
     }
@@ -737,6 +759,7 @@ impl HostChains {
             return Err(Refusal::BadSignature);
         }
         let (revoked, countersigned) = (r.revoked.is_some(), r.countersigned);
+        let current = s.body.admission == r.admission;
         if let Some(before) = self.counted_before(host, &s) {
             return before.map(Accepted::Countersigned);
         }
@@ -746,6 +769,9 @@ impl HostChains {
         }
         if !countersigned {
             return Err(Refusal::UnknownSigner);
+        }
+        if !current {
+            return Err(Refusal::WrongAdmission);
         }
         if let Some(at) = mc.pending_on(&signer) {
             if mc.pending[at].held.iter().any(|h| h.hash() == s.hash()) {
@@ -780,6 +806,7 @@ impl HostChains {
                         countersigned: false,
                         held: true,
                         revoked: None,
+                        admission: new_admission(),
                     },
                 );
             }
@@ -793,6 +820,7 @@ impl HostChains {
                 added_at,
             } => {
                 let stored = self.number();
+                let admission = new_admission();
                 let mc = self.members.get_mut(&member).expect("checked");
                 mc.devices.insert(
                     device.id(),
@@ -805,11 +833,13 @@ impl HostChains {
                         countersigned: true,
                         held: false,
                         revoked: None,
+                        admission: admission.clone(),
                     },
                 );
                 let counted = Counted::Add {
                     device: device.clone(),
                     added_by: Some(signer),
+                    admission,
                 };
                 let hash = s.hash();
                 Ok(Accepted::Countersigned(self.countersign(
@@ -871,6 +901,7 @@ impl HostChains {
             room: self.room.clone(),
             member: member.into(),
             chain: mc.chain.clone(),
+            admission: String::new(),
             claim: Claim::Revoke {
                 target: target.into(),
                 keep,
@@ -1072,6 +1103,13 @@ pub enum Ignored {
     Superseded,
 }
 
+/// A device a [`MemberView`] trusts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Trusted {
+    public: DevicePublic,
+    admission: String,
+}
+
 /// A member device's view of its own member's chain: only what the pinned host countersigned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberView {
@@ -1081,7 +1119,7 @@ pub struct MemberView {
     /// The host's Ed25519 key, pinned on first receipt (K2a).
     pub host: String,
     pub generation: u64,
-    trusted: BTreeMap<String, DevicePublic>,
+    trusted: BTreeMap<String, Trusted>,
     revoked: BTreeSet<String>,
     /// Revocations a trusted device of this member signed, by hash, with their targets: nothing
     /// more a target signs is accepted here until the host declines that revocation.
@@ -1139,10 +1177,16 @@ impl MemberView {
             self.revoked.clear();
         }
         match &b.counted {
-            Counted::Add { device, .. } => {
+            Counted::Add {
+                device, admission, ..
+            } => {
                 let id = device.id();
                 if !self.revoked.contains(&id) {
-                    self.trusted.insert(id, device.clone());
+                    let trusted = Trusted {
+                        public: device.clone(),
+                        admission: admission.clone(),
+                    };
+                    self.trusted.insert(id, trusted);
                 }
             }
             Counted::Revoke { revoked, .. } => {
@@ -1177,11 +1221,33 @@ impl MemberView {
             && s.body.member == self.member
             && s.body.chain == self.chain
             && self.accepts_from(signer)
-            && self.trusted.get(signer).is_some_and(|k| s.verify(k));
+            && self.signed(s, signer);
         if ok {
             self.refused.insert(hash, target.clone());
         }
         ok
+    }
+
+    /// Whether `s` is `signer`'s own, signed under the admission this view knows.
+    pub(crate) fn signed(&self, s: &Statement, signer: &str) -> bool {
+        s.signer_id() == Some(signer)
+            && (self.trusted.get(signer))
+                .is_some_and(|t| t.admission == s.body.admission && s.verify(&t.public))
+    }
+
+    /// `me`'s statement for this chain, under its current admission; None when this view takes
+    /// nothing from it.
+    pub fn sign(&self, me: &DeviceKey, claim: Claim) -> Option<Statement> {
+        let id = me.id();
+        let t = self.trusted.get(&id).filter(|_| self.accepts_from(&id))?;
+        let body = Body {
+            room: self.room.clone(),
+            member: self.member.clone(),
+            chain: self.chain.clone(),
+            admission: t.admission.clone(),
+            claim,
+        };
+        Some(Statement::sign(me, body))
     }
 
     /// The host has countersigned this device in and not revoked it.
@@ -1191,7 +1257,8 @@ impl MemberView {
 
     /// A device this view trusts and takes statements from, with its public keys.
     pub fn accepted(&self, id: &str) -> Option<&DevicePublic> {
-        self.trusted.get(id).filter(|_| self.accepts_from(id))
+        let trusted = self.trusted.get(id).filter(|_| self.accepts_from(id))?;
+        Some(&trusted.public)
     }
 
     /// Whether `id` is revoked in this chain, or a trusted device's revocation of it waits for

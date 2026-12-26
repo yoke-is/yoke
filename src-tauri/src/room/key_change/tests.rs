@@ -1238,18 +1238,22 @@ fn a_decline_a_key_change_released_reaches_the_device_that_sends_its_revocation_
             .unwrap()
             .released
     };
-    change(&|c, host| {
+    let let_in = change(&|c, host| {
         for d in [&one, &two] {
             c.admit_device(host, ANN, d.public(), "A Mac", 5).unwrap();
         }
     });
     let chain = h.room.chains.as_ref().unwrap().chain_of(ANN).unwrap();
+    let Counted::Add { admission, .. } = &let_in[0].body.counted else {
+        panic!("an admission is an addition");
+    };
     let revocation = Statement::sign(
         &one,
         Body {
             room: "r1".into(),
             member: ANN.into(),
             chain: chain.into(),
+            admission: admission.clone(),
             claim: Claim::Revoke {
                 target: two.id(),
                 keep: vec![],
