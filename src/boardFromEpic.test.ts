@@ -172,13 +172,14 @@ it("reads the epic with the card, not at each redraw, even when the read fails",
   const el = await openCard("t-1", { discussion: () => [] });
   await vi.waitFor(() => expect(reads()).toBe(1));
   // Five redraws of the open card; none reads the epic again.
-  const drawn = el.querySelector(".drawer");
+  const drawn = fromEpic(el);
+  expect(drawn).not.toBeNull();
   for (let i = 0; i < 5; i++) {
     reason += 1;
     view({ discussion: () => [] });
   }
   await new Promise((r) => setTimeout(r, 50));
-  expect(el.querySelector(".drawer")).not.toBe(drawn);
+  expect(fromEpic(el)).not.toBe(drawn);
   expect(reads()).toBe(1);
 });
 

@@ -38,27 +38,64 @@ export function mount(parent: Element, nodes: Child[]) {
  * and nothing else took focus meanwhile. An element `f` replaced with a new one hands
  * focus to the one that carries the same `data-focus-key` (unique on the page: the first
  * match takes it), or, when that one is gone or can't take focus (disabled), to the one
- * keyed by its `data-focus-fallback`.
+ * keyed by its `data-focus-fallback`. When neither takes it because the keyed one is disabled,
+ * as a button is while its own press runs, that one gets focus in the first redraw that finds
+ * it enabled, unless something else took focus or a press landed anywhere meanwhile, a modal
+ * opened over it, a redraw came without it, or the window went to show something else: `moved` says
+ * this redraw does that.
  */
-export function keepingFocus(f: () => void) {
+export function keepingFocus(f: () => void, moved = false) {
   const el = document.activeElement;
   const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el : null;
   // Checkboxes and the like have no caret, and setting one throws.
   const caret = field && field.selectionStart !== null ? { start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection ?? undefined } : null;
+  if (moved) awaited = null;
   f();
   // Focus that `f` moved on purpose stays where it went; only focus that was lost comes back.
   const now = document.activeElement;
-  if (!(el instanceof HTMLElement) || el === document.body || (now && now !== document.body)) return;
-  const to = focusAgain(el);
+  if (now && now !== document.body) return;
+  if (!(el instanceof HTMLElement) || el === document.body) return focusAwaited();
+  const back = focusAgain(el);
   // In a new field the caret goes back only over the same words.
-  const same = to === field || ((to instanceof HTMLInputElement || to instanceof HTMLTextAreaElement) && to.value === field?.value);
-  if (same && caret) (to as HTMLInputElement | HTMLTextAreaElement).setSelectionRange(caret.start, caret.end, caret.direction);
+  const same = back === field || ((back instanceof HTMLInputElement || back instanceof HTMLTextAreaElement) && back.value === field?.value);
+  if (same && caret) (back as HTMLInputElement | HTMLTextAreaElement).setSelectionRange(caret.start, caret.end, caret.direction);
+  if (!back && !moved) awaitEnabled(el.dataset.focusKey);
 }
+
+/** The key of the disabled control that gets focus once a redraw finds it enabled. */
+let awaited: string | null = null;
+const stopWaiting = () => {
+  awaited = null;
+};
+
+function awaitEnabled(key: string | undefined) {
+  const to = keyed(key);
+  if (!key || !to?.matches(":disabled") || behindModal(to)) return;
+  awaited = key;
+  document.addEventListener("focusin", stopWaiting, { once: true });
+  // Clicking plain text, or a button in WebKit, moves no focus.
+  document.addEventListener("pointerdown", stopWaiting, { once: true, capture: true });
+}
+
+function focusAwaited() {
+  if (!awaited) return;
+  const to = keyed(awaited);
+  // A modal can open without taking focus. It ends the wait even while the control is disabled,
+  // so closing it before then doesn't bring focus back.
+  const behind = !!to && behindModal(to);
+  if (to?.matches(":disabled") && !behind) return;
+  awaited = null;
+  if (!behind) to?.focus({ preventScroll: true });
+}
+
+/** Whether a modal is open that `el` isn't in. */
+const behindModal = (el: HTMLElement) =>
+  [...document.querySelectorAll('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')].some((m) => !m.contains(el));
 
 /** Focus `el`, or, once a redraw replaced it, the element keyed as it was (see focusKeyed).
  *  The element that took focus, if one did. */
 export function focusAgain(el: HTMLElement): HTMLElement | null {
-  const tries = el.isConnected ? [el] : [keyed(el.dataset.focusKey), keyed(el.dataset.focusFallback)];
+  const tries = el.isConnected ? [el] : [el.dataset.focusKey, ...(el.dataset.focusFallback?.split("\n") ?? [])].map(keyed);
   for (const to of tries) {
     if (!to) continue;
     // It had focus where it is now: don't scroll to it.
@@ -69,10 +106,10 @@ export function focusAgain(el: HTMLElement): HTMLElement | null {
 }
 
 /** Mark `el` for keepingFocus: a redraw that replaces it hands focus to the new element keyed
- *  `key`, or to the one keyed `fallback` when that one is gone or can't take focus. */
-export function focusKeyed<T extends HTMLElement>(el: T, key: string, fallback?: string): T {
+ *  `key`, or to the first of those keyed `fallbacks` when that one is gone or can't take focus. */
+export function focusKeyed<T extends HTMLElement>(el: T, key: string, ...fallbacks: string[]): T {
   el.dataset.focusKey = key;
-  if (fallback) el.dataset.focusFallback = fallback;
+  if (fallbacks.length) el.dataset.focusFallback = fallbacks.join("\n");
   else delete el.dataset.focusFallback;
   return el;
 }

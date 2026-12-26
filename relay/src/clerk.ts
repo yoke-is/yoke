@@ -86,8 +86,8 @@ export interface Person {
   /** The addresses that let them take an invite, as `inviteAddress` writes them. Only `profile` gives these. */
   verified?: string[];
   /** Every address Clerk calls verified, however it was: never enough to let them in, but what ends
-   *  the invites waiting for them when they leave or are removed. A false primary address can end
-   *  someone else's invite this way. Only `profile` gives these. */
+   *  the invites waiting for them when they come in, leave or are removed. A false primary address
+   *  can end someone else's invite this way. Only `profile` gives these. */
   addresses?: string[];
   /** Each domain at which they hold an address Clerk verified by a mailbox proof (`verifiedDomains`).
    *  Only `profile` gives these, and only from an instance that counts (`countsForDomains`). */
@@ -298,7 +298,7 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
     const address = e.verification?.status === "verified" && inviteAddress(e.email_address);
     if (address && !data.email_addresses.includes(e)) uncounted?.push(address);
   }
-  const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || "");
+  const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim()) || personName(data.username ?? "");
   const listed = (list: typeof claimed) => list.flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
   return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified: listed(data.email_addresses), addresses: listed(claimed), domains: verifiedDomains(data.email_addresses) };
 }
