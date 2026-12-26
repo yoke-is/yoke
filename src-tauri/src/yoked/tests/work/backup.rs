@@ -2586,3 +2586,27 @@ fn a_project_that_cant_be_read_takes_no_time_from_the_agents_folder() {
     lost(&r, &mut s, &a, "t-1", 1);
     s.sees_why(&mut r, "hold on the task ended");
 }
+
+#[test]
+fn a_refused_commit_that_was_dropped_isnt_logged_as_unsaved_when_the_task_ends() {
+    let mut r = project(private, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    wait_for("the push to be noted", &|| r.log_count("work.saved") == 1);
+    assert_eq!(r.may_go("n", false)["ok"], true);
+    looks(&mut s);
+    commit(&a.folder, "two");
+    s.sees_why(&mut r, "You chose not to");
+    only_the_finish_looks(&r);
+    let other = r.at("other.git").to_string_lossy().into_owned();
+    git(&a.folder, &["remote", "set-url", "origin", &other]);
+    git(&a.folder, &["reset", "-q", "--hard", &one]);
+    let said = r.log_count("work.not_saved");
+    lost(&r, &mut s, &a, "t-1", 1);
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
+    assert_eq!(r.log_count("work.not_saved"), said);
+}

@@ -1225,7 +1225,7 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
         // What the owner chose not to save is no news to them, so long as that is where it would go.
         let no = (there || t.over.is_some()) && s.backup.declined(&t.project);
         let refused = t.why.as_deref() == Some(REFUSED);
-        let left = left || gave_up || refused && !no && !t.moved;
+        let left = left || gave_up || refused && !no && !nothing && !t.moved;
         if left && !no {
             let why = ended(&s, &id);
             if let Some(said) = s.backup.because(&id, Some(why), false) {
