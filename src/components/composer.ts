@@ -908,6 +908,7 @@ function build(): Built {
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => canSendEmpty(current?.id),
     waits: () => !!current && !!waitingWords(current.id),
+    onSendDropped: () => void (steerNext = false),
     place: () => (wordsOf ? currentChannel(wordsOf) : undefined),
     onWords: (channel) => {
       if (wordsOf) wroteIn(wordsOf, channel);

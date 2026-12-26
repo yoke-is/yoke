@@ -48,6 +48,8 @@ export interface VoiceComposerOptions {
   canSendEmpty?: () => boolean;
   /** Whether Send waits for the person to choose where the words go. */
   waits?: () => boolean;
+  /** A send that was asked for won't run. */
+  onSendDropped?: () => void;
   /** Where words are being said, and told when words said there reach the draft. */
   place?: () => string | undefined;
   onWords?: (place: string) => void;
@@ -254,6 +256,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     thread: opts.thread,
     canSendEmpty: opts.canSendEmpty,
     waits: opts.waits,
+    onSendDropped: opts.onSendDropped,
     place: opts.place,
     onWords: opts.onWords,
     roomReplies,
