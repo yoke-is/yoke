@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // The shared item page's own script, run on the page the relay serves: where its Open in app button
 // sits, and where it goes for each kind of reader.
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatMarkdownCases, chatMarkdownShape } from "./chatMarkdownShape";
 
 // The relay inlines the script as text; here the page is built without it and the script run apart.
@@ -413,6 +413,60 @@ it("doesn't send the request, or ask again, when the reader closes the prompt wh
   answer(nameless());
   await new Promise((r) => setTimeout(r, 20));
   expect(dialog().open).toBe(false);
+});
+
+describe("while a name is being saved", () => {
+  const saved = json({ name: "Nora" });
+  const failed = json({ error: "identity_unavailable" }, 503);
+  let answer!: (r: Response) => void;
+  const held = () => new Promise<Response>((r) => { answer = r; });
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+
+  it("closing the prompt sends no request when the save then fails, and says the name wasn't saved", async () => {
+    await askedForName(held);
+    saveAs("Nora");
+    await vi.waitFor(() => expect(accountCalls()).toHaveLength(1));
+    dialog().dispatchEvent(new Event("cancel"));
+    dialog().close();
+    answer(failed());
+    await vi.waitFor(() => expect(status()).toBe("Couldn't save your name. Try again."));
+    expect(joinPosts()).toHaveLength(1);
+    expect(dialog().open).toBe(false);
+  });
+
+  it.each([["saves", saved, 2], ["fails", failed, 1]] as const)("a second Enter saves nothing more when it %s", async (_how, end, posts) => {
+    await askedForName(held, json({ status: "requested" }, 201));
+    saveAs("Nora");
+    await vi.waitFor(() => expect(accountCalls()).toHaveLength(1));
+    dialog().querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await settle();
+    expect(accountCalls()).toHaveLength(1);
+    answer(end());
+    await settle();
+    expect(accountCalls()).toHaveLength(1);
+    expect(joinPosts()).toHaveLength(posts);
+  });
+
+  it.each([["saves", saved], ["fails", failed]] as const)("a new sign-in sends the one request itself, whether the earlier save then %s", async (_how, end) => {
+    await askedForName(json({ error: "unauthorized" }, 401));
+    saveAs("Nora");
+    await vi.waitFor(() => expect(again()).toHaveLength(1));
+    const link = again()[0];
+    answers = [held];
+    saveAs("Nora");
+    await vi.waitFor(() => expect(accountCalls()).toHaveLength(2));
+    answers = [notMember, json({ status: "none" }), json({ status: "requested" }, 201)];
+    const tab = new BroadcastChannel("yoke-item-share:" + link.getAttribute("href")!.split("/").at(-1));
+    tab.postMessage({ token: "newer-session" });
+    await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+    tab.close();
+    expect(calls.at(-1)!.token).toBe("newer-session");
+    answer(end());
+    await settle();
+    expect(joinPosts()).toHaveLength(2);
+    expect(status()).toBe(REQUESTED);
+    expect(dialog().open).toBe(false);
+  });
 });
 
 it("says why a name wasn't saved, keeps what was typed, and lets the reader try again", async () => {
@@ -942,6 +996,32 @@ it("a sign-in tab that closes while asked for a token doesn't keep the reply wai
   answers = [membersOnly];
   postButton().click();
   await vi.waitFor(() => expect(link("Sign up or log in to post")).toBeDefined(), { timeout: 1000 });
+  tab.close();
+});
+
+it("closing the prompt while the sign-in tab is asked for a fresh token saves no name", async () => {
+  answers = [() => new Response(JSON.stringify({ sealed: (globalThis as { __seal?: string }).__seal }), { status: 200 }), notMember, json({ status: "none" })];
+  await open();
+  await vi.waitFor(() => expect(link("Open in browser")).toBeDefined());
+  const tab = new BroadcastChannel("yoke-item-share:" + link("Open in browser")!.getAttribute("href")!.split("/").at(-1));
+  let ask: string | undefined;
+  const done = new Promise((r) => tab.addEventListener("message", (event) => {
+    if (event.data?.done) r(null);
+    if (event.data?.ask) ask = event.data.ask;
+  }));
+  tab.postMessage({ token: sessionToken(5) });
+  await done;
+  answers = [nameless];
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(nameBox()).not.toBeNull());
+  saveAs("Nora");
+  await vi.waitFor(() => expect(ask).toBeDefined());
+  closeButton()!.click();
+  tab.postMessage({ ask, fresh: sessionToken(60) });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(accountCalls()).toEqual([]);
+  expect(joinPosts()).toHaveLength(1);
   tab.close();
 });
 
