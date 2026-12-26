@@ -1,11 +1,11 @@
 {
   "version": "0.1.38",
-  "source": "bffdf806c82ae3a3b3489b76d40d5142bdff278d",
+  "source": "1417c8a465de9418345d9743034f1d870cef304d",
   "images": [
     {
       "id": "choose-option",
       "file": "choose-option.png",
-      "alt": "Two pictures offered as options in a thread, with Option B chosen",
+      "alt": "A picture offered as Option B in a thread, chosen with its check mark",
       "steps": [
         {
           "text": "Point at the option you want and press the check mark. Your latest choice stays marked.",
