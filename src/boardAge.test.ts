@@ -364,11 +364,11 @@ describe("reading comment times", () => {
 
   describe("when one task's comments can't be read", () => {
     /** A board whose list stays at one version while `answers` says what each task's read gives. */
-    const reading = async (list: Bead[], answers: Record<string, string | null>) => {
-      const store = { version: "v1", answers };
+    const reading = async (list: Bead[], answers: Record<string, string | null> | null) => {
+      const store = { version: "v1", list, answers };
       const call = vi.fn(async (cmd: string) => {
-        if (cmd === "beads_list") return { version: store.version, beads: list };
-        if (cmd === "bead_activity") return { ...store.answers };
+        if (cmd === "beads_list") return { version: store.version, beads: store.list };
+        if (cmd === "bead_activity") return store.answers ? { ...store.answers } : Promise.reject(new Error("bd failed"));
         return null;
       });
       const el = boardView(proj, call as never, false);
@@ -466,6 +466,118 @@ describe("reading comment times", () => {
       await poll();
       expect(age(el, "t-1")).toBe("Last update 1 hour ago");
       expect(filters().querySelector(".board-stale-reading")).toBeNull();
+    });
+
+    const warning = () => filters().querySelector(".board-stale-reading")?.textContent ?? null;
+    const FAILED = "Couldn't read last updates. Trying again…";
+
+    it("says so too beside a task that has no comments to read, which keeps its age", async () => {
+      const { el, store, poll } = await reading([task("t-1", old), task("t-2", old), task("t-none", { updated_at: ago(HOUR) })], { "t-1": null, "t-2": null });
+      expect(warning()).toBe(FAILED);
+      expect(age(el, "t-1")).toBeNull();
+      expect(age(el, "t-none")).toBe("Last update 1 hour ago");
+      await poll();
+      expect(warning(), "nor does a second failed read end it").toBe(FAILED);
+      store.answers = { "t-1": null, "t-2": ago(HOUR) };
+      await poll();
+      expect(warning(), "one was read").toBeNull();
+      expect(age(el, "t-1")).toBeNull();
+    });
+
+    it("says so when the reads stop working while a card still has no age, and not once each has one", async () => {
+      const { el, store, poll } = await reading([task("t-1", old), task("t-2", old)], { "t-1": null, "t-2": ago(HOUR) });
+      expect(warning()).toBeNull();
+      store.answers = { "t-1": null, "t-2": null };
+      await poll();
+      expect(warning()).toBe(FAILED);
+      expect(age(el, "t-2")).toBe("Last update 1 hour ago");
+      store.answers = { "t-1": null, "t-2": ago(HOUR) };
+      await poll();
+      expect(warning(), "the same times as before, but read").toBeNull();
+      store.answers = null;
+      await poll();
+      expect(warning(), "the whole read failed").toBe(FAILED);
+      store.answers = { "t-1": null, "t-2": ago(HOUR) };
+      await poll();
+      expect(warning()).toBeNull();
+      store.answers = { "t-1": ago(HOUR), "t-2": ago(HOUR) };
+      await poll();
+      store.version = "v2";
+      store.answers = { "t-1": null, "t-2": null };
+      await poll();
+      expect(warning(), "every card keeps the time it had").toBeNull();
+      expect(age(el, "t-1")).toBe("Last update 1 hour ago");
+    });
+
+    it("gives a task that appears before anything was read no age, and the filter keeps it", async () => {
+      localStorage.setItem("yoke.board.stale.p-age", JSON.stringify({ key: "week" }));
+      const { el, store, poll } = await reading([task("t-1", old)], { "t-1": null });
+      store.version = "v2";
+      store.list = [task("t-1", old), task("t-new", { updated_at: ago(HOUR) })];
+      store.answers = null;
+      await poll();
+      expect(shown(el).sort()).toEqual(["t-1", "t-new"]);
+      expect(age(el, "t-new")).toBeNull();
+      expect(warning()).toBe(FAILED);
+    });
+
+    it("gives a task that appears while reads fail after a good one the warning, not an older time", async () => {
+      localStorage.setItem("yoke.board.stale.p-age", JSON.stringify({ key: "week" }));
+      const before = task("t-1", { updated_at: ago(9 * 86_400_000) });
+      const { el, store, poll } = await reading([before], {});
+      expect(age(el, "t-1")).toBe("Last update 9 days ago");
+      store.version = "v2";
+      store.list = [before, task("t-new", { updated_at: ago(HOUR) })];
+      store.answers = null;
+      for (let i = 0; i < 2; i++) {
+        await poll();
+        expect(shown(el).sort(), "the filter keeps it").toEqual(["t-1", "t-new"]);
+        expect(age(el, "t-new")).toBeNull();
+        expect(age(el, "t-1")).toBe("Last update 9 days ago");
+        expect(warning()).toBe(FAILED);
+      }
+      store.answers = { "t-new": ago(60_000) };
+      await poll();
+      expect(warning()).toBeNull();
+      expect(shown(el)).toEqual(["t-1"]);
+      pickStale("any");
+      expect(age(el, "t-new")).toBe("Last update 1 minute ago");
+    });
+
+    it("gives a task that appears no age until its comments are read", async () => {
+      let list = [task("t-1", old)];
+      let answer: (v: Record<string, string | null>) => void = () => {};
+      const call = vi.fn(async (cmd: string) => {
+        if (cmd === "beads_list") return { version: `v${list.length}`, beads: list };
+        if (cmd === "bead_activity") return new Promise<Record<string, string | null>>((r) => (answer = r));
+        return null;
+      });
+      const el = boardView(proj, call as never, false);
+      document.body.append(el);
+      const reads = () => call.mock.calls.filter(([c]) => c === "bead_activity").length;
+      await vi.waitFor(() => expect(reads()).toBe(1));
+      answer({});
+      await vi.waitFor(() => expect(age(el, "t-1")).toBe("Last update 3 days ago"));
+      list = [...list, task("t-new", old)];
+      window.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() => expect(reads()).toBe(2));
+      expect(shown(el).sort()).toEqual(["t-1", "t-new"]);
+      expect(age(el, "t-new")).toBeNull();
+      expect(warning(), "nothing has failed").toBeNull();
+      answer({});
+      await vi.waitFor(() => expect(age(el, "t-new"), "it has no comments").toBe("Last update 3 days ago"));
+    });
+
+    it("stops saying so once the card it was about has left In progress", async () => {
+      const none = task("t-none", { updated_at: ago(HOUR) });
+      const { el, store, poll } = await reading([task("t-1", old), none], { "t-1": null });
+      expect(warning()).toBe(FAILED);
+      store.version = "v2";
+      store.list = [none];
+      store.answers = null;
+      await poll();
+      expect(age(el, "t-none")).toBe("Last update 1 hour ago");
+      expect(warning()).toBeNull();
     });
   });
 });

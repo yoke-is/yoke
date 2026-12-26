@@ -283,14 +283,12 @@ class Board {
   private lastComments = new Map<string, string>();
   /** In-progress tasks whose comments were read at least once; one found to have none counts. */
   private agesRead = new Set<string>();
-  /** In-progress tasks whose comments were never read, because each try failed: their age isn't known. */
-  private ageUnknown = new Set<string>();
   /** On a guest's board, task id → the newest comment time the host last sent for it, null for none. */
   private sentComments = new Map<string, string | null>();
   /** The list version whose comment times were read, and whether a read runs or is owed. */
   private lastCommentsVersion: string | null | undefined = undefined;
   private readingComments = false;
-  /** The latest comment-time read failed; the next poll asks again. Shown only before the first answer. */
+  /** The latest comment-time read got no task's comments; the next poll asks again. Shown while a card has no age for it (`agesFailed`). */
   private commentsFailed = false;
   private commentsOwed = false;
   /** Blocked task id → its comments, read again only when bd counts a new one (host only), so a
@@ -1849,7 +1847,7 @@ class Board {
    *  sent it with the tasks; a host's Yoke from before it sent them gives none, so there is no age. */
   private moved(b: Bead): number | null {
     if (this.room) return this.sentComments.has(b.id) ? lastMoved(b, this.sentComments.get(b.id)) : null;
-    return this.ageUnknown.has(b.id) ? null : lastMoved(b, this.lastComments.get(b.id));
+    return this.ageUnread(b) ? null : lastMoved(b, this.lastComments.get(b.id));
   }
 
   /** Take the comment times the host sent with the tasks. One it couldn't read keeps the time it had. */
@@ -1893,6 +1891,16 @@ class Board {
   /** No comment times have been read yet for this board, so no age can be told. */
   private readingAges(): boolean {
     return !this.room && this.lastCommentsVersion === undefined;
+  }
+
+  /** An in-progress task whose comments were never read: `updated_at` alone could be too old. */
+  private ageUnread(b: Bead): boolean {
+    return b.status === "in_progress" && !isEpic(b) && !this.agesRead.has(b.id);
+  }
+
+  /** The last read got no task's comments, and some card has no age for want of them. */
+  private agesFailed(): boolean {
+    return this.commentsFailed && (this.readingAges() || (this.beads ?? []).some((b) => this.ageUnread(b)));
   }
 
   /** The list changed since its comment times were read; a list without a version always has. */
@@ -1981,13 +1989,13 @@ class Board {
     this.commentsOwed = false;
     if (this.stopped || gen !== this.generation) return;
     const unread = got ? ids.filter((id) => got[id] === null) : [];
-    const failed = !got || (unread.length > 0 && unread.length === ids.length);
-    if (failed !== this.commentsFailed) {
-      this.commentsFailed = failed;
-      // A read that answers renders below; only a failed first read needs drawing here.
-      if (failed && this.readingAges()) this.render();
-    }
-    if (got && !(failed && this.readingAges())) {
+    const said = this.agesFailed();
+    // A task with no comments, or none with a time, isn't in the answer, so it doesn't count.
+    this.commentsFailed = !got || (unread.length > 0 && Object.values(got).every((at) => at === null));
+    // Until something is known of some task, every age stays unread: one that appears meanwhile too.
+    if (!got || (this.readingAges() && unread.length > 0 && unread.length === ids.length)) {
+      if (said !== this.agesFailed()) this.render();
+    } else {
       const first = this.readingAges();
       this.lastCommentsVersion = unread.length ? null : version;
       const next = new Map(Object.entries(got).filter((e): e is [string, string] => typeof e[1] === "string"));
@@ -1995,12 +2003,11 @@ class Board {
         const had = this.lastComments.get(id);
         if (had) next.set(id, had);
       }
-      const unknown = new Set(unread.filter((id) => !this.agesRead.has(id)));
-      this.agesRead = new Set(ids.filter((id) => !unknown.has(id)));
-      const same = next.size === this.lastComments.size && [...next].every(([k, v]) => this.lastComments.get(k) === v) && unknown.size === this.ageUnknown.size && [...unknown].every((id) => this.ageUnknown.has(id));
+      const read = new Set(ids.filter((id) => got[id] !== null || this.agesRead.has(id)));
+      const same = next.size === this.lastComments.size && [...next].every(([k, v]) => this.lastComments.get(k) === v) && [...read].every((id) => this.agesRead.has(id));
       this.lastComments = next;
-      this.ageUnknown = unknown;
-      if (!same || first) this.render();
+      this.agesRead = read;
+      if (!same || first || said !== this.agesFailed()) this.render();
     }
     if (owed && got && !unread.length && this.commentsStale()) void this.readLastComments();
   }
@@ -2141,7 +2148,7 @@ class Board {
       });
       nodes.push(clear);
     }
-    if (this.readingAges()) nodes.push(h("span", { class: "board-stale-reading", role: "status" }, this.commentsFailed ? "Couldn't read last updates. Trying again…" : "Reading last updates…"));
+    if (this.readingAges() || this.agesFailed()) nodes.push(h("span", { class: "board-stale-reading", role: "status" }, this.agesFailed() ? "Couldn't read last updates. Trying again…" : "Reading last updates…"));
     return nodes;
   }
 
