@@ -23,11 +23,13 @@ interface GestureEvent extends UIEvent {
   clientY: number;
 }
 
-export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTMLElement) {
+/** `before` runs as a zoom or a drag starts, to close what is open under the picture: it takes room from it. */
+export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTMLElement, before: () => void) {
   let scale = 1;
   /** The middle of the zoomed picture, in the window. */
   let x = 0;
   let y = 0;
+  let drag: { id: number; px: number; py: number; x: number; y: number; moved: boolean } | null = null;
 
   const zoomOut = iconButton(Minus, "Zoom out", () => step(1 / STEP), "viewer-zoom-step");
   const zoomIn = iconButton(Plus, "Zoom in", () => step(STEP), "viewer-zoom-step");
@@ -69,6 +71,8 @@ export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTML
   /** Zoom to `to`, keeping what is under the point `px`, `py` there. */
   function zoom(to: number, px: number, py: number) {
     if (img.hidden || !img.offsetWidth) return;
+    before();
+    endDrag();
     const next = Math.min(MAX, to);
     const r = img.getBoundingClientRect();
     const by = next / scale;
@@ -77,6 +81,12 @@ export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTML
     // Just over 1 is what multiplying back down leaves.
     scale = next < 1.01 ? 1 : next;
     draw();
+  }
+
+  /** A drag goes on from where it began, so one still held would undo a zoom. */
+  function endDrag() {
+    drag = null;
+    img.classList.remove("panning");
   }
 
   function step(by: number) {
@@ -114,9 +124,9 @@ export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTML
     else zoom(DOUBLE, e.clientX, e.clientY);
   });
 
-  let drag: { id: number; px: number; py: number; x: number; y: number; moved: boolean } | null = null;
   img.addEventListener("pointerdown", (e) => {
     if (scale <= 1 || e.button !== 0 || drag) return;
+    before();
     img.setPointerCapture(e.pointerId);
     drag = { id: e.pointerId, px: e.clientX, py: e.clientY, x, y, moved: false };
   });
@@ -132,9 +142,7 @@ export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTML
     draw();
   });
   img.addEventListener("lostpointercapture", (e) => {
-    if (drag?.id !== e.pointerId) return;
-    drag = null;
-    img.classList.remove("panning");
+    if (drag?.id === e.pointerId) endDrag();
   });
   // The browser's own drag, of the picture as a file, would take the pointer.
   img.addEventListener("dragstart", (e) => { if (scale > 1) e.preventDefault(); });

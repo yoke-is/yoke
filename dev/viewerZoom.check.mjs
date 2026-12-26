@@ -112,6 +112,33 @@ async function check(name, engine, [width, height]) {
     await kept(twice, p, '⌘-scroll');
     await reset();
 
+    // Zooming in the middle of a drag ends the drag: moving on doesn't pull the picture back.
+    await page.mouse.dblclick(...p);
+    await page.mouse.down();
+    await page.mouse.move(p[0] + 30, p[1], { steps: 3 });
+    const held = await box();
+    await page.keyboard.down('Meta');
+    await page.mouse.wheel(0, -30);
+    await page.keyboard.up('Meta');
+    await page.waitForFunction((w) => document.querySelector('.image-dialog > img').getBoundingClientRect().width > w * 1.2, held.width);
+    const grown = await box();
+    await page.mouse.move(p[0] + 60, p[1], { steps: 3 });
+    same(await box(), grown, 'after a zoom, the drag is over');
+    await page.mouse.up();
+    await reset();
+
+    // Share's options take room from the picture: zooming closes them, and measures it without them.
+    const share = page.getByRole('button', { name: 'Share', exact: true });
+    await share.click();
+    await page.locator('.viewer-share-options').waitFor();
+    await page.mouse.move(...p);
+    await page.keyboard.down('Meta');
+    await page.mouse.wheel(0, -30);
+    await page.keyboard.up('Meta');
+    await page.locator('.viewer-share-options').waitFor({ state: 'hidden' });
+    near((await box()).width, fit.width * Math.exp(0.3), 'a zoom with Share open');
+    await reset();
+
     // A pinch.
     const pinch = (type, init) => img.evaluate((el, [type, init, chromium]) => {
       const e = chromium ? new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, ...init })

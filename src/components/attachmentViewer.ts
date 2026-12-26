@@ -78,7 +78,9 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   note.hidden = !bar;
   const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
-  const zoom = v.pdf ? null : zoomable(first, dialog, scrim);
+  const zoom = v.pdf ? null : zoomable(first, dialog, scrim, () => {
+    if (share && !share.panel.hidden) share.dismiss(share.panel.contains(document.activeElement));
+  });
   let watcher: IntersectionObserver | null = null;
   let annotation: ReturnType<typeof createViewerAnnotation> | null = null;
   const say = (message: string) => { note.textContent = message; };
