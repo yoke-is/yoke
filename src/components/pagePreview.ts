@@ -41,8 +41,13 @@ function watch() {
 onStop(() => { generation++;for(const viewer of [...live.values()]) viewer.destroy("Stopped. Load the page again after Resume."); });
 const surfaces = (key: string) => [...document.querySelectorAll<HTMLElement>(".page-surface[data-page-key]")].filter(surface=>surface.dataset.pageKey===key);
 /** The button in `tools` that does what `held` does: a card and its live page have the same ones. */
-const sameButton = (tools: HTMLElement, held: Element, except?: HTMLButtonElement) =>
-  [...tools.querySelectorAll<HTMLButtonElement>("button")].find(b=>b!==except&&!b.disabled&&b.textContent===held.textContent);
+const sameButton = (tools: HTMLElement, held: Element) =>
+  [...tools.querySelectorAll<HTMLButtonElement>("button")].find(b=>!b.disabled&&b.textContent===held.textContent);
+/** A held Enter presses one of these buttons once, and never the one that focus moves on to. */
+const pressOnce = (tools: HTMLElement) => {
+  tools.addEventListener("keydown",e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();});
+  return tools;
+};
 const write = (element: HTMLElement, text: string) => { if(element.textContent!==text)element.textContent=text; };
 
 function deploymentButton(page: PageMedia, access: PageAccess, status: HTMLElement): HTMLButtonElement | null {
@@ -83,7 +88,7 @@ class Viewer {
     this.start.disabled=hostOnly;this.reload.disabled=hostOnly;external.disabled=hostOnly;
     this.viewer=h("dialog",{class:"page-live-layer",open:"","aria-label":page.alt,"aria-modal":"false"},
       h("header",{},h("strong",{},page.alt),h("span",{},new URL(page.src).origin)),
-      h("div",{class:"page-live-tools"},this.start,this.reload,still,expand,external,deploymentButton(page,access,this.status),this.close),this.surface,this.status);
+      pressOnce(h("div",{class:"page-live-tools"},this.start,this.reload,still,expand,external,deploymentButton(page,access,this.status),this.close)),this.surface,this.status);
     this.viewer.addEventListener("cancel",event=>{event.preventDefault();this.collapse();});
     live.set(key,this);document.body.append(this.viewer);watch();
     if(typeof ResizeObserver!=="undefined")this.observer=new ResizeObserver(schedule);
@@ -110,9 +115,11 @@ class Viewer {
 
   snapshot(text=this.page.snapshot?"Snapshot · not live":"No snapshot supplied.") {
     if(!this.expanded){this.destroy(text);return;}
+    const inside=!!this.frame&&document.activeElement===this.frame;
     this.serial++;this.pending=false;this.frame?.remove();this.frame=null;
     this.surface.replaceChildren(this.page.snapshot?h("img",{src:this.page.snapshot,alt:this.page.alt}):h("p",{},"No snapshot supplied."));
     write(this.status,text);this.sync();
+    if(inside)this.start.focus({preventScroll:true});
   }
 
   expand() {
@@ -160,7 +167,7 @@ class Viewer {
     const css=`left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;visibility:${right>left&&bottom>top?"visible":"hidden"};clip-path:inset(${Math.max(0,top-rect.top)}px ${Math.max(0,rect.right-right)}px ${Math.max(0,rect.bottom-bottom)}px ${Math.max(0,left-rect.left)}px)`;
     if(this.css!==css){this.viewer.style.cssText=css;this.css=css;}
     // These buttons cover the card's. Load live page goes once the page is there; Reload does the same and stays.
-    if(held)(sameButton(this.viewer.querySelector(".page-live-tools")!,held,this.start)??this.reload).focus({preventScroll:true});
+    if(held)this.reload.focus({preventScroll:true});
   }
 
   destroy(text?:string) {
@@ -174,7 +181,11 @@ class Viewer {
       if(text)write(card.querySelector<HTMLElement>('[role="status"]')!,text);
     }
     const tools=surfaces(this.key)[0]?.closest(".page-preview")!.querySelector<HTMLElement>(".page-tools");
-    if(held&&tools)(sameButton(tools,held)??tools.querySelector<HTMLButtonElement>(".page-load"))?.focus({preventScroll:true});
+    if(!held||!tools)return;
+    const next=sameButton(tools,held)??tools.querySelector<HTMLButtonElement>(".page-load")!;
+    // The live page kept the card's buttons hidden. WebKit refuses to focus one until its style is worked out again.
+    void getComputedStyle(next).visibility;
+    next.focus({preventScroll:true});
   }
 }
 
@@ -202,6 +213,7 @@ export function pagePreview(page:PageMedia,access:PageAccess):HTMLElement {
     source,
     h("div",{class:"page-tools"},...(browserGuest ? [external] : [load,still,reload,expand,external,deploy])),surface,status,
     page.capturedAt?h("small",{},`Reported capture ${page.capturedAt}${page.revision?` · ${page.revision}`:""}`):null);
+  pressOnce(card.querySelector(".page-tools")!);
   live.get(key)?.adopt(card);
   schedule();return card;
 }
