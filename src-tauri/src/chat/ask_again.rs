@@ -116,7 +116,7 @@ fn reminder(id: &str, sent_at: u64, now: u64, text: &str) -> String {
 }
 
 /// Yoke's own word: a reminder, and the line for a retry Yoke made without being asked.
-fn yoke() -> Author {
+pub(super) fn yoke() -> Author {
     Author {
         role: Role::Notice,
         name: "Yoke".into(),
@@ -520,7 +520,10 @@ impl Threads {
         if matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff) && !never_went {
             self.may_have_arrived(thread, message);
         }
-        let maybe_sent = {
+        // One sent from the waiting list was a file its agent may have read before that. The thread
+        // says so, so unlike the rest this is still known after Yoke restarts.
+        let from_list = |e: &Event| matches!(e, Event::AskedAgain { id, retry: Some(FROM_LIST), .. } if id == message);
+        let maybe_sent = events.iter().any(from_list) || {
             let all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
             all.get(&format!("{thread}/{message}"))
                 .is_some_and(|held| held.maybe_sent)
@@ -1584,7 +1587,21 @@ mod tests {
     }
 
     #[test]
-    fn words_the_waiting_list_sent_again_are_reminded_of_not_sent_once_more() {
+    fn words_the_waiting_list_sent_again_say_so_when_they_go_once_more() {
+        let s = went_from_the_list("failed");
+        assert_eq!(retries(&s, 300, 300), vec![300]);
+        assert!(tickets(&s)[1].contains(MAYBE_SENT));
+    }
+
+    #[test]
+    fn a_message_its_agent_took_from_the_waiting_list_gets_a_reminder_not_a_second_copy() {
+        let s = went_from_the_list("completed");
+        assert_eq!(retries(&s, 300, 300), vec![300]);
+        assert!(tickets(&s)[1].contains("Reminder: msg-m1"));
+    }
+
+    /// `m1` once the waiting list sent it again as t1, which ended `became`, and let go of it.
+    fn went_from_the_list(became: &str) -> Swarm {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         failed(&s);
@@ -1596,17 +1613,16 @@ mod tests {
         settle(1);
         settle(2);
         assert_eq!(tickets(&s).len(), 1);
-        // The lead took that copy, and the list lets go of it. The thread knows it went as t1.
         s.says(
             &[("sous", idle())],
-            &[("t0", "sous", "failed"), ("t1", "sous", "completed")],
+            &[("t0", "sous", "failed"), ("t1", "sous", became)],
         );
         settle(3);
         settle(5);
+        assert!(crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id).is_empty());
         let thread = s.threads.load(&s.project.id).unwrap();
         assert_eq!(ticket_of(&thread, "m1"), Some("t1"));
-        assert_eq!(retries(&s, 300, 300), vec![300]);
-        assert!(tickets(&s)[1].contains("Reminder: msg-m1"));
+        s
     }
 
     /// `m1` is with the waiting list, having joined the queued ticket t0.
