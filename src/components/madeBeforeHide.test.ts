@@ -18,6 +18,7 @@ const select = vi.fn();
 const showInChat = vi.fn();
 const pressToMakeAgain = vi.fn();
 vi.mock("../app", () => ({ call, render: vi.fn(), select, setMode: vi.fn(), state: { projects: [{ id: "p", name: "Garden" }] } }));
+vi.mock("../chat", () => ({ threadTurns: () => [] }));
 vi.mock("./chatView", () => ({ showInChat }));
 vi.mock("./secretLinkButton", () => ({ pressToMakeAgain }));
 vi.mock("../context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
@@ -168,6 +169,18 @@ it("opens the message and presses its link button to make the link again", async
   [...madeBeforeBar()!.querySelectorAll("button")].find((b) => b.textContent === "Make again")!.click();
   expect(select).toHaveBeenCalledWith("p");
   expect(showInChat).toHaveBeenCalledWith("p", "01IDSSHOWN0000000000000000");
+  expect(pressToMakeAgain).toHaveBeenCalledWith(linkButton);
+});
+
+it("makes an answer's old link again from the answer it is surely for", async () => {
+  held = [{ ...shown, target: { kind: "message", id: "ask#1" } }];
+  madeBeforeBar();
+  await settle();
+  const linkButton = document.createElement("button");
+  linkButton.dataset.focusKey = "message-secret-link:p:ask#1000000000007";
+  linkButton.dataset.linkWas = "message-secret-link:p:ask#1";
+  document.body.append(linkButton);
+  [...madeBeforeBar()!.querySelectorAll("button")].find((b) => b.textContent === "Make again")!.click();
   expect(pressToMakeAgain).toHaveBeenCalledWith(linkButton);
 });
 

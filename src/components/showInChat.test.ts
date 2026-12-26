@@ -106,6 +106,38 @@ describe("showing a message from a card", () => {
     }
   });
 
+  it("opens a shared answer where it is now, and says when it is gone", async () => {
+    vi.useFakeTimers();
+    try {
+      const { chat } = await import("../chat");
+      const { chatView, showInChat } = await import("./chatView");
+      const { openThread } = await import("../threadOpen");
+      app.state.projects = [p];
+      app.state.view = "chat";
+      const reply = (file: string, at: number, is_final: boolean) => ({ type: "reply", id: "s1", at, file, seq: null, is_final, text: file });
+      const sent = { type: "sent", id: "s1", at: 1, text: "Is it out?", to: "p", label: "AD" };
+      const missing = vi.fn();
+      const link = "s1#1000905379830";
+      chat.threads.set("p", [sent, reply("s1.md", 2, true), reply("s1.1.md", 3, false)] as never);
+      chatView(p as never);
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      showInChat("p", link, missing);
+      chatView(p as never);
+      expect(openThread("p")).toMatchObject({ root: "s1", show: "s1#1" });
+      vi.advanceTimersByTime(10_000);
+      expect(missing).not.toHaveBeenCalled();
+
+      chat.threads.set("p", [sent, reply("s1.1.md", 3, false)] as never);
+      showInChat("p", link, missing);
+      expect(chatView(p as never).querySelector(".shown")).toBeNull();
+      vi.advanceTimersByTime(10_000);
+      expect(missing).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      app.state.view = "board";
+    }
+  });
+
   it("reports a shared message missing only when it never appeared", async () => {
     vi.useFakeTimers();
     try {

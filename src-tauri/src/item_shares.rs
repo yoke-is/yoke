@@ -489,6 +489,36 @@ impl Shares {
             .map_err(|_| LOCAL_WRITE.to_string())
     }
 
+    /// Files the links saved for message `was` under `target`: an answer's, from when links knew
+    /// it by its place under its message. The window asks only when that place was always this
+    /// answer's. A link `target` already has in the same room stays, and so does the other.
+    pub fn carry(&self, project: &str, was: &str, target: &Target) -> Result<(), String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shares = self.load()?;
+        let was = Target {
+            kind: Kind::Message,
+            id: was.into(),
+        };
+        let held: Vec<(String, String)> = (shares.iter())
+            .filter(|s| s.project == project && s.target == *target)
+            .map(|s| (s.room.clone(), s.relay.clone()))
+            .collect();
+        let mut carried = false;
+        for share in &mut shares {
+            if share.project == project
+                && share.target == was
+                && !held.contains(&(share.room.clone(), share.relay.clone()))
+            {
+                share.target = target.clone();
+                carried = true;
+            }
+        }
+        if carried {
+            self.save(&shares)?;
+        }
+        Ok(())
+    }
+
     pub fn get(
         &self,
         project: &str,
@@ -3564,6 +3594,38 @@ mod tests {
             share["visibility"] = serde_json::to_value(visibility).unwrap();
         }
         fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_answers_link_saved_by_its_place_is_carried_to_its_own_id_and_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, _, _requests) = serve(0, |_, _| unreachable!());
+        let answer = |id: &str| Target {
+            kind: Kind::Message,
+            id: id.into(),
+        };
+        let saved: Vec<_> = ["ask#0", "ask#1", "other#1"]
+            .map(|id| (answer(id), Visibility::Members))
+            .into();
+        older_links(dir.path(), &room, &saved);
+        let shares = Shares::new(dir.path().into());
+        let url =
+            |id: &str| (shares.get(PROJECT, &answer(id), &room).unwrap()).map(|link| link.url);
+        let (note, old, other) = (url("ask#0"), url("ask#1"), url("other#1"));
+        assert!(old.is_some());
+
+        let own = answer("ask#1000000000007");
+        shares.carry("another project", "ask#1", &own).unwrap();
+        assert_eq!(url("ask#1"), old);
+        shares.carry(PROJECT, "ask#1", &own).unwrap();
+        assert_eq!(url("ask#1000000000007"), old);
+        assert_eq!(url("ask#1"), None);
+        assert_eq!((url("ask#0"), url("other#1")), (note.clone(), other));
+
+        // A link the answer has already isn't replaced, and the other isn't lost.
+        shares.carry(PROJECT, "ask#0", &own).unwrap();
+        assert_eq!(url("ask#1000000000007"), old);
+        assert_eq!(url("ask#0"), note);
     }
 
     /// The relay takes a link for anyone only with the level it was redacted at, which a Mac

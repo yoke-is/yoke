@@ -106,7 +106,7 @@ import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
-import { lookedFor, noAnswerYet } from "../thread";
+import { answerLinkId, answerRow, lookedFor, neverMoved, noAnswerYet } from "../thread";
 import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
@@ -410,7 +410,10 @@ export function chatView(p: Project): HTMLElement {
   const answers = currentInbox().answer.filter((item) => item.project === p.id);
   const answerIds = new Set(answers.map((item) => item.key));
   if (jump && Date.now() >= jump.until) jump = null;
-  if (jump?.project === p.id) {
+  // A link names an answer by an id of its own. One not in the chat is waited for, like a message.
+  const row = jump?.project === p.id ? answerRow(turns, jump.key) : null;
+  if (jump && row !== null) {
+    jump.key = row;
     const id = jump.key.split("#")[0];
     const t = turns.find((x) => x.id === id);
     const root = threads.top(id);
@@ -1512,16 +1515,19 @@ const hostOnlyRow = (project: string, key: string): boolean => hostOnlyIds(chat.
 const keepRow: typeof keepMessageAction = (project, key, text, title) =>
   hostOnlyRow(project, key) ? null : keepMessageAction(project, key, text, title);
 
-function messageSecretLink(p: Project, id: string, author: string, read: () => string): HTMLButtonElement | null {
+/** The secret link button of message `id`. `was`: the id its link may be saved under from before. */
+function messageSecretLink(p: Project, id: string, author: string, read: () => string, was?: string): HTMLButtonElement | null {
   // The core refuses a link to a message only the host sees (`shared_message`).
   if (!mayShare(p, id.split("#")[0])) return null;
   const share = secretLinkButton(p.id, () => ({
     kind: "message",
     id,
+    ...(was ? { was } : {}),
     title: `Message from ${author}`,
     author,
     text: stripMarkers(read()),
   }), "secret-link-button message-secret-link", "styled");
+  if (share && was) share.dataset.linkWas = `message-secret-link:${p.id}:${was}`;
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
@@ -1678,7 +1684,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           reactionAdd(p, replyKey),
           copyButton(copyReply, "Copy message"),
           ...replyActions(replyKey, copyReply, replies, {
-            share: messageSecretLink(p, replyKey, who, () => display),
+            share: messageSecretLink(p, answerLinkId(t, r), who, () => display, neverMoved(t) ? replyKey : undefined),
             addToLibrary: keepRow(p.id, replyKey, () => copyableReply(r.text)),
           }))),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,

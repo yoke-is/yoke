@@ -150,7 +150,8 @@ try {
   await dialog.waitFor();
   const item = await lastTarget();
   assert.deepEqual({ project: item.project, kind: item.kind, id: item.id, text: item.text },
-    { project, kind: 'message', id: `${turn}#1`, text: reply });
+    { project, kind: 'message', id: item.id, text: reply });
+  assert.match(item.id, new RegExp(`^${turn}#1\\d{12}$`), 'an answer goes by an id of its own, not its place');
   await closeDialog();
   await closeReplies(page);
   await own.hover();

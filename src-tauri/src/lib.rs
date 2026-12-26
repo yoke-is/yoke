@@ -7640,15 +7640,21 @@ async fn room_old_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<
 
 type ItemSharesState<'a> = State<'a, Arc<item_shares::Shares>>;
 
+/// The link to an item, if it has one. `was`: the id an answer's link may be saved under from
+/// before answers had link ids of their own (`answerLinkId` in src/thread.ts).
 #[tauri::command]
 async fn item_share_get(
     r: RoomsState<'_>,
     shares: ItemSharesState<'_>,
     id: String,
     target: item_shares::Target,
+    was: Option<String>,
 ) -> R<Option<item_shares::LinkView>> {
     let shares = Arc::clone(shares.inner());
     on_rooms(r, move |r| {
+        if let Some(was) = &was {
+            shares.carry(&id, was, &target)?;
+        }
         let Some((room, _)) = r.item_share_room(&id, false, &|| false)? else {
             return Ok(None);
         };

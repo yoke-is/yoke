@@ -203,6 +203,37 @@ export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: 
 /** How the front desk's handoff receipt starts: the desk is no longer working the message. */
 const RECEIPT = "<!-- yoke:front-desk-receipt -->";
 
+/** Answers' link ids start here, above any place an answer can have under its message. */
+const ANSWER_IDS = 1_000_000_000_000;
+
+/** The id a secret link knows reply `r` of `t` by: `turn#` and a number made from the reply's own
+ *  key (32-bit FNV-1a), which stays its own when a late note or a deletion moves it to another place.
+ *  Digits, since shared pages and older apps take nothing else after the `#`. A post has one reply,
+ *  which can't move, so it keeps `turn#0`. */
+export function answerLinkId(t: Turn, r: ReplyPart): string {
+  if (t.posted) return `${t.id}#0`;
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(r.key)) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+  return `${t.id}#${ANSWER_IDS + hash}`;
+}
+
+/** The row (`turn#n`) that `id` names in `all`: `id` itself unless it is an answer's link id, and
+ *  null when that answer isn't there. */
+export function answerRow(all: Turn[], id: string): string | null {
+  const [turn, n] = id.split("#");
+  if (n === undefined || Number(n) < ANSWER_IDS) return id;
+  const t = all.find((x) => x.id === turn);
+  const at = t?.replies.findIndex((r) => answerLinkId(t, r) === id) ?? -1;
+  return at < 0 ? null : `${turn}#${at}`;
+}
+
+/** Turns whose replies are drawn in the order they came, every one of them. */
+const inOrder = new WeakSet<Turn>();
+
+/** Whether each reply of `t` has had the place it has now since it came, so a link saved by that
+ *  place, as links were before `answerLinkId`, is that reply's own. */
+export const neverMoved = (t: Turn): boolean => inOrder.has(t);
+
 /** After this long with no answer the thread says so and offers "Ask again", if Yoke's own tries
  *  haven't made it say so already (`noAnswerYet`). */
 export const SLOW_MS = 10 * 60 * 1000;
@@ -260,8 +291,12 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     }
   }
   const seen = new Set<string>();
+  // Each turn's reply keys as they came, those no longer drawn too.
+  const came = new Map<string, string[]>();
+  const comes = (e: ChatEvent) => void (came.get(e.id)?.push(eventKey(e)) ?? came.set(e.id, [eventKey(e)]));
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
+      comes(e);
       byId.get(e.id)?.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" }));
       continue;
     }
@@ -280,6 +315,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
     if (!t || e.type !== "reply") continue;
     if (deletedAnswer(e, deleted)) {
+      comes(e);
       // It was answered: nothing waits on its agent.
       t.answered ||= e.is_final;
       continue;
@@ -287,6 +323,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     // Two writers (the app and yoke-chat) can record the same file once each.
     if (seen.has(`${e.id}/${e.file}`)) continue;
     seen.add(`${e.id}/${e.file}`);
+    comes(e);
     if (!e.is_final && e.text.startsWith(RECEIPT)) {
       t.handedOff = true;
       t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text.slice(RECEIPT.length), isFinal: false, note: true }));
@@ -308,6 +345,12 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       count.set(r.key, n + 1);
       if (n) r.key = `${r.key}#${n}`;
     }
+  }
+  // A deletion can outlast the answer it names.
+  const lost = new Set([...deleted].filter((id) => id.includes("/")).map((id) => id.split("/")[0]));
+  for (const t of out) {
+    const keys = came.get(t.id) ?? [];
+    if (!t.posted && !lost.has(t.id) && keys.length === t.replies.length && t.replies.every((r, n) => r.key === keys[n])) inOrder.add(t);
   }
   const publications = publishedPages(events);
   if (publications.length) {

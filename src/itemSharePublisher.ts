@@ -14,6 +14,7 @@ type SelectedItem = {
   project: string;
   kind: "message" | "task" | "epic";
   id: string;
+  was?: string;
   title: string;
   text: string;
   author?: string;
@@ -66,7 +67,7 @@ function copyWhenMade(): { give: (url: string | null) => void; copied: Promise<b
 
 export const itemSharePublisher = {
   canShare,
-  open({ project, kind, id, title, text, author }: SelectedItem, opener: HTMLButtonElement, again = false): Promise<boolean> {
+  open({ project, kind, id, was, title, text, author }: SelectedItem, opener: HTMLButtonElement, again = false): Promise<boolean> {
     if (!canShare(project) || !opener.isConnected) return Promise.resolve(false);
     const opening = ++latestOpen;
     const selectionIsCurrent = () => latestOpen === opening && canShare(project);
@@ -94,7 +95,7 @@ export const itemSharePublisher = {
       const sameAccount = () => signedInPerson()?.user_id === account;
       try {
         const [link, membersApart] = await Promise.all([
-          call<SecretShareLink | null>("item_share_get", item),
+          call<SecretShareLink | null>("item_share_get", was ? { ...item, was } : item),
           // Only the wording depends on it: an unanswered check leaves the usual words.
           call<boolean>("item_share_members_apart", { id: project }).catch(() => false),
         ]);

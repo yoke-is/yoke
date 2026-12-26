@@ -11,6 +11,8 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { UiError } from "../logic";
 import { beadLabel } from "../boardLogic";
+import { threadTurns } from "../chat";
+import { answerRow } from "../thread";
 import { closeControl, forgetBanner, isClosed } from "./bannerClose";
 import { showInChat } from "./chatView";
 import { pressToMakeAgain } from "./secretLinkButton";
@@ -92,9 +94,11 @@ function makeAgain(l: MadeBefore) {
   setMode({ kind: "view" });
   showInChat(project, target.id);
   const key = `message-secret-link:${project}:${target.id}`;
+  // An answer's link saved by its place under its message is found on the answer it is surely for.
+  const link = `[data-focus-key="${CSS.escape(key)}"], [data-link-was="${CSS.escape(key)}"]`;
   const until = Date.now() + MAKE_AGAIN_SEEK_MS;
   const seek = () => {
-    const control = document.querySelector<HTMLButtonElement>(`[data-focus-key="${CSS.escape(key)}"]`);
+    const control = document.querySelector<HTMLButtonElement>(link);
     if (control) pressToMakeAgain(control);
     else if (Date.now() < until) setTimeout(seek, 100);
     else {
@@ -108,9 +112,10 @@ function makeAgain(l: MadeBefore) {
 /** What the row calls the item: its kind and short id, in the project it was shared from. */
 export function madeBeforeLabel(l: MadeBefore, projectName: string): string {
   const { kind, id } = l.target;
-  // A reply is shared as `turn#n`: its row says which, so two replies of one message differ.
+  // A reply's row says which, so two replies of one message differ.
   const [turn, reply] = id.split("#");
-  const item = kind === "message" ? `message msg-${turn}${reply === undefined ? "" : ` reply ${Number(reply) + 1}`}` : beadLabel(id, kind === "epic");
+  const row = kind === "message" && reply !== undefined ? answerRow(threadTurns(l.project), id)?.split("#")[1] : undefined;
+  const item = kind === "message" ? `message msg-${turn}${reply === undefined ? "" : row === undefined ? " reply" : ` reply ${Number(row) + 1}`}` : beadLabel(id, kind === "epic");
   return `${projectName}: ${item}`;
 }
 
