@@ -198,3 +198,11 @@ it("draws each recorded role as the chat's letter square, before its name", asyn
     ["arci arci-a", "Accountable:", "DROdio"],
   ]);
 });
+
+it("shows an Accountable person the log doesn't know as the A and plain words, not as anyone's pill", async () => {
+  const { el, pills } = await open(entry({ kind: "request", action: "Megan asked dragon", actor: { name: "Megan", kind: "person" }, agent: "dragon", accountable: "Not known" }));
+  const who = el.querySelector(".audit-who")!;
+  expect(who.querySelector(".arci-a")?.getAttribute("aria-label")).toBe("Accountable:");
+  expect(who.textContent).toBe("By Megan · Rdragon · ANot known");
+  expect(pills()).toEqual(["dragon", "dragon"]);
+});

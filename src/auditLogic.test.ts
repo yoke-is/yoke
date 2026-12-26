@@ -43,6 +43,14 @@ describe("audit log rows", () => {
     expect(roles({ kind: "reaction" })).toEqual([]);
   });
 
+  it("keeps the A when the log doesn't know who is Accountable, and says so in the copied words", () => {
+    const e = entry({ agent: "dragon", accountable: "Not known" });
+    expect(roles(e)).toEqual(["R dragon", "A Not known"]);
+    const [row] = auditRows({ broken_at: null, entries: [e] });
+    expect(row.whoRuns.at(-1)).toEqual({ text: "Not known", agents: false });
+    expect(row.who).toBe("By DROdio · Agent dragon · Accountable: Not known");
+  });
+
   it("gives no role to an agent an entry is only about", () => {
     const nova = { agent: "nova", requester: "Megan", link: "message:h1" };
     const ask = { ...nova, kind: "request", action: "Megan asked to add nova", actor: { name: "Megan", kind: "person" } };
