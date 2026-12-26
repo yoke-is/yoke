@@ -2143,6 +2143,8 @@ fn a_keychain_that_locks_while_yoke_runs_stops_a_key_change_too() {
     let good = kc.0.lock().unwrap().replace("not a map".into());
     let before = all_sent(&relay);
     assert_eq!(h.retry_key_change(&relay), Err(UNLOCK.to_string()));
+    // Try again says to unlock it, not that it couldn't be written.
+    assert_eq!(h.try_again().unwrap_err().message(), UNLOCK);
     assert_eq!(all_sent(&relay), before);
     *kc.0.lock().unwrap() = good;
     h.retry_key_change(&relay).unwrap();
