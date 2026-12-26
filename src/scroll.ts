@@ -94,6 +94,8 @@ function viewBoxes(root: HTMLElement): Map<string, HTMLElement> {
 
 /** The reader is scrolling or typing: what hasn't come back by now stays where they have it. */
 const letGo = () => returning.clear();
+/** Something else puts the views on the page back where they belong. */
+export const forgetReturning = letGo;
 if (typeof window !== "undefined") for (const input of ["wheel", "touchstart", "pointerdown", "keydown"]) window.addEventListener(input, letGo, { capture: true, passive: true });
 
 /** Scroll what is returning towards its place, each frame until it is there. */

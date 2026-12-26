@@ -11,9 +11,10 @@ import { draw, viewing } from "./attachments";
 import { ChatIcon, DiscussIcon, icon, SketchIcon, type Icon } from "./icons";
 import { inlineSketch, keepInlineSketch } from "./inlineSketch";
 import { needsYouTasks } from "./needsYouTasks";
+import { canGoBack, canGoForward, goBack, goForward } from "../nav";
 import { withShortcut } from "../shortcuts";
 import { browserGuest } from "../platform";
-import { Hammer, PackageCheck, Plus, UserPlus, Rocket } from "lucide";
+import { ArrowLeft, ArrowRight, Hammer, PackageCheck, Plus, UserPlus, Rocket } from "lucide";
 import { inviteOffer } from "./inviteOffer";
 import { memberAvatars, type Member } from "../room";
 import { personPanelOpen, togglePersonPanel } from "./personPanel";
@@ -34,7 +35,7 @@ export function toolbar(): HTMLElement {
   const availability = () => availabilityControl(owner);
   const crumbs = pageCrumbs();
   if (crumbs) return crumbBar(crumbs, availability());
-  if (!p || p.on_mac) return h("header", { class: "app-bar" }, h("h1", {}, p?.name ?? "Yoke"), h("span", { class: "spacer" }), availabilityControl());
+  if (!p || p.on_mac) return h("header", { class: "app-bar" }, p ? navButtons() : null, h("h1", {}, p?.name ?? "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const guest = guestHere();
   const room = joinedIn(p.id);
@@ -59,6 +60,7 @@ export function toolbar(): HTMLElement {
     "header",
     { class: owner ? "app-bar joined-owner" : "app-bar" },
     h("div", { class: "bar-side" },
+      navButtons(),
       // Ship and Use say where you are as "Project › Section", like every other page.
       shown === null && (state.view === "deploy" || state.view === "shipped")
         ? crumbNav([projectCrumb(p), state.view === "deploy"
@@ -76,6 +78,20 @@ export function toolbar(): HTMLElement {
       inviteButton(p, [icon(Plus, 14)], "bar-invite"),
       availability()),
   );
+}
+
+/** Back and Forward through where the person has been, at the start of every page's bar. */
+function navButtons(): HTMLElement {
+  const step = (word: string, glyph: Icon, cls: string, id: string, can: boolean, go: () => boolean) => {
+    const b = focusKeyed(button([icon(glyph, 15)], () => void go(), `nav-step ${cls}`), cls);
+    b.setAttribute("aria-label", word);
+    b.title = word;
+    b.disabled = !can;
+    return withContext(withShortcut(b, id), controlContext(id === "back" ? "Go back to where you were" : "Go forward again"));
+  };
+  return h("div", { class: "nav-steps", role: "group", "aria-label": "History" },
+    step("Back", ArrowLeft, "nav-back", "back", canGoBack(), goBack),
+    step("Forward", ArrowRight, "nav-forward", "forward", canGoForward(), goForward));
 }
 
 /** Build's tab, with the tasks that need a person or wait on work. */
@@ -163,7 +179,7 @@ function crumbNav(crumbs: Crumb[]): HTMLElement {
 
 /** The bar of a top-level page: its breadcrumb, then Here/Away on the right. */
 function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElement {
-  return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), peopleInvite(), availability);
+  return h("header", { class: "app-bar" }, navButtons(), crumbNav(crumbs), h("span", { class: "spacer" }), peopleInvite(), availability);
 }
 
 /** On the People page, Invite people at the top right, beside Here/Away. */

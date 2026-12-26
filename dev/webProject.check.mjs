@@ -355,6 +355,12 @@ async function landing(name, type, viewport, host, gus) {
     await page.waitForTimeout(5_000);
     assert.ok(await later.isVisible(), 'the line stays');
     await fits(); await shot('10-landing-mac');
+    if (!phone) {
+      await page.getByRole('button', { name: 'Back', exact: true }).click({ timeout: 5_000 });
+      await page.locator('main').getByText('Welcome. The beds go in on Monday.').waitFor({ timeout: 10_000 });
+      await page.getByRole('button', { name: 'Forward', exact: true }).click();
+      await later.waitFor();
+    }
 
     await openMenu();
     await menu.getByText('Garden').click();
@@ -393,6 +399,22 @@ async function landing(name, type, viewport, host, gus) {
     } catch (e) { await other.page.screenshot({ path: `${out}/${name}-${size}-failed-create.png` }).catch(() => {}); throw e; } finally { await other.browser.close(); }
     await api(gus, 'POST', `${waiting.at}/join`, {});
     made.push([host, `${waiting.at}/members/user_guest`]);
+    // Only one project on the server is open at a time: Back doesn't show another under its name.
+    if (!phone) {
+      await api(host, 'PATCH', `projects/${waiting.at.split('/')[1]}/name`, { name: 'Orchard' });
+      await page.reload();
+      const side = page.locator('nav.side .project-switch');
+      for (const name of ['Garden', 'Orchard', 'Flower shop', 'Orchard']) {
+        await openMenu();
+        await menu.getByText(name, { exact: true }).click();
+        await side.getByText(name, { exact: true }).waitFor();
+        await page.waitForTimeout(1_000);
+      }
+      const back = page.getByRole('button', { name: 'Back', exact: true });
+      const passed = [];
+      while (await back.isEnabled()) { await back.click(); await page.waitForTimeout(300); passed.push((await side.innerText()).split('\n')[1]); }
+      assert.ok(passed.includes('Flower shop') && !passed.includes('Garden'), `Back went to ${passed.join(', ')}`);
+    }
     assert.deepEqual(problems, []);
     console.log(`${name} ${size}: the signed-in landing, with no project and with one on the server and one on a Mac, passed.`);
   } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} landing: ${e.message}\n${problems.join('\n')}` }); } finally {

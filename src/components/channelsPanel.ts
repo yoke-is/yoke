@@ -284,8 +284,8 @@ export const channelsWritten = (project: string): readonly string[] => written.g
 /** The message box holds nothing: what is written next is for the channel on screen. */
 export const boxEmptied = (project: string) => void written.delete(project);
 
-/** Show `channel` where the person did something else than choose it for their words. */
-function moveTo(project: string, channel: string) {
+/** Show `channel` from the next draw on, where the person did something else than choose it for their words. */
+export function moveTo(project: string, channel: string) {
   closeThreadList();
   turnTo(project, channel);
 }

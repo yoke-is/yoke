@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { boardTask, boardView, filterBoardLabel, landOn, leaveBoard, openBead, stopBoard, type ChatLinks } from "./board";
+import { boardTask, boardView, filterBoardLabel, forgetLeftBoard, forgetLeftCard, landOn, leaveBoard, onBoardTask, openBead, stopBoard, type ChatLinks } from "./board";
 import { room, beads, cardBox, cardSend, typeInCard } from "./boardTestFixtures";
 import * as composers from "./cardComposer";
 import { cardDraft, forgetCardDrafts } from "./cardDrafts";
@@ -309,6 +309,45 @@ it("still comes back to its card and label after a task was opened over the chat
   const back = boardView(project, call as never);
   await vi.waitFor(() => expect(boardTask(room.id)).toBe("demo-2"));
   expect(back.querySelector(".board-filter")?.textContent).toContain("bug");
+});
+
+it("shows what it is told to, not the card and label it was left with, when asked for a label or gone back to", async () => {
+  const { ready } = open({ discussion: () => [] }, "demo-2");
+  await ready;
+  filterBoardLabel("bug");
+  leaveBoard();
+  const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: other, comments: [] } : []);
+  const again = () => boardView({ ...room, folder: "/work" }, call as never);
+  const label = (el: HTMLElement) => el.querySelector(".board-filter .label-chip")?.textContent;
+  filterBoardLabel("voice");
+  expect(label(again())).toBe("voice");
+  expect(boardTask(room.id)).toBeNull();
+  await openBead("demo-2");
+  leaveBoard();
+  forgetLeftBoard(room.id);
+  expect(label(again())).toBeUndefined();
+  expect(boardTask(room.id)).toBeNull();
+});
+
+it("comes back to its card only once it is on the page, and to its label alone when opened for another card", async () => {
+  const { ready } = open({ discussion: () => [] }, "demo-2");
+  await ready;
+  filterBoardLabel("bug");
+  leaveBoard();
+  const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: other, comments: [] } : []);
+  const again = () => boardView({ ...room, folder: "/work" }, call as never);
+  const noted = vi.fn();
+  onBoardTask(noted);
+  const back = again();
+  expect(noted).not.toHaveBeenCalled();
+  expect(boardTask(room.id)).toBe("demo-2");
+  await vi.waitFor(() => expect(back.querySelector(".drawer")).not.toBeNull());
+  expect(noted).toHaveBeenCalled();
+  onBoardTask(() => {});
+  leaveBoard();
+  forgetLeftCard(room.id);
+  expect(again().querySelector(".board-filter .label-chip")?.textContent).toBe("bug");
+  expect(boardTask(room.id)).toBeNull();
 });
 
 it.each([[null, "", undefined], ["The chat is stopped.", "Going now", "The chat is stopped."]])("a post on its way when the person left can't be sent twice, and ends on the Board they came back to (%s)", async (answer, left, why) => {
