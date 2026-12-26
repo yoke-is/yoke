@@ -1247,7 +1247,7 @@ pub struct AgentCopies {
 }
 
 impl AgentCopies {
-    /// Writes what `json` gives for each host to it, if its file doesn't already hold that, or last got it
+    /// Writes what `json` gives for each host whose file doesn't already hold it, or last got it
     /// `AGENT_REFRESH` ago, and answers how each write went. A host that failed is left alone for
     /// `AGENT_RETRY` from when its write gave up, then tried after the others, so it never holds
     /// them up. Nothing more is tried once `go` says no (global Stop).
