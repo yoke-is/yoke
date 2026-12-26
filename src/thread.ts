@@ -213,7 +213,7 @@ export function authorPlace(a: Author): string {
  */
 export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: string; cook?: string }, viewer: Author, now: number, answerless: (t: Turn) => boolean = () => false): Turn | null {
   if (mine.to === undefined) return null;
-  const sameAgent = (t: Turn) => !t.bot && !t.posted && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
+  const sameAgent = (t: Turn) => !t.bot && !t.posted && !t.notSent && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
   const before = all.filter((t) => t.id !== mine.id && t.at <= mine.at && sameAgent(t));
   return before.find((t, i) =>
     !t.answered && !t.cancelled && !t.handedOff && (t.foundAt ?? 0) <= mine.at && !isMine(t, viewer) && now - Math.max(t.at, t.foundAt ?? 0) < SLOW_MS

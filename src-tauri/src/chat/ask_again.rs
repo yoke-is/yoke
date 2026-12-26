@@ -571,9 +571,7 @@ impl Threads {
         // Lost after the ticket command ran, the words may have been queued.
         let maybe = matches!(
             sent,
-            Err(BridgeError::Unconfirmed(_)
-                | BridgeError::Unreachable(_)
-                | BridgeError::Timeout(_))
+            Err(BridgeError::Unconfirmed(_) | BridgeError::Timeout(_))
         );
         if resent && maybe {
             self.may_have_arrived(thread, message);

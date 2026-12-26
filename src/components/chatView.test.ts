@@ -394,6 +394,23 @@ describe("what stays out of the chat when a message may not have arrived", () =>
     expect(text(said(11 * 60_000), note, { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: null, is_final: true, text: "Because." })).not.toContain("Why now?");
   });
 
+  it("brings an Inbox card's message that couldn't be sent to the chat at once, until it is answered", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { encodeCardChat } = await import("../cardChatLogic");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const at = Date.now() - 60_000;
+    const said = { type: "sent", id: "m1", at, text: "Why now?", to: "p", label: "Concierge", context: encodeCardChat({ card: "ask:p:q", about: "A question" }) };
+    const step = (state: string, attempt = 1) => ({ type: "delivery", id: "m1", at, attempt, state });
+    const text = (...events: unknown[]) => { chat.threads.set("p", events as never); return chatView(p as never).textContent; };
+    expect(text(said, step("saved"))).not.toContain("Why now?");
+    expect(text(said, step("saved"), step("refused"))).toContain("Not sent to Concierge.Ask again");
+    const again = [step("queued", 2), { type: "asked_again", id: "m1", at: Date.now(), resent: true, ticket: "t2" }];
+    expect(text(said, step("saved"), step("refused"), ...again)).toContain("Why now?");
+    expect(text(said, step("saved"), step("refused"), ...again, { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: null, is_final: true, text: "Because." })).not.toContain("Why now?");
+  });
+
   it("doesn't quote the note above a reply whose message isn't there", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");

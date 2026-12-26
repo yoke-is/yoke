@@ -2301,10 +2301,6 @@ impl KitchenBridge {
         crate::remote_recovery::running(self)
             .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
         self.queue_message(&kitchen, cook, id, body)
-            .map_err(|error| match error {
-                BridgeError::Unreachable(detail) => BridgeError::Unconfirmed(detail),
-                other => other,
-            })
     }
 
     fn queue_message(

@@ -656,14 +656,14 @@ impl Threads {
             }
             // It didn't go, and may later.
             Err(Undelivered {
-                error: error @ BridgeError::NotDelivered(_),
+                error: error @ (BridgeError::NotDelivered(_) | BridgeError::Unreachable(_)),
                 asked: true,
             }) => {
                 self.note(thread, &[delivery(id, attempt, Delivered::Saved, None)])?;
                 Err(error)
             }
             Err(Undelivered {
-                error: BridgeError::Unreachable(_) | BridgeError::Timeout(_),
+                error: BridgeError::Timeout(_),
                 asked: true,
             }) => {
                 self.unconfirmed(thread, &events, id, &label, attempt)?;
@@ -1228,7 +1228,59 @@ exit $rc"#,
             let sent = t.send_with(&rig.bridge, &down.id, &down, "Ship it", None, &author);
             assert!(sent.is_err());
             assert!(shown(&t.load(&down.id).unwrap()).is_empty());
+            let desk = rig.bridge.send_desk_prompt(&down, "desk", "m1", "Ship it");
+            assert!(matches!(desk, Err(BridgeError::Unreachable(_))), "{desk:?}");
         }
+    }
+
+    #[test]
+    fn a_ticket_that_never_reached_its_mac_leaves_the_message_as_it_was() {
+        let s = Swarm::on("box");
+        let id = saved_and_quit(&s);
+        let ssh = s.rig.dir.path().join("ssh");
+        let up = fs::read_to_string(&ssh).unwrap();
+        // Its Mac answers everything until the ticket itself.
+        let asleep = r#"said=$(cat)
+case "$said" in *"kitchen ticket "*)
+  echo 'ssh: connect to host box port 22: Operation timed out' >&2; exit 255 ;; esac
+printf '%s\n' "$said" | "#;
+        let (head, run) = up.split_at(up.rfind("\nHOME=").unwrap() + 1);
+        let run = run.replacen("exec /bin/sh", "/bin/sh", 1);
+        fs::write(&ssh, format!("{head}{asleep}{run}")).unwrap();
+        let (t, project) = (restarted(&s.rig), &s.project.id);
+        let resume = |hours: u64| {
+            let now = now_ms() + hours * 3_600_000;
+            t.resume_deliveries(&s.rig.bridge, project, &HashSet::new(), now)
+        };
+        resume(0);
+        let events = t.load(project).unwrap();
+        assert_eq!(state(&events, &id), Some(Delivered::Saved));
+        assert!(events.len() > 2, "it was tried");
+        assert_eq!(notes(&events, "send-"), 0);
+
+        // Told not to have gone, then asked again while its Mac still sleeps.
+        resume(25);
+        let ask = || t.ask_again(&s.rig.bridge, project, &id, "Ship it", None);
+        ask().unwrap_err();
+        let events = t.load(project).unwrap();
+        assert_eq!(state(&events, &id), Some(Delivered::Refused));
+        assert_eq!(notes(&events, "send-unconfirmed-"), 0);
+
+        fs::write(&ssh, &up).unwrap();
+        ask().unwrap();
+        assert_eq!(
+            state(&t.load(project).unwrap(), &id),
+            Some(Delivered::Queued)
+        );
+        assert_eq!(tickets(&s.rig), 1);
+    }
+
+    /// The host's "Ship it", saved when Yoke quit.
+    fn saved_and_quit(s: &Swarm) -> String {
+        quits_at("saved", || {
+            (s.threads).send(&s.rig.bridge, &s.project.id, &s.project, "Ship it")
+        });
+        only_sent(&s.threads.load(&s.project.id).unwrap()).0
     }
 
     #[test]
@@ -1431,6 +1483,16 @@ exit $rc"#,
             host.threads.append(&p.id, &taken_back).unwrap();
             assert!(host.send(&p.id, "No", &gone).is_err());
             assert_eq!(host.threads.load(&p.id).unwrap().len(), events.len() + 3);
+            // One that couldn't be sent after a restart stays, and isn't said to have gone.
+            let unsent = crate::store::new_id();
+            let stays = [
+                line(
+                    serde_json::json!({"type": "sent", "id": unsent, "at": 1, "text": "No", "to": p.id, "label": "AD"}),
+                ),
+                delivery(&unsent, 1, Delivered::Refused, None),
+            ];
+            host.threads.append(&p.id, &stays).unwrap();
+            assert!(host.send(&p.id, "No", &unsent).is_err());
             let log = fs::read_to_string(dir.path().join("kitchen.log")).unwrap_or_default();
             let sent = log
                 .split('\x1e')
