@@ -14,12 +14,14 @@ const EMBEDDED_IMAGE = /!\[([^\]\r\n]*)\]\((?:data:image\/[\w.+-]+;base64,[A-Za-
 /** Only the selected item and its canonical navigation key. */
 export type SecretLinkTarget = {
   project: string;
-  kind: "message" | "task" | "epic";
+  kind: "message" | "task" | "epic" | "audit";
   id: string;
   title: string;
   text: string;
   /** Who sent a message, for its link's card when the host turns its preview on. */
   author?: string;
+  /** People the text names who may not be in the project now, for Hide sensitive data to hide. */
+  people?: string[];
 };
 
 export type SecretItemPublisher = {

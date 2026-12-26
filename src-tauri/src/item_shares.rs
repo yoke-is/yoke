@@ -35,6 +35,8 @@ pub enum Kind {
     Message,
     Task,
     Epic,
+    /// One entry of the project's audit log, by its id, or the log itself ([`WHOLE_LOG`]).
+    Audit,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -42,6 +44,9 @@ pub struct Target {
     pub kind: Kind,
     pub id: String,
 }
+
+/// The id of a link to the audit log itself, which no entry has.
+pub const WHOLE_LOG: &str = "log";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -291,10 +296,10 @@ impl Saved {
             && self.relay == room.relay.trim_end_matches('/')
     }
 
-    /// A live message link whose full copy for members the relay hasn't confirmed. A task's or an
+    /// A live frozen link whose full copy for members the relay hasn't confirmed. A task's or an
     /// epic's is sealed again by the refresh loop.
     fn owes_full(&self) -> bool {
-        self.target.kind == Kind::Message
+        self.target.frozen()
             && matches!(self.publication, Publication::Live)
             && self.pending_visibility.is_none()
             && self.full.is_some()
@@ -314,7 +319,14 @@ impl Saved {
             .map_err(|_| LOCAL_READ.to_string())?;
         // Keys and invite links stay out even here: the link's key travels widely, and the
         // relay holds the half.
-        let floor = redaction(Visibility::Anyone, false, &self.host, who, &self.names);
+        let floor = redaction(
+            target,
+            Visibility::Anyone,
+            false,
+            &self.host,
+            who,
+            &self.names,
+        );
         let (plain, _) = snapshot_bytes(target, snapshot, who, &floor)?;
         let key = B64.decode(&self.key).map_err(|_| LOCAL_READ.to_string())?;
         seal_with(&full_key(&key, &half)?, &plain, &full_aad(&self.id, hidden))
@@ -389,6 +401,7 @@ impl Saved {
     /// The redaction this link's snapshot is sealed with, from its saved audience and Hide.
     fn redaction(&self) -> Redaction {
         redaction(
+            &self.target,
             self.visibility,
             self.hide,
             &self.host,
@@ -456,12 +469,39 @@ pub fn open_reply(
 }
 
 impl Target {
+    pub fn is_whole_log(&self) -> bool {
+        self.kind == Kind::Audit && self.id == WHOLE_LOG
+    }
+
+    /// Its link shows the item as it was when the link was made. The text isn't kept here, so the
+    /// link is never refreshed, and is made again to be sealed at another level.
+    fn frozen(&self) -> bool {
+        matches!(self.kind, Kind::Message | Kind::Audit)
+    }
+
+    /// The Hide sensitive data its link is sealed with when `asked`: the audit log itself has none.
+    fn hides(&self, asked: bool) -> bool {
+        asked && !self.is_whole_log()
+    }
+
+    /// The id its page reads for an audit link: which of the two it is, and no more. The colon
+    /// keeps the page from taking it for something Yoke for Mac can open.
+    fn audit_page_id(&self) -> &'static str {
+        if self.is_whole_log() {
+            "audit:log"
+        } else {
+            "audit:entry"
+        }
+    }
+
     /// What a reply from the item's shared page is about, ahead of its words in the chat.
     pub fn reply_context(&self) -> String {
         let kind = match self.kind {
             Kind::Message => "message",
             Kind::Task => "task",
             Kind::Epic => "epic",
+            Kind::Audit if self.is_whole_log() => return "Reply on the shared audit log".into(),
+            Kind::Audit => return "Reply on a shared audit log entry".into(),
         };
         format!("Reply on the shared {kind} {}", self.id)
     }
@@ -537,6 +577,7 @@ impl Shares {
         if !may_send() {
             return Err(ITEM_SHARE_STOPPED.into());
         }
+        let hide = target.hides(hide);
         let mut shares = self.load()?;
         let at = self.ready(
             &mut shares,
@@ -612,6 +653,7 @@ impl Shares {
         if !may_send() {
             return Err(ITEM_SHARE_STOPPED.into());
         }
+        let hide = target.hides(hide);
         let mut shares = self.load()?;
         let at = self.ready(
             &mut shares,
@@ -708,6 +750,7 @@ impl Shares {
                 Publication::Pending { preview, given, .. } => {
                     // An address given out stays: only another audience takes a new one.
                     let asked = redaction(
+                        target,
                         visibility,
                         hide,
                         &snapshot.host,
@@ -774,6 +817,7 @@ impl Shares {
         if !may_send() {
             return Err(ITEM_SHARE_STOPPED.into());
         }
+        let hide = target.hides(hide);
         let mut shares = self.load()?;
         let Some(at) = live_at(&shares, project, target, room) else {
             drop(operation);
@@ -878,6 +922,7 @@ fn sealed_link(
     room: &Room,
 ) -> Result<Saved, String> {
     let redaction = redaction(
+        target,
         visibility,
         hide,
         &snapshot.host,
@@ -944,12 +989,13 @@ impl Shares {
         room: &Room,
     ) -> Result<bool, String> {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        let hide = target.hides(hide);
         let shares = self.load()?;
         let at = live_at(&shares, project, target, room).ok_or(NO_LINK)?;
         let share = &shares[at];
         // One sealed before ids were hidden is made again even for the audience it has now.
         let ids = share.ids_shown() && visibility == Visibility::Anyone && hide;
-        Ok(target.kind == Kind::Message && (ids || resealed_for_anyone(share, visibility, hide)))
+        Ok(target.frozen() && (ids || resealed_for_anyone(share, visibility, hide)))
     }
 
     /// Change who can open the link and whether it hides sensitive data. A change that hides more
@@ -973,6 +1019,7 @@ impl Shares {
         if !may_send() {
             return Err(ITEM_SHARE_STOPPED.into());
         }
+        let hide = target.hides(hide);
         let mut shares = self.load()?;
         let at = live_at(&shares, project, target, room).ok_or(NO_LINK)?;
         let before = shares[at].visibility;
@@ -981,11 +1028,12 @@ impl Shares {
         if pending.is_none() && before == visibility && before_hide == hide {
             return shares[at].view().ok_or_else(|| NO_LINK.into());
         }
-        if target.kind == Kind::Message && resealed_for_anyone(&shares[at], visibility, hide) {
+        if target.frozen() && resealed_for_anyone(&shares[at], visibility, hide) {
             return Err(NEW_LINK.into());
         }
         let old = shares[at].redaction().level();
         let new = redaction(
+            target,
             visibility,
             hide,
             &shares[at].host,
@@ -993,7 +1041,7 @@ impl Shares {
             &shares[at].names,
         )
         .level();
-        let reseal = target.kind != Kind::Message && new != old;
+        let reseal = !target.frozen() && new != old;
         // Hiding more needs the item's words before anything is sent; hiding less reads them only
         // after the link is narrowed, so a tracker that can't be read never holds a narrowing back.
         let widened = match reseal && new > old {
@@ -1019,7 +1067,14 @@ impl Shares {
                 None => snapshot()?,
             };
             let share = &shares[at];
-            let redaction = redaction(visibility, hide, &share.host, &share.who, &share.names);
+            let redaction = redaction(
+                target,
+                visibility,
+                hide,
+                &share.host,
+                &share.who,
+                &share.names,
+            );
             let (plain, level) = snapshot_bytes(target, &snapshot, &share.who, &redaction)?;
             let key = B64.decode(&share.key).map_err(|_| LOCAL_READ.to_string())?;
             let sealed = seal(&key, &plain)?;
@@ -1234,7 +1289,7 @@ impl Shares {
         api: &Api,
         may_send: &dyn Fn() -> bool,
     ) -> Result<bool, String> {
-        if target.kind == Kind::Message || !may_send() {
+        if target.frozen() || !may_send() {
             return Ok(false);
         }
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
@@ -1313,7 +1368,7 @@ impl Shares {
             .load()?
             .into_iter()
             .filter(|share| {
-                share.target.kind != Kind::Message
+                !share.target.frozen()
                     && matches!(share.publication, Publication::Live)
                     && share.pending_visibility.is_none()
             })
@@ -1364,6 +1419,7 @@ fn check_room(project: &str, room: &Room, api: &Api) -> Result<(), String> {
 /// Hide sensitive data for a link seen by `visibility`, telling the host and the project's agents
 /// (shown) from its people (hidden) by the names the window gave when the link was made.
 fn redaction(
+    target: &Target,
     visibility: Visibility,
     hide: bool,
     host: &Option<String>,
@@ -1372,8 +1428,11 @@ fn redaction(
 ) -> Redaction {
     let audience = match visibility {
         Visibility::Anyone => Audience::Anyone,
+        // Yoke shows the audit log to the host alone, so its members' links keep the floor.
+        Visibility::Members if target.kind == Kind::Audit => Audience::Anyone,
         Visibility::Members => Audience::Members,
     };
+    let hide = hide && visibility == Visibility::Anyone;
     let host = host.clone().unwrap_or_default();
     let people = crate::item_share_preview::people(host, who, names.to_vec());
     Redaction::for_link(&audience, hide).with_people(people)
@@ -1398,9 +1457,15 @@ fn snapshot_bytes(
     }
     let level = redaction.level();
     let mut more = snapshot.more.clone();
-    let mut id = snapshot.id.clone();
+    let bead = matches!(snapshot.kind, Kind::Task | Kind::Epic);
+    // A page made before audit links draws only the first three kinds, and a message's words are
+    // drawn as the log's are, so it goes as one.
+    let (kind, mut id) = match snapshot.kind {
+        Kind::Audit => (Kind::Message, target.audit_page_id().to_string()),
+        kind => (kind, snapshot.id.clone()),
+    };
     let hidden = (level == Level::Full).then(|| {
-        let own = (snapshot.kind != Kind::Message).then_some(snapshot.id.as_str());
+        let own = bead.then_some(snapshot.id.as_str());
         // Only what the page draws as a pill gets an alias. Each of an epic's `children` has a
         // pill (`snapshot_from_beads` takes them from `refs`); one without would go.
         let ids = crate::item_share_ids::Ids::new(
@@ -1416,7 +1481,7 @@ fn snapshot_bytes(
                 .chain(more.parent.as_deref())
                 .chain(more.refs.iter().filter(|r| r.epic).map(|r| r.id.as_str())),
         );
-        if snapshot.kind != Kind::Message {
+        if bead {
             id = ids.alias(&snapshot.id);
         }
         more.parent = more.parent.as_deref().map(|p| ids.alias(p));
@@ -1463,7 +1528,7 @@ fn snapshot_bytes(
         r.size = r.size.as_deref().map(text);
     }
     let plain = Plain {
-        kind: snapshot.kind,
+        kind,
         id,
         title: text(&snapshot.title),
         text: words(&snapshot.text),
@@ -1566,8 +1631,8 @@ impl Shares {
         if share.full.is_some() {
             post_full(share, api, may_send);
         }
-        // Only a message's is kept to go again as it is.
-        if target.kind != Kind::Message {
+        // Only a frozen item's is kept to go again as it is.
+        if !target.frozen() {
             share.full = None;
         }
     }
@@ -1997,7 +2062,7 @@ mod tests {
         let (target, mut snapshot) = sensitive(Kind::Message);
         snapshot.text = "See newapp-zo7py.".into();
         snapshot.more.id_prefixes = vec!["yoke".into()];
-        let hide = redaction(Visibility::Anyone, true, &None, &[], &[]);
+        let hide = redaction(&target, Visibility::Anyone, true, &None, &[], &[]);
         let sealed = |snapshot: &Snapshot| {
             String::from_utf8(snapshot_bytes(&target, snapshot, &[], &hide).unwrap().0).unwrap()
         };
@@ -3089,7 +3154,7 @@ mod tests {
     fn a_message_naming_an_id_with_no_pill_seals_none_of_it() {
         let (target, mut snapshot) = item(Kind::Message, "Ask about yoke-zo7py, PR 12.");
         snapshot.more.id_prefixes = vec!["yoke".into()];
-        let redaction = redaction(Visibility::Anyone, true, &None, &[], &[]);
+        let redaction = redaction(&target, Visibility::Anyone, true, &None, &[], &[]);
         let (bytes, _) = snapshot_bytes(&target, &snapshot, &[], &redaction).unwrap();
         let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(page["text"], "Ask about task-•••, PR •••.");
@@ -3102,7 +3167,7 @@ mod tests {
             Kind::Message,
             "Ask about non-blocking-yoke-zo7py and #1979.",
         );
-        let redaction = redaction(Visibility::Anyone, true, &None, &[], &[]);
+        let redaction = redaction(&target, Visibility::Anyone, true, &None, &[], &[]);
         let (bytes, _) = snapshot_bytes(&target, &snapshot, &[], &redaction).unwrap();
         let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(page["text"], "Ask about task-••• and #•••.");
@@ -3127,10 +3192,10 @@ mod tests {
 
     #[test]
     fn hide_sensitive_data_seals_task_epic_and_pr_numbers_as_aliases_and_masks() {
-        for kind in [Kind::Task, Kind::Epic, Kind::Message] {
+        for kind in [Kind::Task, Kind::Epic, Kind::Message, Kind::Audit] {
             let (target, snapshot) = with_ids(kind);
             let seal = |visibility, hide| {
-                let redaction = redaction(visibility, hide, &None, &[], &[]);
+                let redaction = redaction(&target, visibility, hide, &None, &[], &[]);
                 let (bytes, _) = snapshot_bytes(&target, &snapshot, &[], &redaction).unwrap();
                 serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
             };
@@ -3147,7 +3212,7 @@ mod tests {
             let (sibling, epic) = match kind {
                 Kind::Task => ("hidden-3", "hidden-2"),
                 Kind::Epic => ("hidden-2", "hidden-3"),
-                Kind::Message => ("hidden-1", "hidden-2"),
+                Kind::Message | Kind::Audit => ("hidden-1", "hidden-2"),
             };
             assert_eq!(
                 page["text"],
@@ -3166,6 +3231,7 @@ mod tests {
             assert_eq!(refs[1]["epic"], true);
             match kind {
                 Kind::Message => assert_eq!(page["id"], "01MAB"),
+                Kind::Audit => assert_eq!(page["id"], "audit:entry"),
                 _ => assert_eq!(page["id"], "hidden-1"),
             }
             if kind == Kind::Task {
@@ -3597,7 +3663,7 @@ mod tests {
                 let mut saved: serde_json::Value =
                     serde_json::from_slice(&fs::read(dir.path().join(FILE)).unwrap()).unwrap();
                 // What it sealed: the item as it was, nothing hidden and no level said.
-                let unhidden = redaction(Visibility::Members, false, &None, &[], &[]);
+                let unhidden = redaction(&target, Visibility::Members, false, &None, &[], &[]);
                 let (plain, _) = snapshot_bytes(&target, &snapshot, &[], &unhidden).unwrap();
                 saved[0]["digest"] = fingerprint(&plain).into();
                 saved[0]["publication"] =
@@ -4235,6 +4301,212 @@ mod tests {
         assert!(store
             .needs_new_link(PROJECT, &target, Visibility::Anyone, true, &room)
             .unwrap());
+    }
+
+    /// The link the window's Audit log makes, from what it sends: what the page reads and what went.
+    fn audit_link(
+        sent: &str,
+        visibility: Visibility,
+        hide: bool,
+    ) -> (serde_json::Value, Vec<String>) {
+        let all: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/audit-share.json")).unwrap();
+        let args = &all["sent"][sent];
+        let words = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+        let target: Target = serde_json::from_value(args["target"].clone()).unwrap();
+        let snapshot = Snapshot {
+            kind: target.kind,
+            id: target.id.clone(),
+            title: words(&args["title"]),
+            text: words(&args["text"]),
+            who: serde_json::from_value(args["who"].clone()).unwrap(),
+            preview: None,
+            host: Some("Hollis Quent".into()),
+            names: serde_json::from_value(args["people"].clone()).unwrap(),
+            more: Default::default(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve_every(2, |_, _| reply("201 Created", ""), true);
+        let store = Shares::new(dir.path().into());
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                visibility,
+                hide,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let requests: Vec<String> = requests.try_iter().collect();
+        let page = decrypt(&link, body(&requests[0])["sealed"].as_str().unwrap());
+        assert_eq!(body(&requests[0])["level"], page["level"]);
+        (page, requests)
+    }
+
+    #[test]
+    fn an_audit_link_seals_what_the_window_sends_with_its_secrets_hidden() {
+        let key = "ghp_AAAA_AAAAAAAAAAAAAAAAAAAAAAA";
+        for (sent, visibility, hide, level, copies) in [
+            ("entry", Visibility::Members, true, "floor", 1),
+            ("entry", Visibility::Anyone, false, "floor", 1),
+            ("entry", Visibility::Anyone, true, "full", 2),
+            ("log", Visibility::Members, false, "floor", 1),
+            ("log", Visibility::Anyone, false, "floor", 1),
+            // The log has no Hide, even asked for: no second copy, and names show.
+            ("log", Visibility::Anyone, true, "floor", 1),
+        ] {
+            let (page, requests) = audit_link(sent, visibility, hide);
+            let shown = strings(&page);
+            assert_eq!(page["level"], level, "{sent}");
+            assert_eq!(requests.len(), copies, "{sent} at {level}");
+            assert!(!shown.contains("ghp_"), "{sent} sealed {key}: {shown}");
+            assert!(
+                !shown.contains("EEEEFFFF"),
+                "{sent} sealed an invite: {shown}"
+            );
+            assert!(shown.contains("Hollis Quent"));
+            assert!(shown.contains("otter"));
+            for person in ["Dana", "Rowan", "maple@example.com"] {
+                assert_eq!(shown.contains(person), level == "floor", "{person}");
+            }
+            // As a page from before audit links draws it, and nothing Yoke for Mac opens.
+            assert_eq!(page["kind"], "message");
+            assert_eq!(page["id"], format!("audit:{sent}"));
+            assert!(!shown.contains("01MAFAAAAAAAAAAAAAAAAAAAA2"));
+            // The log it was made from has entries about one of the host's iMessages, asked of lark.
+            assert!(!shown.contains("lark"), "{sent}: {shown}");
+            assert!(!shown.contains("01MAFBBBBBBBBBBBBBBBBBBBB4"), "{sent}");
+        }
+    }
+
+    #[test]
+    fn an_audit_link_is_never_refreshed_and_is_made_again_to_reach_anyone() {
+        for id in [WHOLE_LOG, "e1"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (room, api, requests) = serve(2, |at, _| match at {
+                0 => reply("201 Created", ""),
+                _ => reply("204 No Content", ""),
+            });
+            let (mut target, mut snapshot) = item(Kind::Audit, CONTENT);
+            target.id = id.into();
+            snapshot.id = id.into();
+            let store = Shares::new(dir.path().into());
+            let link = store
+                .create(
+                    PROJECT,
+                    &target,
+                    &snapshot,
+                    Visibility::Anyone,
+                    true,
+                    &room,
+                    &api,
+                    &|| true,
+                )
+                .unwrap();
+            assert_eq!(link.hide, id != WHOLE_LOG);
+            let _ = incoming(&requests);
+            assert!(store.live_items().unwrap().is_empty());
+            snapshot.text = "a later entry".into();
+            assert!(!store
+                .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
+                .unwrap());
+            let again = |visibility, hide| {
+                store
+                    .needs_new_link(PROJECT, &target, visibility, hide, &room)
+                    .unwrap()
+            };
+            // Unticking Hide opens an entry further; the log had none to untick.
+            assert_eq!(again(Visibility::Anyone, false), id != WHOLE_LOG);
+            assert!(!again(Visibility::Members, false));
+            let none = || -> Result<Snapshot, String> { Err("not read again".into()) };
+            let narrowed = store
+                .set_visibility(
+                    PROJECT,
+                    &target,
+                    Visibility::Members,
+                    false,
+                    &none,
+                    &room,
+                    &api,
+                    &|| true,
+                )
+                .unwrap();
+            assert!(narrowed.visibility == Visibility::Members);
+            assert!(incoming(&requests).starts_with("PATCH "));
+            assert!(again(Visibility::Anyone, false));
+        }
+    }
+
+    #[test]
+    fn an_audit_link_made_again_for_anyone_hides_only_where_the_dialog_offers_it() {
+        for (id, level, sent) in [(WHOLE_LOG, "floor", 3), ("e1", "full", 4)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (room, api, requests) = serve_every(
+                sent,
+                |at, _| match at {
+                    0 | 1 => reply("201 Created", ""),
+                    _ => reply("204 No Content", ""),
+                },
+                true,
+            );
+            let (mut target, mut snapshot) = item(Kind::Audit, "Dana approved it.");
+            target.id = id.into();
+            snapshot.id = id.into();
+            snapshot.names = vec!["Dana".into()];
+            let store = Shares::new(dir.path().into());
+            let call = |visibility, again: bool| {
+                let make = if again {
+                    Shares::replace
+                } else {
+                    Shares::create
+                };
+                make(
+                    &store,
+                    PROJECT,
+                    &target,
+                    &snapshot,
+                    visibility,
+                    true,
+                    &room,
+                    &api,
+                    &|| true,
+                )
+                .unwrap()
+            };
+            call(Visibility::Members, false);
+            let _ = incoming(&requests);
+            // The window sends Hide as it last was, whichever of the two is shared.
+            let link = call(Visibility::Anyone, true);
+            assert_eq!(link.hide, id != WHOLE_LOG);
+            let post = incoming(&requests);
+            assert!(post.starts_with("POST "), "{post}");
+            assert_eq!(body(&post)["level"], level);
+            let page = decrypt(&link, body(&post)["sealed"].as_str().unwrap());
+            assert_eq!(strings(&page).contains("Dana"), id == WHOLE_LOG);
+            let rest: Vec<String> = (2..sent).map(|_| incoming(&requests)).collect();
+            assert_eq!(
+                rest.iter().any(|r| r.contains("/full ")),
+                id != WHOLE_LOG,
+                "a second copy for members goes only with Hide on"
+            );
+            assert!(rest.last().unwrap().starts_with("DELETE "));
+        }
+    }
+
+    #[test]
+    fn a_reply_on_an_audit_link_says_which_it_is_about() {
+        let context = |id: &str| {
+            Target {
+                kind: Kind::Audit,
+                id: id.into(),
+            }
+            .reply_context()
+        };
+        assert_eq!(context(WHOLE_LOG), "Reply on the shared audit log");
+        assert_eq!(context("e1"), "Reply on a shared audit log entry");
     }
 
     #[test]

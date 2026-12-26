@@ -416,6 +416,73 @@ pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
     Ok(Log { entries, broken_at })
 }
 
+/// `project`'s log as its window reads it.
+#[derive(Debug, Serialize)]
+pub struct View {
+    #[serde(flatten)]
+    log: Log,
+    /// The ids of the entries only the host may see, which no link holds: those about, or naming, a
+    /// message that stays with the host. None when the thread, which tells, can't be read: then nothing is shared.
+    host_only: Option<Vec<String>>,
+}
+
+pub fn view(app_dir: &Path, threads: &Threads, project: &str) -> io::Result<View> {
+    let log = read(app_dir, project)?;
+    let host_only = threads
+        .load(project)
+        .inspect_err(|e| eprintln!("yoke: couldn't read the thread for the audit log ({e})"))
+        .ok()
+        .map(|thread| {
+            let private = crate::chat::private_rows(&thread);
+            let entries = log.entries.iter().filter(|e| tells_of(e, &private));
+            entries.map(|e| e.id.clone()).collect()
+        });
+    Ok(View { log, host_only })
+}
+
+/// The id of the message `e` is about, or "": a reaction's is the one it is on.
+fn about(e: &Entry) -> &str {
+    match e.link.as_deref().unwrap_or("").split_once(':') {
+        Some(("reaction", on)) => on.split('|').nth(1).unwrap_or(""),
+        Some((_, id)) => id,
+        None => "",
+    }
+}
+
+/// Whether `e` is about one of the messages `private`, or its words name one, as an agent's secret
+/// link names the message that asked for it.
+fn tells_of(e: &Entry, private: &std::collections::HashSet<&str>) -> bool {
+    private.contains(about(e)) || names_any(&e.action, private)
+}
+
+fn names_any(text: &str, private: &std::collections::HashSet<&str>) -> bool {
+    private.iter().any(|id| !id.is_empty() && text.contains(id))
+}
+
+/// Whether a link to entry `entry` of `project`'s log, or to the log when None, with the words
+/// `text` tells of a message only the host may see. The window leaves those entries out; this is a
+/// second look, which in a log finds the ones that name the message by its id. A line for one of
+/// Yoke's notes about it names none.
+pub(crate) fn shares_private(
+    app_dir: &Path,
+    project: &str,
+    entry: Option<&str>,
+    text: &str,
+) -> io::Result<bool> {
+    let thread = Threads::new(app_dir).load(project)?;
+    let private = crate::chat::private_rows(&thread);
+    if private.is_empty() {
+        return Ok(false);
+    }
+    // The page names each message an entry is about by its id.
+    Ok(names_any(text, &private)
+        || match entry {
+            Some(id) => (read(app_dir, project)?.entries.iter())
+                .any(|e| e.id == id && tells_of(e, &private)),
+            None => false,
+        })
+}
+
 /// The message an entry is about, as `words` found it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -809,6 +876,7 @@ mod tests {
                 serde_json::json!({"type": "reply", "id": id, "at": 2, "file": format!("{id}.md"), "seq": null, "is_final": true, "text": format!("Answer to {id}")}),
                 serde_json::json!({"type": "reaction", "id": format!("r-{id}"), "at": 3, "target": format!("reply|{id}|{id}.md"), "emoji": "👍", "on": true, "author": dro}),
                 serde_json::json!({"type": "agent_chat", "id": format!("c-{id}"), "at": 4, "from": {"name": "Yoke", "project": "p"}, "to": {"name": "you", "project": "p"}, "text": "It waits.", "reply_to": id}),
+                serde_json::json!({"type": "posted", "id": format!("n-{id}"), "at": 5, "file": format!("send-unconfirmed-{id}.md"), "text": "It may not have arrived."}),
             ])
         };
         let marked = format!(
@@ -817,6 +885,35 @@ mod tests {
         );
         let mut thread = lines("own", &marked);
         thread.extend(lines("open", "Ship it"));
+        let d = dir();
+        let threads = Threads::new(d.path());
+        threads.append("p", &thread).unwrap();
+        // A link to a message anyone may see, asked for in the private one and then in the open one.
+        for asked in ["own", "open"] {
+            let made = format!("dragon made a secret link to msg-open, asked for in msg-{asked}");
+            let mut fact = Fact::new(6, "secret_link", made, Actor::agent("dragon"));
+            fact.link = Some("message:open".into());
+            record(d.path(), "p", &[fact]).unwrap();
+        }
+        let shown = view(d.path(), &threads, "p").unwrap();
+        let ids: Vec<_> = shown.log.entries.iter().map(|e| e.id.clone()).collect();
+        assert_eq!(
+            shown.host_only.as_deref(),
+            Some(&[&ids[..5], &ids[10..11]].concat()[..])
+        );
+        for (at, id) in ids.iter().enumerate() {
+            let shares = shares_private(d.path(), "p", Some(id), "Words").unwrap();
+            assert_eq!(shares, at < 5 || at == 10, "entry {at}");
+        }
+        assert!(shares_private(d.path(), "p", None, "asked P · msg-own").unwrap());
+        assert!(!shares_private(d.path(), "p", None, "asked P · msg-open").unwrap());
+        // A thread that can't be read may hold a private one.
+        let file = d.path().join("threads/p.jsonl");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(view(d.path(), &threads, "p").unwrap().host_only, None);
+        assert!(shares_private(d.path(), "p", None, "Words").is_err());
+
         let only: Vec<_> = words_of(&thread, &[])
             .into_iter()
             .map(|w| match w {
@@ -824,7 +921,10 @@ mod tests {
                 other => panic!("no words: {other:?}"),
             })
             .collect();
-        assert_eq!(only, [true, true, true, true, false, false, false, false]);
+        assert_eq!(
+            only,
+            [true, true, true, true, true, false, false, false, false, false]
+        );
         // The window reads these names.
         assert_eq!(
             serde_json::to_value(text("Hi")).unwrap(),

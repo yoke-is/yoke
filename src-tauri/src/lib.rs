@@ -4653,8 +4653,9 @@ async fn accountable_history(
 
 /// Project `id`'s audit log, oldest first, and where its chain first breaks.
 #[tauri::command]
-async fn audit_log(b: State<'_, Bridge>, id: String) -> R<audit::Log> {
-    blocking(&b, move |b| Ok(audit::read(b.store().dir(), &id)?)).await
+async fn audit_log(b: State<'_, Bridge>, t: State<'_, Arc<Threads>>, id: String) -> R<audit::View> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| Ok(audit::view(b.store().dir(), &t, &id)?)).await
 }
 
 /// The words of the message `entry` of project `id`'s audit log is about.
@@ -8013,6 +8014,9 @@ fn item_share_snapshot(
         }
         item_shares::Kind::Task | item_shares::Kind::Epic => {
             item_share_snapshots::task_snapshot(bridge, id, target)?
+        }
+        item_shares::Kind::Audit => {
+            item_share_snapshots::audit_snapshot(bridge, id, target, words.title, words.text)?
         }
     };
     // The preview masks the tasks and epics the message names, which its snapshot has just read.

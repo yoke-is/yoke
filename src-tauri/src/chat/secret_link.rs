@@ -307,6 +307,8 @@ fn item_name(target: &Target) -> String {
         Kind::Message => format!("msg-{}", id.trim_end_matches("#0")),
         Kind::Task => format!("task-{short}"),
         Kind::Epic => format!("epic-{short}"),
+        // No request names one: only a person links the log.
+        Kind::Audit => "the audit log".into(),
     }
 }
 
@@ -383,6 +385,7 @@ impl Threads {
                 (Kind::Message, None) => format!("message:{}", ask.target.id),
                 (Kind::Task, _) => format!("task:{}", ask.target.id),
                 (Kind::Epic, _) => format!("epic:{}", ask.target.id),
+                (Kind::Audit, _) => format!("audit:{}", ask.target.id),
             });
             // How the log finds a post's words (`audit::words`).
             fact.output = posted.map(|_| crate::audit::hash(&ask.text));

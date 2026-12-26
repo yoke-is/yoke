@@ -5,7 +5,7 @@ import { MessagesSquare } from "lucide";
 import { agentName } from "../agentLogic";
 import { agents } from "../agents";
 import { call, showNotice, state } from "../app";
-import { auditMarkdown, auditRows, brokenText, type AuditLog, type AuditRow, type Run } from "../auditLogic";
+import { auditMarkdown, auditRows, brokenText, peopleIn, sharedEntry, shareableLog, sharedLog, WHOLE_LOG, type AuditLog, type AuditRow, type HostAuditLog, type Run } from "../auditLogic";
 import { channelOf, channelTag, readChannels, type ChannelsView } from "../channelsLogic";
 import { button, h } from "../dom";
 import { withoutTicket } from "../help";
@@ -20,6 +20,7 @@ import { showInChat } from "./chatView";
 import { icon } from "./icons";
 import { markdown } from "./markdownView";
 import { messagePill } from "./messageReference";
+import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 /** Rows drawn at a time: a busy project's log runs to many thousands. */
@@ -29,7 +30,14 @@ const PAGE = 100;
 let refresh = () => {};
 export const refreshAudit = () => refresh();
 
-interface Read { log: AuditLog; rows: AuditRow[]; channels: ChannelsView | null }
+interface Read {
+  log: AuditLog;
+  rows: AuditRow[];
+  /** What a link may hold of them; null when Yoke can't tell. */
+  shareable: { log: AuditLog; rows: AuditRow[] } | null;
+  channels: ChannelsView | null;
+  at: number;
+}
 
 /** `close` closes the dialog: what a pill opens is behind it. */
 export function auditForm(p: Project, close: () => void): HTMLElement {
@@ -43,11 +51,14 @@ export function auditForm(p: Project, close: () => void): HTMLElement {
     for (const n of names) drawNames(p, n, mine, others, close);
   };
   const read = async (): Promise<Read> => {
+    const at = Date.now();
     const [log, channels] = await Promise.all([
-      call<AuditLog>("audit_log", { id: p.id }),
+      call<HostAuditLog>("audit_log", { id: p.id }),
       call<unknown>("channels_list", { id: p.id }).then(readChannels, () => null),
     ]);
-    return { log, channels, rows: auditRows(log, (id) => state.projects.find((x) => x.id === id)?.name) };
+    const rows = (of: AuditLog) => auditRows(of, (id) => state.projects.find((x) => x.id === id)?.name);
+    const open = shareableLog(log);
+    return { log, channels, at, rows: rows(log), shareable: open && { log: open, rows: rows(open) } };
   };
   void (async () => {
     let now: Read;
@@ -57,13 +68,13 @@ export function auditForm(p: Project, close: () => void): HTMLElement {
       root.replaceChildren(h("p", { class: "help", role: "alert" }, `Couldn't read the audit log: ${message(e)}`));
       return;
     }
-    const { log, rows, channels } = now;
+    const { log, rows } = now;
     const broken = brokenText(log);
     const list = h("ol", { class: "audit-rows" });
     const older = button("", () => more(), "btn audit-older");
     const more = () => {
       const from = list.childElementCount;
-      list.append(...rows.slice(from, from + PAGE).map((r) => row(p, r, channels, names, close)));
+      list.append(...rows.slice(from, from + PAGE).map((r) => row(p, r, now, names, close)));
       refresh();
       const left = rows.length - list.childElementCount;
       older.textContent = `Show older entries (${left.toLocaleString()} more)`;
@@ -72,8 +83,9 @@ export function auditForm(p: Project, close: () => void): HTMLElement {
     more();
     root.replaceChildren(
       ...(broken ? [h("p", { class: "error", role: "alert" }, broken)] : []),
+      ...(!now.shareable && canShareSecretItem(p.id) ? [h("p", { class: "help", role: "status" }, "Yoke couldn't read this chat, so it can't make secret links to the log. Close it and open it again to retry.")] : []),
       ...(rows.length
-        ? [download(p, read), list, older]
+        ? [download(p, read, now), list, older]
         : [h("p", { class: "help" }, "Nothing has happened in this project yet.")]),
     );
   })();
@@ -81,7 +93,7 @@ export function auditForm(p: Project, close: () => void): HTMLElement {
 }
 
 /** Saves the log as it is when pressed, and says where, or why it couldn't. */
-function download(p: Project, read: () => Promise<Read>): HTMLElement {
+function download(p: Project, read: () => Promise<Read>, shown: Read): HTMLElement {
   const said = h("span", { class: "help", role: "status" });
   const press = button("Download", async () => {
     press.disabled = true;
@@ -96,7 +108,13 @@ function download(p: Project, read: () => Promise<Read>): HTMLElement {
       press.disabled = false;
     }
   }, "btn audit-download");
-  return h("div", { class: "audit-tools" }, press, said);
+  const { shareable } = shown;
+  const link = !shareable?.rows.length ? null : secretLinkButton(p.id, () => ({
+    kind: "audit", id: WHOLE_LOG, title: `Audit log for ${p.name}`,
+    text: sharedLog(shareable.log, shareable.rows, (r) => openChannel(r, shown.channels), shown.at),
+  }), "btn secret-link-button audit-share");
+  link?.append("Secret link");
+  return h("div", { class: "audit-tools" }, press, link, said);
 }
 
 /** The channel an entry's message is in; null for what agents write each other, which is in none. */
@@ -106,21 +124,33 @@ function channel(r: AuditRow, view: ChannelsView | null): { id: string; tag: str
   return { id, tag: channelTag(view.channels.find((c) => c.id === id)?.name ?? "General") };
 }
 
-function row(p: Project, r: AuditRow, channels: ChannelsView | null, names: Named[], close: () => void): HTMLElement {
+/** The channel a link may say an entry's message is in: "" for a private one, which a link names to
+ *  no one, since its readers may not be in it. */
+function openChannel(r: AuditRow, view: ChannelsView | null): string {
+  const at = channel(r, view);
+  return at && !view?.channels.find((c) => c.id === at.id)?.people ? at.tag : "";
+}
+
+function row(p: Project, r: AuditRow, shown: Read, names: Named[], close: () => void): HTMLElement {
   const named = (runs: Run[]) => runs.map(({ text, agents }) => {
     if (!agents || r.elsewhere) return text;
     const el = h("span", {}, text);
     names.push({ el, text, unsure: r.unsure, roster: "" });
     return el;
   });
-  const at = channel(r, channels);
+  const at = channel(r, shown.channels);
   const about = r.message;
+  const { shareable } = shown;
+  const entry = shareable?.log.entries.find((e) => e.id === r.id);
   const links = [
     at ? Object.assign(button(at.tag, () => { close(); showChannel(p.id, at.id); }, "mention channel-mention"), { title: "Show this channel" }) : null,
     !about ? null
       : about.agents ? Object.assign(button([icon(MessagesSquare, 12), "Agent chat"], () => { close(); openAgentChatLog(p.id); }, "chip msg-pill"), { title: "Open the log of what agents wrote to each other" })
       : messagePill(about.id, (key) => { close(); showInChat(p.id, key, () => showNotice("That message isn't in this chat.")); }),
     r.words ? show(p, r) : null,
+    entry && shareable ? secretLinkButton(p.id, () => (
+      { kind: "audit", id: r.id, ...sharedEntry(shareable.log, r, (x) => openChannel(x, shown.channels)), people: peopleIn(entry) }
+    ), "secret-link-button audit-link") : null,
   ].filter((x) => x !== null);
   return h(
     "li",

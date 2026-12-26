@@ -10,6 +10,7 @@ import { call, render, select, setMode, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { UiError } from "../logic";
+import { WHOLE_LOG } from "../auditLogic";
 import { beadLabel } from "../boardLogic";
 import { closeControl, forgetBanner, isClosed } from "./bannerClose";
 import { showInChat } from "./chatView";
@@ -17,7 +18,7 @@ import { pressToMakeAgain } from "./secretLinkButton";
 
 export interface MadeBefore {
   project: string;
-  target: { kind: "message" | "task" | "epic"; id: string };
+  target: { kind: "message" | "task" | "epic" | "audit"; id: string };
   /** A message's link that hides all but task, epic and PR numbers, rather than nothing. */
   ids_shown?: boolean;
 }
@@ -25,6 +26,8 @@ export interface MadeBefore {
 /** How long Make again waits for the message to be drawn in its chat before saying it isn't there. */
 export const MAKE_AGAIN_SEEK_MS = 10_000;
 export const IDS_SHOWN_WHY = "still shows task, epic and PR numbers";
+/** An audit log link made again, listed until the one it replaced is confirmed revoked. */
+export const REPLACED_WHY = "the link it replaced may still open";
 export const MESSAGE_NOT_HERE = "That message isn't in its project's chat now, so its link can't be made again from it. You can revoke it.";
 
 const SLOT = "made-before-hide";
@@ -108,6 +111,7 @@ function makeAgain(l: MadeBefore) {
 /** What the row calls the item: its kind and short id, in the project it was shared from. */
 export function madeBeforeLabel(l: MadeBefore, projectName: string): string {
   const { kind, id } = l.target;
+  if (kind === "audit") return `${projectName}: ${id === WHOLE_LOG ? "audit log" : "audit log entry"}`;
   // A reply is shared as `turn#n`: its row says which, so two replies of one message differ.
   const [turn, reply] = id.split("#");
   const item = kind === "message" ? `message msg-${turn}${reply === undefined ? "" : ` reply ${Number(reply) + 1}`}` : beadLabel(id, kind === "epic");
@@ -126,8 +130,15 @@ export function madeBeforeBar(): HTMLElement | null {
   const message = shown.map(keyOf).sort().join("\n");
   if (isClosed(SLOT, message)) return null;
   const n = shown.length;
-  const ids = shown.filter((l) => l.ids_shown).length;
-  const lead = ids === 0
+  const audits = shown.filter((l) => l.target.kind === "audit").length;
+  const ids = shown.filter((l) => l.ids_shown && l.target.kind !== "audit").length;
+  const lead = audits === n
+    ? n === 1
+      ? "This link was made again, but the one it replaced may still open. Revoke it to close both."
+      : `These ${n} links were made again, but the ones they replaced may still open. Revoke each to close both.`
+    : audits
+    ? `These ${n} links may show more than you mean them to. Each row says why. Revoke any you no longer want open.`
+    : ids === 0
     ? n === 1
       ? "This link was made before Hide sensitive data and still shows its original text to anyone who has it. Revoke any you no longer want open."
       : `These ${n} links were made before Hide sensitive data and still show their original text to anyone who has them. Revoke any you no longer want open.`
@@ -138,15 +149,17 @@ export function madeBeforeBar(): HTMLElement | null {
       : `These ${n} links show anyone who has them more than Hide sensitive data hides now. Make a message link again to hide its task, epic and PR numbers, or revoke any you no longer want open.`;
   return h(
     "div",
-    { class: "made-before-bar", role: "region", "aria-label": "Links made before Hide sensitive data" },
+    { class: "made-before-bar", role: "region", "aria-label": audits ? "Links to check" : "Links made before Hide sensitive data" },
     h("div", { class: "made-before-head" }, h("p", {}, lead), closeControl(SLOT, message, "Close this notice")),
     ...shown.map((l) => {
       const label = madeBeforeLabel(l, l.name);
       const busy = revoking.has(keyOf(l));
       const go = withContext(button(busy ? "Revoking…" : "Revoke", () => void revoke(l), "link"), controlContext(`Revoke the link to ${label}`));
       (go as HTMLButtonElement).disabled = busy;
-      // Beside links that still show ids, each other row says what it still shows.
-      const original = ids ? h("span", { class: "made-before-why" }, "still shows its original text") : null;
+      // Its words aren't in the chat to make it from, so an audit log link offers Revoke alone.
+      if (l.target.kind === "audit") return h("div", { class: "made-before-row" }, h("span", {}, label), h("span", { class: "made-before-why" }, REPLACED_WHY), go);
+      // Beside links listed for another reason, each other row says what it still shows.
+      const original = ids || audits ? h("span", { class: "made-before-why" }, "still shows its original text") : null;
       if (!l.ids_shown) return h("div", { class: "made-before-row" }, h("span", {}, label), original, go);
       const again = withContext(button("Make again", () => makeAgain(l), "link made-before-again"), controlContext(`Make the link to ${label} again`));
       (again as HTMLButtonElement).disabled = busy;
