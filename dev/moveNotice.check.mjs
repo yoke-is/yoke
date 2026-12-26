@@ -64,14 +64,30 @@ for (const engine of [chromium, webkit]) {
         const box = target.getBoundingClientRect();
         return box.top >= 0 && box.top < window.innerHeight;
       }, null, { timeout: 10_000 });
+      const top = (id) => page.locator(id).evaluate((el) => el.getBoundingClientRect().top);
+      const inView = async (id) => { const y = await top(id); return y >= 0 && y < 800; };
+      // The first section grows by more than the window's height, as one still loading can.
+      const growAbove = async () => {
+        await page.locator('.settings-content > section').first().evaluate((el) => { el.style.paddingBottom = `${(parseFloat(el.style.paddingBottom) || 0) + 1000}px`; });
+        await page.waitForTimeout(500);
+      };
+      await growAbove();
+      assert.ok(await inView('#settings-usage-limits'), `${name} ${colorScheme}: Usage limits was pushed out of view by a section above it`);
       // Once the person scrolls away, a section above that grows doesn't pull them back.
-      const top = () => page.locator('#settings-usage-limits').evaluate((el) => el.getBoundingClientRect().top);
       await page.mouse.move(800, 400);
       await page.mouse.wheel(0, -20_000);
-      await page.waitForFunction(() => document.getElementById('settings-usage-limits').getBoundingClientRect().top > 3 * window.innerHeight);
-      await page.locator('.settings-content > section').first().evaluate((el) => { el.style.paddingBottom = '300px'; });
-      await page.waitForTimeout(500);
-      assert.ok(await top() > 3 * 800, `${name} ${colorScheme}: Settings jumped back to Usage limits after a scroll away`);
+      await page.waitForFunction(() => document.getElementById('settings-usage-limits').getBoundingClientRect().top > window.innerHeight);
+      await growAbove();
+      assert.ok(!await inView('#settings-usage-limits'), `${name} ${colorScheme}: Settings jumped back after a scroll away`);
+      // A section picked in the list is held too.
+      await page.locator('.settings-nav button', { hasText: /^Risk levels$/ }).click();
+      await growAbove();
+      assert.ok(await inView('#settings-risk-levels'), `${name} ${colorScheme}: the section picked in the list was pushed out of view`);
+      // A press can be only a click, as from VoiceOver: that lets go as well.
+      await page.locator('#settings-risk-levels h2').evaluate((el) => el.click());
+      await page.locator('.settings-content > section').first().evaluate((el) => el.scrollIntoView());
+      await growAbove();
+      assert.ok(!await inView('#settings-risk-levels'), `${name} ${colorScheme}: Settings jumped back after a press that was only a click`);
       assert.deepEqual(errors, []);
       await page.close();
     }

@@ -160,6 +160,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       section.id = `settings-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
       const button = btn(label, () => {
         section.scrollIntoView({ block: "start" });
+        held = section;
         highlight(label);
       });
       button.setAttribute("aria-controls", section.id);
@@ -189,7 +190,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   // add: it would push the opened one off the screen. It is held in place until the person does something.
   let held: HTMLElement | null = null;
   const letGo = () => { held = null; };
-  const LETS_GO = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+  // A press from VoiceOver or a script can be a click with no pointer event before it.
+  const LETS_GO = ["wheel", "touchstart", "pointerdown", "click", "keydown"] as const;
   for (const type of LETS_GO) document.addEventListener(type, letGo, { capture: true, passive: true });
   const grown = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => held?.scrollIntoView({ block: "start" }));
   grown?.observe(content);
