@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 const dir = await mkdtemp(join(tmpdir(), "yoke-hosting-local-"));
 let child, log = "";
 try {
-  const bundle = await build({ entryPoints: ["../hosting/src/dispatcher.ts"], bundle: true, platform: "neutral", format: "esm", write: false });
+  const bundle = await build({ entryPoints: ["../hosting/src/dispatcher.ts"], external: ["cloudflare:workers"], bundle: true, platform: "neutral", format: "esm", write: false });
   await writeFile(join(dir, "dispatcher.mjs"), bundle.outputFiles[0].text);
   const auth = await build({ entryPoints: ["src/hostingCheck.ts"], bundle: true, platform: "neutral", format: "esm", write: false });
   await writeFile(join(dir, "auth.mjs"), auth.outputFiles[0].text);

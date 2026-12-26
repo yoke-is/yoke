@@ -1,7 +1,8 @@
 import { createHostingCheck } from "../../relay/src/hostingCheck";
+import { HourCounts, countsHours, tally, type HourEnv } from "../../relay/src/hourCounts";
 import { asksForPage, countView, countsViews, type ViewsEnv } from "./views";
 
-export interface HostingEnv extends ViewsEnv {
+export interface HostingEnv extends ViewsEnv, HourEnv {
   CONTENT_DOMAIN: string;
   HOST_SUFFIX?: string;
   LOGIN_ORIGIN: string;
@@ -29,8 +30,9 @@ function destination(value: string | null): string {
   } catch { return "/"; }
 }
 
-/** `later` keeps work going after the answer (a Worker's waitUntil); without it, views aren't counted. */
-export async function handle(request: Request, env: HostingEnv, transport: typeof fetch = fetch, later?: (work: Promise<void>) => void): Promise<Response> {
+/** `later` keeps work going after the answer (a Worker's waitUntil); without it, views aren't counted.
+ *  `note` hears when the answer is the page's own, or a paused page's refusal. */
+export async function handle(request: Request, env: HostingEnv, transport: typeof fetch = fetch, later?: (work: Promise<void>) => void, note?: (by: "page" | "paused") => void): Promise<Response> {
     const url = new URL(request.url);
     const name = previewName(url.hostname, env.CONTENT_DOMAIN, env.HOST_SUFFIX);
     if (!name) return denied(404, "Preview not found.");
@@ -48,7 +50,7 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
       access = await transport(await createHostingCheck(`${relay.origin}/api/preview-access/${name}${bootstrap ? "?exchange=1" : counting ? "?visitors=1" : ""}`, token, env.ACCESS_CHECK_KEY));
     }
     catch { return denied(503, "Preview access is unavailable. Try again shortly."); }
-    if (access.status === 402) return denied(503, "This preview is paused.");
+    if (access.status === 402) { note?.("paused"); return denied(503, "This preview is paused."); }
     if (access.status === 404) return denied(404, "Preview not found.");
     if (access.status >= 500) return denied(503, "Preview access is unavailable. Try again shortly.");
     if (access.status !== 200 && access.status !== 403) return denied(503, "Preview access is unavailable. Try again shortly.");
@@ -68,6 +70,7 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
     try {
       const worker = env.DISPATCHER.get(target.script, {}, { limits: { cpuMs: positive(env.CPU_MS, 50, 1000), subRequests: positive(env.SUBREQUESTS, 50, 1000) }, outbound: { tenant: { id: target.tenant!, domain: env.CONTENT_DOMAIN } } });
       const response = await worker.fetch(new Request(request, { headers }));
+      note?.("page");
       if (counting) later!(countView(name, target.visitors, request, response, env));
       const result = new Response(response.body, response);
       result.headers.set("cache-control", "private, no-store"); result.headers.set("x-robots-tag", "noindex");
@@ -76,4 +79,24 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
       return result;
     } catch { return denied(502, "Preview could not answer. Try again shortly."); }
 }
-export default { fetch(request: Request, env: HostingEnv, ctx?: ExecutionContext): Promise<Response> { return handle(request, env, fetch, ctx && (work => ctx.waitUntil(work))); } };
+
+export class HostingCounts extends HourCounts { protected source = "hosted" as const; }
+
+/** What an answer adds to the hour's totals: a page served, one refused, or an error, the page's own included.
+ *  A page's file, redirect or own 4xx is none of them. */
+export function outcome(request: Request, response: Response, by?: "page" | "paused"): "hosting:pages" | "hosting:refusals" | "hosting:errors" | null {
+  if (by === "paused") return "hosting:refusals";
+  if (response.status >= 500) return "hosting:errors";
+  if (by !== "page") return response.status >= 400 ? "hosting:refusals" : null;
+  return request.method === "GET" && response.ok && response.headers.get("content-type")?.startsWith("text/html") ? "hosting:pages" : null;
+}
+
+export default {
+  async fetch(request: Request, env: HostingEnv, ctx?: ExecutionContext): Promise<Response> {
+    let by: "page" | "paused" | undefined;
+    const response = await handle(request, env, fetch, ctx && (work => ctx.waitUntil(work)), (b) => { by = b; });
+    const counted = outcome(request, response, by);
+    if (ctx && counted && countsHours(env)) tally(env, ctx, [counted]);
+    return response;
+  },
+};

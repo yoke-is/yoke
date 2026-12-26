@@ -7,6 +7,8 @@ vars = { CONTENT_DOMAIN = "yoke-site.com", HOST_SUFFIX = "--staging", LOGIN_ORIG
 # ACCESS_CHECK_KEY is a secret shared only with the relay's DEPLOY_HOSTING_CHECK_KEY.
 # POSTHOG_PROJECT_TOKEN is a secret too: once it is set, page views are counted (src/views.ts).
 
+# POSTHOG_HOURLY_TOKEN is another, for the hourly totals (../relay/src/hourCounts.ts): until it is set, none are counted.
+
 # Views counted a minute, per Cloudflare location: from one address, of one page, and in all. Limiters
 # with the same namespace_id share counters across the hosting account, so staging and production differ.
 [[ratelimits]]
@@ -21,6 +23,14 @@ simple = { limit = 300, period = 60 }
 name = "ALL_VIEWS_RL"
 namespace_id = "2005"
 simple = { limit = 1000, period = 60 }
+
+[[durable_objects.bindings]]
+name = "COUNTS"
+class_name = "HostingCounts"
+
+[[migrations]]
+tag = "v1-hour-counts"
+new_sqlite_classes = ["HostingCounts"]
 
 [[dispatch_namespaces]]
 binding = "DISPATCHER"
@@ -40,6 +50,7 @@ ratelimits = [
   { name = "PAGE_VIEWS_RL", namespace_id = "2004", simple = { limit = 300, period = 60 } },
   { name = "ALL_VIEWS_RL", namespace_id = "2006", simple = { limit = 1000, period = 60 } },
 ]
+durable_objects.bindings = [{ name = "COUNTS", class_name = "HostingCounts" }]
 [[env.production.dispatch_namespaces]]
 binding = "DISPATCHER"
 namespace = "yoke-user-prod"

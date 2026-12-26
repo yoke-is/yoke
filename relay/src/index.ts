@@ -27,15 +27,16 @@ import { myProjects } from "./projects";
 import { NodeHub, nodes, type NodeEnv } from "./nodes";
 import { NodeData } from "./nodeData";
 import { Identity } from "./identity";
+import { HourCounts, countRequest, type HourEnv } from "./hourCounts";
 
 // Identity is an RPC entrypoint for yoke.is's site Worker (a service binding), not a route.
-export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData, Identity };
+export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData, HourCounts, Identity };
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SignInEnv, Pick<PushEnv, "APNS_TEAM_ID" | "APNS_TOPIC">, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv {
+export interface Env extends ClerkEnv, SignInEnv, Pick<PushEnv, "APNS_TEAM_ID" | "APNS_TOPIC">, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv, HourEnv {
   ROOMS: DurableObjectNamespace<Room>;
   NODES: DurableObjectNamespace<NodeHub>;
   NODE_DATA: DurableObjectNamespace<NodeData>;
@@ -303,6 +304,6 @@ const handler = {
 
 export default {
   fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
-    return browserAccess(request, () => handler.fetch(request, env, ctx));
+    return countRequest(request, browserAccess(request, () => handler.fetch(request, env, ctx)), env, ctx);
   },
 } satisfies ExportedHandler<Env>;
