@@ -135,11 +135,13 @@ export function savedThread(id: string): readonly ChatEvent[] | undefined {
 export const SLOW_DRAW_MS = 1000;
 let slowDrawLogged = -Infinity;
 /** Log a redraw of `ms` milliseconds when it was slow, with how many events the thread on screen
- *  holds and never their words; at most once a minute, so a busy Mac doesn't fill the log. */
-export function noteDraw(ms: number, events: number, now = Date.now()) {
+ *  holds and never their words; at most once a minute, so a busy Mac doesn't fill the log.
+ *  `building`: how much of it went on making the window's parts, before they went on the page.
+ *  `hidden`: nobody could see the window, which macOS then slows down. */
+export function noteDraw(ms: number, events: number, building: number, hidden: boolean, now = Date.now()) {
   if (ms < SLOW_DRAW_MS || now - slowDrawLogged < 60_000) return;
   slowDrawLogged = now;
-  void call("log_ui", { line: `slow redraw: ${Math.round(ms)} ms, ${events} events in the thread on screen` }).catch(() => {});
+  void call("log_ui", { line: `slow redraw: ${Math.round(ms)} ms, ${events} events in the thread on screen, ${Math.round(building)} ms building it, window ${hidden ? "hidden" : "showing"}` }).catch(() => {});
 }
 
 export function threadTurns(projectId: string): Turn[] {

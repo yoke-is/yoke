@@ -56,6 +56,24 @@ const OTHERS: &[Format] = &[
         ],
         fields: &[Field::Number, Field::Number],
     },
+    Format {
+        words: &[
+            "yoke ui: slow redraw: ",
+            " ms, ",
+            " events in the thread on screen, ",
+            " ms building it, window showing",
+        ],
+        fields: &[Field::Number, Field::Number, Field::Number],
+    },
+    Format {
+        words: &[
+            "yoke ui: slow redraw: ",
+            " ms, ",
+            " events in the thread on screen, ",
+            " ms building it, window hidden",
+        ],
+        fields: &[Field::Number, Field::Number, Field::Number],
+    },
 ];
 
 const HIDDEN: &str = "[hidden]";
@@ -385,6 +403,14 @@ mod tests {
             (
                 "yoke ui: slow redraw: 412 ms, 2210 events in the thread on screen".into(),
                 "yoke ui: slow redraw: 412 ms, 2210 events in the thread on screen",
+            ),
+            (
+                "yoke ui: slow redraw: 412 ms, 2210 events in the thread on screen, 97 ms building it, window hidden".into(),
+                "yoke ui: slow redraw: 412 ms, 2210 events in the thread on screen, 97 ms building it, window hidden",
+            ),
+            (
+                "yoke ui: slow redraw: 412 ms, 2210 events in the thread on screen, 97 ms building it, window showing".into(),
+                "yoke ui: slow redraw: 412 ms, 2210 events in the thread on screen, 97 ms building it, window showing",
             ),
             (
                 "yoke: joined room: no word from the relay; reconnecting".into(),
