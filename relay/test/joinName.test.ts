@@ -1,12 +1,14 @@
 // Someone with no name: every way into a project asks for one when the app can, nobody already in is
 // put out, and until they give one the host alone is told how they came in.
-import { runInDurableObject } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
+import { SignJWT, exportSPKI, generateKeyPair } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import worker, { type Env } from "../src/index";
 import { personName } from "../src/text";
-import { addresses, call, clerk, gone, joinTeam, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
+import { addresses, banned, call, clerk, gone, joinTeam, mockClerk, named, person, project, socket, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(mockClerk);
-afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); named.clear(); });
+afterEach(() => { vi.restoreAllMocks(); addresses.clear(); banned.clear(); gone.clear(); named.clear(); });
 
 type Project = Awaited<ReturnType<typeof project>>;
 const SHARE = "5".repeat(32);
@@ -217,7 +219,7 @@ describe("an older team's room", () => {
       expect(await use(u, {})).toMatchObject({ status: 201, body: { name: "una" } });
     });
 
-    it("looks a username up only for someone new with no name", async () => {
+    it("looks up the account of everyone not let in yet, and of no one else", async () => {
       const { p, ask, stands } = await sharing();
       // One Clerk answer, the team list's, is enough for everyone but them.
       const withOne = async (run: () => Promise<{ status: number }>) => {
@@ -230,13 +232,70 @@ describe("an older team's room", () => {
       const [nora, ada] = [await onTeam(), await onTeam("ada", { first_name: "Ada" })];
       const use = await link(true)(p);
       expect(await withOne(() => stands(nora))).toBe(200);
-      expect(await withOne(() => ask(ada))).toBe(201);
+      expect(await withOne(() => ask(ada))).toBe(503);
+      expect((await ask(ada)).status).toBe(201);
       expect(await withOne(() => use(nora, {}))).toBe(503);
       expect((await use(nora, {})).status).toBe(201);
       expect(await withOne(() => use(nora, {}))).toBe(201);
       named.set(p.host.user, { username: "hal" });
       expect(await withOne(() => use(p.host, {}))).toBe(409);
     });
+  });
+
+  describe("someone whose account can't be used", () => {
+    const refused = { status: 403, body: { error: "not_member" } };
+    const share = (p: Project) => runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("INSERT INTO item_shares (id, visibility, sealed, level) VALUES (?, 'anyone', 'x', 'full')", SHARE));
+
+    describe.each([
+      ["with a name", { first_name: "Ada" }], ["with only a username", { username: "ada" }], ["with no name", {}],
+    ])("%s", (_, as) => {
+      it.each([
+        ["banned", (who: Someone) => void banned.add(who.user)],
+        ["locked", (who: Someone) => void named.set(who.user, { ...as, locked: true } as Msg)],
+      ])("%s, isn't let in by a link or a request, and spends no invite", async (_, close) => {
+        const p = await team();
+        await share(p);
+        const [ada, bea] = [await onTeam("ada", as), await onTeam("bea", { first_name: "Bea" })];
+        const single = await link(false)(p), reusable = await link(true)(p);
+        close(ada);
+        for (const asks of [{}, { asks_name: true }]) {
+          expect(await single(ada, asks)).toEqual(refused);
+          expect(await reusable(ada, asks)).toEqual(refused);
+          expect(await call(ada, "POST", `/api/rooms/${p.room}/shares/${SHARE}/join`, asks)).toEqual(refused);
+        }
+        expect(await people(p)).not.toHaveProperty(ada.user);
+        expect((await p.rooms("GET", "/join-requests")).body).toEqual({ requests: [] });
+        expect((await single(bea, {})).status).toBe(201);
+      });
+    });
+
+    it("isn't let in by a secret link while waiting for Admit either", async () => {
+      const p = await team();
+      const ada = await onTeam("ada", { first_name: "Ada" });
+      expect((await (await link(false)(p))(ada, {})).body.admitted).toBe(false);
+      const reusable = await link(true)(p);
+      banned.add(ada.user);
+      expect(await reusable(ada, {})).toEqual(refused);
+      expect((await p.rooms("GET", "/members")).body.members.find((m: Msg) => m.id === ada.user).admitted).toBe(false);
+    });
+  });
+
+  it("asks the sign-in service they signed in with", async () => {
+    const p = await team();
+    const u = await una();
+    const issuer = "https://clerk.next.test";
+    const { publicKey, privateKey } = await generateKeyPair("RS256", { extractable: true });
+    const two = { ...env, CLERK_ALT_ISSUER: issuer, CLERK_ALT_AUDIENCE: "yoke-next", CLERK_ALT_SECRET_KEY: "sk_test_next_fake", CLERK_ALT_JWT_KEY: await exportSPKI(publicKey) } as Env;
+    await runInDurableObject(p.stub, (room) => void ((room as unknown as { env: Env }).env = two));
+    const token = await new SignJWT({ client_id: "yoke-next" }).setProtectedHeader({ alg: "RS256", typ: "at+jwt" }).setSubject(u.user).setIssuer(issuer).setIssuedAt().setExpirationTime("1h").sign(privateKey);
+    const { body } = await p.rooms("POST", "/invites", { role: "collaborator" });
+    vi.mocked(globalThis.fetch).mockClear();
+    const res = await worker.fetch(new Request(`https://relay.test/api/rooms/${p.room}/redeem`, {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "cf-connecting-ip": "198.51.100.7" }, body: JSON.stringify({ invite: body.secret }),
+    }), two);
+    expect(res.status).toBe(201);
+    const keys = vi.mocked(globalThis.fetch).mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization"));
+    expect(keys).toEqual(["Bearer sk_test_next_fake", "Bearer sk_test_next_fake"]); // The team list, then their account.
   });
 
   it("goes on calling them what it did when they open another link", async () => {
