@@ -9,7 +9,7 @@ const { state, inboxShown } = await import("./app");
 it("counts your inbox under People as the Inbox, and no one else's", () => {
   state.role = "host";
   state.selected = "p";
-  state.joined = null;
+  state.joined = [];
   state.mode = { kind: "inbox" };
   expect(inboxShown()).toBe(true);
   state.mode = { kind: "people", person: "you", inbox: true };
@@ -19,7 +19,7 @@ it("counts your inbox under People as the Inbox, and no one else's", () => {
   state.mode = { kind: "people", person: "id:ana", inbox: true };
   expect(inboxShown()).toBe(false);
   // In a project you joined, your inbox there is your side panel's sections, not the host's Inbox.
-  state.joined = { room: "p" } as unknown as typeof state.joined;
+  state.joined = [{ room: "p" }] as unknown as typeof state.joined;
   state.mode = { kind: "people", person: "you", inbox: true };
   expect(inboxShown()).toBe(false);
 });

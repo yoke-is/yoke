@@ -696,7 +696,13 @@ impl Control {
             }
             return Vec::new();
         }
-        self.note = None;
+        // An ask's id doesn't say whose it is once it is answered.
+        self.note = match &op {
+            Ok(Op::Answer { ask, .. }) => (self.rec.announced.iter())
+                .find(|(id, _)| id == ask)
+                .map(|(_, project)| serde_json::json!({ "project": project })),
+            _ => None,
+        };
         let (ack, mut out) = match op {
             _ if unknown => (
                 Ack::Refused {
@@ -859,7 +865,8 @@ impl Control {
                         };
                         let expect: String = p.anchor.chars().take(EXPECT_MAX).collect();
                         self.note = Some(serde_json::json!({
-                            "agent": agent, "question": p.question, "pressed": p.options[n - 1],
+                            "project": a.project, "agent": agent, "question": p.question,
+                            "pressed": p.options[n - 1],
                         }));
                         match host.press(&a.project, &agent, &expect, &n.to_string()) {
                             Ok(()) => {
@@ -1165,8 +1172,8 @@ pub mod api {
             .build()
     }
 
-    fn bearer(token: &Token) -> Result<String, String> {
-        Ok(format!("Bearer {}", token()?))
+    fn bearer(token: &Token, base: &str) -> Result<String, String> {
+        Ok(format!("Bearer {}", token(base)?))
     }
 
     fn why(e: ureq::Error) -> String {
@@ -1196,7 +1203,7 @@ pub mod api {
         }
         let made: Made = agent()
             .post(&format!("{base}/api/rooms"))
-            .set("Authorization", &bearer(token)?)
+            .set("Authorization", &bearer(token, base)?)
             .send_json(serde_json::json!({ "org": org, "kind": "control" }))
             .map_err(why)?
             .into_json()
@@ -1220,7 +1227,7 @@ pub mod api {
         }
         let l: List = agent()
             .get(&format!("{base}/api/rooms/{room}/devices"))
-            .set("Authorization", &bearer(token)?)
+            .set("Authorization", &bearer(token, base)?)
             .call()
             .map_err(why)?
             .into_json()
@@ -1478,6 +1485,10 @@ pub struct Phones {
     pub test_server: bool,
 }
 
+/// Why the phones of a pairing on a relay this app doesn't trust aren't listed.
+const OTHER_SERVER: &str =
+    "this pairing is on a server Yoke doesn't use. Unpair, then pair your iPhone again";
+
 /// Whether a control room saved on `relay` sits on Yoke's test server while the app uses the
 /// live one (`base`), so pairing again moves it there.
 fn on_test_server(relay: &str, base: &str) -> bool {
@@ -1658,6 +1669,11 @@ impl Controls {
     /// Whether a pairing code has been made since the last unpair, and the phones that get alerts.
     /// A phone that turned alerts off holds the key too, so `paired` doesn't wait on the list.
     pub fn phones(&self) -> Result<Phones, String> {
+        self.phones_with(&crate::relay::base(), &crate::relay::clerk_token())
+    }
+
+    /// `phones`, for an app that uses the relay `base` and signs in with `token`.
+    fn phones_with(&self, base: &str, token: &crate::relay::Token) -> Result<Phones, String> {
         let (relay, room) = match Control::load(&self.dir) {
             Ok(Some(c)) => (c.rec.relay, c.rec.room),
             Ok(None) => {
@@ -1680,13 +1696,19 @@ impl Controls {
                 });
             }
         };
-        let (devices, error) = match api::devices(&relay, &room, &crate::relay::clerk_token()) {
+        // The sign-in goes only to a relay this app trusts, never to one a file names.
+        let listed = if crate::relay::trusted(&relay, base) {
+            api::devices(&relay, &room, token)
+        } else {
+            Err(OTHER_SERVER.into())
+        };
+        let (devices, error) = match listed {
             Ok(d) => (d, None),
             Err(e) => (Vec::new(), Some(e)),
         };
         Ok(Phones {
             paired: true,
-            test_server: on_test_server(&relay, &crate::relay::base()),
+            test_server: on_test_server(&relay, base),
             devices,
             error,
         })
@@ -1780,7 +1802,7 @@ fn session(
     queue: &mut VecDeque<Wire>,
 ) -> (bool, Result<(), String>) {
     let lock = || ctl.lock().unwrap_or_else(|e| e.into_inner());
-    let token = match token() {
+    let token = match token(&crate::relay::socket_server(url)) {
         Ok(t) => t,
         Err(e) => return (false, Err(format!("not signed in: {e}"))),
     };
@@ -2184,7 +2206,7 @@ mod tests {
             halt: Arc::clone(&halt),
             wait: STOP_REPORT_WAIT,
         };
-        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
         let phone = phone_beat(&ctl.lock().unwrap(), OWNER, "remote", 7);
@@ -2224,6 +2246,56 @@ mod tests {
     }
 
     #[test]
+    fn phones_paired_on_an_untrusted_relay_are_not_asked_for_and_can_still_be_unpaired() {
+        let d = tempfile::tempdir().unwrap();
+        let cs = Controls::new(
+            d.path().to_path_buf(),
+            Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().to_path_buf(),
+            ))),
+            Arc::new(Threads::new(d.path())),
+            Arc::new(crate::stop::Stop::load(d.path())),
+        );
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let relay = format!("http://{}", l.local_addr().unwrap());
+        let rec = serde_json::json!({
+            "relay": relay, "room": "r", "key": RoomKey::random().encode(), "last_seq": 0,
+        });
+        std::fs::write(path(d.path()), rec.to_string()).unwrap();
+        let asked = Arc::new(AtomicBool::new(false));
+        let token: crate::relay::Token = {
+            let asked = Arc::clone(&asked);
+            Arc::new(move |_| {
+                asked.store(true, Ordering::SeqCst);
+                Ok("tok".into())
+            })
+        };
+        let phones = cs.phones_with("https://yoke.is", &token).unwrap();
+        assert_eq!(
+            l.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "nothing reached the relay"
+        );
+        assert!(!asked.load(Ordering::SeqCst), "the sign-in wasn't read");
+        assert!(phones.paired, "Unpair stays on offer");
+        assert!(phones.devices.is_empty());
+        assert_eq!(
+            phones.error.as_deref(),
+            Some(
+                "this pairing is on a server Yoke doesn't use. Unpair, then pair your iPhone again"
+            )
+        );
+        assert_eq!(
+            cs.phones().unwrap().error,
+            phones.error,
+            "with this app's own relay"
+        );
+        cs.unpair().unwrap();
+        assert!(!cs.phones_with("https://yoke.is", &token).unwrap().paired);
+    }
+
+    #[test]
     fn a_phone_list_the_room_failed_is_not_blamed_on_sign_in() {
         let listed = |header: &'static str| {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2241,7 +2313,7 @@ mod tests {
                 .unwrap();
                 asked
             });
-            let token: crate::relay::Token = Arc::new(|| Ok("tok".into()));
+            let token: crate::relay::Token = Arc::new(|_| Ok("tok".into()));
             let got = api::devices(&base, "r1", &token).unwrap_err();
             assert_eq!(relay.join().unwrap(), "GET /api/rooms/r1/devices HTTP/1.1");
             got
@@ -2679,7 +2751,7 @@ mod tests {
             halt: Arc::clone(&halt),
             wait: STOP_REPORT_WAIT,
         };
-        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
         let frame = cmd(
@@ -2836,7 +2908,7 @@ mod tests {
             halt: Arc::clone(&halt),
             wait,
         };
-        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
         let frame = cmd(
@@ -3000,7 +3072,7 @@ mod tests {
             halt: Arc::clone(&halt),
             wait: STOP_REPORT_WAIT,
         };
-        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
         let frame = cmd(
@@ -3842,6 +3914,12 @@ mod tests {
         );
         assert_eq!(acks(&c, &out)[0]["status"], "done");
         assert_eq!(h.calls(), ["comment P yoke-9 Done, I logged in"]);
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            last["project"], "P",
+            "the ask's id alone doesn't say whose it was"
+        );
         // The label comes off: the ask closes.
         *h.beads.borrow_mut() = serde_json::json!([]);
         let out = c.tick(&h);
@@ -4390,6 +4468,9 @@ mod tests {
         }
         let out = again.tick(&h);
         assert_eq!(acks(&again, &out)[0]["status"], "refused");
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["project"], "P");
         assert_eq!(again.rec.last_seq, 1);
         assert!(h.calls().is_empty());
     }

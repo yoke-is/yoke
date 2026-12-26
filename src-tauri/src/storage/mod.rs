@@ -128,6 +128,9 @@ pub struct Setup {
     credentials: Credentials,
 }
 
+/// A project connected by an earlier version keeps working until its host switches it back.
+const NO_STACK: &str = "Yoke no longer connects projects to Memory Stack.";
+
 fn refused(s: &str) -> BridgeError {
     BridgeError::Refused(s.into())
 }
@@ -154,15 +157,11 @@ impl Setup {
         if self.plan.postgres() {
             pg::config(&c.database)?;
         }
-        if self.plan.memories == Memories::MemoryCloud {
-            cloud::validate(c)?;
-        }
-        if self.plan.memories == Memories::MemoryStack
-            && (c.memorystack.trim().is_empty() || !secure_url(&c.endpoint))
-        {
-            return Err(refused(
-                "Enter a trusted MemoryStack HTTPS API address and key.",
-            ));
+        if matches!(
+            self.plan.memories,
+            Memories::MemoryStack | Memories::MemoryCloud
+        ) {
+            return Err(refused(NO_STACK));
         }
         if self.plan.chat == Chat::WebDav
             && (!secure_url(&c.archive)
@@ -185,12 +184,6 @@ impl Setup {
             return Ok(());
         }
         let c = &self.credentials;
-        if self.plan.memories == Memories::MemoryStack {
-            memories::list_stack(dir, id, c)?;
-        }
-        if self.plan.memories == Memories::MemoryCloud {
-            cloud::list(dir, id, c)?;
-        }
         if self.plan.chat == Chat::WebDav {
             chat::check_folder(dir, c)?;
         }

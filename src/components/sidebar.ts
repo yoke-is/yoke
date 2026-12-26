@@ -11,14 +11,13 @@ import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLog
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
 import { guestDmPick } from "../dmLogic";
-import { allocationBadge, shareLabel, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { openHelp } from "./helpCard";
 import { withShortcut } from "../shortcuts";
-import { featuresIn, guestWindow, isGuestIn, onServer } from "../role";
+import { featuresIn, guestWindow, isGuestIn, joinedIn, onServer } from "../role";
 import { guestLeaveButton, noneListed, openBrowserRoom, showLater } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
@@ -71,7 +70,6 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   const rail = !drawer && sideCollapsed();
   if (rail || (menuOpen && state.mode.kind !== "rename" && where() !== openedOn)) menuOpen = false;
   ensureLights();
-  syncAllocation();
   const list = h("ul", { class: "projects" });
   const mentions = mentionCounts();
   const rows: MenuProject[] = [];
@@ -98,14 +96,12 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
-      const badge = allocationBadge(p.id);
-      if (badge) li.append(badge);
       // A guest's project is the host's: renaming and forgetting it are the host's (D9).
-      // A name cut short, and the share a narrow sidebar hides, are in the row's tooltip.
+      // A name cut short is in the row's tooltip.
       const counts = rail ? [unread ? `${unread} new` : "", mentioned ? `${mentioned} mentioning you` : ""].filter(Boolean).join(", ") : "";
-      row.setAttribute("title", [p.name, counts, shareLabel(p.id)].filter(Boolean).join(". "));
+      row.setAttribute("title", [p.name, counts].filter(Boolean).join(". "));
       if (!rail && !isGuestIn(p.id)) {
-        row.setAttribute("title", [p.name, shareLabel(p.id), "Double-click (or F2) to rename"].filter(Boolean).join(". "));
+        row.setAttribute("title", `${p.name}. Double-click (or F2) to rename`);
         row.addEventListener("dblclick", () => setMode({ kind: "rename", id: p.id }));
         row.addEventListener("keydown", (ev) => {
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
@@ -145,7 +141,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     // Open, the current project's own pages sit indented under its name, and follow it when it changes.
     rail ? null : projectSections(sections),
     h("div", { class: "grow" }),
-    withContext(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), controlContext("Ask how to use Yoke, or report a problem")),
+    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
     ...(rail ? sections : []),
     accountMenu(),
   );
@@ -347,7 +343,7 @@ function subtitle(p: Project): string {
   const at = onServer(p.id)?.at;
   // Someone else's project on their Mac says whose it is.
   if (isGuestIn(p.id) && !at) {
-    const host = state.joined?.host?.name;
+    const host = joinedIn(p.id)?.host?.name;
     return own || (host ? `Shared by ${host}` : kitchenLabel(p));
   }
   const rest = own || (!at && !p.kitchen.name ? "finding swarm" : "");

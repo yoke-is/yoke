@@ -3,7 +3,7 @@
 //! first-run projects.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -49,14 +49,27 @@ pub struct Project {
     pub improving: bool,
 }
 
-/// The window's split of agents across its projects: whole-percent shares by project id
-/// that add up to 100, and the agent total the person typed, if any.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct Allocation {
+/// The split of agents across projects that earlier versions kept, as much of it as is still
+/// read.
+#[derive(Default, Deserialize)]
+struct OldSplit {
     #[serde(default)]
-    pub shares: BTreeMap<String, u32>,
+    shares: BTreeMap<String, u32>,
     #[serde(default)]
-    pub agents: Option<u32>,
+    agents: Option<u32>,
+}
+
+impl OldSplit {
+    /// The projects whose Concierge was told of a share: none with a single project, and a
+    /// share above 0% only once the person had typed a total.
+    fn told(self) -> impl Iterator<Item = String> {
+        let several = self.shares.len() > 1;
+        let total = self.agents.is_some();
+        self.shares
+            .into_iter()
+            .filter(move |(_, share)| several && (*share == 0 || total))
+            .map(|(id, _)| id)
+    }
 }
 
 impl Project {
@@ -496,31 +509,23 @@ impl Store {
         fs::rename(tmp, path)
     }
 
-    /// How the person split the agents across projects; the default (no shares) until the
-    /// window first saves one, or when the file can't be read.
-    pub fn allocation(&self) -> Allocation {
-        read_json(&self.path("allocation.json"))
-            .unwrap_or_else(|e| {
-                eprintln!("yoke: allocation.json unreadable, sending without it: {e}");
-                None
-            })
-            .unwrap_or_default()
+    /// The projects whose Concierge earlier versions told a share of agents. Their two files are only read: an
+    /// older Yoke opened again still finds them.
+    pub(crate) fn projects_once_shared(&self) -> BTreeSet<String> {
+        ["allocation.json", "allocation-announced.json"]
+            .iter()
+            .filter_map(|f| read_json::<OldSplit>(&self.path(f)).ok().flatten())
+            .flat_map(OldSplit::told)
+            .collect()
     }
 
-    pub fn set_allocation(&self, a: &Allocation) -> io::Result<()> {
-        write_json(&self.path("allocation.json"), a)
+    /// The projects whose Concierge has been told that shares of agents are gone.
+    pub(crate) fn told_shares_gone(&self) -> io::Result<BTreeSet<String>> {
+        Ok(read_json(&self.path("shares-gone.json"))?.unwrap_or_default())
     }
 
-    /// The split each project's sous was last told about; empty before the first notice.
-    pub fn announced_allocation(&self) -> Allocation {
-        read_json(&self.path("allocation-announced.json"))
-            .ok()
-            .flatten()
-            .unwrap_or_default()
-    }
-
-    pub fn set_announced_allocation(&self, a: &Allocation) -> io::Result<()> {
-        write_json(&self.path("allocation-announced.json"), a)
+    pub(crate) fn set_told_shares_gone(&self, told: &BTreeSet<String>) -> io::Result<()> {
+        write_json(&self.path("shares-gone.json"), told)
     }
 
     fn load_projects_file(&self) -> io::Result<Option<ProjectsFile>> {
@@ -712,6 +717,7 @@ impl Store {
             improving: false,
         };
         validate(&p)?;
+        refuse_help(&p.name)?;
         if plan != Default::default() {
             file.storage.insert(p.id.clone(), plan);
         }
@@ -737,6 +743,13 @@ impl Store {
         let mut p = slot.clone();
         change(&mut p);
         validate(&p)?;
+        // One already called "help" keeps its name through any other change.
+        if p.name != slot.name {
+            refuse_help(&p.name)?;
+        }
+        if p.chief != slot.chief {
+            refuse_help(&p.chief)?;
+        }
         *slot = p.clone();
         self.save_projects_file(&file)?;
         Ok(p)
@@ -954,6 +967,10 @@ fn validate(p: &Project) -> io::Result<()> {
         return bad("kitchen host is empty");
     }
     Ok(())
+}
+
+fn refuse_help(name: &str) -> io::Result<()> {
+    crate::preamble::refuse_help(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
 }
 
 fn not_found(id: &str) -> io::Error {
@@ -1215,6 +1232,49 @@ mod tests {
         assert_eq!(reopened.get_project(&a.id).unwrap().chief, "AD");
         assert_eq!(s.set_chief(&a.id, " ").unwrap().chief, "");
         assert!(s.set_chief("nope", "AD").is_err());
+    }
+
+    #[test]
+    fn nothing_saved_is_newly_named_help_and_a_project_already_named_it_keeps_it() {
+        let (d, s) = store();
+        let a = s.add_project("Alpha", "/tmp/a", local("a")).unwrap();
+        for name in ["help", "Help"] {
+            let why = format!("{name} is used by Yoke's Help: choose another name.");
+            let refused = [
+                s.add_project(name, "/tmp/b", local("b")),
+                s.add_mac(name, "/tmp/b", local("b")),
+                s.rename_project(&a.id, name, None),
+                s.set_chief(&a.id, name),
+            ];
+            for r in refused {
+                let e = crate::bridge::BridgeError::from(r.unwrap_err());
+                assert_eq!(e, crate::bridge::BridgeError::Invalid(why.clone()));
+            }
+        }
+        assert_eq!(
+            s.load_projects().unwrap().unwrap(),
+            std::slice::from_ref(&a)
+        );
+        s.add_project("helper", "/tmp/c", local("c")).unwrap();
+
+        // Saved before the name was kept for Help.
+        let old = Project {
+            name: "Help".into(),
+            chief: "help".into(),
+            ..a
+        };
+        s.save_projects(std::slice::from_ref(&old)).unwrap();
+        let s = Store::new(d.path().join("is.yoke.app"));
+        assert_eq!(s.get_project(&old.id).unwrap(), old);
+        let p = s.rename_project(&old.id, "Help", Some("the desk")).unwrap();
+        assert_eq!((p.name.as_str(), p.subtitle.as_str()), ("Help", "the desk"));
+        let p = s.set_improving(&old.id, true).unwrap();
+        assert_eq!((p.name.as_str(), p.chief.as_str()), ("Help", "help"));
+        assert_eq!(s.set_chief(&old.id, "AD").unwrap().name, "Help");
+        assert_eq!(
+            s.rename_project(&old.id, "Desk", None).unwrap().name,
+            "Desk"
+        );
     }
 
     #[test]
