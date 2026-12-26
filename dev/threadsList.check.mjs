@@ -53,6 +53,12 @@ async function run(engine, who) {
       await page.locator('.channel-row', { hasText: 'launch' }).click();
       await page.locator('.channels .channel-settings').click();
       await page.locator('.channel-settings-panel').waitFor();
+      if (who === 'narrow') {
+        // A side panel can cover the channels in a narrow window; its close button stays in reach.
+        if (out) await page.screenshot({ path: `${out}/settings-open-${process.env.SHOT_TAG ?? 'now'}-${name}.png` });
+        await page.getByRole('button', { name: 'Close launch settings', exact: true }).click();
+        await page.locator('.channel-settings-panel').waitFor({ state: 'detached' });
+      }
     }
     await row.click({ timeout: 10_000 });
     await page.locator('.threads-list').waitFor();
