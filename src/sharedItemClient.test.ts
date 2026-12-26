@@ -401,7 +401,7 @@ it("doesn't send the request, or ask again, when the reader closes the prompt wh
   saveAs("Nora");
   await vi.waitFor(() => expect(accountCalls()).toHaveLength(1));
   closeButton()!.click();
-  answer(json({ name: "Nora" })(null) as Response);
+  answer(json({ name: "Nora" })());
   await vi.waitFor(() => expect(status()).toBe("Your name is saved, but the request wasn't sent."));
   expect(joinPosts()).toHaveLength(1);
   // While the relay is working out that there is no name.
@@ -410,7 +410,7 @@ it("doesn't send the request, or ask again, when the reader closes the prompt wh
   button("Request to join")!.click();
   await vi.waitFor(() => expect(joinPosts()).toHaveLength(2));
   closeButton()!.click();
-  answer(nameless(null) as Response);
+  answer(nameless());
   await new Promise((r) => setTimeout(r, 20));
   expect(dialog().open).toBe(false);
 });
@@ -943,6 +943,37 @@ it("a sign-in tab that closes while asked for a token doesn't keep the reply wai
   postButton().click();
   await vi.waitFor(() => expect(link("Sign up or log in to post")).toBeDefined(), { timeout: 1000 });
   tab.close();
+});
+
+it("a sign-in finished while an old, silent sign-in tab is waited for is the one the reply goes with", async () => {
+  let old: string | null | undefined = null;
+  const { tab, asks } = await memberWithSignInTab(() => old);
+  replyBox().value = "Mine";
+  answers = [membersOnly];
+  postButton().click();
+  await vi.waitFor(() => expect(link("Sign up or log in to post")).toBeDefined());
+  const newTab = new BroadcastChannel("yoke-item-share:" + link("Sign up or log in to post")!.getAttribute("href")!.split("/").at(-1));
+  await vi.waitFor(() => expect(postButton().disabled).toBe(false));
+  // Post again: the old tab doesn't answer, and the new sign-in comes back meanwhile.
+  old = undefined;
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    postButton().click();
+    await vi.waitFor(() => expect(asks).toHaveLength(2));
+    const newer = sessionToken(60);
+    answers = [member];
+    newTab.postMessage({ token: newer });
+    await vi.waitFor(() => expect(fetched.at(-1)).toBe(newer));
+    await vi.waitFor(() => expect(link("Open in app")).toBeDefined());
+    answers = [accepted];
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(sent()).toEqual(["Mine"]));
+    expect(fetched.at(-1)).toBe(newer);
+  } finally {
+    vi.useRealTimers();
+    tab.close();
+    newTab.close();
+  }
 });
 
 it("a sign-in tab that went without a word costs one wait, after which Post asks for a sign-in again", async () => {

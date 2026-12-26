@@ -994,8 +994,10 @@ async function post(key) {
   button.disabled = true;
   replyNote('Sending…');
   try {
-    // Only the account that signed in here posts.
-    session = await renewed(session);
+    // Only the account that signed in here posts. A sign-in that finished during the wait stands.
+    const from = session;
+    const token = await renewed(from);
+    if (session === from) session = token;
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
     let response = await sendReply({ id, sealed: encodeBase64Url(new Uint8Array([...iv, ...cipher])) });
