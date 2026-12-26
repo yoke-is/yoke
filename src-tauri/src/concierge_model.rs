@@ -176,6 +176,8 @@ pub enum Switch {
     Done,
     /// Kitchen took the change, and the Concierge hasn't checked in on it yet.
     Pending,
+    /// It is set to the new model, and isn't running.
+    Down,
 }
 
 /// How long a pick waits for the Concierge to check in, and how often it looks. Kitchen gives the
@@ -227,7 +229,9 @@ fn switch_within(
         .unwrap_or_else(|| DEFAULT.into());
     let end = restart(b, stop, project, model, wait, look)?;
     let saved = match end {
-        End::Already | End::Switched | End::Restarting => choose(b.store(), project, id),
+        End::Already | End::Switched | End::Restarting | End::NotRunning => {
+            choose(b.store(), project, id)
+        }
         _ => Ok(()),
     };
     log(b, project, end, &was, model);
@@ -236,11 +240,11 @@ fn switch_within(
     Err(match end {
         End::Already | End::Switched => return Ok(Switch::Done),
         End::Restarting => return Ok(Switch::Pending),
+        End::NotRunning => return Ok(Switch::Down),
         End::Kept => BridgeError::Refused(format!("{kept}so it's still on the one it had.")),
         End::AskedBack => BridgeError::Refused(format!("{kept}so Yoke asked for it to start again on the one it had. It hasn't come back yet.")),
         End::Down => BridgeError::Refused(format!("{kept}and Yoke couldn't start it again on the one it had. Its conversation and waiting messages are kept.")),
         End::Stopped => BridgeError::Refused(format!("{kept}and everything was stopped before Yoke could start it again on the one it had. Its conversation and waiting messages are kept.")),
-        End::NotRunning => BridgeError::Refused("The Concierge is set to that model but isn't running. Start it, then pick the model again.".into()),
         End::Unknown => BridgeError::Unconfirmed("whether the Concierge changed its model".into()),
     })
 }
@@ -634,12 +638,14 @@ mod tests {
                 ("null", true, "exited"),
             ] {
                 says_state(&rig, r#""opus""#, false, blocked, ready, state);
-                let e = try_switch(&rig, &p, "opus").unwrap_err();
-                assert!(
-                    matches!(&e, BridgeError::Refused(m) if m.contains("isn't running")),
-                    "{kitchen} {state}: {e:?}"
+                let said = try_switch(&rig, &p, "opus");
+                assert_eq!(said, Ok(Switch::Down), "{kitchen} {state}");
+                // It comes up on that model when it is started, so that is the pick in force.
+                assert_eq!(
+                    chosen(rig.bridge.store(), &p).unwrap(),
+                    on("claude", Some("opus"))
                 );
-                assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
+                assert!(logged(&rig, &p).last().unwrap().ends_with("wasn't running"));
             }
             // Still starting on it, and at a prompt with its session up.
             says_state(&rig, r#""opus""#, false, "null", false, "starting");

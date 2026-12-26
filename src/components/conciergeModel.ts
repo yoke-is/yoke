@@ -61,11 +61,13 @@ export function conciergeModelSection(call: Call): HTMLElement | null {
     select.disabled = true;
     note.textContent = "Restarting the Concierge on it. This can take a minute…";
     try {
-      const switched = await call<"done" | "pending">("set_concierge_model", { id: p.id, pick });
+      const switched = await call<"done" | "pending" | "down">("set_concierge_model", { id: p.id, pick });
       chosen = pick;
       const label = LABELS[pick] ?? pick;
       note.textContent = switched === "pending"
         ? `${p.name}'s Concierge is still restarting on ${label}.`
+        : switched === "down"
+        ? `${p.name}'s Concierge is set to ${label}, but it isn't running. It will use it once it's started.`
         : `${p.name}'s Concierge now runs on ${label}.`;
     } catch (e) {
       // Nothing is shown as in force when nobody can say what is.

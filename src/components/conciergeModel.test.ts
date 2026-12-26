@@ -75,6 +75,14 @@ it("says when the Concierge is still restarting", async () => {
   expect(select.value).toBe("default");
 });
 
+it("keeps the pick of a Concierge set to it but down, without saying it runs", async () => {
+  const { select, status } = await loaded();
+  call.mockResolvedValueOnce("down");
+  pick(select, "fable");
+  await vi.waitFor(() => expect(status.textContent).toBe("Site's Concierge is set to Claude Fable, but it isn't running. It will use it once it's started."));
+  expect(select.value).toBe("fable");
+});
+
 it("goes back to the pick in force when a change fails, saying why", async () => {
   const { select, status } = await loaded();
   const message = "Kitchen, the swarm engine on box, is too old to change the Concierge's model. Update it, then pick the model again.";
