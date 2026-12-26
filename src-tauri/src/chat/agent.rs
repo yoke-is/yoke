@@ -1754,6 +1754,7 @@ mod tests {
             text: text.into(),
             thread,
             channel: None,
+            answers: None,
         };
         let to = |text: &str| route(&rig.bridge, &source, &ask(text, false)).map(|r| r.cook);
         for (text, cook) in [
