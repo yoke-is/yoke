@@ -290,9 +290,15 @@ pub(crate) fn check_instructions(text: &str) -> io::Result<()> {
 pub fn load(dir: &Path) -> io::Result<Definitions> {
     match fs::read(dir.join("risk-levels.json")) {
         Ok(bytes) => {
-            let definitions: Definitions =
+            let mut definitions: Definitions =
                 serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             definitions.validate()?;
+            // Settings saves every meaning with any change, so a file can hold the first default,
+            // which named one person. Wording the host edited stays.
+            let default = Definitions::default().very_high;
+            if definitions.very_high == default.replace("as the owner with", "as DROdio with") {
+                definitions.very_high = default;
+            }
             Ok(definitions)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Definitions::default()),
@@ -682,6 +688,28 @@ mod tests {
         assert_eq!(d.medium, "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.");
         assert_eq!(d.high, "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.");
         assert_eq!(d.very_high, "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as the owner with third parties.");
+    }
+
+    #[test]
+    fn a_saved_copy_of_the_first_default_names_the_owner_and_edited_wording_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.";
+        let mut saved = Definitions {
+            autonomy: Some(Autonomy::Senior),
+            very_high: first.into(),
+            ..Definitions::default()
+        };
+        save(dir.path(), &saved).unwrap();
+        let line = load(dir.path()).unwrap().line();
+        assert!(
+            line.very_high
+                .ends_with("acting as the owner with third parties."),
+            "{}",
+            line.very_high
+        );
+        saved.very_high = format!("{first} Also: pets.");
+        save(dir.path(), &saved).unwrap();
+        assert_eq!(load(dir.path()).unwrap().very_high, saved.very_high);
     }
 
     #[test]
