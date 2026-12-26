@@ -598,7 +598,8 @@ pub struct Room {
     /// The room's key was changed once on a version with epochs (§8): epoch 0 seals nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub migrated: bool,
-    /// Devices the last key change couldn't wrap its key to, by member and device id.
+    /// Devices the last key change couldn't wrap its key to, or held it back from while their
+    /// member might have been out, by member and device id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     key_missed: Vec<(String, String)>,
     /// Devices, by member and device id, whose addition waited for the Keychain until a key

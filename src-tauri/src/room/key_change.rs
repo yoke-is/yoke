@@ -96,8 +96,9 @@ pub struct KeyState {
     pub changing: bool,
     /// What stopped the change's last try.
     pub failed: Option<String>,
-    /// Devices the last change couldn't wrap its key to, by member and device id: until a change
-    /// reaches them, it isn't complete for them.
+    /// Devices the last change couldn't wrap its key to, or held it back from while their member
+    /// might have been out, by member and device id: until a change reaches them, it isn't complete
+    /// for them.
     pub missed: Vec<(String, String)>,
     /// Admitted members with no device the host trusts: they can't read the room after a key
     /// change until they confirm one.
@@ -432,7 +433,7 @@ impl HostRoom {
             // Nor does a device get one that was revoked, or whose member was removed, since its row
             // was made: let back in, that member's earlier devices are trusted no more. A device
             // trusted again later gets a new row (`add_missing_rows`).
-            let trusted = self.trusted_now();
+            let trusted = self.may_get_rows(&c);
             c.rows.retain(|r| {
                 (trusted.iter()).any(|(m, d)| *m == r.body.member && d.id() == r.body.device)
             });
@@ -525,6 +526,7 @@ impl HostRoom {
         if c.why == Why::Migration {
             self.room.migrated = true;
         }
+        self.note_missed(&c);
         self.room.key_change = None;
         self.save().map_err(|e| e.to_string())
     }
@@ -538,6 +540,25 @@ impl HostRoom {
         all
     }
 
+    /// `trusted_now`, but for those of members who may be out: change `c` sends them no row.
+    fn may_get_rows(&self, c: &KeyChange) -> Vec<(String, DevicePublic)> {
+        let mut all = self.trusted_now();
+        all.retain(|(m, _)| !c.away.contains(m) && !self.missing.iter().any(|(id, _)| id == m));
+        all
+    }
+
+    /// Change `c` is done. A device it held back from, whose member turned out to be in the room
+    /// after all, can't read the new epoch: it is named with those the change missed.
+    fn note_missed(&mut self, c: &KeyChange) {
+        for (m, d) in self.trusted_now() {
+            let device = (m, d.id());
+            let known = c.sent.contains(&device) || self.room.key_missed.contains(&device);
+            if !known && self.let_in(&device.0) {
+                self.room.key_missed.push(device);
+            }
+        }
+    }
+
     /// A row in change `c` for each device trusted since its rows were made (Try again, or an
     /// Admit): no later step would give it this epoch's key. Members who are out, or may be, get
     /// none.
@@ -545,13 +566,11 @@ impl HostRoom {
         let Some(chains) = &self.room.chains else {
             return Ok(());
         };
-        let mut new = self.trusted_now();
+        let mut new = self.may_get_rows(c);
         new.retain(|(m, d)| {
             let device = (m.clone(), d.id());
             let made = |r: &KeyRow| r.body.member == device.0 && r.body.device == device.1;
-            !c.away.contains(m)
-                && !self.missing.iter().any(|(id, _)| id == m)
-                && !c.sent.contains(&device)
+            !c.sent.contains(&device)
                 && !self.room.key_missed.contains(&device)
                 && !c.rows.iter().any(made)
         });
