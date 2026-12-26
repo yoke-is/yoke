@@ -1,4 +1,5 @@
 pub mod log_link;
+pub mod usage;
 
 pub mod account_launch;
 pub mod account_signin;
@@ -676,6 +677,12 @@ const GUEST_SAFE: &[&str] = &[
     "update_check",
     "update_restart",
     "update_schedule",
+    "usage_count",
+    "usage_day",
+    "usage_noted",
+    "usage_sent_show",
+    "usage_set",
+    "usage_view",
     "voice_enroll",
     "voice_forget",
     "voice_log",
@@ -5549,6 +5556,94 @@ async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
     .await
 }
 
+/// Whether this Mac shares anonymous usage, and whether the person has still to choose.
+#[tauri::command]
+async fn usage_view(u: State<'_, Arc<usage::Usage>>) -> R<usage::View> {
+    Ok(u.view())
+}
+
+/// The note about anonymous usage is on screen; `readable` once it was there long enough to read.
+#[tauri::command]
+async fn usage_noted(
+    u: State<'_, Arc<usage::Usage>>,
+    s: State<'_, Arc<stop::Stop>>,
+    readable: bool,
+) -> Result<(), String> {
+    u.noted(readable, &usage::Now::read(), s.is_stopped())
+}
+
+#[tauri::command]
+async fn usage_set(
+    u: State<'_, Arc<usage::Usage>>,
+    s: State<'_, Arc<stop::Stop>>,
+    on: bool,
+) -> Result<bool, String> {
+    let set = u.set(on, &usage::Now::read(), s.is_stopped());
+    if set.is_ok() {
+        applog::write(if on {
+            "Anonymous usage turned on"
+        } else {
+            "Anonymous usage turned off"
+        });
+    }
+    set
+}
+
+#[tauri::command]
+async fn usage_count(
+    u: State<'_, Arc<usage::Usage>>,
+    s: State<'_, Arc<stop::Stop>>,
+    feature: usage::Feature,
+) -> R<()> {
+    u.count(feature, &usage::Now::read(), s.is_stopped());
+    Ok(())
+}
+
+/// The window is in use. It says which agents it lists and whether someone is signed in; the
+/// rest is read here.
+#[tauri::command]
+async fn usage_day(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    u: State<'_, Arc<usage::Usage>>,
+    s: State<'_, Arc<stop::Stop>>,
+    agents: usize,
+    agent_kinds: std::collections::BTreeSet<usage::AgentKind>,
+    signed_in: bool,
+) -> R<()> {
+    let (rooms, usage, stop) = (
+        Arc::clone(r.inner()),
+        Arc::clone(u.inner()),
+        Arc::clone(s.inner()),
+    );
+    blocking(&b, move |b| {
+        let projects = b.store().load_projects()?.unwrap_or_default();
+        let people: std::collections::BTreeSet<String> = projects
+            .iter()
+            .flat_map(|p| rooms.members(&p.id))
+            .filter(|m| m.admitted)
+            .map(|m| m.id)
+            .collect();
+        let setup = usage::Setup {
+            projects: projects.len().into(),
+            agents: agents.into(),
+            people: people.len().into(),
+            agent_kinds: agent_kinds.into_iter().collect(),
+            signed_in,
+            ai: !b.config().no_ai_enabled,
+        };
+        usage.used(setup, &usage::Now::read(), stop.is_stopped());
+        Ok(())
+    })
+    .await
+}
+
+/// Show the file of every event sent, in Finder.
+#[tauri::command]
+async fn usage_sent_show(u: State<'_, Arc<usage::Usage>>) -> R<()> {
+    links::reveal(&u.sent_file()).map_err(Into::into)
+}
+
 #[tauri::command]
 async fn set_builder_index(b: State<'_, Bridge>, on: bool) -> R<bool> {
     blocking(&b, move |b| {
@@ -10096,6 +10191,12 @@ pub fn run() {
     applog::start();
     report::capture_stderr();
     let store = Store::new(Store::default_dir());
+    // Before anything writes there: a folder with no Yoke data in it is a new install.
+    let usage = Arc::new(usage::Usage::open(
+        store.dir(),
+        &store::home(),
+        env!("CARGO_PKG_VERSION"),
+    ));
     let threads = Arc::new(Threads::new(store.dir()));
     threads.ask_again_on_its_own();
     let store_dir = store.dir().to_path_buf();
@@ -10156,6 +10257,8 @@ pub fn run() {
             });
         });
     }
+    // Counts and sends only while the person shares usage; each step checks.
+    usage::start(Arc::clone(&usage), Arc::clone(&stop));
     // Reports only while the person has it on in Settings → Integrations; each cycle checks.
     builder_index_report::start(Arc::clone(&bridge), Arc::clone(&stop), agent_sessions_homes);
     let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
@@ -10560,6 +10663,7 @@ pub fn run() {
     });
     let builder = tauri::Builder::default()
         .manage(autoscaler)
+        .manage(usage)
         .manage(previews)
         .register_uri_scheme_protocol("yoke-preview", |context, request| {
             use tauri::Manager;
@@ -11044,6 +11148,12 @@ pub fn run() {
             updater::update_schedule,
             updater::update_check,
             updater::update_restart,
+            usage_count,
+            usage_day,
+            usage_noted,
+            usage_sent_show,
+            usage_set,
+            usage_view,
             whatsnew::whats_new,
             whatsnew::whats_new_seen,
             bot_send,

@@ -1560,6 +1560,13 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "update_schedule",
     "voices_get",
     "voices_set",
+    // Sharing usage is the person's choice; nothing is counted or sent while stopped.
+    "usage_count",
+    "usage_day",
+    "usage_noted",
+    "usage_sent_show",
+    "usage_set",
+    "usage_view",
     "whats_new",
     "whats_new_seen",
     // The person's own support ticket and reply, as with report_send; reads only when asked.

@@ -1011,7 +1011,7 @@ fn versions(task: &Value, names: &BTreeMap<String, String>) -> Result<Vec<Task>,
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` for epoch milliseconds, as bd writes a time.
-fn utc(ms: u64) -> String {
+pub(crate) fn utc(ms: u64) -> String {
     let (y, mo, d) = crate::said::civil((ms / 86_400_000) as i64);
     let s = ms / 1000 % 86_400;
     format!(

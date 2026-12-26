@@ -150,10 +150,15 @@ describe("selection popover", () => {
     expect(OPENING_QUESTION).toBe("Tell me about this.");
     vi.advanceTimersByTime(OPENING_GRACE_MS - 1);
     expect(sent).not.toHaveBeenCalled();
+    const counted: string[] = [];
+    (await import("../called")).onUsed((f) => counted.push(f));
     vi.advanceTimersByTime(1);
     vi.useRealTimers();
     expect(sent).toHaveBeenCalledWith(p, "Tell me about this.", "[Selected] y", true, undefined, [], false);
     await new Promise((r) => setTimeout(r, 0));
+    expect(counted, "Yoke asked that by itself").toEqual([]);
+    await composerSend!("And who wrote it?");
+    expect(counted).toEqual(["message_sent"]);
     expect(pop.el.querySelector(".yk-pop-composer")!.children).toHaveLength(1);
     expect(pop.el.querySelector(".yk-pop-composer .muted")).toBeNull();
     // Wide enough for the controls in one row, Auto-send included.

@@ -1,4 +1,5 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the Agents panel's Add agents.
+import { usageSection } from "./usage";
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
 import { scrollToShow } from "./settingsNavLogic";
@@ -797,6 +798,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       onePassword,
       blogs,
       orphanPreviews(call),
+      usageSection(),
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
         h("p", { class: "help" }, "Plow sends to chat participants. Handoffs are logged; delivered messages cannot be recalled."),

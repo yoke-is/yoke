@@ -9,6 +9,7 @@
 //          sounds) and then sends. Talking cancels it; typing or moving the caret pauses it, and
 //          it restarts from a full wait a second after the last keystroke. Saying "send it" at
 //          the end of an utterance sends at once. Auto-send off disables the countdown.
+import { used } from "../called";
 import {
   AUTO_SEND_STALE_MS,
   evaluate,
@@ -418,6 +419,16 @@ export class VoiceController {
   }
   private roomReplies: { at: number[] };
 
+  /** The person chose `mode` here. */
+  pickMode(mode: Mode): void {
+    // Speak picked again opens nothing.
+    if (mode !== this.s.mode) this.asked = mode === "speak";
+    this.setMode(mode);
+  }
+  /** The person asked for the mic and it hasn't opened since: Yoke also opens it by itself, as after
+   *  reading a reply aloud. */
+  private asked = false;
+
   setMode(mode: Mode): void {
     if (mode !== "send" && !this.s.available) return;
     if (mode === this.s.mode) return;
@@ -654,6 +665,7 @@ export class VoiceController {
   pttDown(): void {
     if (this.s.mode !== "ptt" || !this.s.available) return;
     this.s.micFailed = false;
+    this.asked = true;
     this.s.pttHeld = true;
     this.pttSendPending = false;
     this.hold = { heard: "", downAt: this.o.now(), upAt: null };
@@ -931,6 +943,8 @@ export class VoiceController {
           try {
             this.newSession = true;
             await this.o.backend.start({ judge });
+            if (this.asked) used("voice_used");
+            this.asked = false;
             this.judging = judge;
             this.s.listening = true;
             if (this.s.problem?.kind !== "silent-mic") this.s.problem = null;

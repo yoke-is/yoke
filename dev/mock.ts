@@ -217,6 +217,8 @@
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
 //   yokesignin=fail     signing in to Yoke fails once the browser has been open a second
 //   nopush              no word when a line is saved: only the 4-second poll brings it
+//   usage=ask|on|stuck  a copy that shares anonymous usage: with its note still to answer, with it
+//                       answered, or with a note whose "Turn off" can't be saved
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted|worker|without-worker|unreadable  the local project's preview site
 //   slowswarm           each Mac takes 4 s to get its projects' swarms ready
@@ -239,7 +241,7 @@
 //   unreachable         remote hosts are unreachable
 //   update=ready|error  an update is ready (its prompt opens a second after load), or the
 //                       check fails; default: none is offered, so no prompt covers a shot
-//   updated             the page reloaded after an update (the mock sets it)
+//   updated             the page reloaded after an update (the mock sets it); `updated=slow` takes 2.5 s to find What's new
 //   visual-work         the production media renderer fixture
 //   voice[=denied|notyou|unchecked]  the mock's voice replay: mic denied, or a voice judged not
 //                       the person's or not checked
@@ -576,6 +578,9 @@ const BUILDER_INDEX_KEY = "yoke-mock-builder-index";
 /** Settings → Integrations: the Builder Index username, and whether a (made-up) key is saved. */
 const BUILDER_INDEX_USER_KEY = "yoke-mock-builder-index-user";
 const BUILDER_INDEX_HAS_KEY = "yoke-mock-builder-index-has-key";
+// Anonymous usage: this copy shares none, so no note shows, unless `?usage=` says so.
+const usageMock = { available: params.has("usage"), on: params.has("usage"), ask: ["ask", "stuck"].includes(params.get("usage") ?? ""), sent: params.get("usage") === "on" };
+const usageCalls: Record<string, unknown>[] = ((globalThis as { __usageCalls?: Record<string, unknown>[] }).__usageCalls = []);
 const BUILDER_INDEX_CONSENT_KEY = "yoke-mock-builder-index-consent";
 const builderIndexView = () => {
   const on = localStorage.getItem(BUILDER_INDEX_KEY) === "true";
@@ -2882,6 +2887,7 @@ mockIPC(async (cmd, args) => {
         return (a.again || seen !== releasedNotes.version) ? releasedNotes : null;
       }
       // After the mock's restart (`updated=1`), once until "Got it"; from the label, always.
+      if (params.get("updated") === "slow") await new Promise((r) => setTimeout(r, 2500));
       if (!updated || (!a.again && localStorage.getItem("yoke-mock-seen") === "0.2.0")) return null;
       // The mock updates to 0.2.0; its notes are v0.1.10's, the first written with demos.
       return { version: "0.2.0", notes: WHATS_NEW_NOTES };
@@ -3315,6 +3321,17 @@ mockIPC(async (cmd, args) => {
     case "set_move_paused":
       localStorage.setItem(MOVE_PAUSED_KEY, String(a.on));
       return a.on;
+    case "usage_view": return { ...usageMock };
+    case "usage_noted": case "usage_count": case "usage_day":
+      // As the Mac does: nothing counts before the note is up.
+      if (cmd === "usage_noted" || !usageMock.ask || usageCalls.some((c) => c.cmd === "usage_noted")) usageCalls.push({ cmd, ...a });
+      return null;
+    case "usage_set":
+      Object.assign(usageMock, { on: a.on, ask: false });
+      usageCalls.push({ cmd, ...a });
+      if (params.get("usage") === "stuck") throw { kind: "failed", message: "Off until you quit Yoke, but that couldn't be saved. Try again." };
+      return a.on;
+    case "usage_sent_show": return null;
     case "set_builder_index":
       localStorage.setItem(BUILDER_INDEX_KEY, String(a.on));
       if (a.on) builderIndexConsent();

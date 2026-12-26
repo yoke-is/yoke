@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { onUsed } from "./called";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
 import { type Bead } from "./boardLogic";
@@ -250,10 +251,13 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
     const title = drawer(el)!.querySelector<HTMLInputElement>(".title-edit")!;
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
     title.value = "Card detail panel";
     title.dispatchEvent(new Event("blur"));
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "title", title: "Card detail panel" }]));
     await vi.waitFor(() => expect(card(el).textContent).toContain("Card detail panel"));
+    expect(counted).toEqual(["task_changed"]);
     expect(drawer(el)!.querySelector(".desc")?.textContent).toBe("Brand blue.");
   });
 

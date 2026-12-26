@@ -25,6 +25,8 @@ let e2eArmed: string | null = null;
 export const AUTO_RESTART_KEY = "yoke.update.auto-restart";
 let automatic = false;
 let lastActivity = Date.now();
+/** The look for What's new at launch is over, whatever it found. */
+let looked = false;
 let watch: AbortController | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 let unlistenReady: (() => void) | null = null;
@@ -48,6 +50,7 @@ export function stopUpdates() {
   watch?.abort(); watch = null;
   clearInterval(timer); timer = undefined;
   unlistenReady?.(); unlistenReady = null;
+  looked = false;
 }
 
 
@@ -109,10 +112,15 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
     updates.version = await call<string>("app_version");
     schedule = await call<typeof schedule>("update_schedule");
   } catch {
+    looked = true;
+    render();
     return;
   }
   render();
-  void showWhatsNew(false);
+  void showWhatsNew(false).then(() => {
+    looked = true;
+    render();
+  });
   void listen<Outcome>("update-ready", (e) => {
     if (signal.aborted) return;
     updates.state = afterCheck(updates.state, false, e.payload);
@@ -131,6 +139,10 @@ async function showWhatsNew(again: boolean) {
   }
   render();
 }
+
+/** True until launch has shown What's new or found there is none, so nothing that must be read
+ *  comes up only to be covered. */
+export const upgradeNoticeDue = (): boolean => !looked;
 
 /** True while What's new or the update prompt holds the window's attention. */
 export function upgradeNoticeOpen(): boolean {

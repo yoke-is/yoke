@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { onUsed } from "./called";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { stopBoard } from "./board";
 import { hostBoard as setup, hostTask as task, hostCard as card, hostDrawer as drawer } from "./boardTestFixtures";
@@ -23,8 +24,11 @@ describe("the host's card panel and moves", () => {
   ])("a card dragged from %s to %s sets the status, comments and tells the Concierge", async (from, to, status, ticket) => {
     const { el, writes, tell } = setup(from === "backlog" ? "open" : from, { assignee: "eng1" });
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
     drag(el, to);
     await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
+    expect(counted).toEqual(["task_moved"]);
     expect(writes).toEqual([{ kind: "status", status }, { kind: "comment", text: `Moved to ${{ backlog: "Backlog", in_progress: "In progress", done: "Done" }[to]} by DROdio` }]);
     expect(tell.mock.calls[0][0]).toMatch(ticket);
     await vi.waitFor(() => expect(el.querySelector(`[data-column="${to}"] [data-bead="yoke-5si.6"]`)).not.toBeNull());

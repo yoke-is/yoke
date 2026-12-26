@@ -13,6 +13,7 @@ import { closeOnPressOutside } from "./pressOutside";
 import { browserGuest } from "../platform";
 import { guestWindow } from "../role";
 import { themeChoices } from "../theme";
+import { openUsage, usageView } from "../usage";
 import { askForNotifications, mayAskForNotifications } from "../web/attention";
 
 let open = false;
@@ -103,6 +104,7 @@ function menu(p: Person | null): HTMLElement {
     p ? item("Edit profile", then(openProfile)) : null,
     // Settings (bots, tool paths) are the host's (D9).
     guestWindow() ? null : item("Settings", then(() => setMode({ kind: "settings" }))),
+    guestWindow() && usageView()?.available ? item("Anonymous usage", then(openUsage)) : null,
     guestWindow() ? h("div", { class: "menu-theme" }, h("span", {}, "Theme"), themeChoices()) : null,
     // The browser's banners need the person's yes, which the browser asks only from a click.
     browserGuest && mayAskForNotifications() ? item("Turn on notifications", then(() => void askForNotifications().then(render))) : null,
