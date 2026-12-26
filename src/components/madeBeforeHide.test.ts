@@ -228,6 +228,15 @@ it("keeps Revoke for each old link to an answer once the answers may have moved"
   madeBeforeBar()!.querySelector<HTMLButtonElement>(".banner-close")!.click();
   thread = [];
   expect(madeBeforeBar()).toBeNull();
+
+  // Closed over a moved answer's link, it leaves a line that opens it again, so Revoke stays in reach.
+  thread = [...still, answered("ask.2.md", 5, false)];
+  expect(madeBeforeBar()?.textContent).toBe("2 older links still work.Show");
+  madeBeforeBar()!.querySelector("button")!.click();
+  expect(rows()).toHaveLength(2);
+  press(1);
+  await settle();
+  expect(call).toHaveBeenCalledWith("item_share_revoke", { id: "p", target: { kind: "message", id: "ask#1" } });
 });
 
 it("says the message isn't there when its chat never draws it", async () => {

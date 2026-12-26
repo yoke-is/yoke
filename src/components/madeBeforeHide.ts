@@ -142,8 +142,13 @@ export function madeBeforeBar(): HTMLElement | null {
   const message = shown.map(keyOf).sort().join("\n");
   // Closed for these links and maybe others: chats load one by one, and a moved answer's link waits for its own.
   const closedOn = closedAs(SLOT)?.split("\n") ?? [];
-  if (shown.every((l) => closedOn.includes(keyOf(l)))) return null;
   const n = shown.length;
+  if (shown.every((l) => closedOn.includes(keyOf(l)))) {
+    if (!shown.some((l) => l.gone)) return null;
+    // Only this notice can revoke a moved answer's link, so closing it leaves a line that opens it again.
+    const show = withContext(button("Show", () => (forgetBanner(SLOT), render()), "link made-before-show"), controlContext("Show the older links"));
+    return h("div", { class: "made-before-bar", role: "region", "aria-label": "Older secret links" }, h("div", { class: "made-before-row" }, h("span", {}, n === 1 ? "1 older link still works." : `${n} older links still work.`), show));
+  }
   const ids = shown.filter((l) => l.ids_shown).length;
   const gone = shown.filter((l) => l.gone).length;
   const lead = gone
