@@ -3,7 +3,7 @@
 import { decodeReply } from "./replyLogic";
 import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
-import { mentionsAny } from "./peopleMentionLogic";
+import { mentionsAny, type PersonMention } from "./peopleMentionLogic";
 import { isMine, type Author, type ChatEvent, type Turn } from "./thread";
 
 /** One message with every delivery of it. */
@@ -119,8 +119,9 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
 export interface MyThread { root: Turn; turns: Turn[]; channel: string; sum: ThreadSummary }
 
 /** The threads with replies that `viewer` started, wrote in or was @-mentioned in (by one of the
- *  handles `me`), in every channel of `view`, the one with the newest reply first. */
-export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[]): MyThread[] {
+ *  handles `me`, among the project's `people`), in every channel of `view`, the one with the newest
+ *  reply first. */
+export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[], people: readonly PersonMention[] = []): MyThread[] {
   const byChannel = new Map<string, Turn[]>();
   for (const t of turns) {
     const channel = channelOf(t, view);
@@ -129,7 +130,7 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
     else byChannel.set(channel, [t]);
   }
   const mine = (t: Turn) => isMine(t, viewer);
-  const names = (t: Turn) => mentionsAny(t.text, me) || t.replies.some((r) => r.isFinal && !r.note && mentionsAny(r.text, me));
+  const names = (t: Turn) => mentionsAny(t.text, me, people) || t.replies.some((r) => r.isFinal && !r.note && mentionsAny(r.text, me, people));
   const out: MyThread[] = [];
   for (const [channel, there] of byChannel) {
     const { groups, firstId } = groupTurns(there);
