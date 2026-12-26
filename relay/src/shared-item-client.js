@@ -12,8 +12,9 @@ const WAITING = 'Waiting for the owner to let you in.';
 
 /** A signed-in reader who isn't a member: their session, where they stand with the project (`none`,
  *  `requested` or `waiting`, or null before it is read), and whether a Request to join waits on a
- *  fresh sign-in because the session had expired, and its standing's read while one is under way. */
-const asker = { token: null, standing: null, retry: false, reading: null };
+ *  fresh sign-in because the session had expired, its standing's read while one is under way, and how
+ *  many times the reader closed the join prompt. */
+const asker = { token: null, standing: null, retry: false, reading: null, dismissals: 0 };
 
 /** Whether the item was redacted on the host's Mac (its snapshot says `floor` or `full`): only then are
  *  placeholders in its words drawn as blurs, so no one can forge one in a link that hides nothing. */
@@ -706,8 +707,9 @@ async function offerRequest(token, button) {
 }
 
 /** Ask the owners to let this reader in. Returns what to tell them. An expired session sends them
- *  to sign in again, and the request goes once it comes back. */
+ *  to sign in again, and the request goes once it comes back, unless they closed the prompt meanwhile. */
 async function requestToJoin() {
+  const dismissals = asker.dismissals;
   let response;
   try {
     response = await fetch(joinPath(), {
@@ -723,6 +725,7 @@ async function requestToJoin() {
     return REQUESTED;
   }
   if (response.status === 401) {
+    if (asker.dismissals !== dismissals) return 'Your sign-in here expired, so the request wasn\'t sent.';
     asker.retry = true;
     // One link, where the reader can reach it: in the prompt while it is open, which makes the
     // page behind it inert.
@@ -1033,6 +1036,7 @@ function askToJoin(key, signedIn) {
  *  with it. Sign-in closes the prompt too, but that keeps the request. */
 function dismissJoin() {
   asker.retry = false;
+  asker.dismissals += 1;
   for (const again of document.querySelectorAll('a[data-again]')) again.remove();
 }
 join.addEventListener('cancel', dismissJoin);

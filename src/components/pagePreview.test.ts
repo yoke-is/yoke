@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { pagePreview } from "./pagePreview";
+import { keepingFocus } from "../dom";
 import { stopped } from "../stopSignal";
 import type { PageMedia } from "../pageMediaLogic";
 const page: PageMedia={kind:"page",id:"landing",src:"https://example.test/work",alt:"Landing page",snapshot:"data:image/png;base64,YQ=="};
@@ -175,4 +176,20 @@ it("keeps a live browsing context through message redraws",async()=>{
  expect(action(app,"Load live page").hidden).toBe(true);
  await vi.waitFor(()=>expect(action(app,"Load live page").hidden).toBe(true));
  expect(document.querySelector(".page-live-layer iframe")).toBe(frame);expect(io.frame).toHaveBeenCalledTimes(1);
+});
+
+it("gives focus back to the same button of the same card once redrawn, also when the page was just published",()=>{
+ const local={...page,src:"http://localhost:3000/",source:{task:"t",message:"m1#2"}};
+ const io={...access(),deploy:vi.fn(async()=>{}),show:vi.fn(),scope:"second"};
+ const other={...io,scope:"first"};
+ document.body.append(pagePreview(local,other),pagePreview(local,io));
+ const buttons=()=>[...document.querySelectorAll<HTMLButtonElement>(".page-preview:last-child button")];
+ expect(buttons()).toHaveLength(7);
+ const published=[{...local,src:"https://published.example.test/",publishedFrom:local.src}];
+ for(const publications of [[],published])for(let i=0;i<buttons().length;i++){
+   const was=buttons()[i];was.focus();
+   keepingFocus(()=>document.body.replaceChildren(pagePreview(local,other),pagePreview(local,{...io,publications})));
+   expect(was.isConnected).toBe(false);
+   expect(document.activeElement).toBe(buttons()[i]);
+ }
 });

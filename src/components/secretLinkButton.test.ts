@@ -3,7 +3,7 @@ import { Check, Link } from "lucide";
 import { expect, it, vi } from "vitest";
 import { maskUrl } from "./icons";
 
-vi.mock("../app", () => ({ render: vi.fn(), state: { role: "host", joined: { room: "joined" } } }));
+vi.mock("../app", () => ({ render: vi.fn(), state: { role: "host", joined: [{ room: "joined" }] } }));
 
 it("opens only the selected item when its host publisher is available", async () => {
   const { render, state } = await import("../app");
@@ -26,13 +26,13 @@ it("opens only the selected item when its host publisher is available", async ()
   expect(document.documentElement.style.getPropertyValue("--secret-link-icon")).toBe(maskUrl(Link));
   expect(read).not.toHaveBeenCalled();
 
-  expect(state.joined).not.toBeNull();
-  state.joined!.room = "project";
+  expect(state.joined).toHaveLength(1);
+  state.joined[0].room = "project";
   expect(secretLinkButton("project", read)).toBeNull();
   control.click();
   expect(read).not.toHaveBeenCalled();
 
-  state.joined!.room = "joined";
+  state.joined[0].room = "joined";
   state.role = "guest";
   expect(secretLinkButton("project", read)).toBeNull();
   control.click();
@@ -52,7 +52,7 @@ it("shows a green check for a few seconds once the publisher copied the link", a
   try {
     const { state } = await import("../app");
     state.role = "host";
-    state.joined!.room = "joined";
+    state.joined[0].room = "joined";
     const { registerSecretItemPublisher, secretLinkButton } = await import("./secretLinkButton");
     const { LINK_COPIED_MS } = await import("./copyButton");
     const copied: boolean[] = [];

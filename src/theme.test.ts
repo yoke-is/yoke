@@ -103,10 +103,17 @@ describe("the stylesheets", () => {
     expect(found, "use --white, which turns over with --ink").toEqual([]);
   });
 
+  it("give plain fields and drop-downs the theme's background in the dark", () => {
+    const fields = /:where\(:root\[data-theme="dark"\]\) :where\((.*)\) \{ background-color: var\(--white\); \}/.exec(css("src/theme.css"))![1]!;
+    document.body.innerHTML = '<textarea></textarea><select></select><input><input type="text"><input type="checkbox"><input type="range"><button></button>';
+    expect([...document.body.children].map((e) => e.matches(fields))).toEqual([true, true, true, true, false, false, false]);
+    document.body.replaceChildren();
+  });
+
   it("give every colour token a dark value, or say it is the same in both", () => {
     const theme = css("src/theme.css");
     const dark = new Set([...theme.match(/:root\[data-theme="dark"\] \{([\s\S]*?)\n\}/)![1]!.matchAll(/(--[\w-]+):/g)].map((m) => m[1]!));
-    const same = new Set(["--amber", "--amber-strong", "--sheet", "--on-light", "--art", "--on-colour", "--alarm"]);
+    const same = new Set(["--amber", "--amber-strong", "--sheet", "--on-light", "--on-colour", "--alarm"]);
     const light = lightRoots
       .flatMap((body) => [...body.matchAll(/(--[\w-]+):\s*(?:#|\d+ \d+ \d+)/g)].map((t) => t[1]!));
     expect(light.length).toBeGreaterThan(40);
