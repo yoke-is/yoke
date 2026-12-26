@@ -29,6 +29,7 @@ const EFFECTS: &[&str] = &[
     "node.pair",
     "node.paired",
     "node.unpaired",
+    "work.public",
 ];
 /// Everything else this node takes.
 const OTHERS: &[&str] = &[
@@ -40,6 +41,7 @@ const OTHERS: &[&str] = &[
     "agent.list",
     "agent.answer",
     "node.follow",
+    "work.backup",
 ];
 /// What a stopped node still takes.
 const WHILE_STOPPED: &[&str] = &[
@@ -55,6 +57,8 @@ const WHILE_STOPPED: &[&str] = &[
     "agent.answer",
     "node.unpaired",
     "node.follow",
+    "work.backup",
+    "work.public",
 ];
 /// What the node says while the login Keychain is locked: it waits, never asking.
 pub const LOCKED: &str =
@@ -128,6 +132,8 @@ pub struct Server {
     pub agents: Agents,
     /// The tasks they took from the project server.
     pub work: super::work::Work,
+    /// How much of their work on those is on the project's git remote.
+    pub backup: super::backup::Backup,
 }
 
 /// What a request needs.
@@ -197,6 +203,7 @@ impl Server {
         let mut agents = Agents::open(&dir)?;
         let work = super::work::Work::open(&dir)?;
         agents.restore(work.agents())?;
+        let backup = super::backup::Backup::open(&dir)?;
         let mut s = Server {
             yoke: yoke.to_path_buf(),
             dir,
@@ -223,6 +230,7 @@ impl Server {
             replacing: None,
             agents,
             work,
+            backup,
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
         for (_, ev) in s.log.since(0)? {
@@ -545,7 +553,15 @@ impl Server {
                 let agent = params.get("agent").and_then(Value::as_str).unwrap_or("");
                 reply(Message::ok(id, self.answer_of(agent)?))
             }
+            "work.backup" => {
+                let project = params.get("project").and_then(Value::as_str).unwrap_or("");
+                reply(Message::ok(id, super::backup::shown(self, project)))
+            }
             "node.follow" => {
+                let folders = params.get("folders").cloned().unwrap_or_default();
+                if let Ok(folders) = serde_json::from_value(folders) {
+                    self.backup.named(folders);
+                }
                 let projects: Option<Vec<String>> = params
                     .get("projects")
                     .and_then(|v| serde_json::from_value(v.clone()).ok());
@@ -590,7 +606,7 @@ impl Server {
                 }
             }
             "stop" | "resume" | "agent.start" | "agent.message" | "agent.stop"
-            | "agent.autonomy" | "node.pair" | "node.paired" | "node.unpaired" => {
+            | "agent.autonomy" | "node.pair" | "node.paired" | "node.unpaired" | "work.public" => {
                 let mut params = params.clone();
                 if method == "agent.message" {
                     match self.may_wake(id, &params) {
@@ -661,6 +677,7 @@ impl Server {
                 }
                 if matches!(method, "stop" | "resume") {
                     self.set_stopped(method == "stop")?;
+                    self.backup.resume();
                 }
                 if matches!(method, "agent.start" | "agent.message") {
                     self.starting.insert(id.into(), false);

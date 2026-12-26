@@ -61,6 +61,7 @@ const LOCAL = new Set(`
   plugin:event|listen plugin:event|unlisten presence_state project_accountable
   session_members set_badge set_title stop_state take_join_link team_shared_choice
   update_schedule voice_status voice_talk_key
+  node_backup
 `.split(/\s+/).filter(Boolean));
 
 const out = process.argv[2];

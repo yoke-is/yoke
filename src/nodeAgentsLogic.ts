@@ -59,3 +59,45 @@ export function stopOutcome(name: string, outcome: string): string {
       return `This Mac's node didn't say what this Stop did, so ${name} may still run.`;
   }
 }
+
+/** How far the work of a project's agents is saved to its git remote, as the node says it. */
+export interface NodeBackup {
+  /** A remote anyone may read, which the owner hasn't answered about yet. */
+  ask?: string | null;
+  /** One they said no to. */
+  refused?: string | null;
+  /** One they said yes to. */
+  public?: string | null;
+  /** One it goes to with no question: only those let in can read it. Not said by an older node. */
+  saved?: string | null;
+  not_saved?: { task: string; name: string; why: string }[];
+}
+
+/** What the section says about saving agents' work: the question, or the answer with its undo. */
+export function backupChoice(b: NodeBackup): { text: string; remote: string; actions: { label: string; allow: boolean }[] } | null {
+  if (b.ask) {
+    return {
+      text: `Save what is committed in agents' folders to ${b.ask} as they work? Check the address: anyone may be able to read it, or an agent may have set it. Any commits of yours it is built on go too. Recommended if it is this project's own and its code is public anyway: another agent can then go on from where one stopped.`,
+      remote: b.ask,
+      actions: [{ label: "Save them there", allow: true }, { label: "Don't save", allow: false }],
+    };
+  }
+  if (b.refused) {
+    return { text: `What is committed in agents' folders isn't saved to ${b.refused}, as you chose.`, remote: b.refused, actions: [{ label: "Save them there", allow: true }] };
+  }
+  if (b.public) {
+    return {
+      text: `What is committed in agents' folders is saved to ${b.public}, with any commits of yours it is built on, where anyone may be able to read it.`,
+      remote: b.public,
+      actions: [{ label: "Stop saving", allow: false }],
+    };
+  }
+  if (b.saved) {
+    return {
+      text: `What is committed in agents' folders is saved to ${b.saved}, with any commits of yours it is built on.`,
+      remote: b.saved,
+      actions: [{ label: "Stop saving", allow: false }],
+    };
+  }
+  return null;
+}

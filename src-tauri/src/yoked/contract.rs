@@ -124,7 +124,14 @@ pub struct Machine {
     /// [`STOP_GRACE_SECS`] when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_grace_secs: Option<u64>,
+    /// How often an agent's commit that didn't reach the project's git remote is tried again;
+    /// [`PUSH_EVERY_SECS`] when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_every_secs: Option<u64>,
 }
+
+/// The default of [`Machine::push_every_secs`].
+pub const PUSH_EVERY_SECS: u64 = 600;
 
 /// The default of [`Machine::stop_grace_secs`].
 pub const STOP_GRACE_SECS: u64 = 5;

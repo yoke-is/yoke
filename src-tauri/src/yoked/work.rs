@@ -107,6 +107,9 @@ struct Held {
     /// The server has it as done.
     #[serde(default)]
     finished: bool,
+    /// It was stopped, given out again or taken back, so nothing more of it is this Mac's to send.
+    #[serde(default)]
+    lost: bool,
     /// How the agent's work on it ended.
     #[serde(default)]
     outcome: Option<Outcome>,
@@ -161,10 +164,15 @@ impl Held {
         }
     }
 
+    /// The task is no longer this Mac's, whether or not its agent has ended.
+    fn taken_back(&mut self) {
+        self.lost |= self.told && !self.finished;
+    }
+
     /// The agent can no longer count on the task.
     fn lose(&mut self, why: &str) {
         if self.told {
-            self.end = true;
+            (self.end, self.lost) = (true, true);
         } else {
             self.refuse(why);
         }
@@ -446,6 +454,7 @@ impl Work {
                 end: false,
                 stop: false,
                 finished: false,
+                lost: false,
                 outcome: None,
                 ask: Some(ask),
                 denied: false,
@@ -499,6 +508,40 @@ impl Work {
             return Err(e);
         }
         Ok(id)
+    }
+
+    /// The take under which `agent` has `task`.
+    pub(super) fn holding(&self, agent: &str, task: &str) -> Option<String> {
+        (self.held.iter())
+            .find(|(_, h)| h.agent == agent && h.task == task && h.told && !h.over())
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Whether the task of take `id` is still this Mac's under it, its agent ended or not: no other
+    /// Mac may have it yet.
+    pub(super) fn holds(&self, id: &str) -> bool {
+        (self.held.get(id))
+            .is_some_and(|h| h.told && !h.lost && !h.finished && !h.runs_out((self.clock)()))
+    }
+
+    pub(super) fn finished(&self, id: &str) -> bool {
+        self.held.get(id).is_some_and(|h| h.finished)
+    }
+
+    /// The takes that are still this Mac's.
+    pub(super) fn at_work(&self) -> Vec<super::backup::Working> {
+        (self.held.iter())
+            .filter(|(id, _)| self.holds(id))
+            .filter_map(|(id, h)| {
+                Some(super::backup::Working {
+                    id: id.clone(),
+                    project: h.project.clone(),
+                    task: h.task.clone(),
+                    agent: h.record.clone()?,
+                    at: h.at,
+                })
+            })
+            .collect()
     }
 
     /// Whether take `id` waits only for the agent that had the task before to end.
@@ -717,7 +760,11 @@ impl Work {
                         for old in self.held.values_mut() {
                             let same = old.project == project && old.task == task;
                             let before = old.fence.is_some_and(|o| o < f);
-                            if same && before && !old.over() && !old.asks(Kind::Finish) {
+                            if !same || !before || old.asks(Kind::Finish) {
+                                continue;
+                            }
+                            old.taken_back();
+                            if !old.over() {
                                 old.lose(GONE);
                             }
                         }
@@ -736,7 +783,9 @@ impl Work {
             }
             Kind::Finish => {
                 h.refused = Some(refusal(body));
-                h.end |= body["error"] == "stale_lease";
+                if body["error"] == "stale_lease" {
+                    (h.end, h.lost) = (true, true);
+                }
                 // Whatever it was refused for, the task was given out again and this one hasn't
                 // finished it.
                 let (project, task, fence) = (h.project.clone(), h.task.clone(), h.fence);
@@ -744,7 +793,9 @@ impl Work {
                 if self.held.values().any(newer) {
                     let same = |o: &&mut Held| o.project == project && o.task == task;
                     for old in self.held.values_mut().filter(same) {
-                        old.end |= old.fence == fence;
+                        if old.fence == fence {
+                            (old.end, old.lost) = (true, true);
+                        }
                     }
                 }
             }
@@ -773,6 +824,9 @@ impl Work {
                     continue;
                 };
                 if h.over() {
+                    if lost(&h.task) {
+                        h.taken_back();
+                    }
                     continue;
                 }
                 if lost(&h.task) {
@@ -828,7 +882,13 @@ impl Work {
     pub fn end_all(&mut self, project: Option<&str>) {
         let mut any = false;
         for h in self.held.values_mut() {
-            if !h.over() && !h.end && project.is_none_or(|p| p == h.project) {
+            if project.is_some_and(|p| p != h.project) {
+                continue;
+            }
+            let was = h.lost;
+            h.taken_back();
+            any |= h.lost != was;
+            if !h.over() && !h.end {
                 h.lose(GONE);
                 any = true;
             }
@@ -1007,6 +1067,16 @@ pub fn take(shared: &Shared, by: &super::Agent, task: &str) -> Result<(), String
     wait(shared, by, &id, false, late)?;
     let _ = shared.lock().record(json!({"kind": "work.taken", "agent": by.id, "name": by.name, "project": by.project, "task": task}));
     Ok(())
+}
+
+/// What `by` is told of earlier work on `task`, which it just took.
+pub fn earlier(shared: &Arc<Shared>, by: &super::Agent, task: &str) -> Value {
+    let held = {
+        let s = shared.lock();
+        let id = s.work.holding(&by.id, task);
+        id.and_then(|id| s.work.at_work().into_iter().find(|w| w.id == id))
+    };
+    held.map_or(Value::Null, |w| super::backup::begin(shared, by, &w))
 }
 
 /// `finish_task`: the server has `task` as done once this returns.

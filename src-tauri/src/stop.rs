@@ -1338,6 +1338,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "node_agent_stop",
     // Reads the node's list of its agents; it starts nothing, not even the node.
     "node_agents",
+    // Reads the node's record of what was saved; and the owner's yes or no to it, after which the
+    // node still pushes nothing while stopped.
+    "node_backup",
+    "node_backup_public",
     "own_agents_here",
     // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.
     "bd_mirror_seen",

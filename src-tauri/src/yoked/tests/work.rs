@@ -6,6 +6,8 @@ use crate::yoked::contract::CALL_NOT_RUNNING;
 use crate::yoked::done::State;
 use crate::yoked::{tree, uplink, work};
 
+mod backup;
+
 /// A stand-in `claude` that leaves a background child, then sends its node each request a test
 /// puts in `ask1`, `ask2`... of its folder, with each answer in `answer1`, `answer2`...
 pub(super) const ASKER: &str = r#"#!/bin/sh
@@ -880,9 +882,13 @@ fn whoever_takes_over_a_task_gets_only_its_own_folder_and_tools() {
     keys.sort();
     assert_eq!(
         keys,
-        ["ok", "response", "task"],
+        ["earlier_work", "ok", "response", "task"],
         "nothing of A's comes with it"
     );
+    // The node wasn't told where the project is, so it can't look for A's branch, and says only that.
+    let note = yes["earlier_work"].as_object().unwrap();
+    assert_eq!(note.keys().collect::<Vec<_>>(), ["note"]);
+    assert!(note["note"].as_str().unwrap().contains("couldn't be read"));
     assert_eq!(r.n.shared.lock().agents.get("b1").unwrap(), &before);
     assert_eq!(
         fs::read_to_string(b.folder.join("args.txt")).unwrap(),
@@ -1515,8 +1521,10 @@ fn a_finish_whose_task_is_given_out_again_ends_its_agent_only_when_refused() {
             work::Answer::Waiting
         );
         assert!(w.due_to_end(&|_| true).is_empty());
+        assert!(w.holds(&id));
         let answer = json!({"type": "answer", "id": sent["id"], "status": status, "body": said});
         w.answered(&answer).unwrap();
+        assert!(!w.holds(&id), "{said}: it could still save work there");
         let due = w.due_to_end(&|_| true);
         let who: Vec<&str> = due.iter().map(|(_, a)| a.as_str()).collect();
         assert_eq!(who, if ends { vec!["a1"] } else { vec![] }, "{said}");
@@ -1561,6 +1569,34 @@ fn a_lost_lease_ends_the_agent_even_while_its_finish_is_out() {
     let no = w.finish("a1", "t-1").unwrap_err();
     assert_eq!(no, "The task is done, but this agent is being ended.");
     assert_eq!(w.due_to_end(&|_| true).len(), 1);
+}
+
+#[test]
+fn a_task_taken_back_after_its_agent_ended_is_no_longer_this_macs() {
+    let room = "a".repeat(32);
+    for given_again in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut w, id, a, ping) = waiting(d.path(), || 5_000);
+        renew(&mut w, &ping);
+        assert_eq!(w.answer(&id, &a, false), work::Answer::Yes);
+        let ping = w.ping(&|_| true);
+        assert!(held(&ping));
+        let due = w.due_to_end(&|_| false);
+        let how = (
+            crate::yoked::done::State::Done,
+            "already_finished".to_string(),
+        );
+        assert!(w.ended(&due[0].0, how).is_some());
+        assert!(w.holds(&id), "until the server says otherwise");
+        if given_again {
+            w.take(&room, "b1", "b1", "t-1").unwrap();
+            given(&mut w, 9);
+        } else {
+            let lost = json!({"lost": ["t-1"], "stops": [], "ping": ping["id"]});
+            w.leases(&room, &lost).unwrap();
+        }
+        assert!(!w.holds(&id), "given again: {given_again}");
+    }
 }
 
 #[test]
