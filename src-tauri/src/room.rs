@@ -2855,7 +2855,7 @@ impl HostRoom {
             canvas: None,
             cook: Some(target.into()),
             channel: Some(channel.into()),
-            in_private: false,
+            in_private: Some(false),
             spell: None,
             logged: false,
             hire: None,

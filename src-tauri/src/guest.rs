@@ -13964,7 +13964,7 @@ pub(crate) mod tests {
             let sous = FakeSous::default();
             h.room.auto_approve = false;
             h.on_frame(relayed(vec![f], "m1", &mut sent).remove(0), &sous, &sam());
-            assert!(h.room.held[0].in_private);
+            assert_eq!(h.room.held[0].in_private, Some(true));
 
             for people in [None, Some(vec!["m2".into()])] {
                 crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
