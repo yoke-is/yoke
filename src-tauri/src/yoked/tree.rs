@@ -1059,7 +1059,7 @@ int main(int argc, char **argv) {
         );
     }
 
-    /// A process that carries `tag` and leads a session, and one in that session that shows no tag
+    /// A process that carries `tag` and leads a session, and one in that session that has no tag
     /// and goes on when asked to end. The first does too when `both` do.
     #[cfg(target_os = "macos")]
     fn tagged_and_untagged(
@@ -1067,18 +1067,22 @@ int main(int argc, char **argv) {
         tag: &str,
         both: bool,
     ) -> (std::process::Child, i32) {
+        // Started without the tag: macOS hides the environment of its own programs only while
+        // System Integrity Protection is on. The pid is written last, once a Stop may come.
         let run = format!(
-            "trap '' TERM; /bin/sleep 60 & echo $! > '{}'; {} exec '{}' 60",
-            dir.join("pid").display(),
+            "trap '' TERM; (unset {AGENT_VAR}; exec /bin/sleep 60) & {} echo $! > '{}'; exec '{}' 60",
             if both { "" } else { "trap - TERM;" },
+            dir.join("pid").display(),
             own_sleep(dir).display()
         );
         let leader = tagged_child("/bin/sh".as_ref(), tag, &["-c", &run]);
+        let member = pid_written(&dir.join("pid"));
         let until = Instant::now() + Duration::from_secs(10);
-        while tag_of(leader.id() as i32).is_none() && Instant::now() < until {
+        while tag_of(leader.id() as i32).is_none() || tag_of(member).is_some() {
+            assert!(Instant::now() < until, "one of the two never started");
             std::thread::sleep(Duration::from_millis(10));
         }
-        (leader, pid_written(&dir.join("pid")))
+        (leader, member)
     }
 
     #[cfg(target_os = "macos")]
