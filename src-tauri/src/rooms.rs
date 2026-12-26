@@ -236,6 +236,10 @@ pub struct Rooms {
     canvas_notify: OnceLock<Notify>,
     /// Held while a room is being made, so two clicks make one room.
     creating: Mutex<()>,
+    /// The projects a Stop sharing is ending now, once for each. A move changes a project's room
+    /// under this lock, and only while the project isn't here: a Stop sees the room before the
+    /// move or the one after it, whole.
+    ending: Arc<Mutex<Vec<String>>>,
     /// Set by the global stop: rooms keep their place in `live` (the window still reads
     /// them) but no connection runs until Resume.
     halted: AtomicBool,
@@ -330,6 +334,18 @@ pub struct OwnedRoomsView {
     pub unlisted: Vec<Unlisted>,
 }
 
+/// A Stop sharing under way for a project (`Rooms::ending`), until dropped.
+struct Ending(Arc<Mutex<Vec<String>>>, String);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let mut ending = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = ending.iter().position(|p| *p == self.1) {
+            ending.swap_remove(at);
+        }
+    }
+}
+
 impl Rooms {
     pub fn new(dir: PathBuf, bridge: Arc<KitchenBridge>, threads: Arc<Threads>) -> Rooms {
         Rooms {
@@ -343,6 +359,7 @@ impl Rooms {
             notify: OnceLock::new(),
             canvas_notify: OnceLock::new(),
             creating: Mutex::new(()),
+            ending: Arc::default(),
             halted: AtomicBool::new(false),
             loops: Mutex::new(Vec::new()),
         }
@@ -550,6 +567,18 @@ impl Rooms {
     /// no new invite. The old room stays, sending on anyone who arrives there late or through
     /// one of its links, until Stop sharing deletes both.
     pub fn move_room(&self, project: &str) -> Result<RoomView, String> {
+        self.move_into(project, || {
+            let picked = signed_in_org()?;
+            relay::share_project(&self.relay, &self.token, picked.as_deref())
+        })
+    }
+
+    /// `move_room` into the room `make` opens on this app's relay: its id and organization.
+    fn move_into(
+        &self,
+        project: &str,
+        make: impl FnOnce() -> Result<(String, String), String>,
+    ) -> Result<RoomView, String> {
         if self.halted.load(Ordering::SeqCst) {
             return Err("Everything is stopped. Resume to move sharing.".into());
         }
@@ -565,25 +594,47 @@ impl Rooms {
             }
             h.me().ok_or(MOVE_OFFLINE)?.to_string()
         };
-        let picked = signed_in_org()?;
-        let (id, org) = relay::share_project(&self.relay, &self.token, picked.as_deref())?;
+        let (id, org) = make()?;
+        if let Err(e) = self.swap(project, &room, (&id, &org), &me) {
+            if relay::delete_room(&self.relay, &self.token, &id).is_err() {
+                eprintln!("yoke: couldn't remove a new room that wasn't used");
+            }
+            return Err(e);
+        }
+        crate::node_server::follow_later(self.dir.clone());
+        self.forward_later(project);
+        self.view(project)
+            .ok_or_else(|| "sharing didn't start".into())
+    }
+
+    /// Retire `project`'s room `old` and start the one it moves to, `to` (its id and organization)
+    /// on this app's relay, unless sharing ended or is ending: nothing holds a Stop sharing back
+    /// while the relay makes the new room.
+    fn swap(
+        &self,
+        project: &str,
+        old: &Mutex<HostRoom>,
+        to: (&str, &str),
+        me: &str,
+    ) -> Result<(), String> {
+        let ending = self.ending.lock().unwrap_or_else(|e| e.into_inner());
+        if ending.iter().any(|p| p == project) {
+            return Err(MOVE_STOPPING.into());
+        }
         // The old room's connection stops saving before the new room's record takes its file.
         let (moved, retired) = {
             let mut live = self.live.lock().unwrap();
-            let l = live.remove(project);
-            if let Some(l) = &l {
-                l.stop.store(true, Ordering::Relaxed);
-            }
-            let mut old = room.lock().unwrap_or_else(|e| e.into_inner());
+            let mut old = old.lock().unwrap_or_else(|e| e.into_inner());
+            let ended = old.is_closed() || old.is_cut_off();
+            let l = if ended { None } else { live.remove(project) };
+            let l = l.ok_or("this project isn't shared")?;
+            l.stop.store(true, Ordering::Relaxed);
             let at = crate::chat::now_ms();
-            (old.retire_into(&self.relay, &id, &org, &me, at), l)
+            (old.retire_into(&self.relay, to.0, to.1, me, at), l)
         };
         let h = match HostRoom::new(&self.dir, moved) {
             Ok(h) => h,
             Err(e) => {
-                if relay::delete_room(&self.relay, &self.token, &id).is_err() {
-                    eprintln!("yoke: couldn't remove a new room that wasn't saved");
-                }
                 drop(retired);
                 if let Ok(Some(back)) = HostRoom::load(&self.dir, project) {
                     self.start(back);
@@ -591,12 +642,19 @@ impl Rooms {
                 return Err(e.to_string());
             }
         };
-        log_link(&self.dir, project, "moved", &id, None, MOVE_UNDO, None);
+        log_link(&self.dir, project, "moved", to.0, None, MOVE_UNDO, None);
         self.start(h);
-        crate::node_server::follow_later(self.dir.clone());
-        self.forward_later(project);
-        self.view(project)
-            .ok_or_else(|| "sharing didn't start".into())
+        Ok(())
+    }
+
+    /// Say that sharing of `project` is ending, once any swap of its room is done: call it before
+    /// reading which room that is.
+    fn end(&self, project: &str) -> Ending {
+        let ending = Ending(Arc::clone(&self.ending), project.into());
+        let mut all = self.ending.lock().unwrap_or_else(|e| e.into_inner());
+        all.push(project.into());
+        drop(all);
+        ending
     }
 
     /// Whether `project`'s room is connected or connecting (not halted or closed).
@@ -900,18 +958,19 @@ impl Rooms {
                 "That project is shared on a server Yoke doesn't know.",
             ));
         }
-        let here = self
-            .shared_here()
-            .into_iter()
-            .find_map(|(_, relay, now, from)| {
+        let find = || {
+            (self.shared_here().into_iter()).find_map(|(project, relay, now, from)| {
                 let on = match &from {
                     _ if now == room => relay.clone(),
                     Some(f) if f.room == room => f.relay.clone(),
                     _ => return None,
                 };
-                Some((on, relay, now, from))
-            });
-        let Some((on, relay, now, from)) = here else {
+                Some((project, on, relay, now, from))
+            })
+        };
+        let _ending = find().map(|(project, ..)| self.end(&project));
+        // Again, since a move can have finished before that.
+        let Some((_, on, relay, now, from)) = find() else {
             relay::delete_room(server, &self.token, room)?;
             self.forget(room);
             return Ok(Ended {
@@ -1590,6 +1649,7 @@ impl Rooms {
         if removed {
             crate::node_server::follow_later(self.dir.clone());
         }
+        let _ending = self.end(project);
         let items = close_item_room(&self.dir, &self.relay, &self.token, project);
         let moved_from = self.moved_from(project);
         // The room it moved from goes first, so its links let no one in anywhere: while it can't
@@ -1958,6 +2018,8 @@ fn movable(room: &room::Room, base: &str) -> bool {
 /// Moving a room before its connection has said who the host is.
 pub const MOVE_OFFLINE: &str =
     "Wait until this project's sharing is connected, then move it again.";
+/// Moving a room while Stop sharing, or removing the project, is under way.
+pub const MOVE_STOPPING: &str = "Sharing is being stopped, so it wasn't moved.";
 /// How often a moved room's old room sends people on.
 const FORWARD_EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// What undoes a move, for its log line: there is no going back to the old room.
@@ -2900,6 +2962,209 @@ mod tests {
             "only the project's own room"
         );
         assert!(!room::path(d.path(), "Moved").exists());
+    }
+
+    /// Rooms on the live server, everything stopped so nothing connects, with "Test" running on
+    /// Yoke's test server and its host known. No sign-in is given, so no server is ever called;
+    /// yields the servers one was asked for.
+    fn about_to_move(dir: &Path) -> (Rooms, Arc<Mutex<Vec<String>>>) {
+        let mut r = on_servers(dir, relay::PRODUCTION_RELAY, relay::STAGING_RELAY);
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = Arc::clone(&asked);
+        r.token = Arc::new(move |server| {
+            seen.lock().unwrap().push(server.into());
+            Err("signed out".into())
+        });
+        let on = room::new_room("Test", relay::STAGING_RELAY, TEST_ROOM, "org_1", 0);
+        let mut h = HostRoom::new(dir, on).unwrap();
+        let hello = room::Frame {
+            v: 1,
+            seq: Some(0),
+            kind: "hello".into(),
+            member: Some("user_host".into()),
+            ..Default::default()
+        };
+        let sous = AppSous {
+            bridge: &r.bridge,
+            threads: &r.threads,
+            project: "Test".into(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        h.on_frame(hello, &sous, &Api::at(NOWHERE, TEST_ROOM, r.token.clone()));
+        r.halted.store(true, Ordering::SeqCst);
+        r.start(h);
+        r.halted.store(false, Ordering::SeqCst);
+        (r, asked)
+    }
+
+    #[test]
+    fn sharing_that_ends_while_its_new_room_is_made_stays_ended() {
+        type End = fn(&Rooms);
+        const ENDED: &str = "this project isn't shared";
+        let ways: [(&str, End, bool, &str); 4] = [
+            (
+                "stopped",
+                |r| r.live("Test").unwrap().0.lock().unwrap().close().unwrap(),
+                false,
+                ENDED,
+            ),
+            (
+                "cut off",
+                |r| r.live("Test").unwrap().0.lock().unwrap().cut_off(),
+                true,
+                ENDED,
+            ),
+            // A removed project whose members couldn't be told: its record waits for a later try.
+            (
+                "removed",
+                |r| drop(r.live.lock().unwrap().remove("Test")),
+                true,
+                ENDED,
+            ),
+            (
+                "still stopping",
+                |r| std::mem::forget(r.end("Test")),
+                true,
+                MOVE_STOPPING,
+            ),
+        ];
+        for (name, end, kept, why) in ways {
+            let d = tempfile::tempdir().unwrap();
+            let (r, asked) = about_to_move(d.path());
+            let moved = r.move_into("Test", || {
+                end(&r);
+                // Were a new room started, it mustn't connect from a test.
+                r.halted.store(true, Ordering::SeqCst);
+                Ok((ROOM.into(), "org_1".into()))
+            });
+            assert_eq!(moved.err().as_deref(), Some(why), "{name}");
+            let live = r
+                .live("Test")
+                .map(|l| l.0.lock().unwrap().room.room.clone());
+            assert_ne!(live.as_deref(), Some(ROOM), "{name}: no new room started");
+            let saved = HostRoom::load(d.path(), "Test").unwrap();
+            let saved = saved.map(|h| h.room.room.clone());
+            assert_eq!(saved.as_deref(), kept.then_some(TEST_ROOM), "{name}");
+            assert_eq!(
+                *asked.lock().unwrap(),
+                [relay::PRODUCTION_RELAY],
+                "{name}: the new room is deleted again"
+            );
+        }
+    }
+
+    #[test]
+    fn a_room_still_shared_once_its_new_one_is_made_moves_there() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, asked) = about_to_move(d.path());
+        let (old, _, _) = r.live("Test").unwrap();
+        let view = r.move_into("Test", || {
+            r.halted.store(true, Ordering::SeqCst);
+            Ok((ROOM.into(), "org_1".into()))
+        });
+        assert!(view.unwrap().moved);
+        assert!(old.lock().unwrap().is_closed());
+        assert_eq!(r.live("Test").unwrap().0.lock().unwrap().room.room, ROOM);
+        assert!(asked.lock().unwrap().is_empty(), "the new room is kept");
+    }
+
+    #[test]
+    fn a_stop_that_ends_leaves_another_of_the_same_project_under_way() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        let one = r.end("P");
+        let two = r.end("P");
+        drop(one);
+        assert_eq!(*r.ending.lock().unwrap(), ["P"]);
+        drop(two);
+        assert!(r.ending.lock().unwrap().is_empty());
+    }
+
+    /// "Test" running, stopped from connecting, on the server `test`, where it is shared.
+    fn on_test_server(dir: &Path, own: &str, test: &str) -> Rooms {
+        let r = on_servers(dir, own, test);
+        r.halted.store(true, Ordering::SeqCst);
+        let on = room::new_room("Test", test, TEST_ROOM, "org_1", 0);
+        r.start(HostRoom::new(dir, on).unwrap());
+        r
+    }
+
+    #[test]
+    fn a_move_is_refused_from_before_stop_sharing_reaches_a_server_until_it_ends() {
+        type Stop = fn(&Rooms, &str, &Path);
+        let ways: [(&str, Stop); 2] = [
+            ("Settings", |r, test, _| {
+                r.delete(TEST_ROOM, test).unwrap();
+            }),
+            // Its old room is what the server is asked to delete.
+            ("Share", |r, _, dir| {
+                let _ = r.close("Moved", true, &shares(dir));
+            }),
+        ];
+        for (name, stop) in ways {
+            let d = tempfile::tempdir().unwrap();
+            let (own, _) = server(&[ROOM, OLD_ROOM], &Arc::default());
+            let (test, _) = server(&[TEST_ROOM], &Arc::default());
+            let mut r = on_test_server(d.path(), &own, &test);
+            // Moved between rooms of one server: Share asks no stand-in for the test server.
+            let old = room::new_room("Moved", &own, OLD_ROOM, "org_1", 0);
+            HostRoom::new(d.path(), old.moved_to(&own, ROOM, "org_1", "host", 0)).unwrap();
+            let during: Arc<Mutex<Vec<usize>>> = Arc::default();
+            let (ending, seen) = (Arc::clone(&r.ending), Arc::clone(&during));
+            r.token = Arc::new(move |_| {
+                seen.lock().unwrap().push(ending.lock().unwrap().len());
+                Ok("fake-clerk-token".into())
+            });
+            stop(&r, &test, d.path());
+            assert_eq!(*during.lock().unwrap(), [1], "{name}");
+            assert!(r.ending.lock().unwrap().is_empty(), "{name}: it is over");
+        }
+    }
+
+    #[test]
+    fn a_stop_that_comes_while_the_rooms_change_ends_both() {
+        for settings in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            // One server has both rooms: Share asks no stand-in for the test server.
+            let (own, held) = server(&[ROOM, TEST_ROOM], &Arc::default());
+            let test = own.clone();
+            let r = on_test_server(d.path(), &own, &test);
+            let (old, _, _) = r.live("Test").unwrap();
+            let shares = shares(d.path());
+            std::thread::scope(|s| {
+                let changing = r.ending.lock().unwrap();
+                let before = Arc::strong_count(&r.ending);
+                let stop = s.spawn(|| match settings {
+                    true => r.delete(TEST_ROOM, &test).map(Some).map_err(|e| e.message),
+                    false => r.close("Test", false, &shares).map(|()| None),
+                });
+                // Until Stop waits for the change to finish.
+                while Arc::strong_count(&r.ending) == before {
+                    std::thread::yield_now();
+                }
+                r.live.lock().unwrap().remove("Test");
+                let mut old = old.lock().unwrap();
+                let moved = old.retire_into(&own, ROOM, "org_1", "host", 0);
+                r.start(HostRoom::new(d.path(), moved).unwrap());
+                drop(changing);
+                match stop.join().unwrap() {
+                    Ok(told) => {
+                        assert_eq!(told, Some(ended(&[TEST_ROOM, ROOM], false)));
+                        assert!(held.lock().unwrap().is_empty());
+                        assert!(!room::path(d.path(), "Test").exists());
+                    }
+                    // No one is signed in to end the new room here, and Stop says so.
+                    Err(told) => {
+                        assert!(!settings, "{told}");
+                        assert!(told.starts_with("sharing is still on"), "{told}");
+                    }
+                }
+            });
+            let left = held.lock().unwrap().contains(&TEST_ROOM);
+            assert!(!left, "the old room is gone");
+        }
     }
 
     fn join_request(member: &str, share: &str, created: u64) -> String {
