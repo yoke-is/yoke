@@ -107,6 +107,21 @@ it("still shows a running agent, with Stop, when only the read of its saved work
   expect(el.querySelector(".node-agent-row-stop")).not.toBeNull();
 });
 
+it("keeps the question and what isn't backed up when a later read of the saved work fails", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  listed.agents = [{ id: "a1", name: "Atlas", life: "running", at: 1 }];
+  listed.backup = { ask: "https://example.com/x.git", not_saved: [{ task: "t-1", name: "Atlas", why: "Not yet." }] };
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  listed.backup = new Error("busy");
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(reads()).toBe(2);
+  const el = nodeAgents(p)!;
+  expect(el.querySelector(".node-backup")!.textContent).toContain("https://example.com/x.git");
+  expect(el.querySelector(".node-not-saved")!.textContent).toContain("Not backed up t-1");
+  expect(el.querySelector(".node-agent-state")!.textContent).toBe("Running");
+});
+
 it("leaves its next read alone once the page is gone, as after a test file's environment is torn down", async () => {
   const { nodeAgents } = await import("./nodeAgents");
   document.body.append(nodeAgents(p)!);
