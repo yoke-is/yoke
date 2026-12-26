@@ -300,7 +300,8 @@ fn restart(
             Ok(status) => match status.sous() {
                 Some(a) if is_moving(a) => taken = true,
                 Some(a) if a.model.as_deref() == Some(model) => return Ok(End::Switched),
-                Some(a) if taken && a.blocked.is_some() => {
+                // One at a prompt is blocked too, but its session is up.
+                Some(a) if a.blocked.is_some() && !a.ready => {
                     return Ok(put_back(
                         b,
                         stop,
@@ -427,7 +428,10 @@ mod tests {
 
     /// The rig's Concierge, as `kitchen status` says it: `file` holds the status it answers.
     fn says(rig: &Rig, model: &str, moving: bool, blocked: &str) {
-        let ready = blocked == "null";
+        says_ready(rig, model, moving, blocked, blocked == "null");
+    }
+
+    fn says_ready(rig: &Rig, model: &str, moving: bool, blocked: &str, ready: bool) {
         let status = format!(
             r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"idle","model":{model},"ready":{ready},"blocked":{blocked},"lead_cutover":{{"account":null,"moving":{moving}}}}}]}}"#
         );
@@ -452,6 +456,8 @@ mod tests {
         )
         .unwrap();
     }
+
+    const ASKS: &str = r#"{"reason":"needs approval"}"#;
 
     fn try_switch(rig: &Rig, p: &Project, id: &str) -> Result<Switch> {
         let wait = Duration::from_millis(1500);
@@ -578,11 +584,25 @@ mod tests {
         assert_eq!(opens.len(), 2);
         assert!(opens[1].contains(&"--resume".to_string()), "{opens:?}");
         assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
-        // One kitchen kept running is left alone.
-        says(&rig, "null", false, "null");
-        let e = try_switch(&rig, &p, "opus").unwrap_err();
-        assert!(e.to_string().contains("still on the one it had"), "{e}");
+        // One kitchen kept running is left alone, at a prompt or not.
+        for blocked in ["null", ASKS] {
+            says_ready(&rig, "null", false, blocked, true);
+            let e = try_switch(&rig, &p, "opus").unwrap_err();
+            assert!(e.to_string().contains("still on the one it had"), "{e}");
+        }
         assert_eq!(ran(&rig, "open").len(), 2);
+    }
+
+    #[test]
+    fn a_concierge_found_down_after_a_lost_answer_is_started_again() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        lossy(&rig);
+        says(&rig, "null", false, r#"{"reason":"it did not check in"}"#);
+        answers(&rig, r#": > "$(dirname "$0")/drop""#, "echo '{}'");
+        let e = try_switch(&rig, &p, "opus").unwrap_err();
+        assert!(e.to_string().contains("hasn't come back yet"), "{e}");
+        assert_eq!(ran(&rig, "open").len(), 1);
     }
 
     #[test]
@@ -646,7 +666,7 @@ mod tests {
         );
         assert!(ran(&rig, "open").is_empty());
         // At a permission prompt it is up, so it isn't asked back.
-        says(&rig, r#""opus""#, false, r#"{"reason":"needs approval"}"#);
+        says_ready(&rig, r#""opus""#, false, ASKS, true);
         let e = try_switch(&rig, &p, "fable").unwrap_err();
         assert!(matches!(e, BridgeError::Unreachable(_)), "{e:?}");
         assert!(ran(&rig, "open").is_empty());
