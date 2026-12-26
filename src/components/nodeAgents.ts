@@ -1,10 +1,12 @@
 // The Agents panel's list of the agents this Mac's node runs for the project: each one's state,
-// read from the node, and Stop for one that runs. They aren't in kitchen's roster.
+// read from the node, and Stop for one that runs. They aren't in kitchen's roster. In a project
+// this person joined, they are the ones they started here for it.
 
 import { call, render, showNotice } from "../app";
 import { button, h } from "../dom";
 import { SOON } from "../renderSoon";
-import { isGuestIn } from "../role";
+import { browserGuest } from "../platform";
+import { isGuestIn, onServer } from "../role";
 import type { Project, UiError } from "../logic";
 import { nodeLife, stoppable, type NodeAgent } from "../nodeAgentsLogic";
 
@@ -30,7 +32,7 @@ async function load(project: string) {
   reading.add(project);
   const before = shown(project);
   try {
-    const agents = await call<NodeAgent[] | null>("node_agents", { id: project });
+    const agents = await call<NodeAgent[] | null>(isGuestIn(project) ? "guest_own_agents" : "node_agents", { id: project });
     read.set(project, { at: Date.now(), agents: Array.isArray(agents) ? agents : [] });
   } catch {
     // The node can't be asked now: keep what was read, with Stop, but not its states, and ask
@@ -50,7 +52,9 @@ async function load(project: string) {
 /** This Mac's node agents in `p`, hidden when it has none. Read again every few seconds while it
  *  shows. */
 export function nodeAgents(p: Project): HTMLElement | null {
-  if (isGuestIn(p.id) || p.kitchen.host !== "local") return null;
+  // Whatever this person's role is now, agents they started as an Owner stay theirs to stop.
+  const here = isGuestIn(p.id) ? !browserGuest && !onServer(p.id) : p.kitchen.host === "local";
+  if (!here) return null;
   const got = read.get(p.id);
   if (!reading.has(p.id) && !next.has(p.id) && (!got || Date.now() - got.at >= READ_EVERY_MS)) void load(p.id);
   const agents = got?.agents ?? [];
@@ -70,7 +74,7 @@ function row(p: Project, a: NodeAgent, unanswered: boolean): HTMLElement {
     ? button("Stop", async () => {
         stop!.disabled = true;
         try {
-          await call<string>("node_agent_stop", { id: p.id, agent: a.id });
+          await call<string>(isGuestIn(p.id) ? "guest_own_agent_stop" : "node_agent_stop", { id: p.id, agent: a.id });
         } catch (e) {
           showNotice(`${a.name} didn't stop: ${(e as UiError).message}`);
         }

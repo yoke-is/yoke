@@ -804,7 +804,7 @@ export function guestLeaveButton(p: Project): HTMLElement | null {
   const label = `Leave ${p.name}`;
   const go = () => void leaveRoom(p.id);
   const b = withContext(
-    button(icon(LogOut, 14), () => (shutOut(v) ? go() : confirmDialog({ title: `Leave ${p.name}?`, detail: callOwner(COME_BACK, p.id), yes: "Leave project", from: b, act: go })), "trash leave"),
+    button(icon(LogOut, 14), () => (shutOut(v) ? go() : confirmDialog({ title: `Leave ${p.name}?`, detail: callOwner(leaveDetail(p.id), p.id), yes: "Leave project", from: b, act: go })), "trash leave"),
     controlContext("Leave this project"),
   );
   (b as HTMLButtonElement).disabled = leavePending !== null;
@@ -816,6 +816,9 @@ export function guestLeaveButton(p: Project): HTMLElement | null {
 /** Leaving isn't for good: the relay lets them in again through a secret link the host hasn't
  *  revoked, as it does anyone who opens one, while a single-use invite works only once. */
 export const COME_BACK = "To come back, you'd need a secret link the owner hasn't revoked, or a new invite.";
+
+/** What leaving `room` does, before it is confirmed. */
+const leaveDetail = (room: string) => joinedIn(room)?.folder ? `Any agents you started for it on this Mac stop; your folder stays. ${COME_BACK}` : COME_BACK;
 
 /** The room whose Leave in its facts asks to confirm. */
 let leaving: string | null = null;
@@ -833,7 +836,7 @@ export function guestFacts(p: Project): HTMLElement {
     ? h(
         "span",
         {},
-        `Leave? ${callOwner(COME_BACK, v.room)} `,
+        `Leave? ${callOwner(leaveDetail(v.room), v.room)} `,
         confirmLeave,
         " · ",
         stay,
@@ -884,7 +887,8 @@ let autoLeaves: Promise<unknown> = Promise.resolve();
 export function shutOutNote(v: GuestView, project: string): string {
   const host = v.host?.name?.trim() || "The owner";
   if (v.server) return v.deleted ? `${project} was deleted.` : `You're no longer in ${project}.`;
-  return v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`;
+  const agents = v.folder ? " Any agents you started for it on this Mac have stopped." : "";
+  return (v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`) + agents;
 }
 
 /** Leave a project the host shut this guest out of, as Leave does, so the project goes from the

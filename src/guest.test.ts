@@ -457,6 +457,28 @@ describe("the web app's start page", () => {
 
 describe("the sidebar's Leave", () => {
   const rocket = { id: "r", name: "Rocket", folder: "", kitchen: { host: "the owner's Mac", name: "k" }, chief: "" };
+  it("says that leaving stops the agents this person started for the project here", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    for (const folder of [null, "/Users/me/Projects/Rocket"]) {
+      // One they started agents for in another shared project says nothing of this one.
+      app.state.joined = [view({ room: "other", admitted: true, folder: "/Users/me/Projects/Other" }), view({ admitted: true, host_online: true, folder })];
+      const b = guestLeaveButton(rocket as never)!;
+      document.body.replaceChildren(b);
+      b.click();
+      expect(document.querySelector("dialog")!.textContent!.includes("Any agents you started for it on this Mac stop; your folder stays.")).toBe(!!folder);
+    }
+  });
+
+  it("names the owner after saying the agents stop", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    app.state.role = "guest";
+    app.state.joined = [view({ room: "r", admitted: true, host_online: true, host: { name: "Lena Ortiz" }, folder: "/Users/me/Projects/Rocket" })];
+    const b = guestLeaveButton(rocket as never)!;
+    document.body.replaceChildren(b);
+    b.click();
+    expect(document.querySelector("dialog")!.textContent).toContain("Any agents you started for it on this Mac stop; your folder stays. To come back, you'd need a secret link Lena Ortiz hasn't revoked, or a new invite.");
+  });
+
   it("asks before a guest still in the project leaves", async () => {
     const { guestLeaveButton } = await import("./guest");
     app.state.joined = [view({ admitted: true, host_online: true })];
@@ -1378,6 +1400,13 @@ describe("a guest the host shut out leaves on their own", () => {
   const realLocation = window.location;
   afterEach(() => void vi.stubGlobal("location", realLocation));
   const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  it("says that the agents they started for it here were stopped", async () => {
+    const { shutOutNote } = await import("./guest");
+    const gone = { removed: true, revoked: true, host: { name: "DROdio" } };
+    expect(shutOutNote(view(gone) as never, "Hooli")).toBe("DROdio removed you from Hooli.");
+    expect(shutOutNote(view({ ...gone, folder: "/Users/me/Projects/Hooli" }) as never, "Hooli")).toBe("DROdio removed you from Hooli. Any agents you started for it on this Mac have stopped.");
+  });
 
   it("leaves a project the host removed them from, and says who removed them from what", async () => {
     // A Mac that also hosts stays open, so the project leaves its sidebar in place.

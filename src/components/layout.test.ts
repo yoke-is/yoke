@@ -58,6 +58,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   }
   if (cmd === "agent_models") return modelOffer;
   if (cmd === "node_agent_start") return "a-1";
+  if (cmd === "guest_own_agent_start") return { agent: "a-2", folder: a!.folder || "/Users/me/Projects/Launch" };
   if (cmd === "own_agents_here") return [["builder-mary", "claude"], ["acme-merger", "claude"]];
   if (cmd === "guest_offer_agent") return [{ name: a!.name, runtime: "claude", state: "asking" }];
   if (cmd === "node_agent_stop") return nodeStopped;
@@ -1695,7 +1696,7 @@ describe("toolbar", () => {
     expect(call).toHaveBeenCalledWith("guest_hire", { id: p.id, name: "helper", backend: "codex" });
     expect(call).not.toHaveBeenCalledWith("agent_hire", expect.anything());
     // It says it waits for the host's approval, and lists how the host answered once they do.
-    await vi.waitFor(() => expect(adding.querySelector(".hire-status")?.textContent).toContain("Nothing starts until they approve it"));
+    await vi.waitFor(() => expect(form.querySelector(".hire-status")?.textContent).toContain("Nothing starts until they approve it"));
     app.state.joined[0].hires = [{ id: "a1", name: "helper", state: "refused", error: "the owner declined it." }];
     await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: the owner declined it."), { timeout: 3000 });
     // Once the owner's name is known, their answer names them too.
@@ -1724,8 +1725,12 @@ describe("toolbar", () => {
       expect(adding.querySelector<HTMLDetailsElement>("details.agent-there")!.open).toBe(false);
       const form = adding.querySelector<HTMLFormElement>('form[aria-label="Your own agent"]')!;
       expect(form.querySelector(".help")!.textContent).toContain("with nobody to ask");
-      // Only their own projects on this Mac: never the joined one, nor one on another Mac.
-      expect([...form.querySelectorAll("option")].map((o) => o.value)).toEqual(["mine"]);
+      // A new folder for the joined project comes first, then their own projects on this Mac, never
+      // one on another Mac.
+      const place = form.querySelector<HTMLSelectElement>('[name="own-project"]')!;
+      const choices = () => [...place.options].map((o) => o.value);
+      expect(choices()).toEqual(["", "mine"]);
+      expect(place.value).toBe("");
       const name = form.querySelector<HTMLInputElement>('[name="own-agent"]')!;
       const submit = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
       name.value = "Builder-Mary";
@@ -1737,6 +1742,7 @@ describe("toolbar", () => {
       submit();
       expect(form.querySelector(".hire-status")!.textContent).toContain("already used");
       name.value = "builder-2";
+      place.value = "mine";
       submit();
       await vi.waitFor(() => expect(form.querySelector(".hire-status")!.textContent).toContain("Started builder-2 on this Mac, in Garden."));
       expect(call).toHaveBeenCalledWith("node_agent_start", { id: "mine", name: "builder-2", folder: "/garden" });
@@ -1752,13 +1758,31 @@ describe("toolbar", () => {
       expect(offered().at(-1)).toEqual({ id: p.id, name: "acme-merger" });
       form.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_stop", { id: "mine", agent: "a-1" }));
-      // With no project of their own here, it says why and offers to add one.
+      // A new folder for the project: the agent starts there, for the joined project, and joins it.
+      name.value = "builder-3";
+      place.value = "";
+      submit();
+      await vi.waitFor(() => expect(form.querySelector(".hire-status")!.textContent).toContain("Started builder-3 on this Mac, in /Users/me/Projects/Launch."));
+      expect(call).toHaveBeenCalledWith("guest_own_agent_start", { id: p.id, name: "builder-3", folder: "" });
+      expect(offered().at(-1)).toEqual({ id: p.id, name: "builder-3" });
+      form.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("guest_own_agent_stop", { id: p.id, agent: "a-2" }));
+      // Theirs from here on, for the next agent too, unless they choose another.
+      expect(place.value).toBe("/Users/me/Projects/Launch");
+      withText(form, "Choose…")!.click();
+      await vi.waitFor(() => expect(place.value).toBe("/Users/me/picked"));
+      expect(place.selectedOptions[0].textContent).toBe("picked (/Users/me)");
+      expect(choices()).toEqual(["/Users/me/picked", "/Users/me/Projects/Launch", "", "mine"]);
+      name.value = "builder-4";
+      submit();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("guest_own_agent_start", { id: p.id, name: "builder-4", folder: "/Users/me/picked" }));
+      await vi.waitFor(() => expect(app.state.joined.map((v) => v.folder)).toEqual([undefined, "/Users/me/picked"]));
+      // With no project of their own here it still works, and opens on the folder they last used.
       app.state.projects = [p, far];
       openDialog("bots", p.id);
-      const none = dialogOverlay()!;
-      expect(none.querySelector('form[aria-label="Your own agent"]')).toBeNull();
-      withText(none, "Add a project on this Mac")!.click();
-      expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
+      const again = dialogOverlay()!.querySelector<HTMLSelectElement>('[name="own-project"]')!;
+      expect([...again.options].map((o) => o.value)).toEqual(["/Users/me/picked", ""]);
+      expect(again.value).toBe("/Users/me/picked");
     } finally {
       app.state.projects = [p];
     }

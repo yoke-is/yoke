@@ -90,6 +90,8 @@ export interface GuestView {
   moved_from?: string[];
   /** This Mac's own agents offered to the project, and how each stands; none from an older Yoke. */
   offers?: import("./ownerAgentsLogic").OwnerOffer[];
+  /** The folder on this Mac where this person's own agents last worked for the project. */
+  folder?: string | null;
   /** Messages to this person's own agents that wait for their Approve or are under way; none from an older Yoke. */
   agent_asks?: import("./ownerAgentsLogic").AgentAsk[];
 }

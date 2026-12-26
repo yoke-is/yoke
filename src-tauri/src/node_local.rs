@@ -855,6 +855,29 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
+/// Refuses `agent` unless it is one of this Mac's node agents in `project`, by its id now or one it
+/// had before a message woke it.
+pub fn must_be_in(home: &Path, project: &str, agent: &str) -> Result<(), String> {
+    match list_agents(home, project)?
+        .iter()
+        .any(|a| goes_by(a, agent))
+    {
+        true => Ok(()),
+        false => Err("That agent isn't one of yours in this project.".into()),
+    }
+}
+
+/// The ids and names of this Mac's node agents in `project` that may still run, or why the node
+/// didn't say, as [`live_agents`] tells it.
+pub fn running_in(home: &Path, project: &str) -> Result<Vec<(String, String)>, String> {
+    let text = |a: &Value, key: &str| a[key].as_str().unwrap_or_default().to_string();
+    Ok(live_agents(home)?
+        .iter()
+        .filter(|a| a["project"] == project)
+        .map(|a| (text(a, "id"), text(a, "name")))
+        .collect())
+}
+
 /// This Mac's node agents that may still run, across its projects, as `agent.list` gives them, or
 /// why the node didn't say. A Mac with no node runs none, but agents can outlive a node that died.
 pub fn live_agents(home: &Path) -> Result<Vec<Value>, String> {
@@ -891,11 +914,15 @@ pub fn own_run(home: &Path, pinned: &str) -> Option<Result<(String, String), Str
     Some(own_run_of(&body["agents"], pinned))
 }
 
+/// Whether `id` is `a`'s id, or one it had before a message woke it.
+fn goes_by(a: &Value, id: &str) -> bool {
+    a["id"] == id || (a["was"].as_array()).is_some_and(|w| w.iter().any(|x| x == id))
+}
+
 /// Never by name: someone else's words must not reach an agent its person didn't add.
 fn own_run_of(agents: &Value, pinned: &str) -> Result<(String, String), String> {
-    let was = |a: &Value| (a["was"].as_array()).is_some_and(|w| w.iter().any(|x| x == pinned));
     (agents.as_array().into_iter().flatten())
-        .filter(|a| a["role"] != "concierge" && (a["id"] == pinned || was(a)))
+        .filter(|a| a["role"] != "concierge" && goes_by(a, pinned))
         .find_map(|a| Some((a["id"].as_str()?.into(), a["project"].as_str()?.into())))
         .ok_or_else(|| "it's no longer on its owner's Mac.".into())
 }
@@ -1317,13 +1344,30 @@ fn follow(
     }
 }
 
+/// A stand-in node in `home` that refuses what one caller asks.
+#[cfg(test)]
+pub(crate) fn stand_in_refusing(home: &Path) {
+    let dir = contract::dir(home);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _ = std::fs::remove_file(dir.join(contract::CALL_SOCKET));
+    tests::stand_in(&dir, |id| Message::error(id, "not now"));
+}
+
+/// A stand-in node in `home` that lists `agents` to one caller.
+#[cfg(test)]
+pub(crate) fn stand_in_listing(home: &Path, agents: Value) {
+    let dir = contract::dir(home);
+    std::fs::create_dir_all(&dir).unwrap();
+    tests::stand_in(&dir, move |id| Message::ok(id, json!({"agents": agents})));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
 
     /// A stand-in node that answers `connect`, then answers each other request with `answer`.
-    fn stand_in(dir: &Path, answer: fn(&str) -> Message) {
+    pub(super) fn stand_in(dir: &Path, answer: impl Fn(&str) -> Message + Send + 'static) {
         let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
         // one-shot: a test's stand-in node, for one connection.
         std::thread::spawn(move || {
@@ -1342,6 +1386,50 @@ mod tests {
                 writeln!(out, "{}", m.to_line()).unwrap();
             }
         });
+    }
+
+    #[test]
+    fn a_shared_projects_agents_are_only_those_started_for_it() {
+        let listed = |id: &str| {
+            Message::ok(
+                id,
+                json!({"agents": [
+                    {"id": "a1", "was": ["a0"], "name": "scout", "life": "running", "project": "shared"},
+                    {"id": "a2", "name": "probe", "life": "unconfirmed", "project": "shared"},
+                    {"id": "a3", "name": "old", "life": "exited", "project": "shared"},
+                    {"id": "b1", "name": "atlas", "life": "running", "project": "own"},
+                ]}),
+            )
+        };
+        let home = || {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(contract::dir(d.path())).unwrap();
+            stand_in(&contract::dir(d.path()), listed);
+            d
+        };
+        // By its id now, or the one a list drawn before a message woke it still has.
+        for agent in ["a1", "a0"] {
+            assert_eq!(must_be_in(home().path(), "shared", agent), Ok(()));
+        }
+        for (project, agent) in [("shared", "b1"), ("own", "a0"), ("shared", "")] {
+            let e = must_be_in(home().path(), project, agent).unwrap_err();
+            assert!(e.contains("isn't one of yours"), "{project} {agent}: {e}");
+        }
+        assert_eq!(
+            running_in(home().path(), "shared").unwrap(),
+            [("a1".into(), "scout".into()), ("a2".into(), "probe".into())]
+        );
+        // With no node running there are none.
+        let none = tempfile::tempdir().unwrap();
+        assert_eq!(running_in(none.path(), "shared"), Ok(Vec::new()));
+        // One that died can have left some running.
+        let dead = tempfile::tempdir().unwrap();
+        let h = dead.path();
+        std::fs::create_dir_all(contract::dir(h)).unwrap();
+        drop(UnixListener::bind(contract::dir(h).join(contract::CALL_SOCKET)).unwrap());
+        std::fs::create_dir_all(plist_of(h).parent().unwrap()).unwrap();
+        std::fs::write(plist_of(h), "").unwrap();
+        assert_eq!(running_in(h, "shared"), Err(NOT_RUNNING.into()));
     }
 
     #[test]

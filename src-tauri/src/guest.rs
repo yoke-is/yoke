@@ -497,6 +497,13 @@ pub struct Joined {
     /// A guest token: only a room joined before Clerk sign-in has one, and it can't reconnect.
     #[serde(default, rename = "token", skip_serializing)]
     legacy_token: Option<serde_json::Value>,
+    /// The folder on this Mac where this person's own agents work for the project, once they
+    /// started one there. It stays on this Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+    /// Yoke made `folder`, and no agent has started in it yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    folder_unused: bool,
     /// This Mac's own agents offered to the host's project, and how each stands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     offers: Vec<Offer>,
@@ -579,6 +586,8 @@ pub struct GuestView {
     pub moved_from: Vec<String>,
     /// This Mac's own agents offered to the project, and how each stands.
     pub offers: Vec<OfferView>,
+    /// The folder on this Mac where this person's own agents last worked for the project.
+    pub folder: Option<String>,
     /// The project's messages for those agents that wait for this person's Approve or are under
     /// way.
     pub agent_asks: Vec<AskView>,
@@ -1024,6 +1033,8 @@ impl GuestRoom {
             shared: None,
             sealed: Vec::new(),
             reads_said: 0,
+            folder: None,
+            folder_unused: false,
             joined_at: now_ms(),
             offers: Vec::new(),
             asks: Vec::new(),
@@ -1445,6 +1456,42 @@ impl GuestRoom {
         self.log_offer("offer", name, runtime);
         self.persist();
         Ok(self.offers())
+    }
+
+    /// The folder an own agent of this person starts in for the project: the one they `picked`, or
+    /// a new one under `home`'s `~/Projects`, named after the project, when they picked none. It is
+    /// kept for their next agent. One made for an agent that didn't start is used again, so tries
+    /// that fail don't each make a folder.
+    fn work_in(&mut self, home: &Path, picked: &str) -> Result<String, String> {
+        if !self.may_offer() {
+            return Err("Only an Admin who has been let in can bring their own agents.".into());
+        }
+        let picked = picked.trim();
+        if !picked.is_empty() && !(Path::new(picked).is_absolute() && Path::new(picked).is_dir()) {
+            return Err("That folder isn't on this Mac. Choose another.".into());
+        }
+        let again = (self.j.folder.as_ref())
+            .filter(|f| picked.is_empty() && self.j.folder_unused && Path::new(f).is_dir());
+        let folder = match again {
+            Some(made) => made.clone(),
+            None => {
+                let name = self.project().name;
+                let (folder, made) =
+                    crate::setup::folder_for_new(home, crate::store::LOCAL, picked, &name)
+                        .map_err(|e| e.to_string())?;
+                self.j.folder_unused = made.is_some();
+                folder
+            }
+        };
+        self.j.folder = Some(folder.clone());
+        self.persist();
+        Ok(folder)
+    }
+
+    /// An agent started in the folder `work_in` gave.
+    pub fn worked_in(&mut self) {
+        self.j.folder_unused = false;
+        self.persist();
     }
 
     /// Which of this Mac's agents `name` is, by the node's id for it; none leaves it as it was.
@@ -2917,6 +2964,7 @@ impl GuestRoom {
                 })
                 .collect(),
             offers: self.offers(),
+            folder: self.j.folder.clone(),
             agent_asks: self.ask_views(),
         }
     }
@@ -3503,6 +3551,9 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
             let (offers, asks) = o.with_offers(&r.offers_for(&o.j.room));
             let had = std::mem::replace(&mut o.j.offers, offers);
             let asked = o.take_asks(&r);
+            if o.j.folder.is_none() {
+                (o.j.folder, o.j.folder_unused) = (r.j.folder.clone(), r.j.folder_unused);
+            }
             if let Err(e) = o.save() {
                 eprintln!("yoke: bringing unsent messages along with a move: {e}");
                 o.j.outbox = was;
@@ -3583,6 +3634,9 @@ pub struct Guest {
     /// Held for a whole join, by a sign-in's retry and while a host's move is followed, so none
     /// can save the room it replaced over another's, or open one room twice.
     joining: Arc<Mutex<()>>,
+    /// Held while an own agent starts, and while leaving ends them, so none starts for a project
+    /// already left.
+    own_agents: Mutex<()>,
 }
 
 impl Guest {
@@ -3597,6 +3651,7 @@ impl Guest {
             halted: AtomicBool::new(false),
             loops: Mutex::new(Vec::new()),
             joining: Arc::default(),
+            own_agents: Mutex::new(()),
         }
     }
 
@@ -3842,22 +3897,30 @@ impl Guest {
                 .find(|l| l.id == id)
                 .map(|l| (l.path.clone(), Arc::clone(&l.room)))
         };
+        let mut folder = (None, false);
         if let Some((_, room)) = &here {
-            if !lock_room(room).give_way() {
+            let mut old = lock_room(room);
+            if !old.give_way() {
                 return Err(ALREADY_IN.into());
             }
+            // Their own agents here may still work in it. Read now: the join doesn't wait for the
+            // old room again once the invite is used.
+            folder = (old.j.folder.clone(), old.j.folder_unused);
         }
         let path = match &here {
             Some((path, _)) => path.clone(),
             None => self.free_file(&id),
         };
-        let r = GuestRoom::join(&self.dir, path, link, name, &base, redeem, token).inspect_err(
-            |_| {
+        let mut r = GuestRoom::join(&self.dir, path, link, name, &base, redeem, token)
+            .inspect_err(|_| {
                 if let Some((_, room)) = &here {
                     lock_room(room).keep();
                 }
-            },
-        )?;
+            })?;
+        if folder.0.is_some() {
+            (r.j.folder, r.j.folder_unused) = folder;
+            r.persist();
+        }
         self.connect(r);
         set_copies_aside(&self.dir, &id, &self.rooms.lock().unwrap());
         self.view(&id)
@@ -4301,6 +4364,50 @@ impl Guest {
             r.pin_offer(name, node);
             Ok(r.offers())
         })?
+    }
+
+    /// Hold this while starting an agent of this person's own, or leaving.
+    pub fn own_agents(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.own_agents.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// End, with `end` (its id), each agent this person started for joined project `room`, before
+    /// they leave it: afterwards nothing would list them. Leave only once all have ended, so one
+    /// that hasn't keeps its Stop.
+    pub fn end_own_agents(
+        &self,
+        room: &str,
+        home: &Path,
+        end: &dyn Fn(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Ok(started) = self.with(room, |r| r.j.folder.is_some()) else {
+            return Ok(());
+        };
+        let sentence = |e: String| format!("{}.", e.trim_end_matches('.'));
+        let running = match crate::node_local::running_in(home, room) {
+            Ok(running) => running,
+            // Someone who started none here isn't held by a node that doesn't answer.
+            Err(_) if !started => return Ok(()),
+            Err(e) => {
+                return Err(sentence(format!(
+                    "Yoke couldn't check your agents on this Mac, so you haven't left: {e}"
+                )))
+            }
+        };
+        for (id, name) in running {
+            end(&id)
+                .map_err(|e| sentence(format!("{name} didn't stop, so you haven't left: {e}")))?;
+        }
+        Ok(())
+    }
+
+    /// The folder an agent of this person's own starts in for joined project `room`
+    /// (`GuestRoom::work_in`).
+    pub fn work_in(&self, room: &str, home: &Path, picked: &str) -> Result<String, String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(OFFERS_STOPPED.into());
+        }
+        self.with(room, |r| r.work_in(home, picked))?
     }
 
     /// While the host approves invited people's requests first, it waits for their Approve.
@@ -8047,6 +8154,10 @@ pub(crate) mod tests {
         ] {
             let d = tempfile::tempdir().unwrap();
             let g = shut_out(d.path(), shut);
+            g.with("", |r| {
+                (r.j.folder, r.j.folder_unused) = (Some("/here".into()), true)
+            })
+            .unwrap();
             let before = g.view("").unwrap();
             let key = RoomKey::random().encode();
             let link = format!("yoke://join/{}#k={key}&i=s", before.room);
@@ -8070,6 +8181,9 @@ pub(crate) mod tests {
             old.lock().unwrap().revoked();
             let saved = load_first(&g.dir).unwrap().unwrap();
             assert!(!saved.j.removed && saved.j.key == key);
+            // Where their own agents here work is still known.
+            let kept = (saved.j.folder.as_deref(), saved.j.folder_unused);
+            assert_eq!(kept, (Some("/here"), true));
         }
     }
 
@@ -9488,6 +9602,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn leaving_first_ends_the_agents_started_for_the_project() {
+        use std::cell::RefCell;
+        let d = tempfile::tempdir().unwrap();
+        let (g, _) = host_that_joined(d.path());
+        let ended = RefCell::new(Vec::new());
+        let end = |id: &str| {
+            ended.borrow_mut().push(id.to_string());
+            match id {
+                "a2" => Err("still running".to_string()),
+                _ => Ok(()),
+            }
+        };
+        let home = |agents: serde_json::Value| {
+            let home = tempfile::tempdir().unwrap();
+            crate::node_local::stand_in_listing(home.path(), agents);
+            home
+        };
+        let a = |id: &str, name: &str, project: &str| serde_json::json!({"id": id, "name": name, "life": "running", "project": project});
+        let all = serde_json::json!([
+            a("a1", "scout", ROOM),
+            a("b1", "own", "mine"),
+            a("c1", "other", SECOND)
+        ]);
+        // Joined anew, the project's file doesn't know of a folder, but its agents still end.
+        g.end_own_agents(ROOM, home(all).path(), &end).unwrap();
+        assert_eq!(ended.take(), ["a1"]);
+        // One that doesn't end says so by name, and its person stays in the project.
+        let stuck = serde_json::json!([a("a2", "probe", ROOM)]);
+        let e = g
+            .end_own_agents(ROOM, home(stuck).path(), &end)
+            .unwrap_err();
+        assert_eq!(e, "probe didn't stop, so you haven't left: still running.");
+        // A node that can't say holds only someone who started an agent here.
+        let broken = tempfile::tempdir().unwrap();
+        crate::node_local::stand_in_refusing(broken.path());
+        g.end_own_agents(ROOM, broken.path(), &end).unwrap();
+        g.with(ROOM, |r| r.j.folder = Some("/tmp/x".into()))
+            .unwrap();
+        crate::node_local::stand_in_refusing(broken.path());
+        let e = g.end_own_agents(ROOM, broken.path(), &end).unwrap_err();
+        assert!(
+            e.starts_with("Yoke couldn't check your agents on this Mac, so you haven't left: "),
+            "{e}"
+        );
+        assert_eq!(g.view("").unwrap().room, ROOM);
+    }
+
+    #[test]
     fn a_link_that_isnt_an_invite_is_refused_whatever_this_mac_joined() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("projects.json"), "[]").unwrap();
@@ -10225,6 +10387,50 @@ pub(crate) mod tests {
                 g.on_frame(back, Instant::now());
             }
         }
+    }
+
+    #[test]
+    fn an_owners_agents_work_in_a_folder_of_the_shared_project() {
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        g.j.project = "Launch Plan/../x".into();
+        let home = d.path().join("home");
+        let made = home.join("Projects/Launch-Plan..x");
+        // Not before they are let in, nor in another role: no folder is made.
+        assert!(g.work_in(&home, "").is_err());
+        h.admit("m1", &FakeSous::default(), &sam()).1.unwrap();
+        g.j.admitted = true;
+        for role in [Collaborator, Viewer] {
+            g.hello(true, None, Some(role));
+            assert!(g.work_in(&home, "").is_err(), "{role:?}");
+        }
+        assert!(!home.exists());
+        g.hello(true, None, Some(Owner));
+        assert_eq!(g.view(Instant::now()).folder, None);
+        let folder = g.work_in(&home, "").unwrap();
+        assert_eq!(Path::new(&folder), made);
+        assert!(made.is_dir());
+        // Kept for the next agent. Tried again when none started, it is the same folder; a new one
+        // after one did is another, though nothing is in it yet.
+        assert_eq!(g.work_in(&home, "").unwrap(), folder);
+        g.worked_in();
+        assert_eq!(g.view(Instant::now()).folder, Some(folder.clone()));
+        let saved: Joined = serde_json::from_slice(&std::fs::read(&g.path).unwrap()).unwrap();
+        assert_eq!(saved.folder, Some(folder.clone()));
+        assert_eq!(g.work_in(&home, &folder).unwrap(), folder);
+        assert!(g.work_in(&home, "").unwrap().ends_with("Launch-Plan..x-2"));
+        // One they picked is used as it is; one that isn't there, or isn't whole, changes nothing.
+        let picked = d.path().join("clone");
+        std::fs::create_dir(&picked).unwrap();
+        let picked = picked.to_str().unwrap();
+        assert_eq!(g.work_in(&home, picked).unwrap(), picked);
+        for bad in ["/nowhere/at/all", "clone", "."] {
+            assert!(g.work_in(&home, bad).is_err(), "{bad}");
+        }
+        assert_eq!(g.view(Instant::now()).folder.as_deref(), Some(picked));
+        g.j.removed = true;
+        assert!(g.work_in(&home, picked).is_err());
     }
 
     #[test]
@@ -13257,6 +13463,7 @@ pub(crate) mod tests {
             }
             r.withdraw_offer("scout").unwrap();
             r.j.offers[1].state = OfferState::Waiting;
+            r.j.folder = Some("/here".into());
             r.asks.iter().map(|a| a.id.clone()).collect::<Vec<_>>()
         });
         // The new room knows one from the host's list alone, and its person withdrew another there.
@@ -13288,6 +13495,7 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(stands(&mut again), (offers, asks), "after a restart too");
+        assert_eq!(again.j.folder.as_deref(), Some("/here"));
     }
 
     #[test]
