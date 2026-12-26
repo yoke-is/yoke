@@ -14,7 +14,7 @@ import { pastedAt, pastedWords } from "../richPasteLogic";
 import { offFence } from "../voice/formatLogic";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { addressedCook, completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
+import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import type { Look, Run, TextBox } from "../voice/textBox";
@@ -26,7 +26,8 @@ import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { X } from "lucide";
-import { isBareHelp } from "../help";
+import { isBareHelp, leadsWithHelp } from "../help";
+import { addressedCook } from "../thread";
 import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies } from "../replyDrafts";
 import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
@@ -589,7 +590,7 @@ function reaches(p: Project, text: string): string[] {
  *  words follow it. */
 function addressees(p: Project, text: string): string[] {
   const bot = routeBot(text, chat.bots);
-  const first = bot ? bot.alias : leadingMention(text)?.[1].toLowerCase() === "help" ? "help" : "";
+  const first = bot ? bot.alias : leadsWithHelp(text) ? "help" : "";
   const to = reaches(p, text);
   const said = splitMentions(text, [...mentionWorld(p).known]).filter((r) => r.mention).map((r) => mentionKey(r.text));
   // Apart from its label: an agent spoken to can also be the one the words would go to anyway.

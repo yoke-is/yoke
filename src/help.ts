@@ -51,6 +51,9 @@ export const readyHelpOffers = (): (HelpOfferText & { open: HelpOfferAction })[]
     return open ? [{ ...o, open }] : [];
   });
 
+/** Whether `text` starts by naming Help. */
+export const leadsWithHelp = (text: string) => LEADING.test(text);
+
 /** Just "@help", which Help answers itself. */
 export const isBareHelp = (text: string) => LEADING.test(text) && !text.replace(LEADING, "").trim();
 
