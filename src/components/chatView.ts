@@ -119,6 +119,7 @@ import { admittedOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, view
 import { mayCancel } from "../steerLogic";
 import { withSettingsLinks } from "../settingsLink";
 import { readableTurns } from "./channelsPanel";
+import "../toolsInView";
 
 /** Which board column's colour each work state's mark takes. */
 const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };

@@ -1,0 +1,122 @@
+// python3 scripts/check-ui.py --timeout 180 -- node dev/msgControlsInView.check.mjs [OUT_DIR]
+// Pointing at the middle of any message on screen shows its actions on screen, also when the
+// message's top is scrolled out of view: after a switch of channel, after closing a thread, after
+// scrolling up, as the chat scrolls under a still pointer, and in a thread. The pointer can go from
+// there to an action and press it. Runs in Chromium and WebKit, wide and with the narrow chat.
+import assert from 'node:assert/strict';
+import { chromium, webkit } from 'playwright-core';
+
+assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
+const ID = '01SEEDLOCAL';
+const out = process.argv[2];
+const words = (n) => 'The relay keeps what it was sent for a day, then lets it go. '.repeat(n);
+const now = Date.now();
+const posted = (id, min, text) => ({ type: 'posted', id, at: now - min * 60_000, file: `${id}.md`, text });
+const events = [
+  ...Array.from({ length: 40 }, (_, i) => posted(`q${i}`, 300 - i, `Post ${i}. ${words(1 + (i % 5) * 2)}`)),
+  { type: 'sent', id: 'ask', at: now - 90 * 60_000, to: ID, label: 'Concierge', text: 'Can we ship it?' },
+  { type: 'reply', id: 'ask', at: now - 89 * 60_000, file: 'ask.md', seq: null, is_final: true, text: `Yes. ${words(60)}` },
+  // Taller than the chat, so at the end its top is always out of view.
+  posted('tall', 60, Array.from({ length: 14 }, (_, i) => `Part ${i}. ${words(4)}`).join('\n\n')),
+];
+const failed = [];
+
+/** In the page: each message with enough in view to point at, and the middle of that part. */
+const onScreen = (list) => {
+  const v = list.getBoundingClientRect();
+  return [...list.querySelectorAll('.msg[data-msg]')].map((m) => {
+    const r = m.getBoundingClientRect(), top = Math.max(r.top, v.top), bottom = Math.min(r.bottom, v.bottom);
+    return { key: m.dataset.msg, x: r.x + r.width / 2, y: (top + bottom) / 2, seen: bottom - top, cut: r.top < v.top };
+  }).filter((m) => m.seen >= 60);
+};
+/** In the page: whether a message's actions show, and are inside the list's view. */
+const shows = (list, key) => {
+  const tools = list.querySelector(`[data-msg="${key}"] > .who > .who-tools`);
+  const v = list.getBoundingClientRect(), r = tools.getBoundingClientRect();
+  const lit = [...tools.querySelectorAll(':scope > button, :scope > details > summary')].every((c) => getComputedStyle(c).opacity === '1');
+  return { lit, inView: r.top >= v.top && r.bottom <= v.bottom && r.left >= v.left && r.right <= v.right, top: Math.round(r.top - v.top) };
+};
+
+async function run(engine, width) {
+  const browser = await engine.launch({ headless: true });
+  const name = `${engine.name()} ${width}`;
+  try {
+    const page = await browser.newPage({ viewport: { width, height: 860 } });
+    page.setDefaultTimeout(15_000);
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.addInitScript(([key, events]) => localStorage.setItem(key, JSON.stringify(events)), [`yoke-mock-thread-${ID}`, events]);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none&demochannels`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    const chat = page.locator('main .thread');
+    await chat.locator('[data-msg="tall#0"]').waitFor();
+    assert.equal(await page.locator('main.chat.narrow').count(), width < 1000 ? 1 : 0, `${name}: the narrow chat`);
+
+    /** `messages` of the list, each pointed at from outside the list. */
+    const pointAt = async (list, when) => {
+      await page.waitForTimeout(500);
+      const messages = await list.evaluate(onScreen);
+      assert.ok(messages.some((m) => m.cut), `${name}, ${when}: a message has its top out of view (${JSON.stringify(messages)})`);
+      for (const m of messages) {
+        await page.mouse.move(m.x, m.y);
+        await page.waitForTimeout(250);
+        const r = await list.evaluate(shows, m.key).catch((e) => e.message);
+        if (!r.lit || !r.inView) failed.push(`${name}, ${when}: ${m.key}${m.cut ? ', its top out of view' : ''}: ${JSON.stringify(r)}`);
+      }
+    };
+    /** Wheel up `px`, and on until a message's top is out of view, wherever this machine's font puts it. */
+    const wheelUp = async (px) => {
+      const at = await chat.boundingBox();
+      await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+      for (let up = 0; up < px + 600; up += 60) {
+        if (up >= px) {
+          await page.waitForTimeout(400);
+          if ((await chat.evaluate(onScreen)).some((m) => m.cut)) return;
+        }
+        await page.mouse.wheel(0, -60);
+        await page.waitForTimeout(16);
+      }
+    };
+    const channel = (id) => page.locator(`[data-channel="${id}"]`).first().click();
+
+    await channel('c-launch');
+    await chat.locator('[data-msg="01MSGLAUNCH1"]').waitFor();
+    await channel('general');
+    await pointAt(chat, 'after a switch of channel');
+    if (out) await page.screenshot({ path: `${out}/${engine.name()}-${width}${process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : ''}.png` });
+
+    // The pointer goes from the message to an action there, and presses it.
+    const copy = await chat.locator('[data-msg="tall#0"] > .who > .who-tools > .copy').boundingBox();
+    const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('.copy')?.closest('[data-msg]')?.dataset.msg ?? null, [copy.x + copy.width / 2, copy.y + copy.height / 2]);
+    if (hit !== 'tall#0') failed.push(`${name}: Copy of the tall message can't be pressed (${hit})`);
+
+    // The chat scrolls under a still pointer, up and down again.
+    for (const px of [-60, 60]) {
+      for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, px); await page.waitForTimeout(16); }
+      await page.waitForTimeout(500);
+      const r = await chat.evaluate(shows, 'tall#0');
+      if (!r.lit || !r.inView) failed.push(`${name}, scrolled ${px < 0 ? 'up' : 'down'} under a still pointer: ${JSON.stringify(r)}`);
+    }
+
+    await chat.evaluate((t) => { t.scrollTop -= t.querySelector('[data-msg="tall#0"]').getBoundingClientRect().height; });
+    await page.waitForTimeout(500);
+    await wheelUp(60);
+    // Pressed in the page: a click from outside scrolls the chat to it first.
+    await chat.locator('.thread-bar').first().evaluate((bar) => bar.click());
+    const thread = page.locator('.thread-panel .thread-list');
+    await thread.locator('[data-msg="ask#0"]').waitFor();
+    await thread.evaluate((t) => { t.scrollTop = t.scrollHeight; });
+    await pointAt(thread, 'in a thread');
+    await page.locator('.composer-wrap .vc-text').first().press('Escape');
+    await page.locator('.thread-panel').waitFor({ state: 'detached' });
+    await page.mouse.move(4, 4);
+    await pointAt(chat, 'after closing a thread');
+
+    await wheelUp(480);
+    await pointAt(chat, 'after scrolling up');
+    assert.deepEqual(errors, [], `${name}: no page errors`);
+  } finally { await browser.close(); }
+}
+await Promise.all([chromium, webkit].flatMap((engine) => [1440, 800].map((width) => run(engine, width))));
+assert.equal(failed.length, 0, `${failed.length} times a message's actions didn't show on screen:\n${failed.join('\n')}`);
+console.log('ok');
