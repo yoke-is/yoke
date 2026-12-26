@@ -63,7 +63,7 @@ it("in an agent's message, reads a bare number after another repository's name a
   expect(prs("Review #955")).toEqual([[null, 955, true]]);
 });
 
-it("leaves a chat message's reply for the message link, even beside a PR", () => {
-  const text = "PR #7 from msg-01M9R1DFEHMFYJGSZP7BT3DPGM#1";
-  expect(prReferences(text).map((r) => [r.kind, r.text])).toEqual([["pr", "PR #7"], ["text", " from msg-01M9R1DFEHMFYJGSZP7BT3DPGM#1"]]);
+it.each(["", "s-"])("leaves a chat message's reply for the message link, even beside a PR (%s)", (from) => {
+  const cited = `msg-${from}01M9R1DFEHMFYJGSZP7BT3DPGM#1`;
+  expect(prReferences(`PR #7 from ${cited}`).map((r) => [r.kind, r.text])).toEqual([["pr", "PR #7"], ["text", ` from ${cited}`]]);
 });

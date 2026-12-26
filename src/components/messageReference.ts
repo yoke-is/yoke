@@ -13,10 +13,11 @@ export function messagePill(key: string, show: (key: string) => void): HTMLButto
   return pill;
 }
 
-/** Decorate explicit Yoke message citations, each a message's id or its reply's `id#n`;
+/** Decorate explicit Yoke message citations, each a message's id or its reply's `id#n`
+ *  (`s-` starts the id of one read from the project's server);
  *  other text keeps its caller's bead/code rendering. */
 export function messageReferences(text: string, show: (id: string) => void, decorate: (text: string) => (Node | string)[] = (t) => [t]): (Node | string)[] {
-  const refs = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25}(?:#\d+)?)(?![\w-])/g;
+  const refs = /(?<![\w./:-])(?:Yoke msg |msg-)((?:s-)?[0-7][0-9A-HJKMNP-TV-Z]{25}(?:#\d+)?)(?![\w-])/g;
   const parts: (Node | string)[] = [];
   let at = 0;
   for (const match of text.matchAll(refs)) {

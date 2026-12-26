@@ -64,3 +64,10 @@ it("reads a citation the caller left in several text nodes", () => {
   root.querySelector<HTMLButtonElement>(".msg-pill")!.click();
   expect(show).toHaveBeenCalledWith("01M9R1DFEHMFYJGSZP7BT3DPGM#0");
 });
+
+it("opens a message read from the project's server", () => {
+  const show = vi.fn();
+  const [, pill] = messageReferences("From Andi, msg-s-01M9R1DFEHMFYJGSZP7BT3DPGM#1", show);
+  (pill as HTMLButtonElement).click();
+  expect(show).toHaveBeenCalledWith("s-01M9R1DFEHMFYJGSZP7BT3DPGM#1");
+});
