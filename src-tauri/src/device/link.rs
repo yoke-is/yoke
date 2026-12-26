@@ -1,5 +1,6 @@
 //! Link a device (docs/superpowers/specs/2026-12-16-device-sealed-room-key-design.md, K3): a
-//! member's old Mac hands a new Mac of the same person every room key it holds, with no host.
+//! member's old Mac hands a new Mac of the same person every announced room key it holds, with
+//! no host.
 //!
 //! Both Macs first run the code exchange ([`super::code`]) and the person confirms that the
 //! codes match. Then, for each room where the person is an invited member (never one the old Mac
@@ -36,6 +37,12 @@ pub enum LinkRefusal {
     Hosted,
     /// The keys aren't the ones the person's code covered.
     NotCompared,
+    /// The room's member isn't the person the exchange was for: a Mac keeps the rooms of each
+    /// account that joined some on it.
+    OtherPerson,
+    /// The new Mac is revoked in this chain, or being revoked: it would get back the keys made
+    /// to keep it out.
+    Revoked,
     /// Not signed by the old Mac's key the code covered.
     BadSignature,
     /// The old Mac isn't a device its member's chain trusts, by the host's countersignatures.
@@ -122,11 +129,17 @@ impl HandOver {
             return Err(LinkRefusal::NotCompared);
         }
         let (view, keys) = (room.view, room.keys);
+        if to.context != context(&view.member) {
+            return Err(LinkRefusal::OtherPerson);
+        }
         if view.room != keys.room || view.member != keys.member || view.host != keys.host {
             return Err(LinkRefusal::BadChain);
         }
         if view.accepted(&me.id()).is_none() {
             return Err(LinkRefusal::NotTrusted);
+        }
+        if view.refuses(&to.new.id()) {
+            return Err(LinkRefusal::Revoked);
         }
         let held = keys.announced_keys();
         if held.is_empty() {
@@ -169,7 +182,8 @@ impl HandOver {
         })
     }
 
-    /// Every room the old Mac can hand over, each by its room id: each one it hosts is left out.
+    /// Every room the old Mac can hand over, each by its room id: each one it hosts, or that
+    /// another account joined on it, is left out.
     pub fn all<'a>(
         me: &DeviceKey,
         to: &Compared,
@@ -179,18 +193,23 @@ impl HandOver {
     ) -> Vec<(String, Result<HandOver, LinkRefusal>)> {
         rooms
             .into_iter()
-            .filter(|r| !r.hosted)
+            .filter(|r| !r.hosted && to.context == context(&r.view.member))
             .map(|r| (r.view.room.clone(), HandOver::make(me, to, r, name, now)))
             .collect()
     }
 
     /// The new Mac opens a hand-over: only one signed by the key its confirmed code covered, for
-    /// this Mac, whose chain, announcements and rows all check out.
+    /// this Mac, whose chain, announcements and rows all check out. What it gives is built from
+    /// the hand-over alone: a caller that already holds this room's chain id and host key keeps
+    /// them, and takes no hand-over that names others (K2a).
     pub fn open(&self, me: &DeviceKey, compared: &Compared) -> Result<Opened, LinkRefusal> {
         let b = &self.body;
         let ours = b.code == compared.code && b.new == compared.new && b.old == compared.other;
         if compared.new != me.public() || !ours {
             return Err(LinkRefusal::NotCompared);
+        }
+        if compared.context != context(&b.member) {
+            return Err(LinkRefusal::OtherPerson);
         }
         if !compared.other.verify(HAND_OVER, &bytes(b), &self.sig) {
             return Err(LinkRefusal::BadSignature);
@@ -202,6 +221,9 @@ impl HandOver {
         let old = compared.other.id();
         if view.accepted(&old) != Some(&compared.other) {
             return Err(LinkRefusal::NotTrusted);
+        }
+        if view.refuses(&me.id()) {
+            return Err(LinkRefusal::Revoked);
         }
         let mut keys = DeviceKeys::new(&b.room, &b.member, &b.host);
         for a in &b.announcements {
@@ -245,7 +267,8 @@ pub struct Linked {
     pub changed: Changed<Accepted>,
     /// The host's own row for the new Mac, of the current epoch. Empty while the change waits for
     /// the Keychain or the statement is held: the caller asks [`HostChains::rows_for_new`] for
-    /// each device a later release adds. An error if the Keychain couldn't be read for it.
+    /// each device a later release adds, as it does for a Mac that waited from before when this
+    /// change released it too. An error if the Keychain couldn't be read for it.
     pub rows: Result<Rows, Halt>,
 }
 

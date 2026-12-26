@@ -68,7 +68,7 @@ try {
   await page.goto(guest);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('main.chat').waitFor();
-  await assertTargets(page, 'chat', ['.app-bar .modes button', '.app-bar .stop-act', '.sub-seg button', 'main.chat dd button.link']);
+  await assertTargets(page, 'chat', ['.app-bar .modes button', '.sub-seg button', 'main.chat dd button.link']);
   await page.screenshot({ path: `${out}/chat.png` });
   await page.getByRole('button', { name: 'Agents', exact: true }).tap();
   await assertTargets(page, 'agents', ['.agent .caret.agent-pill']);

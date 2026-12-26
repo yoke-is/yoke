@@ -130,6 +130,22 @@ fn script(target: &Target, body: &str) -> String {
 fn with_kitchen(kitchen: &str, script: &str) -> String {
     format!("yoke_kitchen={}\n{script}", sh_quote(kitchen))
 }
+/// Writes the idle check and backlog drain (`keep_busy`) to the worker and adds them to its swarm
+/// `engine`, so an idle agent there gets work while the board has some. False when that didn't
+/// work.
+fn keep_busy(remote: &impl Remote, target: &Target, engine: &str) -> bool {
+    let line =
+        crate::keep_busy::keep_line(&target.folder, crate::bridge::CHIEF_OF_STAFF, Some(engine));
+    // The checks run later in shells of their own, so install keeps the kitchen's path for them.
+    let body = format!(
+        "YOKE_KITCHEN=\"${{yoke_kitchen-}}\"\n{}{line} </dev/null",
+        crate::keep_busy::install()
+    );
+    remote
+        .run(&script(target, &body), Duration::from_secs(60))
+        .is_ok_and(|out| out.success())
+}
+
 #[cfg(test)]
 fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
     inspect_with(remote, target, &|_| false)
@@ -1782,6 +1798,9 @@ pub fn act(
                 new_engine.armed = false;
                 check.phase = "running";
                 check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
+                if !keep_busy(&remote, &target, &engine.id) {
+                    check.detail.push_str(" Its idle check and backlog drain couldn't be added: press Start again to add them.");
+                }
                 check.project = Some(project.id);
                 Ok(check)
             })();
@@ -3825,7 +3844,7 @@ printf '%s\n' "$!" > "$1/helper""#,
         let log = dir.path().join("worker.actions");
         let status=serde_json::json!({"kitchen_id":"i1","agents":[{"name":cook,"role":"eng","state":"idle","backend":"codex"}]}).to_string();
         let kitchens=serde_json::json!({"kitchens":[{"id":"i1","name":"chef","cwd":target.folder,"running":true}]}).to_string();
-        let body=format!("#!/bin/sh\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) printf '%s\\n' {kitchens} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nesac\n",log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status),kitchens=sh_quote(&kitchens));
+        let body=format!("#!/bin/sh\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) printf '%s\\n' {kitchens} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nschedule) [ \"$2\" = ls ] && echo '[]'; printf '%s\\n' \"$*\" >> {log}.schedules ;;\nesac\n",log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status),kitchens=sh_quote(&kitchens));
         std::fs::write(dir.path().join("kitchen"), body).unwrap();
         let bin = dir.path().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -3848,6 +3867,28 @@ printf '%s\n' "$!" > "$1/helper""#,
         .unwrap();
         assert_eq!(check.phase, "running");
         assert!(marker.exists());
+        // The new worker's swarm gets the idle check and backlog drain.
+        assert!(
+            !check.detail.contains("couldn't be added"),
+            "{}",
+            check.detail
+        );
+        let schedules = std::fs::read_to_string(format!("{}.schedules", log.display())).unwrap();
+        let adds: Vec<&str> = schedules
+            .lines()
+            .filter(|l| l.starts_with("schedule add"))
+            .collect();
+        assert_eq!(adds.len(), 2, "{schedules}");
+        // Each runs its script, written to the worker, in the swarm it was added to.
+        let home = dir.path().display();
+        assert_eq!(
+            adds,
+            [
+                format!("schedule add idle-check --every 5m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/idle-check.sh\" i1", target.folder),
+                format!("schedule add backlog-drain --every 30m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/backlog-drain.sh\" i1", target.folder),
+            ]
+        );
+        assert!(dir.path().join(".yoke/keep-busy/idle-check.sh").exists());
         let status_text = std::fs::read_to_string(dir.path().join("kitchen")).unwrap();
         let held = status_text.replace(
             "\"state\":\"idle\"",
@@ -4907,7 +4948,7 @@ echo wrong-kitchen >> {}
                 "Made",
                 "/Users/test/made",
                 KitchenRef {
-                    host: "local".into(),
+                    host: "worker.local".into(),
                     name: "k".into(),
                 },
             )
@@ -4941,6 +4982,9 @@ echo wrong-kitchen >> {}
         assert!(b.store().get_project(&made.id).is_err());
         assert_forgotten(b, &made.id);
         assert_kept(b, &mine.id, false);
+        // It is on the worker's Mac, which Deploy can't publish from, so no preview of it waits
+        // to be taken down.
+        assert!(b.store().pending_preview_cleanup().unwrap().is_empty());
 
         let held = b
             .store()
@@ -4948,7 +4992,7 @@ echo wrong-kitchen >> {}
                 "Held",
                 "/Users/test/held",
                 KitchenRef {
-                    host: "local".into(),
+                    host: "worker.local".into(),
                     name: "k".into(),
                 },
             )

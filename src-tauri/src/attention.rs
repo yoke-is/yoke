@@ -69,6 +69,8 @@ struct Open {
     message: Option<String>,
     /// The task the banner is about, whose chat to open.
     task: Option<String>,
+    /// Open the Inbox instead: the banner is about something waiting there.
+    inbox: bool,
 }
 
 /// The dock badge: a count, or none to clear it.
@@ -82,7 +84,7 @@ pub async fn set_badge<R: Runtime>(app: AppHandle<R>, count: Option<i64>) -> Res
 }
 
 /// A banner for `thread`. A click brings Yoke forward and asks the window to open the thread,
-/// and `message` in it when given, or the chat of `task`.
+/// and `message` in it when given, or the chat of `task`, or the Inbox with `inbox`.
 #[tauri::command]
 pub async fn notify<R: Runtime>(
     app: AppHandle<R>,
@@ -91,6 +93,7 @@ pub async fn notify<R: Runtime>(
     body: String,
     message: Option<String>,
     task: Option<String>,
+    inbox: Option<bool>,
 ) {
     let identifier = banner_app(&app.config().identifier, tauri::is_dev()).map(str::to_owned);
     // one-shot: shows one notification
@@ -109,6 +112,7 @@ pub async fn notify<R: Runtime>(
                     thread,
                     message,
                     task,
+                    inbox: inbox.unwrap_or(false),
                 },
             );
         }

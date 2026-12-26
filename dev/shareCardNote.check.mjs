@@ -49,7 +49,7 @@ try {
   if (out) await dialog.screenshot({ path: `${out}/share-dialog-card-note.png` });
 
   const calls = await page.evaluate(() => window.createCalls);
-  assert.equal(calls.length, 1);
+  assert.deepEqual(calls.map(c => !!c.address), [true, false], 'the address first, then the item');
   assert.equal(calls[0].target.kind, 'message');
   assert.ok(calls[0].author, 'the sender as the chat names them');
   assert.equal(calls[0].text, 'Ship the release notes before the demo.');

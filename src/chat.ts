@@ -31,6 +31,10 @@ import { decodeReply } from "./replyLogic";
 import { channelName, currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
 
+/** A message on its way, as the chat shows it until the thread has it. `id` is the id it is sent
+ *  under, or its group's when it goes to several agents. */
+export interface Sending { id: string; at: number; text: string; context?: string; channel: string }
+
 export const chat = {
   /** Each project's thread. A change always sets a new array, never edits one in place:
    *  the chat keeps drawn turns while the array is the same (chatView.ts). */
@@ -41,6 +45,8 @@ export const chat = {
   /** Why a project's agent activity couldn't be read, until a read works, by project id. */
   activityError: new Map<string, string>(),
   sendError: new Map<string, string>(),
+  /** The host's messages on their way: pressed Send, and not yet taken by the agent's swarm. */
+  sending: new Map<string, Sending[]>(),
   bots: NO_BOTS as BotSettings,
   /** Bot exchanges still listening for replies, by message id. */
   live: new Set<string>(),
@@ -372,10 +378,14 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
   const reply = decodeReply(context);
   let answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now());
   const only = limitedChannel(p.id, saidIn(p, inChannel));
+  // Where the Concierge is, it answers what follows a researcher's words, a chosen Reply too.
+  if (!only && projectCooks(p).some((c) => c.researcher && c.name === answering)) answering = undefined;
   // A chosen Reply to what the Concierge or an agent said goes to them, or is refused; never to another agent.
   const toThem = !!reply && !reply.source.startsWith("message|");
   if (only && !toThem) answering = channelAgent(only.agents, projectCooks(p), answering)?.name;
-  const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups, answering);
+  // Where the Concierge isn't, a researcher is spoken to like any other agent.
+  const cooks = only ? (q: Project) => projectCooks(q).map(({ name, label }) => ({ name, label })) : projectCooks;
+  const targets = routes(recipientText, p, ownProjects(), chat.bots, cooks, groups, answering);
   if (!isBotRoute(targets)) return targets;
   // Plow keeps its leading-alias rule on the actual outgoing message, including attached text, so
   // that message decides between the bot and the swarm.
@@ -811,22 +821,50 @@ function withoutFrontDesks<T extends Target>(targets: T[]): T[] {
   return targets.filter(t => t.kind !== "cook" || !kitchens.has(t.project) || agents.frontDesks[t.project] !== t.cook);
 }
 
+/** Shows the host's message in the chat now: handing it to an agent's swarm can take many seconds.
+ *  Returns what takes it away again, once the thread has it or it didn't go. */
+function showSending(p: Project, m: Sending): () => void {
+  if (isGuestIn(p.id)) return () => {};
+  chat.sending.set(p.id, [...(chat.sending.get(p.id) ?? []), m]);
+  try {
+    render();
+  } catch (e) {
+    // The message still goes: only showing it early failed.
+    console.error("message box redraw before a send", e);
+  }
+  return () => {
+    const left = (chat.sending.get(p.id) ?? []).filter((x) => x !== m);
+    if (left.length) chat.sending.set(p.id, left);
+    else chat.sending.delete(p.id);
+  };
+}
+
+/** `p`'s messages still on their way: a poll can bring one into the thread before its send answers. */
+export function stillSending(p: Project): Sending[] {
+  const sending = chat.sending.get(p.id) ?? [];
+  if (!sending.length) return sending;
+  const latest = (chat.threads.get(p.id) ?? []).slice(-200);
+  return sending.filter((m) => !latest.some((e) => e.type === "sent" && (e.id === m.id || e.group_id === m.id)));
+}
+
 async function sendGroup(p: Project, recipients: SwarmTarget[], text: string, context: string | undefined, sketches: string[], inChannel: SaidIn): Promise<boolean> {
   chat.sendError.delete(p.id);
   const channel = channelFor(p, inChannel);
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const taken = showSending(p, { id: groupId, at: Date.now(), text, context, channel: channel ?? GENERAL });
   const message = await withSavedKeys(p, text);
   const failures: string[] = [];
   // Record the sends in mention order. Each has its own ticket and awaits its own reply.
   for (const recipient of recipients) {
     const cook = recipient.kind === "cook" ? recipient.cook : undefined;
     try {
-      await deliver(p, recipient.project, message, { context, cook, groupId, sketches, channel });
+      await deliver(p, recipient.project, message, { context, cook, groupId, sketches, channel, taken });
     } catch (error) {
       const reason = (error as UiError | null)?.message;
       failures.push(`Couldn't send to ${recipient.label}${reason ? `: ${reason}` : "."}`);
     }
   }
+  taken();
   if (failures.length) {
     chat.sendError.set(p.id, failures.join("\n"));
     render();
@@ -848,8 +886,8 @@ function channelFor(p: Project, inChannel: SaidIn): string | undefined {
   return c;
 }
 
-async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[]; unwatched?: boolean; channel?: string; message?: string }) {
-  const { context, cook, steer, groupId, sketches, unwatched, channel, message } = options;
+async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[]; unwatched?: boolean; channel?: string; message?: string; taken?: () => void }) {
+  const { context, cook, steer, groupId, sketches, unwatched, channel, message, taken } = options;
   const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}), ...(groupId ? { groupId } : {}), ...(sketches?.length ? { sketches } : {}), ...(unwatched ? { unwatched } : {}), ...(channel ? { channel } : {}), ...(message ? { message } : {}) });
   if (e && channel) placeSent(p.id, e.id, channel);
   // A guest's message waits in the room's outbox until the host has it.
@@ -861,6 +899,8 @@ async function deliver(p: Project, to: string, text: string, options: { context?
     const joined = await call<GuestView | null>("guest_view");
     if (joined?.room === p.id && state.joined?.room === p.id) state.joined = joined;
   }
+  // Before the redraw, so the message is never shown twice.
+  taken?.();
   render();
   if (to !== p.id) refreshProject(to);
 }
@@ -875,10 +915,13 @@ export function sendToLead(p: Project, text: string, context?: string, channel: 
 async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = [], unwatched = false, inChannel: SaidIn = true, message?: string): Promise<boolean> {
   chat.sendError.delete(p.id);
   const channel = channelFor(p, inChannel);
+  // Without an id of its own, the thread's copy couldn't be told from this one.
+  const taken = message ? showSending(p, { id: message, at: Date.now(), text, context, channel: channel ?? GENERAL }) : undefined;
   try {
-    await deliver(p, to, await withSavedKeys(p, text), { context, cook, steer, sketches, unwatched, channel, message });
+    await deliver(p, to, await withSavedKeys(p, text), { context, cook, steer, sketches, unwatched, channel, message, taken });
     return true;
   } catch (e) {
+    taken?.();
     chat.sendError.set(p.id, (e as UiError).message);
     render();
     return false;

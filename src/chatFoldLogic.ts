@@ -5,9 +5,9 @@ import { isUrgent, needsAnswer, stripMarkers, type ReplyPart } from "./thread";
 export type FoldPiece = { kind: "reply"; at: number } | { kind: "fold"; at: number[] };
 
 /** Words that can mean a progress update asks something of a person, waits on someone, or reports
- *  being stuck or failing. When in doubt the update stays in view, so these are broad: word stems,
- *  either apostrophe, and the ways an ask is put without a question mark. */
-const ATTENTION = /\b(block\w*|unblock\w*|stuck|approv\w*|need\w*|wait\w* (on|for)|permission\w*|decid\w*|decision\w*|sign[ -]?in|log[ -]?in|password\w*|can[\u0027\u2019]?t|cannot|couldn[\u0027\u2019]?t|won[\u0027\u2019]?t|unable|fail\w*|error\w*|crash\w*|broke\w*|please|confirm\w*|let me know|(could|can|would|will) you|whether|urgent)\b/i;
+ *  being stuck or failing, or warns of something. When in doubt the update stays in view, so these
+ *  are broad: word stems, either apostrophe, and the ways an ask is put without a question mark. */
+const ATTENTION = /\b(block\w*|unblock\w*|stuck|approv\w*|need\w*|wait\w* (on|for)|permission\w*|decid\w*|decision\w*|sign[ -]?in|log[ -]?in|password\w*|can[\u0027\u2019]?t|cannot|couldn[\u0027\u2019]?t|won[\u0027\u2019]?t|unable|fail\w*|error\w*|crash\w*|broke\w*|please|confirm\w*|let me know|(could|can|would|will) you|whether|urgent|must|should|warn\w*|careful|risk\w*|authori[sz]\w*|choose|pick|reply|paus\w*|expir\w*|den(y|ies|ied|ying)|do not|don[\u0027\u2019]?t|cost\w*|turn on)\b/i;
 
 /** Yoke's line that a reply went out unreviewed (`src-tauri/src/chat/review_queue.rs`), and nothing
  *  more. Other quiet or review lines can say something the person must see, such as an objection. */

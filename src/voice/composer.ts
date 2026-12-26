@@ -7,6 +7,7 @@
 //
 // In a build without the `voice` feature the voice modes are disabled and it is a plain composer.
 import "./voice.css";
+import { DRAFT_REPLACED } from "./draftReplaced";
 import { replyAudioNotice } from "../components/replyAudioNotice";
 import { createElement as createIcon, Volume2, VolumeX } from "lucide";
 import { onStop } from "../stopSignal";
@@ -243,6 +244,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       text.value = draft;
       text.setSelectionRange(draft.length, draft.length);
       autosize();
+      // No input event comes with it: this tells whoever reads the box's words that they changed.
+      text.dispatchEvent(new Event(DRAFT_REPLACED));
     },
   });
   // Everything stopped: voice turns off, so the mic closes and a countdown doesn't send. The

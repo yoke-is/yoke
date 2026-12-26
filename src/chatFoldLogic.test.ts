@@ -33,6 +33,33 @@ describe("routine", () => {
       expect(routine(progress(text)), text).toBe(false);
   });
 
+  for (const text of [
+    "Warning: this will cost about $40 a month.",
+    "You must restart Yoke.",
+    "Authorize Yoke in the browser window I opened.",
+    "Choose A or B and I\u2019ll carry on.",
+    "Reply yes to go ahead.",
+    "The key has expired.",
+    "You should back up the folder first.",
+    "Be careful with the old link.",
+    "Changing the domain risks losing mail.",
+    "Pick a plan and I\u2019ll set it up.",
+    "Billing is paused.",
+    "Access was denied.",
+    "Turn on notifications in Settings.",
+    "The trial is expiring.",
+    "Billing will pause on Friday.",
+    "The server denies my key.",
+    "Do not delete the old folder.",
+    "Don\u2019t close the window while it syncs.",
+    "This will cost $40 a month.",
+    "It\u2019ll cost $40 a month.",
+    "The server is denying my key.",
+  ])
+    it(`never folds a warning or an ask in plain words: ${text}`, () => {
+      expect(routine(progress(text))).toBe(false);
+    });
+
   it("never folds a line Yoke marked for the person", () => {
     expect(routine(progress("<!-- yoke:needs-answer -->\nPick one."))).toBe(false);
     expect(routine(progress("<!-- yoke:urgent -->\nThe site is down."))).toBe(false);

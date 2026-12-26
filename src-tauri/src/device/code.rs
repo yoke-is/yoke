@@ -111,6 +111,8 @@ fn code(
 /// signed by `other.sign` (for the new device) or name `new` (for the other side).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Compared {
+    /// What the exchange was for, as both sides named it: the code covers it too.
+    pub context: String,
     pub code: String,
     pub new: DevicePublic,
     pub other: DevicePublic,
@@ -157,6 +159,7 @@ impl Newcomer {
             nonce: B64.encode(self.nonce),
         };
         let compared = Compared {
+            context: self.context,
             code,
             new: self.keys,
             other: answer.keys.clone(),
@@ -231,6 +234,7 @@ impl Answerer {
         Ok(Shown {
             subject: self.subject,
             compared: Compared {
+                context: self.context,
                 code,
                 new: reveal.keys.clone(),
                 other: self.keys,

@@ -114,6 +114,8 @@ export const itemSharePublisher = {
           return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
         };
         openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
+          addressLink: (visibility, hide, signal) =>
+            change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide, address: true }),
           createLink: (visibility, hide, signal) =>
             change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide }),
           // A message's link may be made again from its words, sealed for its new audience.
