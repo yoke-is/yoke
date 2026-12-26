@@ -102,6 +102,23 @@ pub struct Definitions {
     pub instructions: Option<String>,
 }
 
+/// Where agents start asking and what each level means: what everyone in a project can read.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Line {
+    /// Agents ask first at this level and above, and go ahead below it.
+    pub asks_at: Level,
+    /// Automatic deploys are off, so agents ask before every deployment, whatever its risk.
+    pub asks_to_deploy: bool,
+    pub low: String,
+    pub medium: String,
+    pub high: String,
+    pub very_high: String,
+}
+
+/// The most characters of a level's meaning in a [`Line`], which shares a room's frame with its
+/// tasks. The host's own can be eight times as long.
+const LINE_CHARS: usize = 1000;
+
 impl Default for Definitions {
     fn default() -> Self {
         Self {
@@ -115,7 +132,7 @@ impl Default for Definitions {
             low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.".into(),
             medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.".into(),
             high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.".into(),
-            very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.".into(),
+            very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as the owner with third parties.".into(),
         }
     }
 }
@@ -133,6 +150,24 @@ impl Definitions {
     pub fn action_threshold(&self) -> Level {
         self.ask_before_acting_at
             .unwrap_or(self.profile().action_threshold())
+    }
+    /// The lowest risk agents ask about before they act or merge.
+    fn asks_at(&self) -> Level {
+        self.ask_before_merging_at.min(self.action_threshold())
+    }
+    pub fn line(&self) -> Line {
+        let short = |text: &str| match text.trim().char_indices().nth(LINE_CHARS) {
+            Some((cut, _)) => format!("{}…", text.trim()[..cut].trim_end()),
+            None => text.trim().to_string(),
+        };
+        Line {
+            asks_at: self.asks_at(),
+            asks_to_deploy: !self.deploys_automatically(),
+            low: short(&self.low),
+            medium: short(&self.medium),
+            high: short(&self.high),
+            very_high: short(&self.very_high),
+        }
     }
     pub fn deploys_automatically(&self) -> bool {
         self.automatic_deploys
@@ -175,7 +210,7 @@ impl Definitions {
     /// threshold, and the only reasons left to ask; at a threshold of Low, ask before acting.
     pub fn default_instructions(&self) -> String {
         let name = self.profile().name();
-        let at = self.ask_before_merging_at.min(self.action_threshold());
+        let at = self.asks_at();
         if at == Level::Low {
             return format!("- Autonomy is {name}. Ask the owner before you change anything: read, research and propose freely, recommend one option, then wait for a go-ahead before acting or merging.\n");
         }
@@ -255,9 +290,15 @@ pub(crate) fn check_instructions(text: &str) -> io::Result<()> {
 pub fn load(dir: &Path) -> io::Result<Definitions> {
     match fs::read(dir.join("risk-levels.json")) {
         Ok(bytes) => {
-            let definitions: Definitions =
+            let mut definitions: Definitions =
                 serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             definitions.validate()?;
+            // Settings saves every meaning with any change, so a file can hold the first default,
+            // which named one person. Wording the host edited stays.
+            let default = Definitions::default().very_high;
+            if definitions.very_high == default.replace("as the owner with", "as DROdio with") {
+                definitions.very_high = default;
+            }
             Ok(definitions)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Definitions::default()),
@@ -357,6 +398,42 @@ pub fn save(dir: &Path, definitions: &Definitions) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_line_asks_where_the_agents_instructions_do_and_keeps_a_long_meaning_short() {
+        let at = |autonomy, merge, act| {
+            let d = Definitions {
+                autonomy,
+                ask_before_merging_at: merge,
+                ask_before_acting_at: act,
+                ..Definitions::default()
+            };
+            (d.line().asks_at, d.default_instructions())
+        };
+        // Merges ask at Medium though other actions don't until High: the lower one counts.
+        let (asks, told) = at(Some(Autonomy::Teammate), Level::Medium, None);
+        assert_eq!(asks, Level::Medium);
+        assert!(told.contains("below Medium risk"), "{told}");
+        let (asks, told) = at(Some(Autonomy::Yolo), Level::VeryHigh, Some(Level::High));
+        assert_eq!(asks, Level::High);
+        assert!(told.contains("below High risk"), "{told}");
+        assert_eq!(at(Some(Autonomy::Intern), Level::Low, None).0, Level::Low);
+        let long = Definitions {
+            low: format!(" {}", "é".repeat(LINE_CHARS + 1)),
+            medium: "é".repeat(LINE_CHARS),
+            ..Definitions::default()
+        };
+        assert_eq!(long.line().low, format!("{}…", "é".repeat(LINE_CHARS)));
+        assert_eq!(long.line().medium, long.medium);
+        assert_eq!(serde_json::json!(long.line())["asks_at"], "medium");
+        for on in [true, false] {
+            let d = Definitions {
+                automatic_deploys: Some(on),
+                ..Definitions::default()
+            };
+            assert_eq!(d.line().asks_to_deploy, !on);
+            assert_eq!(d.default_instructions().contains("a deployment"), !on);
+        }
+    }
     #[test]
     fn act_first_names_the_lower_threshold_and_deploys_when_they_still_ask() {
         // YOLO from a legacy Very high merge threshold: deploys stay off, so they still ask.
@@ -610,7 +687,29 @@ mod tests {
         );
         assert_eq!(d.medium, "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.");
         assert_eq!(d.high, "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.");
-        assert_eq!(d.very_high, "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.");
+        assert_eq!(d.very_high, "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as the owner with third parties.");
+    }
+
+    #[test]
+    fn a_saved_copy_of_the_first_default_names_the_owner_and_edited_wording_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.";
+        let mut saved = Definitions {
+            autonomy: Some(Autonomy::Senior),
+            very_high: first.into(),
+            ..Definitions::default()
+        };
+        save(dir.path(), &saved).unwrap();
+        let line = load(dir.path()).unwrap().line();
+        assert!(
+            line.very_high
+                .ends_with("acting as the owner with third parties."),
+            "{}",
+            line.very_high
+        );
+        saved.very_high = format!("{first} Also: pets.");
+        save(dir.path(), &saved).unwrap();
+        assert_eq!(load(dir.path()).unwrap().very_high, saved.very_high);
     }
 
     #[test]

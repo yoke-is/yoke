@@ -572,6 +572,7 @@ const GUEST_SAFE: &[&str] = &[
     "jobs_list",
     "jobs_set",
     "jobs_status",
+    "risk_line",
     "room_accountable",
     "room_memory",
     "room_task_changes",
@@ -4648,6 +4649,24 @@ async fn room_accountable(g: GuestState<'_>, id: String) -> R<Option<serde_json:
         return Ok(None);
     }
     from_room(g.with(&id, |r| r.accountable()))
+}
+
+/// Where a project's agents ask first and what each risk level means (`risk::Line`): this Mac's
+/// saved levels, or in a guest's room the host's. Null when they can't be read or weren't sent.
+#[tauri::command]
+async fn risk_line(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Option<serde_json::Value>> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        return from_room(g.with(&id, |r| r.risk_line()));
+    }
+    blocking(&b, move |b| {
+        let levels = risk::load(b.store().dir()).ok();
+        Ok(levels.map(|d| serde_json::json!(d.line())))
+    })
+    .await
 }
 
 /// Each change of who is Accountable for `bead`, oldest first, for the task's audit log.
@@ -10795,6 +10814,7 @@ pub fn run() {
             jobs_accept,
             room_task_changes,
             room_accountable,
+            risk_line,
             arci_lists,
             arci_list_set,
             accountable_history,
@@ -13500,6 +13520,7 @@ mod tests {
         assert!(guest_may("room_task_changes"));
         // Who is Accountable: read from the host's snapshot, changed by asking the host's app.
         assert!(guest_may("room_accountable"));
+        assert!(guest_may("risk_line"));
         assert!(guest_may("accountable_set"));
         assert!(!guest_may("accountable_list"));
     }

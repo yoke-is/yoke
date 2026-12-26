@@ -1451,6 +1451,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "jobs_status",
     "project_accountable",
     "project_accountable_set",
+    "risk_line",
     "room_accountable",
     "room_memory",
     "room_task_changes",

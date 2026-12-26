@@ -6,7 +6,6 @@
 import { callOwner } from "./role";
 import { roleName } from "./roleNames";
 import { blockedFor, noteBlockStarts } from "./blockedFor";
-import type { RiskSettings } from "./autonomyLogic";
 import { button, focusAgain, focusKeyed } from "./dom";
 import { browserGuest } from "./platform";
 import { ARCI, ARCI_HELP } from "./arciLogic";
@@ -20,7 +19,7 @@ import { markdownTable } from "./components/markdownTable";
 import { blockedDialog, type BlockedDetail, type BlockedDialog } from "./components/blockedDialog";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { watchEpicPillOverflow } from "./epicPillOverflow";
-import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
+import { readRiskLine, RISK_LEVELS, riskLineText, riskMeaning, riskOf, riskWords, type RiskLevel, type RiskLine } from "./riskLogic";
 import { prPill, prText, rereadPrPills } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
 import { readProjectAccountable } from "./projectAccountableLogic";
@@ -368,9 +367,8 @@ class Board {
   private fieldChanges = new Map<string, FieldChange[] | "failed">();
   /** Bead id → the latest history read asked for, so an older answer can't replace a newer one. */
   private changeReads = new Map<string, number>();
-  /** What each risk level means, as the host wrote it in Settings; read once, when a chip first shows. */
-  private riskMeanings: Partial<Record<RiskLevel["code"], string>> | null = null;
-  private riskMeaningsAsked = false;
+  /** Where agents ask first and what each risk level means; null until read, or when the host's can't be. */
+  private riskLine: RiskLine | null = null;
   private drawnMedia: TaskMedia[] = [];
   /** The discussion the open panel last drew, so a new line in the chat redraws it. */
   private drawnDiscussion = "";
@@ -531,6 +529,8 @@ class Board {
       this.landShared(beads);
       this.reopen(beads);
       this.onBeads(beads, read);
+      // The host can change their Autonomy or the levels' meanings while this board is open.
+      void this.loadRiskLine().then((changed) => changed && this.render());
       // The host's latest Accountable choices came with these tasks.
       if (this.room && this.detail) void this.loadRoomAccountable().then((changed) => changed && this.detail && this.render());
       // A guest may have changed who is Accountable since the host's open task was drawn.
@@ -2562,49 +2562,43 @@ class Board {
     return h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId)));
   }
 
+  /** A task still to do also says whether agents go ahead with it or ask first; an epic's tasks each say their own. */
   private riskPill(b: Bead): HTMLElement | null {
     const risk = riskOf(b, this.beads ?? []);
-    return risk ? this.riskChip(risk, isEpic(b)) : null;
+    const epic = isEpic(b);
+    return risk ? this.riskChip(risk, epic, this.riskLine && !epic && b.status !== "closed" ? riskWords(this.riskLine, risk) : null) : null;
   }
 
   /** A risk level as the same pill on a card, in the task panel and in the Filter row: its name. */
-  private riskChip(risk: RiskLevel, epic = false): HTMLElement {
-    this.askRiskMeanings();
-    // The name alone on screen; a screen reader hears that it's a risk. A plain span's
+  private riskChip(risk: RiskLevel, epic = false, words: string | null = null): HTMLElement {
+    const meaning = this.riskLine && riskMeaning(this.riskLine, risk).trim();
+    // On screen the pill never says it's a risk, so a screen reader is told. A plain span's
     // aria-label is dropped, so the pill takes the role an aria-label is read on.
-    const pill = h("span", { class: "risk-pill", "data-risk": risk.code, role: "img", "aria-label": `${risk.name} risk`, ...(epic ? { "data-risk-epic": "" } : {}) }, risk.name);
-    pill.title = this.riskTitle(pill);
-    return pill;
+    return h("span", {
+      class: "risk-pill", "data-risk": risk.code, role: "img", "aria-label": `${risk.name} risk${words ? `, ${words.toLowerCase()}` : ""}`,
+      title: `${risk.name} risk${meaning ? `: ${meaning}` : ""}${epic ? "\nThe highest among its rated open tasks." : ""}`,
+    }, words ? `${risk.name} · ${words}` : risk.name);
   }
 
-  private riskTitle(pill: HTMLElement): string {
-    const meaning = this.riskMeanings?.[pill.dataset.risk as RiskLevel["code"]];
-    return `${pill.textContent} risk${meaning ? `: ${meaning}` : ""}${pill.hasAttribute("data-risk-epic") ? "\nThe highest among its rated open tasks." : ""}`;
+  /** The ? beside a task's risk, and what it opens: where agents ask first and what each level means. */
+  private riskHelp(id: string): { button: HTMLElement; text: HTMLElement } | null {
+    const line = this.riskLine;
+    if (!line) return null;
+    const help = termHelp(`risk ${id}`, "a risk level", riskLineText(line, this.room ? "the project owner" : "you"));
+    help.text.classList.add("risk-levels");
+    help.text.append(...RISK_LEVELS.map((l) => h("span", {}, h("strong", {}, `${l.name} · ${riskWords(line, l)}`), ` ${riskMeaning(line, l)}`)));
+    return help;
   }
 
-  /** The host's own risk definitions, for the chips' tooltips. A guest's board has none to read. */
-  private askRiskMeanings() {
-    if (this.room || this.riskMeaningsAsked) return;
-    this.riskMeaningsAsked = true;
-    void this.call<{ risk_levels?: RiskSettings; risk_levels_error?: string | null }>("get_settings").then((d) => {
-      const levels = d?.risk_levels;
-      // Factory defaults stand in for saved definitions that couldn't be read: not the host's.
-      if (!levels || d.risk_levels_error) {
-        this.riskMeaningsAsked = false;
-        return;
-      }
-      const meanings: Partial<Record<RiskLevel["code"], string>> = {};
-      for (const { code } of RISK_LEVELS) {
-        const text = levels[code.replace("-", "_") as keyof RiskSettings];
-        if (typeof text === "string" && text.trim()) meanings[code] = text.trim();
-      }
-      this.riskMeanings = meanings;
-      // Only tooltips change: set them in place rather than redraw under someone's typing.
-      for (const pill of this.el.querySelectorAll<HTMLElement>(".risk-pill[data-risk]")) pill.title = this.riskTitle(pill);
-    }, () => {
-      // The chip still says its level; the next one drawn asks again.
-      this.riskMeaningsAsked = false;
-    });
+  /** The project's risk line now, as the host's Settings or the host's app has it; true when it changed. */
+  private async loadRiskLine(): Promise<boolean> {
+    // A read that fails says nothing about the line, so the one shown stays.
+    const sent = await this.call<unknown>("risk_line", { id: this.project.id }).catch(() => undefined);
+    if (sent === undefined || this.stopped) return false;
+    const line = readRiskLine(sent);
+    const changed = JSON.stringify(line) !== JSON.stringify(this.riskLine);
+    this.riskLine = line;
+    return changed;
   }
 
   /** The priority chiclet; on the host's board it opens the menu that changes it. */
@@ -2793,13 +2787,14 @@ class Board {
       lease = this.leaseSection(known);
       const labels = plainLabels(known);
       const risk = this.riskPill({ ...known, labels: b.labels });
+      const riskHelp = risk && this.riskHelp(b.id);
       // Agents on the task beside the one Responsible for it: nothing else on the card names them.
       const others = workers.filter((w) => w !== responsible);
       const size = sizeOf(b);
       // Shown only while the panel is too narrow for the header to carry them.
       const narrow = [this.pill(known), size ? h("span", { class: "size pill-size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null].filter((n) => n !== null);
       for (const n of narrow) n.classList.add("narrow-only");
-      const chips = [...(risk ? [risk] : []), ...others.map((w) => taskAgent(w)), ...labels.map((l) => this.labelChip(l))];
+      const chips = [...(risk ? [risk] : []), ...(riskHelp ? [riskHelp.button] : []), ...others.map((w) => taskAgent(w)), ...labels.map((l) => this.labelChip(l))];
       // The box uses comments read on their own when they hold more than the copy drawn: none
       // when drawn from the list, or a saved copy older than the Board's latest comment read.
       const early = this.earlyComments(b.id);
@@ -2814,6 +2809,7 @@ class Board {
         b.description ? this.description(b.description) : null,
         waitsForPerson ? unblock : null,
         h("div", { class: `task-labels labels${chips.length ? "" : " narrow-only"}`, role: "group", "aria-label": "Risk, agents and labels" }, ...narrow, ...chips),
+        riskHelp?.text ?? null,
         this.peopleRows(assignee, byId, responsible),
         this.mediaSection(data),
         this.filesSection(known),

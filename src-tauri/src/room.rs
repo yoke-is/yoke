@@ -1075,6 +1075,11 @@ pub trait Sous {
     fn accountable(&self) -> Option<(String, BTreeMap<String, Entry>)> {
         None
     }
+    /// Where agents ask first and what the risk levels mean, sent with the beads; None when the
+    /// host's saved levels can't be read.
+    fn risks(&self) -> Option<crate::risk::Line> {
+        None
+    }
     /// The host's name as Yoke stores it, which Accountable picks are matched by. On the host's
     /// messages people see the one from `shared_host`.
     fn host_name(&self) -> String {
@@ -6623,20 +6628,21 @@ impl HostRoom {
 
     /// A `beads` or `agents` snapshot, if it changed since the last one sent.
     pub fn snapshot(&mut self, kind: &str, value: &serde_json::Value) -> Option<Frame> {
-        self.snapshot_with(kind, value, None, None)
+        self.snapshot_with(kind, value, None, None, None)
     }
 
     /// As `snapshot`; the beads carry `accountable`, the host's name and picks, when given:
     /// `{host, people, chosen, defaults}`, `people` being who may be Accountable by the host's
     /// record. `defaults` holds, for each task whose default turns on a chat message it cites,
     /// that default as the host's Mac works it out from `events`: a guest's copy of the chat may
-    /// lack the message or read its author differently.
+    /// lack the message or read its author differently. They carry `risks` too, when given.
     fn snapshot_with(
         &mut self,
         kind: &str,
         value: &serde_json::Value,
         accountable: Option<&(String, BTreeMap<String, Entry>)>,
         events: Option<&[Event]>,
+        risks: Option<&crate::risk::Line>,
     ) -> Option<Frame> {
         let fitted;
         let value = if kind == "beads" {
@@ -6692,7 +6698,9 @@ impl HostRoom {
             });
             let reserve = extra.as_ref().map_or(0, |a| a.to_string().len() + 20);
             let news = changes.to_string().len() + added_json.to_string().len() + 40;
-            let mut v = fit_beads_within(value, reserve + news);
+            let risks = risks.map(|line| serde_json::json!(line));
+            let levels = risks.as_ref().map_or(0, |r| r.to_string().len() + 20);
+            let mut v = fit_beads_within(value, reserve + news + levels);
             let kept = bead_ids(&v["beads"]);
             self.shared = Some(kept.clone());
             if !latest.is_empty() {
@@ -6708,6 +6716,9 @@ impl HostRoom {
                     }
                 }
                 v["accountable"] = a;
+            }
+            if let Some(risks) = risks {
+                v["risks"] = risks;
             }
             fitted = v;
             &fitted
@@ -6780,7 +6791,13 @@ impl HostRoom {
                     self.room.changes.note(&look, crate::chat::now_ms());
                 }
             }
-            out.extend(self.snapshot_with(kind, &v, g.accountable.as_ref(), g.events.as_deref()));
+            out.extend(self.snapshot_with(
+                kind,
+                &v,
+                g.accountable.as_ref(),
+                g.events.as_deref(),
+                g.risks.as_ref(),
+            ));
         }
         out
     }
@@ -6809,6 +6826,7 @@ pub struct Gathered {
     snapshots: Vec<(&'static str, serde_json::Value)>,
     picks: Option<Picks>,
     accountable: Option<(String, BTreeMap<String, Entry>)>,
+    risks: Option<crate::risk::Line>,
     /// What the comments of the tasks `due` named cite, for those tried (`Look::asks`).
     asks: BTreeMap<String, Option<Vec<String>>>,
 }
@@ -6862,6 +6880,7 @@ pub fn gather(
     let mut snaps = Vec::new();
     let mut picks = None;
     let mut accountable = None;
+    let mut risks = None;
     let mut asks = BTreeMap::new();
     if snapshots {
         if let Some(registry) = sous.registry() {
@@ -6885,6 +6904,7 @@ pub fn gather(
         // is then always among those told.
         picks = sous.picks();
         accountable = sous.accountable();
+        risks = sous.risks();
         let ids = beads.as_ref().map(bead_ids).unwrap_or_default();
         let agents = sous.agents(&ids);
         for (kind, v) in [("beads", beads), ("agents", agents)] {
@@ -6900,6 +6920,7 @@ pub fn gather(
         snapshots: snaps,
         picks,
         accountable,
+        risks,
         asks,
     }
 }
@@ -7192,6 +7213,12 @@ impl Sous for AppSous<'_> {
             .map_err(|e| eprintln!("yoke: room Accountable picks: {e}"))
             .ok()?;
         Some((self.host_name(), chosen))
+    }
+    fn risks(&self) -> Option<crate::risk::Line> {
+        crate::risk::load(self.bridge.store().dir())
+            .map_err(|e| eprintln!("yoke: the room's risk levels: {e}"))
+            .ok()
+            .map(|levels| levels.line())
     }
     fn host_name(&self) -> String {
         self.bridge.host_author().name
@@ -7955,6 +7982,8 @@ pub(crate) mod tests {
         pub picks: RefCell<Option<std::path::PathBuf>>,
         /// Set: the folder Accountable picks are kept in, for the host named "Dan".
         pub accountable: RefCell<Option<std::path::PathBuf>>,
+        /// Set: the host's risk levels.
+        pub risks: RefCell<Option<crate::risk::Definitions>>,
         /// Set: the folder the project's jobs are kept in.
         pub jobs: RefCell<Option<std::path::PathBuf>>,
         /// Each task's comments.
@@ -8036,6 +8065,9 @@ pub(crate) mod tests {
                 self.host_name(),
                 crate::accountable::saved(&dir, "P").unwrap(),
             ))
+        }
+        fn risks(&self) -> Option<crate::risk::Line> {
+            self.risks.borrow().as_ref().map(|levels| levels.line())
         }
         fn host_name(&self) -> String {
             self.host.borrow().clone().unwrap_or_else(|| "Dan".into())
@@ -13834,6 +13866,7 @@ pub(crate) mod tests {
             snapshots: Vec::new(),
             picks: None,
             accountable: None,
+            risks: None,
             asks: BTreeMap::new(),
         };
         g.shrink(0, give_up);
@@ -13857,6 +13890,7 @@ pub(crate) mod tests {
             snapshots: Vec::new(),
             picks: None,
             accountable: None,
+            risks: None,
             asks: BTreeMap::new(),
         };
         let mut shared = |g| h.apply(g).iter().filter(|f| f.kind == "event").count();

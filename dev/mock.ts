@@ -260,7 +260,7 @@
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
 import momentCatalog from "../src/memory/momentCatalog.json";
 import { availabilityMock } from "./mockAvailability";
-import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
+import { AUTONOMY_LEVELS, autonomyState, type RiskSettings } from "../src/autonomyLogic";
 import { rememberRemote } from "../src/remoteStatus";
 import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
@@ -465,6 +465,17 @@ function autonomyInstructions() {
   });
 }
 const REPLACEMENTS_KEY = "yoke-mock-replacements";
+/** The saved risk levels, or the ones a new install has. */
+function riskLevels(): RiskSettings {
+  return JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
+    ask_before_merging_at: "medium",
+    low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.",
+    medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
+    high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
+    very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as the owner with third parties.",
+  };
+}
+
 const replacements = () => JSON.parse(localStorage.getItem(REPLACEMENTS_KEY) ?? "[]");
 if (params.has("grok") && !localStorage.getItem(BOTS_KEY)) {
   localStorage.setItem(BOTS_KEY, JSON.stringify({ aliases: { grok: "cht_mockgrok" }, plow_home: null }));
@@ -2649,6 +2660,13 @@ mockIPC(async (cmd, args) => {
     case "room_task_changes":
       // The host's app checks these against its own Change, so the mock can't drop a field the app reads.
       return [...roomTaskChanges.slice(0, hostChanges), ...roomTaskAdded.slice(0, hostAdded)];
+    // As risk.rs works it out: agents ask at the lower of the two thresholds.
+    case "risk_line": {
+      const saved = riskLevels();
+      const { merge, act, deploy } = autonomyState(saved);
+      const order = ["low", "medium", "high", "very-high"];
+      return { asks_at: order.indexOf(merge) < order.indexOf(act) ? merge : act, asks_to_deploy: !deploy, low: saved.low, medium: saved.medium, high: saved.high, very_high: saved.very_high };
+    }
     // A guest's room: who is Accountable, as the host sends it with the tasks.
     case "room_accountable":
       return guestIn(a.id) ? {
@@ -3650,13 +3668,7 @@ mockIPC(async (cmd, args) => {
       return next;
     }
     case "get_settings":
-      return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
-        ask_before_merging_at: "medium",
-        low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.",
-        medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
-        high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
-        very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
-      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true", backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", lead_audit: localStorage.getItem(LEAD_AUDIT_KEY) === "true", agent_sessions: localStorage.getItem(AGENT_SESSIONS_KEY) !== "off", ...builderIndexView(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      return { risk_levels: riskLevels(), ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true", backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", lead_audit: localStorage.getItem(LEAD_AUDIT_KEY) === "true", agent_sessions: localStorage.getItem(AGENT_SESSIONS_KEY) !== "off", ...builderIndexView(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));

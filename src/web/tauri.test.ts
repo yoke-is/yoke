@@ -410,6 +410,19 @@ it('gives the changes the host sent only while the person is at the tab, which h
   } finally { vi.unstubAllGlobals(); bridge.dispose(); }
 });
 
+it('gives the open room\'s risk line as its host sent it, and none for another room', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); const sub = 'A';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  const risks = { asks_at: 'high', asks_to_deploy: true, low: 'a', medium: 'b', high: 'c', very_high: 'd' };
+  await store.write(sub, { room: 'r', relay: 'https://yoke.is', key: 'key', name: 'A', member: 'm', beads: { beads: [], risks } });
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  try {
+    await bridge.invoke('guest_open', { room: 'r' });
+    expect(await bridge.invoke('risk_line', { id: 'r' })).toEqual(risks);
+    expect(await bridge.invoke('risk_line', { id: 'other' })).toBeNull();
+  } finally { bridge.dispose(); }
+});
+
 it.each([false, true])('leaves a stored browser room and tells its relay, when admitted is %s', async (admitted) => {
   const store = await BrowserStore.open(new IDBFactory());
   const sub = 'A', room = 'a'.repeat(32), relay = 'https://yoke.is';
