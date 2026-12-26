@@ -175,7 +175,8 @@
 //   project=NAME        the name of the room a guest sees
 //   prompt[=cut|multi|offer|two]  the Concierge waits at a prompt (cut: its options are missing;
 //                       offer: an optional tip, dismissed by its Not now; two: ops waits at one too,
-//                       which stays); __promptLeaves() clears the Concierge's
+//                       which stays); __promptLeaves() clears the Concierge's, __promptChanges() puts
+//                       another in its place
 //   prompt=lead|escalated  a blocked agent's prompt the lead has (never shown), or passed to the person
 //   prompts=N           the local thread starts with N answered prompts
 //   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
