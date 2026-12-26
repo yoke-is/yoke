@@ -131,9 +131,10 @@ trait Remote {
 /// Every worker script starts here. `kitchen` in it is `$yoke_kitchen`, when `with_kitchen` set
 /// one: the path the app itself lists and calls swarms with on that Mac, so setup checks and starts
 /// the same swarm engine as the app, not the worker's own copy first on PATH. A path that went
-/// missing fails the call rather than falling back to that copy.
+/// missing fails the call rather than falling back to that copy. `$login_path` is the PATH the
+/// bridge's `login_script` left (the person's login shell's, then the usual folders), Yoke's bd last.
 fn script(target: &Target, body: &str) -> String {
-    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}:$HOME/bin:$root/bd/bin\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n[ -z \"${{yoke_kitchen-}}\" ] || kitchen() {{ \"$yoke_kitchen\" \"$@\"; }}\n{}\n}}\n", sh_quote(&target.folder), body)
+    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nlogin_path=\"${{PATH:+$PATH:}}$root/bd/bin\"\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}:$HOME/bin:$root/bd/bin\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n[ -z \"${{yoke_kitchen-}}\" ] || kitchen() {{ \"$yoke_kitchen\" \"$@\"; }}\n{}\n}}\n", sh_quote(&target.folder), body)
 }
 /// `script` with the kitchen the app runs on that Mac (none yet: empty).
 fn with_kitchen(kitchen: &str, script: &str) -> String {
@@ -352,7 +353,7 @@ fn prepare_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Chec
     for (id, name) in engine {
         if !(keep && works(id)) {
             let bytes = remote.artifact(name, &before.arch)?;
-            let path = install_artifact(remote, target, name, &bytes)?;
+            let path = install_artifact(remote, target, name, &bytes, keep)?;
             if name == "kitchen" {
                 own_kitchen = path;
             }
@@ -452,12 +453,14 @@ const KITCHEN_CANT_LIST: &str = "This Mac's swarm engine (kitchen) can't list it
 
 /// Install a verified `kitchen` or `tmux` in Yoke's worker folder, over an older one of Yoke's.
 /// For the kitchen, the path of Yoke's own shim for it, which the app then runs instead of any
-/// other kitchen the Mac has.
+/// other kitchen the Mac has. With `keep` (swarms may run there), Yoke's own kitchen stays when it
+/// lists its swarms now, even if it didn't when it was checked.
 fn install_artifact(
     remote: &impl Remote,
     target: &Target,
     name: &str,
     bytes: &[u8],
+    keep: bool,
 ) -> Result<Option<String>> {
     use base64::Engine;
     if !["kitchen", "tmux"].contains(&name) || bytes.is_empty() {
@@ -465,10 +468,14 @@ fn install_artifact(
     }
     let hash = format!("{:x}", Sha256::digest(bytes));
     let kitchen = name == "kitchen";
-    // Only this very build counts as there already.
-    let present = format!(
+    // Only this very build counts as there already, or one to keep.
+    let mut present = format!(
         r#"{{ [ -x "$root/bin/{name}" ] && printf '%s  %s\n' {hash} "$root/bin/{name}" | shasum -a 256 -c - >/dev/null 2>&1; }}"#
     );
+    if keep && kitchen {
+        present =
+            format!(r#"{{ {present} || "$root/bin/kitchen" ls >/dev/null 2>&1 </dev/null; }}"#);
+    }
     // An older one is renamed over, so its path is never missing between.
     let replace = format!(
         r#"if [ -e "$root/bin/{name}" ] && [ ! -L "$root/bin/{name}" ]; then
@@ -2623,6 +2630,11 @@ mod tests {
             "{install}"
         );
         assert!(!install.contains("command -v kitchen"), "{install}");
+        // Swarms may run there, so one of Yoke's that lists them after all is left alone.
+        assert!(
+            install.contains(r#"|| "$root/bin/kitchen" ls"#),
+            "{install}"
+        );
     }
     #[test]
     fn yokes_own_kitchen_that_still_cant_list_says_so_instead_of_offering_install_again() {
@@ -2743,6 +2755,7 @@ mod tests {
             &target(),
             "kitchen",
             bytes,
+            false,
         )
         .unwrap()
     }
@@ -2929,13 +2942,22 @@ mod tests {
             } else {
                 b"#!/bin/sh\n".to_vec()
             };
-            let result = install_artifact(&remote, &target(), "kitchen", &payload);
+            let result = install_artifact(&remote, &target(), "kitchen", &payload, false);
             let dest = dir.path().join(".local/share/yoke-worker/bin/kitchen");
             assert_eq!(result.is_ok(), !corrupt);
             assert_eq!(dest.exists(), !corrupt);
             if !corrupt {
-                install_artifact(&remote, &target(), "kitchen", b"replacement").unwrap();
-                // Another build takes the place of Yoke's own copy.
+                let install = |bytes: &[u8], keep| {
+                    install_artifact(&remote, &target(), "kitchen", bytes, keep).unwrap()
+                };
+                install(b"#!/bin/sh\nexit 0\n", false);
+                // Another build takes the place of Yoke's own copy, but not of one that lists its
+                // swarms while some may run.
+                install(b"replacement", true);
+                assert_eq!(std::fs::read(&dest).unwrap(), b"#!/bin/sh\nexit 0\n");
+                install(b"#!/bin/sh\nexit 1\n", false);
+                assert_eq!(std::fs::read(&dest).unwrap(), b"#!/bin/sh\nexit 1\n");
+                install(b"replacement", true);
                 assert_eq!(std::fs::read(&dest).unwrap(), b"replacement");
             }
             let root = dest.parent().unwrap().parent().unwrap();
@@ -3075,7 +3097,9 @@ IFS= read -r code
         tool("rustc", "#!/bin/sh\nexit 0\n");
         tool("kitchen", "#!/bin/sh\nexit 0\n");
         tool("tmux", "#!/bin/sh\nexit 0\n");
-        tool("bd", "#!/bin/sh\nexit 0\n");
+        let bd = root.join("bd/bin/bd");
+        std::fs::create_dir_all(bd.parent().unwrap()).unwrap();
+        std::fs::copy(bin.join("tmux"), bd).unwrap();
         std::fs::write(root.join("latest"), "").unwrap();
         // The probe reads free space with `df -Pk "$HOME"`: report a fixed amount, so the tests
         // don't turn on how full the Mac running them is.
@@ -3114,6 +3138,7 @@ IFS= read -r code
                 .args(["-c", &body])
                 .env_clear()
                 .env("HOME", &self.home)
+                .env("PATH", "/usr/bin:/bin")
                 .output()
                 .unwrap();
             Ok(Output {
@@ -5443,6 +5468,12 @@ echo wrong-kitchen >> {}
             .set_modified(std::time::SystemTime::now() - Duration::from_secs(25 * 3600))
             .unwrap();
         assert!(!probe());
+        // One from a clock that was ahead doesn't count until that time comes.
+        std::fs::File::open(&stamp)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(3600))
+            .unwrap();
+        assert!(!probe());
         std::fs::remove_file(&stamp).unwrap();
         assert!(!probe());
     }
@@ -5473,6 +5504,7 @@ cp "$HOME/served/${url##*/}" "$to""#,
                 r#"echo "$*" >> "$HOME/npm-ran"
 while [ "$1" != --prefix ]; do shift; done
 root=$2
+[ -z "$(ls -A "$root/lib/node_modules"/@*/ 2>/dev/null | grep '^\.')" ] || exit 190
 for a; do pkg=$a; done
 case "$pkg" in @openai/codex@latest) t=codex ;; @anthropic-ai/claude-code@latest) t=claude ;; *) exit 9 ;; esac
 mkdir -p "$root/bin"
@@ -5507,35 +5539,36 @@ chmod 755 "$root/bin/$t""#,
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))
                 .unwrap();
         }
+        /// Puts a program that runs `body` at `at` in the home folder.
+        fn put(&self, at: &str, body: &str) {
+            use std::os::unix::fs::PermissionsExt;
+            let file = self.0.path().join(at);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         fn root(&self) -> std::path::PathBuf {
-            self.0.path().join(".local/share/yoke-worker")
+            self.0.path().join(ROOT)
         }
         fn read(&self, name: &str) -> String {
             std::fs::read_to_string(self.0.path().join(name)).unwrap_or_default()
         }
         /// Runs `body` as setup does, but with only this Mac's own tools beside Yoke's.
         fn run(&self, body: &str) -> (Option<i32>, String) {
-            let body = script(&target(), body)
-                .replacen(
-                    "/opt/homebrew/bin:/usr/local/bin:",
-                    &format!("{}:", self.0.path().join("own-bin").display()),
-                    1,
-                )
-                .replace(
-                    "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:",
-                    &format!(
-                        "PATH=\"$HOME/.local/bin:{}:",
-                        self.0.path().join("own-bin").display()
-                    ),
-                );
+            let body = script(&target(), body).replace(
+                "/opt/homebrew/bin:/usr/local/bin:",
+                &format!("{}:", self.0.path().join("own-bin").display()),
+            );
             let body = body.replace("apps=/Applications\n", "apps=\"$HOME/sys-apps\"\n");
-            // As setup's shell does, with the login shell's PATH behind; a shim that found itself
-            // there would run forever, so a deadline ends it.
+            // The PATH `login_script` leaves: the login shell's, then the usual folders.
+            let path = ["login-bin", ".local/bin", "own-bin", "bin"]
+                .map(|dir| self.0.path().join(dir).display().to_string())
+                .join(":");
             let out = std::process::Command::new("/usr/bin/perl")
-                .args(["-e", "alarm 20; exec @ARGV", "/bin/sh", "-c", &body])
+                .args(["-e", DEADLINE, "/bin/sh", "-c", &body])
                 .env_clear()
                 .env("HOME", self.0.path())
-                .env("PATH", self.0.path().join("login-bin"))
+                .env("PATH", format!("{path}:{}/bd/bin", self.root().display()))
                 .output()
                 .unwrap();
             (
@@ -5551,6 +5584,27 @@ chmod 755 "$root/bin/$t""#,
             ))
             .0
         }
+        /// What `tool` says in the person's own terminal, whose PATH has these folders of theirs.
+        fn terminal(&self, path: &[&str], tool: &str) -> String {
+            let path = path
+                .iter()
+                .map(|dir| format!("{}/{dir}:", self.0.path().display()))
+                .collect::<String>();
+            let out = std::process::Command::new("/usr/bin/perl")
+                .args(["-e", DEADLINE, "/bin/sh", "-c", tool])
+                .env_clear()
+                .env("HOME", self.0.path())
+                .env("PATH", format!("{path}/usr/bin:/bin"))
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        }
+        /// Moves a tool the Mac has into another of its folders.
+        fn move_tool(&self, tool: &str, to: &str) {
+            let to = self.0.path().join(to);
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::rename(self.0.path().join("own-bin").join(tool), to.join(tool)).unwrap();
+        }
         fn scratch_left(&self) -> usize {
             std::fs::read_dir(self.root())
                 .unwrap()
@@ -5561,6 +5615,10 @@ chmod 755 "$root/bin/$t""#,
                 .count()
         }
     }
+    const ROOT: &str = ".local/share/yoke-worker";
+    /// Runs a command in a process group of its own and kills all of it after 20 seconds: a shim that
+    /// found itself on PATH would run forever.
+    const DEADLINE: &str = "$p = fork; if (!$p) { setpgrp; exec @ARGV } $SIG{ALRM} = sub { kill 'KILL', -$p }; alarm 20; waitpid $p, 0; exit($? & 127 ? 99 : $? >> 8)";
     impl FakeMac {
         /// Serves a release of the app and places it as setup does.
         fn place_app(&self) -> (Option<i32>, String) {
@@ -5865,6 +5923,62 @@ chmod 755 "$root/bin/$t""#,
         assert_eq!(mac.install(), Some(0));
         assert_eq!(mac.run("bd --version").1, "old bd\n");
         assert!(!mac.0.path().join(".local/bin/bd").exists());
+    }
+    #[test]
+    fn tools_only_the_login_shell_finds_get_no_shim_before_them() {
+        let mac = FakeMac::new(EVERY_TOOL);
+        for tool in ["codex", "claude", "kitchen", "tmux"] {
+            mac.move_tool(tool, "login-bin");
+        }
+        for tool in ["kitchen", "tmux"] {
+            mac.put(&format!("{ROOT}/bin/{tool}"), &format!("echo new {tool}"));
+        }
+        assert_eq!(mac.install(), Some(0));
+        for tool in ["codex", "claude", "kitchen", "tmux"] {
+            assert!(
+                !mac.0.path().join(".local/bin").join(tool).exists(),
+                "{tool}"
+            );
+            // Yoke's own scripts still run Yoke's copy.
+            assert_eq!(mac.run(tool).1, format!("new {tool}\n"));
+        }
+        // Yoke's own folder on that PATH is no copy of theirs.
+        let mac = FakeMac::new(&["node", "rustc", "codex", "kitchen", "tmux", "bd"]);
+        std::fs::create_dir_all(mac.root().join("npm/bin")).unwrap();
+        std::os::unix::fs::symlink(mac.root().join("npm/bin"), mac.0.path().join("login-bin"))
+            .unwrap();
+        assert_eq!(mac.install(), Some(0));
+        assert_eq!(mac.terminal(&[".local/bin"], "claude"), "new claude\n");
+    }
+    #[test]
+    fn the_bd_that_must_run_is_the_one_the_app_and_agents_use() {
+        let mac = FakeMac::new(EVERY_TOOL);
+        mac.move_tool("bd", "login-bin");
+        mac.put(".local/bin/bd", "exit 1");
+        assert_eq!(mac.install(), Some(0));
+        let probe = mac.run(include_str!("worker/probe.sh")).1;
+        assert!(probe.contains("bd=1\n"), "{probe}");
+    }
+    #[test]
+    fn a_node_without_npm_and_an_npm_cut_off_partway_dont_stop_setup() {
+        let mac = FakeMac::new(EVERY_TOOL);
+        let npm = mac.0.path().join("own-bin/npm");
+        let served = mac.0.path().join("served/x/bin");
+        std::fs::create_dir_all(&served).unwrap();
+        std::fs::rename(&npm, served.join("npm")).unwrap();
+        std::fs::copy(mac.0.path().join("own-bin/node"), served.join("node")).unwrap();
+        assert!(std::process::Command::new("/bin/sh")
+            .args(["-c", "a=node-v26.15.0-darwin-arm64.tar.gz; tar -czf $a x && shasum -a 256 $a > SHASUMS256.txt"])
+            .current_dir(mac.0.path().join("served"))
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(mac.install(), Some(0));
+        // What npm leaves when it is stopped while it moves the old copy aside.
+        for left in ["@openai/.codex-a1B2c3", "@anthropic-ai/.claude-code-a1B2c3"] {
+            std::fs::create_dir_all(mac.root().join("npm/lib/node_modules").join(left)).unwrap();
+        }
+        assert_eq!(mac.install(), Some(0));
     }
     #[test]
     fn only_a_mac_with_no_kitchen_or_none_running_counts_as_running_no_swarm() {
