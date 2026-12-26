@@ -4,6 +4,7 @@ pub mod account_launch;
 pub mod account_signin;
 pub mod accountable;
 pub mod accounts;
+mod activity;
 pub mod adapters;
 pub mod agent_autonomy;
 pub mod agent_models;
@@ -19,6 +20,7 @@ pub mod audit;
 pub mod auth;
 pub mod autonomy_policy;
 mod autoscale;
+mod awake;
 pub mod bd_mirror;
 pub mod beads;
 mod block_starts;
@@ -49,6 +51,7 @@ pub mod domains;
 pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
+pub mod epic_deploy;
 pub mod exec;
 pub mod first_contact;
 pub mod fleet;
@@ -95,6 +98,7 @@ pub mod nearby;
 pub mod node_local;
 pub mod node_server;
 pub mod onepassword;
+mod outbox_loop;
 pub mod owners;
 pub mod page_preview;
 pub mod page_publish;
@@ -185,9 +189,7 @@ pub mod yoked;
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 use store::{Project, Store};
 use tauri::State;
 
@@ -260,7 +262,6 @@ const HOST_ONLY: &[&str] = &[
     "pull_request",
     "pull_request_stage",
     "set_agent_sessions",
-    "set_allocation",
     "set_autonomy_instructions",
     "set_backlog_sweep",
     "set_knightwatch_mode",
@@ -381,6 +382,8 @@ const HOST_ONLY: &[&str] = &[
     "codex_accounts",
     "dismiss_project_action",
     "ensure_project_swarms",
+    "epic_deploy_target_set",
+    "epic_deploy_targets",
     "front_desks",
     "give_own_team",
     "host_name",
@@ -2027,6 +2030,9 @@ async fn remove_project(
         b.store()
             .remove_project_with_preview_cleanup(&id, &relay::base())?;
         preview_cleanup::start(bridge, stop);
+        if let Err(e) = epic_deploy::forget_project(b.store().dir(), &id) {
+            eprintln!("yoke: couldn't forget where the removed project's epics deploy: {e}");
+        }
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         project_forget::forget_memory(b, &id);
         // The Forget prompt promises this and the sketches, so a failure is said, not only logged.
@@ -2279,6 +2285,42 @@ async fn site_deploy_state(
             },
             unlisted,
         })
+    })
+    .await
+}
+
+/// Where project `id`'s epics can deploy (`targets`: its own preview first, then its named
+/// products that are up) and where each epic chosen deploys (`chosen`, epic id → target; an
+/// epic not listed deploys to the first target).
+#[tauri::command]
+async fn epic_deploy_targets(b: State<'_, Bridge>, id: String) -> R<serde_json::Value> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id));
+        let chosen = epic_deploy::chosen(b.store().dir(), &p.id)?;
+        Ok(serde_json::json!({ "targets": targets, "chosen": chosen }))
+    })
+    .await
+}
+
+/// Choose where `epic` of project `id` deploys: one of its previews (`epic_deploy_targets`), or
+/// with `preview` null the project's own again. Kept on this Mac; nothing is sent.
+#[tauri::command]
+async fn epic_deploy_target_set(
+    b: State<'_, Bridge>,
+    id: String,
+    epic: String,
+    preview: Option<String>,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let targets = epic_deploy::targets(&p, &site_deploy::named(b.store(), &p.id));
+        epic_deploy::choose(b.store().dir(), &p.id, &epic, preview.as_deref(), &targets).map_err(
+            |message| UiError {
+                kind: "invalid".into(),
+                message,
+            },
+        )
     })
     .await
 }
@@ -4089,6 +4131,68 @@ fn placing<T>(app: &tauri::AppHandle, b: &KitchenBridge, id: &str, run: impl FnO
     done
 }
 
+/// What may go out of project `id`'s outbox now.
+fn outbox_gate(app: &tauri::AppHandle, stop: Arc<stop::Stop>, id: &str) -> outbox_loop::Gate {
+    use tauri::Manager as _;
+    // No controller means automatic reviews never started, so none can be in flight.
+    let reviews = app
+        .try_state::<Arc<unblocker::Controller>>()
+        .map(|r| Arc::clone(r.inner()));
+    let id = id.to_string();
+    outbox_loop::Gate::new(
+        move || stop.is_stopped(),
+        move || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id)),
+    )
+}
+
+/// Reads the outboxes the window leaves unread, and keeps macOS from napping Yoke meanwhile. Both
+/// end with Stop, and neither runs on a Mac that hosts no project.
+fn outbox_loop(app: &tauri::AppHandle, stop: &Arc<stop::Stop>) -> Arc<presence::PresenceLoop> {
+    use tauri::Manager as _;
+    let awake = Arc::new(awake::Awake::default());
+    let (held, now) = (Arc::clone(&awake), Arc::downgrade(stop));
+    stop.subscribe(move |stopped| {
+        if stopped {
+            held.set(|| now.upgrade().is_some_and(|s| !s.is_stopped()));
+        }
+    });
+    let (app, stop) = (app.clone(), Arc::clone(stop));
+    let logged = std::sync::Mutex::new(String::new());
+    presence::PresenceLoop::new(outbox_loop::EVERY, move || {
+        let b = Arc::clone(app.state::<Bridge>().inner());
+        let t = Arc::clone(app.state::<Arc<Threads>>().inner());
+        let g = Arc::clone(app.state::<Arc<guest::Guest>>().inner());
+        let hosting = std::cell::Cell::new(false);
+        let hosts = |id: &str| {
+            let hosts = g.hosts(id);
+            hosting.set(hosting.get() || hosts);
+            hosts
+        };
+        let read = |id: String| {
+            let (app, stop) = (app.clone(), Arc::clone(&stop));
+            let (b, t) = (Arc::clone(&b), Arc::clone(&t));
+            // one-shot: one read of one project's outbox
+            std::thread::spawn(move || {
+                let gate = outbox_gate(&app, stop, &id);
+                // What failed is in Yoke's log: `read_outbox` prints each new error there.
+                placing(&app, &b, &id, || {
+                    t.read_outbox(&b, &id, gate.held(), &|| gate.open())
+                });
+            });
+        };
+        let error = match outbox_loop::tick(&b, &t, outbox_loop::LATE, &hosts, &read) {
+            Ok(()) => String::new(),
+            Err(e) => e.to_string(),
+        };
+        awake.set(|| hosting.get() && !stop.is_stopped());
+        let mut logged = logged.lock().unwrap_or_else(|e| e.into_inner());
+        if !error.is_empty() && *logged != error {
+            applog::write(&format!("Reading the outboxes: {error}"));
+        }
+        *logged = error;
+    })
+}
+
 /// Collect replies to the thread's open messages; returns what was recorded after cursor
 /// `since` (the `cursor` a poll returned), or the whole thread without one.
 #[tauri::command]
@@ -4129,11 +4233,7 @@ async fn chat_outbox(
     }
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
-    use tauri::Manager as _;
-    // No controller means automatic reviews never started, so none can be in flight.
-    let reviews = app
-        .try_state::<Arc<unblocker::Controller>>()
-        .map(|r| Arc::clone(r.inner()));
+    let gate = outbox_gate(&app, Arc::clone(&stop), &id);
     let (reader, bridge, halt, project) = (
         Arc::clone(&t),
         Arc::clone(b.inner()),
@@ -4148,11 +4248,8 @@ async fn chat_outbox(
     });
     let (sweep_bridge, sweep_stop) = (Arc::clone(b.inner()), Arc::clone(&stop));
     let result = blocking(&b, move |b| {
-        let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
-        // Checked again right before each send: a review can start or be superseded mid-poll.
-        let deliver = || !stop.is_stopped() && may();
         let mut polled = placing(&app, b, &id, || {
-            t.outbox_holding(b, &id, !may(), &deliver, since)
+            t.outbox_holding(b, &id, gate.held(), &|| gate.open(), since)
         })?
         .refer_images(&id);
         polled.errors.extend(t.activity_error(&id));
@@ -4316,12 +4413,9 @@ async fn bead_field_changes(
 #[tauri::command]
 async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, priority: u8) -> R<()> {
     blocking(&b, move |b| {
-        Ok(beads::set_priority(
-            b,
-            &b.store().get_project(&id)?,
-            &bead,
-            priority,
-        )?)
+        beads::set_priority(b, &b.store().get_project(&id)?, &bead, priority)?;
+        audit::host_changed_task(b.store().dir(), &id, &bead, chat::now_ms());
+        Ok(())
     })
     .await
 }
@@ -4510,6 +4604,7 @@ async fn bead_write(
     blocking(&b, move |b| {
         let actor = b.host_author().name;
         beads::write(b, &b.store().get_project(&id)?, &bead, &write, &actor)?;
+        audit::host_changed_task(b.store().dir(), &id, &bead, chat::now_ms());
         Ok(actor)
     })
     .await
@@ -5223,33 +5318,6 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     .await
 }
 
-/// Save the person's split of agents across projects, which every sous's preamble reads.
-#[tauri::command]
-async fn set_allocation(
-    b: State<'_, Bridge>,
-    s: State<'_, Arc<stop::Stop>>,
-    allocation: store::Allocation,
-) -> R<()> {
-    blocking(&b, move |b| Ok(b.store().set_allocation(&allocation)?)).await?;
-    // Dragging a divider saves on every step; tell the Concierges once the split settles.
-    let mine = SPLIT_SAVES.fetch_add(1, Ordering::SeqCst) + 1;
-    let b = Arc::clone(b.inner());
-    let stop = Arc::clone(s.inner());
-    // one-shot: waits for the split to settle, then announces it once unless stopped.
-    std::thread::spawn(move || {
-        std::thread::sleep(SPLIT_SETTLE);
-        // Stopped: nothing is told now; SplitNotices announces it on Resume.
-        if SPLIT_SAVES.load(Ordering::SeqCst) == mine && !stop.is_stopped() {
-            b.announce_split();
-        }
-    });
-    Ok(())
-}
-
-/// Saves of the split so far; only the last one in a burst announces it.
-static SPLIT_SAVES: AtomicU64 = AtomicU64::new(0);
-const SPLIT_SETTLE: Duration = Duration::from_secs(3);
-
 #[tauri::command]
 async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
     blocking(&b, move |b| Ok(b.store().set_guidelines(&text)?)).await
@@ -5961,12 +6029,15 @@ fn shown(items: Vec<library::Item>, host: bool) -> Vec<library::Shown> {
 }
 
 /// Keep a file, pasted text, link or recording in the project's Library, under the host's name.
+/// `message` names the chat row its words came from, if they did.
 #[tauri::command]
 async fn library_add(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
+    t: State<'_, Arc<Threads>>,
     id: String,
     item: library::NewItem,
+    message: Option<String>,
 ) -> R<library::Shown> {
     // A guest's goes to the host's app, which adds it under the guest's name if their role may.
     if g.mode_in(&id) != guest::Mode::Host {
@@ -5982,10 +6053,13 @@ async fn library_add(
         })
         .await;
     }
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         let by = b.host_author().name;
         let p = b.store().get_project(&id)?;
-        Ok(library::Library::add_for(b.store(), &p.id, item, &by, chat::now_ms())?.shown(true))
+        let message = message.as_deref();
+        let now = chat::now_ms();
+        Ok(library::Library::add_here(b.store(), &t, &p.id, message, item, &by, now)?.shown(true))
     })
     .await
 }
@@ -8761,6 +8835,7 @@ async fn node_agent_start(
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
         let invalid = |m: &str| -> R<String> { Err(BridgeError::Invalid(m.into()).into()) };
+        preamble::refuse_help(&name).map_err(BridgeError::from)?;
         if !project.is_local() {
             return invalid("Only a project on this Mac runs agents on this Mac's node.");
         }
@@ -10519,15 +10594,18 @@ pub fn run() {
             stop.govern(Arc::clone(&project_chat_loop) as Arc<dyn stop::Halt>);
             drop(chat_window.set(app.handle().clone()));
             project_chat_loop.start();
-            // A split saved while stopped, or just before the last quit, is told on Resume or now.
-            let split = Arc::clone(app.state::<Bridge>().inner());
+            let outbox_loop = outbox_loop(app.handle(), &stop);
+            stop.govern(Arc::clone(&outbox_loop) as Arc<dyn stop::Halt>);
+            outbox_loop.start();
+            let shares = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(
-                Arc::new(bridge::SplitNotices(Arc::clone(&split), Arc::clone(&stop)))
+                Arc::new(bridge::ShareNotices(Arc::clone(&shares), Arc::clone(&stop)))
                     as Arc<dyn stop::Halt>,
             );
             if !stop.is_stopped() {
-                // one-shot: tells each Concierge a split it hasn't heard yet
-                std::thread::spawn(move || split.announce_split());
+                let stop = Arc::clone(&stop);
+                // one-shot: tells each Concierge once that its old share of agents is gone
+                std::thread::spawn(move || shares.retire_shares(&|| stop.is_stopped()));
             }
             let accounts_bridge = Arc::clone(app.state::<Bridge>().inner());
             if !stop.is_stopped() {
@@ -10764,6 +10842,8 @@ pub fn run() {
             bead_write,
             accountable_list,
             accountable_set,
+            epic_deploy_targets,
+            epic_deploy_target_set,
             project_accountable,
             project_accountable_set,
             jobs_list,
@@ -10809,7 +10889,6 @@ pub fn run() {
             autoscale_set,
             autoscale_kept,
             autoscale_undo,
-            set_allocation,
             ai_status,
             set_ai_enabled,
             forget_builder_index,
@@ -13531,13 +13610,13 @@ mod tests {
             refused(&g, "session_launch", json!({ "project": room })),
             no
         );
-        // Named as where a message goes, or as a key in the agent split.
+        // Named as where a message goes, or as a key.
         assert_eq!(
             refused(&g, "chat_interrupt", json!({ "id": "mine", "to": room })),
             no
         );
-        let split = json!({ "allocation": { "shares": { "mine": 50, room: 50 } } });
-        assert_eq!(refused(&g, "set_allocation", split), no);
+        let keyed = json!({ "order": { "ranks": { "mine": 1, room: 2 } } });
+        assert_eq!(refused(&g, "set_knightwatch_mode", keyed), no);
         // Words that only mention it, such as a pasted invite, are this Mac's to send.
         let pasted = json!({ "id": "mine", "text": format!("yoke://join/{room}#k=key") });
         assert_eq!(refused(&g, "sketch_draft", pasted), None);
