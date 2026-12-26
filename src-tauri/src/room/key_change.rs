@@ -64,9 +64,17 @@ pub struct KeyChange {
     pub epoch: u64,
     key: String,
     pub why: Why,
-    /// One row per device the host trusted when the change began, or has trusted since.
+    /// Rows the relay doesn't have yet, one per device the host trusted when the change began or
+    /// has trusted since.
     rows: Vec<KeyRow>,
-    rows_stored: bool,
+    /// The devices whose row the relay has, by member and device id. None is sent twice: the relay
+    /// drops the rows of someone taken out, whose devices are trusted no more even if they are back.
+    #[serde(default)]
+    sent: Vec<(String, String)>,
+    /// Members the relay didn't have let in at some point of this change. They may have been taken
+    /// out, which the host can't tell yet, so their devices get no more rows from it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    away: Vec<String>,
     /// Made just before it is first sent, so its cutoff is the last seq the host accepted
     /// under the old key; sent again unchanged on a retry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,6 +188,14 @@ impl HostRoom {
             self.room.taken_out.push(member.into());
         }
         self.room.rekey = true;
+    }
+
+    /// The relay said `member` is out while the room is frozen, and says how again after.
+    pub(super) fn note_away(&mut self, member: &str) {
+        if let Some(c) = &mut self.room.key_change {
+            c.away.push(member.into());
+            self.persist();
+        }
     }
 
     /// The relay let `member` in.
@@ -338,7 +354,8 @@ impl HostRoom {
             key: key.encode(),
             why,
             rows: rows.rows,
-            rows_stored: false,
+            sent: Vec::new(),
+            away: Vec::new(),
             announcement: None,
             announced: false,
             links: self
@@ -406,10 +423,10 @@ impl HostRoom {
             return Ok(());
         };
         self.add_missing_rows(&keys, &mut c)?;
-        if !c.rows_stored {
+        if !c.rows.is_empty() {
             // The relay refuses every row of a write that has one for someone not let in there, and
             // people leave or are taken out after the rows are made. So the list is read at each
-            // try. Whoever was taken out also has a change of their own due (`rekey`).
+            // try. Whoever was taken out gets a change of their own (`rekey`).
             let list = members.list()?;
             let me = self.me.as_deref();
             // Nor does a device get one that was revoked, or whose member was removed, since its row
@@ -419,20 +436,25 @@ impl HostRoom {
             c.rows.retain(|r| {
                 (trusted.iter()).any(|(m, d)| *m == r.body.member && d.id() == r.body.device)
             });
-            let rows: Vec<KeyRow> = (c.rows.iter())
-                .filter(|r| on_relay(&list, me, &r.body.member))
-                .cloned()
-                .collect();
+            let (rows, away): (Vec<KeyRow>, Vec<KeyRow>) = std::mem::take(&mut c.rows)
+                .into_iter()
+                .partition(|r| on_relay(&list, me, &r.body.member));
             // The host's own devices aren't on the list, and only its `hello` says who the host is.
-            if me.is_none() && rows.len() < c.rows.len() {
+            if me.is_none() && !away.is_empty() {
                 return Err("not connected to the relay yet".into());
             }
-            for part in rows.chunks(ROWS_PER_WRITE) {
-                relay.put_rows(part, &host)?;
-            }
-            c.rows_stored = true;
+            c.rows = rows;
+            c.away.extend(away.into_iter().map(|r| r.body.member));
             self.room.key_change = Some(c.clone());
             self.save().map_err(|e| e.to_string())?;
+            while !c.rows.is_empty() {
+                let part = c.rows.len().min(ROWS_PER_WRITE);
+                relay.put_rows(&c.rows[..part], &host)?;
+                let sent = c.rows.drain(..part);
+                c.sent.extend(sent.map(|r| (r.body.member, r.body.device)));
+                self.room.key_change = Some(c.clone());
+                self.save().map_err(|e| e.to_string())?;
+            }
         }
         if !c.announced {
             let key = RoomKey::decode(&c.key).ok_or("bad key")?.at(c.epoch);
@@ -517,17 +539,22 @@ impl HostRoom {
     }
 
     /// A row in change `c` for each device trusted since its rows were made (Try again, or an
-    /// Admit): no later step would give it this epoch's key. Members who are out get none.
+    /// Admit): no later step would give it this epoch's key. Members who are out, or may be, get
+    /// none.
     fn add_missing_rows(&mut self, keys: &HostKeys, c: &mut KeyChange) -> Result<(), String> {
         let Some(chains) = &self.room.chains else {
             return Ok(());
         };
-        let has = |m: &String, id: &String| {
-            (c.rows.iter()).any(|r| r.body.member == *m && r.body.device == *id)
-                || (self.room.key_missed.iter()).any(|(member, d)| member == m && d == id)
-        };
         let mut new = self.trusted_now();
-        new.retain(|(m, d)| !has(m, &d.id()));
+        new.retain(|(m, d)| {
+            let device = (m.clone(), d.id());
+            let made = |r: &KeyRow| r.body.member == device.0 && r.body.device == device.1;
+            !c.away.contains(m)
+                && !self.missing.iter().any(|(id, _)| id == m)
+                && !c.sent.contains(&device)
+                && !self.room.key_missed.contains(&device)
+                && !c.rows.iter().any(made)
+        });
         if new.is_empty() {
             return Ok(());
         }
@@ -536,8 +563,6 @@ impl HostRoom {
             .map_err(|h| h.message().to_string())?;
         let key = RoomKey::decode(&c.key).ok_or("bad key")?.at(c.epoch);
         let rows = chains.rows_to(&keys.key, &key, new);
-        // The relay keeps one row per device, so those it has are only written again.
-        c.rows_stored &= rows.rows.is_empty();
         c.rows.extend(rows.rows);
         self.room.key_missed.extend(rows.missed);
         self.room.key_change = Some(c.clone());

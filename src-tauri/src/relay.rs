@@ -2162,18 +2162,17 @@ mod tests {
             let reply = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n";
             let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
         });
-        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
         let (host, ann) = (DeviceKey::random(), DeviceKey::random());
         let added = HostChains::new("r1")
             .admit_device(&host, "user_ann", ann.public(), "Ann's MacBook", 1)
             .unwrap();
-        (Api::at(&base, "r1", token))
+        (Api::at(&base, "r1", tokens()))
             .put_chain(std::slice::from_ref(&added))
             .unwrap();
         let asked = rx.recv_timeout(Duration::from_secs(5)).expect("a request");
         let (head, body) = asked.split_once("\r\n\r\n").unwrap();
         assert!(head.starts_with("PUT /api/rooms/r1/chain HTTP"), "{head}");
-        assert!(head.contains("Bearer fake-clerk-token"), "{head}");
+        assert!(head.contains("Bearer host-1"), "{head}");
         let body: serde_json::Value = serde_json::from_str(body).unwrap();
         assert_eq!(body.as_object().unwrap().len(), 1);
         assert_eq!(body["rows"], serde_json::json!([added.wire().unwrap()]));

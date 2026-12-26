@@ -1348,6 +1348,13 @@ fn a_device_released_during_a_key_change_can_read_the_new_epoch() {
     }
 }
 
+/// Whether the change under way has a row for `device`, sent or not.
+fn made(h: &HostRoom, device: &str) -> bool {
+    let c = h.room.key_change.as_ref().unwrap();
+    let waits = c.rows.iter().any(|r| r.body.device == device);
+    waits || c.sent.iter().any(|(_, d)| d == device)
+}
+
 #[test]
 fn a_device_released_during_a_key_change_gets_no_row_once_its_member_is_removed() {
     // Also when the host lets them back in before that change is done.
@@ -1368,11 +1375,7 @@ fn a_device_released_during_a_key_change_gets_no_row_once_its_member_is_removed(
             h.admit(BO, &FakeSous::default(), &relay).1.unwrap();
         }
         assert!(h.retry_key_change(&relay).is_err());
-        let change = h.room.key_change.as_ref().unwrap();
-        let made: Vec<_> = (change.rows.iter())
-            .map(|r| r.body.device.clone())
-            .collect();
-        assert!(made.contains(&ann.id()) && !made.contains(&bo.id()));
+        assert!(made(&h, &ann.id()) && !made(&h, &bo.id()));
 
         relay.no_epoch.set(false);
         h.retry_key_change(&relay).unwrap();
@@ -1398,14 +1401,10 @@ fn a_row_made_before_its_device_was_out_is_not_sent_after() {
         let (anns, bos) = (first_of(&h, ANN), first_of(&h, BO));
         stopped(&mut h, &relay, stop, true);
         h.revoke(CY, &relay).unwrap();
-        let made = |h: &HostRoom, id: &String| {
-            let c = h.room.key_change.as_ref().unwrap();
-            c.rows.iter().any(|r| r.body.device == *id)
-        };
         assert!(made(&h, &anns) && made(&h, &bos), "{stop}");
 
-        // Bo is removed and let back in, and Ann's first Mac revoked. Then a release makes the
-        // change send its rows once more.
+        // Bo is removed and let back in, and Ann's first Mac revoked. Then a release gives the
+        // change one more row to send.
         let list = relay.members.borrow().clone();
         h.revoke(BO, &relay).unwrap();
         *relay.members.borrow_mut() = list;
@@ -1466,6 +1465,51 @@ fn a_device_revoked_and_let_back_in_during_a_key_change_can_read_the_new_epoch()
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 2);
     assert_eq!(epoch_read(&h, &relay, &dev, &ann), Some(2));
+}
+
+#[test]
+fn someone_who_may_have_been_taken_out_gets_no_more_rows_from_a_key_change() {
+    let lapsed = Frame {
+        left_domain: Some("ibm.com".into()),
+        ..Frame::default()
+    };
+    // The host learns it from a frame while the room is frozen, from the list it reads to send the
+    // rows, or from the list it reads as it connects.
+    for how in ["frame", "rows", "connect"] {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        let sous = FakeSous::default();
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let (mut h, ann, bo) = two_waiting(d.path(), &relay, &dev, &kc);
+        relay.no_rows.set(how == "rows");
+        relay.no_epoch.set(true);
+        h.revoke(CY, &relay).unwrap();
+        let list = relay.members.borrow().clone();
+        relay.take_out(BO);
+        relay.rows.borrow_mut().clear();
+        match how {
+            "frame" => {
+                assert!(h.frozen());
+                h.on_frame(out(1, BO, lapsed.clone()), &sous, &relay);
+            }
+            "rows" => {
+                relay.no_rows.set(false);
+                assert!(h.retry_key_change(&relay).is_err());
+            }
+            _ => {
+                h.merge_read(relay.list().unwrap(), h.changes());
+            }
+        }
+        // Back through a link, and then a Mac of each is released.
+        *relay.members.borrow_mut() = list;
+        kc.1.store(false, SeqCst);
+        try_again(&mut h, &dev, &kc);
+        assert!(h.retry_key_change(&relay).is_err());
+        let to = wrapped_to(&relay);
+        assert!(to.contains(&ann.id()) && !to.contains(&bo.id()), "{how}");
+        let rows = relay.rows.borrow();
+        assert!(rows.iter().all(|(r, _)| r.body.member != BO), "{how}");
+    }
 }
 
 /// `two_waiting`, released by Cy's removal while the relay took no device chain: both are unsent.

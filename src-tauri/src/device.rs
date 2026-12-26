@@ -545,12 +545,16 @@ impl HostChains {
     }
 
     /// The device that added `id`, None for one the host admitted itself. While an admission waits
-    /// for the Keychain nothing rests on it, so the addition from before it still answers.
+    /// for the Keychain nothing rests on it, so the addition from before it still answers, also of
+    /// a device revoked in between.
     fn adder<'a>(&self, mc: &'a MemberChain, id: &str) -> Option<&'a str> {
-        match self.released_addition(mc, id).map(|l| &l.counted) {
-            Some(Counted::Add { added_by, .. }) => added_by.as_deref(),
-            _ => mc.devices.get(id)?.added_by.as_deref(),
-        }
+        let counted = mc.log.iter().rev().filter(|l| !self.waits(l.number));
+        let added = counted.filter_map(|l| match &l.counted {
+            Counted::Add { device, added_by } if device.id() == id => Some(added_by),
+            _ => None,
+        });
+        let recorded = || mc.devices.get(id).map(|r| &r.added_by);
+        added.into_iter().next().or_else(recorded)?.as_deref()
     }
 
     /// Every device reached by following recorded additions down from `from`, through revoked

@@ -2219,6 +2219,11 @@ impl HostRoom {
             _ if self.frozen() => {
                 if f.kind == "member" {
                     self.lost_track();
+                    if let (Some(RELAY), Some(id), Some(true)) =
+                        (f.from.as_deref(), &f.member, f.left)
+                    {
+                        self.note_away(id);
+                    }
                 }
                 return Vec::new();
             }

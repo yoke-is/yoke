@@ -591,6 +591,38 @@ fn a_device_whose_readmission_waits_still_goes_with_the_one_that_added_it() {
 }
 
 #[test]
+fn a_revoked_device_whose_readmission_waits_still_leads_to_those_it_added() {
+    let (kc, disk, host, a, b, c) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    for (by, new) in [(&a, &b), (&b, &c)] {
+        let s = adds(&h, by, new);
+        take(&mut h, &host, &n, &disk, &kc, &s);
+    }
+    let revoke = |h: &mut HostChains, d: &DeviceKey, keep: Vec<String>| {
+        h.change(&host, &n, disk.save(&kc), 0, |h, host| {
+            h.host_revoke(host, ANN, &d.id(), keep, 6).unwrap()
+        })
+        .unwrap();
+    };
+    revoke(&mut h, &b, vec![c.id()]);
+    kc.no_write.store(true, SeqCst);
+    admit(&mut h, &host, &n, &disk, &kc, &b);
+    // a added b, which added c: all three go, and so does b's readmission.
+    revoke(&mut h, &a, vec![]);
+    assert!(h.trusted_devices().is_empty());
+    assert!(h.waiting().is_empty());
+}
+
+#[test]
 fn the_hosts_own_revocation_is_countersigned_again_when_the_first_was_lost() {
     let (kc, disk, host, a, b) = (
         Kc::default(),
