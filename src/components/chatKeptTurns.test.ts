@@ -37,6 +37,19 @@ it("keeps an answered turn's elements across redraws that change nothing it show
   expect(msg("a")).toBe(msg("a"));
 });
 
+it("draws a legacy image in a saved person's message and keeps a failed image short on redraw", async () => {
+  const image = `data:image/png;base64,${"A".repeat(2 * 1024 * 1024)}`;
+  const { msg } = await setup([asked("legacy", 1, image), answer("legacy", 2, "Got it")]);
+  const bubble = msg("legacy")!.querySelector(".bubble")!;
+  const img = bubble.querySelector("img");
+  expect(img).not.toBeNull();
+  expect(img!.getAttribute("src")?.length).toBe(image.length);
+  expect(bubble.textContent).not.toContain("data:image/");
+  img!.dispatchEvent(new Event("error"));
+  expect(bubble.textContent).toContain("This image can't be shown.");
+  expect(msg("legacy")!.querySelector(".media-missing")?.textContent).toBe("This image can't be shown.");
+});
+
 it("puts another invited person's photo on their message in an invited Owner's window, in a chat first drawn when the list couldn't be read", async () => {
   const { msg } = await setup([{ ...asked("a", 1, "Is French next?"), author: { id: "kim", name: "Kim Lee", role: "guest" } }, answer("a", 2, "Yes")]);
   const photo = "data:image/png;base64,a2lt";

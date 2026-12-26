@@ -331,15 +331,33 @@ function listItem(line: string): Item | null {
   return null;
 }
 
-// Replies are re-rendered on every render; parse each text once.
+// Parsed trees have no DOM or viewer state, so a redraw can reuse them.
 const parsed = new Map<string, Block[]>();
+// A long redraw can cycle through hundreds of small messages. They must not evict a picture or
+// other expensive parse; its separate cache is bounded by the source's total UTF-16 length.
+const largeParsed = new Map<string, Block[]>();
+const LARGE = 32 * 1024;
+const LARGE_LIMIT = 8 * 1024 * 1024;
+let largeLength = 0;
 
 export function parseMarkdown(src: string): Block[] {
-  const hit = parsed.get(src);
-  if (hit) return hit;
-  if (parsed.size > 500) parsed.clear();
+  const cache = src.length >= LARGE ? largeParsed : parsed;
+  const hit = cache.get(src);
+  if (hit) {
+    if (cache === largeParsed) { cache.delete(src); cache.set(src, hit); }
+    return hit;
+  }
   const blocks = parseBlocks(src, 0);
-  parsed.set(src, blocks);
+  if (src.length > LARGE_LIMIT) return blocks;
+  if (cache === largeParsed) {
+    while (largeLength + src.length > LARGE_LIMIT) {
+      const oldest = largeParsed.keys().next().value!;
+      largeLength -= oldest.length;
+      largeParsed.delete(oldest);
+    }
+    largeLength += src.length;
+  } else if (parsed.size >= 500) parsed.clear();
+  cache.set(src, blocks);
   return blocks;
 }
 
@@ -384,18 +402,27 @@ function parseBlocks(src: string, depth: number): Block[] {
       continue;
     }
     // A host's thread names its images by reference (chatImages.ts), with their data URL's length.
-    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(trimSpace(line));
-    if (image) {
+    const clean = trimSpace(line);
+    const marked = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(clean);
+    const bare = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(clean)
+      ? { alt: "", src: clean, length: clean.length } : null;
+    const image = marked ? { alt: marked[1], src: marked[2], length: marked[3] ? Number(marked[3]) : marked[2].length } : bare;
+    const imageText = /^data:image\/\S*$/i.test(clean) || /^!\[[^\]\n]*\]\(data:image\/[^)\s]*\)?$/i.test(clean);
+    if (image || imageText) {
       flushPara();
       flushList();
+      if (!image) {
+        blocks.push({ kind: "p", inline: [{ kind: "text", text: "This image can't be shown." }] });
+        continue;
+      }
       // A quoted message's pictures aren't this message's own: they show by name, and only the
       // message's own top-level images are counted, numbered and offered as media.
       if (depth > 0) {
-        blocks.push({ kind: "p", inline: [{ kind: "text", text: image[1] ? `Picture: ${image[1]}` : "Picture" }] });
+        blocks.push({ kind: "p", inline: [{ kind: "text", text: image.alt ? `Picture: ${image.alt}` : "Picture" }] });
         continue;
       }
-      blocks.push((image[3] ? Number(image[3]) : image[2].length) <= 6 * 1024 * 1024
-        ? { kind: "image", alt: image[1], src: image[2] }
+      blocks.push(image.length <= 6 * 1024 * 1024
+        ? { kind: "image", alt: image.alt, src: image.src }
         : { kind: "p", inline: [{ kind: "text", text: "Image too large to display." }] });
       continue;
     }
