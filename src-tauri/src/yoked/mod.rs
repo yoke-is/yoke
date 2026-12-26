@@ -772,7 +772,11 @@ fn heard(shared: &Arc<Shared>, a: &Agent, stdin: &agents::Stdin, event: Event) {
             return;
         }
         // A tool call is answered where it is read, not logged.
-        Event::Ready | Event::TurnStarted | Event::Text(_) | Event::Call { .. } => return,
+        Event::Ready
+        | Event::TurnStarted
+        | Event::Delta(_)
+        | Event::Text(_)
+        | Event::Call { .. } => return,
     };
     body["text"] = crate::secrets::redact(body["text"].as_str().unwrap_or_default()).into();
     body["kind"] = kind.into();

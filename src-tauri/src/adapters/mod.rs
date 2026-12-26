@@ -64,6 +64,14 @@ pub struct Want<'a> {
     /// The tools the caller answers for this agent, over the agent's own stdin and stdout
     /// ([`Event::Call`], [`Live::answer`]). A runtime that can't carry them leaves them out.
     pub tools: &'a [Tool],
+    /// Only a conversation: none of the runtime's own tools, and nothing read from `folder`, so
+    /// no project's instructions either. [`Want::tools`] still go with it.
+    pub bare: bool,
+    /// The system prompt, in place of the runtime's own. A resumed conversation goes on under
+    /// this one, whatever it began with.
+    pub system: Option<&'a str>,
+    /// Whether what it says also comes as it is written ([`Event::Delta`]).
+    pub partial: bool,
 }
 
 /// A tool the caller offers an agent and answers itself.
@@ -93,6 +101,7 @@ pub trait Adapter: Send + Sync {
     /// Whether the runtime is installed and signed in, using `path` to find it.
     fn check(&self, path: &str) -> Result<(), String>;
     /// The launch for `want`, writing any files it needs into `dir`, the agent's own folder.
+    /// Refuses, naming each one, what `want` asks for that this runtime can't do.
     fn launch(&self, dir: &Path, want: &Want) -> Result<Launch, String>;
     /// The conversation with the process that launch starts.
     fn protocol(&self, want: &Want) -> Box<dyn Protocol>;
@@ -136,6 +145,10 @@ pub enum Event {
     /// It takes messages now.
     Ready,
     TurnStarted,
+    /// The next piece of what it is saying, when [`Want::partial`] asks for it. The whole of it
+    /// follows as [`Event::Text`], which replaces the pieces: an answer cut off and begun again
+    /// sends its pieces again.
+    Delta(String),
     /// Something it said during a turn.
     Text(String),
     /// Something it wanted to do and wasn't allowed to. No one is there to ask.

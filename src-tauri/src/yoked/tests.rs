@@ -5830,6 +5830,9 @@ fn a_report_with_no_words_is_refused_and_not_recorded() {
         resume: None,
         access: crate::adapters::Access::Ask,
         tools: agents::tools_for(Default::default()),
+        bare: false,
+        system: None,
+        partial: false,
     };
     let mut codex = crate::adapters::adapter("codex").unwrap().protocol(&want);
     let tools = CountReports::default();
