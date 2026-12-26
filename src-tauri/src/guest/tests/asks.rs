@@ -957,6 +957,7 @@ fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
             runtime: "claude".into(),
             state: OfferState::Approved,
             chosen: true,
+            here: None,
             node: Some("node-1".into()),
             ask: None,
         });
