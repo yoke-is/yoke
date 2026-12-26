@@ -663,6 +663,17 @@ export function askInterrupt(key: string, ask: boolean) {
   render();
 }
 
+/** Read `to`'s status again until `cook` isn't busy, which "Tell it to go on" waits for: Kitchen hears
+ *  that Escape ended a turn a moment after the press. Gives up after a few, as it may be on other work. */
+async function readUntilIdle(to: string, cook: string) {
+  for (let i = 0; i < 5; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 1000));
+    await refreshProject(to, false);
+    const st = state.status.get(to);
+    if (!st || st === "loading" || "kind" in st || st.agents.find((a) => a.name === cook)?.state !== "busy") return;
+  }
+}
+
 /** Press Escape on `cook` in project `to`'s swarm, ending its current turn; recorded in `p`'s thread. Host only.
  *  A second press that comes after the ask went stale asks again instead. */
 export async function interruptCook(p: Project, to: string, cook: string, key: string): Promise<void> {
@@ -675,6 +686,7 @@ export async function interruptCook(p: Project, to: string, cook: string, key: s
   try {
     const e = await call<ChatEvent>("chat_interrupt", { id: p.id, to, cook });
     showSaved(p.id, e);
+    void readUntilIdle(to, cook);
   } catch (e) {
     chat.sendError.set(p.id, (e as UiError).message);
   } finally {
