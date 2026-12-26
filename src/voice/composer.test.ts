@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VoiceBackend, VoiceEvent } from "./backend";
 import { createVoiceComposer as makeComposer } from "./composer";
+import { parseMarkdown } from "../markdown";
 import { stopped } from "../stopSignal";
 import { SPEAK_TIP } from "./present";
 import { ROOM_NOTICE } from "./controller";
@@ -9,7 +10,6 @@ import { ROOM_NOTICE } from "./controller";
 // fresh copy that the composers they mount don't use.
 import { onSpeakPicked, setRepliesMuted, setSpeechPlaying } from "../speech/playback";
 import type { TextBox } from "./textBox";
-import { parseMarkdown } from "../markdown";
 import { voiceMoved } from "./holder";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
