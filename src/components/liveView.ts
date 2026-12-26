@@ -15,7 +15,8 @@ import { blobToBase64 } from "../base64";
 import { button, h, keepingFocus } from "../dom";
 import { liveOwnerLine, ownerTitle } from "../ownerLogic";
 import { markdown } from "./markdownView";
-import type { AgentState, Project, UiError } from "../logic";
+import { isKitchenText } from "../kitchenWords";
+import { logLeftOut, type AgentState, type Project, type UiError } from "../logic";
 import { macOverChat } from "./macOverChat";
 import { callOwner, isGuestIn } from "../role";
 import { openAutonomy } from "./dialogs";
@@ -356,6 +357,7 @@ function typeBox(p: Project, cook: string, who: string): HTMLElement {
         const t = await call<Typed>("agent_type", { id: p.id, cook, text: line });
         // Typed either way: the line is in the agent's box, so don't offer it again.
         input.value = "";
+        if (t.detail && isKitchenText(t.detail)) logLeftOut(call, t.kind ?? "failed", t.detail);
         const o = typedOutcome(who, t);
         pend(o.retry ? line : "", o.text);
       } catch (e) {

@@ -68,6 +68,7 @@ fn posted(id: &str, text: &str) -> Event {
         file: format!("{id}.md"),
         text: text.into(),
         by_concierge: true,
+        answers: None,
     }
 }
 
