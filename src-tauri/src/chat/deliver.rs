@@ -220,6 +220,28 @@ impl Threads {
         (!over).then_some(Fate::NotSent)
     }
 
+    /// Whether message `id` of `thread` went to its swarm, or may have; `None` while it is saved and
+    /// nobody knows yet, or the thread can't be read.
+    pub(crate) fn sent_yet(&self, thread: &str, id: &str) -> Option<bool> {
+        let left = self.open_index(thread, |index| index.undelivered()).ok()?;
+        if left.iter().any(|(i, _)| i == id) {
+            return None;
+        }
+        let events = self.load(thread).ok()?;
+        if sent_with_id(&events, id).is_none() {
+            return Some(false);
+        }
+        let mut states = (events.iter()).filter_map(|e| match e {
+            Event::Delivery { id: i, state, .. } if i == id => Some(*state),
+            _ => None,
+        });
+        // Every step of one that never went: saved, tried and put back, refused, or cancelled first.
+        let last = states.clone().next_back();
+        let never = matches!(last, Some(Delivered::Saved | Delivered::Refused))
+            && !states.any(|s| matches!(s, Delivered::Queued | Delivered::Unconfirmed));
+        Some(!never)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn send_ticket(
         &self,
@@ -1271,6 +1293,37 @@ mod tests {
             let ends = [Delivered::Refused, Delivered::Queued][tickets_sent];
             assert_eq!(state(&t.load(&p.id).unwrap(), &id), Some(ends));
         }
+    }
+
+    #[test]
+    fn whether_a_saved_message_went_is_known_only_once_it_is_settled() {
+        for (ends, went) in [("sent", true), ("refused", false), ("cancelled", false)] {
+            let rig = Rig::new();
+            let p = rig.project(LOCAL, "chef", "/work/chef");
+            let dir = rig.bridge.store().dir();
+            let id = saved_from_sam(&rig, &p, None);
+            let t = restarted(&rig);
+            assert_eq!(t.sent_yet(&p.id, "not-there"), Some(false));
+            assert_eq!(t.sent_yet(&p.id, &id), None, "{ends}");
+            match ends {
+                "refused" => std::fs::remove_dir_all(dir.join("rooms")).unwrap(),
+                "cancelled" => t.cancel_by(&rig.bridge, &p.id, &id, "m1").unwrap(),
+                _ => {}
+            }
+            t.poll(&rig.bridge, &p.id).unwrap();
+            assert_eq!(tickets(&rig), usize::from(went), "{ends}");
+            assert_eq!(t.sent_yet(&p.id, &id), Some(went), "{ends}");
+        }
+        // Yoke quit just as its ticket was asked for: it may have gone.
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let first = Threads::new(rig.bridge.store().dir());
+        quits_at("sending", || first.send(&rig.bridge, &p.id, &p, "Ship it"));
+        let t = restarted(&rig);
+        let (id, _) = only_sent(&t.load(&p.id).unwrap());
+        assert_eq!(t.sent_yet(&p.id, &id), None);
+        t.poll(&rig.bridge, &p.id).unwrap();
+        assert_eq!(t.sent_yet(&p.id, &id), Some(true));
     }
 
     #[test]

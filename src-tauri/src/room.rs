@@ -497,7 +497,8 @@ struct Done {
 
 /// A member's request going to the agents, kept until its answer is: `message` is its id in the
 /// thread. The relay, or the host's Approve, can bring the request again after a restart.
-/// `spent` is what it counted against its agent's day.
+/// `spent` is what it counted against its agent's day. One `answered` that was saved but hadn't
+/// gone is kept until the thread says whether it went, for `spent` alone.
 #[derive(Clone, Serialize, Deserialize)]
 struct Going {
     member: String,
@@ -505,6 +506,8 @@ struct Going {
     message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spent: Option<Spent>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    answered: bool,
 }
 
 /// A room as kept in app support (`rooms/<project id>.json`). Holds the room
@@ -1055,6 +1058,10 @@ pub trait Sous {
     }
     /// How message `id` stands when it is in the thread: there, it isn't sent again under another id.
     fn fate(&self, _id: &str) -> Option<Fate> {
+        None
+    }
+    /// Whether message `id` went to its agent, or may have; `None` while that isn't known.
+    fn sent_yet(&self, _id: &str) -> Option<bool> {
         None
     }
     /// The agent `send` goes to in place of the Concierge, when the host chose one as Front desk.
@@ -5417,6 +5424,7 @@ impl HostRoom {
             id: h.id.clone(),
             message: message.into(),
             spent: spent.cloned(),
+            answered: false,
         });
         self.persist();
     }
@@ -5431,6 +5439,12 @@ impl HostRoom {
         let going = going.find(|g| g.member == h.member && g.id == h.id)?;
         let Going { message, spent, .. } = going.clone();
         let fate = sous.fate(&message);
+        if fate == Some(Fate::Sent) && spent.is_some() && sous.sent_yet(&message).is_none() {
+            for g in &mut self.room.going {
+                g.answered |= g.message == message;
+            }
+            return Some(Ack::Sent { message });
+        }
         self.forget_going(&h.member, &h.id);
         if !matches!(fate, Some(Fate::Sent)) {
             // Saved first: quitting between the two leaves it counted, never given back twice.
@@ -5443,6 +5457,38 @@ impl HostRoom {
                 error: NOT_SENT_SINCE.into(),
             },
         })
+    }
+
+    /// Settle what the requests Yoke quit while sending counted against their agents' days: given
+    /// back for one that never went, whoever its sender is now, and counted for good for one that
+    /// did or may have.
+    fn settle_days(&mut self, sous: &dyn Sous) {
+        // Another room holds the record of one closed or moved, and settles it.
+        if self.closed {
+            return;
+        }
+        let (before, mut back, mut settled) = (self.room.going.clone(), Vec::new(), false);
+        for g in self.room.going.iter_mut().filter(|g| g.spent.is_some()) {
+            let Some(went) = sous.sent_yet(&g.message) else {
+                continue;
+            };
+            settled = true;
+            let spent = g.spent.take();
+            back.extend(spent.filter(|_| !went));
+        }
+        if !settled {
+            return;
+        }
+        (self.room.going).retain(|g| !g.answered || g.spent.is_some());
+        // Saved first: quitting between the two leaves it counted, never given back twice.
+        if let Err(e) = self.save() {
+            eprintln!("yoke: saving room for {}: {e}", self.room.project);
+            self.room.going = before;
+            return;
+        }
+        for spent in back {
+            self.refund(Some(spent));
+        }
     }
 
     fn finish(&mut self, member: &str, id: &str, ack: Ack) -> Frame {
@@ -6244,6 +6290,7 @@ impl HostRoom {
     /// The held requests that are in the thread already, since Yoke quit while an approved one was
     /// being sent: they wait for nothing more, and their senders hear how they stand.
     fn settle_going(&mut self, sous: &dyn Sous) -> Vec<Frame> {
+        self.settle_days(sous);
         let mut frames = Vec::new();
         for h in self.room.held.clone() {
             if let Some(ack) = self.went_as(&h, sous) {
@@ -7326,6 +7373,9 @@ impl Sous for AppSous<'_> {
     fn fate(&self, id: &str) -> Option<Fate> {
         self.threads.fate(&self.project, id)
     }
+    fn sent_yet(&self, id: &str) -> Option<bool> {
+        self.threads.sent_yet(&self.project, id)
+    }
     fn send_operations(
         &self,
         text: &str,
@@ -8187,6 +8237,8 @@ pub(crate) mod tests {
         pub quits: std::cell::Cell<Option<bool>>,
         /// What is in the thread couldn't be sent after a restart.
         pub refused: std::cell::Cell<bool>,
+        /// What is in the thread is saved there and hasn't gone.
+        pub saved: std::cell::Cell<bool>,
         /// The id each `send` was given, in the thread by now.
         pub ids: RefCell<Vec<String>>,
         /// Each steer: its cook, text and author.
@@ -8241,6 +8293,9 @@ pub(crate) mod tests {
                 true => Fate::NotSent,
                 false => Fate::Sent,
             })
+        }
+        fn sent_yet(&self, id: &str) -> Option<bool> {
+            (!self.saved.get()).then(|| self.fate(id) == Some(Fate::Sent))
         }
         fn on_server(&self) -> bool {
             if let Some(n) = self.moved_for.get() {
@@ -10246,6 +10301,83 @@ pub(crate) mod tests {
                 .count();
             assert_eq!(left, 2 - counted, "{case}");
         }
+    }
+
+    #[test]
+    fn a_request_still_saved_after_yoke_quit_keeps_its_place_until_it_goes_or_cant() {
+        let role = RoomRole::Collaborator;
+        for (approved, refused, removed) in [
+            (false, false, false),
+            (false, true, false),
+            (false, true, true),
+            (true, false, false),
+            (true, true, false),
+        ] {
+            let case = format!("approved {approved}, refused {refused}, removed {removed}");
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            (sous.backends.borrow_mut()).insert("sous".into(), "claude".into());
+            let mut h = admitted(d.path(), &sous);
+            limit_of(d.path(), 1, 0);
+            h.room.auto_approve = !approved;
+            let f = send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"}));
+            if approved {
+                h.on_frame(f.clone(), &sous, &sam());
+            }
+            sous.quits.set(Some(true));
+            match approved {
+                true => quits_in(|| h.approve("m1", "c1", &sous)),
+                false => quits_in(|| h.on_frame(f.clone(), &sous, &sam())),
+            }
+            sous.saved.set(true);
+            let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            if removed {
+                h.drop_member("m1");
+            } else {
+                let out = match approved {
+                    true => h.approve("m1", "c1", &sous).0,
+                    false => h.on_frame(f, &sous, &sam()),
+                };
+                assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]), "{case}");
+            }
+            let full = || crate::request_cap::full(d.path(), "P", "sous", role, &sous.today());
+            assert!(h.release_passing(&sous).is_empty(), "{case}");
+            assert!(full(), "{case}: it may go yet");
+            // Yoke starts again before the thread has settled it.
+            h.persist();
+            let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            sous.saved.set(false);
+            sous.refused.set(refused);
+            assert!(h.release_passing(&sous).is_empty(), "{case}");
+            assert_eq!(full(), !refused, "{case}");
+            assert!(removed || h.room.going.is_empty(), "{case}");
+            // Another request takes the place: it is given back once.
+            let _ = crate::request_cap::take(d.path(), "P", "sous", role, &sous.today());
+            h.release_passing(&sous);
+            assert!(full(), "{case}: given back twice");
+        }
+    }
+
+    #[test]
+    fn a_place_is_given_back_only_once_the_room_is_saved_without_it() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        (sous.backends.borrow_mut()).insert("sous".into(), "claude".into());
+        let mut h = admitted(d.path(), &sous);
+        limit_of(d.path(), 1, 0);
+        let f = send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"}));
+        sous.quits.set(Some(true));
+        quits_in(|| h.on_frame(f, &sous, &sam()));
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        sous.refused.set(true);
+        let role = RoomRole::Collaborator;
+        let full = || crate::request_cap::full(d.path(), "P", "sous", role, &sous.today());
+        let path = std::mem::replace(&mut h.path, d.path().join("request-cap/P.json/no"));
+        h.release_passing(&sous);
+        assert!(full(), "the room on disk still holds it");
+        h.path = path;
+        h.release_passing(&sous);
+        assert!(!full());
     }
 
     #[test]
