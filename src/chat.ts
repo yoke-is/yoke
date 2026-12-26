@@ -1251,16 +1251,22 @@ function open(id: string): Turn[] {
   return threadTurns(id).filter((t) => !t.answered && !t.cancelled && inWindow(t) && state.projects.some((p) => p.id === t.to));
 }
 
+/** Whether a message in project `id`'s thread is saved and hasn't gone yet, however old: only a
+ *  poll sends it, or a day on says that it wasn't sent. */
+function unsent(id: string): boolean {
+  return threadTurns(id).some((t) => t.sending && !t.answered && !t.cancelled);
+}
+
 export function inWindow(t: Turn): boolean {
   return Date.now() - waitingSince(t) < POLL_FOR_MS;
 }
 
-/** Poll every thread with an open message, and every project's thread now and then for what
+/** Poll every thread with an open or unsent message, and every project's thread now and then for what
  *  its Concierge posts unasked; keep the answering kitchens' state fresh. */
 export function startPolling() {
   setInterval(() => {
     for (const id of chat.threads.keys()) {
-      if (open(id).length || chat.pollError.has(id) || chat.agentRequests.get(id)?.some(r => r.can_poll)) void poll(id);
+      if (open(id).length || unsent(id) || chat.pollError.has(id) || chat.agentRequests.get(id)?.some(r => r.can_poll)) void poll(id);
     }
   }, POLL_MS);
   setInterval(() => {
