@@ -1,5 +1,6 @@
 // A chat message as a new task: its first line is the title, and the task quotes and links it.
 import { replyTitle } from "./libraryLogic";
+import { isUnconfirmed, plainWords } from "./logic";
 
 export interface MessageTask {
   title: string;
@@ -15,3 +16,9 @@ export function messageTask(key: string, who: string, text: string): MessageTask
   // The card turns the id into a pill that shows the message in the chat.
   return { title: replyTitle(text, `Message from ${who}`), words: `From ${who}, msg-${key.split("#")[0]}\n\n${quote}`, message: key };
 }
+
+/** What to say when adding a task failed with `e`: one that may have been added isn't called a failure. */
+export const notAdded = (call: Parameters<typeof plainWords>[0], e: unknown): string =>
+  isUnconfirmed(e)
+    ? "Yoke can't tell whether the task was added. Look in Backlog before you try again."
+    : `Couldn't add the task: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`;

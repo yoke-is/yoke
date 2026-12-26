@@ -1634,12 +1634,19 @@ pub fn from_message(
             "a task's title is one line of text".into(),
         ));
     }
-    if threads.stays_with_host(&project.id, message)? {
+    let events = threads.load(&project.id)?;
+    // Yoke's notices and the agents' lines to each other stay here too; an answer to one doesn't.
+    let kept_here = events.iter().any(|e| {
+        use crate::chat::Event;
+        matches!(e, Event::Sent { .. } | Event::AgentChat { .. })
+            && crate::channels::message_of(e) == Some(message)
+            && crate::chat::stays_on_this_mac(e)
+    });
+    if kept_here || crate::chat::stays_with_host(&events, message) {
         return Err(BridgeError::Refused(
             "Only you see this message, and everyone in the project sees its tasks.".into(),
         ));
     }
-    let events = threads.load(&project.id)?;
     // Read after the thread: a message is in its channel before it is in the thread.
     let dir = b.store().dir();
     let view = crate::channels::view(dir, &project.id)?;
@@ -4488,6 +4495,8 @@ mod tests {
             sent("own", own),
             sent("plain", "Water the plants"),
             sent("private", "Plan the party"),
+            sent("notice", "An agent stopped")
+                .replace("{", r#"{"author":{"id":"","name":"Yoke","role":"notice"},"#),
         ];
         let kept = rig.bridge.store().dir().join("threads");
         std::fs::create_dir_all(&kept).unwrap();
@@ -4500,7 +4509,7 @@ mod tests {
         let make = |title: &str, message: &str| {
             from_message(&rig.bridge, &threads, &p, title, "> W\n", message)
         };
-        for id in ["own", "own#0", "private", "private#0"] {
+        for id in ["own", "own#0", "private", "private#0", "notice"] {
             assert!(
                 matches!(make("Milk", id), Err(BridgeError::Refused(_))),
                 "{id}"
@@ -4511,9 +4520,11 @@ mod tests {
         }
         assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
         assert_eq!(make("-Water", "plain#0").unwrap(), "p-9");
+        // The project's people do see what an agent answers a notice.
+        make("Water", "notice#0").unwrap();
         let host = rig.bridge.host_author().name;
         assert_eq!(
-            rig.calls(),
+            rig.calls()[..1],
             [[
                 "create",
                 "--title=-Water",

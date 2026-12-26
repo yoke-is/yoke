@@ -56,6 +56,12 @@ it("says why no task was added", async () => {
   await vi.waitFor(() => expect(el.textContent).toContain("Couldn't add the task: Only you see this message."));
 });
 
+it("doesn't call a task that may have been added a failure, and reads the tasks again", async () => {
+  const { el, call } = await drop("backlog", () => { throw { kind: "unconfirmed", message: "not confirmed: timed out" }; });
+  await vi.waitFor(() => expect(el.textContent).toContain("Yoke can't tell whether the task was added. Look in Backlog before you try again."));
+  expect(call.mock.calls.filter(([c]) => c === "beads_list").length).toBeGreaterThan(1);
+});
+
 it("leaves another project's Board alone", async () => {
   const { call } = await drop("backlog");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("task_from_message", expect.anything()));

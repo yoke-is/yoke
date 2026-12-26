@@ -1674,7 +1674,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       const ids = new Set(group.map((x) => x.id));
       return threadTurns(p.id).filter((x) => ids.has(x.id));
     };
-    const asTask = taskOf(p, t.id, (mine && ownName(t.author)) || authorName(t.author), sentText);
+    // Yoke's notices are for the owner alone.
+    const asTask = t.author.role === "notice" ? null : taskOf(p, t.id, (mine && ownName(t.author)) || authorName(t.author), sentText);
     const sentTools = [asTask?.grip ?? null, copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepRow(p.id, t.id, sentText, "Message"),

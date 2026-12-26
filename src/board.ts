@@ -109,7 +109,7 @@ import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { docLink } from "./components/docLink";
 import { isDrag } from "./drag/selection";
-import type { MessageTask } from "./messageTask";
+import { notAdded, type MessageTask } from "./messageTask";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnconfirmed, isUnreachable, plainWords, type Project, type UiError } from "./logic";
 import { leaseLines, leaseMark, type TaskLease } from "./serverProjectLogic";
@@ -2930,7 +2930,8 @@ class Board {
     try {
       id = await this.call<string>("task_from_message", { id: this.project.id, ...t });
     } catch (e) {
-      this.toast(`Couldn't add the task: ${plainWords(this.call, e, { from: "Yoke", failed: "something went wrong." })}`);
+      this.toast(notAdded(this.call, e));
+      if (isUnconfirmed(e)) void this.reread();
       return;
     }
     await this.reread();

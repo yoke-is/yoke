@@ -2,8 +2,7 @@
 import { call, state } from "../app";
 import { beadLabel } from "../boardLogic";
 import { loadBeadIds } from "../chat";
-import { plainWords } from "../logic";
-import type { MessageTask } from "../messageTask";
+import { notAdded, type MessageTask } from "../messageTask";
 import { toast } from "./toast";
 
 /** The messages being made tasks now, so a second press doesn't add a second. */
@@ -18,7 +17,7 @@ export async function makeMessageTask(project: string, task: MessageTask): Promi
     toast(`Added ${beadLabel(id, false)} to Backlog.`);
     if (state.selected === project) void loadBeadIds(project);
   } catch (e) {
-    toast(`Couldn't add the task: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`);
+    toast(notAdded(call, e));
   } finally {
     making.delete(key);
   }
