@@ -474,10 +474,14 @@ export class ProjectLog {
   /** Records that someone's role in the project is now `role`, or that they are no longer let in; and
    *  a name they have taken since, so a live stream goes on hiding the one they had. */
   member(id: string, role: string | null, name: string | undefined) {
+    this.commit(() => this.place(id, role, name));
+  }
+
+  private place(id: string, role: string | null, name: string | undefined) {
     const last = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq DESC LIMIT 1", id).toArray()[0];
     const named = this.sql.exec<{ name: string }>("SELECT json_extract(data, '$.name') AS name FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL ORDER BY seq DESC LIMIT 1", id).toArray()[0];
     if (last && JSON.parse(last.data).role === role && (!name || name === named?.name)) return;
-    this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
+    this.append(SERVER, "member", id, { role, ...(name && { name }) });
   }
 
   /** Records that the creator opened the project to `domain` at `role`, or closed it (`role` null),
@@ -767,8 +771,9 @@ export class ProjectLog {
 
   /** Makes a compared import the project's tasks and memories. It names the import its batches started,
    *  and the counts are what the sender compared: were a batch lost or added since, nothing moves. Its
-   *  events aren't told one by one: clients page through them. */
-  finishImport(author: Author, body: Fields): Answer {
+   *  events aren't told one by one: clients page through them. `members` are those let in by then, whose
+   *  names the log keeps from here on. */
+  finishImport(author: Author, body: Fields, members: { id: string; role: string; name: string | undefined }[] = []): Answer {
     const run = this.importRun();
     if (!run || body.import !== run) throw new Refused("import_unknown", 409);
     const held = this.staged();
@@ -785,6 +790,7 @@ export class ProjectLog {
       this.fresh = [];
     }
     for (const { key, text } of this.sql.exec<{ key: string; text: string }>("SELECT key, text FROM import_memories ORDER BY key").toArray()) this.remember(author, { key, text });
+    for (const m of members) this.place(m.id, m.role, m.name);
     this.fresh = [];
     this.dropStaged();
     return { status: 200, body: { ...held, seq: this.head() } };

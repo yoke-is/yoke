@@ -1,40 +1,5 @@
 {
-  "version": "0.1.37",
-  "source": "626cf875eb57c0898da419d09dbd5c7df7ed1c90",
-  "images": [
-    {
-      "id": "several-shared-projects",
-      "file": "several-shared-projects.png",
-      "alt": "The project list with two projects shared by other people, the second just joined",
-      "steps": [
-        {
-          "text": "Each project you joined is in your list, with who shared it.",
-          "x": 9.6,
-          "y": 56.7
-        },
-        {
-          "text": "Leave one here. The others stay.",
-          "x": 40.1,
-          "y": 43
-        }
-      ]
-    },
-    {
-      "id": "yoke-team-mention",
-      "file": "yoke-team-mention.png",
-      "alt": "The @ list with a person marked Yoke support, beside a conversation with that person",
-      "steps": [
-        {
-          "text": "Type @ and a name. People on the Yoke team are marked Yoke support.",
-          "x": 26.3,
-          "y": 78.1
-        },
-        {
-          "text": "Pick one and write here. It goes to that person, not into the project’s chat.",
-          "x": 82.5,
-          "y": 86.9
-        }
-      ]
-    }
-  ]
+  "version": "0.1.39",
+  "source": "4b616c3431ce9c2afa90e826132ebe6f157f4cb9",
+  "images": []
 }
