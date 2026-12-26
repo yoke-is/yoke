@@ -318,11 +318,13 @@ pub struct Unlisted {
 }
 
 /// The host's project rooms, oldest first, and how many they may have on this app's server
-/// (none when it couldn't be read). `asked` is every server that was asked, `unlisted` those of
-/// them that couldn't be read.
+/// (none when it couldn't be read). `account` is whose sign-in every server was asked with, none
+/// when no server has one. `asked` is every server the list covers, `unlisted` those of them that couldn't
+/// be read.
 #[derive(Debug, Serialize)]
 pub struct OwnedRoomsView {
     pub rooms: Vec<OwnedRoomView>,
+    pub account: Option<String>,
     pub quota: Option<u32>,
     pub asked: Vec<String>,
     pub unlisted: Vec<Unlisted>,
@@ -800,9 +802,21 @@ impl Rooms {
                 }
             }
         }
+        // Each server is sent only the sign-in given for it, and all of them are read first: when
+        // the account changes meanwhile, a server whose sign-in is another account's isn't asked.
+        let tokens: Vec<_> = servers.iter().map(|s| (self.token)(s)).collect();
+        let account = (tokens.iter().flatten().next()).and_then(|t| crate::auth::sub_claim(t));
         let (mut listed, mut quota, mut unlisted) = (Vec::new(), None, Vec::new());
-        for server in &servers {
-            match relay::owned_rooms(server, &self.token) {
+        for (server, signed_in) in servers.iter().zip(tokens) {
+            let other = (signed_in.as_deref()).is_ok_and(|t| crate::auth::sub_claim(t) != account);
+            let token: relay::Token = Arc::new(move |_| signed_in.clone());
+            let list = if other {
+                let kind = relay::RoomErrorKind::Passing;
+                Err(RoomError::new(kind, relay::SHARING_FAILED))
+            } else {
+                relay::owned_rooms(server, &token)
+            };
+            match list {
                 Ok(list) => {
                     quota = quota.or((server == &self.relay).then_some(list.quota));
                     let project = list.rooms.into_iter().filter(|r| r.kind == "project");
@@ -860,6 +874,7 @@ impl Rooms {
             .collect();
         OwnedRoomsView {
             rooms,
+            account,
             quota,
             asked: servers,
             unlisted,
@@ -2557,6 +2572,54 @@ mod tests {
         (v.rooms.into_iter())
             .map(|o| (o.room, o.relay, o.name))
             .collect()
+    }
+
+    #[test]
+    fn settings_says_which_account_every_server_was_asked_with() {
+        let d = tempfile::tempdir().unwrap();
+        let down: Arc<AtomicBool> = Arc::default();
+        let (own, _) = server(&[ROOM], &Arc::default());
+        let (test, _) = server(&[TEST_ROOM], &down);
+        let mut r = on_servers(d.path(), &own, &test);
+        HostRoom::new(
+            d.path(),
+            room::new_room("Test", &test, TEST_ROOM, "org_1", 0),
+        )
+        .unwrap();
+        let user = |name: &'static str| crate::site_deploy::tests::token_for(name, 1);
+        r.token = Arc::new(move |_| Ok(user("user_1")));
+        let v = r.owned();
+        assert_eq!((v.asked.len(), v.rooms.len()), (2, 2));
+        assert_eq!(v.account.as_deref(), Some("user_1"));
+        // The account is named also when a server can't be read.
+        down.store(true, Ordering::SeqCst);
+        let v = r.owned();
+        assert_eq!(v.unlisted.len(), 1);
+        assert_eq!(v.account.as_deref(), Some("user_1"));
+        down.store(false, Ordering::SeqCst);
+
+        // Another account signs in between the two servers: its sign-in isn't used.
+        let at = own.clone();
+        r.token = Arc::new(move |s| Ok(user(if s == at { "user_1" } else { "user_2" })));
+        let v = r.owned();
+        assert_eq!(v.account.as_deref(), Some("user_1"));
+        assert_eq!((v.rooms.len(), v.unlisted.len()), (1, 1));
+        assert_eq!((&v.rooms[0].relay, &v.unlisted[0].relay), (&own, &test));
+
+        // A server the sign-in isn't for is named, and the other's is still used.
+        let at = own.clone();
+        r.token = Arc::new(move |s| match s == at {
+            true => Err(crate::auth::AuthError::NotCovered(s.into()).to_string()),
+            false => Ok(user("user_1")),
+        });
+        let v = r.owned();
+        assert_eq!(v.account.as_deref(), Some("user_1"));
+        assert_eq!((v.rooms.len(), v.unlisted.len()), (1, 1));
+        assert!(v.unlisted[0].message.contains(&own), "{:?}", v.unlisted[0]);
+
+        r.token = Arc::new(|_| Err("signed out; sign in again".into()));
+        let v = r.owned();
+        assert_eq!((v.account, v.unlisted.len()), (None, 2));
     }
 
     #[test]

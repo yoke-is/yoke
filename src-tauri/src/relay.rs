@@ -1272,6 +1272,15 @@ impl crate::room::Links for Api {
 }
 
 impl crate::room::KeyRelay for Api {
+    fn put_chain(&self, added: &[crate::device::Countersign]) -> Result<(), String> {
+        let rows: Vec<_> = added.iter().filter_map(|c| c.wire()).collect();
+        agent()
+            .put(&format!("{}/chain", self.url))
+            .set("Authorization", &self.auth()?)
+            .send_json(serde_json::json!({ "rows": rows }))
+            .map_err(identity)
+            .map(drop)
+    }
     fn put_rows(&self, rows: &[crate::device::epochs::KeyRow], signer: &str) -> Result<(), String> {
         let rows: Vec<_> = rows.iter().map(|r| r.wire(signer)).collect();
         agent()
@@ -3245,11 +3254,8 @@ mod tests {
 
     #[test]
     fn nothing_listening_or_no_such_name_is_unavailable() {
-        let closed = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        assert!(!answers(&format!("http://{closed}")), "nothing listening");
+        // No port a test is given is as low as 9.
+        assert!(!answers("http://127.0.0.1:9"), "nothing listening");
         assert!(
             !answers("http://relay.invalid"),
             "a name that doesn't resolve"

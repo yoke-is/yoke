@@ -296,15 +296,14 @@ mod tests {
     /// A stand-in for yoke.is: answers each request in turn with the next (status, body), and
     /// hands back what it was sent.
     fn site(answers: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        site_at("http://127.0.0.1:0", answers)
+        site_at(TcpListener::bind("127.0.0.1:0").unwrap(), answers)
     }
 
-    /// As `site`, at `base` (a port picked earlier, so answers can name the site's own links).
+    /// As `site`, on `listener` (bound earlier, so answers can name the site's own links).
     fn site_at(
-        base: &str,
+        listener: TcpListener,
         answers: Vec<(u16, String)>,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind(base.trim_start_matches("http://")).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         // one-shot: the test's stand-in site, ended once it answered its requests
         let handle = std::thread::spawn(move || {
@@ -366,8 +365,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
-        let (base, server) = site_at(&base, vec![(200, made(&base)), (200, "Deleted.\n".into())]);
+        let (base, server) = site_at(
+            listener,
+            vec![(200, made(&base)), (200, "Deleted.\n".into())],
+        );
         let links = LogLinks::at(d.path().to_path_buf(), &base);
         let copy = "Yoke 1\nmac\n\nyoke: project-1 said \"[quoted]\"";
         links.copy(|| Ok(copy.into())).unwrap();
@@ -439,9 +440,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
         let (base, server) = site_at(
-            &base,
+            listener,
             vec![
                 (200, made(&base)),
                 (404, "No logs here.\n".into()),
@@ -465,9 +465,8 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
-            drop(listener);
             let (base, server) = site_at(
-                &base,
+                listener,
                 vec![(200, made(&base)), (answer, "An answer.\n".into())],
             );
             let links = LogLinks::at(d.path().to_path_buf(), &base);

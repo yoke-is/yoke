@@ -1561,24 +1561,49 @@ pub(crate) mod tests {
         }
     }
 
-    /// A Clerk address nothing listens on yet, so a call there can't connect.
-    fn unreachable_clerk() -> (Config, u16) {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let cfg = Config {
-            issuer: format!("http://127.0.0.1:{port}"),
+    /// A Clerk that refuses every connection: no port a test is given is as low as 9.
+    fn unreachable_clerk() -> Config {
+        Config {
+            issuer: "http://127.0.0.1:9".into(),
             client_id: "client_yoke".into(),
-        };
-        (cfg, port)
+        }
+    }
+
+    /// A port that refuses connections until `listen`. The open connection on it keeps it from every
+    /// other test, which a port only looked up and let go is free to be given to.
+    struct HeldPort {
+        port: u16,
+        _open: (TcpStream, TcpStream),
+    }
+
+    impl HeldPort {
+        fn new() -> Self {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            let near = TcpStream::connect(addr).unwrap();
+            let (far, _) = l.accept().unwrap();
+            HeldPort {
+                port: addr.port(),
+                _open: (near, far),
+            }
+        }
+
+        fn clerk(&self) -> Config {
+            Config {
+                issuer: format!("http://127.0.0.1:{}", self.port),
+                client_id: "client_yoke".into(),
+            }
+        }
+
+        fn listen(&self) -> TcpListener {
+            TcpListener::bind(("127.0.0.1", self.port)).unwrap()
+        }
     }
 
     #[test]
     fn a_sign_in_whose_connection_to_clerk_fails_at_first_tries_again_and_finishes() {
-        let (cfg, port) = unreachable_clerk();
-        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        let held = HeldPort::new();
+        let mut auth = Auth::new(held.clerk(), Box::new(Mem::default()));
         let waits: Arc<Mutex<Vec<Duration>>> = Arc::default();
         let seen: Arc<Mutex<Option<Seen>>> = Arc::default();
         let (w, s) = (waits.clone(), seen.clone());
@@ -1587,8 +1612,7 @@ pub(crate) mod tests {
             w.lock().unwrap().push(d);
             let mut s = s.lock().unwrap();
             if s.is_none() {
-                let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
-                *s = Some(serve_clerk(l, clerk_ok_answers()));
+                *s = Some(serve_clerk(held.listen(), clerk_ok_answers()));
             }
         });
         let grant = (
@@ -1615,8 +1639,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_clerk_that_stays_unreachable_is_tried_three_times_then_named() {
-        let (cfg, _) = unreachable_clerk();
-        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        let mut auth = Auth::new(unreachable_clerk(), Box::new(Mem::default()));
         let waits: Arc<Mutex<Vec<Duration>>> = Arc::default();
         let w = waits.clone();
         auth.pause = Box::new(move |d| w.lock().unwrap().push(d));
@@ -1639,9 +1662,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_sign_in_retries_its_profile_read_too() {
-        let (cfg, port) = unreachable_clerk();
+        let held = HeldPort::new();
+        let cfg = held.clerk();
         // Clerk takes the code, then can't be reached until the first wait.
-        let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let l = held.listen();
         std::thread::spawn(move || {
             let (mut c, _) = l.accept().unwrap();
             drop(l);
@@ -1659,8 +1683,7 @@ pub(crate) mod tests {
         let seen: Arc<Mutex<Option<Seen>>> = Arc::default();
         let s = seen.clone();
         auth.pause = Box::new(move |_| {
-            let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
-            *s.lock().unwrap() = Some(serve_clerk(l, clerk_ok_answers()));
+            *s.lock().unwrap() = Some(serve_clerk(held.listen(), clerk_ok_answers()));
         });
         let grant = (
             "c-1".into(),
@@ -1680,8 +1703,8 @@ pub(crate) mod tests {
 
     #[test]
     fn outside_a_sign_in_a_failed_connection_is_tried_once() {
-        let (cfg, _) = unreachable_clerk();
         let vault = Mem::default();
+        let cfg = unreachable_clerk();
         signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         auth.pause = Box::new(|_| panic!("no second try"));
@@ -2762,17 +2785,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_saved_sign_in_that_cant_reach_clerk_is_a_failure_not_signed_out() {
-        // Nothing listens on the port once the listener is dropped: the connect is refused.
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let cfg = Config {
-            issuer: format!("http://127.0.0.1:{port}"),
-            client_id: "client_yoke".into(),
-        };
         let vault = Mem::default();
+        let cfg = unreachable_clerk();
         signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         assert!(matches!(auth.person(), Err(AuthError::Failed(_))));
