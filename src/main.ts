@@ -352,7 +352,6 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     if (taskPanel) taskPanel.inert = false;
     if (thread) thread.inert = false;
   }
-  pageDrawn();
   const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
   const beforeDialog = [
     compact ? bar : nav, compact ? nav : bar, arrivalBar(p), main, panel, thread, taskPanel,
@@ -361,6 +360,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available,
   // Add agents opened from its Mac setup among them.
   const dialog = dialogOverlay(state.mode.kind === "settings");
+  pageDrawn();
   const autonomyCard = autonomyReviewCard(upgradeNoticeOpen());
   const afterDialog = [
     inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyCard, usageNote(upgradeNoticeDue() || upgradeNoticeOpen() || !!autonomyCard),
