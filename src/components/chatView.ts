@@ -1865,7 +1865,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
   } else if (wait === "cancelled") f.append(h("div", { class: "working note cancelled" }, grouped ? `Cancelled for ${name}` : "Cancelled"));
   else if (t.sending && !t.answered && !t.toPeople) f.append(...again, working(p, t, target, mine, name, grouped));
-  else if (t.notSent && !t.answered) f.append(...again, h("div", { class: "working slow" }, `Not sent to ${name}.`, mine ? askAgainButton(p, t, name, grouped) : null));
+  else if (t.notSent && !t.answered && !t.toPeople) f.append(...again, h("div", { class: "working slow" }, `Not sent to ${name}.`, mine ? askAgainButton(p, t, name, grouped) : null));
   else if (t.handedOff && (wait === "working" || wait === "slow")) {
     if (mine && roleIn(p.id) === "host") {
       const cancel = withContext(iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext("Cancel this message", p));

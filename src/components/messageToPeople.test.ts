@@ -47,10 +47,12 @@ describe("a message to people waits on no agent", () => {
     expect(await under(toDana(11 * MINUTES))).toBe("");
   });
 
-  it("shows no wait while Yoke is still telling the Concierge", async () => {
-    const saved = { type: "delivery", id: "m1", at: Date.now(), attempt: 1, state: "saved" };
-    expect(await under(toDana(), saved)).toBe("");
-    expect(await under(toDana(0, { unwatched: undefined }), saved)).toContain("Sending to");
+  it("shows no wait while Yoke is still telling the Concierge, nor once it couldn't", async () => {
+    for (const [state, line] of [["saved", "Sending to"], ["refused", "Not sent to"]]) {
+      const told = { type: "delivery", id: "m1", at: Date.now(), attempt: 1, state };
+      expect(await under(toDana(), told)).toBe("");
+      expect(await under(toDana(0, { unwatched: undefined }), told)).toContain(line);
+    }
   });
 
   it("shows no wait on an invited person's message", async () => {

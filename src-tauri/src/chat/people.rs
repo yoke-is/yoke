@@ -514,30 +514,38 @@ mod tests {
         assert!(!people(&unread.rig.bridge, "@Pat ready?"));
     }
 
-    /// Yoke quit while the lead was being told: nobody warns that it may not have arrived.
+    /// Yoke quit before the lead was told, or while it was: nobody warns that it may not have
+    /// arrived, or, a day later, that it didn't.
     #[test]
     fn a_message_to_people_yoke_quit_on_leaves_no_delivery_warning() {
-        for (text, warned) in [("@Lee ready?", false), ("ready?", true)] {
-            let s = shared();
-            deliver::crash::AT.set(Some("sending"));
-            let quit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                send(&s, &Author::default(), text, None)
-            }));
-            assert!(quit.is_err());
-            let t = Threads::new(s.rig.bridge.store().dir());
-            t.ask_again_on_its_own();
-            t.poll(&s.rig.bridge, &s.project.id).unwrap();
-            let events = t.load(&s.project.id).unwrap();
-            let Event::Sent { id, .. } = &events[0] else {
-                panic!("{events:?}")
-            };
-            let state = deliver::handoff_of(&events, id).unwrap().state;
-            assert_eq!(state, Delivered::Unconfirmed, "{text}");
-            let notes = events
-                .iter()
-                .filter(|e| matches!(e, Event::Posted { .. }))
-                .count();
-            assert_eq!(notes, usize::from(warned), "{text}");
+        let day = 25 * 3_600_000;
+        for (at, later, ends) in [
+            ("sending", 0, Delivered::Unconfirmed),
+            ("saved", day, Delivered::Refused),
+        ] {
+            for (text, warned) in [("@Lee ready?", false), ("ready?", true)] {
+                let s = shared();
+                deliver::crash::AT.set(Some(at));
+                let quit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    send(&s, &Author::default(), text, None)
+                }));
+                assert!(quit.is_err());
+                let t = Threads::new(s.rig.bridge.store().dir());
+                t.ask_again_on_its_own();
+                let now = now_ms() + later;
+                t.resume_deliveries(&s.rig.bridge, &s.project.id, &HashSet::new(), now);
+                let events = t.load(&s.project.id).unwrap();
+                let Event::Sent { id, .. } = &events[0] else {
+                    panic!("{events:?}")
+                };
+                let state = deliver::handoff_of(&events, id).unwrap().state;
+                assert_eq!(state, ends, "{text}");
+                let notes = events
+                    .iter()
+                    .filter(|e| matches!(e, Event::Posted { .. }))
+                    .count();
+                assert_eq!(notes, usize::from(warned), "{at}: {text}");
+            }
         }
     }
 

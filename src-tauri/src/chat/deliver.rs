@@ -636,7 +636,7 @@ impl Threads {
         };
         // A day on, what it asks for may be done or no longer wanted: the person says.
         if now.saturating_sub(e.at()) >= POLL_FOR_MS {
-            self.not_sent(thread, id, &label, attempt, &author)?;
+            self.not_sent(thread, id, &label, attempt, &author, people::to_people(&e))?;
             return Ok(true);
         }
         if waits || crate::remote_recovery::running(bridge).is_err() {
@@ -651,7 +651,7 @@ impl Threads {
         if author.role == Role::Guest {
             let room = crate::room::HostRoom::load(bridge.store().dir(), thread)?;
             if !room.is_some_and(|r| r.may_send(&author.id, id, cook.as_deref())) {
-                self.not_sent(thread, id, &label, attempt, &author)?;
+                self.not_sent(thread, id, &label, attempt, &author, people::to_people(&e))?;
                 return Ok(true);
             }
         }
@@ -705,7 +705,7 @@ impl Threads {
                 if asked || matches!(error, BridgeError::Refused(_)) =>
             {
                 eprintln!("yoke: message {id} in {thread} couldn't be sent: {error}");
-                self.not_sent(thread, id, &label, attempt, &author)?;
+                self.not_sent(thread, id, &label, attempt, &author, people::to_people(&e))?;
                 Ok(true)
             }
             Err(Undelivered { error, .. }) => Err(error),
@@ -741,7 +741,13 @@ impl Threads {
         label: &str,
         attempt: u32,
         author: &Author,
+        to_people: bool,
     ) -> io::Result<()> {
+        let refused = delivery(id, attempt, Delivered::Refused, None);
+        // They read it in the chat: there is nothing for its sender to do.
+        if to_people {
+            return self.note(thread, &[refused]);
+        }
         // Only the host's own can be asked again.
         let (what, next) = match author.role {
             Role::Guest => ("an invited person's message", "They can send it again."),
@@ -750,7 +756,7 @@ impl Threads {
         self.note(
             thread,
             &[
-                delivery(id, attempt, Delivered::Refused, None),
+                refused,
                 Event::Posted {
                     id: crate::store::new_id(),
                     at: now_ms(),
