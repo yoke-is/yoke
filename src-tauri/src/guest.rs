@@ -45,14 +45,15 @@ const SEALED_KEPT: usize = 50;
 const SEALED_BYTES: usize = 1 << 20;
 /// The relay's limit on a frame body, as sealed and encoded.
 const BODY_MAX: usize = 256 * 1024;
-/// The first joined room's file, the only one an older Yoke reads.
+/// One joined room's file, the only one an older Yoke reads; a room joined later takes it once it is
+/// free. The list goes by `Joined::first_joined`, not by file.
 pub(crate) const FILE: &str = "guest.json";
-/// Where each further joined room is kept, as `<room>.json`.
+/// Where each other joined room is kept, as `<room>.json`.
 pub(crate) const MORE: &str = "guest-rooms";
 /// The folder for older copies of a joined room, from when it couldn't be opened and was joined
 /// again. Nothing opens these; leaving the project deletes them.
 pub(crate) const UNOPENED: &str = "guest-unopened";
-/// Where hosting puts a first room that couldn't be opened (`Guest::choose_host`).
+/// Where hosting puts a room in `FILE` that couldn't be opened (`Guest::choose_host`).
 pub(crate) const UNREADABLE: &str = "guest.unreadable.json";
 const PING_EVERY: Duration = Duration::from_secs(20);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
@@ -80,7 +81,7 @@ pub fn launch_mode(dir: &Path) -> Mode {
     }
 }
 
-/// The files of the joined rooms after the first.
+/// The files of the joined rooms not kept in `FILE`.
 fn more_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join(MORE))
         .into_iter()
@@ -416,9 +417,9 @@ pub struct Pending {
     pub ack: Option<Ack>,
 }
 
-/// A joined room as kept in app support (`guest.json`, or `guest-rooms/<room>.json` for each
-/// after the first, mode 0600). Holds the
-/// room key: never logged, never sent anywhere but the relay.
+/// A joined room as kept in app support (one in `guest.json`, each other in
+/// `guest-rooms/<room>.json`, mode 0600). Holds the room key: never logged, never sent anywhere but
+/// the relay.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Joined {
     pub relay: String,
@@ -491,9 +492,12 @@ pub struct Joined {
     /// When this app last told the host's that it can read private channels.
     #[serde(default)]
     reads_said: u64,
-    /// When this Mac joined, which orders the rooms after the first.
+    /// When this Mac joined, the last time if it joined again; 0 from an older Yoke.
     #[serde(default)]
     joined_at: u64,
+    /// When it first joined, for a room joined again in its place, which it keeps in the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_joined_at: Option<u64>,
     /// A guest token: only a room joined before Clerk sign-in has one, and it can't reconnect.
     #[serde(default, rename = "token", skip_serializing)]
     legacy_token: Option<serde_json::Value>,
@@ -509,6 +513,12 @@ pub struct Joined {
     /// What this person sent their own agents from this Mac, until it comes back for them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     own_asks: Vec<asks::OwnAsk>,
+}
+
+impl Joined {
+    fn first_joined(&self) -> u64 {
+        self.first_joined_at.unwrap_or(self.joined_at)
+    }
 }
 
 /// Where the host moved the project: room `room` on `relay`, joined through `secret`, the
@@ -1025,6 +1035,7 @@ impl GuestRoom {
             sealed: Vec::new(),
             reads_said: 0,
             joined_at: now_ms(),
+            first_joined_at: None,
             offers: Vec::new(),
             asks: Vec::new(),
             asks_ended: Vec::new(),
@@ -3643,8 +3654,8 @@ impl Guest {
         self.rooms.lock().unwrap().iter().any(|l| has(args, &l.id))
     }
 
-    /// Host on this Mac, next to the joined rooms if there are any; a saved first room that
-    /// couldn't be read is set aside first.
+    /// Host on this Mac, next to the joined rooms if there are any; a room in `FILE` that couldn't
+    /// be read is set aside before that.
     pub fn choose_host(&self) -> Result<(), String> {
         let saved = self.dir.join(FILE);
         if !self.keeps(&saved) && saved.exists() {
@@ -3680,13 +3691,11 @@ impl Guest {
     }
 
     fn connect_saved(&self) {
-        let mut more: Vec<GuestRoom> = more_files(&self.dir)
-            .iter()
-            .filter_map(|p| self.read(p))
+        let mut saved: Vec<GuestRoom> = std::iter::once(self.dir.join(FILE))
+            .chain(more_files(&self.dir))
+            .filter_map(|p| self.read(&p))
             .collect();
-        more.sort_by_key(|r| r.j.joined_at);
-        let mut saved: Vec<GuestRoom> = self.read(&self.dir.join(FILE)).into_iter().collect();
-        saved.extend(more);
+        saved.sort_by_key(|r| r.j.first_joined());
         // One that couldn't be read when it was joined again has two files: the newer join counts.
         let mut newest: HashMap<String, u64> = HashMap::new();
         for r in &saved {
@@ -3842,22 +3851,28 @@ impl Guest {
                 .find(|l| l.id == id)
                 .map(|l| (l.path.clone(), Arc::clone(&l.room)))
         };
+        let mut first_joined_at = None;
         if let Some((_, room)) = &here {
-            if !lock_room(room).give_way() {
+            let mut old = lock_room(room);
+            if !old.give_way() {
                 return Err(ALREADY_IN.into());
             }
+            first_joined_at = Some(old.j.first_joined());
         }
         let path = match &here {
             Some((path, _)) => path.clone(),
             None => self.free_file(&id),
         };
-        let r = GuestRoom::join(&self.dir, path, link, name, &base, redeem, token).inspect_err(
-            |_| {
+        let mut r = GuestRoom::join(&self.dir, path, link, name, &base, redeem, token)
+            .inspect_err(|_| {
                 if let Some((_, room)) = &here {
                     lock_room(room).keep();
                 }
-            },
-        )?;
+            })?;
+        if first_joined_at.is_some() {
+            r.j.first_joined_at = first_joined_at;
+            r.persist();
+        }
         self.connect(r);
         set_copies_aside(&self.dir, &id, &self.rooms.lock().unwrap());
         self.view(&id)
@@ -7975,7 +7990,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The first joined room's file in `dir`.
+    /// The room kept in `FILE` in `dir`.
     fn load_first(dir: &Path) -> io::Result<Option<GuestRoom>> {
         GuestRoom::load(dir, &dir.join(FILE))
     }
@@ -8260,12 +8275,14 @@ pub(crate) mod tests {
         );
         assert_eq!(g.leave_with(ROOM, out()).unwrap_err(), super::NOT_JOINED);
         let third = "0".repeat(32);
+        std::thread::sleep(Duration::from_millis(5));
         g.join_with(&link_to(&third), "Sam", &Invites(true), &tokens())
             .unwrap();
+        assert_eq!(rooms_of(&g), [SECOND, third.as_str()]);
         assert_eq!(load_first(&g.dir).unwrap().unwrap().j.room, third);
         let again = opened(&g.dir);
         again.connect_saved();
-        assert_eq!(rooms_of(&again), [third.as_str(), SECOND]);
+        assert_eq!(rooms_of(&again), [SECOND, third.as_str()]);
         for id in [third.as_str(), SECOND] {
             again.leave_with(id, out()).unwrap();
         }
@@ -8309,6 +8326,35 @@ pub(crate) mod tests {
         assert_eq!(rooms_of(&g), [ROOM, SECOND]);
         assert_eq!(load_first(&g.dir).unwrap().unwrap().j.key, first);
         assert_eq!(more_files(&g.dir).len(), 1);
+    }
+
+    #[test]
+    fn a_project_joined_again_keeps_its_place_at_the_next_launch() {
+        // An older Yoke saved no time of joining, which reads as 0.
+        for (again, first_at) in [(ROOM, 0), (ROOM, 5), (SECOND, 5)] {
+            let d = tempfile::tempdir().unwrap();
+            let g = in_two(d.path());
+            for (id, at) in [(ROOM, first_at), (SECOND, 10)] {
+                g.with(id, |r| {
+                    r.j.joined_at = at;
+                    r.persist();
+                })
+                .unwrap();
+            }
+            g.join_with(&link_to(NEW_ROOM), "Sam", &Invites(true), &tokens())
+                .unwrap();
+            // Twice: the second join finds a room that was itself joined again.
+            for _ in 0..2 {
+                std::thread::sleep(Duration::from_millis(5));
+                g.with(again, GuestRoom::revoked).unwrap();
+                g.join_with(&link_to(again), "Sam", &Invites(true), &tokens())
+                    .unwrap();
+            }
+            assert_eq!(rooms_of(&g), [ROOM, SECOND, NEW_ROOM]);
+            let next = opened(&g.dir);
+            next.connect_saved();
+            assert_eq!(rooms_of(&next), [ROOM, SECOND, NEW_ROOM], "{again}");
+        }
     }
 
     #[test]
