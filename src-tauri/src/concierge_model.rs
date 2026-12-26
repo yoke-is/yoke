@@ -297,14 +297,10 @@ fn restart(
     let mut unchanged = 0;
     loop {
         match b.status(project) {
-            Ok(status) => {
-                let sous = status.sous();
-                let moving = sous.is_some_and(is_moving);
-                taken |= moving;
-                if !moving && sous.is_some_and(|a| a.model.as_deref() == Some(model)) {
-                    return Ok(End::Switched);
-                }
-                if !moving && sous.is_some_and(|a| a.blocked.is_some()) {
+            Ok(status) => match status.sous() {
+                Some(a) if is_moving(a) => taken = true,
+                Some(a) if a.model.as_deref() == Some(model) => return Ok(End::Switched),
+                Some(a) if taken && a.blocked.is_some() => {
                     return Ok(put_back(
                         b,
                         stop,
@@ -314,17 +310,18 @@ fn restart(
                         model,
                         wait,
                         look,
-                    ));
+                    ))
                 }
-                if !moving {
-                    match &lost {
-                        None => return Ok(End::Kept),
-                        // A command whose answer was lost may still be on its way in.
-                        Some(e) if unchanged == SETTLED => return Err(e.clone()),
-                        Some(_) => unchanged += 1,
+                Some(_) if taken => return Ok(End::Kept),
+                Some(_) => {
+                    // A command whose answer was lost may still be on its way in.
+                    unchanged += 1;
+                    if let Some(e) = lost.as_ref().filter(|_| unchanged > SETTLED) {
+                        return Err(e.clone());
                     }
                 }
-            }
+                None => {}
+            },
             Err(e) => eprintln!(
                 "yoke: reading {}'s Concierge as it changes model: {e}",
                 project.id
@@ -518,6 +515,16 @@ mod tests {
     }
 
     #[test]
+    fn a_status_that_doesnt_list_the_concierge_settles_nothing() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        answers(&rig, "echo '{}'", "exit 1");
+        let none = r#"{"kitchen_id":"i1","agents":[]}"#;
+        std::fs::write(rig.dir.path().join("lead.json"), none).unwrap();
+        assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Pending));
+    }
+
+    #[test]
     fn a_refused_change_says_why_and_saves_nothing() {
         let rig = Rig::new();
         let p = rig.project("local", "chef", "/work/chef");
@@ -638,8 +645,27 @@ mod tests {
             on("claude", Some("opus"))
         );
         assert!(ran(&rig, "open").is_empty());
-        // One look finds it unchanged, then nothing answers: that says nothing either.
+        // At a permission prompt it is up, so it isn't asked back.
+        says(&rig, r#""opus""#, false, r#"{"reason":"needs approval"}"#);
+        let e = try_switch(&rig, &p, "fable").unwrap_err();
+        assert!(matches!(e, BridgeError::Unreachable(_)), "{e:?}");
+        assert!(ran(&rig, "open").is_empty());
+        says(&rig, r#""opus""#, false, "null");
+        // Seen restarting, it was taken, whether it is still at it or back on its old model.
         std::fs::remove_file(rig.dir.path().join("read")).unwrap();
+        rig.kitchen_cases(&format!(
+            "  lead-model) {dropped} ;;\n  status) d=\"$(dirname \"$0\")\"; cat \"$d/lead.json\"; [ ! -e \"$d/then.json\" ] || mv \"$d/then.json\" \"$d/lead.json\" ;;"
+        ));
+        let lead = rig.dir.path().join("lead.json");
+        std::fs::copy(&lead, rig.dir.path().join("then.json")).unwrap();
+        says(&rig, r#""opus""#, true, "null");
+        let e = try_switch(&rig, &p, "default").unwrap_err();
+        assert!(e.to_string().contains("still on the one it had"), "{e}");
+        says(&rig, r#""opus""#, true, "null");
+        assert_eq!(try_switch(&rig, &p, "default"), Ok(Switch::Pending));
+        choose(rig.bridge.store(), &p, "opus").unwrap();
+        says(&rig, r#""opus""#, false, "null");
+        // One look finds it unchanged, then nothing answers: that says nothing either.
         rig.kitchen_cases(&format!(
             "  lead-model) {dropped} ;;\n  status) d=\"$(dirname \"$0\")\"; [ ! -e \"$d/read\" ] || {dropped}; : > \"$d/read\"; cat \"$d/lead.json\" ;;"
         ));
