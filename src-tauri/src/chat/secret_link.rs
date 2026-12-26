@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::item_shares::{Kind, Target, Visibility};
-use regex::Regex;
+use regex::{Captures, Regex};
 use std::sync::LazyLock;
 
 /// The first line of an outbox file that asks for a secret link.
@@ -93,21 +93,21 @@ impl Request {
 
 /// What the host says in `text` themselves, for the checks below. What they quote is someone else's,
 /// and code is an example: with a block of it anywhere there are no such words, since what is in it
-/// can't be told from a request once it is cut into lines.
+/// can't be told from a request once it is cut into lines. Code within a line stays, in one piece.
 fn own_words(text: &str) -> String {
-    let shared = crate::item_share_snapshots::shared_text(text);
-    let words = (shared.lines())
+    let words = (crate::item_share_snapshots::shared_untrimmed(text).lines())
         .filter(|line| !line.trim_start().starts_with('>'))
         .collect::<Vec<_>>()
         .join("\n");
-    // `shared` lost the indent of its first line.
-    let first = shared.lines().next().unwrap_or_default().trim_end();
-    let starts_as_code = (text.lines()).any(|l| indented(l) && l.trim() == first);
-    if starts_as_code || has_code_block(&words) {
+    if has_code_block(&words) {
         return String::new();
     }
-    words
+    // No sentence starts or ends inside it, so none of it is taken for a whole one.
+    (INLINE_CODE.replace_all(&words, |c: &Captures| c[0].replace(['.', '!', '?'], " ")))
+        .into_owned()
 }
+
+static INLINE_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`\n]+`").unwrap());
 
 fn indented(line: &str) -> bool {
     let text = line.trim_start_matches([' ', '\t']);
@@ -118,10 +118,9 @@ fn indented(line: &str) -> bool {
 /// Whether any code in `words` takes more than part of one line: an indented line, a fence, a
 /// `<pre>` or `<code>`, or a backtick left once each `word` in backticks is taken out.
 fn has_code_block(words: &str) -> bool {
-    static INLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`\n]+`").unwrap());
     static BLOCK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)`|~~~|<(?:pre|code)\b").unwrap());
-    words.lines().any(indented) || BLOCK.is_match(&INLINE.replace_all(words, ""))
+    words.lines().any(indented) || BLOCK.is_match(&INLINE_CODE.replace_all(words, ""))
 }
 
 /// The sentences of `words`; none when a "no", "not" or the like is anywhere in them. What the

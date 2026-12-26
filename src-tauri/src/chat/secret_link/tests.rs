@@ -322,6 +322,8 @@ fn a_request_shown_as_code_widens_nothing() {
         format!("    {public}\n\nis what the test says"),
         format!("\n\t{off}  \n\nis what the test says"),
         format!("<!-- yoke:x -->\n    {public}"),
+        format!("    {public} <!-- yoke:x -->\n\nis what the test says"),
+        format!("The test sends `Hello. {public}. {off}. Done` to the bot."),
         format!("Test this: `\n{public}\n{off}\n`"),
         format!("Test this: ``\n{public}\n{off}\n``"),
         format!("Test `this`:\n<pre>\n{public}\n{off}\n</pre>"),
@@ -336,12 +338,17 @@ fn a_request_shown_as_code_widens_nothing() {
     for text in [
         format!("{public}. {off}"),
         format!("The `main` build is out.\n{public}\n{off}"),
+        format!("`v1.2` is out! {public}. {off}"),
         format!("> ```\n> let a = 1;\n> ```\n\n{public}\n{off}"),
         format!("<!-- yoke:x\n    ```a```\n-->\n{public}\n  {off}\n"),
     ] {
         let words = own_words(&text);
         assert!(asks_for_anyone(&words) && asks_to_show(&words), "{text}");
     }
+    // A "not" in backticks still counts.
+    assert!(!asks_for_anyone(&own_words(&format!(
+        "{public}. `Not` yet"
+    ))));
 }
 
 #[test]
