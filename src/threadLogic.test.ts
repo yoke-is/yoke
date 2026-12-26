@@ -39,10 +39,24 @@ describe("threads", () => {
     expect(under(t)).toEqual({ a: ["c"] });
   });
 
+  it("puts what people answered Yoke's note that a message may not have arrived in that message's thread", () => {
+    const note = (id: string, about: string) => ({ type: "posted", id, at: 2, file: `send-unconfirmed-${about}.md`, text: "Yoke couldn't confirm that AD got this message." });
+    const t = threads(sent("a", 1), note("n", "a"), sent("b", 3, of("n")), sent("c", 4, of("b")));
+    expect(under(t)).toEqual({ a: ["b", "c"] });
+    // Sent to several agents, the message is drawn once, as its first send.
+    const both = threads(sent("x", 1, { group_id: "g", cook: "x" }), sent("y", 1, { group_id: "g", cook: "y" }), note("n", "y"), sent("z", 3, of("n")));
+    expect(under(both)).toEqual({ x: ["z"] });
+  });
+
   it("puts what an agent posts in the thread of the message it answers", () => {
     const t = threads(sent("a", 1), sent("b", 2, of("a")), posted("p", 3, "b"), posted("q", 4, "p"), posted("r", 5), posted("s", 6, "gone"));
     expect(under(t)).toEqual({ a: ["b", "p", "q"] });
     expect(["r", "s"].map(t.top)).toEqual(["r", "s"]);
+  });
+
+  it("puts what an agent posts in answer to Yoke's note that a message may not have arrived in that message's thread", () => {
+    const note = { type: "posted", id: "n", at: 2, file: "send-unconfirmed-a.md", text: "Yoke couldn't confirm that AD got this message." };
+    expect(under(threads(sent("a", 1), note, posted("p", 3, "n"), sent("b", 4, of("p"))))).toEqual({ a: ["p", "b"] });
   });
 
   it("puts a post under an invited person's message even when their Mac's clock is ahead", () => {

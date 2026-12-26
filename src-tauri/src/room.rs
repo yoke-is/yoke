@@ -979,8 +979,8 @@ pub struct InviteView {
     pub people: Vec<String>,
 }
 
-/// What the Share dialog shows, from one read of the relay's invites: the secret links for
-/// the role cards, and the invite history.
+/// What the Share dialog shows, from one read of the relay's invites: the live secret
+/// links, to copy, and the invite history.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SharingView {
     pub links: Vec<LinkView>,
@@ -6948,7 +6948,7 @@ pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
         if let Some((label, _)) = text
             .strip_prefix("Yoke couldn't confirm that ")
             .and_then(|status| status.split_once(" got this message ("))
-            .filter(|_| file.starts_with("send-unconfirmed-"))
+            .filter(|_| crate::chat::is_unconfirmed_file(file))
         {
             *text = crate::chat::unconfirmed_note(label);
         }

@@ -1,7 +1,7 @@
 // python3 scripts/check-ui.py -- node dev/personPanel.check.mjs OUT_DIR
 // A person's pill opens their side panel: Needs them (open) and Only they can do (closed) at the
 // top, then the messages they sent, each opening its message in the chat, then the Library items
-// they added as tiles, and Message <first name>. Their People page shows the same sections.
+// they added as tiles, and Message <first name>. Their People page shows the same sections, and its messages open in the chat too.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -87,6 +87,20 @@ try {
   await details.locator('.person-library .lib-tile').first().waitFor({ timeout: 15_000 });
   assert.equal(await details.locator('.person-message').innerText(), 'Message Priya');
   await page.screenshot({ path: join(output, `person-people-page${tag}.png`), fullPage: true });
+
+  // Pressing one of her messages there leaves People and shows that message in the chat, and so
+  // does the question waiting on her.
+  for (const [row, id] of [['.person-messages .person-row >> nth=1', '01MSGDMPRIYA'], ['.person-needs .person-row', null]]) {
+    await details.locator(row).click();
+    await page.locator(id ? `[data-msg="${id}"].shown` : '[data-msg].shown').first().waitFor({ timeout: 3000 });
+    assert.equal(await pageView.count(), 0);
+    await page.screenshot({ path: join(output, `person-message-shown-${id ? 'sent' : 'asked'}${tag}.png`) });
+    await page.evaluate(async () => {
+      const { setMode } = await import('/src/app.ts');
+      setMode({ kind: 'people', person: 'id:m0' });
+    });
+    await details.locator('details.person-needs').waitFor({ timeout: 15_000 });
+  }
 
   // The owner's own page: Needs you and Only you can do, the pictures this Mac added, and no Message.
   await page.evaluate(async () => {
