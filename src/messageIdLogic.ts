@@ -1,3 +1,10 @@
+/** In front of the id of a message read from the project's server (`FROM_SERVER` in
+ *  src-tauri/src/project_chat.rs), as a pattern: other messages' ids go without. */
+export const FROM_SERVER = "(?:s-)?";
+
+/** A chat message's id as text cites it, as a pattern: a ULID, 26 Crockford base-32 characters. */
+export const MESSAGE_ID = `${FROM_SERVER}[0-7][0-9A-HJKMNP-TV-Z]{25}`;
+
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /** A new chat message id, a ULID as the core makes one: the time in ms as 10 characters, then

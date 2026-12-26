@@ -154,17 +154,14 @@ pub fn asked_in<'t>(comments: impl IntoIterator<Item = &'t str>) -> Vec<String> 
         let t = t.trim_start();
         !t.starts_with("Log: ") && !t.starts_with("Unblock: ")
     }) {
-        for m in CITED.captures_iter(text) {
-            if !asks.iter().any(|a| *a == m[1]) {
-                asks.push(m[1].to_string());
+        for id in crate::accountable::cited(text) {
+            if !asks.iter().any(|a| a == id) {
+                asks.push(id.to_string());
             }
         }
     }
     asks
 }
-
-static CITED: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
 
 impl Changes {
     /// The tasks that `note` would find newly blocked or done in `beads`: the ones whose comments
@@ -753,6 +750,12 @@ mod tests {
         host.comments.clear();
         host.look(&tasks("closed"));
         assert_eq!(json!(host.changes.latest[0].tell), json!({"m1": "asked"}));
+    }
+
+    #[test]
+    fn an_ask_read_from_the_projects_server_is_cited_by_its_whole_id() {
+        let said = ["Ana asked for this too: msg-s-01ANA", "And Bo: msg-01BO"];
+        assert_eq!(asked_in(said), ["s-01ANA", "01BO"]);
     }
 
     #[test]

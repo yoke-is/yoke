@@ -283,6 +283,12 @@ describe("citedMessages", () => {
       [b, ["yoke-tqi"]],
     ]);
   });
+
+  it("keeps the whole id of a message read from the project's server", () => {
+    const id = "01M9MAJBPEPKKS6V7RJBGMYF46";
+    const cited = citedMessages([bead("yoke-1", { description: `From Andi, msg-s-${id}, then msg-${id}.` })]);
+    expect([...cited]).toEqual([[`s-${id}`, ["yoke-1"]], [id, ["yoke-1"]]]);
+  });
 });
 
 describe("helpers", () => {

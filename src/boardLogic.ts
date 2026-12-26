@@ -2,6 +2,7 @@
 
 import { arciLabeller, arciPerson } from "./arciPeople";
 import { beadReferences } from "./beadReferenceLogic";
+import { MESSAGE_ID } from "./messageIdLogic";
 import { ONE_READING } from "./readingLogic";
 
 export interface Dep {
@@ -643,8 +644,8 @@ export function beadIdsIn(text: string, known: Iterable<string>): string[] {
   return [...new Set(beadReferences(text, known).map(reference => reference.id))];
 }
 
-// A chat message id is a ULID: 26 Crockford base-32 characters.
-const MESSAGE_ID = /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/g;
+const ANY_MESSAGE = new RegExp(`\\b${MESSAGE_ID}\\b`, "g");
+const FIRST_CITED = new RegExp(`(?<![\\w./:-])(?:Yoke msg |msg-)(${MESSAGE_ID})(?![\\w-])`);
 
 /**
  * The chat messages beads cite, each mapped to the ids of the beads that cite it, in list order.
@@ -656,7 +657,7 @@ const MESSAGE_ID = /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/g;
 export function citedMessages(beads: Bead[]): Map<string, string[]> {
   const out = new Map<string, string[]>();
   for (const b of beads) {
-    for (const m of new Set((b.description ?? "").match(MESSAGE_ID) ?? [])) {
+    for (const m of new Set((b.description ?? "").match(ANY_MESSAGE) ?? [])) {
       const ids = out.get(m);
       if (ids) ids.push(b.id);
       else out.set(m, [b.id]);
@@ -862,7 +863,7 @@ export function createdEntry(b: Pick<Bead, "issue_type" | "created_at" | "create
   const at = Date.parse(b.created_at ?? "") || 0;
   if (!at && !b.created_by) return null;
   const made = `${b.issue_type === "epic" ? "Epic" : "Task"} created`;
-  const msg = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/.exec(b.description ?? "");
+  const msg = FIRST_CITED.exec(b.description ?? "");
   return { at, who: b.created_by ?? "", text: msg ? `${made} from msg-${msg[1]}` : made, created: true };
 }
 

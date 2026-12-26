@@ -23,4 +23,9 @@ describe("task media", () => {
     const chats = [turn(id, "A, B or C?", picture("A", "YQ==")), turn("other", "unrelated", picture("B", "Yg=="))];
     expect(taskMedia(chats, "demo-1", [`Evidence: Yoke msg ${id}`]).map((x) => x.alt)).toEqual(["A"]);
   });
+  it("includes a cited chat read from the project's server", () => {
+    const id = "s-01M9MAJBPEPKKS6V7RJBGMYF46";
+    const chats = [turn(id, "A, B or C?", picture("A", "YQ=="))];
+    expect(taskMedia(chats, "demo-1", [`From Andi, msg-${id}.`]).map((x) => x.alt)).toEqual(["A"]);
+  });
 });
