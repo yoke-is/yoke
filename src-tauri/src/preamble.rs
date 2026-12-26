@@ -373,7 +373,7 @@ YOKE_AGENT_JSON
   and posts in it too. After 6 agent posts in a row with no word from the
   host, Yoke holds the next until the host writes. Yoke moves each file it
   reads into claimed/, then into sent/. While it holds one, claimed/FILE.held
-  says why; when one doesn't reach an agent, sent/FILE.why says why.
+  says why; when it sends none of one, or one misses an agent, sent/FILE.why does.
   To post for people in a chat channel you're in, add \"channel\":\"NAME\", or
   \"answers\":\"msg-<id>\" for that message's thread, no @recipient.
 ";
@@ -1298,6 +1298,8 @@ mod tests {
         assert!(t.contains("It shows in this project's General channel"));
         assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", or"));
         assert!(t.contains("\"answers\":\"msg-<id>\" for that message's thread, no @recipient"));
+        // A post for people never goes to an agent, so the note's line covers both.
+        assert!(t.contains("when it sends none of one, or one misses an agent, sent/FILE.why does"));
         assert!(t.contains("from Pat"));
         assert!(t.contains("link it by its path from there: [Plan](docs/plan.md)"));
         assert!(t.contains("Never link another local path or a file:// address"));
