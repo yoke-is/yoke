@@ -6,6 +6,13 @@ const KEY: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIGtestkeyabc";
 const OTHER: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIGotherkeyxyz";
 const PUBLIC: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAImine ana@laptop";
 
+fn host_key(kind: &str, key: &str) -> HostKey {
+    HostKey {
+        kind: kind.into(),
+        key: key.into(),
+    }
+}
+
 /// A Mac on the network whose answers the test scripts, and this Mac's files in a temp folder.
 struct Fake {
     dir: tempfile::TempDir,
@@ -39,6 +46,11 @@ struct Fake {
     known_hosts_command: Cell<bool>,
     /// Files the config names for the Mac's other names.
     revoking_too: RefCell<Vec<PathBuf>>,
+    /// What the config sets for a name asked about by itself, and each name asked about so.
+    config: RefCell<Vec<(&'static str, Target)>>,
+    asked: RefCell<Vec<String>>,
+    /// A key the Mac offers wasn't read.
+    partly_read: Cell<bool>,
     /// The person's known_hosts files, as their ssh config names them.
     user_files: RefCell<Vec<PathBuf>>,
 }
@@ -78,7 +90,13 @@ impl Fake {
             old_ssh: Cell::new(false),
             known_hosts_command: Cell::new(false),
             revoking_too: RefCell::default(),
+            config: RefCell::default(),
+            asked: RefCell::default(),
+            partly_read: Cell::new(false),
         }
+    }
+    fn path(&self, file: &str) -> PathBuf {
+        self.dir.path().join(file)
     }
     fn known_hosts(&self) -> PathBuf {
         self.dir.path().join("ssh/known_hosts")
@@ -121,42 +139,45 @@ impl Link for Fake {
                 .collect(),
         })
     }
-    fn scan(&self, host: &str, _port: u16) -> Result<Vec<String>> {
+    fn config_for(&self, name: &str) -> Result<Target> {
+        self.asked.borrow_mut().push(name.into());
+        let config = self.config.borrow();
+        let set = config.iter().find(|(n, _)| *n == name);
+        Ok(set.map(|(_, t)| t.clone()).unwrap_or_default())
+    }
+    fn scan(&self, _host: &str, _port: u16) -> Result<(Vec<HostKey>, bool)> {
         if self.silent.get() {
-            return Ok(vec![]);
+            return Ok((vec![], false));
         }
         // A type Yoke never saves, then RSA, as keyscan may answer in any order.
-        Ok(vec![
-            format!("{host} ecdsa-sha2-nistp384 {P384}"),
-            format!("{host} ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABrsa"),
-            format!("{host} ssh-ed25519 {}", self.offers.borrow()),
-        ])
+        let keys = [
+            ("ecdsa-sha2-nistp384", P384),
+            ("ssh-rsa", "AAAAB3NzaC1yc2EAAAADAQABAAABrsa"),
+            ("ssh-ed25519", &self.offers.borrow()),
+        ];
+        let keys = keys.map(|(kind, key)| host_key(kind, key)).to_vec();
+        Ok((keys, !self.partly_read.get()))
     }
-    fn fingerprint(&self, line: &str) -> Result<String> {
-        let key = line.split_whitespace().nth(2).unwrap();
-        Ok(format!("SHA256:{}", &key[key.len() - 3..]))
+    fn fingerprint(&self, key: &HostKey) -> Result<String> {
+        Ok(format!("SHA256:{}", &key.key[key.key.len() - 3..]))
     }
-    fn known(&self, name: &str, files: &[PathBuf]) -> Result<bool> {
-        Ok(files.iter().any(|f| {
-            std::fs::read_to_string(f)
-                .unwrap_or_default()
-                .lines()
+    fn known(&self, name: &str, files: &[PathBuf]) -> Result<Vec<HostKey>> {
+        let mut found = vec![];
+        for file in files {
+            for line in std::fs::read_to_string(file).unwrap_or_default().lines() {
                 // As `ssh-keygen -F` does, a marked line (`@revoked name …`) is found by its name.
-                .any(|l| {
-                    let mut w = l.split_whitespace();
-                    let first = w.next();
-                    let names = if first.is_some_and(|f| f.starts_with('@')) {
-                        w.next()
-                    } else {
-                        first
-                    };
-                    names.is_some_and(|n| n.split(',').any(|n| n == name))
-                })
-        }))
+                let mut words = line.split_whitespace().skip_while(|w| w.starts_with('@'));
+                let names = words.next().unwrap_or_default();
+                if names.split(',').any(|n| n == name) {
+                    let mut word = || words.next().unwrap_or_default();
+                    found.push(host_key(word(), word()));
+                }
+            }
+        }
+        Ok(found)
     }
-    fn listed_revoked(&self, _list: &Path, line: &str) -> Result<bool> {
-        let key = line.split_whitespace().nth(2).unwrap();
-        Ok((self.revoked_list.borrow().iter().flatten()).any(|k| *k == key))
+    fn listed_revoked(&self, _list: &Path, key: &HostKey) -> Result<bool> {
+        Ok((self.revoked_list.borrow().iter().flatten()).any(|k| *k == key.key))
     }
     fn takes_lists(&self, _lists: &[PathBuf]) -> Result<bool> {
         Ok(!self.old_ssh.get())
@@ -747,17 +768,20 @@ fn a_mac_that_takes_no_password_is_not_probed_either() {
         fn target(&self, h: &str, r: &WorkerReach) -> Result<Target> {
             self.0.target(h, r)
         }
-        fn scan(&self, h: &str, p: u16) -> Result<Vec<String>> {
+        fn config_for(&self, name: &str) -> Result<Target> {
+            self.0.config_for(name)
+        }
+        fn scan(&self, h: &str, p: u16) -> Result<(Vec<HostKey>, bool)> {
             self.0.scan(h, p)
         }
-        fn fingerprint(&self, l: &str) -> Result<String> {
-            self.0.fingerprint(l)
+        fn fingerprint(&self, k: &HostKey) -> Result<String> {
+            self.0.fingerprint(k)
         }
-        fn known(&self, n: &str, files: &[PathBuf]) -> Result<bool> {
+        fn known(&self, n: &str, files: &[PathBuf]) -> Result<Vec<HostKey>> {
             self.0.known(n, files)
         }
-        fn listed_revoked(&self, list: &Path, l: &str) -> Result<bool> {
-            self.0.listed_revoked(list, l)
+        fn listed_revoked(&self, list: &Path, k: &HostKey) -> Result<bool> {
+            self.0.listed_revoked(list, k)
         }
         fn takes_lists(&self, lists: &[PathBuf]) -> Result<bool> {
             self.0.takes_lists(lists)
@@ -1332,7 +1356,8 @@ fn a_revocation_kept_for_another_of_the_macs_names_counts() {
         "{e:?}"
     );
     std::fs::remove_file(&other).unwrap();
-    std::fs::create_dir(&other).unwrap();
+    std::fs::write(&other, "").unwrap();
+    no_reading(&other);
     let c = look(&f, "Mini.local").unwrap();
     assert_eq!(c.no_password, Some(NoPassword::CantCheck(other)));
     assert!(authorize(&f, "Mini.local", "hunter2").is_err());
@@ -1399,7 +1424,7 @@ fn known_hosts_lines_are_read_as_ssh_reads_them() {
             "{names:?} {kind}"
         );
         assert_eq!(
-            saved(&files, &format!("mini.local ssh-ed25519 {ed}")),
+            saved(&files, "mini.local", &host_key("ssh-ed25519", ed)),
             Saved::Revoked,
             "{names:?} {kind}"
         );
@@ -1418,8 +1443,11 @@ fn known_hosts_lines_are_read_as_ssh_reads_them() {
         let files = [file.clone()];
         let read = revocations(&files).unwrap();
         assert_eq!(read, [("ssh-ed25519".to_string(), ed.to_string())]);
-        let line = format!("mini.local ssh-ed25519 {ed}");
-        assert_eq!(saved(&files, &line), Saved::Revoked, "{odd:?} {tail:?}");
+        assert_eq!(
+            saved(&files, "mini.local", &host_key("ssh-ed25519", ed)),
+            Saved::Revoked,
+            "{odd:?} {tail:?}"
+        );
     }
     let p384 = "AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQ=";
     assert_eq!(kind_in(p384).as_deref(), Some("ecdsa-sha2-nistp384"));
@@ -1482,11 +1510,50 @@ fn a_key_in_the_ssh_configs_list_of_revoked_keys_is_never_offered_for_trust() {
 }
 
 #[test]
-fn a_mac_whose_keys_cant_be_read_at_the_login_still_gets_the_password_step() {
+fn a_mac_not_all_of_whose_keys_were_read_gets_no_password_and_no_trust() {
+    for silent in [false, true] {
+        let f = Fake::new(ReachStep::Login);
+        f.silent.set(silent);
+        f.partly_read.set(true);
+        let c = look(&f, "Mini.local").unwrap();
+        assert_eq!(c.step, "own_key", "{silent}");
+        assert_eq!(
+            serde_json::to_value(&c).unwrap()["no_password"],
+            "keys_unread",
+            "the window reads the reason by this name"
+        );
+        f.made_key.set(true);
+        let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
+        assert!(
+            matches!(e, BridgeError::Refused(ref m) if m == PASSWORD_KEYS_UNREAD),
+            "{e:?}"
+        );
+        assert!(f.authorized.borrow().is_empty());
+        assert_eq!(f.log_text(), "", "no key was made for it");
+    }
+    let f = Fake::new(ReachStep::HostKey);
+    f.partly_read.set(true);
+    for e in [
+        look(&f, "Mini.local").unwrap_err(),
+        trust(&f, "Mini.local", "SHA256:abc").unwrap_err(),
+    ] {
+        assert!(
+            matches!(e, BridgeError::Refused(ref m) if m == TRUST_KEYS_UNREAD),
+            "{e:?}"
+        );
+    }
+    assert_eq!(f.hosts(), "");
+    // A revoked key among those that were read is still told as that.
+    f.write(
+        "etc/ssh_known_hosts",
+        &format!("@revoked old-mini ssh-ed25519 {KEY}\n"),
+    );
+    assert_eq!(look(&f, "Mini.local").unwrap().step, "revoked");
+}
+
+#[test]
+fn a_login_ssh_refuses_as_revoked_is_not_followed_by_another_connection() {
     let f = Fake::new(ReachStep::Login);
-    f.silent.set(true);
-    assert_eq!(look(&f, "Mini.local").unwrap().step, "login");
-    // ssh refuses the login when the key there turns out to be revoked, and nothing follows it.
     f.revoked.set(true);
     let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
     assert!(
@@ -1496,13 +1563,195 @@ fn a_mac_whose_keys_cant_be_read_at_the_login_still_gets_the_password_step() {
     assert_eq!((f.batches.get(), f.log_text().as_str()), (0, ""));
 }
 
+fn no_reading(file: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).unwrap();
+}
+
+/// What the ssh config sets for one name: a file of host keys of its own.
+fn own_file(f: &Fake, file: &str) -> Target {
+    Target {
+        user_files: vec![f.path(file)],
+        ..Target::default()
+    }
+}
+
+#[test]
+fn a_revocation_the_config_sets_for_any_name_the_key_is_saved_under_counts() {
+    for (names, asked) in [
+        ("old-mini", "old-mini"),
+        ("[old-mini]:2222", "old-mini"),
+        ("*.lan,100.64.0.7,Old-Mini", "Old-Mini"),
+        ("old-mini.tail1234.ts.net", "old-mini.tail1234.ts.net"),
+        ("old-mini.tail1234.ts.net", "old-mini"),
+    ] {
+        for step in [ReachStep::Login, ReachStep::HostKey] {
+            let f = Fake::new(step);
+            let line = format!("{names} ssh-ed25519 {KEY}\n");
+            f.write("etc/ssh_known_hosts", &line);
+            f.write("ssh/for-old", &format!("@revoked x ssh-ed25519 {KEY}\n"));
+            let before = look(&f, "Mini.local").unwrap().step;
+            assert_eq!(
+                before,
+                if step == ReachStep::Login {
+                    "login"
+                } else {
+                    "trust"
+                }
+            );
+            let set = own_file(&f, "ssh/for-old");
+            f.config.borrow_mut().push((asked, set));
+            assert_eq!(look(&f, "Mini.local").unwrap().step, "revoked", "{names}");
+            if step == ReachStep::Login {
+                let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
+                assert!(
+                    matches!(e, BridgeError::Refused(ref m) if m == PASSWORD_REVOKED),
+                    "{e:?}"
+                );
+                assert!(f.authorized.borrow().is_empty());
+            } else {
+                let c = trust(&f, "Mini.local", "SHA256:abc").unwrap();
+                assert_eq!((c.step, f.hosts().as_str()), ("revoked", ""));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_found_in_a_file_another_name_brought_in_is_asked_about_too() {
+    let f = Fake::new(ReachStep::Login);
+    f.write("etc/ssh_known_hosts", &format!("first ssh-ed25519 {KEY}\n"));
+    f.write("ssh/for-first", &format!("second ssh-ed25519 {KEY}\n"));
+    f.write("ssh/for-second", &format!("@revoked x ssh-ed25519 {KEY}\n"));
+    let sets = [
+        ("first", own_file(&f, "ssh/for-first")),
+        ("second", own_file(&f, "ssh/for-second")),
+    ];
+    f.config.borrow_mut().extend(sets);
+    assert_eq!(look(&f, "Mini.local").unwrap().step, "revoked");
+}
+
+#[test]
+fn the_config_is_asked_about_each_name_it_could_know_the_mac_by_once() {
+    let f = Fake::new(ReachStep::Login);
+    *f.reach_alias.borrow_mut() = Some("studio.local".into());
+    *f.config_alias.borrow_mut() = Some("desk".into());
+    // One saved for the Mac that the scan didn't show, and one of another Mac.
+    f.write(
+        "ssh/known_hosts",
+        &format!("studio.local ssh-ed25519 {OTHER}\nshown-later ssh-ed25519 {OTHER}\nnot-this-mac ssh-ed25519 AAAAnot\n"),
+    );
+    f.write(
+        "etc/ssh_known_hosts",
+        &format!("a.lan,a.lan,!b.lan,*.c.lan,|1|x|y,100.64.0.7,fe80::1,-oX=y,$(id) ssh-ed25519 {KEY}\n@revoked gone ecdsa-sha2-nistp521 {OTHER}\n"),
+    );
+    look(&f, "ana@Mini.local").unwrap();
+    let mut asked = f.asked.take();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            "ana@100.64.0.7",
+            "ana@Mini",
+            "ana@a",
+            "ana@a.lan",
+            "ana@desk",
+            "ana@fe80::1",
+            "ana@gone",
+            "ana@mini.local",
+            "ana@shown-later",
+            "ana@studio",
+            "ana@mini",
+        ]
+        .map(String::from)
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+    );
+}
+
+/// An RSA key's data with `zeros` more zero bytes before its long number than ssh writes.
+fn rsa_key(zeros: usize) -> String {
+    use base64::Engine;
+    let mut number = vec![0; zeros];
+    number.extend([0, 0x9f, 0x15, 0xef, 0x65]);
+    let mut data = vec![];
+    for part in [&b"ssh-rsa"[..], &[1, 0, 1], &number] {
+        data.extend((part.len() as u32).to_be_bytes());
+        data.extend(part);
+    }
+    base64::engine::general_purpose::STANDARD.encode(data)
+}
+
+#[test]
+fn a_revoked_rsa_key_counts_however_its_numbers_are_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("known_hosts");
+    let offered = host_key("ssh-rsa", &rsa_key(0));
+    std::fs::write(&file, format!("@revoked x ssh-rsa {}\n", rsa_key(1))).unwrap();
+    assert_ne!(rsa_key(0), rsa_key(1));
+    let files = [file.clone()];
+    assert_eq!(saved(&files, "mini.local", &offered), Saved::Revoked);
+    let other = rsa_key(0).replace("Fe9l", "Fe9m");
+    assert_ne!(other, rsa_key(0));
+    std::fs::write(&file, format!("@revoked x ssh-rsa {other}\n")).unwrap();
+    assert_eq!(saved(&files, "mini.local", &offered), Saved::Unknown);
+}
+
+#[test]
+fn an_alias_with_a_space_hides_no_revocation_and_takes_no_trust() {
+    let f = Fake::new(ReachStep::HostKey);
+    *f.config_alias.borrow_mut() = Some("my mini".into());
+    assert_eq!(look(&f, "Mini.local").unwrap().step, "trust");
+    let e = trust(&f, "Mini.local", "SHA256:abc").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m.contains("HostKeyAlias with a space")),
+        "{e:?}"
+    );
+    assert_eq!(f.hosts(), "");
+    f.write(
+        "etc/ssh_known_hosts",
+        &format!("@revoked x ssh-ed25519 {KEY}\n"),
+    );
+    assert_eq!(look(&f, "Mini.local").unwrap().step, "revoked");
+}
+
+#[test]
+fn a_known_hosts_path_under_a_file_is_absent_and_a_folder_is_named_as_one() {
+    let f = Fake::new(ReachStep::Login);
+    f.write("plain", "");
+    f.user_files.borrow_mut().push(f.path("plain/known_hosts"));
+    assert_eq!(look(&f, "Mini.local").unwrap().step, "login");
+    let key = host_key("ssh-ed25519", KEY);
+    assert_eq!(
+        saved(&[f.path("plain/known_hosts")], "x", &key),
+        Saved::Unknown
+    );
+    let folder = f.path("ssh/folder");
+    std::fs::create_dir(&folder).unwrap();
+    f.user_files.borrow_mut().push(folder.clone());
+    let c = look(&f, "Mini.local").unwrap();
+    assert_eq!(
+        serde_json::to_value(&c).unwrap()["no_password"],
+        serde_json::json!({ "folder": folder }),
+        "the window reads the folder by this name"
+    );
+    let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m.contains("it's a folder") && m.contains("ssh/folder")),
+        "{e:?}"
+    );
+    assert!(refused_password(&e), "nothing ran there");
+}
+
 #[test]
 fn a_known_hosts_file_that_cant_be_read_stops_the_password_and_says_so() {
     for file in ["ssh/known_hosts2", "etc/ssh_known_hosts"] {
         let f = Fake::new(ReachStep::Login);
-        // A folder where a file is expected can't be read as one.
-        let path = f.dir.path().join(file);
-        std::fs::create_dir_all(&path).unwrap();
+        let path = f.path(file);
+        f.write(file, "");
+        no_reading(&path);
         let c = look(&f, "Mini.local").unwrap();
         assert_eq!(c.step, "own_key", "{file}");
         assert_eq!(

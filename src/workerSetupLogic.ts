@@ -75,7 +75,7 @@ export const REMOTE_LOGIN_COMMAND = "sudo systemsetup -setremotelogin on";
 export interface WorkerContact {
   step: "ready" | "trust" | "changed" | "revoked" | "login" | "own_key" | "proxied" | "unreachable";
   /** Why Yoke won't use a password for this Mac, at `own_key`. */
-  no_password?: "proxied" | "not_own_key" | "lists_apart" | "known_hosts_command" | { cant_check: string } | null;
+  no_password?: "proxied" | "not_own_key" | "lists_apart" | "known_hosts_command" | "keys_unread" | { cant_check: string } | { folder: string } | null;
   address: string;
   fingerprint: string | null;
   key_type: string | null;
@@ -124,6 +124,10 @@ export function contactStep(c: WorkerContact, mac: string): { title: string; say
       ? `Your ssh config names several lists of revoked keys (RevokedHostKeys) for ${mac} that Yoke can't check together, so it won't send your password there. Make sure of ${mac}'s key yourself, put this Mac's SSH key on ${mac} (ssh-copy-id in Terminal does it), then go on.`
       : c.no_password === "known_hosts_command"
       ? `Your ssh config gets host keys from a command (KnownHostsCommand), which Yoke doesn't run, so it can't tell whether ${mac}'s key was revoked, and won't send your password there. Make sure of the key yourself, put this Mac's SSH key on ${mac} (ssh-copy-id in Terminal does it), then go on.`
+      : c.no_password === "keys_unread"
+      ? `Yoke couldn't read every key ${mac} offers, so it can't tell whether one was revoked, and won't send your password there. Check this Mac again. Or make sure of ${mac}'s key yourself, put this Mac's SSH key on ${mac} (ssh-copy-id in Terminal does it), then go on.`
+      : typeof c.no_password === "object" && c.no_password && "folder" in c.no_password
+      ? `${c.no_password.folder} is a folder, but ssh on this Mac expects a file of host keys there, so Yoke can't tell whether ${mac}'s key was revoked, and won't send your password there. Move that folder or change your ssh config, and check this Mac again. Or make sure of the key yourself, put this Mac's SSH key on ${mac} (ssh-copy-id in Terminal does it), then go on.`
       : typeof c.no_password === "object" && c.no_password
       ? `Yoke can't read ${c.no_password.cant_check}, one of the files ssh uses on this Mac, so it can't tell whether ${mac}'s key was revoked, and won't send your password there. Make that file readable and check this Mac again. Or make sure of the key yourself, put this Mac's SSH key on ${mac} (ssh-copy-id in Terminal does it), then go on.`
       : `Yoke sends your password only to a Mac whose key is in your own known_hosts file, and ${mac}'s isn't there; it may be only in this Mac's shared list. Put this Mac's SSH key on ${mac} yourself (ssh-copy-id in Terminal does it), then go on.`,

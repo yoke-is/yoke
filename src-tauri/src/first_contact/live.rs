@@ -1,7 +1,7 @@
 //! The first-contact steps on this Mac: the bridge's own ssh for reaching a Mac, `ssh-keyscan`
 //! and `ssh-keygen` for keys, and a password login whose askpass helper reads a named pipe.
 
-use super::{Link, Target};
+use super::{HostKey, Link, Target};
 use crate::bridge::{other_names, BridgeError, KitchenBridge, Result, WorkerReach};
 use crate::exec::{self, Spec};
 use crate::stop::Stop;
@@ -119,30 +119,16 @@ impl Link for Live {
         resolve(&self.bridge.ssh_program(), reached, &others)
     }
 
-    fn scan(&self, host: &str, port: u16) -> Result<Vec<String>> {
-        let out = run(
-            KEYSCAN,
-            &[
-                "-T".into(),
-                "8".into(),
-                "-p".into(),
-                port.to_string(),
-                "-t".into(),
-                "ed25519,ecdsa,rsa".into(),
-                "--".into(),
-                host.into(),
-            ],
-            None,
-        )?;
-        Ok(out
-            .stdout
-            .lines()
-            .filter(|l| !l.starts_with('#'))
-            .map(str::to_string)
-            .collect())
+    fn config_for(&self, name: &str) -> Result<Target> {
+        let asked = (name.to_string(), self.bridge.resolve_args(name, None));
+        resolve(&self.bridge.ssh_program(), asked, &[])
     }
 
-    fn fingerprint(&self, line: &str) -> Result<String> {
+    fn scan(&self, host: &str, port: u16) -> Result<(Vec<HostKey>, bool)> {
+        scan(&self.bridge.ssh_program(), host, port)
+    }
+
+    fn fingerprint(&self, key: &HostKey) -> Result<String> {
         let out = run(
             KEYGEN,
             &[
@@ -152,7 +138,7 @@ impl Link for Live {
                 "-f".into(),
                 "-".into(),
             ],
-            Some(&format!("{line}\n")),
+            Some(&format!("{}\n", key.text())),
         )?;
         out.stdout
             .split_whitespace()
@@ -161,12 +147,12 @@ impl Link for Live {
             .ok_or_else(|| failed("Yoke couldn't read that Mac's SSH key."))
     }
 
-    fn known(&self, name: &str, files: &[PathBuf]) -> Result<bool> {
+    fn known(&self, name: &str, files: &[PathBuf]) -> Result<Vec<HostKey>> {
         known_in_any(files, name)
     }
 
-    fn listed_revoked(&self, list: &Path, line: &str) -> Result<bool> {
-        in_revoked_list(list, line)
+    fn listed_revoked(&self, list: &Path, key: &HostKey) -> Result<bool> {
+        in_revoked_list(list, key)
     }
 
     fn takes_lists(&self, lists: &[PathBuf]) -> Result<bool> {
@@ -212,6 +198,117 @@ impl Link for Live {
     }
 }
 
+/// The keys `host` offers on `port`, and whether those are all of them that `ssh` can use. keyscan
+/// asks for one key of each family, so a type it left out (a P-384 key beside a P-256 one, or a type
+/// it doesn't ask for) or was too slow to read is asked for by `ssh` itself.
+fn scan(ssh: &str, host: &str, port: u16) -> Result<(Vec<HostKey>, bool)> {
+    let port = port.to_string();
+    // `-vv` prints which types the Mac says it has.
+    let args = [
+        "-vv",
+        "-T",
+        "8",
+        "-p",
+        &port,
+        "-t",
+        "ed25519,ecdsa,rsa",
+        "--",
+        host,
+    ];
+    let out = run(KEYSCAN, &args.map(String::from), None)?;
+    let mut keys: Vec<HostKey> = out.stdout.lines().filter_map(key_on).collect();
+    let offered = offered_kinds(&out.stderr);
+    let mut all_read = !offered.is_empty();
+    let can = run(ssh, &["-Q".into(), "HostKeyAlgorithms".into()], None)?;
+    for kind in offered {
+        if keys.iter().any(|k| k.kind == kind) {
+            continue;
+        }
+        // A type `ssh` doesn't know can't be read here, nor be what a login checks.
+        if can.success() && !can.stdout.lines().any(|k| k == kind) {
+            continue;
+        }
+        match ask_for(ssh, host, &port, &kind)? {
+            Some(key) => keys.push(key),
+            None => all_read = false,
+        }
+    }
+    Ok((keys, all_read))
+}
+
+/// The key in a line that starts `name type key`.
+fn key_on(line: &str) -> Option<HostKey> {
+    let mut words = line.split_whitespace();
+    let (_, kind, key) = (
+        words.next().filter(|w| !w.starts_with('#'))?,
+        words.next()?,
+        words.next()?,
+    );
+    Some(HostKey {
+        kind: kind.into(),
+        key: key.into(),
+    })
+}
+
+/// The types of key a Mac says it has, in what `ssh-keyscan -vv` prints about each connection. A
+/// certificate holds a key the Mac offers plain as well.
+fn offered_kinds(said: &str) -> Vec<String> {
+    let mut kinds: Vec<String> = vec![];
+    let mut theirs = false;
+    for line in said.lines() {
+        if line.contains("KEXINIT proposal") {
+            theirs = line.contains("peer server");
+        }
+        let Some((_, list)) = line.split_once("host key algorithms: ").filter(|_| theirs) else {
+            continue;
+        };
+        for kind in list.trim().split(',') {
+            let kind = match kind {
+                // The signatures an RSA key can make.
+                "rsa-sha2-256" | "rsa-sha2-512" => "ssh-rsa",
+                kind => kind,
+            };
+            let certificate = kind.ends_with("-cert") || kind.contains("-cert-v");
+            if !kind.is_empty() && !certificate && !kinds.iter().any(|k| k == kind) {
+                kinds.push(kind.into());
+            }
+        }
+    }
+    kinds
+}
+
+/// The key of type `kind` that `host` offers, as `ssh` itself reads it; None when it gets none. It
+/// offers no way to log in, and saves the key only in a file thrown away here.
+fn ask_for(ssh: &str, host: &str, port: &str, kind: &str) -> Result<Option<HostKey>> {
+    let dir = tempfile::Builder::new().prefix("yoke-scan").tempdir()?;
+    let file = dir.path().join("known_hosts");
+    let signatures = match kind {
+        "ssh-rsa" => "rsa-sha2-512,rsa-sha2-256,ssh-rsa",
+        kind => kind,
+    };
+    let mut args: Vec<String> = vec!["-F".into(), "/dev/null".into()];
+    for option in [
+        option("UserKnownHostsFile", std::slice::from_ref(&file))?.as_str(),
+        "GlobalKnownHostsFile=/dev/null",
+        "StrictHostKeyChecking=accept-new",
+        &format!("HostKeyAlgorithms={signatures}"),
+        "UpdateHostKeys=no",
+        "HashKnownHosts=no",
+        "BatchMode=yes",
+        "PubkeyAuthentication=no",
+        "PreferredAuthentications=none",
+        "ConnectTimeout=8",
+        "ControlMaster=no",
+        "ControlPath=none",
+    ] {
+        args.extend(["-o".into(), option.into()]);
+    }
+    args.extend(["-T", "-p", port, "--", host, "exit"].map(String::from));
+    run(ssh, &args, None)?;
+    let saved = std::fs::read_to_string(&file).unwrap_or_default();
+    Ok(saved.lines().filter_map(key_on).find(|k| k.kind == kind))
+}
+
 /// Where `ssh` connects for the address in `reached`, with what its config revokes for that and
 /// for `others`. Each is a name for the Mac with ssh's arguments to print what the config sets.
 fn resolve(
@@ -239,18 +336,7 @@ fn resolve(
     };
     let mut target = ask(&reached)?;
     for other in others {
-        let other = ask(other)?;
-        target.known_hosts_command |= other.known_hosts_command;
-        for file in other.revoking_files() {
-            if !target.revoking_files().contains(&file) {
-                target.revoking_too.push(file);
-            }
-        }
-        for list in other.revoked_lists {
-            if !target.revoked_lists.contains(&list) {
-                target.revoked_lists.push(list);
-            }
-        }
+        target.revoke_too(ask(other)?);
     }
     Ok(target)
 }
@@ -307,7 +393,7 @@ fn login_args(reach: &WorkerReach, target: &Target, revoked: &Path) -> Result<Ve
         ]);
     }
     if let Some(alias) = reach.alias.as_ref().or(target.alias.as_ref()) {
-        args.extend(["-o".into(), format!("HostKeyAlias={alias}")]);
+        args.extend(["-o".into(), format!("HostKeyAlias={}", in_quotes(alias))]);
     }
     if let Some(user) = &target.user {
         args.extend(["-l".into(), user.clone()]);
@@ -330,11 +416,12 @@ fn quoted(file: &Path) -> Result<String> {
     if path.contains("${") {
         return Err(failed("Yoke can't check that Mac's key in a file your ssh config names. Choose I'll set up the key myself."));
     }
-    let path = path
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('%', "%%");
-    Ok(format!("\"{path}\""))
+    Ok(in_quotes(&path).replace('%', "%%"))
+}
+
+/// `value` as one word of an ssh option.
+fn in_quotes(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// The ssh option `name` with `files` as its value.
@@ -367,9 +454,9 @@ fn is_compact(list: &Path) -> Result<bool> {
 }
 
 /// Whether ssh's list of revoked keys `list` (public keys, one a line, or the compact form
-/// `ssh-keygen -k` makes) holds the key in `line`. An error that says to fix the list when it can't
+/// `ssh-keygen -k` makes) holds `host_key`. An error that says to fix the list when it can't
 /// be read, since it might hold the key.
-fn in_revoked_list(list: &Path, line: &str) -> Result<bool> {
+fn in_revoked_list(list: &Path, host_key: &HostKey) -> Result<bool> {
     let unread = || list_unread(list);
     let dir = tempfile::Builder::new().prefix("yoke-revoked").tempdir()?;
     let krl = if is_compact(list)? {
@@ -384,8 +471,7 @@ fn in_revoked_list(list: &Path, line: &str) -> Result<bool> {
         krl
     };
     let key = dir.path().join("key.pub");
-    let words: Vec<&str> = line.split_whitespace().skip(1).collect();
-    std::fs::write(&key, format!("{}\n", words.join(" ")))?;
+    std::fs::write(&key, format!("{}\n", host_key.text()))?;
     let args = ["-Q".into(), "-f".into(), path_arg(&krl), path_arg(&key)];
     match run(KEYGEN, &args, None)?.code {
         // A certificate in a plain list revokes the key inside it, which the compact form leaves out.
@@ -457,13 +543,12 @@ fn password_login(
     }
 }
 
-fn known_in_any(files: &[PathBuf], name: &str) -> Result<bool> {
+fn known_in_any(files: &[PathBuf], name: &str) -> Result<Vec<HostKey>> {
+    let mut keys = vec![];
     for file in files {
-        if known_in(file, name)? {
-            return Ok(true);
-        }
+        keys.extend(known_in(file, name)?);
     }
-    Ok(false)
+    Ok(keys)
 }
 
 /// The paths in one `ssh -G` known_hosts value. ssh prints them absolute, space-separated and
@@ -541,10 +626,10 @@ fn revoked_lists(value: &str) -> Vec<PathBuf> {
     lists
 }
 
-/// Whether `file` holds a key for `name`, hashed or plain, as ssh itself looks it up.
-fn known_in(file: &Path, name: &str) -> Result<bool> {
+/// The keys `file` holds for `name`, hashed or plain, as ssh itself looks them up.
+fn known_in(file: &Path, name: &str) -> Result<Vec<HostKey>> {
     if !file.exists() {
-        return Ok(false);
+        return Ok(vec![]);
     }
     let out = run(
         KEYGEN,
@@ -556,7 +641,22 @@ fn known_in(file: &Path, name: &str) -> Result<bool> {
         ],
         None,
     )?;
-    Ok(out.success() && !out.stdout.trim().is_empty())
+    if !out.success() {
+        return Ok(vec![]);
+    }
+    let mut keys = vec![];
+    for line in super::lines(&out.stdout) {
+        let (kind, key) = match super::fields(line)[..] {
+            [marker, _, kind, key, ..] if marker.starts_with('@') => (kind, key),
+            [name, kind, key, ..] if !name.starts_with('#') => (kind, key),
+            _ => continue,
+        };
+        keys.push(HostKey {
+            kind: kind.into(),
+            key: super::bare(key),
+        });
+    }
+    Ok(keys)
 }
 
 /// The askpass helper: prints the first line it reads from `pipe`. The feeder may write the
@@ -761,13 +861,11 @@ mod tests {
             format!("plain.local {key}\n[odd.local]:2222 {key}\n{line}\n"),
         )
         .unwrap();
-        assert!(known_in(&file, "plain.local").unwrap());
-        assert!(known_in(&file, "[odd.local]:2222").unwrap());
-        assert!(
-            !known_in(&file, "odd.local").unwrap(),
-            "port 22 is another entry"
-        );
-        assert!(known_in(&file, "hashed.local").unwrap());
+        let found = |name: &str| !known_in(&file, name).unwrap().is_empty();
+        assert!(found("plain.local"));
+        assert!(found("[odd.local]:2222"));
+        assert!(!found("odd.local"), "port 22 is another entry");
+        assert!(found("hashed.local"));
         // The name a Mac was typed by keeps its capitals; ssh looks its key up without them.
         let target = Target {
             user: None,
@@ -780,15 +878,17 @@ mod tests {
             ..Target::default()
         };
         let name = super::super::known_name(&at(Some("Hashed.local")), &target);
-        assert!(known_in(&file, &name).unwrap(), "{name} is hashed here");
-        assert!(!known_in(&file, "other.local").unwrap());
-        assert!(!known_in(&dir.path().join("none"), "plain.local").unwrap());
+        assert!(found(&name), "{name} is hashed here");
+        assert!(!found("other.local"));
+        assert!(known_in(&dir.path().join("none"), "plain.local")
+            .unwrap()
+            .is_empty());
         let files = [dir.path().join("missing"), file.clone()];
         assert!(
-            known_in_any(&files, "plain.local").unwrap(),
+            !known_in_any(&files, "plain.local").unwrap().is_empty(),
             "a missing first file is skipped"
         );
-        assert!(!known_in_any(&files, "other.local").unwrap());
+        assert!(known_in_any(&files, "other.local").unwrap().is_empty());
     }
 
     #[test]
@@ -891,7 +991,7 @@ mod tests {
             user: Some("ana".into()),
             host: "10.0.0.7".into(),
             port: 2222,
-            alias: Some("studio-key".into()),
+            alias: Some("my \"studio\" 50%".into()),
             proxied: false,
             user_files: vec![
                 home.path().join("Jane Doe/50% \"kh\""),
@@ -909,7 +1009,7 @@ mod tests {
         has("user ana");
         has("hostname 10.0.0.7");
         has("port 2222");
-        has("hostkeyalias studio-key");
+        has("hostkeyalias my \"studio\" 50%");
         has("stricthostkeychecking true");
         has("globalknownhostsfile /dev/null");
         has(&format!(
@@ -932,8 +1032,8 @@ mod tests {
         let mut target = parse_target("user ana\nhostname m\nhostkeyalias config\n").unwrap();
         target.user_files = vec!["/u/kh".into()];
         let args = login_args(&at(Some("reached")), &target, Path::new("/r")).unwrap();
-        assert!(args.contains(&"HostKeyAlias=reached".to_string()));
-        assert!(!args.contains(&"HostKeyAlias=config".to_string()));
+        assert!(args.contains(&"HostKeyAlias=\"reached\"".to_string()));
+        assert!(!args.iter().any(|a| a.contains("config")), "{args:?}");
         assert_eq!(target.user.as_deref(), Some("ana"));
     }
 
@@ -1226,6 +1326,10 @@ mod tests {
             live.target("mini", &reach).unwrap().revoked_lists,
             ["/u/all/studio", "/u/mini-list/desk", "/u/studio-list"].map(PathBuf::from)
         );
+        assert_eq!(
+            live.config_for("studio").unwrap().revoked_lists,
+            [PathBuf::from("/u/studio-list")]
+        );
     }
 
     #[test]
@@ -1279,8 +1383,8 @@ mod tests {
         .map(String::from);
         assert!(run(KEYGEN, &args, None).unwrap().success());
         let list = dir.path().join("bad-cert.pub");
-        assert!(in_revoked_list(&list, &format!("m {bad}")).unwrap());
-        assert!(!in_revoked_list(&list, &format!("m {good}")).unwrap());
+        assert!(in_revoked_list(&list, &as_key(&bad)).unwrap());
+        assert!(!in_revoked_list(&list, &as_key(&good)).unwrap());
     }
 
     #[test]
@@ -1298,6 +1402,10 @@ mod tests {
         );
         let here = takes_lists("/usr/bin/ssh", &two).unwrap();
         assert_eq!(here, several_lists_work());
+    }
+
+    fn as_key(text: &str) -> HostKey {
+        key_on(&format!("m {text}")).unwrap()
     }
 
     fn new_key(dir: &Path, name: &str) -> String {
@@ -1319,12 +1427,12 @@ mod tests {
         let args = [&args[..], &[path_arg(&compact), path_arg(&plain)]].concat();
         assert!(run(KEYGEN, &args, None).unwrap().success());
         for list in [&plain, &compact] {
-            assert!(in_revoked_list(list, &format!("mini.local {bad}")).unwrap());
-            assert!(!in_revoked_list(list, &format!("mini.local {good}")).unwrap());
+            assert!(in_revoked_list(list, &as_key(&bad)).unwrap());
+            assert!(!in_revoked_list(list, &as_key(&good)).unwrap());
         }
         std::fs::write(dir.path().join("junk"), "not a key\n").unwrap();
         for unread in ["junk", "missing"] {
-            let e = in_revoked_list(&dir.path().join(unread), &format!("m {good}")).unwrap_err();
+            let e = in_revoked_list(&dir.path().join(unread), &as_key(&good)).unwrap_err();
             assert!(
                 matches!(e, BridgeError::Refused(ref m) if m.contains("RevokedHostKeys")),
                 "{unread}: {e:?}"
@@ -1370,7 +1478,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(e, BridgeError::Refused(ref m) if *m == super::super::cant_check(dir.path())),
+            matches!(e, BridgeError::Refused(ref m) if *m == super::super::cant_check(dir.path()) && m.contains("it's a folder")),
             "{e:?}"
         );
     }
@@ -1463,5 +1571,110 @@ mod tests {
             try_login(22, &own, "", Some(&format!("{other}\n"))),
             super::super::PASSWORD_REVOKED
         );
+    }
+
+    #[test]
+    fn the_types_a_mac_says_it_has_are_told_from_the_ones_asked_for() {
+        let said = "debug2: local client KEXINIT proposal\ndebug2: host key algorithms: ssh-dss\ndebug2: peer server KEXINIT proposal\ndebug2: KEX algorithms: curve25519-sha256\ndebug2: host key algorithms: ssh-ed25519-cert-v01@openssh.com,ssh-ed25519,ssh-mldsa44-ed25519-cert,rsa-sha2-512,rsa-sha2-256\r\ndebug2: peer server KEXINIT proposal\ndebug2: host key algorithms: ssh-ed25519,ecdsa-sha2-nistp384\n";
+        assert_eq!(
+            offered_kinds(said),
+            ["ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp384"]
+        );
+        assert!(offered_kinds("connect: Connection refused\n").is_empty());
+    }
+
+    /// Answers each connection to a port of this Mac's own with a throwaway sshd offering `keys`,
+    /// until the test's process ends. It lets nobody in.
+    fn sshd_with(dir: &Path, keys: &[&str]) -> u16 {
+        let mut config = String::from(
+            "UsePAM no\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n",
+        );
+        for key in keys {
+            config += &format!("HostKey \"{}\"\n", dir.join(key).display());
+        }
+        let file = dir.join("sshd_config");
+        std::fs::write(&file, config).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // one-shot: stands in for one Mac for the length of a test.
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let input = std::os::fd::OwnedFd::from(stream);
+                let output = input.try_clone().unwrap();
+                let mut sshd = std::process::Command::new("/usr/sbin/sshd");
+                let _ = sshd
+                    .arg("-i")
+                    .arg("-f")
+                    .arg(&file)
+                    .stdin(input)
+                    .stdout(output)
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_key_the_scan_leaves_out_is_read_by_ssh_or_known_to_be_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: &str, kind: &[&str]| {
+            let args = ["-q", "-N", "", "-C", "x", "-f"].map(String::from);
+            let kind = kind.iter().map(|a| a.to_string());
+            let args: Vec<_> = kind
+                .chain(args)
+                .chain([path_arg(&dir.path().join(name))])
+                .collect();
+            run(KEYGEN, &args, None).unwrap().success()
+        };
+        assert!(make("ed", &["-t", "ed25519"]));
+        assert!(make("p256", &["-t", "ecdsa", "-b", "256"]));
+        assert!(make("p384", &["-t", "ecdsa", "-b", "384"]));
+        let mut names = vec!["ed", "p256", "p384"];
+        // Newer Macs make a key of this type too, which keyscan reads only when it is asked for.
+        if make("pq", &["-t", "mldsa44-ed25519"]) {
+            names.push("pq");
+        }
+        let mut made: Vec<String> = names
+            .iter()
+            .map(|n| std::fs::read_to_string(dir.path().join(format!("{n}.pub"))).unwrap())
+            .map(|k| k.trim_end().trim_end_matches(" x").to_string())
+            .collect();
+        made.sort();
+        let port = sshd_with(dir.path(), &names);
+        let read = |ssh: &str| {
+            let (keys, all_read) = scan(ssh, "127.0.0.1", port).unwrap();
+            let mut keys: Vec<String> = keys.iter().map(HostKey::text).collect();
+            keys.sort();
+            (keys, all_read)
+        };
+        assert_eq!(read("/usr/bin/ssh"), (made, true));
+
+        let ssh = dir.path().join("ssh");
+        let with = |script: &str| {
+            std::fs::write(&ssh, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let (keys, all_read) = read(&path_arg(&ssh));
+            (keys.len(), all_read)
+        };
+        // An ssh that gets no answer when it asks for the key itself.
+        let silent = "[ \"$1\" = -Q ] && exec /usr/bin/ssh \"$@\"\nexit 255";
+        assert_eq!(with(silent), (2, false));
+        // One that knows neither type can't log in by one either.
+        let old = "[ \"$1\" = -Q ] && echo ssh-ed25519 && echo ecdsa-sha2-nistp256\nexit 0";
+        assert_eq!(with(old), (2, true));
+    }
+
+    #[test]
+    fn a_mac_that_answers_no_scan_has_keys_unread() {
+        // Bound and never accepted from, then closed: nothing listens there.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let (keys, all_read) = scan("/usr/bin/ssh", "127.0.0.1", port).unwrap();
+        assert_eq!((keys.len(), all_read), (0, false));
     }
 }
