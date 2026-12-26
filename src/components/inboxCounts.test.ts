@@ -117,7 +117,13 @@ it("a merge marked handled leaves Merge approvals as it leaves the badge", async
   let view = await read();
   expect(counts(view.inboxView())).toEqual({ "Merge approvals": [1, 1], "Tasks that need you": [1, 1] });
   expect(view.inboxBadge()).toBe(2);
+  expect(view.phoneInboxEntries().find((item) => item.id === "task:p:t-merge")?.section).toBe("Merge approvals");
   world.hands = [hand("a", "task/p/t-merge", true)];
+  const { refreshHands } = await import("./hands");
+  await refreshHands(true);
+  const phone = view.phoneInboxEntries();
+  expect(phone.some((item) => item.id === "task:p:t-merge")).toBe(false);
+  expect(phone.find((item) => item.id === "hands:a")?.actions.map((action) => action.label)).toEqual(["Undo"]);
   view = await read();
   // Only you can do keeps it, for its Undo, and doesn't count it.
   expect(counts(view.inboxView())).toEqual({ "Only you can do": [0, 0], "Tasks that need you": [1, 1] });

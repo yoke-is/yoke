@@ -53,6 +53,17 @@ const COLUMNS: [(&str, &str, &str); 4] = [
 
 /// What the control room needs from the Mac. `AppHost` is the real one.
 pub trait Host {
+    fn inbox(&self) -> Option<serde_json::Value> {
+        None
+    }
+    fn begin_inbox(
+        &self,
+        _action: crate::phone_inbox::Action,
+    ) -> Result<crate::phone_inbox::Pending, String> {
+        Err("Update Yoke on the Mac to use its Inbox from this phone.".into())
+    }
+    /// Refresh an existing window read from the owner's unstored heartbeat.
+    fn renew_inbox(&self, _item: &str, _view: &str) {}
     /// Project ids and names.
     fn projects(&self) -> Result<Vec<(String, String)>, String>;
     /// The host's own name, to notice a person @-mentioning them.
@@ -117,6 +128,15 @@ pub struct Wire {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Op {
+    Inbox {
+        item: String,
+        revision: String,
+        action: String,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        view: Option<String>,
+    },
     Send {
         project: String,
         text: String,
@@ -201,6 +221,9 @@ pub struct Control {
     owner: Option<String>,
     asks: Vec<Ask>,
     snapshots: BTreeMap<String, u64>,
+    inbox_manifest: Option<serde_json::Value>,
+    inbox_parts: Vec<String>,
+    inbox_jobs: VecDeque<InboxJob>,
     /// Asks sent as open on this connection.
     sent: BTreeSet<String>,
     /// Prompts answered from the phone (id, project, looks left), until their
@@ -222,6 +245,15 @@ pub struct Control {
     high: u64,
     /// Unpaired: this room and key are forgotten, and nothing saves them again.
     retired: bool,
+}
+
+struct InboxJob {
+    seq: Option<u64>,
+    id: String,
+    plain: Vec<u8>,
+    action: crate::phone_inbox::Action,
+    running: bool,
+    reply: Option<crate::phone_inbox::Pending>,
 }
 
 /// One read of every project, taken without holding the control room.
@@ -468,7 +500,7 @@ fn node_agent(a: &serde_json::Value) -> AgentState {
     }
 }
 
-fn fresh_id() -> String {
+pub(crate) fn fresh_id() -> String {
     ulid::Ulid::new().to_string()
 }
 
@@ -482,6 +514,9 @@ impl Control {
             owner: None,
             asks: Vec::new(),
             snapshots: BTreeMap::new(),
+            inbox_manifest: None,
+            inbox_parts: Vec::new(),
+            inbox_jobs: VecDeque::new(),
             sent: BTreeSet::new(),
             answered: Vec::new(),
             log: log_path(app_dir),
@@ -573,7 +608,7 @@ impl Control {
 
     /// The owner's phone asking whether the Mac is there. The answer echoes the phone's
     /// nonce, so a recorded answer can't pass for a fresh one.
-    fn answer_presence(&self, f: &Wire) -> Option<Wire> {
+    fn answer_presence(&mut self, f: &Wire, host: &dyn Host) -> Option<Vec<Wire>> {
         let ours =
             f.device.as_deref() == Some("remote") && self.owner.is_some() && f.from == self.owner;
         if !ours {
@@ -595,11 +630,41 @@ impl Control {
             return None;
         }
         let n = asked["n"].as_u64()?;
-        Some(self.out(
+        if let (Some(item), Some(view)) = (
+            asked["inbox_view"]["item"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 512),
+            asked["inbox_view"]["view"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 128),
+        ) {
+            host.renew_inbox(item, view);
+        }
+        let mut out = vec![self.out(
             "presence",
             "host",
             &serde_json::json!({"host": "online", "n": n}),
-        ))
+        )];
+        if asked.get("inbox_version").is_some() {
+            self.update_inbox(host.inbox());
+            let version = self
+                .inbox_manifest
+                .as_ref()
+                .and_then(|m| m["version"].as_str());
+            let after = asked["inbox_after"].as_str().filter(|s| s.len() <= 128);
+            if (asked["inbox_version"].as_str() != version || after.is_some())
+                && self.inbox_manifest.is_some()
+            {
+                let mut manifest = self.inbox_manifest.clone().unwrap();
+                manifest["after"] = serde_json::json!(after);
+                for (index, text) in self.inbox_parts.iter().enumerate() {
+                    out.push(self.out("presence", &fresh_id(), &serde_json::json!({
+                        "inbox":manifest, "inbox_part":{"version":manifest["version"], "index":index, "text":text}
+                    })));
+                }
+            }
+        }
+        Some(out)
     }
 
     /// A new connection: resend every snapshot and open ask on the next tick.
@@ -610,17 +675,32 @@ impl Control {
 
     fn write_log(&self, command: &[u8], ack: &Ack, note: Option<serde_json::Value>) {
         use std::os::unix::fs::OpenOptionsExt;
+        let command = serde_json::from_slice::<serde_json::Value>(command)
+            .unwrap_or_else(|_| String::from_utf8_lossy(command).into());
+        let inbox = command["op"] == "inbox";
+        let command = if inbox {
+            serde_json::json!({"op":"inbox", "item":command["item"], "revision":command["revision"], "action":command["action"], "view":command["view"]})
+        } else {
+            command
+        };
+        let mut logged_ack = serde_json::to_value(ack).unwrap_or_default();
+        if inbox {
+            if let Some(fields) = logged_ack.as_object_mut() {
+                fields.remove("error");
+            }
+        }
         let mut line = serde_json::json!({
             "at": std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0),
-            "command": serde_json::from_slice::<serde_json::Value>(command)
-                .unwrap_or_else(|_| String::from_utf8_lossy(command).into()),
-            "ack": ack,
+            "command": command,
+            "ack": logged_ack,
         });
-        if let (Some(serde_json::Value::Object(n)), Some(l)) = (note, line.as_object_mut()) {
-            l.extend(n);
+        if !inbox {
+            if let (Some(serde_json::Value::Object(n)), Some(l)) = (note, line.as_object_mut()) {
+                l.extend(n);
+            }
         }
         let wrote = std::fs::OpenOptions::new()
             .append(true)
@@ -644,7 +724,7 @@ impl Control {
                 return Vec::new();
             }
             // Not stored by the relay, so never replayed: nothing to catch up on or save.
-            "presence" => return self.answer_presence(&f).into_iter().collect(),
+            "presence" => return self.answer_presence(&f, host).unwrap_or_default(),
             "error" => {
                 eprintln!(
                     "yoke: the relay refused a control frame: {}",
@@ -684,6 +764,7 @@ impl Control {
             .held
             .iter()
             .filter_map(|(seq, _, _, _)| *seq)
+            .chain(self.inbox_jobs.iter().filter_map(|job| job.seq))
             .min()
             .map(|s| s.saturating_sub(1));
         let to = floor.map_or(self.high, |f| f.min(self.high));
@@ -717,6 +798,32 @@ impl Control {
             return vec![self.ack(&id, &ack)];
         }
         let op = serde_json::from_slice::<Op>(&plain);
+        if let Ok(Op::Inbox {
+            item,
+            revision,
+            action,
+            text,
+            view,
+        }) = &op
+        {
+            if !self.inbox_jobs.iter().any(|job| job.id == id) {
+                self.inbox_jobs.push_back(InboxJob {
+                    seq,
+                    id,
+                    plain,
+                    action: crate::phone_inbox::Action {
+                        item: item.clone(),
+                        revision: revision.clone(),
+                        action: action.clone(),
+                        text: text.clone(),
+                        view: view.clone(),
+                    },
+                    running: false,
+                    reply: None,
+                });
+            }
+            return Vec::new();
+        }
         let stopping = matches!(op, Ok(Op::Stop {}));
         let unknown = matches!(&op, Ok(Op::Answer { ask, .. }) if self.unknown(ask));
         if unknown && wait > 0 {
@@ -799,6 +906,67 @@ impl Control {
         self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
     }
 
+    fn next_inbox(&mut self) -> Option<(String, crate::phone_inbox::Action)> {
+        if self.retired || self.stop_pending() {
+            return None;
+        }
+        let job = self.inbox_jobs.iter_mut().find(|job| !job.running)?;
+        job.running = true;
+        Some((job.id.clone(), job.action.clone()))
+    }
+
+    fn finish_inbox(&mut self, id: &str, result: Result<(), String>) -> Vec<Wire> {
+        if self.retired {
+            return Vec::new();
+        }
+        let Some(at) = self.inbox_jobs.iter().position(|job| job.id == id) else {
+            return Vec::new();
+        };
+        let job = self.inbox_jobs.remove(at).unwrap();
+        let ack = match result {
+            Ok(()) => Ack::Done,
+            Err(error) => Ack::Failed { error },
+        };
+        self.write_log(&job.plain, &ack, None);
+        let kept = match &ack {
+            Ack::Failed { .. } => Ack::Failed { error: "This Inbox action wasn't confirmed. Check the item on the Mac before trying again.".into() },
+            other => other.clone(),
+        };
+        self.rec.done.push_back((job.id.clone(), kept));
+        while self.rec.done.len() > DONE_MAX {
+            self.rec.done.pop_front();
+        }
+        let out = vec![self.ack(&job.id, &ack)];
+        self.catch_up();
+        self.persist();
+        out
+    }
+
+    /// Presence isn't kept by the relay. A joining phone asks for the version it
+    /// lacks, so Inbox parts never replace the relay's one retained roster frame.
+    fn update_inbox(&mut self, value: Option<serde_json::Value>) {
+        let value = value.filter(|v| v.is_array()).map(|v| phone_value(&v));
+        let version = value
+            .as_ref()
+            .map(|v| format!("{}:{}", self.owner.as_deref().unwrap_or(""), digest(v)));
+        if self
+            .inbox_manifest
+            .as_ref()
+            .and_then(|m| m["version"].as_str())
+            == version.as_deref()
+        {
+            return;
+        }
+        self.inbox_manifest = None;
+        self.inbox_parts.clear();
+        if let Some(value) = value {
+            let parts = inbox_parts(&value);
+            let manifest = serde_json::json!({"version":version.unwrap(), "parts":parts.len(), "owner":self.owner});
+            self.inbox_parts = parts;
+            self.inbox_manifest = Some(manifest);
+        }
+    }
+
     fn apply(&mut self, op: Op, host: &dyn Host) -> (Ack, Vec<Wire>) {
         let refuse = |e: &str| {
             (
@@ -818,6 +986,7 @@ impl Control {
                 .unwrap_or(false)
         };
         match op {
+            Op::Inbox { .. } => refuse("Inbox actions wait for the Mac's window."),
             Op::Send { project, text } => {
                 if text.trim().is_empty() {
                     return refuse("Nothing to send.");
@@ -1018,11 +1187,11 @@ impl Control {
         out.extend(self.reconcile(found, &unread));
         // The asks still open ride with the roster: a phone that missed an ask's close (it aged
         // out of the relay's backlog) drops it on the next roster.
-        let open: Vec<&str> = self.asks.iter().map(|a| a.id.as_str()).collect();
+        let open: Vec<String> = self.asks.iter().map(|a| a.id.clone()).collect();
         out.extend(self.snapshot(
             "agents",
             "agents".into(),
-            serde_json::json!({"projects": roster, "asks": open}),
+            serde_json::json!({"projects": roster, "asks": open, "inbox_stream": true}),
         ));
         self.looked = true;
         self.unread = unread;
@@ -1189,6 +1358,12 @@ impl Control {
     }
 }
 
+fn inbox_parts(value: &serde_json::Value) -> Vec<String> {
+    let text = value.to_string();
+    let chars = text.chars().collect::<Vec<_>>();
+    chars.chunks(16_000).map(|c| c.iter().collect()).collect()
+}
+
 /// The control room's relay routes, signed with the owner's Clerk access token.
 pub mod api {
     use crate::relay::Token;
@@ -1280,6 +1455,7 @@ pub struct AppHost {
     pub bridge: Arc<KitchenBridge>,
     pub threads: Arc<Threads>,
     pub stop: Arc<crate::stop::Stop>,
+    pub inbox: Arc<crate::phone_inbox::Inbox>,
 }
 
 impl AppHost {
@@ -1345,6 +1521,24 @@ fn moved_without_its_comment(title: &str, e: BridgeError) -> String {
 }
 
 impl Host for AppHost {
+    fn inbox(&self) -> Option<serde_json::Value> {
+        self.inbox.snapshot()
+    }
+
+    fn begin_inbox(
+        &self,
+        action: crate::phone_inbox::Action,
+    ) -> Result<crate::phone_inbox::Pending, String> {
+        if self.stop.is_stopped() {
+            return Err("Yoke is stopped on the Mac. Resume there before acting.".into());
+        }
+        self.inbox.start(action)
+    }
+    fn renew_inbox(&self, item: &str, view: &str) {
+        if !self.stop.is_stopped() {
+            self.inbox.renew(item, view);
+        }
+    }
     fn stop_all(&self) -> crate::stop::StopState {
         self.stop.stop_and_wait("phone", STOP_REPORT_WAIT)
     }
@@ -1561,6 +1755,7 @@ fn on_test_server(relay: &str, base: &str) -> bool {
 
 /// This Mac's control room, kept connected on its own thread once it exists.
 pub struct Controls {
+    pub inbox: Arc<crate::phone_inbox::Inbox>,
     dir: PathBuf,
     bridge: Arc<KitchenBridge>,
     threads: Arc<Threads>,
@@ -1582,6 +1777,7 @@ impl Controls {
         stop: Arc<crate::stop::Stop>,
     ) -> Controls {
         Controls {
+            inbox: Arc::new(crate::phone_inbox::Inbox::default()),
             dir,
             bridge,
             threads,
@@ -1605,15 +1801,29 @@ impl Controls {
 
     fn start(&self, c: Control) -> Arc<Mutex<Control>> {
         let url = socket_url(&c.rec);
-        let ctl = Arc::new(Mutex::new(c));
+        let mut live = self.live.lock().unwrap();
+        let kept = live.as_ref().and_then(|(old, stopped)| {
+            let previous = old.lock().unwrap_or_else(|e| e.into_inner());
+            if !stopped.load(Ordering::Relaxed)
+                || previous.retired
+                || previous.rec.room != c.rec.room
+                || previous.rec.key != c.rec.key
+                || previous.inbox_jobs.is_empty()
+            {
+                return None;
+            }
+            // Resume keeps replies already requested from the window.
+            Some(Arc::clone(old))
+        });
+        let ctl = kept.unwrap_or_else(|| Arc::new(Mutex::new(c)));
         let stop = Arc::new(AtomicBool::new(false));
         let (run_ctl, run_stop) = (Arc::clone(&ctl), Arc::clone(&stop));
         let host = AppHost {
+            inbox: Arc::clone(&self.inbox),
             bridge: Arc::clone(&self.bridge),
             threads: Arc::clone(&self.threads),
             stop: Arc::clone(&self.stop),
         };
-        let mut live = self.live.lock().unwrap();
         // Under the lock `halt` takes, so a start racing the stop stays stopped.
         let halted = self.halted.load(Ordering::SeqCst);
         stop.store(halted, Ordering::Relaxed);
@@ -1790,6 +2000,7 @@ impl Controls {
             ctl.lock().unwrap_or_else(|e| e.into_inner()).retired = true;
         }
         crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
+        self.inbox.clear();
         match std::fs::remove_file(path(&self.dir)) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -1878,8 +2089,9 @@ fn session(
     let (live, greeted) = (AtomicBool::new(true), AtomicBool::new(false));
     let (tx, rx) = mpsc::channel::<Vec<Wire>>();
     // one-shot: one connection's sender, ended with it (it checks the stop)
-    std::thread::scope(|scope| {
+    let result = std::thread::scope(|scope| {
         let (live, greeted_ref) = (&live, &greeted);
+        let look_tx = tx;
         scope.spawn(move || {
             let mut last: Option<Instant> = None;
             while live.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
@@ -1893,7 +2105,7 @@ fn session(
                             out.extend(c.release(host));
                             out
                         };
-                        if tx.send(out).is_err() {
+                        if look_tx.send(out).is_err() {
                             return;
                         }
                     }
@@ -1905,7 +2117,10 @@ fn session(
         let r = pump(&mut ws, ctl, host, stop, queue, &greeted, &rx);
         live.store(false, Ordering::Relaxed);
         (greeted.load(Ordering::Relaxed), r)
-    })
+    });
+    // Keep frames prepared while the socket closed for the next connection.
+    queue.extend(rx.try_iter().flatten());
+    result
 }
 
 /// Where a stop left the swarms, as the phone reads it. Each swarm is `{"name", "host"}`, with
@@ -1943,6 +2158,39 @@ fn stop_if_asked(ctl: &Mutex<Control>, host: &(dyn Host + Sync)) {
     }
     let st = host.stop_all();
     lock().stop_ran(&st);
+}
+
+/// Start window requests without waiting; replies stay in the room across sockets.
+fn advance_inbox(ctl: &Mutex<Control>, host: &dyn Host) -> Vec<Wire> {
+    let lock = || ctl.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out = Vec::new();
+    loop {
+        let Some((id, action)) = lock().next_inbox() else {
+            break;
+        };
+        match host.begin_inbox(action) {
+            Ok(reply) => {
+                if let Some(job) = lock().inbox_jobs.iter_mut().find(|job| job.id == id) {
+                    job.reply = Some(reply);
+                }
+            }
+            Err(error) => out.extend(lock().finish_inbox(&id, Err(error))),
+        }
+    }
+    let finished: Vec<_> = lock()
+        .inbox_jobs
+        .iter()
+        .filter_map(|job| {
+            job.reply
+                .as_ref()?
+                .poll()
+                .map(|result| (job.id.clone(), result))
+        })
+        .collect();
+    for (id, result) in finished {
+        out.extend(lock().finish_inbox(&id, result));
+    }
+    out
 }
 
 fn pump(
@@ -2001,6 +2249,7 @@ fn pump(
             Err(e) => return Err(e.to_string()),
         }
         if greeted.load(Ordering::Relaxed) {
+            queue.extend(advance_inbox(ctl, host));
             // Checked per frame: an unpair may stop the room during the read or the sends.
             while let Some(f) = queue.front().filter(|_| !stop.load(Ordering::Relaxed)) {
                 ws.send(Message::text(
@@ -2218,6 +2467,41 @@ mod tests {
     }
 
     #[test]
+    fn presence_renews_only_the_owners_view_without_logging_a_command() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = control(d.path());
+        let inbox = Arc::new(crate::phone_inbox::Inbox::default());
+        inbox.publish(serde_json::json!([]));
+        let (tx, rx) = mpsc::channel();
+        inbox.attach(Box::new(move |request| {
+            tx.send(serde_json::to_value(request).unwrap()).unwrap();
+            Ok(())
+        }));
+        let host = AppHost {
+            inbox,
+            bridge: Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().to_path_buf(),
+            ))),
+            threads: Arc::new(Threads::new(d.path())),
+            stop: Arc::new(crate::stop::Stop::load(d.path())),
+        };
+        let mut beat = phone_beat(&c, OWNER, "remote", 1);
+        beat.body = Some(c.key.seal(Sender::Remote, "presence", &c.rec.room, "remote", serde_json::json!({"remote":"online", "n":1, "inbox_version":null, "inbox_view":{"item":"task", "view":"phone"}}).to_string().as_bytes()));
+        let out = c.on_frame(beat.clone(), &host);
+        assert!(out.iter().all(|f| f.kind == "presence"));
+        assert!(
+            rx.try_iter()
+                .any(|r| r["kind"] == "renew" && r["item"] == "task" && r["view"] == "phone"),
+            "the owners heartbeat renews its displayed view"
+        );
+        assert!(c.rec.done.is_empty());
+        assert!(!c.log.exists());
+        beat.from = Some("another-person".into());
+        c.on_frame(beat, &host);
+        assert!(rx.try_iter().all(|r| r["kind"] != "renew"));
+    }
+
+    #[test]
     fn the_mac_answers_its_owners_phone_with_the_phones_own_nonce() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -2264,6 +2548,7 @@ mod tests {
         let ctl = Mutex::new(control(d.path()));
         let halt = Arc::new(AtomicBool::new(false));
         let h = StopHost {
+            inbox_gate: None,
             stop: Arc::new(crate::stop::Stop::load(d.path())),
             halt: Arc::clone(&halt),
             wait: STOP_REPORT_WAIT,
@@ -2423,6 +2708,7 @@ mod tests {
 
     #[derive(Default)]
     struct Fake {
+        inbox: RefCell<Option<serde_json::Value>>,
         agents: RefCell<serde_json::Value>,
         node_error: RefCell<Option<String>>,
         beads: RefCell<serde_json::Value>,
@@ -2460,6 +2746,18 @@ mod tests {
     }
 
     impl Host for Fake {
+        fn inbox(&self) -> Option<serde_json::Value> {
+            self.inbox.borrow().clone()
+        }
+        fn begin_inbox(
+            &self,
+            action: crate::phone_inbox::Action,
+        ) -> Result<crate::phone_inbox::Pending, String> {
+            self.calls
+                .borrow_mut()
+                .push(format!("inbox:{}:{}", action.item, action.action));
+            Ok(crate::phone_inbox::Pending::ready(Ok(())))
+        }
         fn projects(&self) -> Result<Vec<(String, String)>, String> {
             Ok(vec![("P".into(), "Yoke".into())])
         }
@@ -2571,6 +2869,248 @@ mod tests {
             host: Some(OWNER.into()),
             ..Wire::default()
         }
+    }
+
+    #[test]
+    fn inbox_replay_keeps_the_roster_and_a_late_phone_can_request_every_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = control(dir.path());
+        let host = Fake::new();
+        let value = serde_json::json!([{ "id":"long", "body":"🦉".repeat(100_000) }]);
+        *host.inbox.borrow_mut() = Some(value.clone());
+        let sent = c.tick(&host);
+        // The live relay retains only the newest agents frame.
+        let roster = sent.iter().rev().find(|f| f.kind == "agents").unwrap();
+        assert!(
+            open(&c, roster)["projects"].is_array(),
+            "the retained roster still lists projects"
+        );
+        let request = Wire {
+            kind: "presence".into(),
+            device: Some("remote".into()),
+            from: Some(OWNER.into()),
+            body: Some(c.key.seal(
+                Sender::Remote,
+                "presence",
+                "r1",
+                "phone",
+                br#"{"remote":"online","n":1,"inbox_version":null}"#,
+            )),
+            ..Wire::default()
+        };
+        let replay = c.on_frame(request, &host);
+        let joined: String = replay
+            .iter()
+            .filter_map(|f| {
+                open(&c, f)["inbox_part"]["text"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&joined).unwrap(),
+            value
+        );
+    }
+
+    #[test]
+    fn inbox_work_waits_off_the_socket_so_stop_can_be_received_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = control(dir.path());
+        let host = Fake::new();
+        let action = cmd(
+            &c,
+            1,
+            "inbox-action",
+            serde_json::json!({"op":"inbox", "item":"ask", "revision":"v1", "action":"open", "view":"phone"}),
+        );
+        assert!(
+            c.on_frame(action, &host).is_empty(),
+            "a window reply is pending, not acknowledged on the socket"
+        );
+        assert!(
+            host.calls().is_empty(),
+            "the socket has not waited on the window"
+        );
+        let stop = cmd(&c, 2, "stop-now", serde_json::json!({"op":"stop"}));
+        assert!(!c.on_frame(stop, &host).is_empty());
+        assert!(c.stop_pending());
+        assert_eq!(c.rec.last_seq, 0, "a restart replays the unfinished action");
+    }
+
+    #[test]
+    fn an_inbox_window_held_open_leaves_the_room_free_for_presence_and_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = control(dir.path());
+        let fake = Fake::new();
+        let request = cmd(
+            &c,
+            1,
+            "open",
+            serde_json::json!({"op":"inbox", "item":"ask", "revision":"v1", "action":"open", "view":"phone"}),
+        );
+        c.on_frame(request, &fake);
+        let ctl = Mutex::new(c);
+        let gate = Arc::new(Gate::default());
+        let _release = Release(Arc::clone(&gate));
+        let host = StopHost {
+            stop: Arc::new(crate::stop::Stop::load(dir.path())),
+            halt: Arc::new(AtomicBool::new(false)),
+            wait: STOP_REPORT_WAIT,
+            inbox_gate: Some(Arc::clone(&gate)),
+        };
+        assert!(advance_inbox(&ctl, &host).is_empty());
+        let mut c = ctl
+            .try_lock()
+            .expect("a window wait must not hold the room lock");
+        let beat = phone_beat(&c, OWNER, "remote", 17);
+        assert_eq!(kinds(&c.on_frame(beat, &fake)), ["presence"]);
+        let stop = cmd(&c, 2, "stop", serde_json::json!({"op":"stop"}));
+        let stopped = c.on_frame(stop, &fake);
+        assert_eq!(open(&c, &stopped[0])["ack"]["status"], "done");
+        assert!(c.stop_pending());
+        drop(c);
+        gate.open();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while advance_inbox(&ctl, &host).is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the window reply reaches the room"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn inbox_actions_use_the_owner_remote_path_and_a_retried_id_acts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = control(dir.path());
+        let host = Fake::new();
+        let body =
+            serde_json::json!({"op":"inbox", "item":"ask", "revision":"v1", "action":"approve"});
+        let command = cmd(&c, 1, "inbox-action", body.clone());
+        c.on_frame(command.clone(), &host);
+        c.on_frame(command, &host);
+        assert!(host.calls().is_empty());
+        let (id, action) = c.next_inbox().unwrap();
+        let result = host.begin_inbox(action).and_then(|pending| pending.wait());
+        let out = c.finish_inbox(&id, result);
+        assert_eq!(
+            open(&c, out.last().unwrap())["ack"],
+            serde_json::json!({"status":"done"})
+        );
+        assert_eq!(host.calls(), ["inbox:ask:approve"]);
+        let mut other = cmd(&c, 2, "other-person", body.clone());
+        other.from = Some("not-the-owner".into());
+        c.on_frame(other, &host);
+        let mut extra = body;
+        extra["command"] = "shell".into();
+        c.on_frame(cmd(&c, 3, "extra-fields", extra), &host);
+        assert_eq!(host.calls(), ["inbox:ask:approve"]);
+    }
+
+    #[test]
+    fn a_long_inbox_keeps_every_item_and_each_sealed_part_fits_the_relay() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = control(dir.path());
+        let host = Fake::new();
+        let value = serde_json::json!([
+            {"id":"long", "body":"🦉".repeat(100_000)},
+            {"id":"last", "body":"No row is dropped"}
+        ]);
+        *host.inbox.borrow_mut() = Some(value.clone());
+        c.tick(&host);
+        let request = inbox_beat(&c, None, None);
+        let frames = c.on_frame(request, &host);
+        let mut joined = String::new();
+        for f in frames.iter().filter(|f| f.kind == "presence") {
+            assert!(f.body.as_ref().unwrap().len() < 256 * 1024);
+            let plain = open(&c, f);
+            if let Some(text) = plain["inbox_part"]["text"].as_str() {
+                joined.push_str(text);
+            }
+        }
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&joined).unwrap(),
+            value
+        );
+        assert!(c.tick(&host).is_empty());
+    }
+
+    /// A heartbeat asks for the Inbox version or completed action it lacks.
+    fn inbox_beat(c: &Control, version: Option<&str>, after: Option<&str>) -> Wire {
+        let plain = serde_json::json!({"remote":"online", "n":1, "inbox_version":version, "inbox_after":after});
+        Wire {
+            kind: "presence".into(),
+            device: Some("remote".into()),
+            from: Some(OWNER.into()),
+            body: Some(c.key.seal(
+                Sender::Remote,
+                "presence",
+                "r1",
+                "phone",
+                plain.to_string().as_bytes(),
+            )),
+            ..Wire::default()
+        }
+    }
+
+    #[test]
+    fn inbox_audit_keeps_metadata_without_copying_comment_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = control(dir.path());
+        let host = Fake::new();
+        let words = "Words kept in the conversation";
+        let request = cmd(
+            &c,
+            1,
+            "comment",
+            serde_json::json!({"op":"inbox", "item":"ask", "revision":"v1", "action":"comment", "text":words}),
+        );
+        c.on_frame(request, &host);
+        let (id, _) = c.next_inbox().unwrap();
+        c.finish_inbox(
+            &id,
+            Err(format!("The comment couldn't be confirmed: {words}")),
+        );
+        let audit = std::fs::read_to_string(log_path(dir.path())).unwrap();
+        assert!(
+            !audit.contains(words),
+            "the Inbox audit records metadata without comment words"
+        );
+        let record = std::fs::read_to_string(path(dir.path())).unwrap();
+        assert!(
+            !record.contains(words),
+            "kept Inbox receipts contain no comment words"
+        );
+        let line: serde_json::Value = serde_json::from_str(audit.trim()).unwrap();
+        assert_eq!(line["command"]["item"], "ask");
+        assert_eq!(line["command"]["action"], "comment");
+        assert_eq!(line["ack"]["status"], "failed");
+    }
+
+    #[test]
+    fn inbox_receipt_catchup_reads_after_the_action_even_when_the_content_did_not_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = control(dir.path());
+        let host = Fake::new();
+        *host.inbox.borrow_mut() =
+            Some(serde_json::json!([{"id":"ask", "body":"The saved comment"}]));
+        let beat = inbox_beat(&c, None, None);
+        let initial = c.on_frame(beat, &host);
+        let version = open(&c, &initial[1])["inbox"]["version"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let beat = inbox_beat(&c, Some(&version), None);
+        assert_eq!(kinds(&c.on_frame(beat, &host)), ["presence"]);
+        let beat = inbox_beat(&c, Some(&version), Some("finished-command"));
+        let catchup = c.on_frame(beat, &host);
+        assert_eq!(open(&c, &catchup[1])["inbox"]["after"], "finished-command");
+        assert!(
+            host.calls().is_empty(),
+            "a receipt catchup reads without doing the action again"
+        );
     }
 
     /// A command as the owner's phone seals it, at relay seq `seq`.
@@ -2743,9 +3283,26 @@ mod tests {
         stop: Arc<crate::stop::Stop>,
         halt: Arc<AtomicBool>,
         wait: Duration,
+        inbox_gate: Option<Arc<Gate>>,
     }
 
     impl Host for StopHost {
+        fn begin_inbox(
+            &self,
+            _: crate::phone_inbox::Action,
+        ) -> Result<crate::phone_inbox::Pending, String> {
+            let (tx, rx) = mpsc::channel();
+            if let Some(gate) = &self.inbox_gate {
+                let gate = Arc::clone(gate);
+                std::thread::spawn(move || {
+                    gate.wait();
+                    let _ = tx.send(Ok(()));
+                });
+            } else {
+                let _ = tx.send(Ok(()));
+            }
+            Ok(crate::phone_inbox::Pending::from_receiver(rx))
+        }
         fn projects(&self) -> Result<Vec<(String, String)>, String> {
             Ok(Vec::new())
         }
@@ -2820,6 +3377,7 @@ mod tests {
         let stop = Arc::new(crate::stop::Stop::load(d.path()));
         let halt = Arc::new(AtomicBool::new(false));
         let host = StopHost {
+            inbox_gate: None,
             stop: Arc::clone(&stop),
             halt: Arc::clone(&halt),
             wait: STOP_REPORT_WAIT,
@@ -2977,6 +3535,7 @@ mod tests {
         let ctl = Mutex::new(control(d));
         let halt = Arc::new(AtomicBool::new(false));
         let host = StopHost {
+            inbox_gate: None,
             stop: Arc::clone(stop),
             halt: Arc::clone(&halt),
             wait,
@@ -3128,6 +3687,203 @@ mod tests {
     }
 
     #[test]
+    fn restarting_a_halted_room_keeps_the_window_reply_without_repeating_the_write() {
+        let d = tempfile::tempdir().unwrap();
+        let cs = Controls::new(
+            d.path().to_path_buf(),
+            Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().to_path_buf(),
+            ))),
+            Arc::new(Threads::new(d.path())),
+            Arc::new(crate::stop::Stop::load(d.path())),
+        );
+        cs.halted.store(true, Ordering::SeqCst);
+        let mut c = control(d.path());
+        let fake = Fake::new();
+        let request = cmd(
+            &c,
+            1,
+            "write",
+            serde_json::json!({"op":"inbox", "item":"ask", "revision":"v1", "action":"comment", "text":"A note"}),
+        );
+        c.on_frame(request, &fake);
+        let ctl = cs.start(c);
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut c = ctl.lock().unwrap();
+            c.next_inbox().unwrap();
+            c.inbox_jobs.front_mut().unwrap().reply =
+                Some(crate::phone_inbox::Pending::from_receiver(rx));
+        }
+        let saved = Control::load(d.path()).unwrap().unwrap();
+        ctl.lock().unwrap().rec.stop_pending = true;
+        let restarted = cs.start(saved);
+        assert!(
+            restarted.lock().unwrap().stop_pending(),
+            "a disk copy cannot erase a newer Stop"
+        );
+        tx.send(Ok(())).unwrap();
+        let frames = advance_inbox(&restarted, &fake);
+        assert_eq!(
+            acks(&restarted.lock().unwrap(), &frames),
+            [serde_json::json!({"status":"done"})],
+            "a completed write keeps its receipt after Resume"
+        );
+        assert!(
+            fake.calls().is_empty(),
+            "the write was already started before the halt"
+        );
+    }
+
+    #[test]
+    fn view_bookkeeping_can_start_while_a_window_write_is_pending() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = control(d.path());
+        let host = Fake::new();
+        for (seq, id, action) in [(1, "write", "comment"), (2, "renew", "keep")] {
+            let mut body = serde_json::json!({"op":"inbox", "item":"ask", "revision":"v1", "action":action, "view":"phone"});
+            if action == "comment" {
+                body["text"] = serde_json::json!("A note");
+            }
+            let frame = cmd(&c, seq, id, body);
+            c.on_frame(frame, &host);
+        }
+        assert_eq!(c.next_inbox().unwrap().0, "write");
+        assert_eq!(
+            c.next_inbox().map(|x| x.0),
+            Some("renew".into()),
+            "a held write must not hold view bookkeeping"
+        );
+    }
+
+    #[test]
+    fn a_socket_can_end_while_a_window_write_is_still_pending() {
+        let d = tempfile::tempdir().unwrap();
+        let ctl = Mutex::new(control(d.path()));
+        let gate = Arc::new(Gate::default());
+        let _release = Release(Arc::clone(&gate));
+        let halt = Arc::new(AtomicBool::new(false));
+        let host = StopHost {
+            stop: Arc::new(crate::stop::Stop::load(d.path())),
+            halt: Arc::clone(&halt),
+            wait: STOP_REPORT_WAIT,
+            inbox_gate: Some(Arc::clone(&gate)),
+        };
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/api/rooms/r1/ws", listener.local_addr().unwrap());
+        let request = cmd(
+            &ctl.lock().unwrap(),
+            1,
+            "held-write",
+            serde_json::json!({"op":"inbox", "item":"ask", "revision":"v1", "action":"comment", "text":"A note"}),
+        );
+        let (ended, done) = mpsc::channel();
+        let returned_before_reply = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let (_, result) = session(&ctl, &host, &token, &url, &halt, &mut VecDeque::new());
+                ended.send(result.is_err()).unwrap();
+            });
+            let (tcp, _) = listener.accept().unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut ws = tungstenite::accept(tcp).unwrap();
+            ws.read().unwrap();
+            ws.send(Message::text(serde_json::to_string(&hello()).unwrap()))
+                .unwrap();
+            ws.send(Message::text(serde_json::to_string(&request).unwrap()))
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !ctl
+                .lock()
+                .unwrap()
+                .inbox_jobs
+                .front()
+                .is_some_and(|j| j.running)
+            {
+                assert!(Instant::now() < deadline, "the write reached the window");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            ws.get_mut().shutdown(std::net::Shutdown::Both).unwrap();
+            let returned = done.recv_timeout(Duration::from_secs(2)).unwrap_or(false);
+            gate.open();
+            returned
+        });
+        assert!(
+            returned_before_reply,
+            "socket teardown must not wait for a pending window reply"
+        );
+    }
+
+    #[test]
+    fn an_inbox_receipt_finished_after_disconnect_is_queued_for_the_next_socket() {
+        let d = tempfile::tempdir().unwrap();
+        let ctl = Mutex::new(control(d.path()));
+        let gate = Arc::new(Gate::default());
+        let halt = Arc::new(AtomicBool::new(false));
+        let host = StopHost {
+            stop: Arc::new(crate::stop::Stop::load(d.path())),
+            halt: Arc::clone(&halt),
+            wait: STOP_REPORT_WAIT,
+            inbox_gate: Some(Arc::clone(&gate)),
+        };
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/api/rooms/r1/ws", listener.local_addr().unwrap());
+        let request = cmd(
+            &ctl.lock().unwrap(),
+            1,
+            "held-action",
+            serde_json::json!({"op":"inbox", "item":"ask", "revision":"v1", "action":"comment", "text":"A note"}),
+        );
+        let mut queue = VecDeque::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let _release = Release(Arc::clone(&gate));
+                let (tcp, _) = listener.accept().unwrap();
+                tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                ws.send(Message::text(serde_json::to_string(&hello()).unwrap()))
+                    .unwrap();
+                ws.send(Message::text(serde_json::to_string(&request).unwrap()))
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !ctl
+                    .lock()
+                    .unwrap()
+                    .inbox_jobs
+                    .front()
+                    .is_some_and(|j| j.running)
+                {
+                    if Instant::now() >= deadline {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                ws.get_mut().shutdown(std::net::Shutdown::Both).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+            });
+            let (_, result) = session(&ctl, &host, &token, &url, &halt, &mut queue);
+            assert!(result.is_err(), "the stand-in closed the socket");
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while queue.iter().all(|f| f.kind != "ack") {
+            queue.extend(advance_inbox(&ctl, &host));
+            assert!(
+                Instant::now() < deadline,
+                "the room keeps the reply across sockets"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            queue
+                .iter()
+                .any(|f| f.kind == "ack" && open(&ctl.lock().unwrap(), f)["id"] == "held-action"),
+            "a receipt completed after the socket ends must reach the next connection"
+        );
+    }
+
+    #[test]
     fn a_report_lost_with_the_socket_reaches_the_phone_on_the_next_connection() {
         let d = tempfile::tempdir().unwrap();
         let gate = Arc::new(Gate::default());
@@ -3141,6 +3897,7 @@ mod tests {
         let ctl = Mutex::new(control(d.path()));
         let halt = Arc::new(AtomicBool::new(false));
         let host = StopHost {
+            inbox_gate: None,
             stop: Arc::clone(&stop),
             halt: Arc::clone(&halt),
             wait: STOP_REPORT_WAIT,
@@ -3201,6 +3958,7 @@ mod tests {
         let stop = Arc::new(crate::stop::Stop::load(d));
         stop.set_kitchens(kitchens);
         let host = StopHost {
+            inbox_gate: None,
             stop: Arc::clone(&stop),
             halt: Arc::new(AtomicBool::new(false)),
             wait: STOP_REPORT_WAIT,
@@ -4661,6 +5419,7 @@ mod tests {
         let crate::bridge::tests::Rig { dir: _dir, bridge } = rig;
         let store = bridge.store().dir().to_path_buf();
         let host = AppHost {
+            inbox: Default::default(),
             bridge: Arc::new(bridge),
             threads: Arc::new(Threads::new(&store)),
             stop: Arc::new(crate::stop::Stop::load(&store)),

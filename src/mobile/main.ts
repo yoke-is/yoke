@@ -3,6 +3,10 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { keepingFocus } from "../dom";
+import { inboxReceipt, inboxSnapshot, newInbox, type InboxState } from "./inboxLogic";
+import { keepInboxEditor } from "./inbox";
+import { newMessageId } from "../messageIdLogic";
 import {
   cancel,
   checkPermissions,
@@ -16,7 +20,7 @@ import { shellView, stopBar, stopButtons, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
 import { createPushRegistration } from "./pushLogic";
-import { followControl, type Mirror } from "./controlLogic";
+import { followControl, inboxFor, type Mirror } from "./controlLogic";
 import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
 import type { Link, Tab } from "./shellLogic";
 import "../theme.css";
@@ -27,6 +31,7 @@ let busy = false;
 const notifications = createPushRegistration(() => invoke("register_push"));
 
 const state: ShellState = {
+  inbox: newInbox(),
   tab: "projects",
   link: { kind: "unpaired" },
   version: null,
@@ -40,8 +45,18 @@ const state: ShellState = {
 };
 /** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
 let accountTurn = 0;
+const inboxDrafts = new Map<string, string>();
+const inboxStates = new Map<string, InboxState>();
+const inboxViews = new Map<string, string>();
+let renewing = false;
+function inboxViewId(item: string): string {
+  if (!inboxViews.has(item)) inboxViews.set(item, newMessageId());
+  return inboxViews.get(item)!;
+}
 
 function render() {
+  queueMicrotask(markInboxSeen);
+  state.inboxPending = [...inboxStates.values()];
   document.documentElement.classList.toggle("scanning", state.scanning);
   const root = document.getElementById("app")!;
   const project = state.control?.projects?.find((p) => p.id === openProject);
@@ -61,7 +76,140 @@ function render() {
     }
     return;
   }
-  root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop }));
+  const next = shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop,
+    openItem, closeItem, draft: (text) => {
+      state.inbox!.draft = text;
+      if (state.inbox!.selected) inboxDrafts.set(state.inbox!.selected.id, text);
+    }, inboxAction, withdrawInbox });
+  const current = root.querySelector(".phone");
+  if (!current?.querySelector(".tabs") || !next.classList.contains("phone")) return root.replaceChildren(next);
+  // Keep the scrolling element mounted while its content or the header updates.
+  // An unchanged page keeps its fields too, so a room update cannot dismiss the keyboard.
+  keepingFocus(() => {
+    for (const selector of [".phone-head", ".tabs"]) {
+      const old = current.querySelector(selector)!, updated = next.querySelector(selector)!;
+      if (old.outerHTML !== updated.outerHTML) old.replaceWith(updated);
+    }
+    const page = current.querySelector(".phone-page")!;
+    const nextPage = next.querySelector(".phone-page")!;
+    if (!keepInboxEditor(page, nextPage) && page.innerHTML !== nextPage.innerHTML) page.replaceChildren(...nextPage.childNodes);
+  });
+}
+
+function openItem(id: string) {
+  const cached = inboxStates.get(id);
+  const selected = inboxFor(state.account, state.control)?.find((i) => i.id === id) ?? cached?.selected;
+  if (!selected) return;
+  state.inbox = cached ?? { ...newInbox(), selected, draft: inboxDrafts.get(id) ?? "" };
+  inboxStates.set(id, state.inbox);
+  render();
+  document.querySelector(".phone-page")!.scrollTop = 0;
+  if (cached?.busy) return;
+  void inboxAction("open");
+}
+
+function closeItem() {
+  const s = state.inbox!, item = s.selected;
+  if (item && !s.busy) {
+    if (item.actions.some((a) => a.id === "close")) void invoke("inbox_action", { item: item.id, revision: item.revision, action: "close", view: inboxViewId(item.id), text: null }).catch(() => {});
+    inboxStates.delete(item.id); inboxViews.delete(item.id);
+  }
+  state.inbox = newInbox(); render(); document.querySelector(".phone-page")!.scrollTop = 0;
+}
+
+async function inboxAction(actionId: string) {
+  const s = state.inbox!;
+  const item = s.selected;
+  if (actionId === "read" && item?.actions.some((a) => a.id === "open")) actionId = "open";
+  const action = item?.actions.find((a) => a.id === actionId) ?? (actionId === "open" ? { id: "open", label: "Open", text: false } : undefined);
+  if (s.busy || state.pending || !item || !action || (action.text && !s.draft.trim()) || !canStop(state.link) || !inboxFor(state.account, state.control)) return;
+  s.busy = true;
+  s.sentDraft = action.text ? s.draft : null;
+  s.reading = action.id === "read" || action.id === "open";
+  if (!s.reading) s.actionNotice = "";
+  s.notice = "Queuing on this phone…";
+  render();
+  try {
+    const id = await invoke<string>("inbox_action", {
+      item: item.id, revision: item.revision, action: action.id, text: action.text ? s.draft : null, view: inboxViewId(item.id),
+    });
+    if (inboxStates.get(item.id) !== s) return;
+    s.command = id;
+    takeInboxReceipt(id, { state: "queued" });
+    refreshInbox();
+  } catch (e) {
+    if (inboxStates.get(item.id) !== s) return;
+    s.busy = false;
+    s.notice = typeof e === "string" ? e : "The action couldn't be queued. Your comment is still here.";
+    if (!s.reading) s.actionNotice = s.notice;
+  }
+  render();
+}
+
+function refreshInbox() {
+  for (const s of inboxStates.values()) {
+    const id = s.command ?? s.confirmedCommand;
+    if (!id || !s.busy) continue;
+    void invoke<CommandState | null>("command_state", { id }).then((r) => {
+      if (s.selected && inboxStates.get(s.selected.id) === s) { takeInboxReceipt(id, r); render(); }
+    }, () => {});
+  }
+}
+
+// The native heartbeat carries this recent visible view without a command receipt.
+setInterval(() => {
+  const s = state.inbox!, item = s.selected;
+  if (renewing || state.tab !== "waiting" || document.visibilityState !== "visible" || state.pending || !item || state.link.kind !== "connected" || !inboxFor(state.account, state.control)) return;
+  renewing = true;
+  void invoke("inbox_action", { item: item.id, revision: item.revision, action: "keep", view: inboxViewId(item.id), text: null })
+    .catch(() => {}).finally(() => { renewing = false; });
+}, 20_000);
+
+function stopRenewingView() {
+  const item = state.inbox!.selected;
+  if (item) void invoke("inbox_action", { item: item.id, revision: item.revision, action: "keep", view: null, text: null }).catch(() => {});
+}
+function reopenVisibleInbox() {
+  if (state.tab === "waiting" && document.visibilityState === "visible" && state.link.kind === "connected" && !state.pending && !state.inbox!.busy && state.inbox!.selected) void inboxAction("open");
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reopenVisibleInbox(); else stopRenewingView(); });
+
+function takeInboxReceipt(id: string, result: CommandState | null) {
+  for (const s of inboxStates.values()) inboxReceipt(s, id, result);
+  adoptInboxSnapshot();
+}
+
+function adoptInboxSnapshot() {
+  const items = inboxFor(state.account, state.control);
+  const recover = () => {
+    if (!items) return;
+    const current = state.inbox!, next = items.find((i) => i.id === current.selected?.id);
+    const lost = current.selected && (next?.views ? !next.views.includes(inboxViewId(current.selected.id)) : !next && current.selected.reopenable === true && current.selected.views !== undefined);
+    if (lost && current.opened && !current.busy && state.tab === "waiting" && document.visibilityState === "visible" && state.link.kind === "connected" && !state.pending) void inboxAction("open");
+  };
+  recover();
+  for (const s of inboxStates.values()) {
+    if (inboxSnapshot(s, items, state.control?.inbox_receipts) && s.sentDraft !== null && s.selected) inboxDrafts.delete(s.selected.id);
+  }
+  recover();
+}
+
+/** Mark only the revision actually drawn, after its detail has opened successfully. */
+function markInboxSeen() {
+  const s = state.inbox!, item = s.selected;
+  if (state.tab !== "waiting" || document.visibilityState !== "visible" || state.link.kind !== "connected" || state.pending || s.busy || !s.opened || !item || s.seen === item.revision || !item.actions.some((a) => a.id === "seen") || !inboxFor(state.account, state.control)) return;
+  s.seen = item.revision;
+  void invoke("inbox_action", { item: item.id, revision: item.revision, action: "seen", view: inboxViewId(item.id), text: null }).catch(() => {});
+}
+
+async function withdrawInbox() {
+  const s = state.inbox!, item = s.selected, id = s.command;
+  if (!item || !id || !s.busy || s.phase !== "queued") return;
+  const withdrawn = await invoke<boolean>("withdraw_command", { id }).catch(() => false);
+  if (inboxStates.get(item.id) !== s || s.command !== id) return;
+  if (withdrawn) { s.busy = false; s.command = null; s.phase = null; s.notice = s.actionNotice = "Not sent. Your comment is still here."; }
+  else refreshInbox();
+  render();
 }
 
 /** The project whose chat is open. */
@@ -82,8 +230,11 @@ function open(project: string) {
 }
 
 function go(tab: Tab) {
+  if (tab !== "waiting") stopRenewingView();
   state.tab = tab;
   render();
+  document.querySelector(".phone-page")!.scrollTop = 0;
+  if (tab === "waiting") reopenVisibleInbox();
 }
 
 async function startScan() {
@@ -134,6 +285,8 @@ async function unpair() {
     state.pairError = null;
     // The core drops a stop queued for the Mac this phone just left.
     state.stop = { kind: "idle" };
+    state.inbox = newInbox();
+    inboxDrafts.clear(); inboxStates.clear(); inboxViews.clear(); renewing = false;
     chat.forget();
   } catch (e) {
     state.pairError = typeof e === "string" ? e : "The pairing couldn't be forgotten. Try again.";
@@ -151,6 +304,8 @@ async function accountCall(cmd: "sign_in" | "sign_out", fallback: string) {
   render();
   try {
     state.account = await invoke<Account>(cmd);
+    state.inbox = newInbox();
+    inboxDrafts.clear(); inboxStates.clear(); inboxViews.clear(); renewing = false;
     notifications.reset();
   } catch (e) {
     Object.assign(state, afterFailure(state.account, failure(e, fallback)));
@@ -215,6 +370,7 @@ function moveStop(next: Stop) {
 }
 
 listen<{ id: string; state: CommandState }>("control-command", (e) => {
+  takeInboxReceipt(e.payload.id, e.payload.state);
   moveStop(afterState(state.stop, e.payload.id, e.payload.state));
   chat.command(e.payload.id, e.payload.state);
   render();
@@ -234,11 +390,15 @@ followLink({
   listen: (on) => listen<Link>("link", (e) => on(e.payload)),
   read: () => invoke<Link | null>("link_state"),
   apply: (l) => {
+    const connected = state.link.kind === "connected";
     state.link = l;
+    if (!canStop(l)) { state.inbox = newInbox(); inboxDrafts.clear(); inboxStates.clear(); inboxViews.clear(); renewing = false; }
     state.stop = afterLink(state.stop, l);
     void notifications.update(l);
     render();
     refreshStop();
+    refreshInbox();
+    if (!connected && l.kind === "connected") reopenVisibleInbox();
     chat.refresh();
   },
 }).catch(() => {});
@@ -248,6 +408,7 @@ followControl({
   read: () => invoke<Mirror>("control_state"),
   apply: (m) => {
     state.control = m;
+    adoptInboxSnapshot();
     render();
   },
 }).catch(() => {});
@@ -257,9 +418,10 @@ document.addEventListener("visibilitychange", () => {
   notifications.reset();
   invoke("link_wake").catch(() => {});
   refreshStop();
+  refreshInbox();
   chat.refresh();
 });
-// The keyboard covers the page: the chat takes the height left above it, so its text box stays in sight.
+// The keyboard covers the page: leave the visible height to the phone and keep its editor in sight.
 const seen = window.visualViewport;
 seen?.addEventListener("resize", () => {
   const covered = window.innerHeight - seen.height > 100;
@@ -268,6 +430,9 @@ seen?.addEventListener("resize", () => {
   else document.documentElement.style.removeProperty("--seen");
   // iOS scrolls the page to the text box itself, which would push the header off the top.
   window.scrollTo(0, 0);
+  if (covered && document.activeElement?.closest(".inbox-detail")) {
+    document.activeElement.closest(".inbox-detail")?.querySelector(".inbox-actions")?.scrollIntoView({ block: "nearest" });
+  }
 });
 const launchTurn = accountTurn;
 invoke<Account>("account_state").then(

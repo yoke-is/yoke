@@ -22,6 +22,13 @@ const draw = (hands: typeof import("./hands")) => {
   document.body.replaceChildren(...(s ? [s] : []));
 };
 
+it("confirms a saved phone choice even when the returned checklist carries a separate problem", async () => {
+  const hands = await import("./hands");
+  app.call.mockResolvedValue({ ...snap([{ ...item, done: true }]), problem: "Another checklist source is unavailable" });
+  expect(await hands.setDone(item)).toBe(true);
+  expect(hands.phoneHands()[0].done).toBe(true);
+});
+
 it("lists each human-only item with its steps in the Inbox, and saves Mark handled with Undo", async () => {
   const hands = await import("./hands");
   let snapshot = snap();

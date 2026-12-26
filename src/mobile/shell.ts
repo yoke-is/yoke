@@ -2,11 +2,15 @@
 
 import { button, h } from "../dom";
 import { accountView, type Account, type Pending } from "./accountLogic";
-import { askLine, projectLine, type Mirror } from "./controlLogic";
+import { inboxFor, projectLine, type Mirror } from "./controlLogic";
+import { inboxView, type InboxActions } from "./inbox";
+import { newInbox, pendingInbox, type InboxState } from "./inboxLogic";
 import { emptyState, linkLine, PAIR_HINT, TABS, type Link, type Tab } from "./shellLogic";
 import { stopView, type Stop, type StopAction } from "./stopLogic";
 
 export interface ShellState {
+  inbox?: InboxState;
+  inboxPending?: InboxState[];
   tab: Tab;
   link: Link;
   version: string | null;
@@ -26,7 +30,7 @@ export interface ShellState {
   control: Mirror | null;
 }
 
-export interface ShellActions {
+export interface ShellActions extends InboxActions {
   go(tab: Tab): void;
   /** Open a project's chat. */
   open(project: string): void;
@@ -97,7 +101,19 @@ function scanView(act: ShellActions): HTMLElement {
 }
 
 function page(s: ShellState, act: ShellActions): HTMLElement {
-  const empty = emptyState(s.tab, s.link, s.control);
+  if (s.tab === "waiting" && (s.link.kind === "connected" || s.link.kind === "connecting" || s.link.kind === "away" || s.link.kind === "offline") && s.account?.kind !== "signed_in") {
+    return h("section", { class: "empty" }, h("h2", {}, !s.account ? "Checking your account…" : "Check your sign-in"),
+      h("p", {}, "In Settings, log in as the person who paired this phone to see their Inbox."));
+  }
+  const items = pendingInbox(inboxFor(s.account, s.control), s.inboxPending ?? []);
+  if (s.tab === "waiting" && s.account?.kind === "signed_in" && s.control?.inbox_owner && s.control.inbox_owner !== s.account.person.sub) {
+    return h("section", { class: "empty" }, h("h2", {}, "Signed in as someone else"),
+      h("p", {}, "In Settings, log in as the person who paired this phone to see their Inbox."));
+  }
+  if (s.tab === "waiting" && items && s.inbox?.selected && (s.link.kind === "connected" || s.link.kind === "connecting" || s.link.kind === "away" || s.link.kind === "offline")) {
+    return inboxView(items, s.inbox, act);
+  }
+  const empty = emptyState(s.tab, s.link, s.control ? { ...s.control, inbox: items } : null);
   const unpaired = s.link.kind === "unpaired";
   if (empty) {
     return h("section", { class: "empty" }, h("h2", {}, empty.title), h("p", {}, empty.body), ...(unpaired ? scanAction(s, act) : []));
@@ -109,20 +125,12 @@ function page(s: ShellState, act: ShellActions): HTMLElement {
       ...(s.control?.projects ?? []).map((p) => {
         const l = projectLine(p);
         const row = [h("span", { class: "row-title" }, l.name), h("span", { class: "row-detail" }, l.detail)];
-        return h("li", {}, button(row, () => act.open(p.id), "row-open"));
+        return h("li", { "data-project": p.id }, button(row, () => act.open(p.id), "row-open"));
       }),
     );
   }
   if (s.tab === "waiting") {
-    const projects = s.control?.projects ?? null;
-    return h(
-      "ul",
-      { class: "rows", "aria-label": "Waiting on you" },
-      ...(s.control?.asks ?? []).map((a) => {
-        const l = askLine(a, projects);
-        return h("li", {}, h("span", { class: "row-title" }, l.question), h("span", { class: "row-detail" }, l.where));
-      }),
-    );
+    return inboxView(items ?? [], s.inbox ?? newInbox(), act);
   }
   return h(
     "section",

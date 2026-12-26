@@ -1575,6 +1575,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "guest_view",
     "host_name",
     "phone_devices",
+    "phone_inbox_publish",
+    "phone_inbox_result",
     "phone_unpair",
     "screenshot_access",
     "screenshot_open_settings",

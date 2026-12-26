@@ -41,6 +41,18 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
 .settings .error { color: var(--danger); }
 .action { min-height: 44px; padding: 0 16px; border-radius: 6px; background: var(--ink); color: var(--white); font-weight: 600; }
 .action.danger { background: var(--danger); }
+.phone-inbox h2 { margin: 8px 0; font-size: 15px; color: var(--muted); }
+.phone-inbox section + section { margin-top: 24px; }
+.inbox-row { display: flex; flex-direction: column; text-align: left; width: 100%; min-height: 44px; gap: 4px; overflow-wrap: anywhere; }
+.inbox-detail { overflow-wrap: anywhere; }
+.inbox-detail h2 { font-size: 21px; }
+.inbox-back { min-height: 44px; text-decoration: underline; }
+.inbox-body { white-space: pre-wrap; margin-bottom: 20px; }
+.inbox-detail textarea { display: block; width: 100%; min-height: 100px; font: inherit; color: var(--ink); background: var(--white); border: 1px solid var(--muted); border-radius: 6px; padding: 10px; resize: vertical; }
+.inbox-detail textarea::placeholder { color: var(--muted); opacity: 1; }
+.inbox-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.inbox-notice { font-size: 14px; }
+.inbox-detail button:disabled { opacity: .6; }
 /* Scanning: the camera is behind the web view, so the page goes see-through. */
 html.scanning, html.scanning body { background: transparent; }
 .scan { display: flex; flex-direction: column; align-items: center; justify-content: space-between; height: 100%; padding: calc(env(safe-area-inset-top) + 24px) 20px calc(env(safe-area-inset-bottom) + 24px); }
@@ -89,5 +101,5 @@ html.scanning, html.scanning body { background: transparent; }
 .chat-send { min-height: 44px; padding: 0 16px; border-radius: 6px; background: var(--ink); color: var(--white); font-weight: 600; }
 .chat-send:disabled { background: var(--rule); color: var(--muted); }
 /* The keyboard covers the page rather than shrinking it: main.ts says how much is left to see. */
-.phone.chat { height: var(--seen, 100%); }
+.phone { height: var(--seen, 100%); }
 html.keyboard .chat-composer { padding-bottom: 8px; }

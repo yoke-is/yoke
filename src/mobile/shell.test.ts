@@ -28,6 +28,7 @@ function actions(): ShellActions {
     signIn: vi.fn(),
     signOut: vi.fn(),
     stop: vi.fn(),
+    openItem: vi.fn(), closeItem: vi.fn(), draft: vi.fn(), inboxAction: vi.fn(), withdrawInbox: vi.fn(),
   };
 }
 
@@ -81,10 +82,10 @@ describe("the phone shell's frame", () => {
   it("marks the current tab, titles the page after it, and switches tabs on a tap", () => {
     const act = actions();
     const el = shellView(state({ tab: "waiting", link: { kind: "connected", mac: "imac" } }), act);
-    expect(el.querySelector("h1")!.textContent).toBe("Waiting");
+    expect(el.querySelector("h1")!.textContent).toBe("Inbox");
     expect(el.querySelector(".link")!.textContent).toBe("Connected to imac");
     const current = el.querySelectorAll('[aria-current="page"]');
-    expect([...current].map((b) => b.textContent)).toEqual(["Waiting"]);
+    expect([...current].map((b) => b.textContent)).toEqual(["Inbox"]);
     tap(el, "Settings");
     expect(act.go).toHaveBeenCalledWith("settings");
   });
@@ -164,7 +165,7 @@ describe("pairing in Settings", () => {
   });
 });
 
-describe("pairing from an unpaired Projects or Waiting tab", () => {
+describe("pairing from an unpaired Projects or Inbox tab", () => {
   const tabs = ["projects", "waiting"] as const;
 
   it("opens the scanner in one tap, and says to scan here rather than with the Camera app", () => {
@@ -177,6 +178,26 @@ describe("pairing from an unpaired Projects or Waiting tab", () => {
     }
   });
 
+  it("pairs from Inbox and then opens the signed-in owner's Inbox item", () => {
+    const act = actions();
+    let current = state({ tab: "waiting", account: { kind: "signed_in", person: { sub: "owner", name: "Sam", email: "sam@example.test" } } });
+    let el = shellView(current, act);
+    vi.mocked(act.scan).mockImplementation(() => {
+      current = state({ ...current, link: { kind: "connected", mac: "imac" }, control: {
+        version: 1, projects: [], boards: {}, threads: {}, asks: [], inbox_owner: "owner",
+        inbox: [{ id: "a1", revision: "r1", project: "Garden plan", section: "Needs you", title: "Release the plan?", body: "The full question", actions: [] }],
+      } });
+      el = shellView(current, act);
+    });
+    expect(el.querySelector("h1")!.textContent).toBe("Inbox");
+    tap(el, "Scan the code");
+    expect(act.scan).toHaveBeenCalledOnce();
+    expect(el.querySelector("h1")!.textContent).toBe("Inbox");
+    expect(el.textContent).not.toContain("Scan the code");
+    el.querySelector<HTMLButtonElement>('[data-inbox-item="a1"] button')!.click();
+    expect(act.openItem).toHaveBeenCalledWith("a1");
+  });
+
   it("shows why a pairing didn't happen, where it was started", () => {
     for (const tab of tabs) {
       const el = shellView(state({ tab, pairError: "That isn't a Yoke pairing code." }), actions());
@@ -186,7 +207,7 @@ describe("pairing from an unpaired Projects or Waiting tab", () => {
 
   it("offers no scan once paired, even while the Mac can't be reached", () => {
     for (const tab of tabs) {
-      const el = shellView(state({ tab, link: { kind: "offline", mac: "imac" }, pairError: "An old error." }), actions());
+      const el = shellView(state({ tab, link: { kind: "offline", mac: "imac" }, pairError: "An old error.", account: { kind: "signed_in", person: { sub: "owner", name: "Sam", email: "sam@example.test" } } }), actions());
       expect(el.textContent).toContain("Can't reach imac");
       expect(el.textContent).not.toMatch(/Scan the code|An old error/);
     }
@@ -203,6 +224,8 @@ describe("what the Mac said", () => {
     boards: {},
     threads: {},
     asks: [{ id: "a1", project: "p1", agent: "eng1", question: "Do you want to run this?" }],
+    inbox: [{ id: "a1", revision: "r1", project: "yoke", section: "Needs you", title: "Do you want to run this?", body: "The prompt", actions: [] }],
+    inbox_owner: "owner",
   };
   const rows = (el: HTMLElement) => [...el.querySelectorAll(".rows li")].map((li) => li.textContent);
 
@@ -212,8 +235,8 @@ describe("what the Mac said", () => {
       "yoke2 agents",
       "siteAgents couldn't be read",
     ]);
-    expect(rows(shellView(state({ tab: "waiting", link, control }), actions()))).toEqual([
-      "Do you want to run this?yoke, eng1",
+    expect(rows(shellView(state({ tab: "waiting", link, control, account: { kind: "signed_in", person: { sub: "owner", name: "Sam", email: "sam@example.test" } } }), actions()))).toEqual([
+      "Do you want to run this?yoke",
     ]);
   });
 

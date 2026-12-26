@@ -121,7 +121,7 @@ pub struct Opened {
 pub enum Update {
     View(View),
     /// What the Mac has said changed.
-    Mirror(Mirror),
+    Mirror(Box<Mirror>),
     /// One of this phone's commands moved on: it left the phone, or the Mac answered.
     Command {
         id: String,
@@ -278,6 +278,13 @@ impl Reader {
                 .open(Sender::Host, "presence", &self.room, w.body.as_deref()?)
                 .ok()?;
             let beat: serde_json::Value = serde_json::from_slice(&plain).ok()?;
+            if beat["inbox_part"].is_object() && beat["inbox"].is_object() {
+                return Some(Incoming::Frame(Opened {
+                    seq: self.last_seq,
+                    kind: "presence".into(),
+                    body: beat,
+                }));
+            }
             // Sealed, so the relay can't change it: the phone's own ask, relabelled as the
             // Mac's, says `remote`.
             if beat["host"] != "online" {
@@ -306,6 +313,20 @@ pub trait Tokens {
     fn token(&self, fresh: bool) -> Result<String, AuthError>;
 }
 
+struct KeptView {
+    room: String,
+    item: String,
+    view: String,
+    at: Instant,
+}
+
+struct InboxCatchup {
+    id: String,
+    room: String,
+    done: bool,
+    copied: bool,
+}
+
 /// The link's controls, shared with the app's commands.
 #[derive(Default)]
 pub struct Link {
@@ -316,6 +337,8 @@ pub struct Link {
     commands: Mutex<Vec<Command>>,
     settled: Mutex<std::collections::VecDeque<Settled>>,
     mirror: Mutex<Mirror>,
+    inbox_after: Mutex<std::collections::VecDeque<InboxCatchup>>,
+    kept_view: Mutex<Option<KeptView>>,
 }
 
 impl Link {
@@ -331,20 +354,108 @@ impl Link {
         self.wake();
     }
 
-    /// Queue `op` for the Mac paired in `room`; returns the command's id, which its ack carries.
+    /// Queue an action for its ack; a view renewal only updates the heartbeat and returns no id.
     pub fn command(&self, room: &str, op: serde_json::Value) -> String {
+        if op["op"] == "inbox" && op["action"] == "keep" {
+            let mut kept = self.kept_view.lock().unwrap_or_else(|e| e.into_inner());
+            if let (Some(item), Some(view)) = (op["item"].as_str(), op["view"].as_str()) {
+                *kept = Some(KeptView {
+                    room: room.into(),
+                    item: item.into(),
+                    view: view.into(),
+                    at: Instant::now(),
+                });
+            } else if kept
+                .as_ref()
+                .is_some_and(|v| v.room == room && op["item"].as_str() == Some(v.item.as_str()))
+            {
+                *kept = None;
+            }
+            return String::new();
+        }
+        if op["op"] == "inbox" && op["action"] == "close" {
+            let mut kept = self.kept_view.lock().unwrap_or_else(|e| e.into_inner());
+            if kept.as_ref().is_some_and(|v| {
+                v.room == room
+                    && op["item"].as_str() == Some(v.item.as_str())
+                    && op["view"].as_str() == Some(v.view.as_str())
+            }) {
+                *kept = None;
+            }
+        }
         use base64::Engine;
         let mut raw = [0u8; 16];
         getrandom::getrandom(&mut raw).expect("the system random source failed");
         let id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
-        self.commands().push(Command {
+        let inbox = op["op"] == "inbox"
+            && !matches!(op["action"].as_str(), Some("close" | "seen" | "keep"));
+        let mut cs = self.commands();
+        cs.push(Command {
             room: room.into(),
             id: id.clone(),
             op,
             out: false,
             written: false,
         });
+        if inbox {
+            self.inbox_after
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(InboxCatchup {
+                    id: id.clone(),
+                    room: room.into(),
+                    done: false,
+                    copied: false,
+                });
+        }
         id
+    }
+
+    fn visible_view(&self, room: &str, now: Instant) -> Option<serde_json::Value> {
+        let kept = self.kept_view.lock().unwrap_or_else(|e| e.into_inner());
+        let view = kept.as_ref()?;
+        (view.room == room && now.saturating_duration_since(view.at) < Duration::from_secs(30))
+            .then(|| serde_json::json!({"item":view.item, "view":view.view}))
+    }
+
+    fn forget_view(&self) {
+        *self.kept_view.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// A completed Inbox command keeps asking for a copy read after its receipt,
+    /// until that copy arrives. Keep the marker across socket reconnects.
+    fn next_inbox_after(&self, room: &str) -> Option<String> {
+        self.next_inbox_after_with(room, || {})
+    }
+
+    fn next_inbox_after_with(&self, room: &str, pending_taken: impl FnOnce()) -> Option<String> {
+        let received = self.mirrored().inbox_receipts.clone();
+        // Keep a concurrent enqueue or settlement out until marker pruning finishes.
+        let commands = self.commands();
+        let pending: Vec<String> = commands.iter().map(|c| c.id.clone()).collect();
+        pending_taken();
+        let recent: Vec<String> = self
+            .settled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(id, _, _)| id.clone())
+            .collect();
+        let mut after = self.inbox_after.lock().unwrap_or_else(|e| e.into_inner());
+        after.retain_mut(|marker| {
+            if received.contains(&marker.id) {
+                marker.copied = true;
+            }
+            // Unreceived copies outlive the command history. Keep only recent delivered
+            // markers, so a mirror reset can recover them without retaining them forever.
+            marker.room == room
+                && (pending.contains(&marker.id)
+                    || (marker.done && (!marker.copied || recent.contains(&marker.id))))
+        });
+        after
+            .iter()
+            .find(|marker| marker.done && !received.contains(&marker.id))
+            .map(|marker| marker.id.clone())
     }
 
     /// Where the command `id` is; `None` once it was withdrawn or dropped with its pairing.
@@ -371,7 +482,14 @@ impl Link {
         let mut cs = self.commands();
         let before = cs.len();
         cs.retain(|c| c.id != id || c.out);
-        cs.len() != before
+        let withdrawn = cs.len() != before;
+        if withdrawn {
+            self.inbox_after
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|marker| marker.id != id);
+        }
+        withdrawn
     }
 
     fn commands(&self) -> std::sync::MutexGuard<'_, Vec<Command>> {
@@ -419,9 +537,14 @@ impl Link {
     /// Unpaired: nothing queued for that pairing may go to a later one, and no
     /// answer about it is read back.
     pub fn forget_commands(&self) {
+        self.forget_view();
         let mut cs = self.commands();
         cs.clear();
         self.settled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.inbox_after
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -440,6 +563,14 @@ impl Link {
         settled.push_back((id.into(), ack.clone(), None));
         while settled.len() > SETTLED_MAX {
             settled.pop_front();
+        }
+        let mut after = self.inbox_after.lock().unwrap_or_else(|e| e.into_inner());
+        if ack["status"] == "done" {
+            if let Some(marker) = after.iter_mut().find(|marker| marker.id == id) {
+                marker.done = true;
+            }
+        } else {
+            after.retain(|marker| marker.id != id);
         }
         true
     }
@@ -529,18 +660,14 @@ pub fn run(
     let forget_mirror = || {
         let cleared = {
             let mut m = link.mirrored();
-            let empty = Mirror {
-                version: m.version,
-                ..Mirror::default()
-            };
-            (*m != empty).then(|| {
+            (!m.is_empty()).then(|| {
                 m.clear();
                 m.clone()
             })
         };
         // Not under the lock: the page may read `control_state` in answer.
         if let Some(m) = cleared {
-            emit(Update::Mirror(m));
+            emit(Update::Mirror(Box::new(m)));
         }
     };
     while !link.stopped() {
@@ -585,6 +712,7 @@ pub fn run(
         let token = match tokens.token(fresh) {
             Ok(tok) => tok,
             Err(AuthError::SignedOut | AuthError::NotConfigured) => {
+                link.forget_view();
                 show(View::SignedOut { mac });
                 link.park(None);
                 continue;
@@ -603,7 +731,7 @@ pub fn run(
         let publish = |unsaid: &mut bool, said: &mut Instant| {
             if std::mem::take(unsaid) {
                 *said = Instant::now();
-                emit(Update::Mirror(link.mirror()));
+                emit(Update::Mirror(Box::new(link.mirror())));
             }
         };
         let end = session(link, &t, &token, &mut place.1, &mut |i| match i {
@@ -755,7 +883,10 @@ fn session(
             let n = nonce();
             asked.push_back((n, Instant::now()));
             next_ask = Instant::now() + ASK_MAC_EVERY;
-            let plain = serde_json::json!({"remote": "online", "n": n}).to_string();
+            let version = link.mirrored().inbox_version.clone();
+            let after = link.next_inbox_after(&t.room);
+            let view = link.visible_view(&t.room, Instant::now());
+            let plain = serde_json::json!({"remote": "online", "n": n, "inbox_version":version, "inbox_after":after, "inbox_view":view}).to_string();
             let body = reader.key.seal(
                 Sender::Remote,
                 "presence",
@@ -839,7 +970,12 @@ fn session(
                     let_in = Some(Instant::now());
                 }
                 if let Some(i) = got {
+                    let before = link.next_inbox_after(&t.room);
                     on(i);
+                    let after = link.next_inbox_after(&t.room);
+                    if before != after && after.is_some() {
+                        next_ask = Instant::now();
+                    }
                 }
             }
             Ok(Message::Close(c)) => return Ok(ended(c.map(|c| u16::from(c.code)))),
@@ -938,7 +1074,7 @@ mod tests {
                             let _ = vt.send(v);
                         }
                         Update::Mirror(m) => {
-                            let _ = mt.send(m);
+                            let _ = mt.send(*m);
                         }
                         Update::Command { id, state } => {
                             let _ = at.send((id, state));
@@ -1145,6 +1281,416 @@ mod tests {
         assert!(reader.on_text(&reflected).is_none());
     }
 
+    struct StopPhone(Arc<Link>);
+    impl Drop for StopPhone {
+        fn drop(&mut self) {
+            self.0.stop();
+        }
+    }
+
+    #[test]
+    fn renewing_a_view_never_queues_a_durable_command_or_receipt() {
+        let link = Link::default();
+        let id = link.command(ROOM, serde_json::json!({"op":"inbox", "item":"task", "revision":"v1", "action":"keep", "view":"phone"}));
+        assert!(
+            link.command_state(&id).is_none(),
+            "a renewal is presence, not a queued command"
+        );
+        assert!(link.commands().is_empty());
+        assert!(link.settled.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn view_presence_is_scoped_recent_and_cleared_on_close_or_unpair() {
+        let link = Link::default();
+        let keep =
+            serde_json::json!({"op":"inbox", "item":"task", "action":"keep", "view":"phone"});
+        link.command(ROOM, keep.clone());
+        assert!(link.visible_view(ROOM, Instant::now()).is_some());
+        assert!(link.visible_view("other", Instant::now()).is_none());
+        assert!(link
+            .visible_view(ROOM, Instant::now() + Duration::from_secs(31))
+            .is_none());
+        link.command(
+            ROOM,
+            serde_json::json!({"op":"inbox", "item":"task", "action":"close", "view":"phone"}),
+        );
+        assert!(link.visible_view(ROOM, Instant::now()).is_none());
+        link.command(ROOM, keep.clone());
+        link.command(
+            "other",
+            serde_json::json!({"op":"inbox", "item":"task", "action":"keep", "view":null}),
+        );
+        assert!(link.visible_view(ROOM, Instant::now()).is_some());
+        link.command(
+            ROOM,
+            serde_json::json!({"op":"inbox", "item":"task", "action":"keep", "view":null}),
+        );
+        assert!(link.visible_view(ROOM, Instant::now()).is_none());
+        link.command(ROOM, keep);
+        link.forget_commands();
+        assert!(link.visible_view(ROOM, Instant::now()).is_none());
+    }
+
+    #[test]
+    fn the_heartbeat_carries_the_visible_view_without_a_control_frame() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let _stop = StopPhone(Arc::clone(&p.link));
+        p.link.command(ROOM, serde_json::json!({"op":"inbox", "item":"task", "revision":"v1", "action":"keep", "view":"phone"}));
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        hello(&mut ws);
+        loop {
+            if let Message::Text(t) = ws.read().unwrap() {
+                let frame: serde_json::Value = serde_json::from_str(&t).unwrap();
+                assert_ne!(
+                    frame["type"], "control",
+                    "renewal must not enter the retained backlog"
+                );
+                if frame["type"] == "presence" {
+                    let (_, bytes) = p
+                        .key
+                        .open(
+                            Sender::Remote,
+                            "presence",
+                            ROOM,
+                            frame["body"].as_str().unwrap(),
+                        )
+                        .unwrap();
+                    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(
+                        value["inbox_view"],
+                        serde_json::json!({"item":"task", "view":"phone"})
+                    );
+                    break;
+                }
+            }
+        }
+        nothing_but_its_asks(&mut ws, 300);
+    }
+
+    #[test]
+    fn replayed_acknowledgements_do_not_start_a_burst_of_presence_requests() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let _stop = StopPhone(Arc::clone(&p.link));
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        answer(&p.key, &mut ws);
+        for i in 0..20 {
+            ws.send(p.sealed(
+                10 + i,
+                "host",
+                "ack",
+                serde_json::json!({"id":format!("old-keep-{i}"), "ack":{"status":"done"}}),
+            ))
+            .unwrap();
+        }
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let until = Instant::now() + ASK_MAC_EVERY * 2;
+        let mut asks = 0;
+        while Instant::now() < until {
+            if let Ok(Message::Text(t)) = ws.read() {
+                let frame: serde_json::Value = serde_json::from_str(&t).unwrap();
+                if frame["type"] == "presence" {
+                    asks += 1;
+                }
+            }
+        }
+        assert!(
+            asks <= 3,
+            "replayed receipts must not amplify Inbox transfers: {asks} asks"
+        );
+    }
+
+    #[test]
+    fn a_completed_inbox_command_gets_a_fresh_snapshot_after_reconnecting() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let id = p.link.command(ROOM, serde_json::json!({"op":"inbox", "item":"task", "revision":"v1", "action":"comment", "text":"My note"}));
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        assert_eq!(command(&p, &mut ws).0, id);
+        ws.send(p.sealed(
+            1,
+            "host",
+            "ack",
+            serde_json::json!({"id":id, "ack":{"status":"done"}}),
+        ))
+        .unwrap();
+        loop {
+            let (_, state) = p.acks.recv_timeout(Duration::from_secs(5)).unwrap();
+            if matches!(state, CommandState::Acked { .. }) {
+                break;
+            }
+        }
+        p.link.wake();
+        drop(ws);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        ws.send(p.sealed(
+            2,
+            "host",
+            "agents",
+            serde_json::json!({"projects":[], "inbox_stream":true}),
+        ))
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut requested = false;
+        while Instant::now() < deadline {
+            if let Message::Text(text) = ws.read().unwrap() {
+                let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if frame["type"] != "presence" {
+                    continue;
+                }
+                let (_, plain) = p
+                    .key
+                    .open(
+                        Sender::Remote,
+                        "presence",
+                        ROOM,
+                        frame["body"].as_str().unwrap(),
+                    )
+                    .unwrap();
+                let asked: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+                ws.send(said(&p.key, asked["n"].as_u64().unwrap())).unwrap();
+                if asked["inbox_after"] == id {
+                    requested = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            requested,
+            "a reconnect must ask for the completed command's catchup"
+        );
+        ws.send(p.sealed(0, "host", "presence", serde_json::json!({
+            "inbox":{"version":"v2", "owner":"user_me", "parts":1, "after":id},
+            "inbox_part":{"version":"v2", "index":0, "text":"[{\"id\":\"task\",\"body\":\"The saved note\"}]"}
+        }))).unwrap();
+        let mut m = p.mirror();
+        while m.inbox.is_none() {
+            m = p.mirror();
+        }
+        assert_eq!(m.inbox.unwrap()[0]["body"], "The saved note");
+        assert!(
+            m.inbox_receipts.contains(&id),
+            "the completed command has a fresh snapshot marker"
+        );
+        p.link.stop();
+    }
+
+    #[test]
+    fn inbox_burst_keeps_each_unreceived_marker_past_recent_command_history() {
+        let link = Link::default();
+        let ids: Vec<_> = (0..SETTLED_MAX + 2)
+            .map(|i| {
+                link.command(
+                    "r",
+                    serde_json::json!({"op":"inbox", "action":"open", "item":format!("task-{i}")}),
+                )
+            })
+            .collect();
+        for id in &ids {
+            assert!(link.settle(id, &serde_json::json!({"status":"done"})));
+            link.next_inbox_after("r");
+        }
+        link.mirrored().inbox_receipts.push(ids[0].clone());
+        while let Some(id) = link.next_inbox_after("r") {
+            link.mirrored().inbox_receipts.push(id);
+        }
+        for id in ids {
+            assert!(link.mirrored().inbox_receipts.contains(&id), "each completed open must retain its tagged-copy request beyond recent command history: {id}");
+        }
+        for _ in 0..SETTLED_MAX {
+            let id = link.command("r", serde_json::json!({"op":"stop"}));
+            link.settle(&id, &serde_json::json!({"status":"done"}));
+        }
+        assert_eq!(link.next_inbox_after("r"), None);
+        assert!(
+            link.inbox_after.lock().unwrap().is_empty(),
+            "delivered markers leave with their recent receipts"
+        );
+        let withdrawn = link.command("r", serde_json::json!({"op":"inbox", "action":"open"}));
+        assert!(link.withdraw(&withdrawn));
+        let failed = link.command("r", serde_json::json!({"op":"inbox", "action":"open"}));
+        assert!(link.settle(&failed, &serde_json::json!({"status":"refused"})));
+        assert_eq!(link.next_inbox_after("r"), None);
+        assert!(
+            link.inbox_after.lock().unwrap().is_empty(),
+            "failed and withdrawn commands never wait for a copy"
+        );
+    }
+
+    #[test]
+    fn inbox_burst_delivers_every_tag_after_the_socket_reconnects() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let _stop = StopPhone(Arc::clone(&p.link));
+        let ids: Vec<_> = (0..SETTLED_MAX + 2)
+            .map(|i| {
+                p.link.command(
+                    ROOM,
+                    serde_json::json!({"op":"inbox", "action":"open", "item":format!("task-{i}")}),
+                )
+            })
+            .collect();
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        for id in &ids {
+            assert_eq!(&command(&p, &mut ws).0, id);
+        }
+        for (i, id) in ids.iter().enumerate() {
+            ws.send(p.sealed(
+                i as u64 + 1,
+                "host",
+                "ack",
+                serde_json::json!({"id":id, "ack":{"status":"done"}}),
+            ))
+            .unwrap();
+        }
+        let mut acked = std::collections::HashSet::new();
+        while acked.len() < ids.len() {
+            let (id, state) = p.acks.recv_timeout(Duration::from_secs(5)).unwrap();
+            if matches!(state, CommandState::Acked { .. }) {
+                acked.insert(id);
+            }
+        }
+        p.link.wake();
+        drop(ws);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        ws.send(Message::text(serde_json::json!({"v":1, "type":"hello", "role":"remote", "host":"user_me", "seq":ids.len() + 1}).to_string())).unwrap();
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(15);
+        while p.link.mirror().inbox_receipts.len() < ids.len() && Instant::now() < until {
+            let Message::Text(text) = (match ws.read() {
+                Ok(message) => message,
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue
+                }
+                Err(e) => panic!("{e}"),
+            }) else {
+                continue;
+            };
+            let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if frame["type"] != "presence" {
+                continue;
+            }
+            let (_, plain) = p
+                .key
+                .open(
+                    Sender::Remote,
+                    "presence",
+                    ROOM,
+                    frame["body"].as_str().unwrap(),
+                )
+                .unwrap();
+            let asked: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+            ws.send(said(&p.key, asked["n"].as_u64().unwrap())).unwrap();
+            if let Some(id) = asked["inbox_after"].as_str() {
+                let version = format!("copy-{id}");
+                ws.send(p.sealed(0, "host", "presence", serde_json::json!({"inbox":{"version":version, "owner":"user_me", "parts":1, "after":id}, "inbox_part":{"version":version, "index":0, "text":"[]"}}))).unwrap();
+            }
+        }
+        let received = p.link.mirror().inbox_receipts;
+        assert!(
+            ids.iter().all(|id| received.contains(id)),
+            "a reconnect must deliver all {} tagged copies beyond the recent history limit; got {}",
+            ids.len(),
+            received.len()
+        );
+    }
+
+    #[test]
+    fn inbox_catchup_waits_for_completion_and_survives_a_socket_or_mirror_reset() {
+        let link = Link::default();
+        let id = link.command("r", serde_json::json!({"op":"inbox", "action":"comment"}));
+        assert_eq!(link.next_inbox_after("r"), None);
+        assert!(link.settle(&id, &serde_json::json!({"status":"done"})));
+        assert_eq!(link.next_inbox_after("r").as_deref(), Some(id.as_str()));
+        link.mirrored().inbox_receipts.push(id.clone());
+        assert_eq!(link.next_inbox_after("r"), None);
+        link.mirrored().clear();
+        assert_eq!(link.next_inbox_after("r").as_deref(), Some(id.as_str()));
+        link.mirrored().inbox_receipts.push(id);
+        let seen = link.command("r", serde_json::json!({"op":"inbox", "action":"seen"}));
+        link.settle(&seen, &serde_json::json!({"status":"done"}));
+        assert_eq!(
+            link.next_inbox_after("r"),
+            None,
+            "read bookkeeping never starts another catchup"
+        );
+        let other = link.command(
+            "old-room",
+            serde_json::json!({"op":"inbox", "action":"open"}),
+        );
+        link.settle(&other, &serde_json::json!({"status":"done"}));
+        assert_eq!(
+            link.next_inbox_after("r"),
+            None,
+            "another pairing's receipt never reaches this Mac"
+        );
+    }
+
+    #[test]
+    fn a_command_arriving_during_catchup_keeps_its_receipt_marker() {
+        let link = Arc::new(Link::default());
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let reader = Arc::clone(&link);
+        let worker = std::thread::spawn(move || {
+            reader.next_inbox_after_with("r", || {
+                ready_tx.send(()).unwrap();
+                resume_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            })
+        });
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Exercise the gap if the reader released the command lock before pruning.
+        let gap = link.commands.try_lock().is_ok();
+        if !gap {
+            resume_tx.send(()).unwrap();
+        }
+        let id = link.command("r", serde_json::json!({"op":"inbox", "action":"comment"}));
+        if gap {
+            resume_tx.send(()).unwrap();
+        }
+        worker.join().unwrap();
+        assert!(link.settle(&id, &serde_json::json!({"status":"done"})));
+        assert_eq!(
+            link.next_inbox_after("r"),
+            Some(id),
+            "a newly queued command keeps its catchup marker"
+        );
+    }
+
+    #[test]
+    fn inbox_presence_parts_open_without_a_relay_sequence_or_changing_the_replay_cursor() {
+        let key = RoomKey::random();
+        let body = key.seal(Sender::Host, "presence", "r", "part", br#"{"inbox":{"version":"v1","owner":"me","parts":1},"inbox_part":{"version":"v1","index":0,"text":"[]"}}"#);
+        let mut reader = Reader {
+            room: "r".into(),
+            key,
+            last_seq: 42,
+        };
+        let wire = serde_json::json!({"type":"presence", "device":"host", "body":body}).to_string();
+        assert!(
+            matches!(reader.on_text(&wire), Some(Incoming::Frame(Opened { kind, .. })) if kind == "presence")
+        );
+        assert_eq!(reader.last_seq, 42);
+    }
+
     #[test]
     fn it_joins_as_the_remote_opens_the_macs_frames_and_catches_up_from_its_place() {
         let (url, conns) = relay();
@@ -1340,7 +1886,7 @@ mod tests {
             };
             run(&l, &target, &tokens, &|up| {
                 if let Update::Mirror(m) = up {
-                    let _ = mt.send(m);
+                    let _ = mt.send(*m);
                 }
             })
         });

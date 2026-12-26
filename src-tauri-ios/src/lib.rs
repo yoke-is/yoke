@@ -171,6 +171,38 @@ fn stop_mac(s: tauri::State<'_, Pairing>, w: tauri::State<'_, Wire>) -> Result<S
     Ok(w.0.command(&t.room, serde_json::json!({"op": "stop"})))
 }
 
+/// Build an Inbox action or an unstored view renewal for the paired Mac.
+fn inbox_op(
+    item: &str,
+    revision: &str,
+    action: &str,
+    text: Option<&str>,
+    view: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let body = serde_json::json!({
+        "op": "inbox", "item": item, "revision": revision, "action": action, "text": text, "view": view
+    });
+    if body.to_string().len() > 64 * 1024 {
+        return Err("This comment is too long to send. Shorten it and try again.".into());
+    }
+    Ok(body)
+}
+
+#[tauri::command]
+fn inbox_action(
+    s: tauri::State<'_, Pairing>,
+    w: tauri::State<'_, Wire>,
+    item: String,
+    revision: String,
+    action: String,
+    text: Option<String>,
+    view: Option<String>,
+) -> Result<String, String> {
+    let t = target(s.0.as_ref())?.ok_or("This phone isn't paired with a Mac.")?;
+    let body = inbox_op(&item, &revision, &action, text.as_deref(), view.as_deref())?;
+    Ok(w.0.command(&t.room, body))
+}
+
 /// The longest message, in bytes, that goes from the phone. The relay refuses a frame over 256 KB,
 /// and a refused command would go again on every connection.
 const MESSAGE_MAX: usize = 64 * 1024;
@@ -476,6 +508,7 @@ pub fn run() {
             link_state,
             link_wake,
             control_state,
+            inbox_action,
             stop_mac,
             send_message,
             command_state,
@@ -488,6 +521,31 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_inbox_command_keeps_its_view_and_refuses_large_utf8_before_it_can_be_queued() {
+        let body = inbox_op(
+            "task",
+            "revision",
+            "comment",
+            Some("My answer"),
+            Some("phone-view"),
+        )
+        .unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"op":"inbox", "item":"task", "revision":"revision", "action":"comment", "text":"My answer", "view":"phone-view"})
+        );
+        assert!(inbox_op(
+            "task",
+            "r",
+            "comment",
+            Some(&"🦉".repeat(20_000)),
+            Some("view")
+        )
+        .unwrap_err()
+        .contains("too long"));
+    }
 
     #[test]
     fn settings_hears_signed_out_for_a_dead_session_and_words_for_the_rest() {

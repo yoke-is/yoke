@@ -24,28 +24,32 @@ const answering = new Set<string>();
 const errors = new Map<string, string>();
 const keyOf = (p: Project, a: AgentAsk) => `${p.id} ${a.id}`;
 
-async function answer(p: Project, a: AgentAsk, yes: boolean) {
+export async function answerAgentAsk(p: Project, a: AgentAsk, yes: boolean): Promise<string | null> {
+  if (!waitingAgentAsks(p).some((now) => JSON.stringify(now) === JSON.stringify(a))) return "This request is no longer waiting. Refresh the Inbox.";
   const key = keyOf(p, a);
-  if (answering.has(key)) return;
+  if (answering.has(key)) return "This request is already being answered.";
   answering.add(key);
   errors.delete(key);
   render();
+  let why: string | null = null;
   try {
     await call("guest_answer_agent_ask", { id: p.id, ask: a.id, yes });
   } catch (e) {
-    errors.set(key, (e as UiError)?.message || "That didn't go through. Try again.");
+    why = (e as UiError)?.message || "That didn't go through. Try again.";
+    errors.set(key, why);
   }
   // Read before the buttons come back: it may be answered, or withdrawn by its sender meanwhile.
   await readJoined(p.id);
   answering.delete(key);
   render();
+  return why;
 }
 
 function buttons(p: Project, a: AgentAsk): { approve: HTMLButtonElement; deny: HTMLButtonElement; why: string | undefined } {
   const key = keyOf(p, a);
-  const approve = button("Approve", () => void answer(p, a, true), "btn primary");
+  const approve = button("Approve", () => void answerAgentAsk(p, a, true), "btn primary");
   approve.title = `Send it to ${a.agent} now. ${a.agent} runs on this Mac, on your login.`;
-  const deny = button("Deny", () => void answer(p, a, false), "btn");
+  const deny = button("Deny", () => void answerAgentAsk(p, a, false), "btn");
   deny.title = `Don't send it; ${askedBy(a)} is told you declined it`;
   approve.disabled = deny.disabled = answering.has(key);
   withContext(approve, controlContext(`Approve ${askedBy(a)}'s message for ${a.agent}, your agent`, p));
