@@ -388,6 +388,12 @@ impl Backup {
         t.over = t.over.map(|at| at - ended);
     }
 
+    /// As if take `id` had ended here.
+    #[cfg(test)]
+    pub(super) fn settled(&mut self, id: &str) {
+        self.saved.takes.get_mut(id).unwrap().over = Some(now_secs());
+    }
+
     #[cfg(test)]
     pub(super) fn looking(&self) -> bool {
         !self.busy.is_empty()
@@ -718,27 +724,34 @@ fn log(task: &str, e: &str) {
 }
 
 /// Whether another of the node's agents may run in the checkout that holds `folder`, that of take
-/// `id`, whether or not it has a task. None once this Mac has the task no longer.
+/// `id`, whether or not it has a task. None once this Mac has the task no longer. Another's folder
+/// that git can't read soon is taken for a checkout of its own: git just read this one.
 fn shares(shared: &Shared, wip: &Wip, id: &str, folder: &str) -> Option<bool> {
-    let others: Vec<String> = {
+    let (others, brief): (Vec<String>, _) = {
         let s = shared.lock();
         let own = s.work.at_work().into_iter().find(|w| w.id == id)?;
-        (s.agents.live().into_iter())
+        let others = (s.agents.live().into_iter())
             .filter(|a| a.id != own.agent.id)
             .map(|a| a.folder.clone())
-            .collect()
+            .collect();
+        (others, s.backup.call / 4)
     };
     if others.is_empty() {
         return Some(false);
     }
     let mine = wip.checkout(Path::new(folder));
-    let same = others
-        .iter()
-        .any(|f| match (&mine, wip.checkout(Path::new(f))) {
-            (Ok(mine), Ok(other)) => *mine == other,
-            // Git can't tell of one of them.
-            _ => real(f).starts_with(real(folder)),
-        });
+    let wip = wip.by(Instant::now() + brief);
+    let read = |f: &String| wip.checkout(Path::new(f));
+    let theirs: Vec<Result<PathBuf, String>> = std::thread::scope(|s| {
+        let all: Vec<_> = others.iter().map(|f| s.spawn(move || read(f))).collect();
+        let done = |t: std::thread::ScopedJoinHandle<_>| t.join().unwrap_or(Err(String::new()));
+        all.into_iter().map(done).collect()
+    });
+    let same = (others.iter().zip(theirs)).any(|(f, theirs)| match (&mine, theirs) {
+        (Ok(mine), Ok(other)) => *mine == other,
+        // Git can't tell of one of them.
+        _ => real(f).starts_with(real(folder)),
+    });
     Some(same)
 }
 
@@ -756,7 +769,8 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         let at = tried.get(c);
         at.is_none_or(|at| since.is_some_and(|since| *at < since))
     };
-    let pushing = Arc::new(AtomicBool::new(false));
+    // The remote of the push that is under way.
+    let pushing = Arc::new(std::sync::Mutex::new(None::<String>));
     let stop = {
         let (shared, id, project) = (shared.clone(), id.to_string(), take.project.clone());
         let pushing = pushing.clone();
@@ -765,7 +779,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             until.is_some_and(|u| Instant::now() >= u)
                 || s.stopped()
                 || !s.work.holds(&id)
-                || pushing.load(Ordering::SeqCst) && s.backup.declined(&project)
+                || (pushing.lock().unwrap().as_ref()).is_some_and(|r| s.backup.refused(&project, r))
         }
     };
     let Ok(wip) = wip(shared, stop) else {
@@ -882,11 +896,11 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
     let unreached = std::cell::Cell::new(false);
     let seen = shared.lock().backup.seen;
     let who = |remote: &str| {
-        let who = if changed {
-            Visibility::Unknown
-        } else {
-            seen(&wip, remote)
-        };
+        // An agent may have set it, so it hears nothing from this Mac before the owner's yes.
+        if changed {
+            return Visibility::Unknown;
+        }
+        let who = seen(&wip, remote);
         // Not knowing for want of a network is no reason to ask the owner.
         if who == Visibility::Unknown && !wip.reaches(remote) {
             unreached.set(true);
@@ -932,7 +946,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             }
             s.backup.keep();
         }
-        pushing.store(may, Ordering::SeqCst);
+        *pushing.lock().unwrap() = may.then(|| repo.remote.clone());
         may
     };
     let done = match wip.push(&work, &who, &holds) {
@@ -940,7 +954,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         Ok(Pushed::Joined { commit, tip }) => Ok((commit, tip)),
         other => Err(other),
     };
-    pushing.store(false, Ordering::SeqCst);
+    *pushing.lock().unwrap() = None;
     // What else has to do with it, read before the lock.
     let (mut more, mut landed) = (Vec::new(), Vec::new());
     if let Ok((commit, tip)) = &done {
@@ -1295,6 +1309,11 @@ fn round(shared: &Arc<Shared>, every: Every) {
                 moved: false,
                 over: None,
             });
+            // Settled as if its hold had ended, which a late answer then renewed.
+            if (s.backup.saved.takes.get_mut(&w.id)).is_some_and(|t| t.over.take().is_some()) {
+                s.backup.tried.remove(&w.id);
+                s.backup.keep();
+            }
             Free(shared.clone(), w.id.clone())
         };
         let shared = shared.clone();

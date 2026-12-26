@@ -771,7 +771,9 @@ impl Work {
             }
             Kind::Finish => {
                 h.refused = Some(refusal(body));
-                h.end |= body["error"] == "stale_lease";
+                if body["error"] == "stale_lease" {
+                    (h.end, h.lost) = (true, true);
+                }
                 // Whatever it was refused for, the task was given out again and this one hasn't
                 // finished it.
                 let (project, task, fence) = (h.project.clone(), h.task.clone(), h.fence);
@@ -779,7 +781,9 @@ impl Work {
                 if self.held.values().any(newer) {
                     let same = |o: &&mut Held| o.project == project && o.task == task;
                     for old in self.held.values_mut().filter(same) {
-                        old.end |= old.fence == fence;
+                        if old.fence == fence {
+                            (old.end, old.lost) = (true, true);
+                        }
                     }
                 }
             }

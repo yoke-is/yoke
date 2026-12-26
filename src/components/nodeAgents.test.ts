@@ -105,6 +105,37 @@ it("still shows a running agent, with Stop, when only the read of its saved work
   expect(el.hidden).toBe(false);
   expect(el.querySelector(".node-agent-state")!.textContent).toBe("Running");
   expect(el.querySelector(".node-agent-row-stop")).not.toBeNull();
+  expect(el.querySelector(".node-stale")!.textContent).toContain("couldn't be checked just now");
+});
+
+it("says so when the first read of the saved work fails with no agent running, until one is answered", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  listed.backup = new Error("busy");
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  const el = nodeAgents(p)!;
+  expect(el.hidden).toBe(false);
+  expect(el.querySelector(".node-stale")).not.toBeNull();
+  listed.backup = null;
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(nodeAgents(p)!.hidden).toBe(true);
+});
+
+it("keeps what isn't backed up, as out of date, once the node isn't running", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  listed.backup = { not_saved: [{ task: "t-1", name: "Atlas", why: "Not yet." }] };
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  expect(nodeAgents(p)!.querySelector(".node-stale")).toBeNull();
+  listed.backup = null;
+  await vi.advanceTimersByTimeAsync(5_000);
+  const el = nodeAgents(p)!;
+  expect(el.hidden).toBe(false);
+  expect(el.querySelector(".node-not-saved")!.textContent).toContain("Not backed up t-1");
+  expect(el.querySelector(".node-stale")).not.toBeNull();
+  listed.backup = { not_saved: [] };
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(nodeAgents(p)!.hidden).toBe(true);
 });
 
 it("keeps the question and what isn't backed up when a later read of the saved work fails", async () => {
@@ -119,6 +150,7 @@ it("keeps the question and what isn't backed up when a later read of the saved w
   const el = nodeAgents(p)!;
   expect(el.querySelector(".node-backup")!.textContent).toContain("https://example.com/x.git");
   expect(el.querySelector(".node-not-saved")!.textContent).toContain("Not backed up t-1");
+  expect(el.querySelector(".node-stale")).not.toBeNull();
   expect(el.querySelector(".node-agent-state")!.textContent).toBe("Running");
 });
 

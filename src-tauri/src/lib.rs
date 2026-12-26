@@ -8801,23 +8801,7 @@ async fn node_backup_public(
         node_local::backup_public(&store::home(), &id, &remote, allow)
             .map_err(BridgeError::Failed)?;
         let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The owner".into());
-        let said = if allow {
-            format!(
-                "Let agents' commits be saved to {remote}, where anyone may be able to read them"
-            )
-        } else {
-            format!("Chose not to save agents' commits to {remote}")
-        };
-        let fact = audit::Fact::new(
-            yoked::log::now_secs(),
-            if allow { "share" } else { "stop" },
-            said,
-            audit::Actor {
-                name: host,
-                kind: "person".into(),
-                id: None,
-            },
-        );
+        let fact = node_local::backup_answer(&host, &remote, allow);
         if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
             applog::write(&format!("audit log for {id} not written: {e}"));
         }

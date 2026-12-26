@@ -136,6 +136,7 @@
 //   nocred              Plow has no agent credential on this Mac
 //   nodebackup=ask      Agents: this Mac's node asks whether agents' commits may go to a remote anyone
 //                       may read, and one task's last commit isn't backed up
+//   nodebackup=fail     Agents: whether agents' commits are saved can't be read
 //   nodebackup=saved    Agents: agents' commits are saved to a private remote, with no question asked
 //   nodeagents=running  this Mac's node runs two agents, Atlas and Birch
 //   nodeagents=unconfirmed  Agents: this Mac's node lists two agents that may not have started, one
@@ -3759,6 +3760,7 @@ mockIPC(async (cmd, args) => {
         raced: 0,
       };
     case "node_backup":
+      if (params.get("nodebackup") === "fail") throw new Error("This Mac's Yoke node didn't answer.");
       return a.id === "01SEEDLOCAL" ? { ...mockBackup } : null;
     case "node_backup_public":
       Object.assign(mockBackup, { ask: null, saved: null, refused: a.allow ? null : a.remote, public: a.allow ? a.remote : null, not_saved: [] });

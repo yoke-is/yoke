@@ -9,7 +9,7 @@ import type { Project, UiError } from "../logic";
 import { backupChoice, nodeLife, stoppable, type NodeAgent, type NodeBackup } from "../nodeAgentsLogic";
 
 const READ_EVERY_MS = 5_000;
-const read = new Map<string, { at: number; agents: NodeAgent[]; backup: NodeBackup; unanswered?: boolean }>();
+const read = new Map<string, { at: number; agents: NodeAgent[]; backup: NodeBackup; unanswered?: boolean; stale?: boolean }>();
 const reading = new Set<string>();
 const next = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -22,11 +22,14 @@ const showing = (project: string) =>
 /** Whether there is anything of `b` to show. */
 const says = (b?: NodeBackup) => !!b && (!!backupChoice(b) || !!b.not_saved?.length);
 
+/** What is said of agents' saved work when it couldn't be read now. */
+const STALE = "Whether agents' work is saved couldn't be checked just now, so anything here about it may be out of date. It is checked again every few seconds.";
+
 /** What the section shows of `project`'s last read. With no agents, and nothing to say of their
  *  work, it is hidden, whether nothing is read yet, the node didn't answer or it runs none. */
 const shown = (project: string) => {
   const got = read.get(project);
-  return got?.agents.length || says(got?.backup) ? JSON.stringify([got!.agents, got!.backup, !!got!.unanswered]) : "";
+  return got?.agents.length || says(got?.backup) || got?.stale ? JSON.stringify([got!.agents, got!.backup, !!got!.unanswered, !!got!.stale]) : "";
 };
 
 async function load(project: string) {
@@ -36,14 +39,17 @@ async function load(project: string) {
     const [agents, backup] = await Promise.all([
       call<NodeAgent[] | null>("node_agents", { id: project }),
       // An agent and its Stop show whatever becomes of this one.
-      call<NodeBackup | null>("node_backup", { id: project }).catch(() => read.get(project)?.backup),
+      call<NodeBackup | null>("node_backup", { id: project }).catch(() => "failed" as const),
     ]);
-    read.set(project, { at: Date.now(), agents: Array.isArray(agents) ? agents : [], backup: backup ?? {} });
+    const was = read.get(project)?.backup;
+    // A node that isn't running says nothing, and what it last said still needs the owner.
+    const stale = backup === "failed" || (!backup && says(was));
+    read.set(project, { at: Date.now(), agents: Array.isArray(agents) ? agents : [], backup: (stale ? was : backup as NodeBackup | null) ?? {}, stale });
   } catch {
     // The node can't be asked now: keep what was read, with Stop, but not its states, and ask
     // again later.
     const was = read.get(project);
-    read.set(project, { at: Date.now(), agents: was?.agents ?? [], backup: was?.backup ?? {}, unanswered: true });
+    read.set(project, { at: Date.now(), agents: was?.agents ?? [], backup: was?.backup ?? {}, unanswered: true, stale: says(was?.backup) });
   } finally {
     reading.delete(project);
     if (shown(project) !== before) render(SOON);
@@ -67,9 +73,10 @@ export function nodeAgents(p: Project): HTMLElement | null {
     { class: "node-agents", "data-project": p.id },
     h("h3", {}, "On this Mac's node"),
     h("ul", {}, ...agents.map((a) => row(p, a, !!got?.unanswered))),
+    ...(got?.stale ? [h("p", { class: "node-stale" }, STALE)] : []),
     ...saved(p, got?.backup ?? {}),
   );
-  el.hidden = !agents.length && !says(got?.backup);
+  el.hidden = !agents.length && !says(got?.backup) && !got?.stale;
   return el;
 }
 

@@ -791,6 +791,28 @@ pub fn backup(home: &Path, project: &str) -> Result<Value, String> {
     }
 }
 
+/// The audit log's line of the owner's answer to where agents' work may go.
+pub fn backup_answer(owner: &str, remote: &str, allow: bool) -> crate::audit::Fact {
+    let (kind, said) = if allow {
+        let said = "Let agents' commits be saved to";
+        (
+            "share",
+            format!("{said} {remote}, where anyone may be able to read them"),
+        )
+    } else {
+        (
+            "stop",
+            format!("Chose not to save agents' commits to {remote}"),
+        )
+    };
+    let actor = crate::audit::Actor {
+        name: owner.into(),
+        kind: "person".into(),
+        id: None,
+    };
+    crate::audit::Fact::new(crate::yoked::log::now_secs(), kind, said, actor)
+}
+
 /// Tell the node whether `project`'s agents' work may go to `remote`.
 pub fn backup_public(home: &Path, project: &str, remote: &str, allow: bool) -> Result<(), String> {
     let answer = json!({"project": project, "remote": remote, "allow": allow});
@@ -2956,6 +2978,55 @@ mod tests {
         assert!(told.iter().all(|missed| missed == "false"), "{told:?}");
         assert!(!stop.state().node_unconfirmed);
         assert!(logged.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_node_too_old_to_save_work_says_nothing_of_it_and_any_other_refusal_is_an_error() {
+        for (why, says) in [
+            ("This Mac's Yoke node doesn't take \"work.backup\".", Ok(())),
+            ("Everything is stopped.", Err(())),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let dir = contract::dir(d.path());
+            std::fs::create_dir_all(&dir).unwrap();
+            let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+            // one-shot: a test's stand-in node, which ends with the test process.
+            std::thread::spawn(move || {
+                for c in l.incoming().flatten() {
+                    let mut out = c.try_clone().unwrap();
+                    for line in BufReader::new(c).lines().map_while(Result::ok) {
+                        let Ok(Message::Request { id, method, .. }) = Message::parse(&line) else {
+                            continue;
+                        };
+                        let m = if method == "connect" {
+                            Message::ok(&id, json!({"version": 1}))
+                        } else {
+                            Message::error(&id, why)
+                        };
+                        writeln!(out, "{}", m.to_line()).unwrap();
+                    }
+                }
+            });
+            let got = backup(d.path(), "p");
+            assert_eq!(got.as_ref().map(|_| ()).map_err(|_| ()), says, "{got:?}");
+            if let Ok(v) = got {
+                assert_eq!(v, Value::Null);
+            }
+        }
+    }
+
+    #[test]
+    fn the_audit_log_names_the_owner_the_remote_and_the_answer() {
+        let remote = "https://example.com/x.git";
+        let said = |allow| {
+            let f = backup_answer("Ada", remote, allow);
+            assert_eq!((&*f.actor.name, &*f.actor.kind), ("Ada", "person"));
+            (f.kind, f.action)
+        };
+        let yes = "Let agents' commits be saved to https://example.com/x.git, where anyone may be able to read them";
+        assert_eq!(said(true), ("share".into(), yes.into()));
+        let no = "Chose not to save agents' commits to https://example.com/x.git";
+        assert_eq!(said(false), ("stop".into(), no.into()));
     }
 
     #[test]

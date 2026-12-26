@@ -15,7 +15,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LOCAL: Duration = Duration::from_secs(60);
 const NETWORK: Duration = Duration::from_secs(300);
@@ -325,6 +325,17 @@ impl Wip {
         self
     }
 
+    /// This one, ending each git command it runs at `end` too.
+    pub fn by(&self, end: Instant) -> Wip {
+        let give_up = self.give_up.clone();
+        Wip {
+            dir: self.dir.clone(),
+            path: self.path.clone(),
+            protocols: self.protocols,
+            give_up: Arc::new(move || Instant::now() >= end || give_up()),
+        }
+    }
+
     fn git(
         &self,
         cwd: &Path,
@@ -332,6 +343,9 @@ impl Wip {
         args: &[&str],
         timeout: Duration,
     ) -> Result<Output, String> {
+        // The node's own folder may be inside a repository, such as a home folder kept in git, whose
+        // settings are none of its business.
+        let above = format!("GIT_CEILING_DIRECTORIES={}", self.above().display());
         // It never asks anyone anything: a prompt would wait for a person who isn't there.
         let mut all = vec![
             "-u",
@@ -348,6 +362,7 @@ impl Wip {
             // from where, and with what command. Older gits know only the second of these.
             "GIT_NO_LAZY_FETCH=1",
             "GIT_ALLOW_PROTOCOL=",
+            &above,
         ];
         all.extend(env);
         all.push("git");
@@ -364,6 +379,10 @@ impl Wip {
         exec::run_whole_until(spec, &*self.give_up)
             .map_err(|e| format!("git {}: {e}", args[0]))?
             .ok_or_else(|| format!("git {} was ended before it was done", args[0]))
+    }
+
+    fn above(&self) -> &Path {
+        self.dir.parent().unwrap_or(&self.dir)
     }
 
     fn ok(out: Output, what: &str) -> Result<String, String> {
@@ -1421,7 +1440,36 @@ mod tests {
             r.wip.git(r.d.path(), &NOBODY, &ask, LOCAL).unwrap().stdout
         };
         assert_eq!(show("credential.helper"), "");
-        assert!(NOBODY.contains(&"HOME=/var/empty"), "~/.netrc is read");
+    }
+
+    #[test]
+    fn reading_a_remote_signed_out_reads_no_netrc_and_no_repository_around_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (bin, home) = (d.path().join("bin"), d.path().join("home"));
+        // As a home folder kept in git, with settings of its own.
+        for args in [
+            &["init", "-q"][..],
+            &["config", "url.https://elsewhere/.insteadOf", "https://x/"],
+        ] {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(d.path())
+                .output();
+            assert!(out.unwrap().status.success());
+        }
+        fs::create_dir(&bin).unwrap();
+        let fake = format!(
+            "#!/bin/sh\necho \"$HOME\" > '{}'\n/usr/bin/git config --get-regexp '^url' >> '{0}'\nexit 1\n",
+            home.display()
+        );
+        fs::write(bin.join("git"), fake).unwrap();
+        fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let wip = Wip::open(d.path(), &path).unwrap();
+        wip.visibility("https://x/r.git");
+        assert_eq!(fs::read_to_string(&home).unwrap(), "/var/empty\n");
+        assert!(!Path::new("/var/empty/.netrc").exists());
     }
 
     #[test]

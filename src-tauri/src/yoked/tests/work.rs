@@ -1389,8 +1389,10 @@ fn a_finish_whose_task_is_given_out_again_ends_its_agent_only_when_refused() {
             work::Answer::Waiting
         );
         assert!(w.due_to_end(&|_| true).is_empty());
+        assert!(w.holds(&id));
         let answer = json!({"type": "answer", "id": sent["id"], "status": status, "body": said});
         w.answered(&answer).unwrap();
+        assert!(!w.holds(&id), "{said}: it could still save work there");
         let due = w.due_to_end(&|_| true);
         let who: Vec<&str> = due.iter().map(|(_, a)| a.as_str()).collect();
         assert_eq!(who, if ends { vec!["a1"] } else { vec![] }, "{said}");

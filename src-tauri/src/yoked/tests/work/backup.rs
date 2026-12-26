@@ -1086,7 +1086,7 @@ fn work_saved_before_the_remote_changed_isnt_said_to_be_lost_when_the_new_one_fa
     s.sees(&r, "t-1", &c);
     let nowhere = r.at("nowhere.git").to_string_lossy().into_owned();
     git(&a.folder, &["remote", "set-url", "origin", &nowhere]);
-    s.sees_why(&mut r, "couldn't be reached");
+    s.sees_why(&mut r, "haven't said yet");
     assert_eq!(r.shown()["saved"], json!(null), "nothing got there");
     finishes(&mut s, &mut a, "t-1");
     comes_to_nothing_unsaved(&mut s, &mut r);
@@ -1269,7 +1269,7 @@ fn a_hold_that_ends_shows_only_work_that_isnt_on_the_branch() {
     s.sees(&r, "t-2", &two);
     let nowhere = r.at("nowhere.git").to_string_lossy().into_owned();
     git(&b.folder, &["remote", "set-url", "origin", &nowhere]);
-    s.sees_why(&mut r, "couldn't be reached");
+    s.sees_why(&mut r, "haven't said yet");
     // Not looked at in between.
     let id = {
         let mut n = r.n.shared.lock();
@@ -2609,4 +2609,115 @@ fn a_refused_commit_that_was_dropped_isnt_logged_as_unsaved_when_the_task_ends()
     looks(&mut s);
     assert_eq!(r.shown()["not_saved"], json!([]));
     assert_eq!(r.log_count("work.not_saved"), said);
+}
+
+#[test]
+fn a_remote_that_changed_isnt_contacted_before_the_owner_says_yes() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let other = r.at("other.git").to_string_lossy().into_owned();
+    fs::create_dir(&other).unwrap();
+    git(Path::new(&other), &["init", "-q", "--bare"]);
+    let ran = r.at("ran");
+    static LOGS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let log = format!("echo \"$*\" >> '{}'", ran.display());
+    LOGS.set(slow_in(&r, "*", &log)).unwrap();
+    r.n.shared.lock().backup.open = |dir, _| {
+        let mut w = Wip::open(dir, LOGS.get().unwrap())?;
+        w.protocols = "file";
+        Ok(w)
+    };
+    git(&a.folder, &["remote", "set-url", "origin", &other]);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    looks(&mut s);
+    let all = fs::read_to_string(&ran).unwrap();
+    assert!(!all.is_empty());
+    let named: Vec<&str> = all.lines().filter(|l| l.contains("other.git")).collect();
+    assert_eq!(named, [""; 0], "contacted before a yes");
+}
+
+#[test]
+fn an_agent_whose_folder_cant_be_read_costs_no_other_its_last_commit() {
+    let mut r = project(private, NEVER_AGAIN);
+    let (mut a, _b) = (r.worker("a1"), r.worker("a2"));
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    only_the_finish_looks(&r);
+    static SLOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SLOW.set(slow_in(&r, "a2", "exec sleep 50")).unwrap();
+    {
+        let mut n = r.n.shared.lock();
+        n.backup.call = Duration::from_secs(12);
+        n.backup.open = |dir, _| {
+            let mut w = Wip::open(dir, SLOW.get().unwrap())?;
+            w.protocols = "file";
+            Ok(w)
+        };
+    }
+    let one = commit(&a.folder, "one");
+    a.ask("finish_task", json!({"task": "t-1"}));
+    let finish = s.until("finish");
+    assert_eq!(r.on_remote("t-1"), one, "{}", r.shown());
+    s.answer(&finish, 200, json!({"task": "t-1"}));
+    assert_eq!(s.hears(&a)["ok"], true);
+}
+
+#[test]
+fn a_no_ends_a_push_to_the_remote_it_names_though_another_is_the_projects_now() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = project(public, NEVER_AGAIN);
+    let (mut a, mut b) = (r.worker("a1"), r.worker("a2"));
+    let mut s = r.server(LEASE, json!([]));
+    let (hook, came) = (r.at("remote.git/hooks/pre-receive"), r.at("came"));
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let slow = format!("#!/bin/sh\ntouch '{}'\nsleep 40\n", came.display());
+    fs::write(&hook, slow).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    takes(&mut s, &mut a, "t-1", 1);
+    takes(&mut s, &mut b, "t-2", 2);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    assert_eq!(r.may_go("y", true)["ok"], true);
+    s.serve_until("the push to be under way", &|| came.exists());
+    let before = git(&r.at("project"), &["config", "remote.origin.url"]);
+    let other = r.at("other.git").to_string_lossy().into_owned();
+    fs::create_dir(&other).unwrap();
+    git(Path::new(&other), &["init", "-q", "--bare"]);
+    git(&b.folder, &["remote", "set-url", "origin", &other]);
+    commit(&b.folder, "two");
+    let until = Instant::now() + HANG;
+    while r.shown()["ask"] != json!(other) {
+        assert!(Instant::now() < until, "{}", r.shown());
+        s.next();
+    }
+    let no = json!({"project": r.room, "remote": before, "allow": false});
+    assert_eq!(body(&r.c.ask("n", "work.public", no))["ok"], true);
+    let shared = r.n.shared.clone();
+    let asked = Instant::now();
+    s.serve_until("the push to end", &|| !shared.lock().backup.looking());
+    assert!(asked.elapsed() < Duration::from_secs(20), "it was ended");
+    assert_eq!(r.on_remote("t-1"), "");
+}
+
+#[test]
+fn a_task_whose_hold_came_back_is_settled_when_it_does_end() {
+    let mut r = project(public, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    {
+        // As when it was settled just before a late answer renewed it.
+        let mut n = r.n.shared.lock();
+        let id = n.work.holding("a1", "t-1").unwrap();
+        n.backup.settled(&id);
+    }
+    looks(&mut s);
+    lost(&r, &mut s, &a, "t-1", 1);
+    looks(&mut s);
+    assert!(r.why().contains("hold on the task ended"), "{}", r.shown());
 }
