@@ -289,11 +289,12 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
 }
 
 /** Every address Clerk verified for `user`, as Clerk writes it, so also one that can't be invited.
- * None for a user Clerk doesn't know, nor, when `active`, for one it banned or locked. Throws
- * ClerkUnavailable as `profile` does. */
+ * None for a user Clerk doesn't know. Throws ClerkUnavailable as `profile` does and, when `active`,
+ * for a user Clerk doesn't know, banned or locked, so then none means they have no verified address. */
 export async function verifiedAddresses(settings: ClerkEnv, user: string, issuer: string | undefined, active = false): Promise<string[]> {
   const data = await clerkUser(settings, user, issuer);
-  if (!data || (active && (data.banned || data.locked))) return [];
+  if (active && (!data || data.banned || data.locked)) throw new ClerkUnavailable("not an active user");
+  if (!data) return [];
   return (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && e.email_address) || []);
 }
 

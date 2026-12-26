@@ -1010,7 +1010,8 @@ playing, the app asks the relay to charge for it:
 - Answers, all no-store: 200 `{ ok, balance_units }`; 402
   `insufficient_credits` (nothing is debited); 409 `operation_conflict` when the
   operation was already charged a different amount (a retry with the same count
-  returns the first receipt); 400 for a bad operation or count; 401 without a
+  returns the first receipt), or `verified_email_required` (see
+  [Credits](#credit-accounts)); 400 for a bad operation or count; 401 without a
   valid token; 429 past the `speech:<user>` limit on `ROOMS_RL`.
 - A modified app could skip the request. That is accepted: the speech costs Yoke
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
@@ -1347,7 +1348,10 @@ an account whose ledger started with the grant keeps every claim its requests ma
 and one that started without it gives them back.
 
 While Clerk can't be read, or the person has no verified address, routes that would
-start the ledger refuse the request and decide nothing. Without `SIGNUP_MAILBOX_KEY`
+start the ledger refuse the request and decide nothing. For no verified address every one of
+them (credits, read-aloud, Memory and deploys) answers 409 `verified_email_required`, and the
+app asks the person to verify one; a banned, locked or unknown user gets the route's ordinary
+failure instead. Without `SIGNUP_MAILBOX_KEY`
 they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not
 set`; deleting an account then still goes ahead, keeping no mark for its mailboxes, and
 logs that too. Changing the key forgets

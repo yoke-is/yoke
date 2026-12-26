@@ -86,7 +86,7 @@ export function macSpeaker(call: Call, listen: Listen): MacSpeaker {
   };
 }
 
-type Charge = { status: "ok"; balance_units: number } | { status: "ai_off" | "no_credits" | "unavailable" | "too_long" };
+type Charge = { status: "ok"; balance_units: number } | { status: "ai_off" | "no_credits" | "verify_email" | "unavailable" | "too_long" };
 
 /** Debits the credit ledger for one start of a reply's playback. */
 export function chargeMeter(call: Call): SpeechMeter {
@@ -101,7 +101,7 @@ export function chargeMeter(call: Call): SpeechMeter {
         throw err;
       }
       if (charge?.status === "ok") return { ok: true };
-      if (charge?.status === "ai_off" || charge?.status === "no_credits" || charge?.status === "too_long") return { ok: false, reason: charge.status };
+      if (charge?.status === "ai_off" || charge?.status === "no_credits" || charge?.status === "verify_email" || charge?.status === "too_long") return { ok: false, reason: charge.status };
       return { ok: false, reason: "unavailable" };
     },
   };

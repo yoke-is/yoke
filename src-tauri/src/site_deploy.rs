@@ -478,6 +478,9 @@ fn takedown_reason(status: u16) -> String {
 
 /// Why a rollback didn't go through, in words a person can act on.
 fn rollback_reason(status: u16, error: &str) -> String {
+    if crate::ai::needs_verified_email(status, Some(error)) {
+        return crate::ai::VERIFY_EMAIL.into();
+    }
     match (status, error) {
         (401, _) => "Log in to Yoke to roll the preview back.".into(),
         (403, "blocked") => {
@@ -499,6 +502,9 @@ fn rollback_reason(status: u16, error: &str) -> String {
 /// the relay's `DEPLOYS_PER_DAY` and `LIVE_PREVIEWS` (`relay/src/deploy.ts`); the price is its
 /// `DEPLOY_CREDITS_PER_MONTH` and `DEPLOY_PERIOD_MS` (`relay/src/deployMeter.ts`).
 fn reason(status: u16, error: &str, path: Option<&str>) -> String {
+    if crate::ai::needs_verified_email(status, Some(error)) {
+        return crate::ai::VERIFY_EMAIL.into();
+    }
     match (status, error) {
         (401, _) => "Sign up or log in to Yoke to deploy.".into(),
         (403, "blocked") => {
@@ -3339,6 +3345,10 @@ pub(crate) mod tests {
             (
                 ("502 Bad Gateway", r#"{"error":"credits_unavailable"}"#),
                 "Your Yoke credits couldn't be checked, so nothing was deployed. Try again in a minute.",
+            ),
+            (
+                ("409 Conflict", r#"{"error":"verified_email_required"}"#),
+                crate::ai::VERIFY_EMAIL,
             ),
         ] {
             let (base, _) = relay(vec![answer]);

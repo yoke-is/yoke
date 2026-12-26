@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 pub const UNITS_PER_CREDIT: u64 = 1_000_000;
+/// Shown when the relay won't start a credit account because it has no verified email address.
+pub(crate) const VERIFY_EMAIL: &str =
+    "To use credits, verify an email address on your Yoke account. For help, go to yoke.is/support.";
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -57,6 +60,22 @@ pub(crate) fn endpoint_for(base: &str, path: &str) -> Result<String, String> {
     Ok(format!("{}{path}", base.trim_end_matches('/')))
 }
 
+/// Whether the relay refused a request because the account has no verified email address
+/// (`noVerifiedEmail` in `relay/src/creditAccount.ts`).
+pub(crate) fn needs_verified_email(status: u16, error: Option<&str>) -> bool {
+    (status, error) == (409, Some("verified_email_required"))
+}
+
+/// As `needs_verified_email`, for a request that failed; reads the answer's code from its body.
+pub(crate) fn refused_for_email(error: ureq::Error) -> bool {
+    let ureq::Error::Status(status, response) = error else {
+        return false;
+    };
+    let reader = std::io::Read::take(response.into_reader(), 4 * 1024);
+    let body: serde_json::Value = serde_json::from_reader(reader).unwrap_or_default();
+    needs_verified_email(status, body["error"].as_str())
+}
+
 pub fn status(enabled: bool) -> Status {
     Status::from_balance(
         enabled,
@@ -75,7 +94,13 @@ fn balance(base: &str, token: &crate::relay::Token) -> Result<u64, String> {
         .get(&endpoint)
         .set("Authorization", &format!("Bearer {token}"))
         .call()
-        .map_err(|_| "Credits are unavailable. Try again shortly.".to_string())?;
+        .map_err(|e| {
+            if refused_for_email(e) {
+                VERIFY_EMAIL.to_string()
+            } else {
+                "Credits are unavailable. Try again shortly.".to_string()
+            }
+        })?;
     if response.status() != 200 {
         return Err("Credits are unavailable. Try again shortly.".into());
     }
@@ -209,6 +234,16 @@ mod tests {
     }
 
     #[test]
+    fn says_to_verify_an_email_address_when_the_account_has_none() {
+        let base = serve(
+            "409 Conflict",
+            r#"{"error":"verified_email_required"}"#,
+            |_| {},
+        );
+        assert_eq!(balance(&base, &test_token()), Err(VERIFY_EMAIL.into()));
+    }
+
+    #[test]
     fn rejects_bad_units_and_unreadable_or_refused_balances_without_echoing_bodies() {
         for (code, body) in [
             ("200 OK", r#"{"balance_units":100,"units_per_credit":100}"#),
@@ -233,6 +268,11 @@ mod tests {
             assert!(!error.contains("private"));
             assert!(!error.contains("token"));
         }
+        let base = serve("409 Conflict", r#"{"error":"another"}"#, |_| {});
+        assert_eq!(
+            balance(&base, &test_token()),
+            Err("Credits are unavailable. Try again shortly.".into())
+        );
         let missing: crate::relay::Token = Arc::new(|| Err("private-token-error".into()));
         assert_eq!(
             balance("http://127.0.0.1:1", &missing),

@@ -63,7 +63,13 @@ fn request(
         .post(&url)
         .set("Authorization", &format!("Bearer {token}"))
         .send_json(serde_json::json!({ "operation": operation, "seconds": seconds }))
-        .map_err(|_| UNAVAILABLE.to_string())?;
+        .map_err(|e| {
+            if crate::ai::refused_for_email(e) {
+                crate::ai::VERIFY_EMAIL.to_string()
+            } else {
+                UNAVAILABLE.to_string()
+            }
+        })?;
     if response.status() != 200 {
         return Err(UNAVAILABLE.into());
     }
@@ -505,6 +511,21 @@ mod tests {
             credential(refused(), &on, || Err("Keychain read failed (-25293)".into())),
             Err(message) if message.starts_with(UNAVAILABLE) && message.ends_with("couldn't be read from the Keychain.") && !message.contains("-25293")
         ));
+    }
+
+    #[test]
+    fn an_account_with_no_verified_email_address_says_so() {
+        for (body, want) in [
+            (
+                r#"{"error":"verified_email_required"}"#,
+                crate::ai::VERIFY_EMAIL,
+            ),
+            (r#"{"error":"memory_unavailable"}"#, UNAVAILABLE),
+        ] {
+            let (base, _) = relay_answering("409 Conflict", body);
+            let funded = Funded::authorize_at(base, signed_in(), 10, &|| true);
+            assert!(matches!(funded, Err(message) if message == want));
+        }
     }
 
     #[test]
