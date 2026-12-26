@@ -1742,6 +1742,40 @@ mod tests {
     }
 
     #[test]
+    fn each_private_time_starts_with_no_earlier_lists_and_one_unknown_is_nobodys() {
+        let d = tempfile::tempdir().unwrap();
+        let ids = |l: &[&str]| Some(l.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+        let (c, _) = add(d.path(), "p1", "Plans", None, ids(&["m1"]), "Ana").unwrap();
+        let list = || private_list(d.path(), "p1", &c.id).unwrap();
+        let turn = |people| set_people(d.path(), "p1", &c.id, people, "Ana").unwrap();
+        assert_eq!(list(), Some((0, 0)));
+        turn(ids(&["m2"]));
+        assert_eq!(list(), Some((0, 1)));
+        turn(None);
+        assert_eq!(list(), None);
+        turn(ids(&["m3"]));
+        assert_eq!(list(), Some((1, 0)));
+
+        // Held in private, no one knows which time, and in the thread as the people change.
+        let held = place_held(d.path(), "p1", Some(&c.id), true, None, 0).unwrap();
+        let line = crate::chat::Event::Cancelled {
+            id: held.unwrap(),
+            at: 0,
+            deleted: false,
+        };
+        crate::chat::Threads::new(d.path())
+            .add_from_server("p1", std::slice::from_ref(&line))
+            .unwrap();
+        for people in [ids(&["m4"]), None] {
+            turn(people);
+            let v = view(d.path(), "p1").unwrap();
+            let w = written(d.path(), "p1").unwrap();
+            let who = private_at(&v, &w, 0, &line).unwrap();
+            assert!(who.readers().is_empty() && who.meant.is_empty());
+        }
+    }
+
+    #[test]
     fn undo_removes_only_an_unused_channel() {
         let d = tempfile::tempdir().unwrap();
         let (empty, _) = add(d.path(), "p1", "Empty", None, None, "Ana").unwrap();
