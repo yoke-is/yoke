@@ -18,7 +18,7 @@ import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
-import { agentsPanel, agentsPanelOpener } from "./components/agentsPanel";
+import { agentsPanel, agentsPanelOpener, foldedRestarts } from "./components/agentsPanel";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
@@ -359,7 +359,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.
   const frame = root.querySelector<HTMLElement>(":scope > div.window") ?? h("div", {});
   frame.className = className;
-  mount(frame, [...beforeDialog, dialog, ...afterDialog]);
+  // Folded away, the panel draws no note of a failed restart, so `announceRestarts` reads these.
+  const unseen = folded && p ? foldedRestarts(p) : [];
+  mount(frame, [...beforeDialog, dialog, ...afterDialog, ...unseen]);
   mount(root, [...top, frame]);
   drawn = { showing: showing(), main, parts };
   notePlace();
