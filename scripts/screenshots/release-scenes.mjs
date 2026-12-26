@@ -1768,7 +1768,7 @@ export const SCENES = {
     },
   },
   'choose-option': {
-    alt: 'Two pictures offered as options in a thread, with Option B chosen',
+    alt: 'A picture offered as Option B in a thread, chosen with its check mark',
     query: 'media&calm&silent=1&update=none',
     steps: [
       { text: 'Point at the option you want and press the check mark. Your latest choice stays marked.', at: '.thread-panel .message-media:has(img[alt="Option B"]) [aria-label="Choose option B"]' },
