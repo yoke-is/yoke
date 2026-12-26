@@ -198,6 +198,23 @@ it("names a Library item once the list is read", async () => {
   await vi.waitFor(() => expect(pill()).toBe("Harbour lamp notes"));
 });
 
+it("gives a memory's pill its words once a later read of the list has it", async () => {
+  // The check would ask for the memory in the kept message's place.
+  loaded[1].keepTurns.check = false;
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  let list: object[] = [];
+  answers.memories_list = () => list;
+  const c = chatOf("a", asked("a", 1, "Noted?"), answer("a", 2, "Kept in mem:harbour-lamp"));
+  await vi.advanceTimersByTimeAsync(10);
+  const detail = () => c.msg("a#0").querySelector<HTMLElement>(".mem-pill")!.title;
+  expect(detail()).not.toContain("The lamp is green");
+  list = [{ key: "harbour-lamp", text: "The lamp is green" }];
+  await vi.advanceTimersByTimeAsync(31_000);
+  c.add(posted("n", 3, "Something else"));
+  await vi.advanceTimersByTimeAsync(10);
+  expect(detail()).toContain("The lamp is green");
+});
+
 it("marks another project's Concierge once that project's agents are read", () => {
   app.state.projects = [project, { ...project, id: "q", name: "Site", chief: "Nell" }];
   const c = chatOf("a", asked("a", 1, "Hello", { to: "q", label: "Nell" }), answer("a", 2, "Hi"));

@@ -2117,9 +2117,12 @@ function beadRuns(p: Project, text: string): (Node | string)[] {
   return splitLibraryRefs(text).flatMap((r) => (r.item ? [libraryPill(p.id, r.item)] : beadRunsOnly(p, r.text)));
 }
 
+/** Asked on every redraw, since it is what has the list read again for a memory it lacks. */
+const memoryNamed = (project: string, key: string) => read(() => savedMemory(project, key));
+
 function beadRunsOnly(p: Project, text: string): (Node | string)[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
-  return splitMemoryKeys(text, (key) => !!savedMemory(p.id, key)).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
+  return splitMemoryKeys(text, (key) => !!memoryNamed(p.id, key)).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
 }
 
 /** `text` with each of the project's channels named in it as a pill that shows that channel. One
@@ -2182,7 +2185,7 @@ function paragraphs(p: Project, text: string, scope: string, images?: ImageTools
     withArci((t) =>
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
       // Plain confirmation phrases only; Markdown code remains literal.
-      agentRuns(p, mentionRuns(p, unwrapPills(splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
+      agentRuns(p, mentionRuns(p, unwrapPills(splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => memoryNamed(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
         m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
       )), known))),
     runAction(p),
@@ -2199,7 +2202,7 @@ function paragraphs(p: Project, text: string, scope: string, images?: ImageTools
  *  (nor the project's memories), so theirs is only a label. */
 export function memoryChip(key: string, project: string): HTMLElement {
   if (isGuestIn(project)) return memoryPill(key, undefined, { project });
-  const m = savedMemory(project, key);
+  const m = memoryNamed(project, key);
   const stored = m?.key ?? key;
   const pill = memoryPill(stored, () => {
     focusMemory(stored);
