@@ -1802,8 +1802,10 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // ask about an interrupted message, so nothing is left to hear.
   const unknown = looked && !asking && !tried?.stopped && roleIn(p.id) === "host" && !(t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t));
   const wait = (trying || unknown) && waited === "slow" ? "working" : waited;
+  // Its agent is on it, so Yoke isn't asking: a count of its own tries would read as a failing send.
+  const atWork = !!asking?.has(t.id) && !!chat.atWork.get(p.id)?.has(t.id) && lookedFor(t, Date.now()) && !!t.askedAgain?.retry && !isAskingAgain(t.id);
   // Shown above the wait it restarted, so the person sees their press took.
-  const again = wait === "working" || wait === "slow" ? askedAgainNote(t, name, grouped, trying) : [];
+  const again = (wait === "working" || wait === "slow") && !atWork ? askedAgainNote(t, name, grouped, trying) : [];
   // After a few of Yoke's own tries, in that line's place: that there is still no answer.
   const none = trying || unknown ? null : tried;
   const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
@@ -1824,7 +1826,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
   else if (told && none?.over) f.append(told);
   // While Yoke looks for the answer, the wait goes on, with its Cancel.
-  else if (wait === "working" || (wait === "slow" && none)) f.append(...(told ? [told] : again), working(p, t, target, mine, name, grouped));
+  else if (wait === "working" || (wait === "slow" && none)) {
+    const line = working(p, t, target, mine, name, grouped);
+    if (atWork) line.title = `Yoke last asked again on its own at ${time(t.askedAgain!.at)}. It won't while ${name} is on this.`;
+    f.append(...(told ? [told] : again), line);
+  }
   else if (wait === "slow") {
     f.append(
       ...again,

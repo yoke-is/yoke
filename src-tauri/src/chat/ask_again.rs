@@ -17,6 +17,9 @@
 //! follows. Once a copy of the words arrived before a pause cut it off, or may have arrived, they
 //! say from then on that they may be a second copy (known limit: not after Yoke restarts, which
 //! forgets it).
+//!
+//! While the agent is at work on the message ([`Threads::at_work`]), or the swarm can't be read to
+//! tell, no retry goes, and the gap counts from when it was last seen at work on it.
 
 use super::*;
 
@@ -40,6 +43,11 @@ const LOOK_MS: u64 = 5 * 60 * 1000;
 /// How many messages one poll looks at, so many left waiting don't hold back its replies.
 const LOOKS_A_POLL: usize = 2;
 
+/// How long a busy lead agent counts as at work on a message after taking it up, or after its last
+/// word on it. Its turns don't say what they are on, and can follow one another for hours. Counted
+/// from the first look that saw it taken up, so again from Yoke's next start.
+const LEAD_TURN_MS: u64 = 60 * 60 * 1000;
+
 /// After this many retries in a row failed to send, the person is told rather than left to wait.
 const FAILS_TO_TELL: u8 = 3;
 
@@ -60,7 +68,34 @@ pub(super) struct Held {
     stuck: bool,
     /// Its agent is stopped at a prompt; Yoke goes on once that is answered. As of `looked`.
     prompt: bool,
+    /// Its agent is at work on it, so nothing goes. As of `looked`.
+    working: bool,
     looked: u64,
+    /// When its agent was last seen at work on it.
+    worked: u64,
+    /// The tickets the lead agent took it up with, and when it was seen done with each one's turn.
+    ended: HashMap<String, u64>,
+    /// The tickets the lead agent took it up with, and when each was first seen taken up.
+    taken: HashMap<String, u64>,
+}
+
+impl Held {
+    /// The swarm, or its agent's screen, couldn't be read at `now`. An agent seen at work on the
+    /// message lately still counts as that; otherwise Yoke can't go on by itself.
+    fn unread(&mut self, now: u64) {
+        self.working &= now.saturating_sub(self.worked) < LOOK_MS;
+        (self.stuck, self.prompt, self.looked) = (!self.working, false, now);
+    }
+}
+
+/// The host's unanswered messages in a thread that Yoke goes on asking about by itself.
+#[derive(Default)]
+pub(super) struct StillAsking {
+    pub(super) asking: Vec<String>,
+    /// Those of them that wait for their agent's prompt to be answered.
+    pub(super) at_prompt: Vec<String>,
+    /// Those of them that their agent is at work on.
+    pub(super) at_work: Vec<String>,
 }
 
 /// The wait before retry `retries + 1`, or `None` when there is none.
@@ -155,29 +190,97 @@ impl Threads {
             .maybe_sent = true;
     }
 
-    /// Keeps whether Yoke can go on asking about `message` by itself, as seen at `now`.
+    /// Keeps whether Yoke can go on asking about `message` by itself, as seen at `now`. That its
+    /// agent is at work on it stands until a look says otherwise: another poll can read it meanwhile.
     fn set_stuck(&self, thread: &str, message: &str, stuck: bool, now: u64) {
         let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
         let held = all.entry(format!("{thread}/{message}")).or_default();
         (held.stuck, held.prompt, held.looked) = (stuck, false, now);
+        held.working &= !stuck;
+    }
+
+    /// Keeps that what `message`'s agent is doing couldn't be read at `now`.
+    fn set_unread(&self, thread: &str, message: &str, now: u64) {
+        let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+        let held = all.entry(format!("{thread}/{message}")).or_default();
+        held.unread(now);
     }
 
     /// Keeps that `message` waits for its agent's prompt to be answered, as seen at `now`.
     fn set_at_prompt(&self, thread: &str, message: &str, now: u64) {
         let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
         let held = all.entry(format!("{thread}/{message}")).or_default();
-        (held.stuck, held.prompt, held.looked) = (false, true, now);
+        (held.stuck, held.prompt, held.working, held.looked) = (false, true, false, now);
+    }
+
+    /// Whether `message`'s agent is at work on it at `now`, kept for the window: a cook whose turn
+    /// is on it, or a busy lead agent that took it up. The lead's turns name no ticket, so it no
+    /// longer counts once it was seen idle since, has answered something asked later, or has said
+    /// nothing on it for [`LEAD_TURN_MS`]. `tickets`: those it went with, the latest first, and when.
+    /// `None` when the swarm can't be read: one seen at work lately still counts for the window, and
+    /// for any other Yoke can't go on by itself.
+    #[allow(clippy::too_many_arguments)]
+    fn at_work(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        project: &Project,
+        events: &[Event],
+        message: &str,
+        tickets: &[(String, u64)],
+        now: u64,
+    ) -> Option<bool> {
+        let ids: Vec<String> = tickets.iter().map(|(id, _)| id.clone()).collect();
+        let turn = pickup::turn(bridge, project, &ids);
+        let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+        let held = all.entry(format!("{thread}/{message}")).or_default();
+        let Ok(turn) = turn else {
+            held.unread(now);
+            return None;
+        };
+        held.working = turn.is_some_and(|turn| {
+            let (ticket, asked) = &tickets[turn.ticket];
+            if turn.named {
+                return turn.busy;
+            }
+            // Taking up a later ticket, or being idle, it is done with the turns before.
+            let done = turn.ticket + usize::from(turn.busy);
+            for (before, _) in &tickets[done..] {
+                held.ended.insert(before.clone(), now);
+            }
+            if !turn.busy {
+                return false;
+            }
+            let taken = *held.taken.entry(ticket.clone()).or_insert(now);
+            let word = last_word(events, message).max(*asked);
+            let ended = held.ended.get(ticket).is_some_and(|at| *at >= word);
+            !ended
+                && now.saturating_sub(word.max(taken)) < LEAD_TURN_MS
+                && !answered_later(events, message, *asked, word)
+        });
+        if held.working {
+            held.worked = now;
+        }
+        Some(held.working)
+    }
+
+    /// Whether the wait before retry `retry` has passed since the agent was last seen at work.
+    fn quiet_long_enough(&self, thread: &str, message: &str, retry: u8, now: u64) -> bool {
+        let all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+        let worked = (all.get(&format!("{thread}/{message}"))).map_or(0, |held| held.worked);
+        retry_due(retry - 1, worked, now)
     }
 
     /// The host's messages in `thread` that Yoke goes on asking about by itself, one whose retry
     /// waits for an earlier reminder, a prompt or a Mac to answer included; then those of them that
-    /// wait for a prompt. None while everything is stopped, or in a process that sends no retries.
+    /// wait for a prompt, and those their agent is at work on. None while everything is stopped, or
+    /// in a process that sends no retries.
     pub(super) fn still_asking(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         now: u64,
-    ) -> (Vec<String>, Vec<String>) {
+    ) -> StillAsking {
         if !self.retrying.load(std::sync::atomic::Ordering::Relaxed)
             || crate::remote_recovery::running(bridge).is_err()
         {
@@ -191,15 +294,20 @@ impl Threads {
         let asking: Vec<String> = (left.unwrap_or_default().into_iter())
             .filter(|id| !held(id).is_some_and(|h| h.stuck || h.failed >= FAILS_TO_TELL))
             .collect();
-        let at_prompt = (asking.iter())
-            .filter(|id| held(id).is_some_and(|h| h.prompt))
-            .cloned()
-            .collect();
-        (asking, at_prompt)
+        let those = |is: &dyn Fn(&Held) -> bool| {
+            (asking.iter().filter(|id| held(id).is_some_and(is)).cloned()).collect()
+        };
+        StillAsking {
+            at_prompt: those(&|h| h.prompt),
+            // Not once no look has shown it for a while, as when its Mac stopped answering.
+            at_work: those(&|h| h.working && now.saturating_sub(h.worked) < LOOK_MS),
+            asking,
+        }
     }
 
     /// Looks whether Yoke can still go on asking about each message that has waited [`LOOK_MS`]
-    /// since it was last asked for or looked at, or [`HELD_MS`] at a prompt. Sends nothing.
+    /// since it was last asked for or looked at, or [`HELD_MS`] while its agent is at a prompt, at
+    /// work on it, or was just asked again and may start on it. Sends nothing.
     fn look_at_waiting(
         &self,
         bridge: &KitchenBridge,
@@ -209,8 +317,17 @@ impl Threads {
     ) {
         let Ok(mut left) = self.open_index(thread, |index| {
             (index.retries_left(now))
-                .filter(|m| now.saturating_sub(m.asked) >= LOOK_MS && !unanswered.contains(&m.to))
-                .map(|m| (m.id.clone(), m.to.clone(), m.retries + 1))
+                .filter(|m| now.saturating_sub(m.asked) >= HELD_MS && !unanswered.contains(&m.to))
+                .map(|m| {
+                    let just_asked = m.retries > 0 && now.saturating_sub(m.asked) < LOOK_MS;
+                    (
+                        m.id.clone(),
+                        m.to.clone(),
+                        m.retries + 1,
+                        m.asked,
+                        just_asked,
+                    )
+                })
                 .collect::<Vec<_>>()
         }) else {
             return;
@@ -218,10 +335,13 @@ impl Threads {
         {
             let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
             let key = |id: &str| format!("{thread}/{id}");
-            left.retain(|(id, ..)| {
-                let gap = |h: &Held| if h.prompt { HELD_MS } else { LOOK_MS };
-                (all.get(&key(id))).is_none_or(|h| now.saturating_sub(h.looked) >= gap(h))
+            left.retain(|(id, _, _, asked, just_asked)| {
+                let held = all.get(&key(id));
+                let soon = *just_asked || held.is_some_and(|h| h.prompt || h.working);
+                let last = held.map_or(0, |h| h.looked).max(*asked);
+                now.saturating_sub(last) >= if soon { HELD_MS } else { LOOK_MS }
             });
+            left.sort_by_key(|(id, ..)| all.get(&key(id)).map_or(0, |h| h.looked));
             left.truncate(LOOKS_A_POLL);
             // Also when the look fails, so it doesn't take another message's turn every poll.
             for (id, ..) in &left {
@@ -235,14 +355,18 @@ impl Threads {
         let Ok(events) = self.load(thread) else {
             return;
         };
-        for (id, to, retry) in left {
+        for (id, to, retry, ..) in left {
             // One that joined a person's queued message is answered in that one's ticket. Cut off by a
             // pause, that ticket is neither run again nor taken as over, so nothing goes on its own.
             let seen = if let Some(ticket) = crate::waiting::ticket_of(bridge.store().dir(), &id) {
                 (bridge.store().get_project(&to).map_err(BridgeError::from)).map(|project| {
                     let holding = pickup::holding(bridge, &project, &ticket);
-                    let stuck =
-                        matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff);
+                    let stuck = matches!(
+                        holding,
+                        pickup::Holding::Unread
+                            | pickup::Holding::Unknown
+                            | pickup::Holding::CutOff
+                    );
                     self.set_stuck(thread, &id, stuck, now);
                 })
             } else {
@@ -441,6 +565,10 @@ impl Threads {
             })
         };
         let has = holding == pickup::Holding::Has;
+        if retry.is_some() && holding == pickup::Holding::Unread {
+            self.set_unread(thread, message, now);
+            return Ok(None);
+        }
         if retry.is_some() {
             self.set_stuck(thread, message, holding == pickup::Holding::Unknown, now);
         }
@@ -458,11 +586,26 @@ impl Threads {
                     return Ok(None);
                 }
                 Err(_) => {
-                    self.set_stuck(thread, message, true, now);
+                    self.set_unread(thread, message, now);
                     return Ok(None);
                 }
             }
-            if has && reminder_waits(bridge, &project, events, message) {
+            let mut tickets = Vec::new();
+            if has {
+                tickets.extend(latest_reminder(bridge, &project, events, message));
+                tickets.extend(
+                    ticket
+                        .iter()
+                        .map(|t| (t.clone(), words_went(events, message, at))),
+                );
+            }
+            if self.at_work(bridge, thread, &project, events, message, &tickets, now) != Some(false)
+            {
+                return Ok(None);
+            }
+            if retry.is_some_and(|n| !self.quiet_long_enough(thread, message, n, now))
+                || has && reminder_waits(bridge, &project, events, message)
+            {
                 return Ok(None);
             }
         }
@@ -491,7 +634,10 @@ impl Threads {
             return Ok(None);
         }
         // Not known to have failed, the copy that went before may be with the agent, or was.
-        if matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff) {
+        if matches!(
+            holding,
+            pickup::Holding::Unread | pickup::Holding::Unknown | pickup::Holding::CutOff
+        ) {
             self.may_have_arrived(thread, message);
         }
         let maybe_sent = {
@@ -595,20 +741,9 @@ fn reminder_waits(
     events: &[Event],
     message: &str,
 ) -> bool {
-    let Some(ticket) = events.iter().rev().find_map(|e| match e {
-        Event::AskedAgain {
-            id,
-            resent: false,
-            ticket,
-            ..
-        } if id == message => ticket.clone(),
-        _ => None,
-    }) else {
+    let Some((ticket, _)) = latest_reminder(bridge, project, events, message) else {
         return false;
     };
-    // A move off a usage limit gives it to another agent as a new ticket.
-    let ticket = crate::limit_move::ticket_route(bridge.store(), &project.id, &ticket)
-        .map_or(ticket, |route| route.ticket);
     let status = bridge
         .kitchen_of(project)
         .and_then(|k| bridge.ticket_status(&k, &ticket));
@@ -616,6 +751,76 @@ fn reminder_waits(
         Ok(status) => matches!(status.as_deref(), Some("queued" | "delivering")),
         Err(_) => true,
     }
+}
+
+/// The ticket of the latest reminder of `message`, and when it went.
+fn latest_reminder(
+    bridge: &KitchenBridge,
+    project: &Project,
+    events: &[Event],
+    message: &str,
+) -> Option<(String, u64)> {
+    let (ticket, at) = events.iter().rev().find_map(|e| match e {
+        Event::AskedAgain {
+            id,
+            at,
+            resent: false,
+            ticket,
+            ..
+        } if id == message => ticket.clone().map(|t| (t, *at)),
+        _ => None,
+    })?;
+    // A move off a usage limit gives it to another agent as a new ticket.
+    let route = crate::limit_move::ticket_route(bridge.store(), &project.id, &ticket);
+    Some((route.map_or(ticket, |route| route.ticket), at))
+}
+
+/// When `message`'s words last went, first sent at `sent`.
+fn words_went(events: &[Event], message: &str, sent: u64) -> u64 {
+    (events.iter().rev())
+        .find_map(|e| match e {
+            Event::AskedAgain {
+                id,
+                at,
+                resent: true,
+                ..
+            } if id == message => Some(*at),
+            _ => None,
+        })
+        .unwrap_or(sent)
+}
+
+/// When the agent last wrote on `message`, or 0.
+fn last_word(events: &[Event], message: &str) -> u64 {
+    (events.iter().rev())
+        .find_map(|e| match e {
+            Event::Reply { id, at, .. } if id == message => Some(*at),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+/// Whether the agent of `message`, asked at `asked`, has answered one sent to it after, and that
+/// since `word`, its last word on `message`.
+fn answered_later(events: &[Event], message: &str, asked: u64, word: u64) -> bool {
+    let to = |wanted: &str| {
+        events.iter().find_map(|e| match e {
+            Event::Sent { id, to, cook, .. } if id == wanted => Some((to, cook)),
+            _ => None,
+        })
+    };
+    let agent = to(message);
+    let later: HashSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Sent {
+                id, at, to, cook, ..
+            } if *at > asked && Some((to, cook)) == agent => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    (events.iter()).any(
+        |e| matches!(e, Event::Reply { id, at, is_final: true, .. } if *at > word && later.contains(id.as_str())),
+    )
 }
 
 /// The ticket `message`'s words last went with when they were sent again.
@@ -1278,13 +1483,323 @@ mod tests {
     /// The messages the window is told Yoke still asks about, `second` seconds after `m1` was sent.
     fn asking(s: &Swarm, second: u64) -> Vec<String> {
         let now = s.sent + second * 1000;
-        s.threads.still_asking(&s.rig.bridge, &s.project.id, now).0
+        (s.threads.still_asking(&s.rig.bridge, &s.project.id, now)).asking
     }
 
     /// Those of them the window is told wait for their agent's prompt.
     fn at_prompt(s: &Swarm, second: u64) -> Vec<String> {
         let now = s.sent + second * 1000;
-        s.threads.still_asking(&s.rig.bridge, &s.project.id, now).1
+        (s.threads.still_asking(&s.rig.bridge, &s.project.id, now)).at_prompt
+    }
+
+    /// Those of them the window is told their agent is at work on.
+    fn at_work(s: &Swarm, second: u64) -> Vec<String> {
+        let now = s.sent + second * 1000;
+        (s.threads.still_asking(&s.rig.bridge, &s.project.id, now)).at_work
+    }
+
+    fn busy() -> serde_json::Value {
+        serde_json::json!({"busy": true})
+    }
+
+    fn on(ticket: &str) -> serde_json::Value {
+        serde_json::json!({"busy": true, "active": ticket})
+    }
+
+    /// `m1`, sent to the cook basil as `t0`.
+    fn to_basil(s: &Swarm) {
+        s.add(Event::Sent {
+            id: "m1".into(),
+            at: s.sent,
+            text: "Fix the login page".into(),
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: Some("basil".into()),
+            context: None,
+            author: Author::default(),
+            ticket: Some("t0".into()),
+            group_id: None,
+            unwatched: false,
+        });
+    }
+
+    fn reply(s: &Swarm, id: &str, second: u64, is_final: bool) {
+        s.add(Event::Reply {
+            id: id.into(),
+            at: s.sent + second * 1000,
+            file: format!("{id}.{second}.md"),
+            seq: (!is_final).then_some(1),
+            is_final,
+            text: "On it".into(),
+            from: None,
+        });
+    }
+
+    #[test]
+    fn an_agent_at_work_on_a_message_gets_no_reminder_until_it_has_gone_quiet() {
+        // The lead's ticket completes when its turn starts, and its turns name none.
+        for (cook, status, at) in [
+            ("sous", "completed", busy()),
+            ("basil", "delivered", on("t0")),
+        ] {
+            let s = Swarm::on(LOCAL);
+            if cook == "sous" {
+                s.message("m1", "t0");
+            } else {
+                to_basil(&s);
+            }
+            s.says(&[(cook, at)], &[("t0", cook, status)]);
+            assert_eq!(retries(&s, 0, 1800), Vec::<u64>::new(), "{cook}");
+            assert_eq!(asking(&s, 1800), ["m1"], "{cook}");
+            assert_eq!(at_work(&s, 1800), ["m1"], "{cook}");
+            // Its turn ends with no answer: his gaps start from there.
+            s.says(&[(cook, idle())], &[("t0", cook, "completed")]);
+            assert_eq!(retries(&s, 1810, 1840), vec![1810, 1830], "{cook}");
+            assert!(at_work(&s, 1840).is_empty(), "{cook}");
+        }
+    }
+
+    #[test]
+    fn a_message_taken_up_after_a_reminder_is_at_work_within_half_a_minute_and_waits_its_gap_after()
+    {
+        let s = Swarm::on(LOCAL);
+        to_basil(&s);
+        s.says(&[("basil", on("t9"))], &[("t0", "basil", "queued")]);
+        assert_eq!(retries(&s, 0, 10), vec![10]);
+        let says = |agent, t0, t1| {
+            s.says(
+                &[("basil", agent)],
+                &[("t0", "basil", t0), ("t1", "basil", t1)],
+            )
+        };
+        // The reminder went as t1. Each has its turn in order, the message, then the reminder.
+        says(on("t9"), "queued", "queued");
+        assert_eq!(went(&s, [30, 60]), Vec::<u64>::new());
+        assert!(at_work(&s, 60).is_empty(), "behind other work");
+        says(on("t0"), "delivered", "queued");
+        assert_eq!(went(&s, [90]), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 90), ["m1"]);
+        says(on("t1"), "completed", "delivered");
+        assert_eq!(went(&s, [120]), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 120), ["m1"]);
+        // On something else, it isn't at work on this: the second retry's 20 seconds count from then.
+        says(on("t9"), "completed", "completed");
+        assert_eq!(retries(&s, 130, 180), vec![150]);
+    }
+
+    #[test]
+    fn a_poll_in_the_middle_of_a_look_still_hears_that_the_agent_is_at_work() {
+        let s = Swarm::on(LOCAL);
+        to_basil(&s);
+        s.says(&[("basil", on("t0"))], &[("t0", "basil", "delivered")]);
+        assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        // What a look notes first, before it has read whose turn it is.
+        (s.threads).set_stuck(&s.project.id, "m1", false, s.sent + 40_000);
+        assert_eq!(at_work(&s, 40), ["m1"]);
+        // Its delivery failed after all: the look that sees that says so.
+        s.says(&[("basil", idle())], &[("t0", "basil", "failed")]);
+        assert_eq!(went(&s, [41]), vec![41]);
+        assert!(at_work(&s, 41).is_empty());
+    }
+
+    #[test]
+    fn a_long_gap_counts_from_when_the_agent_was_last_seen_at_work() {
+        let s = Swarm::on(LOCAL);
+        to_basil(&s);
+        failed(&s);
+        s.says(
+            &[("basil", idle())],
+            &[("t0", "basil", "failed"), ("t1", "basil", "failed")],
+        );
+        assert_eq!(retries(&s, 0, 310), vec![10, 30, 70, 150, 310]);
+        s.says(&[("basil", on("t1"))], &[("t1", "basil", "delivered")]);
+        assert_eq!(went(&s, [340]), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 340), ["m1"]);
+        assert_eq!(retries(&s, 350, 1000), Vec::<u64>::new());
+        s.says(&[("basil", idle())], &[("t1", "basil", "completed")]);
+        // The sixth retry's 320 seconds, to within the half minute between looks.
+        let next = retries(&s, 1010, 1400);
+        assert!(
+            next.len() == 1 && (1290..=1350).contains(&next[0]),
+            "{next:?}"
+        );
+    }
+
+    #[test]
+    fn a_busy_lead_no_longer_counts_as_at_work_once_it_has_turned_to_something_else() {
+        // Seen idle since it took the message up: what it is busy with now is something else.
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "sous", "completed")]);
+        assert_eq!(retries(&s, 0, 10), vec![10]);
+        s.says(
+            &[("sous", busy())],
+            &[("t0", "sous", "completed"), ("t1", "sous", "queued")],
+        );
+        assert_eq!(went(&s, [40]), Vec::<u64>::new());
+        assert!(at_work(&s, 40).is_empty(), "the reminder still waits");
+        s.says(
+            &[("sous", busy())],
+            &[("t0", "sous", "completed"), ("t1", "sous", "completed")],
+        );
+        assert_eq!(went(&s, [70]), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 70), ["m1"], "it took the reminder up");
+        // Done with that one too, then busy with something else while a second reminder waits.
+        let twice = |agent, t2: &[(&str, &str, &str)]| {
+            let mut tickets = vec![("t0", "sous", "completed"), ("t1", "sous", "completed")];
+            tickets.extend(t2);
+            s.says(&[("sous", agent)], &tickets);
+        };
+        twice(idle(), &[]);
+        assert_eq!(went(&s, [100]), vec![100]);
+        // The swarm here calls every reminder t1; this one is t2.
+        s.add(Event::AskedAgain {
+            id: "m1".into(),
+            at: s.sent + 100_000,
+            resent: false,
+            ticket: Some("t2".into()),
+            retry: Some(2),
+            author: yoke(),
+        });
+        twice(busy(), &[("t2", "sous", "queued")]);
+        assert_eq!(went(&s, [130, 160]), Vec::<u64>::new());
+        assert!(at_work(&s, 160).is_empty(), "the second reminder waits");
+
+        // It has answered a message sent after this one.
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", busy())], &[("t0", "sous", "completed")]);
+        assert_eq!(retries(&s, 0, 60), Vec::<u64>::new());
+        s.add(Event::Sent {
+            id: "m2".into(),
+            at: s.sent + 60_000,
+            text: "And the logo".into(),
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: None,
+            context: None,
+            author: Author::guest("g1", "Sam"),
+            ticket: Some("t2".into()),
+            group_id: None,
+            unwatched: false,
+        });
+        assert_eq!(retries(&s, 70, 100), Vec::<u64>::new());
+        reply(&s, "m2", 100, true);
+        assert_eq!(retries(&s, 110, 140), vec![130]);
+
+        // A word on this one since then: it is back at work on it.
+        reply(&s, "m1", 131, false);
+        assert_eq!(retries(&s, 140, 400), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 400), ["m1"]);
+
+        // It has said nothing on it for an hour; a word on it starts that hour over.
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", busy())], &[("t0", "sous", "completed")]);
+        reply(&s, "m1", 1800, false);
+        assert_eq!(retries(&s, 0, 5390), Vec::<u64>::new());
+        assert_eq!(retries(&s, 5400, 5420), vec![5410]);
+    }
+
+    #[test]
+    fn a_swarm_that_cannot_be_read_for_a_moment_sends_no_reminder_to_an_agent_at_work() {
+        let s = Swarm::on(LOCAL);
+        to_basil(&s);
+        s.says(&[("basil", on("t0"))], &[("t0", "basil", "delivered")]);
+        assert_eq!(retries(&s, 0, 70), Vec::<u64>::new());
+        // Only the second read of the next look fails: that it has the message is known.
+        let dir = s.rig.dir.path();
+        let hook = format!(
+            "echo x >> {0}/reads; [ $(wc -l < {0}/reads) -eq 2 ] && echo down > {0}/status-fails",
+            dir.display()
+        );
+        fs::write(dir.join("on-status"), hook).unwrap();
+        assert_eq!(went(&s, [100]), Vec::<u64>::new());
+        assert!(dir.join("status-fails").exists());
+        assert_eq!(at_work(&s, 100), ["m1"], "as last seen");
+
+        // No read works, the one of whether it has the message included.
+        fs::remove_file(dir.join("on-status")).unwrap();
+        assert_eq!(went(&s, [130, 160]), Vec::<u64>::new());
+        assert_eq!(asking(&s, 160), ["m1"]);
+        assert_eq!(at_work(&s, 160), ["m1"], "as last seen");
+        // Between retries too, and it is looked at again soon.
+        s.unreadable(false);
+        assert_eq!(went(&s, [190]), Vec::<u64>::new());
+        s.unreadable(true);
+
+        // It wrote a note, which shows it has the message without a read; then none works for long.
+        reply(&s, "m1", 191, false);
+        assert_eq!(retries(&s, 200, 600), Vec::<u64>::new());
+        assert!(at_work(&s, 600).is_empty(), "nobody can tell any more");
+        assert!(asking(&s, 600).is_empty(), "so the person can ask");
+        s.unreadable(false);
+        assert_eq!(retries(&s, 610, 700), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 700), ["m1"]);
+    }
+
+    #[test]
+    fn a_swarm_that_stays_unreadable_leaves_an_agent_last_seen_at_work_to_the_person() {
+        let s = Swarm::on(LOCAL);
+        to_basil(&s);
+        s.says(&[("basil", on("t0"))], &[("t0", "basil", "delivered")]);
+        assert_eq!(retries(&s, 0, 100), Vec::<u64>::new());
+        s.unreadable(true);
+        assert_eq!(retries(&s, 110, 350), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 350), ["m1"]);
+        assert_eq!(retries(&s, 360, 500), Vec::<u64>::new());
+        assert!(at_work(&s, 500).is_empty());
+        assert!(asking(&s, 500).is_empty());
+    }
+
+    #[test]
+    fn a_screen_on_another_mac_that_cannot_be_read_for_a_moment_leaves_an_agent_at_work() {
+        let s = Swarm::on("box");
+        to_basil(&s);
+        s.says(&[("basil", on("t0"))], &[("t0", "basil", "delivered")]);
+        let peek = s.rig.dir.path().join("peek.json");
+        fs::write(&peek, r#"{"state": "working", "lines": ["Editing"]}"#).unwrap();
+        assert_eq!(retries(&s, 0, 100), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 100), ["m1"]);
+        fs::write(&peek, "not json").unwrap();
+        assert_eq!(retries(&s, 110, 350), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 350), ["m1"], "as last seen");
+        assert_eq!(retries(&s, 360, 500), Vec::<u64>::new());
+        assert!(asking(&s, 500).is_empty(), "so the person can ask");
+    }
+
+    #[test]
+    fn at_work_is_not_said_long_after_the_last_look_that_showed_it() {
+        let s = Swarm::on(LOCAL);
+        to_basil(&s);
+        s.says(&[("basil", on("t0"))], &[("t0", "basil", "delivered")]);
+        assert_eq!(retries(&s, 0, 100), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 100), ["m1"]);
+        // Its Mac doesn't answer, so nothing looks.
+        assert_eq!(at_work(&s, 300), ["m1"]);
+        assert!(at_work(&s, 500).is_empty());
+    }
+
+    #[test]
+    fn a_lead_that_takes_a_message_up_hours_after_it_was_sent_is_at_work_on_it() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        let says = |t0, t1| {
+            s.says(
+                &[("sous", busy())],
+                &[("t0", "sous", t0), ("t1", "sous", t1)],
+            )
+        };
+        says("queued", "queued");
+        assert_eq!(retries(&s, 0, 7200), vec![10]);
+        says("completed", "queued");
+        assert_eq!(retries(&s, 7210, 7600), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 7600), ["m1"]);
+        says("completed", "completed");
+        assert_eq!(retries(&s, 7610, 11_000), Vec::<u64>::new());
+        assert_eq!(at_work(&s, 11_000), ["m1"]);
+        // An hour after it took the reminder up, with no word, it no longer counts.
+        assert_eq!(retries(&s, 11_010, 11_400).len(), 1);
     }
 
     #[test]
@@ -1293,7 +1808,7 @@ mod tests {
         s.message("m1", "t0");
         s.says(
             &[("sous", serde_json::json!({"busy": true}))],
-            &[("t0", "sous", "completed"), ("t1", "sous", "queued")],
+            &[("t0", "sous", "queued"), ("t1", "sous", "queued")],
         );
         assert_eq!(retries(&s, 0, 7200), vec![10]);
         assert_eq!(asking(&s, 7200), ["m1"]);
@@ -1353,10 +1868,10 @@ mod tests {
         assert_eq!(went(&s, [10, 30, 70, 150, 310, 630, 1270, 2550]).len(), 8);
         // The next is due at 5110 s. Its agent leaves meanwhile.
         s.says(&[], &[("t1", "sous", "failed")]);
-        assert_eq!(went(&s, [2849]), Vec::<u64>::new());
-        assert_eq!(asking(&s, 2849), ["m1"]);
-        assert_eq!(went(&s, [2850]), Vec::<u64>::new());
-        assert!(asking(&s, 2850).is_empty());
+        assert_eq!(went(&s, [2579]), Vec::<u64>::new());
+        assert_eq!(asking(&s, 2579), ["m1"]);
+        assert_eq!(went(&s, [2580]), Vec::<u64>::new());
+        assert!(asking(&s, 2580).is_empty());
         // Back, with the message taken up: looking sends no reminder early.
         s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
         assert_eq!(went(&s, [3150]), Vec::<u64>::new());
@@ -1410,6 +1925,13 @@ mod tests {
         assert_eq!(asking(&s, 400), ["m3"]);
         went(&s, [403]);
         assert!(asking(&s, 403).is_empty());
+        // The one looked at longest ago goes first, whatever its place in the thread.
+        s.says(&[("sous", idle())], &[("t0", "sous", "completed")]);
+        went(&s, [702]);
+        assert_eq!(asking(&s, 702), ["m1", "m2"]);
+        s.says(&[("sous", idle())], &[]);
+        went(&s, [1003]);
+        assert_eq!(asking(&s, 1003), ["m2"]);
     }
 
     #[test]

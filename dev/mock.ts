@@ -2453,9 +2453,9 @@ mockIPC(async (cmd, args) => {
       record(a.id, e);
       return e;
     }
-    // The mock sends no retries: `yoke-mock-still-asking` lists the messages one says Yoke still asks about, `yoke-mock-at-prompt` those at a prompt.
+    // The mock sends no retries: `yoke-mock-still-asking` lists the messages one says Yoke still asks about, `yoke-mock-at-prompt` those at a prompt, `yoke-mock-at-work` those an agent is on.
     case "chat_poll":
-      return { ...agentSnapshot("chat_poll", a.id, asRead(a.id, due(a.id)), (args as { since?: unknown }).since), still_asking: JSON.parse(localStorage.getItem("yoke-mock-still-asking") ?? "[]") as string[], at_prompt: JSON.parse(localStorage.getItem("yoke-mock-at-prompt") ?? "[]") as string[] };
+      return { ...agentSnapshot("chat_poll", a.id, asRead(a.id, due(a.id)), (args as { since?: unknown }).since), still_asking: JSON.parse(localStorage.getItem("yoke-mock-still-asking") ?? "[]") as string[], at_prompt: JSON.parse(localStorage.getItem("yoke-mock-at-prompt") ?? "[]") as string[], at_work: JSON.parse(localStorage.getItem("yoke-mock-at-work") ?? "[]") as string[] };
     case "chat_outbox":
       return agentSnapshot("chat_outbox", a.id, asRead(a.id, thread(a.id)), (args as { since?: unknown }).since);
     // As the core does: one copy for each agent the post's leading @mentions name, from the host.

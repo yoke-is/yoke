@@ -264,6 +264,9 @@ pub(super) enum Holding {
     /// The agent holding it has it now: queued, being delivered, or delivered or completed (taken
     /// up, answered or not).
     Has,
+    /// This read of the swarm failed, so what an earlier one said may still hold. Never given as
+    /// `Unknown`, which would end that; nothing goes on its own for either.
+    Unread,
     /// The swarm says its delivery failed, and its agent is there and neither blocked nor paused.
     Failed,
     /// The swarm says a pause cut off its turn, and its agent is there and neither blocked nor
@@ -279,7 +282,7 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
         Ok(record) => record,
         Err(e) => {
             eprintln!("yoke: reading ticket {ticket} in {}: {e}", project.id);
-            return Holding::Unknown;
+            return Holding::Unread;
         }
     };
     let pickup = record.pickup(ticket);
@@ -297,6 +300,48 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
         Some("paused") => Holding::CutOff,
         _ => Holding::Unknown,
     }
+}
+
+/// An agent's turn on a ticket it took up.
+pub(super) struct Turn {
+    /// Which of the tickets asked about, by place.
+    pub(super) ticket: usize,
+    pub(super) busy: bool,
+    /// Its swarm says the turn is on that ticket. The lead agent's turns name none, so its being
+    /// busy may be with something later.
+    pub(super) named: bool,
+}
+
+/// The turn on the first of `tickets` that its agent took up and isn't known to have ended. `None`
+/// when there is none, or when that agent is blocked or paused.
+pub(super) fn turn(
+    bridge: &KitchenBridge,
+    project: &Project,
+    tickets: &[String],
+) -> Result<Option<Turn>> {
+    let record = record(bridge, project, tickets.to_vec())
+        .inspect_err(|e| eprintln!("yoke: reading who is at work in {}: {e}", project.id))?;
+    Ok(tickets.iter().enumerate().find_map(|(ticket, id)| {
+        let t = record.tickets.iter().find(|t| t.id == *id)?;
+        let agent = (record.agents.iter().map(|v| &v.agent)).find(|a| a.name == t.cook)?;
+        if agent.blocked.is_some() || agent.paused.is_some() {
+            return None;
+        }
+        let named = agent.active.as_deref() == Some(id);
+        // The lead agent's ticket completes when its turn starts, a cook's when its turn is over.
+        let taken = match t.status.as_str() {
+            "delivered" => named || t.cook == "sous",
+            "completed" => t.cook == "sous",
+            _ => false,
+        };
+        // The lead agent on another ticket by name isn't on this one.
+        let elsewhere = !named && agent.active.is_some();
+        (taken && !elsewhere).then_some(Turn {
+            ticket,
+            busy: agent.busy,
+            named,
+        })
+    }))
 }
 
 fn held(pickup: &Pickup) -> bool {

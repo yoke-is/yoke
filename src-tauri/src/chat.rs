@@ -540,6 +540,8 @@ pub struct Polled {
     pub still_asking: Vec<String>,
     /// Those of `still_asking` that wait for their agent's prompt to be answered.
     pub at_prompt: Vec<String>,
+    /// Those of `still_asking` that their agent is at work on, so Yoke isn't asking now.
+    pub at_work: Vec<String>,
     /// Where the next poll picks up: a byte offset into the thread's file, just past its last
     /// whole line. None when there is no file to point into (a guest's room).
     pub cursor: Option<u64>,
@@ -552,6 +554,12 @@ pub struct Polled {
 }
 
 impl Polled {
+    fn asks(&mut self, still: ask_again::StillAsking) {
+        self.still_asking = still.asking;
+        self.at_prompt = still.at_prompt;
+        self.at_work = still.at_work;
+    }
+
     /// The whole thread, with no cursor to resume from.
     pub fn whole(events: Vec<Event>) -> Polled {
         Polled {
@@ -560,6 +568,7 @@ impl Polled {
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
             at_prompt: Vec::new(),
+            at_work: Vec::new(),
             cursor: None,
             full: true,
             lines: Vec::new(),
@@ -1286,6 +1295,7 @@ impl Threads {
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
             at_prompt: Vec::new(),
+            at_work: Vec::new(),
             cursor: Some(cursor),
             full,
             lines,
@@ -1356,6 +1366,7 @@ impl Threads {
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
             at_prompt: Vec::new(),
+            at_work: Vec::new(),
             cursor: Some(cursor),
             full,
             lines,
@@ -2354,7 +2365,7 @@ impl Threads {
             .insert(thread.to_string())
         {
             let mut polled = self.snapshot(thread, since, Vec::new())?;
-            (polled.still_asking, polled.at_prompt) = self.still_asking(bridge, thread, now_ms());
+            polled.asks(self.still_asking(bridge, thread, now_ms()));
             return Ok(polled);
         }
         struct Done<'a>(&'a Mutex<HashSet<String>>, &'a str);
@@ -2399,7 +2410,7 @@ impl Threads {
             }
         }
         let mut polled = self.snapshot(thread, since, errors)?;
-        (polled.still_asking, polled.at_prompt) = self.still_asking(bridge, thread, now_ms());
+        polled.asks(self.still_asking(bridge, thread, now_ms()));
         Ok(polled)
     }
 
