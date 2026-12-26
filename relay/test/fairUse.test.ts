@@ -171,14 +171,14 @@ describe("a project in use", () => {
   });
 
   it("answers as ever when the count can't be kept", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const p = await project();
     await runInDurableObject(p.stub, (room: Room, state) => {
       state.storage.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('awake', 'not json')");
       (room as unknown as { awakeUntil: number }).awakeUntil = 0;
     });
     expect((await p.api(p.host, "GET", "/tasks")).status).toBe(200);
-    expect(console.error).toHaveBeenCalledWith("fair use: SyntaxError");
+    expect(logged).toHaveBeenCalledWith("fair use: SyntaxError");
   });
 
   it("makes no storage for a room that doesn't exist", async () => {
