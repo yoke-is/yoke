@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { FleetMac } from "./fleetLogic";
 
-const mac: FleetMac = { host: "local", problem: null, agents: { working: 1, idle: 0, blocked: 0, other: 0 }, queued: 0, room: 2, capacity: 4, free_memory_percent: null, idle_cpu_percent: null, claimed: [{ agent: "oak", id: "yoke-1", title: "One" }], claims_problem: null };
+const mac: FleetMac = { host: "local", problem: null, agents: { working: 1, idle: 0, blocked: 0, other: 0 }, queued: 0, room: 2, capacity: 4, free_memory_percent: null, idle_cpu_percent: null, free_disk_gib: null, build_disk_gib: null, claimed: [{ agent: "oak", id: "yoke-1", title: "One" }], claims_problem: null };
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 describe("Settings → Your Macs", () => {

@@ -535,13 +535,27 @@ pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigne
 pub(crate) const PULL_SKIPS: &str =
     "retro,needs-you,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled";
 
-/// The work order a cook's own pull takes from: `WORK_ORDER` without the labels in `PULL_SKIPS`.
+/// The label of a task that compiles no app or Rust (docs, copy), so it needs less free disk. A
+/// task without it counts as a build: one nobody labelled is never taken for a light one.
+pub(crate) const LIGHT: &str = "disk:light";
+/// Free disk in GiB a `LIGHT` task wants: room for a checkout and its scratch files. A build wants
+/// what `scripts/cargo-slot.sh` does, `BUILD_FLOOR` below.
+pub(crate) const LIGHT_GIB: f64 = 14.0;
+
+/// The work order a cook's own pull takes from: `WORK_ORDER` without the labels in `PULL_SKIPS`,
+/// each line led by what the task needs, `light` or `build`, for `FITS` to read and take off.
 pub(crate) fn pull_order() -> String {
-    WORK_ORDER.replacen(
-        "--exclude-label retro,one-reading,yoke:idea",
-        &format!("--exclude-label {PULL_SKIPS}"),
-        1,
-    )
+    WORK_ORDER
+        .replacen(
+            "--exclude-label retro,one-reading,yoke:idea",
+            &format!("--exclude-label {PULL_SKIPS}"),
+            1,
+        )
+        .replacen(
+            r#"| "\(.id)  P"#,
+            &format!(r#"| "\(if (.labels // []) | index("{LIGHT}") then "light" else "build" end) \(.id)  P"#),
+            1,
+        )
 }
 
 /// The name a claim goes under (`$as`) and the folder bd runs in (`$d`), as the swarm set them in
@@ -554,7 +568,7 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
-/// (ROOM_OK). A busy reading is often a passing spike (a screen recording, a call), so on "No
+/// (ROOM_ANY), and only a task its free disk is enough for (FITS). A busy reading is often a passing spike (a screen recording, a call), so on "No
 /// room:" it checks again up to twice, `YOKE_ROOM_WAIT_S` (60) seconds apart, before giving up;
 /// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
 /// at once. It claims under the name and in the folder the swarm set, if any (`CLAIM_AS`).
@@ -607,10 +621,10 @@ pub fn pull_next() -> String {
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; {CLAIM_AS}\
 began=$(date +%s); w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
-while ! said=$({ROOM_OK}); do \
+while ! said=$({ROOM_ANY}); do \
 case $said in 'No room:'*) ;; *) printf '%s\\n' \"$said\" 'No task was claimed: the room check did not pass.'; exit 0;; esac; \
 if [ $n -ge 3 ]; then printf '%s\\n' \"$said\" \"No task was claimed: no room in 3 checks, ${{w}} s apart.\"; exit 0; fi; \
-printf '%s Checking again in %s s.\\n' \"$said\" \"$w\"; sleep \"$w\"; n=$((n + 1)); done; \
+printf '%s Checking again in %s s.\\n' \"$said\" \"$w\"; sleep \"$w\"; n=$((n + 1)); done; room=$said; \
 cd \"${{d:-.}}\" || exit 2; \
 t=${{YOKE_SYNC_S:-150}}; case $t in ''|0|*[!0-9]*) t=150;; esac; \
 limited() {{ \"$@\" & s=$!; \
@@ -634,7 +648,7 @@ again=''; alone=''; while :; do \
 if ! sync_or_why pull; then \
 if ! o=$(limited bd dolt remote list 2>/dev/null) || printf '%s\\n' \"$o\" | grep -q '^origin '; then \
 printf 'No task was claimed: could not pull the tracker (%s), so a task another Mac has could look free here. Run this again later; if it still fails, tell the lead.\\n' \"$why\" >&2; exit 2; fi; alone=1; fi; \
-order=$({order}) || exit 2; \
+all=$({order}) || exit 2; order=$(printf '%s\\n' \"$all\" | {FITS}); \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
 if ! out=$(bd --actor \"$as\" update \"$id\" --claim 2>&1); then \
 j=$(bd show \"$id\" --json) || {{ printf '%s\\n' \"$out\" \"Couldn't read who has $id.\" >&2; exit 2; }}; \
@@ -655,7 +669,9 @@ if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"C
 if bd --actor \"$as\" update \"$id\" --assignee '' --status open >&2; \
 then if sync_or_why push; then echo \"Couldn't queue $id, so it is released.\" >&2; else printf 'Couldn\\047t queue %s, so it is released here but not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$id\" \"$why\" \"$id\" \"$as\" >&2; fi; \
 else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $as.\" >&2; fi; exit 2; \
-done; echo 'Nothing in the work order to take.'; exit 0; done )"
+done; \
+if [ \"$(printf '%s\\n' \"$all\" | grep -c .)\" = \"$(printf '%s\\n' \"$order\" | grep -c .)\" ]; then echo 'Nothing in the work order to take.'; \
+else echo \"No room: disk ${{room% *}} GiB free, needs ${{room#* }} GiB to build, and every task left to take may build.\"; fi; exit 0; done )"
     )
 }
 
@@ -664,7 +680,9 @@ done; echo 'Nothing in the work order to take.'; exit 0; done )"
 /// next two are 2-second samples, then `df -Pk .`, whose Available column (the field before
 /// the Capacity percentage, so a mount name with spaces doesn't shift it) is free KiB on the
 /// disk the agent works on. Anything short of all of that is no room. `floor` is the free
-/// disk wanted in GiB; 0 skips that limit, but df must still be read. When it refuses, it prints why: the reading over
+/// disk a build wants in GiB: 0 skips that limit, but df must still be read, and `auto` is 20 or 1%
+/// of the disk, whichever is more, as `scripts/cargo-slot.sh` has it. With `any` set, room for a
+/// `LIGHT` task is enough, and it prints the free GiB and what a build wants. When it refuses, it prints why: the reading over
 /// its limit, or the reading it couldn't get (a sandbox can refuse sysctl and top), which is
 /// not a busy Mac. The program sits in single quotes, so an apostrophe in its words is
 /// awk's `\047`.
@@ -673,8 +691,9 @@ macro_rules! awk {
         "NR == 1 && /^[0-9]+$/ { mem = $1; got = 1 } \
 /^CPU usage/ { n++; if (n > 1) { sub(\"%\", \"\", $7); if ($7 ~ /^[0-9]+(\\.[0-9]+)?$/) { k++; idle += $7 } } } \
 /^Filesystem/ { d = NR + 1 } \
-NR == d { for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+%$/) { free = int($(i - 1) / 1048576); disk = 1; break } } \
-END { busy = 100 - idle / 2; \
+NR == d { for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+%$/) { free = int($(i - 1) / 1048576); size = int($(i - 3) / 104857600); disk = 1; break } } \
+END { busy = 100 - idle / 2; build = floor == \"auto\" ? (size > 20 ? size : 20) : floor + 0; \
+least = any && build > 14 ? 14 : build; \
 if (!got) lost = \"free memory (sysctl kern.memorystatus_level gave no number)\"; \
 else if (mem < 25) why = \"memory \" mem \"% free, needs 25%\"; \
 if (n != 3) cpu = \"the CPU (top gave \" (n + 0) \" of its 3 samples)\"; \
@@ -682,10 +701,11 @@ else if (k != 2) cpu = \"the CPU (top\\047s idle share was not a number)\"; \
 else if (busy >= 85) why = why (why == \"\" ? \"\" : \"; \") sprintf(\"CPU %.1f%% busy over 4 s, needs under 85%%\", busy); \
 if (cpu != \"\") lost = lost (lost == \"\" ? \"\" : \" and \") cpu; \
 if (!disk) lost = lost (lost == \"\" ? \"\" : \" and \") \"free disk (df gave no Available figure)\"; \
-else if (floor > 0 && free < floor) why = why (why == \"\" ? \"\" : \"; \") sprintf(\"disk %d GiB free, needs %d GiB\", free, floor); \
+else if (free < least) why = why (why == \"\" ? \"\" : \"; \") sprintf(\"disk %d GiB free, needs %d GiB\", free, least); \
 if (why != \"\") { print \"No room: \" why (lost == \"\" ? \"\" : \"; couldn\\047t read \" lost) \".\"; exit 1 } \
 if (lost != \"\") { print \"Couldn\\047t tell whether this Mac has room: couldn\\047t read \" lost \". \
-A sandbox can refuse sysctl and top; run this with full access.\"; exit 1 } }"
+A sandbox can refuse sysctl and top; run this with full access.\"; exit 1 } \
+if (any) print free, build }"
     };
 }
 
@@ -696,20 +716,38 @@ pub const ROOM_MIN_MEMORY: f64 = 25.0;
 pub const ROOM_MAX_BUSY_CPU: f64 = 85.0;
 #[cfg(test)]
 const ROOM_AWK: &str = awk!();
-/// Succeeds while this Mac has room for one more task: memory isn't under pressure, the
-/// CPU is under 85% busy over about 4 seconds, and the disk has `YOKE_CARGO_MIN_FREE_GIB`
-/// (20, as scripts/cargo-slot.sh; 0 drops the limit, though df must still answer) free, so a task that builds Rust isn't
-/// taken on a disk cargo would fill. Not the load average: on a Mac running many
-/// agents it reads about ten times the busy core count, so it refuses work while cores idle.
-/// An agent itself costs little CPU; heavy steps queue for scripts/slot.sh's slots.
+/// The free disk a build wants, into `$fl`: `YOKE_CARGO_MIN_FREE_GIB`, else `auto` (see `awk!`).
 /// The case pattern opens with `(`: the claim runs this inside `$(...)`, where macOS's
 /// /bin/sh (bash 3.2) reads a lone `)` as the end of the substitution.
+macro_rules! build_floor {
+    () => {
+        "fl=${YOKE_CARGO_MIN_FREE_GIB:-}; case $fl in (''|*[!0-9]*) fl=auto;; esac; "
+    };
+}
+pub(crate) const BUILD_FLOOR: &str = build_floor!();
+/// Succeeds while this Mac has room for one more task that builds: memory isn't under pressure,
+/// the CPU is under 85% busy over about 4 seconds, and the disk has what a build wants
+/// (`BUILD_FLOOR`; 0 drops the limit, though df must still answer) free, so a task that builds Rust
+/// isn't taken on a disk cargo would refuse. Not the load average: on a Mac running many
+/// agents it reads about ten times the busy core count, so it refuses work while cores idle.
+/// An agent itself costs little CPU; heavy steps queue for scripts/slot.sh's slots.
 pub const ROOM_OK: &str = concat!(
-    "fl=${YOKE_CARGO_MIN_FREE_GIB:-20}; case $fl in (''|*[!0-9]*) fl=20;; esac; ",
+    build_floor!(),
     "{ sysctl -n kern.memorystatus_level; top -l 3 -s 2 -n 0; df -Pk .; } | awk -v floor=\"$fl\" '",
     awk!(),
     "'"
 );
+/// `ROOM_OK` for a task that may be a light one: with room for that, it prints the free GiB and
+/// what a build wants, which `FITS` goes by.
+pub(crate) const ROOM_ANY: &str = concat!(
+    build_floor!(),
+    "{ sysctl -n kern.memorystatus_level; top -l 3 -s 2 -n 0; df -Pk .; } | awk -v any=1 -v floor=\"$fl\" '",
+    awk!(),
+    "'"
+);
+/// The lines of `pull_order` this Mac's free disk has room for, as `$room` (`ROOM_ANY`'s answer)
+/// gives it, without the word that said what each needs.
+pub(crate) const FITS: &str = r#"awk -v room="$room" 'BEGIN { split(room, r, " "); light = r[2] < 14 ? r[2] : 14 } ($1 == "light" ? light : r[2]) + 0 <= r[1] + 0 && sub(/^[a-z]+ /, "")'"#;
 
 /// How the host's guidelines (`Store::guidelines`) sit in the preamble.
 const GUIDELINES: &str =
@@ -1056,7 +1094,7 @@ pub fn render_with_risks(
             ("act", &act),
             ("work_order", WORK_ORDER),
             ("pull_next", &next_task),
-            ("room_ok", ROOM_OK),
+            ("room_ok", crate::keep_busy::ROOM_LINE),
             (
                 "keep_busy",
                 &crate::keep_busy::keep_line(&project.folder, crate::bridge::CHIEF_OF_STAFF, None),
@@ -1701,7 +1739,10 @@ mod tests {
     fn keeps_idle_cooks_busy_while_the_machine_has_room() {
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(t.contains("Never idle"));
-        assert!(t.contains(ROOM_OK), "the preamble carries the room check");
+        assert!(
+            t.contains("  sh \"$HOME/.yoke/keep-busy/room.sh\"\n"),
+            "the preamble names the room check"
+        );
         assert!(!t.contains("loadavg"), "the load average is not the gate");
         assert!(t.contains("Start no new agents for this"));
         // The schedules that keep that true between tickets, for the project's own folder.
@@ -1873,9 +1914,24 @@ A sandbox can refuse sysctl and top; run this with full access.\n"
     #[test]
     fn the_room_command_reads_the_floor_and_the_working_disk() {
         assert!(ROOM_OK.starts_with(
-            "fl=${YOKE_CARGO_MIN_FREE_GIB:-20}; case $fl in (''|*[!0-9]*) fl=20;; esac; "
+            "fl=${YOKE_CARGO_MIN_FREE_GIB:-}; case $fl in (''|*[!0-9]*) fl=auto;; esac; "
         ));
         assert!(ROOM_OK.contains("df -Pk .; } | awk -v floor=\"$fl\" '"));
+    }
+
+    /// As `scripts/cargo-slot.sh` refuses a build, or an agent claims one that can't start.
+    #[test]
+    fn a_big_disk_wants_a_hundredth_of_it_free_unless_the_person_set_a_floor() {
+        // 7811034400 KiB is 7449 GiB, so 74.
+        let at = |floor: &str, gib: u64| {
+            room_says_at(
+                floor,
+                &(sensors("69", &["80", "60", "60"]) + &df(gib * 1_048_576)),
+            )
+        };
+        assert_eq!(at("auto", 73), "No room: disk 73 GiB free, needs 74 GiB.\n");
+        assert_eq!(at("auto", 74), "");
+        assert_eq!(at("20", 21), "");
     }
 
     #[test]
@@ -2404,6 +2460,10 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         let log = tempfile::NamedTempFile::new().unwrap();
         let tops = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(tops.path(), "0").unwrap();
+        // `disk N`: the Mac has N GiB free.
+        let gib: u64 = broken
+            .strip_prefix("disk ")
+            .map_or(100, |n| n.parse().unwrap());
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(format!("{stubs}\n{}", pull_next()))
@@ -2414,6 +2474,8 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             .env("YOKE_ROOM_WAIT_S", "0")
             .env("TOP_N", tops.path())
             .env("BD_LOG", log.path())
+            .env("DF_KIB", (gib * 1_048_576).to_string())
+            .env_remove("YOKE_CARGO_MIN_FREE_GIB")
             .output()
             .unwrap();
         (
@@ -2492,6 +2554,39 @@ in tasks: bd dolt push --remote origin\nkitchen-ticket\n"
         assert_eq!(code, 2, "{out}");
         assert!(out.contains("/no/such/folder"), "{out}");
         assert!(!out.contains("bd "), "{out}");
+    }
+
+    #[test]
+    fn a_mac_short_of_disk_for_a_build_takes_the_first_task_that_compiles_nothing() {
+        let ready = r#"[{"id":"x-1","priority":1,"title":"Rust","labels":["size:S"]},{"id":"x-2","priority":1,"title":"Docs","labels":["disk:light"]},{"id":"x-3","priority":2,"title":"Not labelled"}]"#;
+        let (code, out) = pull(ready, "", "disk 15", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("<ticket><nova><x-2: Docs (claimed"), "{out}");
+        assert!(!out.contains("update x-1"), "{out}");
+        // With room for a build the order decides again.
+        let (_, out) = pull(ready, "", "disk 20", false, false);
+        assert!(out.contains("Claimed x-1"), "{out}");
+        // Nothing light left: it says what stops the rest, and claims none of it.
+        let (code, out) = pull(ready, "x-2", "disk 15", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("No room: disk 15 GiB free, needs 20 GiB to build, and every task left to take may build.\n"), "{out}");
+        assert!(!out.contains("Claimed"), "{out}");
+        // Too little for any task: refused before the tracker is read.
+        let (_, out) = pull(ready, "", "disk 13", false, false);
+        assert!(
+            out.starts_with("No room: disk 13 GiB free, needs 14 GiB."),
+            "{out}"
+        );
+        assert!(!out.contains("dolt pull"), "{out}");
+        // The light task is claimed under the name and in the folder the swarm set.
+        let set = Some("imac-\nHOME/my tasks\n");
+        let (code, out) = pull_with_claims(ready, "", "disk 15", false, 0, set);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("in tasks: bd --actor imac-nova update x-2 --claim"),
+            "{out}"
+        );
+        assert!(!out.contains("update x-1"), "{out}");
     }
 
     /// Another Mac's claim reaches this one only by sync, so a pull takes the tracker's latest
@@ -2882,6 +2977,19 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         clock: u32,
         failed_undos: u32,
     ) -> (i32, String) {
+        refused_on(READY, 100, row, conflicts, push, clock, failed_undos)
+    }
+
+    /// `refused` with this work order, on a Mac with `gib` GiB free.
+    fn refused_on(
+        ready: &str,
+        gib: u64,
+        row: &str,
+        conflicts: u32,
+        push: Push,
+        clock: u32,
+        failed_undos: u32,
+    ) -> (i32, String) {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("embeddeddolt/x")).unwrap();
         std::fs::write(
@@ -2895,15 +3003,16 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         let stubs = format!(
             "sysctl() {{ echo 80; }}; \
 top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, 90.0% idle'; done; }}; \
-df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'; }}; \
+df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 {kib} 84% /'; }}; \
 sleep() {{ command sleep 0.$1; }}; \
 date() {{ n=$(($(cat \"$HOME/now\") + {clock})); echo $n | tee \"$HOME/now\"; }}; \
 more() {{ echo $(($(cat \"$HOME/undone\") + 1)) > \"$HOME/undone\"; rm -f \"$HOME/claim\"; }}; \
 fits() {{ [ ! -e \"$HOME/claim\" ] || [ $(cat \"$HOME/undone\") -ge {conflicts} ]; }}; \
-bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) printf '%s' '{READY}';; 'where '*) echo \"$HOME\";; \
+bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) echo 'Order read.' >&2; printf '%s' '{ready}';; 'where '*) echo \"$HOME\";; \
 'dolt pull '*) {pulled};; 'dolt push '*) {pushed};; *--claim) : > \"$HOME/claim\";; esac; }}; \
 dolt() {{ case \"$*\" in fetch*) {fetched};; *CALL*) c=$(($(cat \"$HOME/tried\") + 1)); echo $c > \"$HOME/tried\"; [ $c -gt {failed_undos} ] && more;; sql*) printf 'assignee\\n{row}';; log*) echo 'abc123 bd: update (auto-commit) by nova [x-1]';; esac; }}; \
 kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
+            kib = gib * 1_048_576,
             pushed = match push {
                 Push::Works | Push::NoFetch => "fits",
                 Push::Refused => "return 1",
@@ -2924,6 +3033,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
             .env("HOME", home.path())
             .env("YOKE_SYNC_S", "50")
             .env("YOKE_ROOM_WAIT_S", "0")
+            .env_remove("YOKE_CARGO_MIN_FREE_GIB")
             .output()
             .unwrap();
         (
@@ -2972,6 +3082,17 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
             assert_eq!(code, 0, "{row}: {out}");
             assert!(out.contains("Claimed x-1"), "{row}: {out}");
         }
+    }
+
+    /// The second round reads the work order again, builds and all.
+    #[test]
+    fn a_mac_short_of_disk_still_takes_no_build_after_a_claim_is_undone() {
+        let ready = r#"[{"id":"x-0","priority":1,"title":"Rust"},{"id":"x-1","priority":1,"title":"Docs","labels":["disk:light"]}]"#;
+        let (code, out) = refused_on(ready, 15, "", 1, Push::Works, 0, 0);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out.matches("Order read.").count(), 2, "{out}");
+        assert!(out.ends_with("Claimed x-1\n"), "{out}");
+        assert!(!out.contains("x-0"), "{out}");
     }
 
     /// A claim in conflict that can't be undone gets no ticket, and no word that it will be sent.
