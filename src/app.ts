@@ -1,6 +1,7 @@
 // App state and the actions that change it. Components read `state` and call
 // actions; every action ends by asking for a render.
 
+import { forgetCardDrafts } from "./cardDrafts";
 import { holdForPress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
@@ -408,6 +409,7 @@ export async function removeProject(p: Project) {
   let note: string | null;
   try {
     note = await call<string | null>("remove_project", { id: p.id });
+    forgetCardDrafts(p.id);
   } catch (e) {
     showNotice((e as UiError).message);
     return;
@@ -425,6 +427,7 @@ export async function forgetMac(p: Project): Promise<boolean> {
   let note: string | null;
   try {
     note = await call<string | null>("remove_project", { id: p.id });
+    forgetCardDrafts(p.id);
   } catch (e) {
     showNotice((e as UiError).message);
     return false;
