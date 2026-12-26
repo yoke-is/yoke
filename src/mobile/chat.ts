@@ -153,7 +153,7 @@ export function createChat(deps: ChatDeps): Chat {
     const mac = "mac" in s.link ? s.link.mac : "your Mac";
     const now = Date.now();
     const lines = chatLines(s.events, now);
-    const next = nextChange(lines, now);
+    const next = nextChange(lines);
     if (next !== null) due = setTimeout(drawLines, next - now);
     const waiting = pending.filter((p) => p.project === s!.project.id);
     const rows = [

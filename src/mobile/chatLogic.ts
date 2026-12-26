@@ -19,6 +19,8 @@ export interface Line {
   cancelled?: boolean;
   /** For each agent it may not have reached, and that hasn't answered: that, in words. */
   unconfirmed?: string[];
+  /** When the next of those will have gone unanswered for 10 minutes. */
+  due?: number;
 }
 
 /** The thread as the Mac sent it, each event once: a Mac that lost its place sends its latest again. */
@@ -56,7 +58,12 @@ export function chatLines(events: unknown[], now: number): Line[] {
     }
     if (t.group_id && !repeat) groups.set(t.group_id, line);
     const doubt = deliveryDetail(thread, t, agentName(t));
-    if (line && doubt) (line.unconfirmed ??= []).push(waitState(t, now) === "slow" ? `No answer from ${agentName(t)} after 10 minutes. ${doubt}` : doubt);
+    if (line && doubt) {
+      const slow = waitState(t, now) === "slow";
+      (line.unconfirmed ??= []).push(slow ? `No answer from ${agentName(t)} after 10 minutes. ${doubt}` : doubt);
+      // Each copy of a message to several agents has the time it was sent, a little after the first's.
+      if (!slow) line.due = Math.min(line.due ?? Infinity, t.at + SLOW_MS);
+    }
     for (const r of t.replies) {
       if (isRoomConversation(r.text)) continue;
       const text = stripMarkers(r.text);
@@ -68,8 +75,8 @@ export function chatLines(events: unknown[], now: number): Line[] {
 }
 
 /** When a line of `lines` next changes with time alone, to say no answer came; null when none does. */
-export function nextChange(lines: Line[], now: number): number | null {
-  const due = lines.filter((l) => l.unconfirmed && l.at + SLOW_MS > now).map((l) => l.at + SLOW_MS);
+export function nextChange(lines: Line[]): number | null {
+  const due = lines.flatMap((l) => l.due ?? []);
   return due.length ? Math.min(...due) : null;
 }
 

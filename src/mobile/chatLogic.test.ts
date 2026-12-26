@@ -75,11 +75,20 @@ describe("a message that may not have arrived", () => {
     expect(said(events, MIN)).toEqual([["You", "All: status", [unsure("eng2"), unsure("eng3")]]]);
   });
 
+  it("counts each agent's 10 minutes from when its own copy was sent", () => {
+    const to = (id: string, name: string, at: number) => sent(id, "All: status", at, { cook: name, label: name, group_id: "g" });
+    const events = [to("m1", "eng1", 0), to("m2", "eng2", MIN), note("m1", "eng1"), note("m2", "eng2")];
+    expect(nextChange(chatLines(events, 0))).toBe(10 * MIN);
+    expect(said(events, 10 * MIN)[0][2]).toEqual([`No answer from eng1 after 10 minutes. ${unsure("eng1")}`, unsure("eng2")]);
+    expect(nextChange(chatLines(events, 10 * MIN))).toBe(11 * MIN);
+    expect(nextChange(chatLines(events, 11 * MIN))).toBeNull();
+  });
+
   it("changes with time only while one still waits for its 10 minutes", () => {
     const events = [sent("m1", "Ship it", 5), note("m1", "Concierge"), sent("m2", "Status?", 9)];
-    expect(nextChange(chatLines(events, MIN), MIN)).toBe(10 * MIN + 5);
-    expect(nextChange(chatLines(events, 11 * MIN), 11 * MIN)).toBeNull();
-    expect(nextChange(chatLines([sent("m2", "Status?", 9)], MIN), MIN)).toBeNull();
+    expect(nextChange(chatLines(events, MIN))).toBe(10 * MIN + 5);
+    expect(nextChange(chatLines(events, 11 * MIN))).toBeNull();
+    expect(nextChange(chatLines([sent("m2", "Status?", 9)], MIN))).toBeNull();
   });
 });
 
