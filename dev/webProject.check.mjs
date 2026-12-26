@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
+import { openProjectBrowser } from './projectMenu.mjs';
 import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
 
 const dist = webBuild(), proxy = await noNetwork(), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
@@ -273,8 +274,7 @@ async function creator(name, type, viewport, host, visitor) {
     await page.getByRole('button', { name: 'Log in', exact: true }).click();
     await page.locator('.vc-box [contenteditable]').first().waitFor({ timeout: 20_000 });
     if (viewport.width < 600) await page.getByRole('button', { name: 'Projects', exact: true }).click();
-    await page.locator('nav.side .project-switch').click();
-    await page.locator('.project-menu').getByText(`Orchard ${size} ${name}`).click();
+    await (await openProjectBrowser(page)).getByText(`Orchard ${size} ${name}`).click();
     const people = page.locator('.server-people');
     await people.getByText('vera@example.com').first().waitFor({ timeout: 20_000 });
     // A message arriving while an address is typed redraws the panel; the box keeps focus and text.
@@ -366,7 +366,7 @@ async function landing(name, type, viewport, host, gus) {
 
     // Create and Join from the sidebar, and back to the project.
     await openMenu();
-    await page.getByRole('button', { name: 'Add project' }).first().click();
+    await menu.getByRole('button', { name: 'New project' }).click();
     for (const word of ['Create project', 'Join project']) await page.locator('main .web-choice', { hasText: word }).waitFor();
     await fits(); await shot('11-landing-add');
     await openMenu();

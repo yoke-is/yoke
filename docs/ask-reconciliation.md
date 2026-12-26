@@ -41,8 +41,8 @@ side by side, and gets one agreed reading recorded before agents build.
   `<!-- yoke:needs-answer -->` and settle it with `<!-- yoke:resolved msg-… -->` (`src/thread.ts`).
 - **Keeping agents off a task.** The claim command agents use (`pull_next`) skips the labels in
   `PULL_SKIPS` (in `src-tauri/src/preamble.rs`), so a label is already a working
-  hold. `beads::has_ready_work`, which tells whether any agent could pick up work now, checks only
-  `retro` and `needs-you`.
+  hold. `beads::ready_work`, which lists what an agent could pick up now, has its own shorter list
+  of labels to skip.
 
 ## The design
 
@@ -77,7 +77,7 @@ contributes can be wrong in the way a guess can. Same-files overlap was consider
 
 ### Holding agents until agreed
 
-- `one-reading` joins `PULL_SKIPS` (and `has_ready_work`'s own two-label check), so no agent claims
+- `one-reading` joins `PULL_SKIPS` (and `ready_work`, through `clear_to_take`), so no agent claims
   the bead from the work order, and the Concierge's "never idle" loop skips it.
 - The Board's own list of labels that keep a task unclaimable (`NOT_CLAIMABLE` in
   `src/boardLogic.ts`, kept equal to `PULL_SKIPS` by a test) gains it too, so the Board never shows
@@ -216,7 +216,7 @@ the host ticked.
 
 1. **Concierge rule and hold label.** Preamble text for detection, the combine-or-flag choice,
    the marker above and the label, and "latest Reading: comment wins"; `one-reading` added to
-   `PULL_SKIPS`, `has_ready_work` and the Board's `NOT_CLAIMABLE`; the backlog sweep leaves it
+   `PULL_SKIPS`, `ready_work` and the Board's `NOT_CLAIMABLE`; the backlog sweep leaves it
    alone. Files: `src-tauri/preamble/v2.md`, `src-tauri/src/preamble.rs`, `src-tauri/src/beads.rs`,
    `src/boardLogic.ts`, `src-tauri/src/unblocker.rs`. Done when preamble tests assert the rule, the
    claim command, ready-work check and Board skip the label, and a sweep test leaves a labelled

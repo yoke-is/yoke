@@ -1445,10 +1445,11 @@ export const SCENES = {
     },
   },
   'project-menu': {
-    alt: 'The sidebar’s project menu, open, with Add project at the top and every project',
+    alt: 'The sidebar’s project menu, open: the current project, the two opened last, Browse all and New project',
     steps: [
       { text: 'Click the project’s name to switch to another.', at: 'nav.side button.project-switch' },
-      { text: 'Add a project here.', at: 'nav.side .project-menu .add-proj' },
+      { text: 'Find, rename or remove any project here.', at: 'nav.side .project-menu .browse' },
+      { text: 'Make a new one here.', at: 'nav.side .project-menu .add-proj' },
       { text: 'Search is up here now, or press ⌘K.', at: 'nav.side button[aria-label="Search"]' },
     ],
     run: async ({ page }) => {
@@ -1847,7 +1848,7 @@ export const SCENES = {
     alt: 'The project list with two projects shared by other people, the second just joined',
     query: 'joined=1&invite=2&signedin=1&silent=1&relay=up&update=none',
     steps: [
-      { text: 'Each project you joined is in your list, with who shared it.', at: 'nav.side .projects > li:has-text("Arcanist")' },
+      { text: 'Each project you joined is in your list. Point at one to see who shared it.', at: 'nav.side .projects > li:has-text("Arcanist")' },
       { text: 'Leave one here. The others stay.', at: 'main button:has-text("Leave project…")' },
     ],
     run: async ({ page }) => {
@@ -1868,7 +1869,7 @@ export const SCENES = {
       await page.locator('.app-bar h1', { hasText: 'Arcanist' }).waitFor();
       await page.getByRole('button', { name: 'Leave project…' }).waitFor();
       await page.locator('nav.side .project-switch').click();
-      await page.locator('nav.side .projects > li').filter({ hasText: 'Shared by' }).nth(1).waitFor();
+      await page.locator('nav.side .projects > li:has([title*="Shared by"])').nth(1).waitFor();
       return { selector: '.window', pad: 0 };
     },
   },

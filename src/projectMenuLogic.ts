@@ -35,3 +35,28 @@ export function hiddenText(h: Hidden): string {
     h.unread ? `${h.unread} new in other projects' chats` : "",
   ].filter(Boolean).join(". ");
 }
+
+/** How many projects the menu lists before Browse all: the open one and the last opened. */
+export const MENU_PROJECTS = 3;
+
+/** The ids the menu lists, in order: the open project, the ones opened last, then every other
+ *  that needs the person, which is never left behind Browse all. */
+export function menuProjectIds(projects: MenuProject[], selected: string | null, recent: string[]): string[] {
+  const here = new Set(projects.map((p) => p.id));
+  const order = [selected, ...recent, ...projects.map((p) => p.id)].filter((id): id is string => id !== null && here.has(id));
+  const shown = [...new Set(order)].slice(0, MENU_PROJECTS);
+  return [...shown, ...projects.filter((p) => p.light?.color === "red" && !shown.includes(p.id)).map((p) => p.id)];
+}
+
+/** What the projects not in `shown` hold, for Browse all to say. */
+export function unlistedAttention(projects: MenuProject[], shown: string[]): Hidden {
+  return hiddenAttention(projects.filter((p) => !shown.includes(p.id)), null);
+}
+
+const plain = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** Whether every word of `query` is in the project's name or subtitle, ignoring case and accents. */
+export function matchesProject(p: { name: string; subtitle?: string }, query: string): boolean {
+  const text = plain(`${p.name} ${p.subtitle ?? ""}`);
+  return plain(query).split(/\s+/).every((word) => text.includes(word));
+}

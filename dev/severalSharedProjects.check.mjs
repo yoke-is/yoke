@@ -26,7 +26,7 @@ try {
   const title = (name) => page.locator('.app-bar h1', { hasText: name }).waitFor();
   const shared = async () => {
     await openProjectMenu(page);
-    return page.locator('nav.side .projects > li').filter({ hasText: 'Shared by' }).locator('.name-text').allTextContents();
+    return page.locator('nav.side .projects .proj[title*="Shared by"] .name-text').allTextContents();
   };
   const open = async (name) => {
     await openProjectMenu(page);
@@ -48,7 +48,7 @@ try {
   assert.match(await link.inputValue(), /b{32}/);
   await page.locator('main').getByRole('button', { name: 'Join', exact: true }).click();
   await title('Arcanist');
-  assert.deepEqual(await shared(), ['Shared project', 'Arcanist']);
+  assert.deepEqual(await shared(), ['Arcanist', 'Shared project']);
   await shot('2-both-listed');
 
   await open('Arcanist');
@@ -84,11 +84,11 @@ try {
   await owed.locator('.project-switch .need-mark').waitFor();
   await owed.screenshot({ path: join(out, `${kind}-${tag}5-approve-owed-elsewhere.png`) });
   await openProjectMenu(owed);
-  const first = owed.locator('nav.side .projects .proj').first();
-  const why = () => first.locator('.mono').getAttribute('aria-label');
+  const other = owed.locator('nav.side .projects .proj:not([aria-current])').first();
+  const why = () => other.locator('.mono').getAttribute('aria-label');
   // A blocked agent makes the mock's project red too, so it is the reason that tells.
   assert.match(await why(), /^Status red: .*Kim Lee/);
-  await first.click();
+  await other.click();
   const cards = owed.locator('.agent-ask');
   await cards.first().getByRole('button', { name: 'Approve' }).click();
   await owed.waitForFunction(() => document.querySelectorAll('.agent-ask').length === 1);
