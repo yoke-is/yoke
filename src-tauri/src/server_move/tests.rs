@@ -1002,7 +1002,19 @@ fn bd_opens_only_after_the_account_is_gone_and_says_what_it_couldnt() {
     );
     let left = with_account(dir, ada(), gone(Ok(())), said);
     assert_eq!(left, account("Your account was deleted. bd stayed shut."));
-    assert_eq!(with_account(dir, ada(), gone(Ok(())), Vec::new), Ok(()));
+    // `delete` holds the sign-in a pass over a bd copy may be waiting for: bd is opened after it ends.
+    let order = RefCell::new(Vec::new());
+    let delete = |gone: &dyn Fn()| {
+        gone();
+        order.borrow_mut().push("delete ended");
+        Ok(())
+    };
+    let open = || {
+        order.borrow_mut().push("bd opened");
+        Vec::new()
+    };
+    assert_eq!(with_account(dir, ada(), delete, open), Ok(()));
+    assert_eq!(*order.borrow(), ["delete ended", "bd opened"]);
     // Each is kept until `settle` is done with it.
     assert_eq!(deleted(dir).unwrap().len(), 3);
 }
