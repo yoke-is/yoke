@@ -1862,8 +1862,8 @@ fn pending_tickets(status: &str, cook: &str, handed: &BTreeSet<String>) -> Resul
 
 /// The reported ids of the tickets behind `cook`'s present limit pause: those of its latest
 /// reports, back to the first that isn't a limit pause. An earlier pause it has worked since
-/// doesn't count, nor does a ticket in `handed`: that was an earlier agent's of the same name,
-/// and its replacement has it. Empty when it isn't paused on a limit now.
+/// doesn't count, nor does a ticket in `handed`: it has gone again as another, to this agent or
+/// to an earlier one's replacement. Empty when it isn't paused on a limit now.
 fn limit_stopped<'v>(
     status: &'v serde_json::Value,
     cook: &str,
@@ -1885,7 +1885,7 @@ fn limit_stopped<'v>(
         .filter(|r| r["cook"] == cook)
         .take_while(|r| r["outcome"] == "paused" && on_limit(&r["text"]))
         .filter_map(|r| r["ticket"].as_str())
-        .take_while(|id| !handed.contains(*id))
+        .filter(|id| !handed.contains(*id))
         .collect()
 }
 
@@ -3840,6 +3840,11 @@ mod tests {
         let texts = sent(&r);
         assert_eq!(texts.len(), 1, "{:?}", r.calls);
         assert!(texts[0].ends_with("\n\nand the logout"), "{}", texts[0]);
+
+        // The person asked t4 again themselves: t1, stopped before it, still goes.
+        let texts = sent(&run_with("", false, &["t4"]));
+        assert_eq!(texts.len(), 1, "{texts:?}");
+        assert!(texts[0].ends_with("\n\nfix the login"), "{}", texts[0]);
 
         // A release that fails sends nothing.
         let r = run("release", false);
