@@ -528,9 +528,10 @@ describe('projects on the server', () => {
     const store = await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
     const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, calls: [] as string[] };
+    const sockets: WebSocket[] = [];
     const bridge = createGuestBridge(store, {
       token: async () => person, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
-      socket: () => ({ send() {}, close() {} }) as unknown as WebSocket,
+      socket: () => { const socket = { send() {}, close() {} } as unknown as WebSocket; sockets.push(socket); return socket; },
       fetch: (async (url: string, init?: RequestInit) => {
         net.calls.push(`${init?.method ?? 'GET'} ${url.slice('https://yoke.is'.length)} ${init?.body ?? ''}`.trim());
         if (url === 'https://yoke.is/api/orgs/own') return net.org === 200 ? Response.json({ org: 'org_a', name: 'Alice' }) : Response.json({ error: 'org_refused' }, { status: net.org });
@@ -551,7 +552,7 @@ describe('projects on the server', () => {
         return Response.json({ seq: 1, host: 'hana', channels: [{ id: 'general', name: 'General', agents: null, people: null }], tasks: [], requests: [], leases: [], members: [], messages: [{ seq: 1, at: 1, by: 'hana', ref: 'general', data: { id: 'm1', text: 'hi' } }] });
       }) as typeof fetch,
     }, () => person, 'https://yoke.is', ['https://yoke.is']);
-    return { bridge, net, store, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
+    return { bridge, net, sockets, store, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
   }
 
   it('opens on a project of theirs with an invite waiting, and still offers the invite', async () => {
@@ -589,6 +590,45 @@ describe('projects on the server', () => {
       expect(await f.bridge.invoke('guest_view', {})).toMatchObject({ room: garden.project, name: 'Alice', access: 'viewer', admitted: true });
       expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: garden.project, name: 'Garden' }]);
       expect(await f.bridge.invoke('web_invites', {})).toMatchObject({ invites: [] });
+    } finally { f.end(); vi.useRealTimers(); }
+  }, 15_000);
+
+  it('lists a project the person was taken out of by its name until this tab leaves it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const f = await serverBridge();
+    const mine = { ...garden, admitted: true };
+    const ids = async () => (await f.bridge.invoke<{ id: string; name: string }[]>('list_projects', {})).map(p => [p.id, p.name]);
+    try {
+      f.net.list = async () => ({ projects: [mine], invites: [] });
+      await f.bridge.invoke('app_mode', {});
+      await vi.waitFor(() => expect(f.sockets).toHaveLength(1));
+      // Taken out while this Mac slept: the list says so before the project's own connection does.
+      vi.setSystemTime(Date.now() + 60_000);
+      f.net.list = async () => ({ projects: [], invites: [] });
+      expect(await ids()).toEqual([]);
+      f.sockets[0].onclose!({ code: 4003 } as CloseEvent);
+      expect(await ids()).toEqual([[garden.project, 'Garden']]);
+      await f.bridge.invoke('guest_leave', { id: garden.project });
+      expect(await ids()).toEqual([]);
+    } finally { f.end(); vi.useRealTimers(); }
+  }, 15_000);
+
+  it("doesn't list a project left since the list was asked for", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const f = await serverBridge();
+    try {
+      f.net.list = async () => ({ projects: [{ ...garden, admitted: true }], invites: [] });
+      await f.bridge.invoke('app_mode', {});
+      vi.setSystemTime(Date.now() + 60_000);
+      let late = (_: object) => {};
+      f.net.list = () => new Promise(r => { late = r; });
+      const before = f.bridge.invoke('list_projects', {});
+      await vi.waitFor(() => expect(f.net.calls.filter(c => c === 'GET /api/projects')).toHaveLength(2));
+      await f.bridge.invoke('guest_leave', { id: garden.project });
+      late({ projects: [{ ...garden, admitted: true }], invites: [] });
+      expect(await before).toEqual([]);
+      f.net.list = async () => ({ projects: [], invites: [] });
+      expect(await f.bridge.invoke('list_projects', {})).toEqual([]);
     } finally { f.end(); vi.useRealTimers(); }
   }, 15_000);
 

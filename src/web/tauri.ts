@@ -116,7 +116,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'guest_leave':
         if (!p.view().removed) await p.write('POST', '/leave', {});
         if (server === p) server = null;
-        p.stop(); mine = null;
+        p.stop(); mine = null; asking = null;
         return undefined;
       default: throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
     }
@@ -319,7 +319,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         break;
       }
       case 'list_projects': {
-        const listedNow = (await listMine(person)).projects;
+        const answered = (await listMine(person)).projects;
+        // One the person was just taken out of keeps its line until this tab leaves it: the note that says so names it.
+        const out = server?.view().removed ? server.listed : null;
+        const listedNow = out && !answered.some(p => p.project === out.project) ? [...answered, out] : answered;
         // One still on a Mac whose room key this browser holds opens through that key, as before.
         const projects = listedNow.filter(p => p.onServer !== false || !keyHere(p.project));
         const here = new Set(projects.map(p => p.project));
