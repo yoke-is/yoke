@@ -23,7 +23,7 @@ kind=$1 log=$2 session=$3; shift 3
 if [ "$kind" = codex ]; then
   log=$({
     printf '%s\n' "$HOME/.codex"
-    grep -o '"codex_home": *"[^"]*"' "$HOME/.kitchen/kitchen.json" 2>/dev/null | sed 's/^"codex_home": *"//; s/"$//'
+    grep -o '"codex_home": *"[^"]*"' "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json" 2>/dev/null | sed 's/^"codex_home": *"//; s/"$//'
     [ -z "$CODEX_HOME" ] || printf '%s\n' "$CODEX_HOME"
   } | while IFS= read -r home; do
     find "$home/sessions" -name "*-$session.jsonl" 2>/dev/null
@@ -148,7 +148,13 @@ impl Threads {
             args.push(sh_quote(id));
             args.push(sh_quote(&crate::project_tasks::utc(*at)));
         }
-        let script = format!("set -- {}\n{SCRIPT}", args.join(" "));
+        let mut script = format!("set -- {}\n{SCRIPT}", args.join(" "));
+        // This Mac's scripts run without Yoke's own `KITCHEN_` variables.
+        if project.kitchen.host == crate::store::LOCAL {
+            if let Ok(root) = std::env::var("KITCHEN_HOME") {
+                script = format!("KITCHEN_HOME={}\n{script}", sh_quote(&root));
+            }
+        }
         let out = bridge.run_script(&project.kitchen.host, &script)?;
         let fresh: Vec<Event> = (replies.into_iter().zip(out.stdout.lines()))
             .filter_map(|((id, file, at), line)| {
@@ -165,6 +171,14 @@ impl Threads {
             return Ok(());
         }
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        // Another read may have named some of them meanwhile.
+        let left = unnamed(&self.load(&project.id)?, &project.id, after);
+        let fresh: Vec<Event> = (fresh.into_iter())
+            .filter(|e| {
+                matches!(e, Event::Model { id, file, .. }
+                    if left.iter().any(|(i, f, _)| i == id && f == file))
+            })
+            .collect();
         self.append(&project.id, &fresh)?;
         Ok(())
     }
@@ -225,6 +239,9 @@ mod tests {
         for _ in 0..2 {
             // A second read finds the models noted and adds nothing.
             t.local_read_due();
+            t.poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+                .unwrap();
+            assert!(t.leads.lock().unwrap().contains_key(&p.id));
             t.poll_every_activity(&rig.bridge, &p.id, &|| false);
         }
         let events = t.load(&p.id).unwrap();
