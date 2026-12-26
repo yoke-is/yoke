@@ -613,6 +613,13 @@ impl Threads {
             storage: crate::storage::brief(b.store(), project)?,
             owner: b.asked_by_owner(project, author),
             next_task_script: b.next_task_script(&project.kitchen.host),
+            follow_up: preamble::follow_up(
+                id,
+                &helper,
+                thread == project.id,
+                context.as_deref(),
+                text,
+            ),
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);

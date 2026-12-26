@@ -2136,6 +2136,7 @@ impl KitchenBridge {
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
         scope.owner = self.asked_by_owner(project, author);
+        scope.follow_up = preamble::follow_up(id, agent, thread == project.id, context, &text);
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -3332,6 +3333,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         waiting: None,
         hand_off: false,
         owner: false,
+        follow_up: String::new(),
         next_task_script: false,
     }
 }
