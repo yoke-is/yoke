@@ -1,7 +1,8 @@
-import { SELF, runInDurableObject } from "cloudflare:test";
+import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Directory } from "../src/mail";
 import { ProjectLog } from "../src/projectLog";
+import { Room } from "../src/room";
 import { StreamView } from "../src/streamView";
 import { BASE, call, clerk, mockClerk, named, person, project, socket, type Msg } from "./projectFixture";
 
@@ -261,4 +262,52 @@ it("keeps the names of those let in before the project moved here, so a stream h
     new StreamView(new ProjectLog(state.storage, {}, host.id, () => {}), "s1")
       .messages({ level: "full", host, members: [host, { id: lee.user, name: "Robin Birch" }], project: "Launch" }, "general", Number.MAX_SAFE_INTEGER).messages.at(-1)!.data.text);
   expect(said).toBe("\uE000n12\uE001 ships today");
+});
+
+it("names those let in to a project an older relay moved here, once, so a stream hides a name they change later", async () => {
+  const p = await project({ moved: false });
+  const lee = await person("lee");
+  named.set(lee.user, { first_name: "Lee Alder" });
+  await p.join(lee, "viewer");
+  const wim = await person("wim");
+  named.set(wim.user, { first_name: "Wim Cedar" });
+  await p.join(wim, "viewer", false);
+  await p.move([]);
+  expect((await p.api(p.host, "POST", "/messages", { text: "Lee Alder ships today" })).status).toBe(201);
+  const c = await socket(p.room, p.host);
+  await c.until((m) => m.type === "live");
+  const said = async () => (await p.api(p.host, "GET", "/events")).body.events
+    .filter((e: Msg) => e.kind === "member").map((e: Msg) => [e.ref, e.data]);
+  const wake = () => runInDurableObject(p.stub, (_, state) => void new Room(state, env as never));
+  // As the older relay left it: no one let in before the move is in the log.
+  await runInDurableObject(p.stub, (_, state) => void state.storage.sql.exec("DELETE FROM events WHERE kind = 'member'"));
+  await wake();
+  // Not the one still waiting.
+  expect(await said()).toEqual([[lee.user, { role: "viewer", name: "Lee Alder" }]]);
+  // A client already up to date is told, too.
+  await c.until((m) => m.kind === "member" && m.data.name === "Lee Alder");
+  named.set(lee.user, { first_name: "Robin Birch" });
+  await p.join(lee, "viewer");
+  await wake();
+  expect(await said()).toEqual([[lee.user, { role: "viewer", name: "Lee Alder" }], [lee.user, { role: "viewer", name: "Robin Birch" }]]);
+  const host = { id: p.host.user, name: "Hollis Quent" };
+  const shown = await runInDurableObject(p.stub, (_, state) =>
+    new StreamView(new ProjectLog(state.storage, {}, host.id, () => {}), "s1")
+      .messages({ level: "full", host, members: [host, { id: lee.user, name: "Robin Birch" }], project: "Launch" }, "general", Number.MAX_SAFE_INTEGER).messages.at(-1)!.data.text);
+  expect(shown).toBe("\uE000n12\uE001 ships today");
+});
+
+it("wakes a project whose log was erased with its creator's account, and one still on a Mac, without naming anyone", async () => {
+  const erased = await project();
+  await erased.member("lee", "viewer");
+  await runInDurableObject(erased.stub, (room) => room.closeItemShares(erased.host.user));
+  const onMac = await project({ moved: false });
+  await onMac.member("ada", "viewer");
+  for (const p of [erased, onMac]) {
+    const tables = await runInDurableObject(p.stub, (_, state) => {
+      new Room(state, env as never);
+      return state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'events'").toArray();
+    });
+    expect(tables).toEqual([]);
+  }
 });

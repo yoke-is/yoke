@@ -477,6 +477,11 @@ export class ProjectLog {
     this.commit(() => this.place(id, role, name));
   }
 
+  /** The same for several people at once. */
+  members(people: { id: string; role: string; name: string }[]) {
+    this.commit(() => people.forEach((p) => this.place(p.id, p.role, p.name)));
+  }
+
   private place(id: string, role: string | null, name: string | undefined) {
     const last = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq DESC LIMIT 1", id).toArray()[0];
     const named = this.sql.exec<{ name: string }>("SELECT json_extract(data, '$.name') AS name FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL ORDER BY seq DESC LIMIT 1", id).toArray()[0];
