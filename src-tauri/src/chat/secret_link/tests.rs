@@ -69,6 +69,7 @@ fn posted(id: &str, text: &str) -> Event {
         text: text.into(),
         by_concierge: true,
         answers: None,
+        also_channel: false,
     }
 }
 

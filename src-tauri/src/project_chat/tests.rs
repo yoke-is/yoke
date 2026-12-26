@@ -2180,6 +2180,7 @@ fn what_this_mac_posted_for_an_agent_goes_when_the_host_deletes_it_on_the_server
         text: "news".into(),
         by_concierge: true,
         answers: None,
+        also_channel: false,
     };
     let events = [
         host_message(ASKED, "ask", Some("ada")),
@@ -2844,6 +2845,7 @@ fn a_reviewers_edit_of_what_was_deleted_on_the_server_never_goes_there() {
         text: text.into(),
         by_concierge: true,
         answers: None,
+        also_channel: false,
     };
     let said = [
         host_message(ASKED, "ask", Some("ada")),
@@ -2873,6 +2875,7 @@ fn said_and_edited() -> ([Event; 3], [Event; 2]) {
         text: text.into(),
         by_concierge: true,
         answers: None,
+        also_channel: false,
     };
     let said = [
         host_message(ASKED, "ask", Some("ada")),

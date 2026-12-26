@@ -14150,6 +14150,7 @@ pub(crate) mod tests {
             text: "Public update".into(),
             by_concierge: false,
             answers: None,
+            also_channel: false,
         };
         let unsure = Event::Posted {
             id: "u".into(),
@@ -14158,6 +14159,7 @@ pub(crate) mod tests {
             text: "Yoke couldn't confirm that AP got this message.".into(),
             by_concierge: false,
             answers: None,
+            also_channel: false,
         };
         let frames = h.broadcast(&[private, answer, unsure, human]);
         assert_eq!(frames.len(), 1);

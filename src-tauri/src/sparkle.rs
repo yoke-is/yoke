@@ -2744,6 +2744,7 @@ mod tests {
             text: text.into(),
             by_concierge: true,
             answers: None,
+            also_channel: false,
         };
         let answer = |file: &str, text: &str| Event::Reply {
             id: "m1".into(),

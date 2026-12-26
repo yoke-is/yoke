@@ -6168,6 +6168,7 @@ exit 5
                 text: unconfirmed_note("AD"),
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             },
         ];
         t.append(&p.id, &before).unwrap();

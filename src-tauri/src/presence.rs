@@ -2037,6 +2037,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
                 text: case.text.clone(),
                 by_concierge: true,
                 answers: None,
+                also_channel: false,
             };
             let reply = Event::Reply {
                 id: "m1".into(),
@@ -2439,6 +2440,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             text: "<!-- yoke:urgent -->\nYoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.".into(),
             by_concierge: false,
             answers: None,
+            also_channel: false,
         };
         add(s, &e);
     }
@@ -3281,6 +3283,7 @@ mod hands_feedback_tests {
                 text,
                 by_concierge: false,
                 answers: None,
+                also_channel: false,
             };
             assert!(feedback("p", &[], &post, &Names::default()).is_none());
         }

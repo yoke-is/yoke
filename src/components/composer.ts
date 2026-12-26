@@ -588,6 +588,11 @@ function showTo(b: Built) {
 /** What the box's message answers: the one chosen, else the thread it is written in. */
 const answering = (p: Project): ReplyReference | null => replyFor(p.id) ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
 
+/** The message as sent: the task it's about, if any, ahead of the words. */
+function withRef(id: string | undefined, text: string): string {
+  return id ? afterPrefix(`re: ${id}`, text) : text;
+}
+
 function choosesAlso(p: Project, on: boolean) {
   if (on) alsoChannel.set(p.id, true);
   else alsoChannel.delete(p.id);
@@ -602,11 +607,6 @@ function showAlso(b: Built, p: Project) {
   tick.checked = alsoChannel.has(p.id);
   // Until the box has moved, a tick would be for the place it is leaving.
   tick.disabled = switching;
-}
-
-/** The message as sent: the task it's about, if any, ahead of the words. */
-function withRef(id: string | undefined, text: string): string {
-  return id ? afterPrefix(`re: ${id}`, text) : text;
 }
 
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
