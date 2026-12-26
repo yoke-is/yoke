@@ -1637,6 +1637,15 @@ pub fn act(
                 if check.phase != "ready" {
                     return Ok(check);
                 }
+                // Before an engine opens for it. A Mac already added under it can start again.
+                if let Err(e) = crate::preamble::refuse_help(&target.name) {
+                    let projects = b.store().load_projects()?.unwrap_or_default();
+                    if !(projects.iter())
+                        .any(|p| p.kitchen.host == target.host && p.folder == target.folder)
+                    {
+                        return Err(BridgeError::Refused(e.to_string()));
+                    }
+                }
                 step.set("settling an earlier start");
                 settle_attempts(&b, &target)?;
                 step.set("listing the swarms on that Mac");
@@ -4944,6 +4953,43 @@ echo wrong-kitchen >> {}
         );
         let actions = std::fs::read_to_string(&log).unwrap();
         assert!(!actions.lines().any(|l| l == "open"), "{actions}");
+    }
+    #[test]
+    fn a_new_worker_mac_cant_be_named_help_and_one_already_named_it_starts_again() {
+        for name in ["help", "Help"] {
+            let (_dir, bridge, stop, mut target, log) = reuse_rig(&[true]);
+            target.name = name.into();
+            let e = act(
+                Arc::clone(&bridge),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Start,
+            )
+            .unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!("{name} is used by Yoke's Help: choose another name.")
+            );
+            let actions = std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(!actions.lines().any(|l| l == "hire"), "{actions}");
+            target.name = "helper".into();
+            act(
+                Arc::clone(&bridge),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Start,
+            )
+            .unwrap();
+            // As a Mac saved before the name was kept for Help.
+            let mut saved = bridge.store().load_projects().unwrap().unwrap();
+            saved[0].name = name.into();
+            bridge.store().save_projects(&saved).unwrap();
+            target.name = name.into();
+            assert_eq!(
+                act(bridge, stop, target, Action::Start).unwrap().phase,
+                "running"
+            );
+        }
     }
     #[test]
     fn an_engine_that_stops_before_start_is_not_reopened_without_claude() {

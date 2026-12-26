@@ -68,7 +68,7 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
-import { copyLogsModal } from "./components/copyLogs";
+import { copyLogsModal, offerCopyLogs } from "./components/copyLogs";
 import { shortClipModal } from "./components/shortClip";
 import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
@@ -208,7 +208,7 @@ function renderWindow(came?: ReadonlySet<string>) {
   // each time), which blurs it, so focus is read before anything is built.
   // What is on screen is seen before the sidebar counts it, so the row being read shows no count.
   noteInboxSeen();
-  keepingFocus(() => draw(top, came));
+  keepingFocus(() => draw(top, came), drawn?.showing !== showing());
   noteSeen(chat.threads.keys());
   composerShown();
 }
@@ -410,6 +410,7 @@ function start() {
   // The browser's web app can't reach these commands (src/web/tauri.ts), so it offers none.
   if (!browserGuest) {
     offerSupportDm(clearForSupport);
+    offerCopyLogs();
     startSupportPolling(() => signedInPerson()?.user_id ?? null);
   }
   startHandsPolling();
