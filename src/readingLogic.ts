@@ -3,6 +3,7 @@
  *  so no agent claims it. The chat draws the two asks side by side from the thread (each person's
  *  own words, never the agent's paraphrase) under the Concierge's proposed reading. */
 import { withoutImessageMark } from "./imessageLogic";
+import { MESSAGE_ID } from "./messageIdLogic";
 import type { Column } from "./boardLogic";
 import { readOnce } from "./readOnce";
 import { HOST, markerLines, resolves, type Author, type ChatEvent } from "./thread";
@@ -19,7 +20,7 @@ export interface ReadingMarker {
 }
 
 const MARKER = /^<!--\s*yoke:one-reading(?:\s+([\s\S]*?))?\s*-->$/;
-const MESSAGE = /^msg-([0-7][0-9A-HJKMNP-TV-Z]{25})$/;
+const MESSAGE = new RegExp(`^msg-(${MESSAGE_ID})$`);
 
 /** The text's marker: undefined when it has none, null when it has one Yoke can't read (a field
  *  missing or misspelt, the same message twice, or two markers). */

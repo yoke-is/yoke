@@ -26,6 +26,7 @@ use crate::arci_lists::Entry;
 use crate::beads::Bead;
 use crate::bridge::{BridgeError, Result};
 use crate::chat::{Author, Role};
+use crate::project_chat::FROM_SERVER;
 use crate::room::{Member, RoomRole};
 use crate::store::{read_json, write_json};
 
@@ -250,6 +251,22 @@ pub fn person_key(
     }
 }
 
+/// The ids of the chat messages `text` cites as `msg-<id>`, in order, each whole: one read from the
+/// project's server starts with [`FROM_SERVER`], and goes on with a UUID when it was sent from the
+/// web app.
+pub fn cited(text: &str) -> impl Iterator<Item = &str> {
+    static CITED: LazyLock<Regex> = LazyLock::new(|| {
+        let web = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+        Regex::new(&format!(
+            r"\bmsg-({FROM_SERVER}{web}|(?:{FROM_SERVER})?[0-9A-Za-z]+)"
+        ))
+        .expect("valid")
+    });
+    CITED
+        .captures_iter(text)
+        .filter_map(|c| Some(c.get(1)?.as_str()))
+}
+
 /// Who is Accountable for a bead, with the Board's precedence. A host pick ends the search but
 /// does not identify a member to notify, nor does a pick of a current name that two members have
 /// had.
@@ -267,8 +284,6 @@ pub fn person_for<'a>(
         Member(&'a Member),
         Unknown,
     }
-    static CITED: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
     let person = |name: &str, id: Option<&str>| {
         if id.is_none() && is_host(host, name) {
             return Some(Person::Host);
@@ -305,12 +320,12 @@ pub fn person_for<'a>(
     };
     let accountable = picked.or_else(|| {
         line.iter().rev().find_map(|b| {
-            let mut asked = CITED.captures_iter(&b.description);
+            let mut asked = cited(&b.description);
             // bd records the creator by name (its --actor), never by sign-in id.
             let creator = b.created_by.as_deref().and_then(|name| person(name, None));
             creator.or_else(|| {
-                asked.find_map(|m| {
-                    let by = author(&m[1])?;
+                asked.find_map(|id| {
+                    let by = author(id)?;
                     if by.role == Role::Host {
                         Some(Person::Host)
                     } else {
@@ -415,8 +430,6 @@ struct Walk<'w, 'b> {
 
 impl<'b> Walk<'_, 'b> {
     fn of(&self, t: &'b Bead, seen: &mut Vec<&'b str>, cites: &mut bool) -> DefaultPerson {
-        static CITED: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
         let at = |(name, key): Found, from| DefaultPerson { name, from, key };
         seen.push(t.id.as_str());
         let picked = (t.id != self.top).then(|| self.chosen.get(&t.id)).flatten();
@@ -454,9 +467,9 @@ impl<'b> Walk<'_, 'b> {
             return at(name, Source::Creator);
         }
         // The first cited message whose author can be Accountable.
-        for m in CITED.captures_iter(&t.description) {
+        for id in cited(&t.description) {
             *cites = true;
-            if let Some(name) = (self.asked)(&m[1]) {
+            if let Some(name) = (self.asked)(id) {
                 return at(name, Source::Message);
             }
         }
@@ -496,8 +509,6 @@ pub fn asked_lines<'a>(
     prior_names: &MemberNames,
     author: impl Fn(&str) -> Option<&'a Author>,
 ) -> Vec<String> {
-    static CITED: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
     if !matches!(asker.role, Role::Host | Role::Guest) {
         return Vec::new();
     }
@@ -526,9 +537,9 @@ pub fn asked_lines<'a>(
             continue;
         }
         seen.push(bead.id.clone());
-        let asked = CITED.captures_iter(&bead.description).find_map(|c| {
-            let by = author(&c[1]).filter(|a| matches!(a.role, Role::Host | Role::Guest))?;
-            Some((by, c[0].to_string()))
+        let asked = cited(&bead.description).find_map(|id| {
+            let by = author(id).filter(|a| matches!(a.role, Role::Host | Role::Guest))?;
+            Some((by, format!("msg-{id}")))
         });
         let (accountable, who) = match chosen.get(&bead.id) {
             Some(pick) => (
@@ -977,6 +988,42 @@ mod tests {
                 member("Dee", RoomRole::Owner, false),
             ],
         )
+    }
+
+    #[test]
+    fn a_message_read_from_the_projects_server_says_who_asked_too() {
+        let members = [member("Ana", RoomRole::Owner, true)];
+        let ana = Author::guest(&members[0].id, "Ana");
+        let host = Author {
+            name: "Dan".into(),
+            role: Role::Host,
+            ..Default::default()
+        };
+        let (none, chosen) = (MemberNames::new(), BTreeMap::new());
+        // Sent from a Mac, and from the web app.
+        for msg in ["s-01ANA", "s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f"] {
+            let bead: Bead = serde_json::from_value(serde_json::json!({
+                "id": "yoke-ex1", "title": "Export", "status": "open", "priority": 2,
+                "issue_type": "task", "description": format!("From msg-{msg}: make it a CSV."),
+            }))
+            .unwrap();
+            let author = |id: &str| (id == msg).then_some(&ana);
+            let by_id = HashMap::from([("yoke-ex1", &bead)]);
+            let beads = std::slice::from_ref(&bead);
+            assert_eq!(
+                asked_lines("task-ex1", &host, beads, &chosen, "Dan", &members, &none, author),
+                [format!(
+                    "task-ex1 was asked for by Ana in msg-{msg}; Ana is Accountable."
+                )]
+            );
+            let told = person_for(&bead, &by_id, &chosen, "Dan", &members, &none, author);
+            assert_eq!(told.map(|m| m.name.as_str()), Some("Ana"));
+            let (d, cites) = default_for(&bead, &by_id, &chosen, "Dan", &members, &none, author);
+            assert_eq!(
+                (d.name.as_str(), d.from, cites),
+                ("Ana", Source::Message, true)
+            );
+        }
     }
 
     #[test]
