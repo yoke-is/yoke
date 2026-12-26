@@ -9,7 +9,8 @@ import { isMine, type Author, type ChatEvent, type Turn } from "./thread";
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
 
-/** Page and draw one authored message at a time, while every recipient keeps its own turn. */
+/** Page and draw one authored message at a time, while every recipient keeps its own turn. `firstId`
+ *  also places what answers Yoke's note that a send may not have arrived: with that message. */
 export function groupTurns(turns: Turn[]) {
   const groups: TurnGroup[] = [];
   const byGroup = new Map<string, TurnGroup>();
@@ -24,6 +25,7 @@ export function groupTurns(turns: Turn[]) {
       if (t.group_id) byGroup.set(t.group_id, next);
       groups.push(next);
     }
+    if (t.unconfirmed) firstId.set(t.unconfirmed, (group ?? [t])[0].id);
   }
   return { groups, firstId };
 }

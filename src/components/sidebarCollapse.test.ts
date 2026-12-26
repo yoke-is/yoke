@@ -17,7 +17,6 @@ vi.mock("./inboxView", () => ({
   unreadCount: (p: string, kind: string) => inbox.counts[`${p}:${kind}`] ?? 0,
 }));
 vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => null }));
-vi.mock("./allocation", () => ({ allocationBadge: () => null, shareLabel: () => null, syncAllocation: () => {} }));
 vi.mock("../commandPalette", () => ({ commandPaletteButton: () => Object.assign(document.createElement("button"), { className: "command-launch" }) }));
 vi.mock("./accountMenu", () => ({ accountMenu: () => null }));
 
