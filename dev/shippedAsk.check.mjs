@@ -20,6 +20,15 @@ try {
   const task = () => page.evaluate(async () => (await import('/src/app.ts')).call('bead_show', { id: '01SEEDLOCAL', bead: 'yoke-7k2.9' }));
   const row = page.locator("section[aria-label='Shipped for you'] li");
   const press = (name) => row.getByRole('button', { name, exact: true }).click();
+  // A redraw replaces the row, which ends a picture being taken of it.
+  const shot = async (to, tries = 5) => {
+    try {
+      await row.screenshot(to);
+    } catch (e) {
+      if (tries < 2 || !/not attached/.test(e.message)) throw e;
+      await shot(to, tries - 1);
+    }
+  };
   const says = (words) => row.getByText(words).waitFor({ timeout: 10000 });
 
   await open('shipped');
@@ -29,7 +38,7 @@ try {
   await page.waitForTimeout(4500);
   assert.equal(await row.count(), 1);
   const counted = await badge();
-  await row.screenshot({ path: `${out}/shipped-row.png` });
+  await shot({ path: `${out}/shipped-row.png` });
   await page.locator('main.inbox').screenshot({ path: `${out}/shipped-inbox.png` });
 
   await press('Works');
@@ -50,14 +59,14 @@ try {
     await page.setViewportSize({ width, height: 860 });
     const fit = await row.evaluate((li) => ({ over: li.scrollWidth - li.clientWidth, box: li.querySelector('textarea').getBoundingClientRect().width, ask: li.querySelector('.inbox-request-text').getBoundingClientRect().width }));
     assert.ok(fit.over <= 0 && fit.box >= 100 && fit.ask >= 150, `${width}px: ${JSON.stringify(fit)}`);
-    await row.screenshot({ path: `${out}/shipped-note-${width}.png` });
+    await shot({ path: `${out}/shipped-note-${width}.png` });
   }
   await page.setViewportSize({ width: 1280, height: 860 });
   await press('Reopen the task');
   await says('Reopened with your note.');
   let t = await task();
   assert.deepEqual([t.bead.status, t.bead.close_reason, t.comments.at(-1).text], ['open', null, "Not yet, now that it's out: It stops, but the words are lost"]);
-  await row.screenshot({ path: `${out}/shipped-reopened.png` });
+  await shot({ path: `${out}/shipped-reopened.png` });
   await press('Undo');
   await says('Your ask is out. Did it work?');
   await page.waitForTimeout(4500);
