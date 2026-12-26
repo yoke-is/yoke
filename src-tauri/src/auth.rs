@@ -1368,7 +1368,7 @@ fn browser_grant(
         let open = |u: &str| open(u, relay.as_deref());
         authorize(&cfg, open, wait, &flag, done.as_deref())
     });
-    // Before the flag goes, so a tab of an older sign-in always finds one of the two.
+    // Before the flag goes, so there is no time with neither set for a tab of an older sign-in.
     if grant.is_ok() {
         *LAST_GRANT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     }
