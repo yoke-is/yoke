@@ -29,7 +29,7 @@ export { OPENING_QUESTION };
 const WIDTH = 520;
 const GAP = 8;
 /** How much taller the composer is than the line its slot holds until it arrives. */
-const COMPOSER_ROOM = 84;
+const COMPOSER_ROOM = 104;
 /** How long the opening question waits, so Esc right after the drag still sends nothing. */
 export const OPENING_GRACE_MS = 1500;
 

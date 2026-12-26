@@ -1285,7 +1285,7 @@ impl GuestRoom {
         if !may {
             return Err(match ask {
                 OwnerAsk::Steer { .. } => {
-                    "Only an Admin can steer an agent. Press Enter to send it to the Concierge."
+                    "Only an Admin can steer an agent. Press Send to send it to the Concierge."
                 }
                 OwnerAsk::Accountable { .. } => {
                     "Only an Admin or Collaborator can change who is Accountable."

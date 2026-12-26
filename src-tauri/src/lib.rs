@@ -3839,7 +3839,7 @@ fn steer_refusal(
         return Some(STEER_ONE_AGENT);
     }
     if context.is_some_and(|c| !c.trim().is_empty()) {
-        return Some("A quote can't be steered. Remove it, or press Enter to queue the message.");
+        return Some("A quote can't be steered. Remove it, or press Send to queue the message.");
     }
     None
 }

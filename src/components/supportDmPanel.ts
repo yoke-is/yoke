@@ -1,5 +1,6 @@
 // A conversation with Yoke's customer success group, beside any project: who the other person is,
 // the messages, and a box to write the next. yoke.is keeps it and can read it, which the panel says.
+import { sendKeyHint, sendsNow } from "../sendKey";
 import { MessageCircle } from "lucide";
 import { render, state } from "../app";
 import { button, h } from "../dom";
@@ -104,13 +105,13 @@ function make(key: string, prefill: string): Drawn {
   };
   d.send = button("Send", go, "btn primary support-dm-send");
   box.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (sendsNow(e)) {
       e.preventDefault();
       go();
     }
   });
   const notice = h("p", { class: "note dm-notice support-dm-notice" }, SITE_READS);
-  const form = h("div", { class: "dm-compose support-dm-compose" }, notice, box, h("div", { class: "dm-actions" }, error, d.send));
+  const form = h("div", { class: "dm-compose support-dm-compose" }, notice, box, sendKeyHint(), h("div", { class: "dm-actions" }, error, d.send));
   d.panel = sidePanel({ name: "support-dm", label: "Message to the Yoke team", kicker: "Yoke team", icon: MessageCircle, title: "", onClose: () => { closeSupport(); render(); } }, d.card, d.list, form);
   d.panel.classList.add("dm-panel", "support-dm-panel");
   return d;

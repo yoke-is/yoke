@@ -3,6 +3,7 @@
 // gets "Approved. Go ahead." sent to the agent that asked, a blocked task gets it as a comment on
 // the task with the Concierge told, as the Board's Approve does. Discuss opens a conversation with
 // the project lead inside the card, kept out of the main chat until the person takes it there.
+import { sendKeyHint, sendsNow } from "../sendKey";
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { firstLine } from "../attention";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
@@ -331,11 +332,11 @@ function startTalk(source: CardSource) {
     void sendInCard(source, box.value);
   });
   box.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    if (!sendsNow(e)) return;
     e.preventDefault();
     void sendInCard(source, box.value);
   });
-  const el = h("section", { class: "card-chat", "aria-label": "Discussion with the project lead" }, h("div", { class: "card-chat-lines" }), form, h("div", { class: "card-chat-foot" }));
+  const el = h("section", { class: "card-chat", "aria-label": "Discussion with the project lead" }, h("div", { class: "card-chat-lines" }), form, sendKeyHint(), h("div", { class: "card-chat-foot" }));
   talk = { el, box, drawn: "", sending: false, problem: "" };
   render();
   requestAnimationFrame(() => box.isConnected && box.focus({ preventScroll: true }));

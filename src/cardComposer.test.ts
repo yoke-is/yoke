@@ -15,9 +15,10 @@ import { cardComposer, type CardComposer } from "./cardComposer";
 import { chat } from "./chat";
 import type { TextBox } from "./voice/textBox";
 import { ROOM_NOTICE } from "./voice/controller";
+import { setCmdReturnSends } from "./sendKey";
 
 let card: CardComposer | null = null;
-afterEach(() => { card?.destroy(); card?.el.remove(); card = null; mic.said = ""; chat.onRoomConversation = null; localStorage.clear(); vi.restoreAllMocks(); });
+afterEach(() => { card?.destroy(); card?.el.remove(); card = null; mic.said = ""; chat.onRoomConversation = null; setCmdReturnSends(false); localStorage.clear(); vi.restoreAllMocks(); });
 
 const open = async (mode: string, draft = "", send = vi.fn(async () => {}), keep = vi.fn()) => {
   localStorage.setItem("yoke.voice.mode", mode);
@@ -64,4 +65,20 @@ it("gives back only the words still being heard when it closes: the typed ones a
   mic.said = "Then tell Ana.";
   expect(await card!.release()).toBe("Then tell Ana.");
   expect(keep).toHaveBeenLastCalledWith("Ship the memo.");
+});
+
+it.each([false, true])("uses the selected send key in a task card (command Return: %s)", async (cmd) => {
+  const { el, box, send } = await open("send", "Ship the memo.");
+  setCmdReturnSends(cmd);
+  expect(el.querySelector(".send-key-hint")).not.toBeNull();
+  const press = (mods: KeyboardEventInit = {}) => {
+    const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...mods });
+    box.dispatchEvent(key);
+    return key.defaultPrevented;
+  };
+  expect(press({ shiftKey: true })).toBe(false);
+  if (cmd) expect(press()).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+  expect(press({ metaKey: cmd })).toBe(true);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith("Ship the memo."));
 });

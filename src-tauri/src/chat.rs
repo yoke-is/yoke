@@ -1760,21 +1760,21 @@ impl Threads {
                 "With its Library items spelled out"
             };
             return Err(BridgeError::Invalid(format!(
-                "{added}, this steer is longer than one line of {} characters. Shorten it, or press Enter to queue the message.",
+                "{added}, this steer is longer than one line of {} characters. Shorten it, or press Send to queue the message.",
                 crate::agents::MAX_LINE
             )));
         }
         // A blocked agent isn't working to steer. type_line refuses a question on its screen.
         if blocked(agent) {
             return Err(BridgeError::Refused(format!(
-                "{label} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message."
+                "{label} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Send to queue the message."
             )));
         }
         let typed =
             crate::agents::type_line(bridge, to, cook, &line, crate::agents::Typing::Unseen)
                 .map_err(|e| match e {
                     BridgeError::Refused(d) => BridgeError::Refused(format!(
-                        "{d} You can also press Enter to queue the message."
+                        "{d} You can also press Send to queue the message."
                     )),
                     other => other,
                 })?;
@@ -4815,7 +4815,7 @@ mod tests {
             let e = t
                 .steer_cook(&rig.bridge, &p.id, &p, "eng1", &text)
                 .unwrap_err();
-            assert!(e.to_string().contains("press Enter to queue"), "{e}");
+            assert!(e.to_string().contains("press Send to queue"), "{e}");
             assert_eq!(
                 rig.calls().iter().filter(|c| c[0] == "type").count(),
                 before
@@ -4883,7 +4883,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 e.to_string(),
-                "With the words that say it's from an invited person, this steer is longer than one line of 500 characters. Shorten it, or press Enter to queue the message."
+                "With the words that say it's from an invited person, this steer is longer than one line of 500 characters. Shorten it, or press Send to queue the message."
             );
             assert_eq!(
                 rig.calls().iter().filter(|c| c[0] == "type").count(),

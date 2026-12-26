@@ -1,5 +1,6 @@
 // A two-person conversation in a project, beside its view: the messages, whether each of yours
 // arrived, and a box to write the next. Only the two people see it; no agent ever does.
+import { sendKeyHint, sendsNow } from "../sendKey";
 import { MessageCircle } from "lucide";
 import { render } from "../app";
 import { button, h } from "../dom";
@@ -95,12 +96,12 @@ function make(p: Project, other: string, name: string): Drawn {
   d.forget = button("Delete my copy", () => void forgetDm().then((e) => showError(d, e)), "link dm-forget");
   d.forget.title = `Delete this conversation from this Mac. ${name} keeps theirs.`;
   box.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (sendsNow(e)) {
       e.preventDefault();
       go();
     }
   });
-  const form = h("div", { class: "dm-compose" }, notice, box, h("div", { class: "dm-actions" }, d.forget, error, d.send));
+  const form = h("div", { class: "dm-compose" }, notice, box, sendKeyHint(), h("div", { class: "dm-actions" }, d.forget, error, d.send));
   d.panel = sidePanel({ name: "dm", label: `Conversation with ${name}`, kicker: "Direct message", icon: MessageCircle, title: name, onClose: closeDm }, list, form);
   d.panel.classList.add("dm-panel");
   d.title = d.panel.querySelector<HTMLElement>(".side-panel-head h3") ?? h("h3");

@@ -2,6 +2,7 @@
 // Speak, Auto-send) plus @-mention autocomplete. There is one for the whole
 // window, since it owns the microphone; each project keeps its own draft.
 
+import { sendsNow } from "../sendKey";
 import { beadLabel } from "../boardLogic";
 import { call, render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
@@ -1028,11 +1029,11 @@ function build(): Built {
         return { kind: "send", message };
       };
       if (place && !reply) throw refuse("The message this thread is under is gone. Write in the channel instead.");
-      if (place && steer) throw refuse("Steer works from the channel. Press Enter to reply here.");
+      if (place && steer) throw refuse("Steer works from the channel. Press Send to reply here.");
       if (place && isBareHelp(outgoing.message)) throw refuse("Help works from the channel. Close the thread to open it.");
       if (reply && isBareHelp(outgoing.message)) throw refuse("Remove the quote to open Help, or write a message about the quoted text.");
       // A steer is typed into the agent as one line, so it carries the words alone.
-      if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw refuse("Steer sends words only. Remove what's attached, or press Enter to queue the message.");
+      if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw refuse("Steer sends words only. Remove what's attached, or press Send to queue the message.");
       // What makes this the same send: the words with what's attached, the quote it answers
       // and the channel. In another channel it is a new message, even if the first went out after all.
       const same = JSON.stringify([outgoing.message, chosen ? encodeReply(chosen) : place, channel]);
@@ -1313,16 +1314,22 @@ function build(): Built {
       if (e.target !== text || e.isComposing) return;
       if (emoji.key(e)) return;
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
-      if (!browserGuest && e.key === "Enter" && !e.shiftKey) steerNext = e.altKey && !rows.length && !!text.value.trim();
+      const enter = e.key === "Enter" && !e.shiftKey;
+      if (!browserGuest && enter) steerNext = e.altKey && !rows.length && !!text.value.trim();
       if (rows.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
         e.stopPropagation();
         selected = stepRow(selected, e.key === "ArrowDown" ? 1 : -1, rows.length);
         markChoice();
-      } else if (rows.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
+      } else if (rows.length && (e.key === "Tab" || enter)) {
         e.preventDefault();
         e.stopPropagation();
         pick(selected);
+      } else if (enter && steerNext && !sendsNow(e)) {
+        // ⌥↩ still steers where only ⌘↩ sends.
+        e.preventDefault();
+        e.stopPropagation();
+        vc.controller.sendNow();
       } else if (e.key === "Escape") {
         // Closing the menu is all Esc does while it is open.
         if (rows.length) {
