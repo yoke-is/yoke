@@ -14,14 +14,20 @@ Stop retains prior swarm references from routing repair history for projects tha
 
 ## Swarms that share a tracker
 
-Agents take their next task with a command Yoke puts in their messages. It claims the task under the agent's name and runs `bd` in the agent's current folder. When swarms on several Macs share one tracker, or a swarm's folder holds no tracker, set either or both on the Mac the agents run on, in the plain file `~/.yoke/claims/SWARM`, named after the swarm. The first line goes before the agent's name. The second is the full path of the folder that holds the tracker:
+Agents take their next task with a command Yoke puts in their messages. It claims the task under the agent's name and runs `bd` in the agent's current folder. When swarms on several Macs share one tracker, or a swarm's folder holds no tracker, set them on the Mac the agents run on, in the plain file `~/.yoke/claims/SWARM`, named after the swarm. The first line goes before the agent's name. The second is the full path of the folder that holds the tracker. The third is this Mac's name in `mac:` labels, and the fourth is the GitHub repository a bare pull request number such as `#12` is in:
 
 ```
 imac-
 /Users/me/projects
+imac
+acme/app
 ```
 
-An agent called `wren` in that swarm then claims as `imac-wren`. Leave a line empty to keep that part as it is. The next claim reads the file, so nothing needs a restart. If the file can't be read or the folder can't be opened, no task is claimed. This changes only that command, not the scheduled checks that look for ready work.
+An agent called `wren` in that swarm then claims as `imac-wren`. With the third line set, it passes over a task whose `mac:` labels, or those of a bead above it, name only other Macs (`mac:mini`); without it those labels change nothing. Without the fourth, the repository is the GitHub origin of the agent's current folder.
+
+The command also passes over a task whose title or description says to wait for a pull request that is still open, such as "Start once PR #12 has merged", and says which one. It asks GitHub through the Mac's own `gh`. When GitHub can't be read, it says so and passes over every task that says to wait for a pull request. A Mac without `gh`, and a bare number with no repository to look it up in, hold no task back.
+
+Leave a line empty to keep that part as it is. The next claim reads the file, so nothing needs a restart. If the file can't be read or the folder can't be opened, no task is claimed. The scheduled checks that look for ready work don't use the first, second or fourth line, and count a task that waits for a pull request as ready.
 
 ## Concierge
 

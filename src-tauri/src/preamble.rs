@@ -535,22 +535,45 @@ pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigne
 pub(crate) const PULL_SKIPS: &str =
     "retro,needs-you,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled";
 
-/// The work order a cook's own pull takes from: `WORK_ORDER` without the labels in `PULL_SKIPS`.
+/// The work order a cook's own pull takes from: `WORK_ORDER` without the labels in `PULL_SKIPS`,
+/// and without a task whose `mac:` labels, or those of a bead above it, name only other Macs. This
+/// Mac's name (`mini` for `mac:mini`) is the third line of the swarm's file (`CLAIM_AS`); with none
+/// set those labels do nothing. The task's own labels are read from its row in `bd ready`, the
+/// later of the two reads.
 pub(crate) fn pull_order() -> String {
-    WORK_ORDER.replacen(
-        "--exclude-label retro,one-reading,yoke:idea",
-        &format!("--exclude-label {PULL_SKIPS}"),
-        1,
-    )
+    WORK_ORDER
+        .replacen(
+            "--exclude-label retro,one-reading,yoke:idea",
+            &format!("--exclude-label {PULL_SKIPS}"),
+            1,
+        )
+        .replacen(
+            "jq -rs '",
+            r#"jq -rs --arg mac "$(awk 'NR == 3 { print $1 }' ~/.yoke/claims/"$KITCHEN_NAME" 2>/dev/null)" '"#,
+            1,
+        )
+        .replacen(
+            ".[1] | map(select(",
+            r#"def away($n): $n > 0 and . != null and (([.labels[]? | select(startswith("mac:"))] | . != [] and index("mac:" + $mac) == null) or ($ep[.parent // ""] | away($n - 1))); .[1] | map(select(($mac == "" or (away(64) | not)) and "#,
+            1,
+        )
 }
+
+/// The pull requests a task's title or description says to wait for ("Start once PR #12 has
+/// merged", "Needs site#5 and #7"), one `repo@number` a line, from `bd show --json`; the repo as
+/// written, so empty for a bare number. A number that only comes up ("a review of #12", "after
+/// #12's review") isn't one.
+const WAITS_FOR: &str = r##""(?:(?:[\\w-]+ )?(?:(?:draft|queued|open) )?PRs? |(?:draft|queued|open) )?(?:[\\w.-]+ \\((?:PR )?)?[\\w./-]*#[0-9]+\\b(?![\u0027’]s)(?: ?\\([^()]{0,60}\\)|\\))?" as $r | [.] | flatten[0] | "\(.title // "") \(.description // "")" | gsub("\\s+"; " ") | [scan("(?i)\\b(?:after|once|when|waits? (?:for|on)|needs|depends? on|builds? on|blocked (?:by|on)) (?:both )?" + $r + "(?:(?:,? and |, ?| & )" + $r + ")*") | scan("([\\w./-]*)#([0-9]+)") | "\(.[0])@\(.[1])"] | unique[]"##;
 
 /// The name a claim goes under (`$as`) and the folder bd runs in (`$d`), as the swarm set them in
 /// `~/.yoke/claims/SWARM` on the Mac the agent runs on: a prefix for the agent's name on the first
-/// line, the tracker's folder on the second, either one empty. Swarms on several Macs can share a
+/// line, the tracker's folder on the second, this Mac's name in `mac:` labels on the third
+/// (`pull_order` reads it), and on the fourth the GitHub repo (`owner/name`) a bare pull request
+/// number is in (`$repo`), else the current folder's origin. Any may be empty. Swarms on several Macs can share a
 /// tracker, where a bare agent name doesn't say whose agent it is, and a swarm's repo may hold no
-/// tracker. A file that can't be read claims nothing. Two plain lines, not JSON, since this goes in
+/// tracker. A file that can't be read claims nothing. Plain lines, not JSON, since this goes in
 /// every lead's preamble, which has a size budget.
-const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] || { read -r p; read -r d; :; } <"$c" || exit 2; as=$p$me; "#;
+const CLAIM_AS: &str = r#"p=; d=; repo=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] || { read -r p; read -r d; read -r repo; read -r repo; :; } <"$c" || exit 2; as=$p$me; [ -n "$repo" ] || repo=$(git remote get-url origin 2>/dev/null | sed -nE 's#/*$##; s#[.]git$##; s#^(.*[/@])?github[.]com[:/]([^/]+/[^/]+)$#\2#p'); "#;
 
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
@@ -559,7 +582,16 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
 /// at once. It claims under the name and in the folder the swarm set, if any (`CLAIM_AS`).
 /// It never claims a needs-you, needs-access, very-high, one-reading, discussion,
-/// blocked or stalled task, and skips a task another agent claimed first.
+/// blocked or stalled task, or one for another Mac (`pull_order`), and skips a task another agent
+/// claimed first.
+/// It also passes over a task that says to wait for a pull request that is still open
+/// (`WAITS_FOR`), saying which. It asks GitHub, through the Mac's own `gh`, only about the ones the
+/// task it is about to claim names. A short repo name is one of the same owner's, alone or after
+/// the project's own (`site` is `acme/site` or `acme/app-site`); a number GitHub doesn't know as a
+/// pull request holds nothing. When GitHub can't be read, each task that says to wait for one is
+/// passed over, and it says so. A Mac with no `gh`, and a bare number with no repo to look it up
+/// in, hold nothing either: that would never change. A task it can't read (another bd holds the
+/// tracker) may wait for one, so then it claims nothing and exits 2.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
@@ -629,6 +661,16 @@ db=\"$b/embeddeddolt/$(jq -r '.dolt_database // empty' \"$b/metadata.json\" 2>/d
 owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r csv -q \"SELECT assignee FROM issues AS OF 'origin/main' WHERE id = '$1'\" 2>/dev/null | sed -n 2p | tr -d '\"\\r'); \
 [ -n \"$owner\" ] && [ \"$owner\" != \"$as\" ] || return 1; \
 undo \"$1\" && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
+waits() {{ command -v gh >/dev/null 2>&1 || return 1; \
+j=$(bd show \"$1\" --json) && [ -n \"$j\" ] && q=$(printf '%s' \"$j\" | jq -r '{WAITS_FOR}') || \
+{{ echo \"No task was claimed: couldn't read $1, so what it waits for isn't known. Run this again.\" >&2; exit 2; }}; \
+for p in $(printf '%s\\n' \"$q\"); do \
+r=${{p%@*}}; k=${{p##*@}}; a=; \
+case $r in */*) ;; *) [ -n \"$repo\" ] || continue; if [ -z \"$r\" ]; then r=$repo; else a=$repo-$r; r=${{repo%/*}}/$r; fi;; esac; \
+for u in \"$r\" \"$a\"; do [ -n \"$u\" ] || continue; \
+g=; [ -n \"$blind\" ] || g=$(limited gh api \"repos/$u/pulls/$k\" --jq .state 2>&1); \
+case $g in open*) echo \"$1 waits for $u#$k, which is still open, so this takes the next task.\" >&2; return 0;; closed*) break;; *'HTTP 404'*) ;; \
+*) [ -n \"$blind\" ] || echo \"Couldn't read pull requests from GitHub, so tasks that say to wait for one are passed over.\" >&2; blind=1; return 0;; esac; done; done; return 1; }}; blind=; \
 conflict() {{ tracker_sync pull >/dev/null 2>&1; case $? in 0|137|143) return 1;; esac; }}; \
 again=''; alone=''; while :; do \
 if ! sync_or_why pull; then \
@@ -636,6 +678,7 @@ if ! o=$(limited bd dolt remote list 2>/dev/null) || printf '%s\\n' \"$o\" | gre
 printf 'No task was claimed: could not pull the tracker (%s), so a task another Mac has could look free here. Run this again later; if it still fails, tell the lead.\\n' \"$why\" >&2; exit 2; fi; alone=1; fi; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
+if waits \"$id\"; then continue; fi; \
 if ! out=$(bd --actor \"$as\" update \"$id\" --claim 2>&1); then \
 j=$(bd show \"$id\" --json) || {{ printf '%s\\n' \"$out\" \"Couldn't read who has $id.\" >&2; exit 2; }}; \
 who=$(printf '%s' \"$j\" | jq -r '[.] | flatten[0].assignee // empty') || exit 2; \
@@ -2333,7 +2376,9 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
 
     /// Runs `pull_next()` as cook `nova` with stubs: `bd` answers the work order's two reads with
     /// `[]` epics and `ready`, refuses a claim on an id in `taken` as already claimed and fails one
-    /// on `broken` (`dolt`, `dolt push`, `slow`, `hint`, `hint push` and `once pull` break the tracker's
+    /// on `broken` (`locked`, `garbled` and `silent` break every `bd show`, `show` only one after a
+    /// claim; `gh` fails every read of a pull request, `nogh` has no gh, `nogit` no GitHub
+    /// repo; `dolt`, `dolt push`, `slow`, `hint`, `hint push` and `once pull` break the tracker's
     /// sync, `alone` does on a tracker with no remote, and `unlisted` on one whose remotes can't be read); `kitchen` prints each ticket (or fails when `ticket_fails`); `sysctl` and `top`
     /// report a Mac with room unless `busy`. Every bd call after the reads is printed too.
     fn pull(
@@ -2391,12 +2436,17 @@ top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
 bd() {{ here=; [ \"${{PWD##*/}}\" != 'my tasks' ] || here='in tasks: '; case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"${{here}}ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
-'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
+'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) case '{broken}' in locked) echo 'database is locked' >&2; return 1;; garbled) echo '[{{'; return;; silent) return;; show) grep -q -e --claim \"$BD_LOG\" && return 1;; esac; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) printf '%s' '{ready}' | jq -c --arg i \"$2\" 'map(select(.id == $i))';; esac; return;; esac; \
 echo \"${{here}}bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
 [ \"$1\" = dolt ] && case '{broken}' in hint|\"hint $2\") true;; *) false;; esac && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|alone|unlisted|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
 [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
+git() {{ [ '{broken}' != nogit ] && echo 'https://github.com/acme/app.git'; }}; \
+[ '{broken}' != nogh ] || command() {{ return 1; }}; \
+gh() {{ echo \"gh $*\" >> \"$BD_LOG\"; [ '{broken}' != gh ] || {{ echo 'error connecting to api.github.com' >&2; return 1; }}; \
+case $2 in repos/acme/app/pulls/12|repos/acme/app-site/pulls/5|repos/other/tool/pulls/7) echo open; echo 'hint: more words from gh' >&2;; \
+repos/acme/app/pulls/*) echo closed;; *) echo '{{\"status\":\"404\"}}gh: Not Found (HTTP 404)'; return 1;; esac; }}; \
 kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             ticket = if ticket_fails { "return 1" } else { "printf '<%s>' \"$@\"; echo" },
             hang = hang()
@@ -2670,6 +2720,138 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         );
     }
 
+    /// The id of the task claimed from one whose text is `says` (x-1) and a free one (x-2), and
+    /// all that was printed. Open pull requests are acme/app's #12, acme/app-site's #5 and
+    /// other/tool's #7; the folder's own repo is acme/app.
+    fn claimed_past(says: &str, broken: &str) -> (&'static str, String) {
+        let ready = format!(
+            r#"[{{"id":"x-1","priority":1,"title":"First","description":"{says}"}},{{"id":"x-2","priority":2,"title":"Free"}}]"#
+        );
+        let (code, out) = pull(&ready, "", broken, false, false);
+        assert_eq!(code, 0, "{out}");
+        let first = out.contains("Claimed x-1");
+        assert!(first != out.contains("Claimed x-2"), "{out}");
+        (if first { "x-1" } else { "x-2" }, out)
+    }
+
+    #[test]
+    fn a_task_that_says_to_wait_for_a_pull_request_is_passed_over_while_it_is_open() {
+        let (got, out) = claimed_past("Fix it. Start once PR #12 has merged.", "");
+        assert_eq!(got, "x-2", "{out}");
+        assert!(
+            out.contains(
+                "x-1 waits for acme/app#12, which is still open, so this takes the next task."
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("update x-1"), "{out}");
+        for says in [
+            "Wait for #3 and #12 to merge: both change it.",
+            "Builds on PR #12 (x-9, held by willow).",
+            "Needs site#5 merged first.",
+            "Needs app-site#5 merged first.",
+            "Starts after other/tool#7 lands.",
+            "Start after x-9 (PR #12) merges.",
+        ] {
+            assert_eq!(claimed_past(says, "").0, "x-2", "{says}");
+        }
+        for says in [
+            "Start once PR #13 has merged.",
+            "Found in a review of #12.",
+            "After #12\\u0027s review, someone asked.",
+            "Needs nowhere#12.",
+        ] {
+            assert_eq!(claimed_past(says, "").0, "x-1", "{says}");
+        }
+    }
+
+    #[test]
+    fn only_a_task_that_names_a_pull_request_to_wait_for_is_held_when_github_cant_be_read() {
+        let (got, out) = claimed_past("Start once PR #13 has merged. After #14 too.", "gh");
+        assert_eq!(got, "x-2", "{out}");
+        assert_eq!(
+            out.matches("Couldn't read pull requests from GitHub, so tasks that say to wait for one are passed over.").count(),
+            1,
+            "{out}"
+        );
+        // With no gh, or no GitHub repo to look a bare number up in, there is nothing to ask.
+        for broken in ["nogh", "nogit"] {
+            let (got, out) = claimed_past("Start once PR #12 has merged.", broken);
+            assert_eq!(got, "x-1", "{out}");
+            assert!(!out.contains("gh api"), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_task_that_cant_be_read_is_never_claimed() {
+        let ready = r#"[{"id":"x-1","priority":1,"title":"Start once PR #12 has merged"}]"#;
+        for broken in ["locked", "garbled", "silent"] {
+            let (code, out) = pull(ready, "", broken, false, false);
+            assert_eq!(code, 2, "{broken}: {out}");
+            assert!(
+                out.contains("No task was claimed: couldn't read x-1"),
+                "{out}"
+            );
+            assert!(
+                !out.contains("--claim") && !out.contains("<ticket>"),
+                "{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_swarm_can_set_the_repo_a_bare_pull_request_number_is_in() {
+        let ready = r#"[{"id":"x-1","priority":1,"title":"Start once #7 merges"},{"id":"x-2","priority":2,"title":"Free"}]"#;
+        let (_, out) = pull_with_claims(ready, "", "nogit", false, 0, Some("\n\n\nother/tool\n"));
+        assert!(out.contains("Claimed x-2"), "{out}");
+        let (_, out) = pull_with_claims(ready, "", "", false, 0, Some("\n\n\n"));
+        assert!(out.contains("Claimed x-1"), "{out}");
+    }
+
+    #[test]
+    fn a_task_labelled_for_another_mac_is_passed_over_only_where_this_mac_has_a_name() {
+        let ready = r#"[{"id":"x-1","priority":1,"title":"Theirs","labels":["risk:low","mac:imac"]},{"id":"x-2","priority":2,"title":"Shared","labels":["mac:imac","mac:mini"]},{"id":"x-3","priority":3,"title":"Free"}]"#;
+        for (claims, got) in [
+            (Some("\n\nmini\n"), "x-2"),
+            (Some("\n\nimac"), "x-1"),
+            (Some("\n\nmacbook\n"), "x-3"),
+            (Some("imac-\n"), "x-1"),
+            (None, "x-1"),
+        ] {
+            let (code, out) = pull_with_claims(ready, "", "", false, 0, claims);
+            assert_eq!(code, 0, "{out}");
+            assert!(
+                out.contains(&format!("Claimed {got}\n")),
+                "{claims:?} {out}"
+            );
+        }
+    }
+
+    /// The label on an epic, or on a task with child tasks, holds what is under it.
+    #[test]
+    fn a_task_under_one_labelled_for_another_mac_is_passed_over() {
+        let beads = r#"[{"id":"e","issue_type":"epic","status":"open","labels":["mac:imac"]},{"id":"e.1","status":"open","parent":"e"}]"#;
+        let ready = r#"[{"id":"e.1.1","priority":1,"title":"Under","parent":"e.1"},{"id":"x-2","priority":2,"title":"Free"}]"#;
+        let order = |mac: &str| {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join(".yoke/claims")).unwrap();
+            std::fs::write(home.path().join(".yoke/claims/s"), format!("\n\n{mac}\n")).unwrap();
+            let script = format!(
+                "bd() {{ case $1 in list) echo '{beads}';; *) echo '{ready}';; esac; }}\n{}",
+                pull_order()
+            );
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .env("HOME", home.path())
+                .env("KITCHEN_NAME", "s")
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(order("mini"), "x-2  P2  Free\n");
+        assert_eq!(order("imac"), "e.1.1  P1  Under\nx-2  P2  Free\n");
+    }
+
     /// A task held until two people agree one reading of their asks waits for them, not a cook.
     #[test]
     fn a_task_held_for_one_reading_is_skipped() {
@@ -2901,6 +3083,7 @@ date() {{ n=$(($(cat \"$HOME/now\") + {clock})); echo $n | tee \"$HOME/now\"; }}
 more() {{ echo $(($(cat \"$HOME/undone\") + 1)) > \"$HOME/undone\"; rm -f \"$HOME/claim\"; }}; \
 fits() {{ [ ! -e \"$HOME/claim\" ] || [ $(cat \"$HOME/undone\") -ge {conflicts} ]; }}; \
 bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) printf '%s' '{READY}';; 'where '*) echo \"$HOME\";; \
+'show '*) printf '%s' '{READY}' | jq -c --arg i \"$2\" 'map(select(.id == $i))';; \
 'dolt pull '*) {pulled};; 'dolt push '*) {pushed};; *--claim) : > \"$HOME/claim\";; esac; }}; \
 dolt() {{ case \"$*\" in fetch*) {fetched};; *CALL*) c=$(($(cat \"$HOME/tried\") + 1)); echo $c > \"$HOME/tried\"; [ $c -gt {failed_undos} ] && more;; sql*) printf 'assignee\\n{row}';; log*) echo 'abc123 bd: update (auto-commit) by nova [x-1]';; esac; }}; \
 kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
