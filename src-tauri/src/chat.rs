@@ -2922,13 +2922,23 @@ impl Threads {
                 }
                 // In its channel before it is in the thread, as `send_placed` does.
                 fresh.retain(|event| {
-                    let Event::Posted { id, file, .. } = event else {
+                    let Event::Posted {
+                        id, file, answers, ..
+                    } = event
+                    else {
                         return true;
                     };
                     let Some(channel) = named.get(file) else {
                         return true;
                     };
-                    match crate::channels::place(bridge.store().dir(), thread, id, channel) {
+                    let dir = bridge.store().dir();
+                    let placed = match answers {
+                        Some(to) => {
+                            crate::channels::place_answer(dir, thread, id, channel, to, &events)
+                        }
+                        None => crate::channels::place(dir, thread, id, channel),
+                    };
+                    match placed {
                         Ok(()) => true,
                         Err(error) => {
                             files.retain(|f| f != file);
@@ -6087,6 +6097,51 @@ exit 5
         assert!(
             matches!(events.last(), Some(Event::Posted { answers: Some(to), .. }) if format!("msg-{to}") == first)
         );
+    }
+
+    #[test]
+    fn a_post_that_answers_a_private_message_is_for_that_messages_readers_once_its_channel_is_open()
+    {
+        // Whether an older Yoke kept the channel, so who the message was for isn't known.
+        for (older, readers) in [(true, vec![]), (false, vec!["m1".to_string()])] {
+            let (rig, p, outbox, t) = channel_rig();
+            let dir = rig.bridge.store().dir();
+            let view = crate::channels::view(dir, &p.id).unwrap();
+            let plans = view.channels.iter().find(|c| c.name == "Plans").unwrap();
+            crate::channels::place(dir, &p.id, "OLD", &plans.id).unwrap();
+            t.append(&p.id, &[sent("OLD", now_ms())]).unwrap();
+            if older {
+                let file = dir.join(format!("channels/{}.json", p.id));
+                let mut saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+                saved.as_object_mut().unwrap().remove("private").unwrap();
+                saved.as_object_mut().unwrap().remove("settled").unwrap();
+                fs::write(&file, saved.to_string()).unwrap();
+            }
+            crate::channels::set_people(dir, &p.id, &plans.id, None, "Ana").unwrap();
+            crate::channels::place(dir, &p.id, "NEW", &plans.id).unwrap();
+            t.append(&p.id, &[sent("NEW", now_ms())]).unwrap();
+            for (marker, people) in [
+                ("answers msg-OLD", Some(readers)),
+                ("answers msg-NEW", None),
+                ("channel Plans", None),
+            ] {
+                let text = format!("<!-- yoke:{marker} -->\nBy {marker}.");
+                fs::write(outbox.join("post.md"), text).unwrap();
+                t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                    .unwrap();
+                let last = posted(&rig, &p, &t).pop().unwrap();
+                assert_eq!(last, ("Plans".to_string(), format!("By {marker}.")));
+                let events = t.load(&p.id).unwrap();
+                let view = crate::channels::view(dir, &p.id).unwrap();
+                let written = crate::channels::written(dir, &p.id).unwrap();
+                let written = written.through(&view, &events);
+                let (at, post) = events.iter().enumerate().next_back().unwrap();
+                let spell = crate::channels::private_at(&view, &written, at, post);
+                let got = spell.map(|s| s.people.to_vec());
+                assert_eq!(got, people, "{marker}, older: {older}");
+            }
+        }
     }
 
     #[test]
