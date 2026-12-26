@@ -586,7 +586,22 @@ impl Threads {
                         Some(h) if !maybe => h.state,
                         _ => Delivered::Unconfirmed,
                     };
-                    self.restore(thread, message, attempt, state, went_with)?;
+                    // Nothing said so yet of one that never went before.
+                    if never_went && state == Delivered::Unconfirmed {
+                        let label = (events.iter()).find_map(|e| match e {
+                            Event::Sent { id, label, .. } if id == message => Some(label.as_str()),
+                            _ => None,
+                        });
+                        self.unconfirmed(
+                            thread,
+                            events,
+                            message,
+                            label.unwrap_or(&agent),
+                            attempt,
+                        )?;
+                    } else {
+                        self.restore(thread, message, attempt, state, went_with)?;
+                    }
                 }
                 return Err(e);
             }

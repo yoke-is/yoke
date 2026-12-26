@@ -182,6 +182,8 @@ export interface Turn {
   sending?: boolean;
   /** Yoke quit before it sent this and couldn't send it since: no agent has it. */
   notSent?: boolean;
+  /** It was so once: the chat goes on showing it, whatever became of it since. */
+  onceNotSent?: boolean;
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -300,6 +302,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (sent) {
         sent.sending = e.state === "saved" || e.state === "sending";
         sent.notSent = e.state === "refused";
+        if (sent.notSent) sent.onceNotSent = true;
       }
       if (sent && e.lead !== undefined) {
         sent.label = e.lead;

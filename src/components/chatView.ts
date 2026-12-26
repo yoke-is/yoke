@@ -329,17 +329,18 @@ function agentMentionPill(p: Project, written: string): HTMLElement | null {
 
 /** Whether what was said inside an Inbox card stays there: all but the viewer's own message whose
  *  arrival Yoke couldn't confirm and that has no answer past the wait, which only the chat offers to
- *  ask again, or that Yoke couldn't send; it stays once asked again, until answered. One already taken to the chat is there in
- *  the message that took it. A card writes to its own project's lead, so `t.to` is the thread it is in. */
+ *  ask again, or that Yoke couldn't send; it stays once asked again, until answered. One already
+ *  taken to the chat is there in the message that took it. A card writes to its own project's lead,
+ *  so `t.to` is the thread it is in. */
 const inCardOnly = (t: Turn) => saidInCard(t)
-  && !(isMine(t, viewerIn(t.to)) && (t.notSent || t.askedByHand !== undefined || Date.now() - t.at >= SLOW_MS && t.unconfirmed !== undefined) && !t.answered && !t.cancelled
+  && !(isMine(t, viewerIn(t.to)) && (t.onceNotSent || Date.now() - t.at >= SLOW_MS && t.unconfirmed !== undefined) && !t.answered && !t.cancelled
     && !movedKeys(threadTurns(t.to).filter((x) => !x.cancelled), decodeCardChat(t.context)!.card)?.has(t.id));
 
 /** Questions asked about a selection, which stay in their Ask window: all but one the person may
  *  need to act on once the Ask window is closed (an answer waiting on them, one that couldn't be sent
  *  or no answer past the wait, which the chat offers to ask again). */
 function askWindowOnly(p: Project, now = Date.now()): Set<string> {
-  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && (t.answered || t.cancelled || !t.notSent && now - t.at < SLOW_MS)).map((t) => t.id);
+  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && (t.answered || t.cancelled || !t.onceNotSent && now - t.at < SLOW_MS)).map((t) => t.id);
   if (!asked.length) return new Set();
   const waiting = new Set(waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).map((e) => e.id));
   return new Set(asked.filter((id) => !waiting.has(id)));

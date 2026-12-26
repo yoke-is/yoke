@@ -681,7 +681,7 @@ impl Threads {
     }
 
     /// Record that nobody knows whether message `id` went, with the note saying so, once.
-    fn unconfirmed(
+    pub(super) fn unconfirmed(
         &self,
         thread: &str,
         events: &[Event],
@@ -1273,6 +1273,27 @@ printf '%s\n' "$said" | "#;
             Some(Delivered::Queued)
         );
         assert_eq!(tickets(&s.rig), 1);
+    }
+
+    #[test]
+    fn a_message_that_never_went_and_may_have_when_asked_again_says_so_once() {
+        let s = Swarm::on(LOCAL);
+        let id = saved_and_quit(&s);
+        let (t, project) = (restarted(&s.rig), &s.project.id);
+        let tomorrow = now_ms() + 25 * 3_600_000;
+        t.resume_deliveries(&s.rig.bridge, project, &HashSet::new(), tomorrow);
+        assert_eq!(
+            state(&t.load(project).unwrap(), &id),
+            Some(Delivered::Refused)
+        );
+        fs::write(s.rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
+        for _ in 0..2 {
+            t.ask_again(&s.rig.bridge, project, &id, "Ship it", None)
+                .unwrap_err();
+            let events = t.load(project).unwrap();
+            assert_eq!(state(&events, &id), Some(Delivered::Unconfirmed));
+            assert_eq!(notes(&events, "send-unconfirmed-"), 1);
+        }
     }
 
     /// The host's "Ship it", saved when Yoke quit.
