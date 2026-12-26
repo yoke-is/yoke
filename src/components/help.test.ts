@@ -291,6 +291,50 @@ describe("@help in chat", () => {
     await vi.waitFor(() => expect(m.draw().querySelectorAll(".help-ticket a")).toHaveLength(2));
   });
 
+  describe("two tickets filed within moments", () => {
+    /** The first ticket's message and a second one, each with its card. */
+    async function twoCards() {
+      const m = await withTicket();
+      m.chat.threads.set("p", [...asked, ...asked.map((e) => ({ ...e, id: "m2", at: e.at + 10 }))] as never);
+      m.draw();
+      await vi.waitFor(() => expect([...m.draw().querySelectorAll(".help-card pre")].map((x) => x.textContent)).toEqual([preview.diagnostics, preview.diagnostics]));
+      return m;
+    }
+    const reads = () => call.mock.calls.filter(([c]) => c === "help_tickets").length;
+    const pressFile = (el: Element) => [...el.querySelectorAll(".help-card button")].find((b) => b.textContent === "File" && !(b as HTMLButtonElement).disabled) as HTMLButtonElement;
+    const under = (el: Element, id: string) => el.querySelector(`.help-ticket[data-ticket="${id}"]`);
+    const SAVED = "Open your ticket. Only you see this link here. Anyone you give it to can read the ticket and answer as you.";
+
+    it("each shows its link once, as saved, though the second's read began before the first's ended", async () => {
+      const m = await twoCards();
+      const before = reads();
+      let first!: () => void, second!: () => void;
+      slow = new Promise<void>((r) => (first = r));
+      pressFile(m.draw()).click();
+      await vi.waitFor(() => expect(reads()).toBe(before + 1));
+      slow = new Promise<void>((r) => (second = r));
+      pressFile(m.draw()).click();
+      await vi.waitFor(() => expect(reads()).toBe(before + 2));
+      slow = null;
+      first();
+      await vi.waitFor(() => expect(under(m.draw(), "m1")?.textContent).toBe(SAVED));
+      second();
+      await vi.waitFor(() => expect(under(m.draw(), "m2")?.textContent).toBe(SAVED));
+      expect(under(m.draw(), "m1")!.textContent).toBe(SAVED);
+    });
+
+    it("a link whose own read failed shows once when a later read has it", async () => {
+      const m = await twoCards();
+      unreadable = true;
+      pressFile(m.draw()).click();
+      await vi.waitFor(() => expect(under(m.draw(), "m1")?.textContent).toContain("couldn't save this link"));
+      unreadable = false;
+      pressFile(m.draw()).click();
+      await vi.waitFor(() => expect(under(m.draw(), "m2")?.textContent).toBe(SAVED));
+      expect(under(m.draw(), "m1")!.textContent).toBe(SAVED);
+    });
+  });
+
   it("the link is found again though Help's line about it wasn't saved", async () => {
     await fileIt(await withTicket());
     vi.resetModules();
