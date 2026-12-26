@@ -555,7 +555,7 @@ impl Rooms {
         }
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         let (room, _, _) = self.live(project).ok_or("this project isn't shared")?;
-        let (old, me) = {
+        let me = {
             let h = room.lock().unwrap_or_else(|e| e.into_inner());
             if h.is_closed() || h.is_cut_off() {
                 return Err("this project isn't shared".into());
@@ -563,21 +563,20 @@ impl Rooms {
             if !movable(&h.room, &self.relay) {
                 return Err(NOT_MOVABLE.into());
             }
-            let me = h.me().ok_or(MOVE_OFFLINE)?.to_string();
-            (h.room.clone(), me)
+            h.me().ok_or(MOVE_OFFLINE)?.to_string()
         };
         let picked = signed_in_org()?;
         let (id, org) = relay::share_project(&self.relay, &self.token, picked.as_deref())?;
-        let mut moved = old.moved_to(&self.relay, &id, &org, &me, crate::chat::now_ms());
         // The old room's connection stops saving before the new room's record takes its file.
-        let retired = {
+        let (moved, retired) = {
             let mut live = self.live.lock().unwrap();
             let l = live.remove(project);
             if let Some(l) = &l {
                 l.stop.store(true, Ordering::Relaxed);
-                (l.room.lock().unwrap_or_else(|e| e.into_inner())).retire_for(&mut moved);
             }
-            l
+            let mut old = room.lock().unwrap_or_else(|e| e.into_inner());
+            let at = crate::chat::now_ms();
+            (old.retire_into(&self.relay, &id, &org, &me, at), l)
         };
         let h = match HostRoom::new(&self.dir, moved) {
             Ok(h) => h,

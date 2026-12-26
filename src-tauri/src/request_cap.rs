@@ -73,7 +73,6 @@ pub struct Limit {
 impl Limit {
     /// The limit on requests from people with `role`. A Viewer's, which goes only with the
     /// host's Approve, counts with Collaborators'.
-    /// The limit on people with `role` alone.
     pub fn of(&self, role: RoomRole) -> Option<u32> {
         match role {
             RoomRole::Owner => self.admins,

@@ -2012,11 +2012,18 @@ impl HostRoom {
         self.closed = true;
     }
 
-    /// `retire` as the project moves to the room `moved`, copied from this one earlier: it takes
-    /// the canvases still waiting now, so one answered since isn't offered or given back again.
-    pub(crate) fn retire_for(&mut self, moved: &mut Room) {
-        moved.asking.clone_from(&self.room.asking);
+    /// `retire`, giving the room that takes this one's place (`Room::moved_to`) as things are
+    /// now: from an earlier copy it could offer, or give back, what was answered since.
+    pub(crate) fn retire_into(
+        &mut self,
+        relay: &str,
+        room: &str,
+        org: &str,
+        host: &str,
+        at: u64,
+    ) -> Room {
         self.retire();
+        self.room.moved_to(relay, room, org, host, at)
     }
 
     /// Stop handling anything and forget the record (token and key).
@@ -15030,12 +15037,11 @@ pub(crate) mod tests {
             id: "a2".into(),
             ..h.room.asking[0].clone()
         });
-        let mut moved = (h.room).moved_to("https://new.example", "r2", "org_1", "host", 0);
         h.canvas_answered("m1", "a1", Err("no".into()), &sous)
             .1
             .unwrap_err();
         assert_eq!(places_left(d.path()), 1);
-        h.retire_for(&mut moved);
+        let moved = h.retire_into("https://new.example", "r2", "org_1", "host", 0);
         let h = HostRoom::new(d.path(), moved).unwrap();
         let waiting: Vec<_> = h.room.asking.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(waiting, ["a2"]);
