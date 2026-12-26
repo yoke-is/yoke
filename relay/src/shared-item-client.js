@@ -659,10 +659,13 @@ function showAccount(name) {
 
 const joinPath = () => main.dataset.item + '/join';
 
-const MEMBER = 'This account is already in the project. Open this item in Yoke.';
+/** `inYoke` for an item a member can open there; on an audit log's page, which only its host can open
+ *  in Yoke, the way to reply from here. */
+const toReply = inYoke => (AUDIT[ownId] ? 'Open this link again to reply.' : inYoke);
+const memberNote = () => 'This account is already in the project. ' + toReply('Open this item in Yoke.');
 
 function standingNote() {
-  return { requested: REQUESTED, waiting: WAITING, member: MEMBER }[asker.standing] ?? '';
+  return { requested: REQUESTED, waiting: WAITING, member: memberNote() }[asker.standing] ?? '';
 }
 
 /** Where this session's reader stands: `{ standing }`, null when the relay named none we know, or
@@ -746,7 +749,7 @@ async function requestToJoin() {
     const token = asker.token;
     const read = await readStanding(token);
     if (read && asker.token === token) asker.standing = read.standing;
-    return standingNote() || 'This account is already listed in the project. Open this item in Yoke.';
+    return standingNote() || 'This account is already listed in the project. ' + toReply('Open this item in Yoke.');
   }
   if (error === 'is_host') return 'This is your project. Open this item in Yoke.';
   if (error === 'requests_full') return 'This project has too many requests waiting. Ask the person who sent you this link to add you.';
@@ -940,7 +943,7 @@ async function post(key) {
       return replyNote('Log in again in the new tab to post your reply. It stays here until then.');
     }
     if (response.status === 404) return showUnavailable();
-    if (error === 'no_host_app') return retireReply('Your draft is kept here to copy. To post it, open this item in Yoke.');
+    if (error === 'no_host_app') return retireReply(AUDIT[ownId] ? undefined : 'Your draft is kept here to copy. To post it, open this item in Yoke.');
     if (error === 'bad_reply') return replyNote(TOO_LONG);
     if (error === 'viewer') return retireReply('Viewers can\'t post in this project. Your draft is kept here to copy.');
     if (error === 'not_member') return retireReply('This account isn\'t a member of the project now. Your draft is kept here to copy.');
@@ -989,7 +992,7 @@ function askToJoin(key, signedIn) {
   const choices = document.createElement('div');
   choices.className = 'choices';
   if (signedIn && standingNote()) {
-    why.textContent = asker.standing === 'member' ? MEMBER : standingNote() + ' Once you\'re in, open this item in Yoke to reply.';
+    why.textContent = asker.standing === 'member' ? memberNote() : standingNote() + ' Once you\'re in, open this ' + (AUDIT[ownId] ? 'link again' : 'item in Yoke') + ' to reply.';
   } else if (signedIn) {
     why.textContent = 'This account isn\'t a member of the project. Request to join and the owner and Admins will see it in Yoke, or ask the person who sent you this link to add you.';
     const ask = document.createElement('button');

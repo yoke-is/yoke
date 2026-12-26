@@ -349,6 +349,8 @@ try {
   await auditMember.getByRole("textbox", { name: "Reply" }).fill("Who approved this?");
   await auditMember.getByRole("button", { name: "Post", exact: true }).click();
   await posted;
+  // No host's app can take it, and a member has no audit log in Yoke to post it from.
+  await auditMember.getByText("Your draft is kept here to copy.", { exact: true }).waitFor();
   await auditMember.screenshot({ path: join(directory, "audit-log.png") });
 
   // Hide sensitive data on: a signed-in member reads the full text, everyone else the hidden copy.
@@ -405,6 +407,39 @@ try {
   await anonymous.reload();
   await anonymous.getByText(older.text).waitFor();
   assert.equal(await anonymous.getByRole("link", { name: "Open in app" }).count(), 0);
+
+  // Someone waiting to be let in, then let in while the page is open: an audit page sends them back to
+  // its link, as Yoke shows the log to its host alone; a message page sends them to Yoke.
+  const requested = "Requested: the owner and Admins will see it in Yoke.";
+  for (const [name, item, waiting, member] of [
+    ["audit", auditItem, "Once you're in, open this link again to reply.", "Open this link again to reply."],
+    ["message", privateItem, "Once you're in, open this item in Yoke to reply.", "Open this item in Yoke."],
+  ]) {
+    const share = await makeShare(root, "anyone", item);
+    const page = await (await browserAs(browser, browserVisitor)).newPage();
+    const load = async () => {
+      await page.goto("about:blank");
+      await page.goto(share.url.href);
+      await pressPost(page, "Mine too");
+      const read = page.waitForResponse((response) => response.url().endsWith("/join"));
+      await signIn(page, "Log in");
+      await read;
+      return pressPost(page, "Mine too");
+    };
+    await (await load()).getByText(`${requested} ${waiting}`, { exact: true }).waitFor();
+    await page.screenshot({ path: join(directory, `${name}-requested.png`) });
+    // As if they hadn't asked, and were let in after the page read that.
+    let standing = "none";
+    await page.route("**/join", (route) => route.fulfill(route.request().method() === "POST"
+      ? { status: 409, contentType: "application/json", body: '{"error":"already_member"}' }
+      : { contentType: "application/json", body: JSON.stringify({ status: standing }) }));
+    const prompt = await load();
+    standing = "member";
+    await prompt.getByRole("button", { name: "Request to join" }).click();
+    await prompt.getByText(`This account is already in the project. ${member}`, { exact: true }).waitFor();
+    await page.screenshot({ path: join(directory, `${name}-let-in.png`) });
+    await page.close();
+  }
 
   await request(publicShare.path, 204, { method: "DELETE", token: host });
   await request(publicShare.path, 404);
