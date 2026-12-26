@@ -576,6 +576,8 @@ impl Server {
                     .collect();
                 match self.follow.set(&self.dir, &projects, &ids, to, &agents) {
                     Ok(()) => {
+                        let followed = &self.follow.projects;
+                        self.work.unfollowed(&|p| followed.contains_key(p));
                         self.refollow = true;
                         self.follow_told = true;
                         reply(Message::ok(id, json!({"projects": self.follow.projects})))
@@ -601,7 +603,11 @@ impl Server {
                         params.clone(),
                     ))
                     .map_err(|_| "agent.start sends name, project, folder and prompt".to_string())
-                    .and_then(|s| s.check());
+                    .and_then(|s| {
+                        s.check()?;
+                        // Not in `check`, which an agent already running under it wakes through.
+                        crate::preamble::refuse_help(&s.name).map_err(|e| e.to_string())
+                    });
                     if let Err(e) = start {
                         return reply(Message::error(id, &e));
                     }

@@ -72,7 +72,7 @@ describe("startPolling", () => {
       const { chat, startPolling } = await import("./chat");
       const joined = (channels: object | null) => ({ room: "g", member: "m1", name: "Sam", admitted: true, outbox: [], channels });
       state.projects = [{ id: "g", name: "Yoke", path: "" }];
-      state.joined = joined(null);
+      state.joined = [joined(null)];
       chat.threads.set("g", []);
       const channels = { channels: [], placed: { secret: "c-plans" }, names: {} };
       let landed = false;
@@ -83,7 +83,7 @@ describe("startPolling", () => {
         return { events: [{ type: "sent", id: "secret", at: 1, to: "g", label: "AD", text: "Hi" }], errors: [], agent_requests: [], cursor: null, full: true };
       }) as never);
       const drawn: unknown[] = [];
-      vi.mocked(app.render).mockImplementation((() => void (chat.threads.get("g")?.length && drawn.push((state.joined as { channels: unknown }).channels))) as never);
+      vi.mocked(app.render).mockImplementation((() => void (chat.threads.get("g")?.length && drawn.push((state.joined as { channels: unknown }[])[0].channels))) as never);
       startPolling();
       await vi.advanceTimersByTimeAsync(16_000);
       expect(drawn[0]).toEqual(channels);
@@ -117,6 +117,93 @@ describe("startPolling", () => {
       expect(calls).toContain("chat_poll");
       expect(chat.pollError.get("m9")).toBe("refused");
     } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a project the web app can only name", () => {
+  it("is never read, even while it is on screen", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    const app = await import("./app");
+    const was = { ...app.state };
+    try {
+      const { ensureBeadIds, loadThreads, startPolling } = await import("./chat");
+      const listed = [{ id: "mac", on_mac: true }, { id: "srv" }];
+      Object.assign(app.state, { projects: listed, selected: "mac" });
+      const asked: unknown[] = [];
+      vi.mocked(app.call).mockImplementation(((_: string, args?: { id?: string }) => { asked.push(args?.id); return Promise.resolve([]); }) as never);
+      startPolling();
+      ensureBeadIds("mac");
+      await loadThreads(listed as never);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(asked).toContain("srv");
+      expect(asked).not.toContain("mac");
+    } finally {
+      vi.useRealTimers();
+      for (const k of Object.keys(app.state)) delete (app.state as unknown as Record<string, unknown>)[k];
+      Object.assign(app.state, was);
+    }
+  });
+});
+
+describe("still asking", () => {
+  it("draws once the first reply poll says nothing is asked about, though nothing else changed", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    try {
+      const app = await import("./app");
+      const { chat, startPolling } = await import("./chat");
+      (app.state as { projects: unknown[] }).projects = [{ id: "sa" }];
+      chat.threads.set("sa", [{ type: "sent", id: "m1", at: Date.now(), text: "hi", to: "sa", label: "Concierge" }]);
+      vi.mocked(app.call).mockImplementation(((cmd: string) =>
+        cmd !== "chat_poll" ? new Promise(() => {}) : Promise.resolve({ events: null, errors: [], cursor: null, full: false, still_asking: [], at_prompt: [] })) as never);
+      vi.mocked(app.render).mockClear();
+      startPolling();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(chat.stillAsking.has("sa")).toBe(true);
+      const drawn = vi.mocked(app.render).mock.calls.length;
+      expect(drawn).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(app.render).toHaveBeenCalledTimes(drawn);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps what each reply poll names, draws a change, and counts nothing as asked about when a poll fails", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    try {
+      const app = await import("./app");
+      const { chat, startPolling } = await import("./chat");
+      (app.state as { projects: unknown[] }).projects = [{ id: "sa" }];
+      const events = [{ type: "sent" as const, id: "m1", at: Date.now(), text: "hi", to: "sa", label: "Concierge" }];
+      chat.threads.set("sa", events);
+      let asking: string[] | null = ["m1"];
+      vi.mocked(app.call).mockImplementation(((cmd: string) =>
+        cmd !== "chat_poll" ? new Promise(() => {}) : asking ? Promise.resolve({ events, errors: [], cursor: null, full: true, still_asking: asking, at_prompt: asking }) : Promise.reject(new Error("no"))) as never);
+      startPolling();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect([...chat.stillAsking.get("sa")!]).toEqual(["m1"]);
+      expect([...chat.atPrompt.get("sa")!]).toEqual(["m1"]);
+      vi.mocked(app.render).mockClear();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(app.render).not.toHaveBeenCalled();
+      asking = [];
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(chat.stillAsking.get("sa")!.size).toBe(0);
+      expect(app.render).toHaveBeenCalled();
+      asking = ["m1"];
+      await vi.advanceTimersByTimeAsync(4_000);
+      asking = null;
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(chat.stillAsking.get("sa")!.size).toBe(0);
+      expect(chat.atPrompt.has("sa")).toBe(false);
+    } finally {
+      vi.clearAllTimers();
       vi.useRealTimers();
     }
   });
@@ -420,7 +507,7 @@ describe("sendMessage", () => {
     const channels = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {}, names: {} };
     const joined = { room: fanHome.id, member: "user_sam", name: "Sam", access: "collaborator", admitted: true, outbox: [], host: { name: "Dan" }, channels };
     const before = (app.state as { joined?: unknown }).joined;
-    Object.assign(app.state, { joined });
+    Object.assign(app.state, { joined: [joined] });
     const typed = (text: string, context?: string) => sendMessage(p, text, context, true, text, [], true);
     try {
       expect(composerAgent(p)).toBeUndefined();
@@ -445,6 +532,15 @@ describe("sendMessage", () => {
       await typed("Go on.", quote("reply|q1|q1.md"));
       await typed("Go on.", quote("message|q1"));
       expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon"]);
+      // Under a message to the channel's second agent, before it has answered, it stays with that one.
+      const both = ["dragon", "otter"];
+      const held = { ...channels, channels: [channels.channels[0], { ...channels.channels[1], agents: both }] };
+      Object.assign(app.state, { status: new Map([[fanHome.id, { agents: both.map((name) => ({ name, role: "eng" })) }]]), joined: [{ ...joined, channels: held }] });
+      chat.threads.set(fanHome.id, [{ type: "sent", id: "q1", at: 1, text: "Plan?", to: fanHome.id, label: "Otter", cook: "otter" }]);
+      calls.length = 0;
+      await typed("Go on.", quote("message|q1"));
+      await sendMessage(p, "Go on.", quote("message|q1"), true, "Go on.", [], true, undefined, true);
+      expect(calls.map(({ cook }) => cook ?? null)).toEqual(["dragon", "otter"]);
     } finally {
       choose(fanHome.id, "general");
       chat.threads.delete(fanHome.id);
@@ -567,7 +663,7 @@ describe("sendMessage", () => {
     state.projects.push(room);
     state.status.set(room.id, { agents: [{ name: "room-agent", role: "eng" }] });
     const joined = { room: room.id, member: "guest", name: "Sam", access: "collaborator" };
-    Object.assign(state, { joined });
+    Object.assign(state, { joined: [joined] });
     const sent: { id: string; to: string; cook?: string; groupId?: string }[] = [];
     app.call.mockImplementation(async (cmd: string, args) => {
       if (cmd === "chat_send") sent.push(args);
@@ -583,7 +679,7 @@ describe("sendMessage", () => {
         [room.id, room.id, "room-agent", false],
       ]);
     } finally {
-      Object.assign(state, { joined: null });
+      Object.assign(state, { joined: [] });
       app.call.mockReset();
     }
   });
@@ -742,7 +838,7 @@ describe("a message to an Owner's own agent", () => {
     m.chat.sendError.clear();
     m.chat.threads.delete("op");
     const sent: unknown[] = [];
-    Object.assign(app.state, { role, joined: null, projects: [p], status: new Map([["op", { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] }]]) });
+    Object.assign(app.state, { role, joined: [], projects: [p], status: new Map([["op", { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] }]]) });
     app.call.mockReset();
     app.call.mockImplementation(async (cmd: string, a?: Record<string, unknown>) => {
       if (cmd === "owner_agent_ask") {
@@ -775,6 +871,24 @@ describe("a message to an Owner's own agent", () => {
     for (const text of ["@finch check the page", "thanks @finch"]) await guest.sendMessage(p as never, text);
     expect(guest.sent).toEqual([["owner", "m-dana", "finch", "@finch check the page"], ["project", null, "thanks @finch"]]);
     await done();
+  });
+
+  it("shows in the project it was sent from, leaving this Mac's other joined projects as they were", async () => {
+    const { sendMessage } = await setUp("guest");
+    const other = { room: "first", member: "m-sam", outbox: [] };
+    const waiting = { id: "o1", at: 1, text: "@finch check the page", agent: { member: "m-dana", name: "finch" }, ack: null };
+    const before = (app.state as { joined?: unknown }).joined;
+    Object.assign(app.state, { joined: [other, { room: "op", member: "m-kim", outbox: [] }] });
+    const send = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, a?: Record<string, unknown>) => (cmd === "guest_view" ? (a?.id === "op" ? { room: "op", member: "m-kim", outbox: [waiting] } : null) : send(cmd, a)));
+    try {
+      expect(await sendMessage(p as never, "@finch check the page")).toBe(true);
+      expect(app.call).toHaveBeenCalledWith("owner_agent_ask", { id: "op", member: "m-dana", agent: "finch", text: "@finch check the page" });
+      expect((app.state as { joined?: unknown }).joined).toEqual([other, { room: "op", member: "m-kim", outbox: [waiting] }]);
+    } finally {
+      Object.assign(app.state, { joined: before });
+      await done();
+    }
   });
 
   it("says who it goes to while it's written, and no one when it would be refused", async () => {

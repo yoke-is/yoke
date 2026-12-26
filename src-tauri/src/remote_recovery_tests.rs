@@ -208,7 +208,7 @@ fn stop_does_not_create_attention_rows() {
     fs::write(rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
     let t = Threads::new(rig.bridge.store().dir());
     assert!(t.send(&rig.bridge, &p.id, &p, "continue").is_err());
-    assert!(t.load(&p.id).unwrap().is_empty());
+    assert!(crate::chat::shown(&t.load(&p.id).unwrap()).is_empty());
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn repeated_recovery_failure_does_not_duplicate_attention() {
     for _ in 0..2 {
         assert!(t.send(&rig.bridge, &p.id, &p, "continue").is_err());
     }
-    assert_eq!(t.load(&p.id).unwrap().len(), 1);
+    assert_eq!(crate::chat::shown(&t.load(&p.id).unwrap()).len(), 1);
 }
 
 #[test]

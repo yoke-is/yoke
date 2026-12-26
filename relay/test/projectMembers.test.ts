@@ -1,6 +1,8 @@
 import { SELF, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Directory } from "../src/mail";
+import { ProjectLog } from "../src/projectLog";
+import { StreamView } from "../src/streamView";
 import { BASE, call, clerk, mockClerk, named, person, project, socket, type Msg } from "./projectFixture";
 
 beforeEach(mockClerk);
@@ -183,4 +185,80 @@ it("says a log erased with its creator's account apart from one the caller isn't
   expect(await live.api(outsider, "GET", "/events")).toEqual({ status: 403, body: { error: "not_member" } });
   expect((await live.rooms("DELETE", "?erase=project")).status).toBe(204);
   expect(await live.api(live.host, "GET", "/events")).toEqual({ status: 404, body: { error: "no_room" } });
+});
+
+it("keeps in the log each name someone redeems an invite under, at the role they already have", async () => {
+  const p = await project();
+  const lee = await person("lee");
+  const names = async () => (await p.api(p.host, "GET", "/events")).body.events
+    .filter((e: Msg) => e.kind === "member" && e.ref === lee.user).map((e: Msg) => [e.data.role, e.data.name]);
+  const redeem = async (first_name: string) => {
+    named.set(lee.user, { first_name });
+    await p.join(lee, "collaborator");
+  };
+  await redeem("Lee Alder");
+  await redeem("Lee Birch");
+  // Neither name nor role moved: nothing new to keep.
+  await redeem("Lee Birch");
+  await redeem("Lee Cedar");
+  expect(await names()).toEqual([["collaborator", "Lee Alder"], ["collaborator", "Lee Birch"], ["collaborator", "Lee Cedar"]]);
+});
+
+it("keeps no name of someone still waiting for Admit until they are let in", async () => {
+  const p = await project();
+  const lee = await person("lee");
+  const names = async () => (await p.api(p.host, "GET", "/events")).body.events
+    .filter((e: Msg) => e.kind === "member" && e.ref === lee.user).map((e: Msg) => [e.data.role, e.data.name]);
+  named.set(lee.user, { first_name: "Lee Alder" });
+  await p.join(lee, "collaborator", false);
+  named.set(lee.user, { first_name: "Lee Birch" });
+  await p.join(lee, "collaborator", false);
+  expect(await names()).toEqual([]);
+  expect((await p.rooms("POST", `/members/${lee.user}/admit`)).status).toBe(204);
+  expect(await names()).toEqual([["collaborator", "Lee Birch"]]);
+});
+
+it("tells no one the new name of a member who waits for Admit again, until they are let in", async () => {
+  const p = await project();
+  const ada = await p.member("ada", "viewer");
+  const lee = await person("lee");
+  named.set(lee.user, { first_name: "Lee Alder" });
+  await p.join(lee, "viewer");
+  named.set(lee.user, { first_name: "Lee Birch" });
+  await p.join(lee, "collaborator", false);
+  expect((await p.api(lee, "GET", "/events")).status).toBe(403);
+  const said = async () => (await p.api(ada, "GET", "/events")).body.events
+    .filter((e: Msg) => e.kind === "member" && e.ref === lee.user).map((e: Msg) => e.data);
+  expect(await said()).toEqual([{ role: "viewer", name: "Lee Alder" }, { role: null }]);
+  expect((await p.rooms("POST", `/members/${lee.user}/admit`)).status).toBe(204);
+  expect((await said()).at(-1)).toEqual({ role: "collaborator", name: "Lee Birch" });
+});
+
+it("keeps the names of those let in before the project moved here, so a stream hides one they change later", async () => {
+  const p = await project({ moved: false });
+  const lee = await person("lee");
+  named.set(lee.user, { first_name: "Lee Alder" });
+  await p.join(lee, "viewer");
+  const wim = await person("wim");
+  named.set(wim.user, { first_name: "Wim Cedar" });
+  await p.join(wim, "viewer", false);
+  const c = await socket(p.room, p.host);
+  await c.until((m) => m.type === "live");
+  await p.move([]);
+  expect((await p.api(p.host, "POST", "/messages", { text: "Lee Alder ships today" })).status).toBe(201);
+  named.set(lee.user, { first_name: "Robin Birch" });
+  await p.join(lee, "viewer");
+  const { events } = (await p.api(p.host, "GET", "/events")).body;
+  // Not the one still waiting.
+  expect(events.filter((e: Msg) => e.kind === "member").map((e: Msg) => [e.ref, e.data])).toEqual([
+    [lee.user, { role: "viewer", name: "Lee Alder" }],
+    [lee.user, { role: "viewer", name: "Robin Birch" }],
+  ]);
+  await c.until((m) => m.kind === "member" && m.data.name === "Robin Birch");
+  expect(c.got.filter((m) => m.type === "event").map((m) => m.seq)).toEqual(events.map((e: Msg) => e.seq));
+  const host = { id: p.host.user, name: "Hollis Quent" };
+  const said = await runInDurableObject(p.stub, (_, state) =>
+    new StreamView(new ProjectLog(state.storage, {}, host.id, () => {}), "s1")
+      .messages({ level: "full", host, members: [host, { id: lee.user, name: "Robin Birch" }], project: "Launch" }, "general", Number.MAX_SAFE_INTEGER).messages.at(-1)!.data.text);
+  expect(said).toBe("\uE000n12\uE001 ships today");
 });

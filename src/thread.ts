@@ -7,6 +7,7 @@ import { beadReferences, referenceTokens } from "./beadReferenceLogic";
 import { conciergeName } from "./agentLogic";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import type { AgentChat } from "./agentChatLogic";
+import { quotesImessage, withoutImessageMark } from "./imessageLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
@@ -46,9 +47,18 @@ function isRoutine(e: ChatEvent): boolean {
   return is;
 }
 
-/** `events` without the agents' routine records, which the chat, the questions in it and the Inbox
- *  say nothing of, and where each one left stands in `events`. A record that another event names
- *  stays. Asked of its own answer, it gives the same array back. */
+/** The message `e` says may not have arrived, when it is Yoke's note of that, stored as a post
+ *  (`unconfirmed_file` in src-tauri/src/chat.rs). It is a detail of that message, not a post. */
+export const unconfirmedSend = (e: ChatEvent): string | undefined =>
+  e.type === "posted" ? /^send-unconfirmed-(.+)\.md$/.exec(e.file)?.[1] : undefined;
+
+/** For each array `talkIn` gave, the notes it left out by the message each is about. */
+const unconfirmed = new WeakMap<ChatEvent[], ReadonlyMap<string, string>>();
+
+/** `events` without the agents' routine records and Yoke's notes that a message may not have
+ *  arrived, which the chat, the questions in it and the Inbox say nothing of, and where each one
+ *  left stands in `events`. A record that another event names stays. Asked of its own answer, it
+ *  gives the same array back. */
 export function talkIn(events: ChatEvent[]): { talk: ChatEvent[]; at: readonly number[] } {
   return kept(events, "talkIn", () => {
     const named = new Set<string>();
@@ -58,10 +68,15 @@ export function talkIn(events: ChatEvent[]): { talk: ChatEvent[]; at: readonly n
       if (e.type === "agent_chat" && e.reply_to) named.add(e.reply_to);
     }
     const at: number[] = [];
+    const notes = new Map<string, string>();
     events.forEach((e, i) => {
-      if (!isRoutine(e) || named.has(e.id)) at.push(i);
+      const about = unconfirmedSend(e);
+      if (about !== undefined) notes.set(about, e.id);
+      else if (!isRoutine(e) || named.has(e.id)) at.push(i);
     });
-    return { talk: at.length === events.length ? events : at.map((i) => events[i]), at };
+    const talk = at.length === events.length ? events : at.map((i) => events[i]);
+    if (notes.size) unconfirmed.set(talk, notes);
+    return { talk, at };
   });
 }
 
@@ -79,7 +94,7 @@ export type ChatEvent =
   | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string; group_id?: string; unwatched?: boolean }
   | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string; from?: string }
   /** A message the Concierge posted unasked, from its outbox. */
-  | { type: "posted"; id: string; at: number; file: string; text: string }
+  | { type: "posted"; id: string; at: number; file: string; text: string; /** The message it answers, by id. */ answers?: string }
   /** A line of an @-bot exchange over Plow: the message ("me"), a reply ("bot"), or a status "note". */
   | { type: "bot"; id: string; at: number; alias: string; role: "me" | "bot" | "note"; from: string; text: string; author?: Author }
   /** The host typed `text` into `cook`'s live session mid-task instead of queueing it; no answer is
@@ -96,8 +111,9 @@ export type ChatEvent =
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it.
    *  With a `retry` of `FROM_LIST`, nobody asked: only its ticket changed. */
   | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
-  /** What came of sending message `id`, saved before it was sent; the latest one holds. */
-  | { type: "delivery"; id: string; at: number; attempt: number; state: "queued" | "unconfirmed" | "refused"; ticket?: string };
+  /** How far sending message `id` has got, which was saved before anything was sent; the latest one
+   *  holds. `lead`: the agent it was for had left, so the project's lead, so labelled, has it. */
+  | { type: "delivery"; id: string; at: number; attempt: number; state: "saved" | "sending" | "queued" | "unconfirmed" | "refused"; ticket?: string; lead?: string };
 
 /** Who reacted: a person, as any author, or an agent by its roster name. */
 export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
@@ -143,9 +159,13 @@ export interface Turn {
   cook?: string;
   /** The selection's context block, for a message sent from a drag. */
   context?: string;
+  /** It quotes the host's iMessage or an answer to one, so only they see it; `text` is without its mark. */
+  quotesImessage?: true;
   author: Author;
   /** The Concierge posted it unasked: `text` is empty and its one reply is the message. */
   posted?: boolean;
+  /** The message a posted one answers, by id. */
+  answers?: string;
   /** Cancelled by the human before an answer came. */
   cancelled?: boolean;
   /** Cancelled because the host deleted it; a message to several agents shows until each send is. */
@@ -159,6 +179,14 @@ export interface Turn {
   askedAgain?: { at: number; resent: boolean; retry?: number };
   /** When a person last asked again for its answer. */
   askedByHand?: number;
+  /** The id of Yoke's note that this send may not have arrived. */
+  unconfirmed?: string;
+  /** It is saved, and Yoke is still sending it: no agent is known to have it. */
+  sending?: boolean;
+  /** Yoke quit before it sent this and couldn't send it since: no agent has it. */
+  notSent?: boolean;
+  /** It was so once: the chat goes on showing it, whatever became of it since. */
+  onceNotSent?: boolean;
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -190,7 +218,7 @@ export function authorPlace(a: Author): string {
  */
 export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: string; cook?: string }, viewer: Author, now: number, answerless: (t: Turn) => boolean = () => false): Turn | null {
   if (mine.to === undefined) return null;
-  const sameAgent = (t: Turn) => !t.bot && !t.posted && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
+  const sameAgent = (t: Turn) => !t.bot && !t.posted && !t.notSent && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
   const before = all.filter((t) => t.id !== mine.id && t.at <= mine.at && sameAgent(t));
   return before.find((t, i) =>
     !t.answered && !t.cancelled && !t.handedOff && (t.foundAt ?? 0) <= mine.at && !isMine(t, viewer) && now - Math.max(t.at, t.foundAt ?? 0) < SLOW_MS
@@ -221,6 +249,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   const gone = goneFrom(events);
   const byId = new Map<string, Turn>();
   const posts = new Map<string, Turn>();
+  const notes = unconfirmed.get(events);
   const part = <T extends ReplyPart | Turn>(e: ChatEvent, r: T): T => {
     behind.set(r, e);
     return r;
@@ -228,6 +257,12 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   for (const e of events) {
     if (e.type === "sent") {
       const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: e.author?.role === "notice", author: e.author ?? HOST };
+      if (t.author.role === "host" && quotesImessage(e.text)) {
+        t.text = readOnce(e, e.text, "unmarked", withoutImessageMark);
+        t.quotesImessage = true;
+      }
+      const note = notes?.get(e.id);
+      if (note !== undefined) t.unconfirmed = note;
       if (e.context) t.context = e.context;
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
@@ -249,6 +284,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       const target = edit && posts.get(edit.of);
       if (edit && target && applyEdit(target.replies[0], e, edit.words)) continue;
       const t: Turn = { id: e.id, at: e.at, text: "", to: "", label: "", replies: [part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: true })], answered: true, posted: true, author: HOST };
+      if (e.answers) t.answers = e.answers;
       if (!posts.has(e.id)) posts.set(e.id, t);
       out.push(t);
     }
@@ -264,6 +300,19 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       const asked = byId.get(e.id);
       if (asked && !e.retry) asked.askedByHand = Math.max(e.at, asked.askedByHand ?? 0);
       if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}) };
+      continue;
+    }
+    if (e.type === "delivery") {
+      const sent = byId.get(e.id);
+      if (sent) {
+        sent.sending = e.state === "saved" || e.state === "sending";
+        sent.notSent = e.state === "refused";
+        if (sent.notSent) sent.onceNotSent = true;
+      }
+      if (sent && e.lead !== undefined) {
+        sent.label = e.lead;
+        delete sent.cook;
+      }
       continue;
     }
     if (e.type === "cancelled") {
@@ -365,13 +414,13 @@ export function waitingSince(t: Turn): number {
 }
 
 /** Whether Yoke still looks for `t`'s answer: for a day after it was sent or a person last asked. */
-const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
+export const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
 
 /** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
  *  in its queue. */
 export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
-  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && lookedFor(t, now));
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && !t.notSent && lookedFor(t, now));
   return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
 }
 
@@ -670,12 +719,17 @@ export const ANSWER_WINDOW_MS = 10 * 60_000;
 /**
  * The cook in `here` whose message `viewer`'s next message answers: the one a chosen Reply quotes,
  * else the one whose final reply, ending in a question asked in the last `ANSWER_WINDOW_MS`, is the
- * newest thing in the thread and answers a message `viewer` sent it.
+ * newest thing in the thread and answers a message `viewer` sent it. None for a Reply to what the
+ * Concierge said: it goes to the Concierge, whoever asked something since. A message written
+ * `inThread` that quotes a person's own words, as it does until something there is answered, stays
+ * with the agent those were sent to, if it was one.
  */
-export function answeredCook(thread: Turn[], here: string, viewer: Author, reply: { id: string; source: string } | null | undefined, now: number): string | undefined {
-  if (reply) {
+export function answeredCook(thread: Turn[], here: string, viewer: Author, reply: { id: string; source: string } | null | undefined, now: number, inThread = false): string | undefined {
+  if (reply && (inThread || !reply.source.startsWith("message|"))) {
     const quoted = thread.find((t) => t.id === reply.id);
-    if (quoted?.cook && quoted.to === here && !reply.source.startsWith("message|")) return quoted.cook;
+    // Words sent to several at once are no one agent's to go on with.
+    if (quoted?.group_id && reply.source.startsWith("message|") && thread.some((t) => t !== quoted && t.group_id === quoted.group_id)) return undefined;
+    return quoted?.to === here ? quoted.cook : undefined;
   }
   let last: Turn | undefined;
   let lastSeen = -Infinity;
@@ -765,7 +819,7 @@ function keyOf(e: ChatEvent): string {
   if (e.type === "cancelled") return `cancelled|${e.id}`;
   if (e.type === "reaction") return `reaction|${e.id}`;
   if (e.type === "asked_again") return `asked_again|${e.id}|${e.at}`;
-  if (e.type === "delivery") return `delivery|${e.id}|${e.attempt}|${e.at}`;
+  if (e.type === "delivery") return `delivery|${e.id}|${e.attempt}|${e.state}|${e.at}`;
   return `sent|${e.id}`;
 }
 
@@ -899,9 +953,24 @@ export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
   return said && !movedPast(turns(events), id);
 }
 
-/** Whether the latest word on message `id` is Yoke's that it cut the ticket short: its agent may
- *  have started on it before the ticket ended, so it is neither known to be on it nor still to pick it up. */
+/** Whether Yoke couldn't confirm that `t`, still open, reached its agent, and nothing has shown since
+ *  that it did: no word on it (a handoff's receipt is one too), and no sending it again. */
+export function deliveryUnconfirmed(events: ChatEvent[], t: Turn): boolean {
+  return t.unconfirmed !== undefined && !t.answered && !t.cancelled && !t.askedAgain && !t.replies.length
+    && !events.some((e) => e.type === "agent_chat" && e.reply_to === t.id && (!!e.file || e.id.startsWith("picked-up-")));
+}
+
+/** What a hover over `t`'s waiting line says while it may not have reached `name`; else null. */
+export function deliveryDetail(events: ChatEvent[], t: Turn, name: string): string | null {
+  return deliveryUnconfirmed(events, t) ? `Yoke couldn't confirm that ${name} got this message. It may have arrived: check before sending it again.` : null;
+}
+
+/** Whether its agent may or may not have message `id`: Yoke couldn't confirm that it arrived, or the
+ *  latest word on it is Yoke's that it cut the ticket short, so its agent may have started on it. It is
+ *  neither known to be on it nor still to pick it up. */
 export function pickupUnsure(events: ChatEvent[], id: string): boolean {
+  const sent = turns(events).find((t) => t.id === id);
+  if (sent && deliveryUnconfirmed(events, sent)) return true;
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
   return last?.type === "agent_chat" && !last.file && last.id.startsWith("cut-short-") && !movedPast(turns(events), id);
 }
@@ -1266,7 +1335,7 @@ function hostSpoke(e: ChatEvent): boolean {
 
 /** Whether `e` is a line Yoke sent under the host's name that the host didn't write: an unwatched
  *  setup message (src/components/keepImproving.ts) or the Concierge's handoff to a Plow chat
- *  (`plow-outbox-` in src-tauri/src/chat.rs). */
+ *  (`plow-outbox-` in PLOW_HANDOFF in src-tauri/src/audit.rs). */
 function yokeSentAsHost(e: ChatEvent): boolean {
   return (e.type === "sent" && !!e.unwatched) || (e.type === "bot" && e.role === "me" && e.id.startsWith("plow-outbox-"));
 }
@@ -1482,7 +1551,7 @@ export interface BeadMention {
  *  link addresses gone. */
 function asRead(text: string): string {
   const blockRuns = (b: Block): Inline[][] =>
-    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.kind === "quote" ? b.blocks.flatMap(blockRuns) : b.items;
+    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" || b.kind === "heading" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.kind === "quote" ? b.blocks.flatMap(blockRuns) : b.items;
   return parseMarkdown(text).flatMap(blockRuns).map(inlineText).join(" ");
 }
 

@@ -20,7 +20,7 @@ const app = {
   showNotice: vi.fn(),
   statusWriter: vi.fn(),
   selectedProject: () => p,
-  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>([["p", status]]), beads: new Map(), mode: { kind: "view" }, joined: null as unknown },
+  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>([["p", status]]), beads: new Map(), mode: { kind: "view" }, joined: [] as unknown[] },
 };
 vi.mock("../app", () => app);
 const store = new Map<string, string>();
@@ -30,6 +30,7 @@ const MINUTE = 60_000;
 
 async function load() {
   const chat = await import("../chat");
+  chat.chat.stillAsking.set("p", new Set());
   const view = await import("./chatView");
   return { ...chat, draw: () => view.chatView(p as never) };
 }
@@ -53,7 +54,7 @@ describe("Ask again", () => {
     store.clear();
     document.body.replaceChildren();
     app.state.role = "host";
-    app.state.joined = null;
+    app.state.joined = [];
   });
 
   it("shows at once that it is asking, then when it asked, and the wait starts over under that message", async () => {
@@ -239,6 +240,62 @@ describe("Ask again", () => {
     vi.useRealTimers();
   });
 
+  it("only says it is still trying while Yoke goes on asking by itself, however long that takes", async () => {
+    // Five tries in; one reminder waiting two hours behind a busy agent's work; one that joined a queued message.
+    for (const [n, after, want] of [
+      [5, 1000, ["Still trying: retry 5 of 13 at 2:07 PM", "Dragon has it and is busy, 1 s"]],
+      [1, 120 * MINUTE, ["Still trying: retry 1 of 13 at 2:07 PM", "Waiting for Dragon, who is busy, 2 h 0 min"]],
+      [0, 120 * MINUTE, ["Waiting for Dragon, who is busy, 2 h 0 min"]],
+    ] as const) {
+      const m = await retried(n, after);
+      if (!n) m.chat.threads.set("p", m.chat.threads.get("p")!.slice(0, 1));
+      m.chat.stillAsking.set("p", new Set(["m1"]));
+      const el = m.draw();
+      expect(lines(el, "m1")).toEqual(want);
+      expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Ask again")).toBe(false);
+      expect(el.querySelector(".working .cancel")).not.toBeNull();
+      // Yoke can't go on by itself any more: the person is told, and can ask.
+      m.chat.stillAsking.set("p", new Set());
+      expect(lines(m.draw(), "m1").some((l) => /^(Dragon hasn't answered|No answer from Dragon).*Ask again$/.test(l))).toBe(true);
+      // Nor does a list left from the last poll of its day hold that back.
+      m.chat.stillAsking.set("p", new Set(["m1"]));
+      vi.setSystemTime(Date.now() + 24 * 60 * MINUTE);
+      expect(lines(m.draw(), "m1").at(-1)).toMatch(/Ask again$/);
+    }
+    vi.useRealTimers();
+  });
+
+  it("doesn't say that no answer came before Yoke has said whether it goes on asking", async () => {
+    for (const [n, after, want] of [
+      [5, 1000, ["Retry 5 of 13 at 2:07 PM", "Dragon has it and is busy, 1 s"]],
+      [0, 120 * MINUTE, ["Waiting for Dragon, who is busy, 2 h 0 min"]],
+    ] as const) {
+      const m = await retried(n, after);
+      if (!n) m.chat.threads.set("p", m.chat.threads.get("p")!.slice(0, 1));
+      m.chat.stillAsking.delete("p");
+      expect(lines(m.draw(), "m1")).toEqual(want);
+      m.chat.stillAsking.set("p", new Set());
+      expect(lines(m.draw(), "m1").some((l) => l.endsWith("Ask again"))).toBe(true);
+    }
+    // After the last try, or its day, nothing Yoke says could change that.
+    for (const [n, after] of [[13, 1000], [5, 25 * 60 * MINUTE]] as const) {
+      const m = await retried(n, after);
+      m.chat.stillAsking.delete("p");
+      expect(lines(m.draw(), "m1")[0]).toMatch(/Ask again$/);
+    }
+    vi.useRealTimers();
+  });
+
+  it("names the prompt its agent is stopped at, with nothing to press that could decline it", async () => {
+    const m = await retried(5, 20 * MINUTE);
+    m.chat.stillAsking.set("p", new Set(["m1"]));
+    m.chat.atPrompt.set("p", new Set(["m1"]));
+    expect(lines(m.draw(), "m1")).toEqual(["Still trying: retry 5 of 13 at 2:07 PM", "Waiting for Dragon, who is stopped at a prompt, 20 min 0 s"]);
+    m.chat.atPrompt.set("p", new Set());
+    expect(lines(m.draw(), "m1")[1]).toBe("Waiting for Dragon, who is busy, 20 min 0 s");
+    vi.useRealTimers();
+  });
+
   it("counts as many retries as the core makes", async () => {
     const { AUTO_RETRIES } = await import("../thread");
     const core = readFileSync("src-tauri/src/chat/ask_again.rs", "utf8");
@@ -269,7 +326,7 @@ describe("Ask again", () => {
 
   it("isn't offered to an invited person, whose Yoke can't have the agent reminded instead of sent a second copy", async () => {
     app.state.role = "guest";
-    Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access: "collaborator" } });
+    Object.assign(app.state, { joined: [{ member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access: "collaborator" }] });
     const m = await load();
     m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 12 * MINUTE, text: "Ship the fix", to: "p", label: "Dragon", author: { id: "g", name: "Sam", role: "guest" } }] as never);

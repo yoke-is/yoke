@@ -17,7 +17,10 @@
 //! private channel's messages with that channel's own key, which only its people are handed
 //! (`HostRoom::broadcast` in `room.rs`): everyone else invited still receives them, and can't
 //! open them. What was written while it was private stays its people's once it is opened to
-//! everyone (`Private`), however late the room sends it.
+//! everyone (`Private`), however late the room sends it, and so does all that is written for such a
+//! message after: an answer can repeat its words (`Written::through`). Each time it was private has
+//! its own people and key (`Spell`), so opening it and making it private for others tells them
+//! nothing of the time before.
 //!
 //! Once the project has moved to its server, the channels are the server's (`project_channels.rs`):
 //! each change is made there first, then recorded here. A channel added before the move keeps its
@@ -46,6 +49,9 @@ const MAX_CHANNELS: usize = 50;
 const MAX_AGENTS: usize = 50;
 /// How many people a channel can hold by member id.
 const MAX_PEOPLE: usize = 200;
+
+/// The time a message was written in private, when which one isn't known: nobody's but the host's.
+const UNKNOWN: usize = usize::MAX;
 
 /// Held across each read, change and write of a project's file, so two changes can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -103,15 +109,35 @@ struct Private {
     /// Where the thread was when it became private, until where it was opened is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     since: Option<usize>,
-    /// The earlier times it was private: where in the thread each began, and where it ended.
+    /// The earlier times it was private, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    ended: Vec<(usize, usize)>,
-    /// Messages written in private that weren't in the thread yet when it was opened.
+    ended: Vec<Ended>,
+    /// Messages of the time it is private now, or was last, that count as written then wherever
+    /// they are in the thread.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     coming: BTreeSet<String>,
+    /// Messages written in private, no one knows which time (`UNKNOWN`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    lost: BTreeSet<String>,
     /// Who it is for, or was for last.
     #[serde(default)]
     people: Vec<String>,
+}
+
+/// One time a channel was private, over now.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Ended {
+    /// Where in the thread it began, and where it ended.
+    from: usize,
+    to: usize,
+    /// Who it was for when it ended. None only in a file from a Yoke that didn't keep it, until it
+    /// is loaded (`Private::settle`).
+    #[serde(default)]
+    people: Option<Vec<String>>,
+    /// Messages written then that weren't in the thread yet when it ended. In a `Written`, also
+    /// those that were, once it has been `through` the thread.
+    #[serde(default)]
+    coming: BTreeSet<String>,
 }
 
 impl Saved {
@@ -126,11 +152,93 @@ impl Saved {
 }
 
 impl Private {
-    /// Whether `e`, line `at` of the thread, was written in private.
-    fn holds(&self, at: usize, e: &crate::chat::Event) -> bool {
-        self.since.is_some_and(|since| at >= since)
-            || (self.ended.iter()).any(|(from, to)| (*from..*to).contains(&at))
-            || says(e).is_some_and(|m| self.coming.contains(m))
+    /// Fill in what a Yoke that kept neither who each time was for, nor which time a message in
+    /// `coming` is of, left out, before the channel is for others. Only the last time's people are
+    /// known; what is left is nobody's but the host's.
+    fn settle(&mut self) {
+        if self.ended.iter().all(|e| e.people.is_some()) {
+            return;
+        }
+        let last = self.last();
+        if last > 0 {
+            self.lost.append(&mut self.coming);
+        }
+        for (nth, e) in self.ended.iter_mut().enumerate() {
+            let known = if nth == last { &self.people[..] } else { &[] };
+            e.people.get_or_insert_with(|| known.to_vec());
+        }
+    }
+
+    /// The one time it was private, if there was only one.
+    fn only(&self) -> Option<usize> {
+        let was = self.since.is_some() || !self.ended.is_empty();
+        (was && self.last() == 0).then_some(0)
+    }
+
+    /// Which time it was private, counted from 0, `coming` is of.
+    fn last(&self) -> usize {
+        match self.since {
+            Some(_) => self.ended.len(),
+            None => self.ended.len().saturating_sub(1),
+        }
+    }
+
+    /// Which time it was private line `at` of the thread was written in.
+    fn spanned(&self, at: usize) -> Option<usize> {
+        let now = self.since.is_some_and(|since| at >= since);
+        (self.ended.iter())
+            .position(|e| (e.from..e.to).contains(&at))
+            .or(now.then_some(self.ended.len()))
+    }
+
+    /// Which time it was private message `message` is known to have been written in.
+    fn wrote(&self, message: &str) -> Option<usize> {
+        (self.ended.iter())
+            .position(|e| e.coming.contains(message))
+            .or(self.coming.contains(message).then(|| self.last()))
+            .or(self.lost.contains(message).then_some(UNKNOWN))
+    }
+
+    /// Note that `message` was written the `nth` time it was private.
+    fn note(&mut self, nth: usize, message: String) {
+        match self.ended.get_mut(nth) {
+            Some(e) => e.coming.insert(message),
+            None if nth == UNKNOWN => self.lost.insert(message),
+            None => self.coming.insert(message),
+        };
+    }
+
+    fn people(&self, nth: usize) -> &[String] {
+        match self.ended.get(nth) {
+            Some(e) => e.people.as_deref().unwrap_or_default(),
+            None if nth == UNKNOWN => &[],
+            None => &self.people,
+        }
+    }
+
+    /// The time it is private now ends at line `to` of the thread, which has the words of the
+    /// messages `there`; those `placed` in it that it lacks were written by then too.
+    fn end<'a>(
+        &mut self,
+        to: usize,
+        there: &BTreeSet<&str>,
+        placed: impl Iterator<Item = &'a String>,
+    ) {
+        let Some(from) = self.since.take() else {
+            return;
+        };
+        let mut coming = std::mem::take(&mut self.coming);
+        coming.extend(
+            placed
+                .filter(|m| !there.contains(m.as_str()) && self.wrote(m).is_none())
+                .cloned(),
+        );
+        self.ended.push(Ended {
+            from,
+            to,
+            people: Some(self.people.clone()),
+            coming,
+        });
     }
 }
 
@@ -195,7 +303,9 @@ fn check_project(project: &str) -> Result<()> {
 }
 
 fn load(dir: &Path, project: &str) -> Result<Saved> {
-    Ok(read_json(&file(dir, project)?)?.unwrap_or_default())
+    let mut saved: Saved = read_json(&file(dir, project)?)?.unwrap_or_default();
+    saved.private.values_mut().for_each(Private::settle);
+    Ok(saved)
 }
 
 /// Keep `saved`, noting what is written in private as its channels' people change. Runs with
@@ -204,6 +314,13 @@ fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
     let path = file(dir, project)?;
     let before = load(dir, project)?;
     let mut saved = saved.clone();
+    // One opened, and private again before where it was opened was noted: that time ends first, so
+    // its people stay its own.
+    let again = |id: &String| (saved.channels.iter()).any(|c| &c.id == id && c.people.is_some());
+    let unnoted: Vec<String> = before.opened().into_iter().filter(again).collect();
+    if !unnoted.is_empty() {
+        end(dir, project, &mut saved, &unnoted, &before.placed)?;
+    }
     let thread = || crate::chat::Threads::new(dir).load(project);
     for c in &before.channels {
         // One private since before this was noted: from the start, as when it was isn't known.
@@ -221,6 +338,20 @@ fn save(dir: &Path, project: &str, saved: &Saved) -> Result<()> {
                 // Unread, all of it counts as private.
                 let len = || thread().map_or(0, |t| t.len());
                 p.since = Some(if was_open { len() } else { 0 });
+                // A Yoke that kept none of this may have had it private before, and its keys are
+                // the first time's: that one is over, and nobody's.
+                if was_open && p.ended.is_empty() {
+                    p.ended.push(Ended {
+                        people: Some(Vec::new()),
+                        ..Ended::default()
+                    });
+                }
+                // What is left of the last time stays that time's.
+                let left = std::mem::take(&mut p.coming);
+                match p.ended.last_mut() {
+                    Some(last) => last.coming.extend(left),
+                    None => p.coming = left,
+                }
             }
             p.people.clone_from(people);
         }
@@ -242,23 +373,29 @@ fn note_opened(dir: &Path, project: &str, saved: &mut Saved, placed: &BTreeMap<S
     if opened.is_empty() {
         return;
     }
-    let noted = (crate::chat::Threads::new(dir).load(project)).and_then(|events| {
-        let there: BTreeSet<&str> = events.iter().filter_map(says).collect();
-        for id in &opened {
-            let coming = (placed.iter())
-                .filter(|(m, c)| *c == id && !there.contains(m.as_str()))
-                .map(|(m, _)| m.clone());
-            let p = saved.private.entry(id.clone()).or_default();
-            if let Some(since) = p.since.take() {
-                p.ended.push((since, events.len()));
-            }
-            p.coming.extend(coming);
-        }
-        write_json(&file(dir, project).map_err(std::io::Error::other)?, saved)
-    });
+    let noted = end(dir, project, saved, &opened, placed)
+        .and_then(|()| Ok(write_json(&file(dir, project)?, saved)?));
     if let Err(e) = noted {
         eprintln!("yoke: where a channel was opened isn't noted yet: {e}");
     }
+}
+
+/// End the time each of `channels` was private where the thread is now (`Private::end`).
+fn end(
+    dir: &Path,
+    project: &str,
+    saved: &mut Saved,
+    channels: &[String],
+    placed: &BTreeMap<String, String>,
+) -> Result<()> {
+    let events = crate::chat::Threads::new(dir).load(project)?;
+    let there: BTreeSet<&str> = events.iter().filter_map(says).collect();
+    for id in channels {
+        let theirs = placed.iter().filter(|(_, c)| *c == id).map(|(m, _)| m);
+        let p = saved.private.entry(id.clone()).or_default();
+        p.end(events.len(), &there, theirs);
+    }
+    Ok(())
 }
 
 fn general() -> Channel {
@@ -288,6 +425,53 @@ pub fn view(dir: &Path, project: &str) -> Result<View> {
 /// What of each of a project's channels was written in private.
 #[derive(Default)]
 pub struct Written(BTreeMap<String, Private>);
+
+/// One time a channel was private.
+pub struct Spell<'a> {
+    pub channel: &'a Channel,
+    /// Which time, counted from 0: each has a key of its own.
+    pub nth: usize,
+    /// Who may read what was written then, besides the host.
+    pub people: &'a [String],
+}
+
+impl Written {
+    /// With the messages of the whole thread `events` that were written in private, so what
+    /// belongs to one is known as private wherever it is in the thread. A message was written
+    /// where its first line is: a later one, such as an answer, doesn't change whose it is.
+    pub fn through(mut self, view: &View, events: &[crate::chat::Event]) -> Written {
+        if self.0.is_empty() {
+            return self;
+        }
+        let mut seen = BTreeSet::new();
+        for (at, e) in events.iter().enumerate() {
+            let Some(m) = message_of(e) else { continue };
+            let Some(p) = view.placed.get(m).and_then(|c| self.0.get_mut(c)) else {
+                continue;
+            };
+            if seen.insert(m) && p.wrote(m).is_none() {
+                if let Some(nth) = p.spanned(at) {
+                    p.note(nth, m.into());
+                }
+            }
+        }
+        self
+    }
+
+    /// The time channel `c` is private now, if it is.
+    pub fn now<'a>(&'a self, c: &'a Channel) -> Option<Spell<'a>> {
+        let (nth, people) = match (c.people.as_deref(), self.0.get(&c.id)) {
+            (None, _) => return None,
+            (Some(people), None) => (0, people),
+            (_, Some(p)) => (p.since.map(|_| p.ended.len())?, p.people.as_slice()),
+        };
+        Some(Spell {
+            channel: c,
+            nth,
+            people,
+        })
+    }
+}
 
 /// What of each of the project's channels was written in private. Read after the `View` it is used
 /// with: what was private stays in it, so a later one never lacks any.
@@ -1147,29 +1331,26 @@ pub fn place(dir: &Path, project: &str, message: &str, channel: &str) -> Result<
     save(dir, project, &saved)
 }
 
-/// The private channel (one for chosen people) thread event `e` is in, if any: by the message
-/// it belongs to, as `channelOf` in `src/channelsLogic.ts` places it.
-pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Channel> {
-    added_of(view, e).filter(|c| c.people.is_some())
-}
-
-/// The channel whose people alone may read `e`, line `at` of the thread: the private one it is in,
-/// or the one that was private when it was written and is open to everyone now.
+/// The time its channel was private that `e`, line `at` of the thread, belongs to, whose people
+/// alone may read it: the one its message was written in, else the one it was written in itself.
+/// None when it is everyone's. Needs a `written` that has been `through` the thread.
 pub fn private_at<'a>(
     view: &'a View,
-    written: &Written,
+    written: &'a Written,
     at: usize,
     e: &crate::chat::Event,
-) -> Option<&'a Channel> {
-    let was = |c: &&Channel| written.0.get(&c.id).is_some_and(|p| p.holds(at, e));
-    private_of(view, e).or_else(|| added_of(view, e).filter(was))
-}
-
-/// Who may read what was written in private in channel `c`, besides the host: its people, or once
-/// it is open to everyone those it was for last. None when it never was private.
-pub fn private_people<'a>(written: &'a Written, c: &'a Channel) -> Option<&'a [String]> {
-    let was = || written.0.get(&c.id).map(|p| p.people.as_slice());
-    c.people.as_deref().or_else(was)
+) -> Option<Spell<'a>> {
+    let channel = added_of(view, e)?;
+    let of = |p: &'a Private| {
+        let nth = p.wrote(message_of(e)?).or_else(|| p.spanned(at))?;
+        Some(Spell {
+            channel,
+            nth,
+            people: p.people(nth),
+        })
+    };
+    let noted = written.0.get(&channel.id).and_then(of);
+    noted.or_else(|| written.now(channel))
 }
 
 /// The message `e` is the words of; none for an answer to one, or a change of one.
@@ -1179,7 +1360,8 @@ fn says(e: &crate::chat::Event) -> Option<&str> {
         Event::Reply { .. }
         | Event::Cancelled { .. }
         | Event::Reaction { .. }
-        | Event::AskedAgain { .. } => None,
+        | Event::AskedAgain { .. }
+        | Event::Delivery { .. } => None,
         _ => message_of(e),
     }
 }
@@ -1235,22 +1417,35 @@ pub fn place_new(dir: &Path, project: &str, channel: Option<&str>) -> Result<Opt
 }
 
 /// `place_new`, for a message that waited since it was written; `private` when `channel` was
-/// private then, so it stays its people's though the channel is open by now.
+/// private then, the `nth` time, so it stays its people's though the channel is open, or for
+/// others, by now. When that isn't known, and there was more than one, it is nobody's.
 pub fn place_held(
     dir: &Path,
     project: &str,
     channel: Option<&str>,
     private: bool,
+    nth: Option<usize>,
 ) -> Result<Option<String>> {
     let message = place_new(dir, project, channel)?;
     if let (Some(message), Some(channel), true) = (&message, channel, private) {
         let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let mut saved = load(dir, project)?;
         let p = saved.private.entry(channel.into()).or_default();
-        p.coming.insert(message.clone());
+        p.note(nth.or(p.only()).unwrap_or(UNKNOWN), message.clone());
         save(dir, project, &saved)?;
     }
     Ok(message)
+}
+
+/// The one time `channel` was private, if there was only one and that can be read.
+pub fn only_spell(dir: &Path, project: &str, channel: &str) -> Option<usize> {
+    let saved = load(dir, project).ok()?;
+    match saved.private.get(channel) {
+        Some(p) => p.only(),
+        None => (saved.channels.iter())
+            .any(|c| c.id == channel && c.people.is_some())
+            .then_some(0),
+    }
 }
 
 /// Forget the project's channels, and their log, with the project.
@@ -1324,6 +1519,36 @@ mod tests {
     }
 
     #[test]
+    fn a_time_kept_without_its_people_is_theirs_only_when_they_are_known() {
+        let of = |private: &str| {
+            let d = tempfile::tempdir().unwrap();
+            let file = file(d.path(), "p1").unwrap();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, format!(r#"{{"private": {{"c": {private}}}}}"#)).unwrap();
+            load(d.path(), "p1").unwrap().private["c"].clone()
+        };
+        let one = of(r#"{"ended": [[1, 3]], "coming": ["x"], "people": ["m1"]}"#);
+        assert_eq!(
+            (one.spanned(0), one.spanned(2), one.spanned(3)),
+            (None, Some(0), None)
+        );
+        assert_eq!(one.people(0), ["m1"]);
+        assert_eq!(one.people(one.wrote("x").unwrap()), ["m1"]);
+
+        let nobody: [String; 0] = [];
+        // Private twice, for whom is known only of the last.
+        let two = of(r#"{"ended": [[1, 3], [5, 6]], "coming": ["x"], "people": ["m2"]}"#);
+        assert_eq!(two.people(0), nobody);
+        assert_eq!(two.people(1), ["m2"]);
+        assert_eq!(two.people(two.wrote("x").unwrap()), nobody);
+        // And private again now.
+        let now = of(r#"{"since": 5, "ended": [[1, 3]], "coming": ["x"], "people": ["m2"]}"#);
+        assert_eq!(now.people(0), nobody);
+        assert_eq!(now.people(now.spanned(5).unwrap()), ["m2"]);
+        assert_eq!(now.people(now.wrote("x").unwrap()), nobody);
+    }
+
+    #[test]
     fn a_channel_opened_while_the_thread_cant_be_read_keeps_its_lines_private_until_it_can() {
         use crate::chat::Event;
         let d = tempfile::tempdir().unwrap();
@@ -1342,8 +1567,8 @@ mod tests {
         let private = |at: usize, e: &Event| {
             let v = view(d.path(), "p1").unwrap();
             let w = written(d.path(), "p1").unwrap();
-            let c = private_at(&v, &w, at, e)?;
-            Some(private_people(&w, c).unwrap().to_vec())
+            let people = private_at(&v, &w, at, e)?.people.to_vec();
+            Some(people)
         };
         // A folder where the thread's file goes: it can't be read.
         let thread = d.path().join("threads/p1.jsonl");
@@ -1359,7 +1584,7 @@ mod tests {
             .unwrap();
         assert!(private(0, &answer("m1")).is_some());
         place(d.path(), "p1", "m2", &c.id).unwrap();
-        assert_eq!(private(1, &answer("m1")), None);
+        assert!(private(1, &answer("m1")).is_some());
         assert_eq!(private(2, &answer("m2")), None);
     }
 
@@ -1778,19 +2003,16 @@ mod tests {
             file: "f".into(),
             text: "unasked".into(),
             by_concierge: false,
+            answers: None,
         };
-        assert_eq!(
-            private_of(&v, &reply("m1")).map(|c| &c.id),
-            Some(&private.id)
-        );
-        assert_eq!(private_of(&v, &cancel).map(|c| &c.id), Some(&private.id));
-        assert_eq!(
-            private_of(&v, &post("m1")).map(|c| &c.id),
-            Some(&private.id)
-        );
-        assert_eq!(private_of(&v, &post("p1")), None, "names none: General");
-        assert_eq!(private_of(&v, &reply("m2")), None, "a channel for everyone");
-        assert_eq!(private_of(&v, &reply("m3")), None, "not placed: General");
+        let w = written(d.path(), "p1").unwrap();
+        let private_of = |e: &Event| private_at(&v, &w, 0, e).map(|s| s.channel.id.clone());
+        assert_eq!(private_of(&reply("m1")), Some(private.id.clone()));
+        assert_eq!(private_of(&cancel), Some(private.id.clone()));
+        assert_eq!(private_of(&post("m1")), Some(private.id.clone()));
+        assert_eq!(private_of(&post("p1")), None, "names none: General");
+        assert_eq!(private_of(&reply("m2")), None, "a channel for everyone");
+        assert_eq!(private_of(&reply("m3")), None, "not placed: General");
     }
 
     #[test]
