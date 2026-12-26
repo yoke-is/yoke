@@ -37,6 +37,9 @@ describe("counting awake time", () => {
     expect(mail.text).toContain("active for about 1,234 hours this month, added up. Fair use is 1,000.");
     expect(mail.text).toContain("hold about 1.5 GB. Fair use is 1 GB.");
     expect(mail.text).toContain("Nothing stops, and there is nothing to pay.");
+    const barely = fairUseMail(["hours", "storage"], { ms: 1000 * HOUR + 1, bytes: 1e9 + 1 }, LIMITS).text;
+    expect(barely).toContain("active for just over 1,000 hours");
+    expect(barely).toContain("hold just over 1 GB");
     expect(fairUseMail(["storage"], { ms: 0, bytes: 2e9 }, LIMITS).text).not.toContain("hours");
   });
 });
@@ -82,7 +85,7 @@ describe("one person's rooms added up", () => {
   it("keeps nothing once the account is deleted", async () => {
     const d = await directory("a");
     await d.roomUse("a", "2027-03", 1001 * HOUR, 1, LIMITS);
-    await d.markDeleted();
+    expect(await d.tryMarkDeleted()).toBe(true);
     expect((await d.roomUse("a", "2027-03", 1001 * HOUR, 1, LIMITS)).over).toEqual([]);
     await runInDurableObject(d, (_: Directory, state) => {
       for (const t of ["room_use", "fair_use_notes"]) expect(state.storage.sql.exec(`SELECT * FROM ${t}`).toArray(), t).toEqual([]);
@@ -156,6 +159,26 @@ describe("a project in use", () => {
     expect((await awake(p.stub)).ms).toBe(5 * HOUR + AWAKE_MS);
     expect(mail.sent).toEqual([]);
     s.ws.close();
+  });
+
+  it("forgets its count with its creator's account, and starts no other", async () => {
+    const p = await project();
+    await wasAwake(p.stub, 5 * HOUR);
+    await p.stub.closeItemShares(p.host.user);
+    await runInDurableObject(p.stub, (room: Room) => void ((room as unknown as { awakeUntil: number }).awakeUntil = 0));
+    await p.api(p.host, "GET", "/tasks");
+    await runInDurableObject(p.stub, (_: Room, state) => expect(state.storage.sql.exec("SELECT v FROM meta WHERE k = 'awake'").toArray()).toEqual([]));
+  });
+
+  it("answers as ever when the count can't be kept", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const p = await project();
+    await runInDurableObject(p.stub, (room: Room, state) => {
+      state.storage.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('awake', 'not json')");
+      (room as unknown as { awakeUntil: number }).awakeUntil = 0;
+    });
+    expect((await p.api(p.host, "GET", "/tasks")).status).toBe(200);
+    expect(console.error).toHaveBeenCalledWith("fair use: SyntaxError");
   });
 
   it("makes no storage for a room that doesn't exist", async () => {

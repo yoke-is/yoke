@@ -38,12 +38,17 @@ export function countAwake(had: Awake | null, now: number): Awake | null {
 }
 
 const amount = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 1 });
+/** What was used, rounded down to `step`; "just over" the limit when that still reads as the limit. */
+const used = (n: number, limit: number, step: number) => {
+  const shown = Math.floor(n / step) * step;
+  return shown > limit ? `about ${amount(shown)}` : `just over ${amount(limit)}`;
+};
 
 /** The note: what went over, and that nothing stops. */
-export function fairUseMail(over: FairUseLimit[], used: { ms: number; bytes: number }, limits: FairUseLimits) {
+export function fairUseMail(over: FairUseLimit[], use: { ms: number; bytes: number }, limits: FairUseLimits) {
   const lines = over.map((l) => l === "hours"
-    ? `- Your shared projects have been active for about ${amount(Math.round(used.ms / 3_600_000))} hours this month, added up. Fair use is ${amount(limits.hours)}.`
-    : `- Your shared projects hold about ${amount(used.bytes / 1e9)} GB. Fair use is ${amount(limits.bytes / 1e9)} GB.`);
+    ? `- Your shared projects have been active for ${used(use.ms / 3_600_000, limits.hours, 1)} hours this month, added up. Fair use is ${amount(limits.hours)}.`
+    : `- Your shared projects hold ${used(use.bytes / 1e9, limits.bytes / 1e9, 0.1)} GB. Fair use is ${amount(limits.bytes / 1e9)} GB.`);
   return {
     subject: "Your shared projects on Yoke are past fair use",
     text:
