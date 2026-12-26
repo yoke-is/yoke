@@ -3571,7 +3571,9 @@ printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit
 const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
 [ -e "$c/$2" ] || exit 0
 t=$(mktemp "$c/.note.XXXXXXXX") || exit 1
-printf '%s\n' "$4" > "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
+# One post can fail for several agents: each reason stays, once.
+[ "$3" = why ] && [ -f "$c/$2.why" ] && grep -vxF -e "$4" "$c/$2.why" > "$t"
+printf '%s\n' "$4" >> "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
 # An ack that moved the file meanwhile left nothing to clear this note.
 [ -e "$c/$2" ] || rm -f "$c/$2.$3"
 "#;
@@ -4834,6 +4836,17 @@ pub(crate) mod tests {
         );
         ack("c.md");
         assert!(!d.join("sent/c.md.why").exists(), "an older reason goes");
+        // A post that failed for two agents keeps both reasons, each once.
+        fs::write(d.join("f.md"), "to two").unwrap();
+        poll();
+        for text in ["not to AP", "not to eng", "not to AP"] {
+            note("f.md", "why", text);
+        }
+        ack("f.md");
+        let both = fs::read_to_string(d.join("sent/f.md.why")).unwrap();
+        let mut both: Vec<_> = both.lines().collect();
+        both.sort_unstable();
+        assert_eq!(both, ["not to AP", "not to eng"]);
         // A note that can't be moved is dropped, and the ack still succeeds.
         fs::write(d.join("e.md"), "last").unwrap();
         poll();

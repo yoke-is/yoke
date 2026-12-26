@@ -127,6 +127,24 @@ pub(super) fn tell_session(
     }
 }
 
+/// What the sender is told when its message didn't reach `to`. `error` can quote what a command on
+/// the other Mac printed, or name that Mac and its files, so the sender gets fixed words for each
+/// refusal Yoke makes itself and one general reason for the rest; `error` stays in Yoke's log.
+fn undelivered_why(to: &str, error: &BridgeError) -> String {
+    use crate::remote_recovery::{
+        NEEDS_REVIEW, PROMPT_CHANGED, PROMPT_STAYED, STOPPED, UNKNOWN_PROMPT,
+    };
+    let reason = match error.to_string().as_str() {
+        STOPPED => "Yoke is stopped",
+        UNKNOWN_PROMPT => "it is blocked at a prompt Yoke doesn't recognize",
+        NEEDS_REVIEW => "it is at a question only a person can answer",
+        PROMPT_CHANGED | PROMPT_STAYED => "it is at a permission prompt that Yoke couldn't clear",
+        s if s.starts_with("can't reach ") => "Yoke couldn't reach its Mac",
+        _ => "Yoke couldn't check on it or hand it the message",
+    };
+    format!("Agent message was not delivered to {to}: {reason}. It was not resent automatically; check before submitting it again.")
+}
+
 fn invalid(message: &str) -> BridgeError {
     BridgeError::Invalid(message.into())
 }
@@ -763,7 +781,7 @@ impl Threads {
                 if matches!(error, BridgeError::NotDelivered(_)) {
                     self.not_delivered_note(&source.id, &id, deliver())?;
                     if message.from.session {
-                        let why = format!("Agent message was not delivered to {}. It was not resent automatically; check before submitting it again.", message.to.name);
+                        let why = undelivered_why(&message.to.name, &error);
                         // A host's resend names the file the session wrote for the original.
                         let written = resend_of
                             .as_ref()
@@ -784,6 +802,16 @@ impl Threads {
                             &message.from.name,
                             (written, Some(&message.text)),
                             &why,
+                            deliver,
+                        );
+                    } else if !message.from.person && resend_of.is_none() {
+                        // A host's resend has no file of the sender's to leave this beside.
+                        tell_session(
+                            bridge,
+                            source,
+                            &message.from.name,
+                            (&post.file, None),
+                            &undelivered_why(&message.to.name, &error),
                             deliver,
                         );
                     }
@@ -2662,13 +2690,35 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_deliverys_reason_is_in_yokes_words_and_quotes_nothing() {
+        let why = |said: &str| undelivered_why("AP", &BridgeError::NotDelivered(said.into()));
+        let told = |reason: &str| {
+            format!("Agent message was not delivered to AP: {reason}. It was not resent automatically; check before submitting it again.")
+        };
+        for (said, reason) in [
+            ("Yoke is stopped. The message was not delivered.", "Yoke is stopped"),
+            ("The remote agent is blocked and its prompt is not recognized. Message not delivered.", "it is blocked at a prompt Yoke doesn't recognize"),
+            ("The remote choice needs your review. Nothing was pressed or delivered.", "it is at a question only a person can answer"),
+            ("The remote prompt changed. Nothing was pressed or delivered.", "it is at a permission prompt that Yoke couldn't clear"),
+            ("The remote prompt did not clear. Message not delivered.", "it is at a permission prompt that Yoke couldn't clear"),
+            ("can't reach den-imac.local: Permission denied for sam", "Yoke couldn't reach its Mac"),
+            ("command failed: kitchen peek on den-imac.local: /Users/sam/plans: no such agent", "Yoke couldn't check on it or hand it the message"),
+            ("writing to Dragon's inbox: mkdir: /Users/sam/.yoke: No space left", "Yoke couldn't check on it or hand it the message"),
+            // One of Yoke's own sentences with something after it isn't its own any more.
+            ("Yoke is stopped. The message was not delivered. /Users/sam", "Yoke couldn't check on it or hand it the message"),
+        ] {
+            assert_eq!(why(said), told(reason), "{said}");
+        }
+    }
+
+    #[test]
     fn a_session_over_the_open_request_limit_or_undelivered_is_told_in_its_inbox() {
         use crate::agent_transport::{Message, Transport};
         struct Refused;
         impl Transport for Refused {
             fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
                 Err(BridgeError::NotDelivered(
-                    "kitchen refused the ticket".into(),
+                    "kitchen ticket on den-imac.local: /Users/sam/plans".into(),
                 ))
             }
         }
@@ -2702,6 +2752,10 @@ mod tests {
         };
         assert_eq!((file.as_str(), words.as_str()), ("lost.md", "@AP ping"));
         assert!(why.contains("was not delivered"), "{why}");
+        assert!(
+            !why.contains("den-imac") && !why.contains("/Users"),
+            "{why}"
+        );
         for n in 0..MAX_IN_FLIGHT {
             t.agent_outbox_with_transport(
                 &rig.bridge,
