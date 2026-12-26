@@ -75,6 +75,7 @@
 //                       access=owner so do the agents Sam adds
 //   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
+//   kitchen=old         this Mac's kitchen is too old to change a Concierge's model
 //   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
@@ -2062,8 +2063,9 @@ mockIPC(async (cmd, args) => {
       };
     }
     case "set_concierge_model":
+      if (params.get("kitchen") === "old") throw { kind: "refused", message: "Kitchen, the swarm engine on this Mac, is too old to change the Concierge's model. Update it, then pick the model again." };
       mockConcierges.set(a.id, a.pick);
-      return null;
+      return "done";
     case "front_desks":
       return Object.fromEntries(mockFrontDesks);
     case "set_front_desk":

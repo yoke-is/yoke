@@ -2012,12 +2012,17 @@ async fn concierge_model(b: State<'_, Bridge>, id: String) -> R<concierge_model:
     .await
 }
 
-/// Save what a project's Concierge runs on: the id of one of [`concierge_model`]'s picks.
+/// Restart a project's Concierge on `pick`, the id of one of [`concierge_model`]'s picks, and save
+/// it. Answers once the Concierge has checked in, or after a minute.
 #[tauri::command]
-async fn set_concierge_model(b: State<'_, Bridge>, id: String, pick: String) -> R<()> {
+async fn set_concierge_model(
+    b: State<'_, Bridge>,
+    id: String,
+    pick: String,
+) -> R<concierge_model::Switch> {
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
-        Ok(concierge_model::choose(b.store(), &project, &pick)?)
+        Ok(concierge_model::switch(b, &project, &pick)?)
     })
     .await
 }

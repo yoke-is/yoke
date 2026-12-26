@@ -1,6 +1,6 @@
 // Headless check: Settings' Concierge section picks what the open project's Concierge runs on. Codex is
 // greyed out with the reason, a pick is still there when Settings opens again, another project keeps its
-// own, and a Mac where Claude Code is signed out says so on each Claude pick.
+// own, a kitchen too old to switch says so and the pick goes back, and a Mac where Claude Code is signed out says so on each Claude pick.
 //   python3 scripts/check-ui.py -- node dev/conciergeModel.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -35,11 +35,18 @@ try {
   assert.equal(await select.locator('option', { hasText: 'Codex' }).textContent(), "Codex: can't run a Concierge yet");
   assert.equal(await select.locator('option', { hasText: 'Codex' }).evaluate((o) => o.disabled), true);
   await select.selectOption('fable');
-  await page.locator('.concierge-model-settings [role=status]', { hasText: 'Saved for' }).waitFor();
+  await page.locator('.concierge-model-settings [role=status]', { hasText: 'now runs on Claude Fable' }).waitFor();
   await page.screenshot({ path: `${out}/concierge-model.png` });
   assert.equal(await (await settingsOf(1)).inputValue(), 'default', 'another project keeps its own');
   select = await settingsOf(0);
   assert.equal(await select.inputValue(), 'fable', 'the pick is kept');
+
+  await start('&kitchen=old');
+  select = await settingsOf(0);
+  await select.selectOption('opus');
+  await page.locator('.concierge-model-settings [role=status]', { hasText: 'too old' }).waitFor();
+  assert.equal(await select.inputValue(), 'default', 'a refused pick goes back');
+  await page.screenshot({ path: `${out}/concierge-model-old-kitchen.png` });
 
   await start('&claude=out');
   select = await settingsOf(0);

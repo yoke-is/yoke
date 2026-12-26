@@ -2,9 +2,10 @@
 //! `concierge-models.json`. A project with no entry leaves it to Claude Code's own default model.
 
 use crate::bridge::{BridgeError, KitchenBridge, Result};
-use crate::store::{read_json, write_json, Project, Store};
+use crate::store::{read_json, write_json, KitchenRef, Project, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 const FILE: &str = "concierge-models.json";
 
@@ -134,16 +135,20 @@ pub fn offer(b: &KitchenBridge, project: &Project) -> Result<Offer> {
     })
 }
 
-/// Save pick `id` for `project`, and for each project that shares its Concierge.
-pub fn choose(store: &Store, project: &Project, id: &str) -> Result<()> {
-    let Some((_, backend, model)) = PICKS
+/// The runtime and model of pick `id`, if a Concierge can run on it.
+fn pick(id: &str) -> Result<(&'static str, Option<&'static str>)> {
+    PICKS
         .into_iter()
         .find(|(pick, backend, _)| *pick == id && LEADS.contains(backend))
-    else {
-        return Err(BridgeError::Invalid(
-            "Yoke can't run a Concierge on that. Pick another.".into(),
-        ));
-    };
+        .map(|(_, backend, model)| (backend, model))
+        .ok_or_else(|| {
+            BridgeError::Invalid("Yoke can't run a Concierge on that. Pick another.".into())
+        })
+}
+
+/// Save pick `id` for `project`, and for each project that shares its Concierge.
+pub fn choose(store: &Store, project: &Project, id: &str) -> Result<()> {
+    let (backend, model) = pick(id)?;
     let mut ids = vec![project.id.clone()];
     ids.extend(sharing(store, project)?.into_iter().map(|p| p.id));
     edit(store, |all| {
@@ -161,6 +166,153 @@ pub fn choose(store: &Store, project: &Project, id: &str) -> Result<()> {
     })
 }
 
+/// Where a change of the Concierge's model has got to.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Switch {
+    /// It runs on the new model.
+    Done,
+    /// Kitchen took the change, and the Concierge hasn't checked in on it yet.
+    Pending,
+}
+
+/// How long a pick waits for the Concierge to check in, and how often it looks. Kitchen gives the
+/// restarted session 30 seconds.
+const WAIT: Duration = Duration::from_secs(60);
+const LOOK: Duration = Duration::from_secs(1);
+/// How many times a Concierge that didn't start is asked back: its last process may still be exiting.
+const REOPENS: usize = 5;
+
+/// Restart `project`'s Concierge on pick `id`, then save the pick, so what is saved is what it was
+/// put on. It keeps its conversation and the messages waiting for it.
+pub fn switch(b: &KitchenBridge, project: &Project, id: &str) -> Result<Switch> {
+    switch_within(b, project, id, WAIT, LOOK)
+}
+
+fn switch_within(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    wait: Duration,
+    look: Duration,
+) -> Result<Switch> {
+    let model = pick(id)?.1.unwrap_or(DEFAULT);
+    let switch = restart(b, project, model, wait, look)?;
+    choose(b.store(), project, id)?;
+    Ok(switch)
+}
+
+fn restart(
+    b: &KitchenBridge,
+    project: &Project,
+    model: &str,
+    wait: Duration,
+    look: Duration,
+) -> Result<Switch> {
+    let k = b.kitchen_of(project)?;
+    let unsure = match b.kitchen_call(&k.host, &k.name, &["lead-model", model]) {
+        Ok(_) => None,
+        Err(BridgeError::Failed(said)) if said.contains("already runs on that model") => {
+            return Ok(Switch::Done)
+        }
+        Err(e @ BridgeError::Failed(_)) => return Err(refusal(project, e)),
+        // The answer was lost, so the change may have been taken: the status says.
+        Err(e @ (BridgeError::Timeout(_) | BridgeError::Unreachable(_))) => Some(e),
+        Err(e) => return Err(e),
+    };
+    let until = Instant::now() + wait;
+    loop {
+        match b.status(project) {
+            Ok(status) => {
+                let lead = status.sous();
+                let moving = lead
+                    .and_then(|a| a.lead_cutover())
+                    .is_some_and(|c| c.moving);
+                if !moving && lead.is_some_and(|a| a.model.as_deref() == Some(model)) {
+                    return Ok(Switch::Done);
+                }
+                if !moving {
+                    let stopped = lead.is_some_and(|a| a.blocked.is_some());
+                    return Err(match unsure {
+                        Some(e) if !stopped => e,
+                        _ => put_back(b, &k, &status.kitchen_id, stopped, look),
+                    });
+                }
+            }
+            Err(e) => {
+                if let Some(first) = unsure {
+                    return Err(first);
+                }
+                eprintln!(
+                    "yoke: reading {}'s Concierge as it changes model: {e}",
+                    project.id
+                );
+            }
+        }
+        if Instant::now() >= until {
+            return Ok(Switch::Pending);
+        }
+        std::thread::sleep(look);
+    }
+}
+
+/// What the person is told when the Concierge didn't start on the new model. One that is down
+/// (`stopped`) is first started again as it was.
+fn put_back(
+    b: &KitchenBridge,
+    k: &KitchenRef,
+    id: &str,
+    stopped: bool,
+    look: Duration,
+) -> BridgeError {
+    let kept = "The Concierge couldn't start on that model, so it's still on the one it had.";
+    if !stopped {
+        return BridgeError::Refused(kept.into());
+    }
+    for _ in 0..REOPENS {
+        // Everything was stopped meanwhile: Resume brings it back.
+        if crate::remote_recovery::running(b).is_err() {
+            break;
+        }
+        match b.reopen_kitchen(k, Some(id)) {
+            Ok(()) => return BridgeError::Refused(kept.into()),
+            Err(e) => eprintln!("yoke: starting the Concierge of {id} again: {e}"),
+        }
+        std::thread::sleep(look);
+    }
+    BridgeError::Refused(
+        "The Concierge couldn't start on that model, and Yoke couldn't start it again on the one it had. Its conversation and waiting messages are kept.".into(),
+    )
+}
+
+/// Kitchen's refusal of a change, in words for the person.
+fn refusal(project: &Project, e: BridgeError) -> BridgeError {
+    let said = e.to_string();
+    eprintln!(
+        "yoke: kitchen didn't change {}'s Concierge's model: {said}",
+        project.id
+    );
+    let has = |words: &str| said.contains(words);
+    // An app update replaces the kitchen command, while a swarm keeps the one it was opened with.
+    let old = has("unrecognized subcommand 'lead-model'") || has("ERR_KITCHEN UNSUPPORTED");
+    let why = if old {
+        let place = if project.is_local() {
+            "this Mac".to_string()
+        } else {
+            project.kitchen.host.clone()
+        };
+        format!("Kitchen, the swarm engine on {place}, is too old to change the Concierge's model. Update it, then pick the model again.")
+    } else if crate::kitchen_revive::not_open(&e).is_some() || has("unknown kitchen") {
+        "This project's Concierge isn't running. Start it, then pick the model again.".into()
+    } else if has("change of account or model pending") {
+        "The Concierge is already restarting. Try again in a minute.".into()
+    } else {
+        "The Concierge can't change its model right now. Try again once it has answered a message."
+            .into()
+    };
+    BridgeError::Refused(why)
+}
+
 /// A removed project's choice goes with it.
 pub fn forget_project(store: &Store, project: &str) -> Result<()> {
     edit(store, |all| {
@@ -171,7 +323,155 @@ pub fn forget_project(store: &Store, project: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::KitchenRef;
+    use crate::bridge::tests::Rig;
+
+    /// The rig's Concierge, as `kitchen status` says it: `file` holds the status it answers.
+    fn says(rig: &Rig, model: &str, moving: bool, blocked: &str) {
+        let status = format!(
+            r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"idle","model":{model},"blocked":{blocked},"lead_cutover":{{"account":null,"moving":{moving}}}}}]}}"#
+        );
+        std::fs::write(rig.dir.path().join("lead.json"), status).unwrap();
+    }
+
+    /// A kitchen whose `lead-model` does `lead_model` and whose status is what [`says`] wrote.
+    fn answers(rig: &Rig, lead_model: &str, open: &str) {
+        rig.kitchen_cases(&format!(
+            "  lead-model) {lead_model} ;;\n  open) {open} ;;\n  status) cat \"$(dirname \"$0\")/lead.json\" ;;"
+        ));
+    }
+
+    fn try_switch(rig: &Rig, p: &Project, id: &str) -> Result<Switch> {
+        let wait = Duration::from_millis(1500);
+        switch_within(&rig.bridge, p, id, wait, Duration::from_millis(20))
+    }
+
+    fn ran(rig: &Rig, sub: &str) -> Vec<Vec<String>> {
+        let calls = rig.calls().into_iter();
+        calls.filter(|c| c[0] == sub).collect()
+    }
+
+    #[test]
+    fn a_pick_restarts_the_concierge_on_it_and_back_and_is_saved_once_it_checks_in() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        let s = rig.bridge.store();
+        let lead = |model: &str| {
+            format!(
+                r#"d=$(dirname "$0"); sed -e 's/"model":[^,]*/"model":"{model}"/' "$d/lead.json" > "$d/next.json"; mv "$d/next.json" "$d/lead.json""#
+            )
+        };
+        says(&rig, "null", false, "null");
+        answers(&rig, &lead("opus"), "exit 1");
+        assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
+        assert_eq!(chosen(s, &p).unwrap(), on("claude", Some("opus")));
+        // The default is named, or a resumed conversation stays on its last model.
+        answers(&rig, &lead("default"), "exit 1");
+        assert_eq!(try_switch(&rig, &p, "default"), Ok(Switch::Done));
+        assert_eq!(chosen(s, &p).unwrap(), None);
+        let asked = ran(&rig, "lead-model");
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[0].last().unwrap(), "opus");
+        assert_eq!(asked[1].last().unwrap(), "default");
+    }
+
+    #[test]
+    fn a_concierge_still_restarting_when_the_wait_ends_is_said_to_be_switching() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        says(&rig, "null", true, "null");
+        answers(&rig, "echo '{}'", "exit 1");
+        assert_eq!(try_switch(&rig, &p, "fable"), Ok(Switch::Pending));
+        assert_eq!(
+            chosen(rig.bridge.store(), &p).unwrap(),
+            on("claude", Some("fable"))
+        );
+    }
+
+    #[test]
+    fn a_refused_change_says_why_and_saves_nothing() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        says(&rig, "null", false, "null");
+        for (kitchen, told) in [
+            ("error: unrecognized subcommand 'lead-model'", "on this Mac, is too old"),
+            ("ERR_KITCHEN UNSUPPORTED: this kitchen's supervisor (pid 7) runs an older build", "on this Mac, is too old"),
+            ("ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef", "isn't running"),
+            ("ERR_KITCHEN lead model change refused: the sous already has a restart or a change of account or model pending", "already restarting"),
+            ("ERR_KITCHEN lead model change refused: the sous is not running a ready Claude session", "right now"),
+        ] {
+            answers(&rig, &format!("echo \"{kitchen}\" >&2; exit 1"), "exit 1");
+            let e = try_switch(&rig, &p, "opus").unwrap_err();
+            assert!(
+                matches!(&e, BridgeError::Refused(m) if m.contains(told) && !m.contains("sous")),
+                "{e:?}"
+            );
+            assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
+        }
+        assert!(ran(&rig, "open").is_empty());
+    }
+
+    #[test]
+    fn a_concierge_already_on_the_pick_is_only_saved() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        answers(
+            &rig,
+            "echo 'ERR_KITCHEN lead model change refused: the sous already runs on that model' >&2; exit 1",
+            "exit 1",
+        );
+        assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
+        assert_eq!(
+            chosen(rig.bridge.store(), &p).unwrap(),
+            on("claude", Some("opus"))
+        );
+    }
+
+    #[test]
+    fn a_concierge_that_didnt_start_on_the_pick_is_started_again_as_it_was() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        says(&rig, "null", false, r#"{"reason":"it did not check in"}"#);
+        // Its last process is still exiting the first time.
+        let open = r#"f="$(dirname "$0")/tried"; [ -e "$f" ] || { : > "$f"; exit 1; }; echo '{}'"#;
+        answers(&rig, "echo '{}'", open);
+        let e = try_switch(&rig, &p, "opus").unwrap_err();
+        assert!(e.to_string().contains("still on the one it had"), "{e}");
+        let opens = ran(&rig, "open");
+        assert_eq!(opens.len(), 2);
+        assert!(opens[1].contains(&"--resume".to_string()), "{opens:?}");
+        assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
+        // One kitchen kept running is left alone.
+        says(&rig, "null", false, "null");
+        let e = try_switch(&rig, &p, "opus").unwrap_err();
+        assert!(e.to_string().contains("still on the one it had"), "{e}");
+        assert_eq!(ran(&rig, "open").len(), 2);
+    }
+
+    #[test]
+    fn a_lost_answer_is_settled_by_what_the_concierge_runs_on() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        // The connection drops as `lead-model` answers.
+        let (ssh, real) = (rig.dir.path().join("ssh"), rig.dir.path().join("ssh.real"));
+        std::fs::rename(&ssh, &real).unwrap();
+        std::fs::copy(&real, &ssh).unwrap();
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\nd=$(dirname \"$0\")\n\"$d/ssh.real\" \"$@\"\nrc=$?\n[ -e \"$d/drop\" ] || exit $rc\nrm \"$d/drop\"\nexit 255\n",
+        )
+        .unwrap();
+        answers(&rig, ": > \"$(dirname \"$0\")/drop\"", "exit 1");
+        says(&rig, r#""opus""#, false, "null");
+        assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
+        says(&rig, r#""opus""#, false, "null");
+        let e = try_switch(&rig, &p, "fable").unwrap_err();
+        assert!(matches!(e, BridgeError::Unreachable(_)), "{e:?}");
+        assert_eq!(
+            chosen(rig.bridge.store(), &p).unwrap(),
+            on("claude", Some("opus"))
+        );
+        assert!(ran(&rig, "open").is_empty());
+    }
 
     fn store() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();

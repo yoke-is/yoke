@@ -38,7 +38,7 @@ const pick = (select: HTMLSelectElement, id: string) => {
 
 beforeEach(() => {
   call.mockReset();
-  call.mockImplementation(async (cmd) => (cmd === "concierge_model" ? offer() : null));
+  call.mockImplementation(async (cmd) => (cmd === "concierge_model" ? offer() : "done"));
   guest.is = false;
   state.selected = "site";
 });
@@ -55,21 +55,32 @@ it("shows the project's pick, and greys out what its Mac can't run, saying why",
   ]);
 });
 
-it("saves a pick for the open project and keeps the keyboard's place", async () => {
+it("restarts the open project's Concierge on a pick and keeps the keyboard's place", async () => {
   const { select, status } = await loaded();
   select.focus();
   pick(select, "fable");
-  await vi.waitFor(() => expect(status.textContent).toBe("Saved for Site. Its Concierge doesn't switch to it yet."));
+  expect(status.textContent).toContain("Restarting the Concierge");
+  expect(select.disabled).toBe(true);
+  await vi.waitFor(() => expect(status.textContent).toBe("Site's Concierge now runs on Claude Fable."));
   expect(call).toHaveBeenLastCalledWith("set_concierge_model", { id: "site", pick: "fable" });
   expect(select.value).toBe("fable");
   expect(document.activeElement).toBe(select);
 });
 
-it("goes back to the saved pick when a save fails", async () => {
+it("says when the Concierge is still restarting", async () => {
   const { select, status } = await loaded();
-  call.mockRejectedValueOnce({ kind: "invalid", message: "Yoke can't run a Concierge on that. Pick another." });
+  call.mockResolvedValueOnce("pending");
+  pick(select, "default");
+  await vi.waitFor(() => expect(status.textContent).toBe("Site's Concierge is still restarting on Claude Code's default model."));
+  expect(select.value).toBe("default");
+});
+
+it("goes back to the pick in force when a change fails, saying why", async () => {
+  const { select, status } = await loaded();
+  const message = "Kitchen, the swarm engine on box, is too old to change the Concierge's model. Update it, then pick the model again.";
+  call.mockRejectedValueOnce({ kind: "refused", message });
   pick(select, "fable");
-  await vi.waitFor(() => expect(status.textContent).toContain("Pick another"));
+  await vi.waitFor(() => expect(status.textContent).toBe(message));
   expect(select.value).toBe("opus");
   expect(select.disabled).toBe(false);
 });
