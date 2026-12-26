@@ -1,7 +1,7 @@
 // The people in a project, as this window knows them: on the host's Mac, the host and everyone
 // admitted to the project's room; in a guest's window, the host, the guest, and the Owners and
-// Collaborators the host's app sends with the tasks (Viewers aren't sent). A project on the server
-// lists everyone in it.
+// Collaborators the host's app sends with the tasks, then the Viewers (none from an older Yoke, and
+// not in the web app, whose own list leaves them out). A project on the server lists everyone in it.
 
 import { call, render } from "./app";
 import type { Project } from "./logic";
@@ -41,13 +41,23 @@ function ownName(): string {
   return signedInPerson()?.name?.trim() || hostName || "";
 }
 
+/** Everyone else in the room of project `id`, as the host's app sends them with the tasks: who may be
+ *  Accountable, then the Viewers (none from an older Yoke). A Viewer has an id, so this person is
+ *  left out even under a name they have since changed. */
+function sentNames(id: string, sent: { people?: unknown; viewers?: unknown } | null): string[] {
+  const self = joinedIn(id)?.member;
+  const people: unknown[] = Array.isArray(sent?.people) ? sent.people : [];
+  const viewers: { id?: unknown; name?: unknown }[] = Array.isArray(sent?.viewers) ? sent.viewers.filter((v) => typeof v?.id === "string" && v.id !== self) : [];
+  return [...people, ...viewers.map((v) => v.name)].filter((n): n is string => typeof n === "string");
+}
+
 function roomNames(p: Project): string[] {
   const read = guestPeople.get(p.id);
   if ((!read || Date.now() - read.at > GUEST_READ_MS) && !askingGuest.has(p.id)) {
     askingGuest.add(p.id);
-    void call<{ people?: unknown } | null>("room_accountable", { id: p.id })
+    void call<{ people?: unknown; viewers?: unknown } | null>("room_accountable", { id: p.id })
       .then((sent) => {
-        const names = Array.isArray(sent?.people) ? sent.people.filter((n): n is string => typeof n === "string") : [];
+        const names = sentNames(p.id, sent);
         const before = JSON.stringify(guestPeople.get(p.id)?.names ?? []);
         guestPeople.set(p.id, { names, at: Date.now() });
         if (JSON.stringify(names) !== before) render();
