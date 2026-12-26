@@ -527,10 +527,10 @@ describe('projects on the server', () => {
     let person = 'A';
     const store = await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
-    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, calls: [] as string[] };
+    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, leave: 200, socket: null as WebSocket | null, calls: [] as string[] };
     const bridge = createGuestBridge(store, {
       token: async () => person, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
-      socket: () => ({ send() {}, close() {} }) as unknown as WebSocket,
+      socket: () => (net.socket = { send() {}, close() {} } as unknown as WebSocket),
       fetch: (async (url: string, init?: RequestInit) => {
         net.calls.push(`${init?.method ?? 'GET'} ${url.slice('https://yoke.is'.length)} ${init?.body ?? ''}`.trim());
         if (url === 'https://yoke.is/api/orgs/own') return net.org === 200 ? Response.json({ org: 'org_a', name: 'Alice' }) : Response.json({ error: 'org_refused' }, { status: net.org });
@@ -544,6 +544,7 @@ describe('projects on the server', () => {
         if (url.endsWith('/name')) return Response.json({ seq: 2 });
         const path = url.slice('https://yoke.is/api/projects'.length);
         if (!path) return Response.json(await net.list());
+        if (path.endsWith('/leave')) return Response.json({}, { status: net.leave });
         if (path.endsWith('/join')) {
           net.asked.push(JSON.parse(String(init?.body)));
           return Response.json(net.join === 201 ? { role: 'viewer', admitted: true } : { error: net.refusal }, { status: net.join });
@@ -722,6 +723,22 @@ describe('projects on the server', () => {
         await first.bridge.invoke('guest_leave', { id: garden.project });
         await vi.waitFor(() => expect(told).toHaveBeenCalledWith({ payload: { room: garden.project } }));
         expect(await second.bridge.invoke('guest_view', {})).toMatchObject({ room: shed.project });
+      } finally { end(); }
+    });
+
+    it('is left for this tab to find out about when the person was taken out of it', async () => {
+      const { first, second, told, end } = await tabs();
+      try {
+        await second.bridge.invoke('guest_open', { room: garden.project });
+        await vi.waitFor(() => expect(first.net.socket?.onclose).toBeTruthy());
+        first.net.socket!.onclose!({ code: 4003 } as CloseEvent);
+        expect(await first.bridge.invoke('guest_view', {})).toMatchObject({ revoked: true });
+        await first.bridge.invoke('guest_leave', { id: garden.project });
+        await first.bridge.invoke('guest_open', { room: shed.project });
+        await first.bridge.invoke('guest_leave', { id: shed.project });
+        await vi.waitFor(() => expect(told).toHaveBeenCalled());
+        expect(told.mock.calls).toEqual([[{ payload: { room: shed.project } }]]);
+        expect(await second.bridge.invoke('guest_view', {})).toMatchObject({ room: garden.project, removed: false });
       } finally { end(); }
     });
 
