@@ -531,13 +531,15 @@ impl Wip {
         at: u64,
     ) -> Result<(Made, Place), String> {
         let place = self.place(folder, dir);
-        let log = steps(dir).filter(|all| !all.is_empty());
-        if mark.is_none() || log.is_none() {
+        if mark.is_none() {
             // Whether it holds a commit at all.
             self.head(folder)?;
         }
-        let logged = log.is_some();
-        let log = log.unwrap_or_default();
+        // With none, or one emptied since, whose a commit there is can't be told.
+        let had = mark.is_some_and(|m| !m.is_empty());
+        let log = steps(dir)
+            .filter(|all| !(had && all.is_empty()))
+            .ok_or("git keeps no log of the checkout")?;
         let since = match mark.map(|m| log.iter().position(|s| s.key == m)) {
             Some(Some(i)) => &log[i + 1..],
             Some(None) if mark == Some("") => &log[..],
@@ -560,10 +562,10 @@ impl Wip {
             all.push(s.to.clone());
         }
         let new = |id: &str| about.get(id).is_some_and(|c| c.at >= at);
-        // What is checked out counts too where the log doesn't go back to the take, or isn't kept.
+        // What is checked out counts too where the log doesn't go back to the take.
         if let Some(head) = place.head.as_ref().filter(|h| !all.contains(h)) {
             let here = || mark.is_none() && log.iter().any(|s| s.to == **head && made(&s));
-            if new(head) && (!logged || here()) {
+            if new(head) && here() {
                 all.push(head.clone());
             }
         }
@@ -1627,13 +1629,11 @@ mod tests {
         let later: Vec<&str> = all.lines().skip(4).collect();
         fs::write(&log, later.join("\n") + "\n").unwrap();
         assert_eq!(made(), [both]);
-        // With no log to go by, or an emptied one, what is checked out, if it is new.
+        // With no log to go by, or an emptied one, it can't be told.
         fs::write(&log, "").unwrap();
-        assert_eq!(made(), std::slice::from_ref(&before));
+        assert!(r.wip.committed(&agent, mark.as_deref(), 0).is_err());
         fs::remove_file(&log).unwrap();
-        assert_eq!(made(), [before]);
-        let old = r.wip.committed(&agent, mark.as_deref(), u64::MAX).unwrap();
-        assert_eq!(old.commits, [""; 0]);
+        assert!(r.wip.committed(&agent, mark.as_deref(), 0).is_err());
     }
 
     #[test]

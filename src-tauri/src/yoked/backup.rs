@@ -74,7 +74,7 @@ const ENDED: &str =
 
 const FINISHED: &str =
     "The agent finished before its last commit was seen to be saved, and it isn't tried again. The commit is in the agent's folder on this Mac.";
-const UNREAD: &str = "The agent's folder couldn't be read, so its last commit may not be saved.";
+const UNREAD: &str = "The agent's folder, or git's log of it, couldn't be read, so its last commit may not be saved.";
 const MIDWAY: &str =
     "The agent's folder is in the middle of a rebase. Its commits are saved once that is done.";
 const OUTSIDE: &str =
@@ -877,16 +877,16 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         say(Some(OUTSIDE));
         return false;
     }
-    let there = take.sent_to.as_deref() == Some(&*repo.remote);
-    if saved && there {
-        say(rest);
-        return false;
-    }
     let refused = {
         let b = &mut shared.lock().backup;
         b.goes_to(&take.project, &repo.remote);
         b.refused(&take.project, &repo.remote)
     };
+    let there = take.sent_to.as_deref() == Some(&*repo.remote);
+    if saved && there {
+        say(rest);
+        return false;
+    }
     if refused {
         let mut s = shared.lock();
         if let Some(said) = s.backup.because(id, Some(REFUSED), saved) {
@@ -1346,6 +1346,10 @@ pub(super) fn answer(
         let folder = s.backup.saved.folders.get(project).cloned();
         (project.to_string(), folder.unwrap_or_default())
     };
+    if allow {
+        // The question may be about one that has changed since.
+        goes_now(shared, &project);
+    }
     let mut wip = wip(shared, || false)?;
     if !(shared.lock().backup).asked(&project, remote, wip.public(&project).as_deref(), allow) {
         return Err(gone.into());

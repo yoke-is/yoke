@@ -136,6 +136,31 @@ it("still says the saved work couldn't be checked when the node then answers not
   expect(el.querySelector(".node-stale")).not.toBeNull();
 });
 
+it("shows the question, and says the agents didn't answer, when only the read of the agents fails", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  listed.backup = { ask: "https://example.com/x.git" };
+  app.call.mockImplementationOnce(async () => {
+    throw new Error("no answer");
+  });
+  nodeAgents(p);
+  await settle();
+  const el = nodeAgents(p)!;
+  expect(el.hidden).toBe(false);
+  expect(el.querySelector(".node-backup")!.textContent).toContain("https://example.com/x.git");
+  expect(el.querySelector(".node-stale")).toBeNull();
+});
+
+it("draws nothing when neither first read is answered, as while the project is being prepared", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  listed.backup = new Error("being prepared");
+  app.call.mockImplementationOnce(async () => {
+    throw new Error("being prepared");
+  });
+  nodeAgents(p);
+  await settle();
+  expect(nodeAgents(p)!.hidden).toBe(true);
+});
+
 it("keeps what isn't backed up, as out of date, once the node isn't running", async () => {
   const { nodeAgents } = await import("./nodeAgents");
   listed.backup = { not_saved: [{ task: "t-1", name: "Atlas", why: "Not yet." }] };

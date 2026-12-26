@@ -35,30 +35,28 @@ const shown = (project: string) => {
 async function load(project: string) {
   reading.add(project);
   const before = shown(project);
-  try {
-    const [agents, backup] = await Promise.all([
-      call<NodeAgent[] | null>("node_agents", { id: project }),
-      // An agent and its Stop show whatever becomes of this one.
-      call<NodeBackup | null>("node_backup", { id: project }).catch(() => "failed" as const),
-    ]);
-    const was = read.get(project)?.backup;
-    // A node that isn't running says nothing, and what it last said still needs the owner.
-    const stale = backup === "failed" || (!backup && says(was));
-    read.set(project, { at: Date.now(), agents: Array.isArray(agents) ? agents : [], backup: (stale ? was : backup as NodeBackup | null) ?? {}, stale });
-  } catch {
-    // The node can't be asked now: keep what was read, with Stop, but not its states, and ask
-    // again later.
-    const was = read.get(project);
-    read.set(project, { at: Date.now(), agents: was?.agents ?? [], backup: was?.backup ?? {}, unanswered: true, stale: !!was?.stale || says(was?.backup) });
-  } finally {
-    reading.delete(project);
-    if (shown(project) !== before) render(SOON);
-    clearTimeout(next.get(project));
-    next.set(project, setTimeout(() => {
-      next.delete(project);
-      if (showing(project) && !reading.has(project)) void load(project);
-    }, READ_EVERY_MS));
-  }
+  const ask = <T>(cmd: string) => call<T | null>(cmd, { id: project }).catch(() => "failed" as const);
+  const [agents, backup] = await Promise.all([ask<NodeAgent[]>("node_agents"), ask<NodeBackup>("node_backup")]);
+  const was = read.get(project);
+  // What couldn't be read is kept as it was: the agents with Stop but not their states, and what the
+  // owner may have to act on, which a node that isn't running doesn't say either.
+  const unanswered = agents === "failed";
+  const kept = !!was?.stale || says(was?.backup);
+  const stale = backup === "failed" ? !unanswered || kept : !backup && says(was?.backup);
+  read.set(project, {
+    at: Date.now(),
+    agents: unanswered ? was?.agents ?? [] : Array.isArray(agents) ? agents : [],
+    backup: (backup === "failed" || stale ? was?.backup : backup) ?? {},
+    unanswered,
+    stale,
+  });
+  reading.delete(project);
+  if (shown(project) !== before) render(SOON);
+  clearTimeout(next.get(project));
+  next.set(project, setTimeout(() => {
+    next.delete(project);
+    if (showing(project) && !reading.has(project)) void load(project);
+  }, READ_EVERY_MS));
 }
 
 /** This Mac's node agents in `p`, hidden when it has none. Read again every few seconds while it

@@ -1719,24 +1719,39 @@ fn a_command_that_ends_at_the_persons_own_commit_sends_none_of_it() {
 }
 
 #[test]
-fn a_repository_that_keeps_no_log_sends_new_commits_and_no_old_ones() {
+fn a_checkout_git_keeps_no_log_of_sends_nothing_and_says_so_to_the_end() {
     for set in [
         "git config core.logAllRefUpdates false",
         "git refs migrate --ref-format=reftable || git config core.logAllRefUpdates false",
     ] {
         let mut r = project(private, SOON);
-        persons_branch(&r);
         sh(&r.at("project"), set);
         let mut a = r.worker("a1");
         let mut s = r.server(LEASE, json!([]));
         takes(&mut s, &mut a, "t-1", 1);
-        sh(&a.folder, "git checkout -q --detach idea");
+        // Whose this is can't be told, nor that of its own commit from another's.
+        work_from_elsewhere(&r, &a);
+        s.sees_why(&mut r, "git's log of it");
+        sh(&a.folder, "git checkout -q -b work");
+        commit(&a.folder, "one");
+        git(&a.folder, &["checkout", "-q", "--detach", "main"]);
+        looks(&mut s);
+        lost(&r, &mut s, &a, "t-1", 1);
         looks(&mut s);
         assert_eq!(r.on_remote("t-1"), "", "{set}");
-        git(&a.folder, &["checkout", "-q", "--detach", "main"]);
-        let one = commit(&a.folder, "one");
-        s.sees(&r, "t-1", &one);
+        assert!(r.why().contains("git's log of it"), "{set}: {}", r.shown());
     }
+}
+
+#[test]
+fn a_checkout_whose_log_was_cleared_sends_the_agents_commits() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    sh(&a.folder, "git reflog expire --expire=now --all");
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
 }
 
 #[test]
@@ -2613,10 +2628,13 @@ fn a_refused_commit_that_was_dropped_isnt_logged_as_unsaved_when_the_task_ends()
 
 #[test]
 fn a_remote_that_changed_isnt_contacted_before_the_owner_says_yes() {
-    let mut r = project(private, SOON);
+    fn not_the_other(_: &Wip, remote: &str) -> Visibility {
+        assert!(!remote.contains("other.git"), "it was read signed out");
+        Visibility::Private
+    }
+    let mut r = project(not_the_other, SOON);
     let mut a = r.worker("a1");
     let mut s = r.server(LEASE, json!([]));
-    takes(&mut s, &mut a, "t-1", 1);
     let other = r.at("other.git").to_string_lossy().into_owned();
     fs::create_dir(&other).unwrap();
     git(Path::new(&other), &["init", "-q", "--bare"]);
@@ -2630,6 +2648,8 @@ fn a_remote_that_changed_isnt_contacted_before_the_owner_says_yes() {
         Ok(w)
     };
     git(&a.folder, &["remote", "set-url", "origin", &other]);
+    // Neither for an earlier agent's work, as it takes the task, nor for its own.
+    takes(&mut s, &mut a, "t-1", 1);
     commit(&a.folder, "one");
     s.sees_why(&mut r, "haven't said yet");
     looks(&mut s);
@@ -2720,4 +2740,36 @@ fn a_task_whose_hold_came_back_is_settled_when_it_does_end() {
     lost(&r, &mut s, &a, "t-1", 1);
     looks(&mut s);
     assert!(r.why().contains("hold on the task ended"), "{}", r.shown());
+}
+
+#[test]
+fn a_remote_set_back_is_the_one_the_panel_and_an_answer_go_by() {
+    for (every, looks_again) in [(SOON, true), (NEVER_AGAIN, false)] {
+        let mut r = project(private, every);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        let one = commit(&a.folder, "one");
+        s.sees(&r, "t-1", &one);
+        let before = git(&a.folder, &["config", "remote.origin.url"]);
+        let other = r.at("other.git").to_string_lossy().into_owned();
+        git(&a.folder, &["remote", "set-url", "origin", &other]);
+        commit(&a.folder, "two");
+        s.sees_why(&mut r, "haven't said yet");
+        sh(&a.folder, "git reset -q --hard HEAD^");
+        looks(&mut s);
+        assert_eq!(r.shown()["ask"], json!(other));
+        git(&a.folder, &["remote", "set-url", "origin", &before]);
+        if looks_again {
+            let until = Instant::now() + HANG;
+            while r.shown()["saved"] != json!(before) {
+                assert!(Instant::now() < until, "{}", r.shown());
+                s.next();
+            }
+            assert_eq!(r.shown()["ask"], json!(null));
+            comes_to_nothing_unsaved(&mut s, &mut r);
+        }
+        let yes = json!({"project": r.room, "remote": other, "allow": true});
+        assert_ne!(body(&r.c.ask("y", "work.public", yes))["ok"], true);
+    }
 }
