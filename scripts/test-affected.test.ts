@@ -368,7 +368,7 @@ describe("on a real checkout", () => {
     symlinkSync(join(dir, "helper/node-modules"), join(dir, "node_modules"));
     symlinkSync(join(dir, "helper/node-modules"), join(dir, "relay/node_modules"));
     write(dir, { "src/price.ts": "export const price = 3;", "relay/src/room.ts": "export const room = 2;" });
-    const { stdout, status } = spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    const { stdout, status } = spawnSync("node", [script, "--base", "main", "--anyway"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
     expect(stdout).not.toContain("ui:");
     const helper = realpathSync(join(dir, "helper/node-modules"));
     expect(stdout).toContain(`\nnode_modules is there but isn't a folder of packages (it leads to ${helper}), so the UI tests can't load. Remove it (rm node_modules)`);
@@ -492,9 +492,7 @@ describe("on a real checkout", () => {
     expect(bare.stdout).not.toContain("\nui:");
     expect(bare.stdout).toContain("run `npm ci` here, then this again");
     expect(bare.stdout).not.toContain("ln -s");
-    expect(bare.stdout).toContain("\nFailed: UI tests\n");
-    // Repeated under the verdict, since Rust tests' output can push the first telling out of sight.
-    expect(bare.stdout.slice(bare.stdout.lastIndexOf("\nFailed:"))).toContain("run `npm ci` here, then this again");
+    expect(bare.stdout).toContain("\nNo tests were run.");
     expect(bare.status).toBe(1);
 
     const twin = `${dir}-twin`, other = `${dir}-other`;
@@ -512,6 +510,53 @@ describe("on a real checkout", () => {
     const installed = run();
     expect(installed.stdout).toContain("\nui: src/cart.test.ts src/colors.test.ts src/price.test.ts\n");
     expect(installed.status).toBe(0);
+  }, 60_000);
+
+  it("runs nothing when the UI tests are due and can't run, unless told to run the rest anyway", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\n' });
+    const run = (...args: string[]) => spawnSync("node", [script, "--base", "main", ...args], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    write(dir, { "src/price.ts": "export const price = 3;", "src-tauri/src/links.rs": "fn open() {}" });
+    const stopped = run();
+    expect(stopped.stdout).toContain("run `npm ci` here, then this again");
+    expect(stopped.stdout).toContain("\nNo tests were run. To run all but the UI tests as things are: npm run test:affected -- --anyway --base main\n");
+    expect(stopped.stdout).not.toContain("\n$ ");
+    expect(stopped.status).toBe(1);
+    expect(run("--ui").stdout).toContain("\nNo tests were run.\n");
+    expect(run("--list").status).toBe(0);
+
+    const rest = run("--anyway");
+    expect(rest.stdout).toContain("\ncargo: test --lib");
+    // Said again under the verdict, since Rust tests' output can push the first telling out of sight.
+    expect(rest.stdout.slice(rest.stdout.lastIndexOf("\nFailed: UI tests\n"))).toContain("run `npm ci` here, then this again");
+    expect(rest.status).toBe(1);
+
+    // Both folders' missing packages are told at once. The relay's tests alone aren't something --anyway can run.
+    git(dir, "rm", "-q", "-r", "scripts/tests");
+    git(dir, "commit", "-q", "-m", "no script tests");
+    git(dir, "branch", "-f", "main");
+    write(dir, { "src-tauri/src/links.rs": REPO["src-tauri/src/links.rs"], "relay/src/room.ts": "export const room = 2;" });
+    const both = run();
+    expect(both.stdout).toContain("run `npm ci` here, then this again");
+    expect(both.stdout).toContain("run `npm ci` in relay/, then this again");
+    expect(both.stdout).toMatch(/\nNo tests were run\.\n$/);
+    mkdirSync(join(dir, "relay/node_modules"));
+    const relay = run();
+    expect(relay.stdout).not.toContain("in relay/");
+    expect(relay.stdout).toContain("\nNo tests were run. To run all but the UI tests");
+
+    // A package's change makes every UI test due.
+    write(dir, { "relay/src/room.ts": REPO["relay/src/room.ts"], "src-tauri/src/links.rs": "fn open() {}" });
+    write(dir, { "package.json": '{"scripts":{"test":"echo ui: all"}}' });
+    expect(run().stdout).not.toContain("\n$ ");
+    // With no UI test due, missing packages stop nothing.
+    git(dir, "checkout", "-q", "--", "package.json", "src/price.ts");
+    git(dir, "rm", "-q", "src/colors.test.ts");
+    git(dir, "commit", "-q", "-m", "no folder readers");
+    git(dir, "branch", "-f", "main");
+    const rust = run();
+    expect(rust.stdout).toContain("UI test files: 0 of ");
+    expect(rust.stdout).toContain("\ncargo: test --lib");
+    expect(rust.status).toBe(0);
   }, 60_000);
 
   it("names at most six browser checks, and how many more there are", () => {
