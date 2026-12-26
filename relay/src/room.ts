@@ -1920,10 +1920,13 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Whether this room holds anything `forgetJoined` would delete for `user`: a device chain, as it does
-   *  for someone who left (K7), or their membership and details, as it does once its creator's account is gone. */
+   *  for someone who left (K7), their membership and details, as it does once its creator's account is gone, or
+   *  their name in the log's member events, as it does for anyone who left or was removed. */
   keepsAnyOf(user: string): boolean {
     return this.exists() && (hasChain(this.sql, user)
-      || this.sql.exec("SELECT 1 FROM members WHERE id = ?1 UNION ALL SELECT 1 FROM people WHERE id = ?1 LIMIT 1", user).toArray().length > 0);
+      || this.sql.exec("SELECT 1 FROM members WHERE id = ?1 UNION ALL SELECT 1 FROM people WHERE id = ?1 LIMIT 1", user).toArray().length > 0
+      || (this.has("SELECT 1 FROM events LIMIT 0")
+        && this.sql.exec("SELECT 1 FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL LIMIT 1", user).toArray().length > 0));
   }
 
   /** This project in `user`'s list. Why not, when it isn't: they aren't in it, it isn't on the server,
