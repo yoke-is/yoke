@@ -1467,6 +1467,65 @@ describe("a guest the host shut out leaves on their own", () => {
     });
   });
 
+  describe("in the web app, from a room whose key this browser holds, with another project picked since", () => {
+    const room = "a".repeat(32), relay = "https://yoke.is";
+    /** That room is open through the real bridge, then a project still on a Mac is picked. */
+    const openThenPick = async () => {
+      const [{ IDBFactory }, { BrowserStore }, { createGuestBridge }, { encode }, { showLater }] = await Promise.all([
+        import("fake-indexeddb"), import("./web/store"), import("./web/tauri"), import("./web/seal"), import("./guest")]);
+      platform.browser = true;
+      const store = await BrowserStore.open(new IDBFactory());
+      await store.signIn({ sub: "A", name: "Sam", signedIn: true });
+      await store.write("A", { room, relay, key: encode(new Uint8Array(32).fill(7)), name: "Sam", member: "me", projectName: "Hooli" });
+      const socket = { send() {}, close() {}, readyState: 1 } as unknown as WebSocket;
+      const flowers = { project: "f".repeat(32), name: "Flower shop", role: "viewer", admitted: true, host: "Dana", onServer: false };
+      const bridge = createGuestBridge(store, {
+        fetch: (async () => Response.json({ projects: [flowers], invites: [] })) as typeof fetch,
+        token: async () => "test", socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000,
+      }, () => "A", relay, [relay]);
+      await bridge.invoke("guest_open", { room });
+      socket.onmessage!({ data: JSON.stringify({ type: "hello", host: "h", member: "me", admitted: true, access: "collaborator" }) } as MessageEvent);
+      await vi.waitFor(async () => expect(await bridge.invoke("guest_view")).toMatchObject({ connected: true, admitted: true }));
+      app.call.mockImplementation((cmd: string, args?: Record<string, unknown>) => bridge.invoke(cmd, args));
+      Object.assign(app.state, { role: "guest", joined: [await bridge.invoke("guest_view")], projects: await bridge.invoke("list_projects"), selected: room });
+      watchGuest();
+      const unlisten = await bridge.listen("guest-changed", () => changed());
+      showLater(flowers.project);
+      const listed = () => (app.state.projects as { name: string }[]).map((p) => p.name).sort();
+      expect(listed()).toEqual(["Flower shop", "Hooli"]);
+      return { bridge, store, listed, picked: flowers.project,
+        closes: (code: number, reason: string) => socket.onclose!({ code, reason } as CloseEvent),
+        end: () => { unlisten(); bridge.dispose(); store.db.close(); } };
+    };
+
+    it("drops the project the owner removed them from, says why, and stays on the one they picked", async () => {
+      const f = await openThenPick();
+      try {
+        f.closes(4003, "revoked");
+        await vi.waitFor(() => expect(toasts()).toEqual(["The owner removed you from Hooli."]));
+        expect(f.listed()).toEqual(["Flower shop"]);
+        expect(app.state).toMatchObject({ joined: [], selected: f.picked });
+        expect(await f.store.rooms("A")).toEqual([]);
+        expect(reload).not.toHaveBeenCalled();
+      } finally { f.end(); }
+    });
+
+    it("keeps it when the relay only refused the sign-in, as it does for another account", async () => {
+      const f = await openThenPick();
+      try {
+        f.closes(4001, "unauthorized");
+        await vi.waitFor(async () => expect(await f.bridge.invoke("guest_view")).toMatchObject({ removed: true }));
+        changed();
+        await flush();
+        await flush();
+        expect(app.call).not.toHaveBeenCalledWith("guest_leave", expect.anything());
+        expect(toasts()).toEqual([]);
+        expect(f.listed()).toEqual(["Flower shop", "Hooli"]);
+        expect(await f.store.rooms("A")).toHaveLength(1);
+      } finally { f.end(); }
+    });
+  });
+
   it("leaves when the removal arrives while Yoke is open", async () => {
     app.state.role = "host";
     app.state.joined = [view({ admitted: true, host_online: true })];
