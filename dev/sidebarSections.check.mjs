@@ -43,13 +43,8 @@ const measure = () => {
     projectsInView: [...side.querySelectorAll('.projects > li')].filter(inView).length,
     accountInView: box(side.querySelector('.account')).bottom <= innerHeight,
     menuInView: list.bottom <= innerHeight,
-    // A project's name, wrapped or not, never runs under its share badge.
-    nameOverBadge: [...side.querySelectorAll('.projects > li')].flatMap((li) => {
-      const badge = li.querySelector(':scope > .alloc-badge'), name = li.querySelector('.proj .name');
-      if (!badge || !name || !box(badge).width) return [];
-      const b = box(badge);
-      return lines(name).some((r) => r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom) ? [nameText(name)] : [];
-    }),
+    // No project is given a share of the agents.
+    shares: [...side.querySelectorAll('.projects > li')].map((li) => li.textContent).filter((t) => /\d%/.test(t)),
     // Each name stays on one line, never broken inside a word.
     nameWrapped: [...side.querySelectorAll('.proj .name')].filter((name) => new Set(lines(name).map((r) => Math.round(r.top))).size > 1).map(nameText),
     // A name cut short still shows in full in its row's tooltip.
@@ -83,7 +78,7 @@ try {
     assert.equal(first.talk, 0, 'agent conversations are not listed in the sidebar');
     assert.deepEqual(first.outside, [], 'every count stays inside the sidebar');
     assert.deepEqual(first.cut, [], 'every count shows whole');
-    assert.deepEqual(first.nameOverBadge, [], 'no project name runs under its share badge');
+    assert.deepEqual(first.shares, [], 'no project shows a percentage of the agents');
     assert.deepEqual(first.nameWrapped, [], 'every project name stays on one line');
     assert.deepEqual(first.cutWithoutTooltip, [], 'a name cut short shows in full in its tooltip');
     assert(first.accountInView, 'the rows below the list stay on screen');

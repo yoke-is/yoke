@@ -22,6 +22,8 @@ const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
     return all;
   }
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: 1, text: (_a as { text: string }).text, to: "p", label: "Concierge" };
+  // Its answer never comes: the exchange is recorded as it goes.
+  if (cmd === "bot_send") return new Promise(() => {});
   return null;
 });
 const app = {
@@ -32,7 +34,7 @@ const app = {
   setMode: vi.fn(),
   initBeads: vi.fn(),
   selectedProject: () => app.state.projects.find((x) => x.id === app.state.selected),
-  state: { joined: null as object | null, role: "host", projects: [] as (typeof p)[], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
+  state: { joined: [] as object[], role: "host", projects: [] as (typeof p)[], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
 };
 vi.mock("../app", () => app);
 const store = new Map<string, string>();
@@ -85,7 +87,7 @@ describe("@help in chat", () => {
     keeps = true;
     unreadable = false;
     slow = null;
-    app.state.joined = null;
+    app.state.joined = [];
     app.state.role = "host";
     app.state.projects = [p];
     app.state.selected = "p";
@@ -133,6 +135,7 @@ describe("@help in chat", () => {
       "Copy Yoke logs to clipboard (great for troubleshooting with Claude Code or Codex) Copy Logs",
     ]);
     expect(offers.querySelector('[data-offer="dm"] .person-mention')!.textContent).toBe("@DROdio");
+    expect(offers.querySelector('[data-offer="dm"] .person-mention .mention-at')!.textContent).toBe("@");
     for (const b of offers.querySelectorAll<HTMLButtonElement>("button.help-offer")) b.click();
     expect(opened).toEqual([
       ["dm", "p", "Hey @DROdio, I wanted to share this with you..."],
@@ -182,6 +185,20 @@ describe("@help in chat", () => {
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
     await m.sendMessage(p as never, "my project says offline");
     expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@help my project says offline" });
+  });
+
+  it("records Help's and a Plow agent's exchanges under an id a message link takes", async () => {
+    // `message_url` in src-tauri/src/shared_item_link.rs, which an Away text's link comes from.
+    const LINKED = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+    const m = await load();
+    m.chat.threads.set("p", []);
+    await m.sendMessage(p as never, "@help");
+    m.chat.bots = { aliases: { grok: "cht_1" }, plow_home: null };
+    expect(await m.sendMessage(p as never, "@grok is it up?")).toBe(true);
+    const events = recorded() as unknown as { id: string; alias: string; role: string }[];
+    expect(events.slice(0, 3).map((e) => [e.alias, e.role])).toEqual([["help", "me"], ["help", "bot"], ["grok", "me"]]);
+    for (const e of events) expect(e.id).toMatch(LINKED);
+    expect(events[0].id).not.toBe(events[2].id);
   });
 
   it("with no Concierge running, Help opens 'Report a problem' instead", async () => {
@@ -236,7 +253,7 @@ describe("@help in chat", () => {
     m.draw();
     await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket a")?.getAttribute("data-href")).toBe(LINK));
     // Another person in the project sees that it was filed, and no link.
-    app.state.joined = { room: "p", member: "sam", name: "Sam", access: "viewer", admitted: true, outbox: [] };
+    app.state.joined = [{ room: "p", member: "sam", name: "Sam", access: "viewer", admitted: true, outbox: [] }];
     const theirs = m.draw();
     expect(theirs.textContent).toContain("Filed.");
     expect(theirs.querySelector(".help-ticket")).toBeNull();
