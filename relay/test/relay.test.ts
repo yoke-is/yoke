@@ -635,7 +635,7 @@ describe("invites", () => {
     const ada = seat(r.org, "Ada");
     const first = await redeem(r.room, secret, await token(ada), { name: "[host] Mallory" });
     expect(first.status).toBe(201);
-    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com", role: "collaborator", admitted: false });
+    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com", role: "collaborator", admitted: false, membership: expect.stringMatching(/^[0-9a-f]{32}$/) });
     expect((await redeem(r.room, secret, await token(seat(r.org, "Eve")))).status).toBe(403);
   });
 
