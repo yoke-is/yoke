@@ -9,6 +9,7 @@ import { Arrival, SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import { threadPostError } from "./agentThreadLogic";
+import { kitchenPlain } from "./kitchenWords";
 import { isUnreachable, plainWords, type Project, type UiError } from "./logic";
 import { workOf } from "./workStateLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
@@ -1213,7 +1214,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
       const ids = new Set([id, ...turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id)]);
       const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
       for (const m of ids) chat.pollError.delete(m);
-      for (const [m, why] of errors) chat.pollError.set(m, why);
+      for (const [m, why] of errors) chat.pollError.set(m, kitchenPlain(why));
       errorsChanged ||= before !== JSON.stringify(errors);
       for (const [kept, now] of [[chat.stillAsking, polled.still_asking ?? []], [chat.atPrompt, polled.at_prompt ?? []]] as const) {
         errorsChanged ||= JSON.stringify([...(kept.get(id) ?? [])]) !== JSON.stringify(now) || kept === chat.stillAsking && !kept.has(id);

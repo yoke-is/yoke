@@ -3070,10 +3070,14 @@ async fn kitchen_status(
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
 /// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
-/// aren't running (`not_running`), both with kitchen's words as the message, which the
-/// window keeps out of its own.
+/// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), each of these
+/// with kitchen's words as the message, which the window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
+        kitchen_revive::Down::Error(e) if kitchen_revive::not_open(&e).is_some() => UiError {
+            kind: "kitchen_closed".into(),
+            message: e.to_string(),
+        },
         kitchen_revive::Down::Error(e) => e.into(),
         kitchen_revive::Down::Starting => UiError {
             kind: "restarting".into(),
@@ -11112,6 +11116,21 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_kitchen_that_is_down_reaches_the_window_by_kind() {
+        use super::{kitchen_revive::Down, BridgeError};
+        let kind = |down| super::revive_error(down).kind;
+        let hint = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open";
+        assert_eq!(
+            [
+                kind(Down::NotRunning(format!("{hint} --resume in /x"))),
+                kind(Down::Error(BridgeError::Failed(format!("{hint} in /x")))),
+                kind(Down::Error(BridgeError::Failed("ERR_KITCHEN busy".into()))),
+            ],
+            ["not_running", "kitchen_closed", "failed"]
+        );
+    }
+
     #[test]
     fn a_sign_in_refused_for_its_server_reaches_the_window_in_its_own_words() {
         let e = super::UiError::from(super::auth::AuthError::NotCovered(

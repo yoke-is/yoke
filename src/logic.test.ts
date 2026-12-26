@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
+import { kitchenWorded } from "./kitchenWords";
+import { 
   refusedWhilePreparing,
   agentRow,
   beadsLabel,
@@ -14,6 +15,8 @@ import {
   type AgentState,
   type Project,
 } from "./logic";
+import { enterFailed } from "./agentLogic";
+import { answerFailed, pressedTooLate } from "./promptLogic";
 
 const form = { name: "P", folder: "/p", host: "local", kitchen: "k" };
 
@@ -132,4 +135,27 @@ describe("errors", () => {
 it("only call's refusal while a swarm is being prepared counts as not read yet", () => {
   expect(refusedWhilePreparing({ kind: "preparing", message: "This project's swarm is being prepared." })).toBe(true);
   for (const e of [{ kind: "swarm_unresolved", message: "" }, new Error("preparing"), "preparing", null, undefined]) expect(refusedWhilePreparing(e)).toBe(false);
+});
+
+describe("kitchenWorded", () => {
+  const cmd = "command failed: kitchen ticket on local: ";
+  it.each([
+    ["failed", "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /x", "This project's agents aren't running."],
+    ["failed", "ERR_KITCHEN unknown cook fern", "That agent isn't in this project any more."],
+    ["unconfirmed", "ERR_KITCHEN supervisor unavailable: timed out", "Yoke couldn't confirm that the agent got it. Check before sending it again."],
+    ["failed", "ERR_USAGE unexpected argument", "This project's agents didn't take that. Try again, and use Report a problem if it keeps happening."],
+  ])("keeps Kitchen's words for a %s error out of the message: %s", (kind, raw, message) => {
+    expect(kitchenWorded({ kind, message: cmd + raw })).toEqual({ kind, message, details: cmd + raw });
+  });
+  it("leaves every other error as it is, and one already worded", () => {
+    const ssh = { kind: "unreachable", message: "can't reach imac: kitchen didn't answer" };
+    expect(kitchenWorded(ssh)).toBe(ssh);
+    const once = kitchenWorded({ kind: "failed", message: "ERR_KITCHEN x" });
+    expect(kitchenWorded(once)).toBe(once);
+  });
+  it("still lets a refused press be told from any other failure", () => {
+    const e = kitchenWorded({ kind: "failed", message: "ERR_KITCHEN expected text is not on screen" });
+    expect(answerFailed(e.kind, e.message, "Fern")).toBe(pressedTooLate("Fern"));
+    expect(enterFailed(e.kind, e.message).text).toMatch(/^Enter wasn't pressed/);
+  });
 });

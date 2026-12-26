@@ -2,6 +2,7 @@
 // No DOM, no Tauri.
 
 import type { Bead, Column } from "./boardLogic";
+import { kitchenPlain } from "./kitchenWords";
 import type { AgentState, Project } from "./logic";
 import { waitingWhy } from "./promptLogic";
 
@@ -311,7 +312,7 @@ export function enterFailed(kind: string | null, detail: string): EnterOutcome {
 /** After the live view typed a line: nothing when sent, else `enterFailed`'s rule. */
 export function typedOutcome(cook: string, t: Typed): EnterOutcome {
   if (t.sent) return { text: "", retry: false };
-  const o = enterFailed(t.kind, t.detail ?? "no detail");
+  const o = enterFailed(t.kind, kitchenPlain(t.detail ?? "no detail", t.kind ?? undefined));
   return { text: `Typed into ${cook}. ${o.text}`, retry: o.retry };
 }
 

@@ -66,6 +66,8 @@ export interface KitchenStatus {
 export interface UiError {
   kind: string;
   message: string;
+  /** Kitchen's own text, when `message` is Yoke's words for it (`kitchenWorded`): shown only under Details. */
+  details?: string;
 }
 
 /** Whether `call` refused `e` because its project's swarm is still being prepared. A view that
@@ -163,8 +165,8 @@ export function agentRow(a: AgentState): AgentRow {
 /** Tauri rejects with our UiError object, or a plain string for IPC failures. */
 export function toUiError(e: unknown): UiError {
   if (e && typeof e === "object" && "message" in e) {
-    const o = e as { kind?: unknown; message?: unknown };
-    return { kind: typeof o.kind === "string" ? o.kind : "failed", message: String(o.message) };
+    const o = e as { kind?: unknown; message?: unknown; details?: unknown };
+    return { kind: typeof o.kind === "string" ? o.kind : "failed", message: String(o.message), ...(typeof o.details === "string" ? { details: o.details } : {}) };
   }
   return { kind: "failed", message: String(e) };
 }
@@ -225,8 +227,9 @@ export function plainWords(call: (cmd: string, args: Record<string, unknown>) =>
   const raw = toUiError(e);
   // A browser's own error (TypeError, a module that didn't load) is never worded for the person.
   const words = refusalWords(e instanceof Error && e.name !== "Error" ? { kind: "failed", message: `${e.name}: ${e.message}`.replace(/[.!?]$/, "") } : raw, says);
-  const line = `the window left out: ${raw.kind}: ${raw.message}`;
-  if (!raw.message.endsWith(words) && !`${raw.message}.`.endsWith(words) && Date.now() - (leftOut.get(line) ?? 0) >= 60_000) {
+  const said = raw.details ?? raw.message;
+  const line = `the window left out: ${raw.kind}: ${said}`;
+  if (!said.endsWith(words) && !`${said}.`.endsWith(words) && Date.now() - (leftOut.get(line) ?? 0) >= 60_000) {
     leftOut.set(line, Date.now());
     void (async () => call("log_ui", { line }))().catch(() => {});
   }
