@@ -540,7 +540,10 @@ impl Relays {
             .redirects(0)
             .build()
             .request(method, &url)
-            .set("Authorization", &format!("Bearer {}", (self.token)().ok()?));
+            .set(
+                "Authorization",
+                &format!("Bearer {}", (self.token)(relay).ok()?),
+            );
         let answer = match body {
             Some(body) => ask.send_json(body),
             None => ask.call(),

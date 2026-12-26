@@ -294,7 +294,8 @@ pub struct Linked {
 impl HostChains {
     /// The host takes a statement a member's old Mac signed for a new one (K3): checked and
     /// stored as a trust change (chunk 1a), then countersigned, and the new Mac gets a row of
-    /// the current epoch from `keys`. A statement the chain refuses changes nothing.
+    /// the current epoch from `keys`. A statement the chain refuses changes nothing. One it took
+    /// before changes nothing either, and what the host sends for it is made again.
     pub fn link<V: Vault>(
         &mut self,
         host: &DeviceKey,
@@ -313,24 +314,24 @@ impl HostChains {
         // that changes nothing, such as a held statement delivered again.
         let mut dry = self.clone();
         let value = dry.accept(host, s.clone()).map_err(Err)?;
-        if dry == *self {
-            let changed = Changed {
-                value,
-                released: Vec::new(),
-                keychain_error: None,
+        let changed = if dry == *self {
+            let released = match &value {
+                Accepted::Countersigned(c) if c.is_signed() => vec![c.clone()],
+                _ => Vec::new(),
             };
-            return Ok(Linked {
-                changed,
-                rows: Ok(Rows::default()),
-            });
-        }
-        let changed = self.change(host, numbers, save, now, |h, host| h.accept(host, s));
-        let changed = changed.map_err(Ok)?;
-        let value = changed.value.clone().map_err(Err)?;
-        let changed = Changed {
-            value,
-            released: changed.released,
-            keychain_error: changed.keychain_error,
+            Changed {
+                value,
+                released,
+                keychain_error: None,
+            }
+        } else {
+            let changed = self.change(host, numbers, save, now, |h, host| h.accept(host, s));
+            let changed = changed.map_err(Ok)?;
+            Changed {
+                value: changed.value.map_err(Err)?,
+                released: changed.released,
+                keychain_error: changed.keychain_error,
+            }
         };
         let rows = match (&changed.value, &changed.keychain_error) {
             (Accepted::Countersigned(_), None) => {

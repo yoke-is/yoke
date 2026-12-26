@@ -47,6 +47,29 @@ pub fn clean(e: &mut crate::chat::Event) -> bool {
     held
 }
 
+/// `lines`, whole lines of a chat log, with the ticket links taken out of Help's. Each line keeps
+/// its length, filled with spaces at its end, so every offset into the log still holds.
+pub fn cleaned(lines: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines.split_inclusive(|b| *b == b'\n') {
+        let end = out.len() + line.len();
+        let held = std::str::from_utf8(line).ok().filter(|l| {
+            l.contains("yoke.is/support/t")
+                && serde_json::from_str(l).is_ok_and(|mut e| clean(&mut e))
+        });
+        match held {
+            Some(l) => {
+                out.extend_from_slice(without_links(l.trim_end()).as_bytes());
+                let tail = &l[l.trim_end().len()..];
+                out.resize(end - tail.len(), b' ');
+                out.extend_from_slice(tail.as_bytes());
+            }
+            None => out.extend_from_slice(line),
+        }
+    }
+    out
+}
+
 fn without_links(text: &str) -> String {
     static LINK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"https://yoke\.is/support/t/?#[A-Za-z0-9_-]+").expect("valid")

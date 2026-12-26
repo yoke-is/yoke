@@ -1865,6 +1865,30 @@ fn serve(answers: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<
     (base, served)
 }
 
+/// A room's chain can be on another of Yoke's relays than the transfer: the sign-in is asked for
+/// with the relay the request goes to, and one refused there sends nothing.
+#[test]
+fn each_request_asks_for_the_sign_in_of_the_relay_it_goes_to() {
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let r = Relays {
+        base: crate::relay::PRODUCTION_RELAY.into(),
+        token: std::sync::Arc::new(move |server| {
+            seen.lock().unwrap().push(server.to_string());
+            Err("not this server's".into())
+        }),
+        stopped: std::sync::Arc::new(|| false),
+    };
+    assert_eq!(r.read("id", 1, 3), Err(Fail::Later));
+    let staging = crate::relay::STAGING_RELAY;
+    assert_eq!(r.chain(staging, "r1"), Err(NoChain::Later));
+    assert!(!r.post(staging, "r1", json!({})));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [crate::relay::PRODUCTION_RELAY, staging, staging]
+    );
+}
+
 #[test]
 fn the_relays_answers_are_told_apart() {
     let (base, served) = serve(vec![
@@ -1892,7 +1916,7 @@ fn the_relays_answers_are_told_apart() {
     let on = stop.clone();
     let r = Relays {
         base: base.clone(),
-        token: std::sync::Arc::new(|| Ok("tok".into())),
+        token: std::sync::Arc::new(|_| Ok("tok".into())),
         stopped: std::sync::Arc::new(move || on.load(std::sync::atomic::Ordering::SeqCst)),
     };
     let held = r.read("id", 1, 3).unwrap();

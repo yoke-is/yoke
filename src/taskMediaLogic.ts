@@ -16,15 +16,22 @@ export function taskMedia(turns: Turn[], id: string, sources: string[]): TaskMed
     }
   }
   const found: TaskMedia[] = [];
-  const seen = new Map<string, number>();
   for (const {text,source} of texts) for (const block of parseMarkdown(text)) {
     const item = block.kind === "image" ? block : pageMedia(block);
-    if (!item) continue;
-    const media = {...item,source};
+    if (item) found.push({...item,source});
+  }
+  return distinctMedia(found);
+}
+
+/** Each picture or page once, where it first appears; a copy from a message wins, since it can lead back there. */
+export function distinctMedia(items: TaskMedia[]): TaskMedia[] {
+  const found: TaskMedia[] = [];
+  const seen = new Map<string, number>();
+  for (const media of items) {
     const key = media.kind === "image" ? media.src : `${media.id}:${media.revision ?? ""}:${media.src}`;
     const index = seen.get(key);
     if (index !== undefined) {
-      if (!found[index].source?.message && source.message) found[index] = media;
+      if (!found[index].source?.message && media.source?.message) found[index] = media;
       continue;
     }
     seen.set(key,found.length);found.push(media);
