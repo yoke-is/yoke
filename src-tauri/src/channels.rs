@@ -1779,6 +1779,7 @@ mod tests {
             file: "f".into(),
             text: "unasked".into(),
             by_concierge: false,
+            answers: None,
         };
         assert_eq!(
             private_of(&v, &reply("m1")).map(|c| &c.id),
@@ -1796,6 +1797,7 @@ mod tests {
             file: crate::chat::unconfirmed_file(about),
             text: crate::chat::unconfirmed_note("Concierge"),
             by_concierge: false,
+            answers: None,
         };
         assert_eq!(
             private_of(&v, &note("m1")).map(|c| &c.id),
