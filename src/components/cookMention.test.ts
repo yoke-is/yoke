@@ -193,11 +193,15 @@ describe("@ a cook", () => {
     press(el, "Keep working");
     expect(m.draw().querySelector(".interrupt.confirm")).toBeNull();
     press(m.draw(), "Interrupt");
+    // Escape leaves it idle at its prompt, which only a status read after it can say.
+    app.refreshProject.mockReset();
+    app.refreshProject.mockImplementation((id: string) => void (app.state.status = new Map([[id, idle("codex-1")]])));
+    onTestFinished(() => void app.refreshProject.mockReset());
     press(m.draw(), "Interrupt");
+    expect(app.refreshProject).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_interrupt", { id: "p", to: "p", cook: "codex-1" }));
     await vi.waitFor(() => expect(m.draw().querySelector(".interrupted")).not.toBeNull());
-    // Escape left it idle at its prompt; the message it was on waits for nothing now.
-    app.state.status = new Map([["p", idle("codex-1")]]);
+    // The message it was on waits for nothing now.
     el = m.draw();
     const waiting = el.querySelector(".interrupted-wait")!;
     expect(waiting.textContent).toBe("Builder was interrupted, so no answer will come until it's told to go on. Tell it to go on");

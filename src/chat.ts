@@ -675,6 +675,8 @@ export async function interruptCook(p: Project, to: string, cook: string, key: s
   try {
     const e = await call<ChatEvent>("chat_interrupt", { id: p.id, to, cook });
     showSaved(p.id, e);
+    // "Tell it to go on" shows once the agent reads as idle, which the last status read is too old to say.
+    void refreshProject(to, false);
   } catch (e) {
     chat.sendError.set(p.id, (e as UiError).message);
   } finally {

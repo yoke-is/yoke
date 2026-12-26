@@ -1,10 +1,10 @@
 // Headless check of interrupting a busy agent from the mock's thread.
-//   python3 scripts/check-ui.py -- node dev/interrupt.check.mjs OUT_DIR
-import { chromium } from 'playwright-core';
+//   python3 scripts/check-ui.py -- node dev/interrupt.check.mjs OUT_DIR   (ENGINE=webkit for WebKit)
+import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 
 const out = process.argv[2] ?? '.';
-const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+const browser = await (process.env.ENGINE === 'webkit' ? webkit.launch() : chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) }));
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
   const errors = [];
@@ -32,6 +32,8 @@ try {
   assert.match(await note.textContent(), /^You interrupted mock at .+\. Escape ended its turn mid-step: what it was doing right then stopped unfinished, and it won't report on its task until it's told to go on\. Changes it had already made stay\.$/);
   const waiting = page.locator('.working.interrupted-wait').last();
   await waiting.waitFor();
+  // Offered once the app reads the agent as idle: right after the interrupt, not at the next 20 s status read.
+  await waiting.getByRole('button', { name: 'Tell it to go on' }).waitFor({ timeout: 5000 });
   assert.equal(await waiting.textContent(), "mock was interrupted, so no answer will come until it's told to go on. Tell it to go on");
   await page.screenshot({ path: `${out}/3-interrupted.png` });
   await waiting.getByRole('button', { name: 'Tell it to go on' }).click();
