@@ -1321,6 +1321,26 @@ fn the_other_names_of_a_mac_are_those_its_ssh_config_may_know_it_by() {
 }
 
 #[test]
+fn a_revoked_line_gives_its_names_however_its_key_is_spelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("known_hosts");
+    let key = HostKey {
+        kind: "ecdsa-sha2-nistp384".into(),
+        key: P384.into(),
+    };
+    let (start, end) = P384.split_at(40);
+    std::fs::write(
+        &file,
+        format!(
+            "@revoked old-mini {} {start}-{end}\n#mini {} {P384}\n",
+            key.kind, key.kind
+        ),
+    )
+    .unwrap();
+    assert_eq!(names_of(&[file], &[key]), ["old-mini"]);
+}
+
+#[test]
 fn a_revoked_key_of_a_type_yoke_never_saves_counts_beside_a_good_one() {
     let revoked = format!("@revoked old-mini ecdsa-sha2-nistp384 {P384}\n");
     let f = Fake::new(ReachStep::Login);

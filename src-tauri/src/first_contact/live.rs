@@ -200,7 +200,8 @@ impl Link for Live {
 
 /// The keys `host` offers on `port`, and whether those are all of them that `ssh` can use. keyscan
 /// asks for one key of each family, so a type it left out (a P-384 key beside a P-256 one, or a type
-/// it doesn't ask for) or was too slow to read is asked for by `ssh` itself.
+/// it doesn't ask for) or was too slow to read is asked for by `ssh` itself. A type that can't be
+/// asked for is one unread: the keys already read still say whether one of them is revoked.
 fn scan(ssh: &str, host: &str, port: u16) -> Result<(Vec<HostKey>, bool)> {
     let port = port.to_string();
     // `-vv` prints which types the Mac says it has.
@@ -219,18 +220,27 @@ fn scan(ssh: &str, host: &str, port: u16) -> Result<(Vec<HostKey>, bool)> {
     let mut keys: Vec<HostKey> = out.stdout.lines().filter_map(key_on).collect();
     let offered = offered_kinds(&out.stderr);
     let mut all_read = !offered.is_empty();
-    let can = run(ssh, &["-Q".into(), "HostKeyAlgorithms".into()], None)?;
+    let can = run(ssh, &["-Q".into(), "HostKeyAlgorithms".into()], None)
+        .ok()
+        .filter(|out| out.success());
     for kind in offered {
         if keys.iter().any(|k| k.kind == kind) {
             continue;
         }
         // A type `ssh` doesn't know can't be read here, nor be what a login checks.
-        if can.success() && !can.stdout.lines().any(|k| k == kind) {
+        if can
+            .as_ref()
+            .is_some_and(|c| !c.stdout.lines().any(|k| k == kind))
+        {
             continue;
         }
-        match ask_for(ssh, host, &port, &kind)? {
-            Some(key) => keys.push(key),
-            None => all_read = false,
+        match ask_for(ssh, host, &port, &kind) {
+            Ok(Some(key)) => keys.push(key),
+            Ok(None) => all_read = false,
+            Err(e) => {
+                eprintln!("yoke: reading a Mac's {kind} host key: {e}");
+                all_read = false;
+            }
         }
     }
     Ok((keys, all_read))
@@ -277,36 +287,47 @@ fn offered_kinds(said: &str) -> Vec<String> {
     kinds
 }
 
-/// The key of type `kind` that `host` offers, as `ssh` itself reads it; None when it gets none. It
-/// offers no way to log in, and saves the key only in a file thrown away here.
+/// The key of type `kind` that `host` offers, as `ssh` itself reads it; None when it gets none.
 fn ask_for(ssh: &str, host: &str, port: &str, kind: &str) -> Result<Option<HostKey>> {
     let dir = tempfile::Builder::new().prefix("yoke-scan").tempdir()?;
-    let file = dir.path().join("known_hosts");
+    let file = dir.path().join("offered");
+    run(ssh, &ask_args(host, port, kind, &file)?, None)?;
+    let offered = std::fs::read_to_string(&file).unwrap_or_default();
+    Ok(offered.lines().filter_map(key_on).find(|k| k.kind == kind))
+}
+
+/// ssh's arguments to write the key of type `kind` that `host` offers to `file`. ssh hands the key
+/// to `KnownHostsCommand`, which names no key as known, so ssh then refuses the Mac before it says
+/// who is asking.
+fn ask_args(host: &str, port: &str, kind: &str, file: &Path) -> Result<Vec<String>> {
     let signatures = match kind {
         "ssh-rsa" => "rsa-sha2-512,rsa-sha2-256,ssh-rsa",
         kind => kind,
     };
     let mut args: Vec<String> = vec!["-F".into(), "/dev/null".into()];
     for option in [
-        option("UserKnownHostsFile", std::slice::from_ref(&file))?.as_str(),
+        format!(
+            "KnownHostsCommand=/bin/sh -c 'echo \"mac $1 $2\" >> \"$0\"' {} %t %K",
+            quoted(file)?
+        )
+        .as_str(),
+        "UserKnownHostsFile=/dev/null",
         "GlobalKnownHostsFile=/dev/null",
-        "StrictHostKeyChecking=accept-new",
+        "StrictHostKeyChecking=yes",
         &format!("HostKeyAlgorithms={signatures}"),
         "UpdateHostKeys=no",
-        "HashKnownHosts=no",
         "BatchMode=yes",
         "PubkeyAuthentication=no",
         "PreferredAuthentications=none",
         "ConnectTimeout=8",
+        "ServerAliveInterval=15",
         "ControlMaster=no",
         "ControlPath=none",
     ] {
         args.extend(["-o".into(), option.into()]);
     }
     args.extend(["-T", "-p", port, "--", host, "exit"].map(String::from));
-    run(ssh, &args, None)?;
-    let saved = std::fs::read_to_string(&file).unwrap_or_default();
-    Ok(saved.lines().filter_map(key_on).find(|k| k.kind == kind))
+    Ok(args)
 }
 
 /// Where `ssh` connects for the address in `reached`, with what its config revokes for that and
@@ -646,14 +667,12 @@ fn known_in(file: &Path, name: &str) -> Result<Vec<HostKey>> {
     }
     let mut keys = vec![];
     for line in super::lines(&out.stdout) {
-        let (kind, key) = match super::fields(line)[..] {
-            [marker, _, kind, key, ..] if marker.starts_with('@') => (kind, key),
-            [name, kind, key, ..] if !name.starts_with('#') => (kind, key),
-            _ => continue,
+        let Some(line) = super::known_line(line) else {
+            continue;
         };
         keys.push(HostKey {
-            kind: kind.into(),
-            key: super::bare(key),
+            kind: line.kind.into(),
+            key: line.key,
         });
     }
     Ok(keys)
@@ -1661,9 +1680,34 @@ mod tests {
         // An ssh that gets no answer when it asks for the key itself.
         let silent = "[ \"$1\" = -Q ] && exec /usr/bin/ssh \"$@\"\nexit 255";
         assert_eq!(with(silent), (2, false));
+        // One that can't be run at all by the time it is asked.
+        std::fs::remove_file(&ssh).unwrap();
+        let (keys, all_read) = read(&path_arg(&ssh));
+        assert_eq!((keys.len(), all_read), (2, false));
         // One that knows neither type can't log in by one either.
         let old = "[ \"$1\" = -Q ] && echo ssh-ed25519 && echo ecdsa-sha2-nistp256\nexit 0";
         assert_eq!(with(old), (2, true));
+    }
+
+    #[test]
+    fn asking_for_a_key_trusts_nothing_and_never_waits_for_a_person() {
+        let args = ask_args("mini.local", "2222", "ssh-ed25519", Path::new("/t/a b")).unwrap();
+        for set in [
+            "StrictHostKeyChecking=yes",
+            "BatchMode=yes",
+            "ConnectTimeout=8",
+            "ServerAliveInterval=15",
+            "UserKnownHostsFile=/dev/null",
+            "GlobalKnownHostsFile=/dev/null",
+            "PreferredAuthentications=none",
+        ] {
+            assert!(args.windows(2).any(|w| w == ["-o", set]), "{set}");
+        }
+        assert_eq!(args[..2], ["-F", "/dev/null"]);
+        assert_eq!(
+            args[args.len() - 6..],
+            ["-T", "-p", "2222", "--", "mini.local", "exit"]
+        );
     }
 
     #[test]

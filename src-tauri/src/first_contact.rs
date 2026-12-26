@@ -414,18 +414,10 @@ fn names_of(files: &[PathBuf], keys: &[HostKey]) -> Vec<String> {
     for file in files {
         let bytes = std::fs::read(file).unwrap_or_default();
         for entry in lines(&String::from_utf8_lossy(&bytes)) {
-            let fields = fields(entry);
-            let marked = fields.first().is_some_and(|f| f.starts_with('@'));
-            let (Some(names), Some(key)) = (
-                fields.get(usize::from(marked)),
-                fields.get(2 + usize::from(marked)),
-            ) else {
+            let Some(line) = known_line(entry).filter(|l| held.contains(&same_key(&l.key))) else {
                 continue;
             };
-            if !held.contains(&same_key(&bare(key))) {
-                continue;
-            }
-            for name in names.split(',') {
+            for name in line.names.split(',') {
                 // `[name]:port` for a port other than 22.
                 let name = name
                     .strip_prefix('[')
@@ -614,6 +606,39 @@ fn fields(entry: &str) -> Vec<&str> {
     entry.split([' ', '\t']).filter(|w| !w.is_empty()).collect()
 }
 
+/// One line of a known_hosts file.
+struct KnownLine<'a> {
+    /// `@revoked` or `@cert-authority`.
+    marker: Option<&'a str>,
+    names: &'a str,
+    kind: &'a str,
+    key: String,
+}
+
+/// What `entry` says; None for a comment or a line with no key.
+fn known_line(entry: &str) -> Option<KnownLine<'_>> {
+    let fields = fields(entry);
+    let (marker, rest) = match fields.first()? {
+        m if m.starts_with('@') => (Some(*m), &fields[1..]),
+        f if f.starts_with('#') => return None,
+        _ => (None, &fields[..]),
+    };
+    let &[names, kind, key, ..] = rest else {
+        return None;
+    };
+    let key = if marker == Some("@revoked") {
+        letters(key)
+    } else {
+        bare(key)
+    };
+    Some(KnownLine {
+        marker,
+        names,
+        kind,
+        key,
+    })
+}
+
 /// The key in a known_hosts field, without the other blanks ssh skips inside one.
 fn bare(key: &str) -> String {
     key.split_ascii_whitespace().collect()
@@ -679,9 +704,9 @@ fn revocations(files: &[PathBuf]) -> std::result::Result<Vec<(String, String)>, 
             read => read.map_err(|_| file.clone())?,
         };
         for entry in lines(&String::from_utf8_lossy(&bytes)) {
-            if let ["@revoked", _, kind, key, ..] = fields(entry)[..] {
-                let key = letters(key);
-                found.push((kind_in(&key).unwrap_or_else(|| kind.to_string()), key));
+            if let Some(line) = known_line(entry).filter(|l| l.marker == Some("@revoked")) {
+                let kind = kind_in(&line.key).unwrap_or_else(|| line.kind.to_string());
+                found.push((kind, line.key));
             }
         }
     }
@@ -709,32 +734,19 @@ fn saved(files: &[PathBuf], mac: &str, key: &HostKey) -> Saved {
             }
         };
         for entry in lines(&String::from_utf8_lossy(&bytes)) {
-            let fields = fields(entry);
-            let (marker, rest) = match fields.first() {
-                Some(m) if m.starts_with('@') => (Some(*m), &fields[1..]),
-                Some(f) if !f.starts_with('#') => (None, &fields[..]),
-                _ => continue,
-            };
-            if rest.len() < 3 {
+            let Some(line) = known_line(entry).filter(|l| same_key(&l.key) == held) else {
                 continue;
-            }
-            let read = if marker == Some("@revoked") {
-                letters
-            } else {
-                bare
             };
-            if same_key(&read(rest[2])) != held {
-                continue;
-            }
-            match marker {
+            match line.marker {
                 // Under any type: ssh also reads an RSA key's as a signature's (`rsa-sha2-512`).
                 Some("@revoked") => return Saved::Revoked,
-                None if rest[1] == key.kind => {
-                    let left_out = rest[0]
+                None if line.kind == key.kind => {
+                    let left_out = line
+                        .names
                         .split(',')
                         .filter_map(|n| n.strip_prefix('!'))
                         .any(|n| pattern_matches(n, mac));
-                    for name in rest[0].split(',').filter(|n| !n.starts_with('!')) {
+                    for name in line.names.split(',').filter(|n| !n.starts_with('!')) {
                         let rank = if name.starts_with('|') {
                             (0, None)
                         } else if name.contains(['*', '?']) {
