@@ -1912,7 +1912,11 @@ impl Threads {
             desk_label(to)
         } else if let Some(cook) = cook {
             crate::agents::check_cook(cook)?;
-            let here = bridge.status(to)?;
+            let here = bridge.status(to).map_err(|e| match author.role {
+                // Their sender is told whether it may have gone, and it hasn't.
+                Role::Guest => BridgeError::NotDelivered(e.to_string()),
+                _ => e,
+            })?;
             if !here
                 .agents
                 .iter()

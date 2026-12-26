@@ -328,7 +328,7 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   // The lead's answer shows in the card.
   chat.threadTurns.mockReturnValue([
     { id: "c1", at: 2, text: "Why now and not after the release?", to: "p", label: "AD", answered: true, author: { role: "host", name: "Dana" }, context,
-      replies: [{ at: 3, text: "The release waits on this merge.", isFinal: true, key: "c1#0" }] },
+      replies: [{ at: 3, text: "## **The release** waits on this merge.", isFinal: true, key: "c1#0" }] },
   ]);
   el = inboxCardOverlay()!;
   expect([...el.querySelectorAll(".card-chat-line")].map((l) => l.textContent)).toEqual(["DanaWhy now and not after the release?", "ADThe release waits on this merge."]);
@@ -339,7 +339,7 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(2));
   const [, moved, movedContext] = chat.sendToLead.mock.calls[1] as [unknown, string, string];
   expect(moved).toContain("**Dana:** Why now and not after the release?");
-  expect(moved).toContain("**AD:** The release waits on this merge.");
+  expect(moved).toContain("**AD:** **The release** waits on this merge.");
   expect(decodeCardChat(movedContext)).toEqual({ card: "ask:p:q7", about: "vale asks: Shall I merge now?", moved: ["c1", "c1#0"] });
   await vi.waitFor(() => expect(app.setView).toHaveBeenCalledWith("chat"));
   expect(app.select).toHaveBeenCalledWith("p");

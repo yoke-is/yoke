@@ -1,4 +1,5 @@
 import { h } from "../dom";
+import { markdown } from "./markdownView";
 import { stripMarkers } from "../thread";
 import type { ReplyReference } from "../replyLogic";
 import { messagePill } from "./messageReference";
@@ -7,9 +8,36 @@ import { iconButton } from "./icons";
 import { X } from "lucide";
 import "../reply.css";
 
+/** `words` as a quote in a message draws them: its pictures by name and its page previews as text. */
+function asQuoted(words: string, scope: string, project: string | null): Node[] {
+  const quoted = words.split(/\r\n?|\n/).map((line) => `> ${line}`).join("\n");
+  return markdown(quoted, undefined, undefined, scope, undefined, project).flatMap((block) => [...block.childNodes]);
+}
+
+/** A snapshot holds a message's words with only its quotes' `>` and its lists' marks left (`quoteText`), so
+ *  anything else in it that looks like Markdown is what the message showed, and stays. */
+function snapshotWords(text: string): (string | HTMLElement)[] {
+  const out: (string | HTMLElement)[] = [];
+  let run: string[] = [];
+  let quoted = false;
+  const flush = () => {
+    if (run.length) out.push(quoted ? h("blockquote", { class: "md-quote" }, ...snapshotWords(run.join("\n"))) : run.join("\n"));
+    run = [];
+  };
+  for (const line of text.split("\n")) {
+    const inner = /^>(?: |$)/.test(line);
+    if (inner !== quoted) flush();
+    quoted = inner;
+    run.push(inner ? line.slice(2) : line);
+  }
+  flush();
+  return out;
+}
+
 /** A compact snapshot whose link is resolved against the current thread when clicked. A quote of
- *  one image shows that `image` small, opening large on a click, and its words only if it can't. */
-export function replyQuote(ref: ReplyReference, show: (() => void) | null, remove?: () => void, image?: { src: string; alt: string } | null, project: string | null = null): HTMLElement {
+ *  one image shows that `image` small, opening large on a click, and its words only if it can't.
+ *  `words` is the message as it was written, drawn as the chat draws it; without it, the snapshot's. */
+export function replyQuote(ref: ReplyReference, show: (() => void) | null, remove?: () => void, image?: { src: string; alt: string } | null, project: string | null = null, words: string | null = null): HTMLElement {
   const pill = messagePill(ref.id, () => show?.());
   if (!show) {
     pill.disabled = true;
@@ -19,7 +47,7 @@ export function replyQuote(ref: ReplyReference, show: (() => void) | null, remov
   const header = h("div", { class: "reply-quote-head ref-chip" }, h("span", {}, "RE: "), pill, h("span", { class: "reply-quote-from" }, ref.from));
   if (!show) header.append(h("span", { class: "reply-quote-from" }, "Original unavailable"));
   if (remove) header.append(iconButton(X, "Cancel reply", remove, "reply-cancel"));
-  const text = h("div", { class: "reply-quote-text" }, stripMarkers(ref.text));
+  const text = h("div", { class: "reply-quote-text" }, ...(words?.trim() ? asQuoted(words, `quote:${ref.source}`, project) : snapshotWords(stripMarkers(ref.text))));
   if (!image) return h("blockquote", { class: "reply-quote", "data-reply-source": ref.source }, header, text);
   const media: HTMLElement = h("div", { class: "reply-quote-media" }, messageImage(image.src, image.alt, project, undefined, ref.image, () => media.replaceWith(text)));
   return h("blockquote", { class: "reply-quote", "data-reply-source": ref.source }, header, media);
