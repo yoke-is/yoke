@@ -47,6 +47,9 @@ pub fn set_alias(store: &Store, project: &str, cook: &str, alias: &str) -> Resul
     let _g = store.lock();
     let mut a = load_aliases(store)?;
     let names = a.projects.entry(project.to_string()).or_default();
+    if alias != cook && names.get(cook).is_none_or(|had| had != alias) {
+        crate::preamble::refuse_help(alias)?;
+    }
     if alias.is_empty() || alias == cook {
         names.remove(cook);
     } else {
@@ -369,6 +372,14 @@ pub(crate) fn hire_if(
     profile: &Profile,
     may_start: &dyn Fn() -> Result<()>,
 ) -> Result<Hire> {
+    // Not for `hire_as`: a replacement is the same agent, and may take its old name back.
+    if let Err(e) = crate::preamble::refuse_help(name) {
+        return Ok(Hire::Problem {
+            message: e.to_string(),
+            commands: vec![],
+            setup: None,
+        });
+    }
     let hire = hire_in(
         b,
         project,
@@ -2866,6 +2877,75 @@ mod tests {
         }
         let names = load_aliases(rig.bridge.store()).unwrap().projects[&p.id].clone();
         assert_eq!(names, BTreeMap::from([("Atlas".into(), "Maple".into())]));
+    }
+
+    #[test]
+    fn no_agent_or_concierge_can_be_named_help() {
+        let (rig, p) = crowded();
+        for name in ["help", "Help"] {
+            let why = format!("{name} is used by Yoke's Help: choose another name.");
+            let e = rename(&rig.bridge, &p, "eng1", name).unwrap_err();
+            assert_eq!(e, BridgeError::Invalid(why.clone()));
+            let e = rename_concierge(&rig.bridge, &p, name).unwrap_err();
+            assert_eq!(e, BridgeError::Invalid(why.clone()));
+            let hired = hire(
+                &rig.bridge,
+                &p,
+                name,
+                "/",
+                "claude",
+                None,
+                &Profile::default(),
+            );
+            let Ok(Hire::Problem { message, .. }) = hired else {
+                panic!("{name}: {hired:?}");
+            };
+            assert_eq!(message, why);
+        }
+        assert!(!rig.calls().iter().any(|c| c[0] == "hire"));
+        assert_eq!(rig.bridge.store().get_project(&p.id).unwrap().chief, "AD");
+        rename(&rig.bridge, &p, "eng1", "helper").unwrap();
+        let p = rename_concierge(&rig.bridge, &p, "Help desk").unwrap();
+        assert_eq!(p.chief, "Help desk");
+    }
+
+    #[test]
+    fn an_agent_or_concierge_already_named_help_keeps_the_name() {
+        let (rig, p) = crowded();
+        let store = rig.bridge.store();
+        std::fs::write(
+            store.dir().join(FILE),
+            format!(r#"{{"projects":{{"{}":{{"eng1":"Help"}}}}}}"#, p.id),
+        )
+        .unwrap();
+        let kept = rename(&rig.bridge, &p, "Atlas", "Oakley").unwrap();
+        assert_eq!(kept.projects[&p.id]["eng1"], "Help");
+        // Saving the same name again, or going back to an agent's own, isn't a new name.
+        rename(&rig.bridge, &p, "eng1", "Help").unwrap();
+        set_alias(store, &p.id, "help", "Ada").unwrap();
+        set_alias(store, &p.id, "help", "help").unwrap();
+
+        rename(&rig.bridge, &p, "eng1", "").unwrap();
+        let mut saved = store.load_projects().unwrap().unwrap();
+        saved.iter_mut().find(|x| x.id == p.id).unwrap().chief = "Help".into();
+        store.save_projects(&saved).unwrap();
+        let p = store.get_project(&p.id).unwrap();
+        assert_eq!(
+            rename_concierge(&rig.bridge, &p, "Help").unwrap().chief,
+            "Help"
+        );
+    }
+
+    #[test]
+    fn a_moved_agent_already_named_help_can_take_its_name_back() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let folder = rig.dir.path().to_str().unwrap().to_string();
+        assert_eq!(
+            hire_t(&rig, &p, "help", &folder, "claude", None).unwrap(),
+            Hire::Hired
+        );
     }
 
     #[test]
