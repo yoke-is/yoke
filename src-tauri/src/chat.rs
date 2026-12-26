@@ -799,6 +799,36 @@ pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
     }
 }
 
+/// `lines` as the window gets them: images by reference (`refer_images`).
+pub(crate) fn window_copy(thread: &str, lines: Vec<Line>) -> Vec<Event> {
+    lines
+        .into_iter()
+        .map(|(at, mut e)| {
+            refer_images(&mut e, thread, at);
+            e
+        })
+        .collect()
+}
+
+/// The thread, event and image an image reference names.
+pub(crate) fn image_place(reference: &str) -> Option<(&str, u64, usize)> {
+    let mut parts = reference.strip_prefix(IMAGE_REF)?.split('.');
+    Some((
+        parts.next()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ))
+}
+
+/// The data URL of image `n` of `e`, counted as `refer_images` does.
+pub(crate) fn nth_image(e: &Event, n: usize) -> Option<String> {
+    texts(e)
+        .into_iter()
+        .flat_map(|t| shown_images(t).into_iter().map(move |i| &t[i.data]))
+        .nth(n)
+        .map(str::to_string)
+}
+
 /// `text` with its shown images re-encoded smaller (`capture::shrink`) so they take `excess`
 /// fewer bytes in all, each getting an equal share of what is left. An image already within its
 /// share, one that won't get that small, a GIF (it may be animated), or one reached after
@@ -1269,13 +1299,7 @@ impl Threads {
     /// The whole thread as the window gets it: images by reference (`Polled::refer_images`).
     pub fn history(&self, thread: &str) -> io::Result<Vec<Event>> {
         let (lines, _, _) = self.read_lines(thread, None)?;
-        Ok(lines
-            .into_iter()
-            .map(|(at, mut e)| {
-                refer_images(&mut e, thread, at);
-                e
-            })
-            .collect())
+        Ok(window_copy(thread, lines))
     }
 
     /// `history`, or only what was recorded after cursor `since`, with the cursor the next read
@@ -1305,19 +1329,9 @@ impl Threads {
                 "That image is no longer in this thread.",
             )
         };
-        let mut parts = reference
-            .strip_prefix(IMAGE_REF)
-            .ok_or_else(missing)?
-            .split('.');
-        let thread = parts.next().unwrap_or_default();
-        check_name(thread)?;
-        let mut number = || {
-            parts
-                .next()
-                .and_then(|p| p.parse::<u64>().ok())
-                .ok_or_else(missing)
-        };
-        let (at, n) = (number()?, number()?);
+        let place = reference.strip_prefix(IMAGE_REF).ok_or_else(missing)?;
+        check_name(place.split('.').next().unwrap_or_default())?;
+        let (thread, at, n) = image_place(reference).ok_or_else(missing)?;
         let mut f = io::BufReader::new(fs::File::open(self.path(thread))?);
         if at > 0 {
             let mut last = [0u8];
@@ -1334,15 +1348,7 @@ impl Threads {
             return Err(missing());
         }
         let e: Event = serde_json::from_slice(&line).map_err(|_| missing())?;
-        texts(&e)
-            .into_iter()
-            .flat_map(|t| {
-                shown_images(t)
-                    .into_iter()
-                    .map(move |i| t[i.data].to_string())
-            })
-            .nth(n as usize)
-            .ok_or_else(missing)
+        nth_image(&e, n).ok_or_else(missing)
     }
 
     fn polled(
