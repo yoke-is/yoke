@@ -996,11 +996,15 @@ function forgetBrowserRoom(room: string) {
   const active = !!joinedIn(room);
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   forgetGuestRoom(room);
-  if (state.selected === room) state.selected = null;
+  const onScreen = state.selected === room;
+  if (onScreen) state.selected = null;
   if (active) {
     state.role = "fresh";
-    state.mode = { kind: "view" };
-    state.notice = null;
+    // Behind another project, it leaves what is on screen alone: Settings, or a project being added.
+    if (onScreen) {
+      state.mode = { kind: "view" };
+      state.notice = null;
+    }
     void import("./board").then(m => { if (!state.joined.length) m.stopBoard(); });
     void import("./canvas/live").then(m => { if (!joinedIn(room)) m.guestLeft(room); });
   }
