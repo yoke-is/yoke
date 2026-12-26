@@ -14,7 +14,7 @@
 use super::{EpochKey, HostRoom, Member, Members, RoomRole, SecretLink};
 use crate::device::epochs::{Announcement, KeyRow};
 use crate::device::numbers::{Halt, RoomNumbers};
-use crate::device::{Countersign, DeviceKey, HostChains, Vault};
+use crate::device::{Countersign, DeviceKey, DevicePublic, HostChains, Vault};
 use crate::seal::RoomKey;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -412,12 +412,19 @@ impl HostRoom {
             // try. Whoever was taken out also has a change of their own due (`rekey`).
             let list = members.list()?;
             let me = self.me.as_deref();
-            let rows: Vec<KeyRow> = (c.rows.iter())
+            // Nor does a device get one that was revoked, or whose member was removed, since its row
+            // was made: let back in, that member's earlier devices are trusted no more.
+            let trusted = self.trusted_now();
+            let still = |r: &&KeyRow| {
+                (trusted.iter()).any(|(m, d)| *m == r.body.member && d.id() == r.body.device)
+            };
+            let due: Vec<&KeyRow> = c.rows.iter().filter(still).collect();
+            let rows: Vec<KeyRow> = (due.iter())
                 .filter(|r| on_relay(&list, me, &r.body.member))
-                .cloned()
+                .map(|r| (*r).clone())
                 .collect();
             // The host's own devices aren't on the list, and only its `hello` says who the host is.
-            if me.is_none() && rows.len() < c.rows.len() {
+            if me.is_none() && rows.len() < due.len() {
                 return Err("not connected to the relay yet".into());
             }
             for part in rows.chunks(ROWS_PER_WRITE) {
@@ -500,6 +507,15 @@ impl HostRoom {
         self.save().map_err(|e| e.to_string())
     }
 
+    /// The devices the host trusts, but for those of members who are out: their chains stand until
+    /// the next key change begins.
+    fn trusted_now(&self) -> Vec<(String, DevicePublic)> {
+        let chains = self.room.chains.as_ref();
+        let mut all = chains.map(HostChains::trusted_devices).unwrap_or_default();
+        all.retain(|(m, _)| !self.room.taken_out.contains(m));
+        all
+    }
+
     /// A row in change `c` for each device trusted since its rows were made (Try again, or an
     /// Admit): no later step would give it this epoch's key. Members who are out get none.
     fn add_missing_rows(&mut self, keys: &HostKeys, c: &mut KeyChange) -> Result<(), String> {
@@ -510,8 +526,8 @@ impl HostRoom {
             (c.rows.iter()).any(|r| r.body.member == *m && r.body.device == *id)
                 || (self.room.key_missed.iter()).any(|(member, d)| member == m && d == id)
         };
-        let mut new = chains.trusted_devices();
-        new.retain(|(m, d)| !self.room.taken_out.contains(m) && !has(m, &d.id()));
+        let mut new = self.trusted_now();
+        new.retain(|(m, d)| !has(m, &d.id()));
         if new.is_empty() {
             return Ok(());
         }
@@ -546,7 +562,8 @@ impl HostRoom {
     }
 
     /// `send_additions`, with those left for later: of someone the relay doesn't have let in, whom
-    /// it takes nothing for, or whose write it refused. A device no longer trusted has nothing to
+    /// it takes nothing for, of someone who may have been taken out (`note_missing`), whose chain
+    /// that ends, or whose write it refused. A device no longer trusted has nothing to
     /// send. Each member has a write of their own, since the relay takes all of one or none.
     fn sent_additions(&self, members: &dyn Members) -> Result<Vec<(String, String)>, String> {
         let keys = self.host_keys.as_ref().ok_or("no device key")?;
@@ -560,7 +577,9 @@ impl HostRoom {
             .map_err(|h| h.message().to_string())?;
         let mut unsent = Vec::new();
         for theirs in due.chunk_by(|a, b| a.body.member == b.body.member) {
-            let sent = on_relay(&list, self.me.as_deref(), &theirs[0].body.member)
+            let member = &theirs[0].body.member;
+            let sent = on_relay(&list, self.me.as_deref(), member)
+                && !self.missing.iter().any(|(m, _)| m == member)
                 && (theirs.chunks(ROWS_PER_WRITE)).all(|part| {
                     let put = relay.put_chain(part);
                     put.inspect_err(|e| eprintln!("yoke: sending a device's countersignature: {e}"))

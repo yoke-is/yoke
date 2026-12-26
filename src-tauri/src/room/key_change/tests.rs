@@ -1310,29 +1310,37 @@ fn epoch_read(h: &HostRoom, relay: &Relay, dev: &Kc, device: &DeviceKey) -> Opti
     on_it.current()
 }
 
+/// Where a key change can stop: at its rows, its announcement or its links.
+const STOPS: [&str; 3] = ["rows", "announcement", "links"];
+
+/// Makes a key change stop at `at`, or lets it go on.
+fn stopped(h: &mut HostRoom, relay: &Relay, at: &str, on: bool) {
+    const DAY: u64 = 86_400_000;
+    match at {
+        "rows" => relay.no_rows.set(on),
+        "announcement" => relay.no_epoch.set(on),
+        _ => {
+            h.room.links[0].expires = Some(crate::chat::now_ms() + DAY);
+            relay.links.no_until.set(on);
+        }
+    }
+}
+
 #[test]
 fn a_device_released_during_a_key_change_can_read_the_new_epoch() {
-    const DAY: u64 = 86_400_000;
-    // Wherever the change stopped: at its rows, its announcement or its links.
-    for stop in ["rows", "announcement", "links"] {
+    for stop in STOPS {
         let d = tempfile::tempdir().unwrap();
         let relay = Relay::default();
         let (dev, kc) = (Kc::default(), Kc::default());
         let (mut h, ann, _) = two_waiting(d.path(), &relay, &dev, &kc);
-        h.room.links[0].expires = Some(crate::chat::now_ms() + DAY);
-        let stopped = |on: bool| match stop {
-            "rows" => relay.no_rows.set(on),
-            "announcement" => relay.no_epoch.set(on),
-            _ => relay.links.no_until.set(on),
-        };
-        stopped(true);
+        stopped(&mut h, &relay, stop, true);
         h.revoke(CY, &relay).unwrap();
         assert!(h.room.key_change.is_some(), "{stop}");
         assert_eq!(h.key.epoch(), if stop == "links" { 2 } else { 1 });
 
         kc.1.store(false, SeqCst);
         assert_eq!(try_again(&mut h, &dev, &kc).len(), 2);
-        stopped(false);
+        stopped(&mut h, &relay, stop, false);
         h.retry_key_change(&relay).unwrap();
         assert!(h.room.key_change.is_none(), "{stop}");
         assert_eq!(h.key.epoch(), 2);
@@ -1372,6 +1380,55 @@ fn a_device_released_during_a_key_change_gets_no_row_once_its_member_is_removed(
         assert!(!wrapped_to(&relay).contains(&bo.id()));
         let chains = h.room.chains.as_ref().unwrap();
         assert!(!chains.members.contains_key(BO), "let back in: {back}");
+    }
+}
+
+#[test]
+fn a_row_made_before_its_device_was_out_is_not_sent_after() {
+    for stop in STOPS {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let (mut h, ann, _) = two_waiting(d.path(), &relay, &dev, &kc);
+        let first_of = |h: &HostRoom, member: &str| -> String {
+            let chains = h.room.chains.as_ref().unwrap();
+            let mut all = chains.trusted_devices().into_iter();
+            all.find(|(m, _)| m == member).unwrap().1.id()
+        };
+        let (anns, bos) = (first_of(&h, ANN), first_of(&h, BO));
+        stopped(&mut h, &relay, stop, true);
+        h.revoke(CY, &relay).unwrap();
+        let made = |h: &HostRoom, id: &String| {
+            let c = h.room.key_change.as_ref().unwrap();
+            c.rows.iter().any(|r| r.body.device == *id)
+        };
+        assert!(made(&h, &anns) && made(&h, &bos), "{stop}");
+
+        // Bo is removed and let back in, and Ann's first Mac revoked. Then a release makes the
+        // change send its rows once more.
+        let list = relay.members.borrow().clone();
+        h.revoke(BO, &relay).unwrap();
+        *relay.members.borrow_mut() = list;
+        h.admit(BO, &FakeSous::default(), &relay).1.unwrap();
+        let k = keys(&dev, &kc);
+        let mut chains = h.room.chains.clone().unwrap();
+        chains
+            .change(
+                &k.key,
+                &k.numbers,
+                |_| Ok(()),
+                6,
+                |c, host| c.host_revoke(host, ANN, &anns, vec![], 6).unwrap(),
+            )
+            .unwrap();
+        h.room.chains = Some(chains);
+        relay.rows.borrow_mut().clear();
+        kc.1.store(false, SeqCst);
+        try_again(&mut h, &dev, &kc);
+        stopped(&mut h, &relay, stop, false);
+        h.retry_key_change(&relay).unwrap();
+        assert_eq!(h.key.epoch(), 3, "{stop}: that change, then one without Bo");
+        assert_eq!(wrapped_to(&relay), [ann.id(), ann.id()], "{stop}");
     }
 }
 
@@ -1509,6 +1566,26 @@ fn someone_back_after_a_removal_is_sent_nothing_until_the_host_admits_them() {
     returning(false);
     h.retry_key_change(&relay).unwrap();
     assert_eq!(sent_to(&relay), [bo.id(), ann.id()]);
+}
+
+#[test]
+fn someone_who_may_have_been_taken_out_is_sent_nothing_until_that_is_settled() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, ann, _) = two_unsent(d.path(), &relay, &dev, &kc);
+    let list = relay.members.borrow().clone();
+    relay.take_out(BO);
+    h.merge_read(relay.list().unwrap(), h.changes());
+    *relay.members.borrow_mut() = list;
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(sent_to(&relay), [ann.id()]);
+    // No frame said Bo left: that was a take-out, which ends the chain the addition is in.
+    a_minute_later(&mut h);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 3);
+    assert_eq!(sent_to(&relay), [ann.id()]);
+    assert_eq!(h.room.unsent_additions, []);
 }
 
 #[test]

@@ -641,3 +641,45 @@ fn a_new_generations_addition_isnt_taken_for_one_that_waited_under_the_same_numb
     assert_eq!(numbers, [1, 2]);
     assert_eq!(h.trusted_devices().len(), 2);
 }
+
+#[test]
+fn a_lost_revocation_still_stands_while_the_readmission_waits() {
+    let (kc, disk, host, a, b) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    let s = adds(&h, &a, &b);
+    take(&mut h, &host, &n, &disk, &kc, &s);
+    // b revokes itself, the countersignature is lost, and the host lets b back in.
+    let gone = Statement::sign(
+        &b,
+        Body {
+            room: ROOM.into(),
+            member: ANN.into(),
+            chain: h.chain_of(ANN).unwrap().into(),
+            claim: Claim::Revoke {
+                target: b.id(),
+                keep: vec![],
+                listed: vec![],
+                at: 6,
+            },
+        },
+    );
+    let lost = take(&mut h, &host, &n, &disk, &kc, &gone).released;
+    kc.no_write.store(true, SeqCst);
+    admit(&mut h, &host, &n, &disk, &kc, &b);
+    let again = take(&mut h, &host, &n, &disk, &kc, &gone);
+    assert_eq!(again.released, lost);
+    assert_eq!(h.waiting().len(), 1, "b's readmission still waits");
+    // Recorded, it ends that revocation.
+    kc.no_write.store(false, SeqCst);
+    h.try_again(&host, &n, disk.save(&kc)).unwrap();
+    let late = take(&mut h, &host, &n, &disk, &kc, &gone);
+    assert_eq!(late.value, Err(Refusal::Settled));
+}
