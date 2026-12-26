@@ -91,6 +91,39 @@ impl Request {
     }
 }
 
+/// What the host says in `text` themselves, for the checks below. What they quote is someone else's,
+/// and code is an example: with a block of it anywhere there are no such words, since what is in it
+/// can't be told from a request once it is cut into lines.
+fn own_words(text: &str) -> String {
+    let shared = crate::item_share_snapshots::shared_text(text);
+    let words = (shared.lines())
+        .filter(|line| !line.trim_start().starts_with('>'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // `shared` lost the indent of its first line.
+    let first = shared.lines().next().unwrap_or_default().trim_end();
+    let starts_as_code = (text.lines()).any(|l| indented(l) && l.trim() == first);
+    if starts_as_code || has_code_block(&words) {
+        return String::new();
+    }
+    words
+}
+
+fn indented(line: &str) -> bool {
+    let text = line.trim_start_matches([' ', '\t']);
+    let indent = &line[..line.len() - text.len()];
+    !text.is_empty() && (indent.contains('\t') || indent.len() >= 4)
+}
+
+/// Whether any code in `words` takes more than part of one line: an indented line, a fence, a
+/// `<pre>` or `<code>`, or a backtick left once each `word` in backticks is taken out.
+fn has_code_block(words: &str) -> bool {
+    static INLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`\n]+`").unwrap());
+    static BLOCK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)`|~~~|<(?:pre|code)\b").unwrap());
+    words.lines().any(indented) || BLOCK.is_match(&INLINE.replace_all(words, ""))
+}
+
 /// The sentences of `words`; none when a "no", "not" or the like is anywhere in them. What the
 /// checks below let through can't be taken back once someone has read it, so each takes only a
 /// sentence that is itself the request, put one of a few ways, and any other wording is refused.
@@ -400,15 +433,11 @@ impl Threads {
             Ok(found) => found,
             Err(why) => return no(why),
         };
-        // What they quote is someone else's words.
-        let words = (crate::item_share_snapshots::shared_text(words).lines())
-            .filter(|line| !line.trim_start().starts_with('>'))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let words = own_words(words);
         let visibility = request.visibility.unwrap_or(Visibility::Members);
         let hide = request.hide.unwrap_or(true);
         if visibility == Visibility::Anyone && !asks_for_anyone(&words) {
-            return no("the owner's message doesn't plainly ask for a link anyone can open. Ask for one for members, or have the owner write a message like: Send me a public link to it".into());
+            return no("the owner's message doesn't plainly ask for a link anyone can open, or has a code block in it. Ask for one for members, or have the owner write a message like: Send me a public link to it".into());
         }
         if !hide && (visibility == Visibility::Members || !asks_to_show(&words)) {
             return no("Hide sensitive data goes off only on a link for anyone, and only when the owner's message says it, like: Turn off Hide sensitive data".into());
