@@ -123,13 +123,16 @@ async function assertHandBack(auth, page) {
   }
 }
 
-const JOIN = "Join this project to take part";
+const JOIN = "Join this project to comment";
+/** The prompt's heading once the item is sealed with its project's name. */
+const PROJECT = "Garden planner";
+const JOIN_NAMED = `Join ${PROJECT} to comment`;
 
 /** Post never sends for a non-member: it opens the join prompt, and the draft stays in the box. */
-async function pressPost(page, draft) {
+async function pressPost(page, draft, name = JOIN) {
   await page.getByRole("textbox", { name: "Reply" }).fill(draft);
   await page.getByRole("button", { name: "Post", exact: true }).click();
-  const prompt = page.getByRole("dialog", { name: JOIN });
+  const prompt = page.getByRole("dialog", { name, exact: true });
   await prompt.waitFor();
   return prompt;
 }
@@ -187,7 +190,6 @@ try {
   await anonymous.setViewportSize({ width: 390, height: 820 });
 
   const signedOut = await pressPost(anonymous, "Count me in");
-  await signedOut.getByText("Only project members can post here.", { exact: false }).waitFor();
   const signUp = signedOut.getByRole("link", { name: "Sign up", exact: true });
   const logIn = signedOut.getByRole("link", { name: "Log in", exact: true });
   const handoff = await signUp.getAttribute("href");
@@ -195,7 +197,7 @@ try {
   assert.equal(await logIn.getAttribute("href"), handoff + "#log-in", "Log in opens the same handoff on Log in");
   assert.equal(await signUp.evaluate((a) => getComputedStyle(a).backgroundColor), "rgb(255, 178, 0)", "Sign up is the amber action");
   await anonymous.screenshot({ path: join(directory, "join-signed-out.png") });
-  await signedOut.getByRole("button", { name: "Not now" }).click();
+  await signedOut.getByRole("button", { name: "Close" }).click();
   await signedOut.waitFor({ state: "hidden" });
   assert.equal(await anonymous.getByRole("textbox", { name: "Reply" }).inputValue(), "Count me in");
   // The handoff serves the sign-in page itself, so #log-in reaches it. Clerk isn't loaded for this
@@ -210,8 +212,38 @@ try {
   await anonymous.getByText("Finish in the new tab, then return here.", { exact: true }).waitFor();
   assert.equal(await anonymous.getByRole("dialog", { name: JOIN }).isVisible(), false, "the prompt closes so the page can say where to finish");
 
-  const updated = { ...publicItem, text: "Updated fixture task snapshot." };
+  const updated = { ...publicItem, project: PROJECT, text: "Updated fixture task snapshot." };
   await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(updated) } });
+  await anonymous.reload();
+  await anonymous.getByText(updated.text).waitFor();
+  const named = await pressPost(anonymous, "Count me in", JOIN_NAMED);
+  assert.equal((await named.innerText()).replace(/\s+/g, " ").trim(), `${JOIN_NAMED} Sign up Log in`, "a heading and two actions");
+  // The X sits in the corner, clear of the heading, and big enough to press.
+  const [frame, x] = await Promise.all([named, named.getByRole("button", { name: "Close" })].map((l) => l.boundingBox()));
+  assert(x.width >= 32 && x.height >= 32, `the X is ${x.width} by ${x.height}`);
+  assert(frame.x + frame.width - (x.x + x.width) <= 16 && x.y - frame.y <= 24, "the X is in the top right corner");
+  const words = await named.getByRole("heading").evaluate((h) => { const r = document.createRange(); r.selectNodeContents(h); return r.getBoundingClientRect().right; });
+  assert(words <= x.x, "the heading's words stop before the X");
+  await anonymous.screenshot({ path: join(directory, "join-named.png") });
+  await anonymous.emulateMedia({ colorScheme: "dark" });
+  await anonymous.screenshot({ path: join(directory, "join-named-dark.png") });
+  await anonymous.emulateMedia({ colorScheme: "light" });
+  await named.getByRole("button", { name: "Close" }).click();
+  await named.waitFor({ state: "hidden" });
+  // A blur has no place to break, so on a narrow phone the longest one must not push the X off screen.
+  const blurredName = { ...updated, level: "floor", project: "\uE000u48\uE001" };
+  await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(blurredName) } });
+  await anonymous.setViewportSize({ width: 320, height: 640 });
+  await anonymous.reload();
+  const narrow = await pressPost(anonymous, "Count me in", "Join Hidden link to comment");
+  const [edge, blur] = await Promise.all([narrow.getByRole("button", { name: "Close" }), narrow.locator(".redacted")].map((l) => l.boundingBox()));
+  assert(edge.x + edge.width <= 320, `the X ends at ${edge.x + edge.width} on a 320 px screen`);
+  assert(blur.x + blur.width <= edge.x, "the blur stops before the X");
+  await anonymous.screenshot({ path: join(directory, "join-long-blur-narrow.png") });
+  await narrow.getByRole("button", { name: "Close" }).click();
+  await narrow.waitFor({ state: "hidden" });
+  await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(updated) } });
+  await anonymous.setViewportSize({ width: 390, height: 820 });
   await anonymous.reload();
   await anonymous.getByText(updated.text).waitFor();
 
@@ -243,7 +275,7 @@ try {
   // so Post leaves it read-only, with where to post it.
   const draftMember = await (await browserAs(browser, browserGuest)).newPage();
   await draftMember.goto(publicShare.url.href);
-  await pressPost(draftMember, "Already on it");
+  await pressPost(draftMember, "Already on it", JOIN_NAMED);
   await signIn(draftMember, "Log in");
   await assertDestination(draftMember, room, updated);
   const kept = draftMember.getByRole("textbox", { name: "Reply" });
@@ -268,7 +300,7 @@ try {
   await outsider.screenshot({ path: join(directory, "not-member.png") });
   await outsider.goto(publicShare.url.href);
   await outsider.getByText(updated.text).waitFor();
-  await pressPost(outsider, "Can I help?");
+  await pressPost(outsider, "Can I help?", JOIN_NAMED);
   await signIn(outsider, "Sign up");
   // Yoke for Mac checks its own account, so the app stays on offer; the browser needs a member here.
   if (await outsider.locator("main").getAttribute("data-web-app")) await outsider.getByText("This account isn't a member of this project. Ask a project member to add you.").waitFor();
@@ -276,7 +308,7 @@ try {
   assert.equal(await outsider.getByRole("textbox", { name: "Reply" }).inputValue(), "Can I help?", "signing in keeps the draft");
   await outsider.getByText(updated.text).waitFor();
   assert.equal(await outsider.getByRole("link", { name: "Open in browser" }).count(), 0);
-  const notMember = await pressPost(outsider, "Can I help?");
+  const notMember = await pressPost(outsider, "Can I help?", JOIN_NAMED);
   await notMember.getByText("This account isn't a member of the project.", { exact: false }).waitFor();
   assert.equal(await notMember.getByRole("link", { name: "Sign up" }).count(), 0, "a signed-in reader isn't asked to sign up");
   await outsider.screenshot({ path: join(directory, "join-not-member.png") });
@@ -289,7 +321,7 @@ try {
   assert.equal(requests.length, 1, "the owner sees one request");
   assert.equal(requests[0].status, "open");
   assert.equal(requests[0].share, publicShare.path.split("/").at(-1), "it names the item it came from");
-  await notMember.getByRole("button", { name: "Not now" }).click();
+  await notMember.getByRole("button", { name: "Close" }).click();
   // Back on the members-only item, signed in again, the page says they already asked.
   await outsider.goto(privateShare.url.href);
   await signIn(outsider);

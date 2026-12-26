@@ -12,8 +12,9 @@ const WAITING = 'Waiting for the owner to let you in.';
 
 /** A signed-in reader who isn't a member: their session, where they stand with the project (`none`,
  *  `requested` or `waiting`, or null before it is read), and whether a Request to join waits on a
- *  fresh sign-in because the session had expired, and its standing's read while one is under way. */
-const asker = { token: null, standing: null, retry: false, reading: null };
+ *  fresh sign-in because the session had expired, its standing's read while one is under way, and how
+ *  many times the reader closed the join prompt. */
+const asker = { token: null, standing: null, retry: false, reading: null, dismissals: 0 };
 
 /** Whether the item was redacted on the host's Mac (its snapshot says `floor` or `full`): only then are
  *  placeholders in its words drawn as blurs, so no one can forge one in a link that hides nothing. */
@@ -24,6 +25,8 @@ let hiddenIds = false;
 const isHidden = id => hiddenIds && /^hidden-[0-9]{1,4}$/.test(id);
 /** The id of the item this page shows: only it can be opened by the page's own link. */
 let ownId = null;
+/** The project's name as the snapshot gives it, or '' when it gives none. */
+let projectName = '';
 
 /** What a reply is about on an audit log's page, whose item comes as a message with one of these ids
  *  (`audit_page_id` in item_shares.rs). */
@@ -640,8 +643,8 @@ function showItem(item) {
 }
 
 function showProject(project) {
-  const name = typeof project === 'string' ? project.trim().slice(0, 80) : '';
-  banner.querySelector('.project').replaceChildren(...shown(name));
+  projectName = typeof project === 'string' ? project.trim().slice(0, 80) : '';
+  banner.querySelector('.project').replaceChildren(...shown(projectName));
 }
 
 /** Who this tab is signed in as, by the name the sign-in tab read from their account. */
@@ -709,8 +712,9 @@ async function offerRequest(token, button) {
 }
 
 /** Ask the owners to let this reader in. Returns what to tell them. An expired session sends them
- *  to sign in again, and the request goes once it comes back. */
+ *  to sign in again, and the request goes once it comes back, unless they closed the prompt meanwhile. */
 async function requestToJoin() {
+  const dismissals = asker.dismissals;
   let response;
   try {
     response = await fetch(joinPath(), {
@@ -726,6 +730,7 @@ async function requestToJoin() {
     return REQUESTED;
   }
   if (response.status === 401) {
+    if (asker.dismissals !== dismissals) return 'Your sign-in here expired, so the request wasn\'t sent.';
     asker.retry = true;
     // One link, where the reader can reach it: in the prompt while it is open, which makes the
     // page behind it inert.
@@ -823,7 +828,7 @@ function offerSignIn(key, required) {
 }
 
 /** A reply box under the item. A signed-in member's Post sends the reply to the project's chat;
- *  anyone else's explains how to join instead of sending anything, and what they typed stays. */
+ *  anyone else's opens the prompt to join instead of sending anything, and what they typed stays. */
 function offerReply(key, signedIn, member) {
   let reply = document.querySelector('.reply');
   let draft = '';
@@ -979,7 +984,7 @@ function retireReply(note = 'Your draft is kept here to copy.') {
 function askToJoin(key, signedIn) {
   const heading = document.createElement('h2');
   heading.id = 'join-title';
-  heading.textContent = 'Join this project to take part';
+  heading.append('Join ', el('bdi', null, ...shown(projectName || 'this project')), ' to comment');
   const why = document.createElement('p');
   const choices = document.createElement('div');
   choices.className = 'choices';
@@ -1000,7 +1005,6 @@ function askToJoin(key, signedIn) {
     });
     choices.append(ask);
   } else {
-    why.textContent = 'Only project members can post here. Sign up for Yoke, or log in if you already have an account.';
     const signUp = document.createElement('a');
     signUp.className = 'primary';
     signUp.textContent = 'Sign up';
@@ -1021,21 +1025,23 @@ function askToJoin(key, signedIn) {
   }
   const close = document.createElement('button');
   close.type = 'button';
-  close.className = 'quiet';
-  close.textContent = 'Not now';
+  close.className = 'close';
+  close.setAttribute('aria-label', 'Close');
+  close.append(icon(['M18 6 6 18', 'M6 6l12 12']));
   close.addEventListener('click', () => {
     dismissJoin();
     join.close();
   });
-  choices.append(close);
-  join.replaceChildren(heading, why, choices);
+  // The X is last, so the prompt opens with its first action focused.
+  join.replaceChildren(heading, ...(signedIn ? [why] : []), choices, close);
   join.showModal();
 }
 
-/** The reader turned the prompt down (Not now, or Esc): a request waiting on a fresh sign-in goes
+/** The reader turned the prompt down (its X, or Esc): a request waiting on a fresh sign-in goes
  *  with it. Sign-in closes the prompt too, but that keeps the request. */
 function dismissJoin() {
   asker.retry = false;
+  asker.dismissals += 1;
   for (const again of document.querySelectorAll('a[data-again]')) again.remove();
 }
 join.addEventListener('cancel', dismissJoin);
