@@ -1563,6 +1563,7 @@ fn what_the_concierge_posts_and_the_host_types_to_an_agent_go_and_yokes_notes_st
         file: "note.md".into(),
         text: text.into(),
         by_concierge,
+        answers: None,
     };
     let steer = |id: &str, text: &str, entered, author: Author| Event::Steered {
         id: id.into(),
@@ -2177,6 +2178,7 @@ fn what_this_mac_posted_for_an_agent_goes_when_the_host_deletes_it_on_the_server
         file: "p.md".into(),
         text: "news".into(),
         by_concierge: true,
+        answers: None,
     };
     let events = [
         host_message(ASKED, "ask", Some("ada")),
@@ -2840,6 +2842,7 @@ fn a_reviewers_edit_of_what_was_deleted_on_the_server_never_goes_there() {
         file: format!("{id}.md"),
         text: text.into(),
         by_concierge: true,
+        answers: None,
     };
     let said = [
         host_message(ASKED, "ask", Some("ada")),
@@ -2868,6 +2871,7 @@ fn said_and_edited() -> ([Event; 3], [Event; 2]) {
         file: format!("{id}.md"),
         text: text.into(),
         by_concierge: true,
+        answers: None,
     };
     let said = [
         host_message(ASKED, "ask", Some("ada")),
