@@ -59,6 +59,16 @@ const store = () => {
   const m = new Map<string, string>();
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 };
+it("one message sent to two agents is one ask, once the tasks of both are done", () => {
+  const both = (m: string) => { const s = said(m); return s && { ...s, group: "g" }; };
+  const one = task("t-1", { description: `msg-${A}` });
+  const two = task("t-2", { description: `msg-${B}` });
+  expect(finishedAsks("p", [one, { ...two, status: "open" }], both)).toEqual([]);
+  for (const beads of [[one, two], [two, one]]) {
+    expect(finishedAsks("p", beads, both).map((a) => [a.message, a.tasks])).toEqual([[A < B ? A : B, ["t-1", "t-2"]]]);
+  }
+});
+
 const ask = (at: number) => finishedAsks("p", [task("t-1", { closed_at: new Date(at).toISOString() })], said)[0];
 beforeEach(forgetKept);
 

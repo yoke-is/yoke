@@ -2770,7 +2770,14 @@ mockIPC(async (cmd, args) => {
           b.labels = labels.filter((label) => label !== "needs-you");
         }
       }
+      // As the backend does: each only from the state it expects.
+      if (b && w.kind === "reopen") {
+        if (b.status !== "closed") throw { kind: "changed", message: "Someone had already reopened the task." };
+        logField(a.bead, "status", b.status, "open");
+        Object.assign(b, { status: "open", closed_at: null, close_reason: null });
+      }
       if (b && w.kind === "close") {
+        if (b.status !== "open") throw { kind: "changed", message: "The task has changed since, so it wasn't closed. You can close it on the Board." };
         logField(a.bead, "status", b.status, "closed");
         Object.assign(b, { status: "closed", closed_at: new Date().toISOString(), close_reason: (w as { reason?: string }).reason });
       }

@@ -1010,6 +1010,22 @@ fn closing_with_a_reason_puts_back_what_a_reopen_cleared() {
     assert_eq!(task["status"], "closed");
     assert_eq!(task["close_reason"], "Merged in #12");
     assert_eq!(task["labels"], json!(["bug"]));
+
+    // Someone else's change, whatever the bd copy still says, is left as it is.
+    let changed = |w: &crate::beads::Write| {
+        let before = server.task("p-1");
+        let e = board::write(&server, "p-1", w).unwrap_err();
+        assert!(matches!(e, crate::bridge::BridgeError::Changed(_)), "{e:?}");
+        assert_eq!(server.task("p-1"), before);
+    };
+    server.change("p-1", json!({ "close_reason": "Not needed" }));
+    changed(&close);
+    server.change(
+        "p-1",
+        json!({ "status": "in_progress", "close_reason": null }),
+    );
+    changed(&close);
+    changed(&crate::beads::Write::Reopen);
 }
 
 #[test]

@@ -50,9 +50,14 @@ beforeEach(() => {
     if (cmd !== "bead_write") return null;
     const no = fail(a.write);
     if (no) throw no;
+    // As the backend does, whatever an earlier read said.
+    const moved = (message: string) => { throw { kind: "changed", message }; };
+    if (a.write.kind === "reopen" && task.status !== "closed") moved("Someone had already reopened the task.");
+    if (a.write.kind === "close" && task.status === "in_progress") moved("Work on the task has started again, so it wasn't closed.");
+    if (a.write.kind === "close" && task.status === "closed" && task.close_reason !== a.write.reason) moved("Someone had already closed it.");
     writes.push(a.write);
     if (a.write.kind === "comment") comments.push({ author: "Dan", text: a.write.text, created_at: "" });
-    if (a.write.kind === "status") Object.assign(task, { status: a.write.status, closed_at: null, close_reason: null });
+    if (a.write.kind === "reopen") Object.assign(task, { status: "open", closed_at: null, close_reason: null });
     if (a.write.kind === "close") Object.assign(task, { status: "closed", closed_at: new Date().toISOString(), close_reason: a.write.reason });
     return "Dan";
   });
@@ -145,7 +150,7 @@ it("an answer that lands while the Inbox is closed is still shown once", async (
 it("Not yet puts the note on the task before reopening it, then tells the Concierge", async () => {
   await out();
   await writeNote("It is still green");
-  expect(writes).toEqual([{ kind: "comment", text: "Not yet, now that it's out: It is still green" }, { kind: "status", status: "open" }]);
+  expect(writes).toEqual([{ kind: "comment", text: "Not yet, now that it's out: It is still green" }, { kind: "reopen" }]);
   expect(chat.tell).toHaveBeenCalledTimes(1);
   expect(chat.tell.mock.calls[0][1]).toContain("Dan commented on t-1 “Blue button”:\n\nNot yet, now that it's out: It is still green");
   expect(chat.tell.mock.calls[0][1]).toContain(`t-1 is open again. It came from msg-${MSG}.`);
@@ -232,19 +237,19 @@ it("a note that isn't saved reopens nothing and keeps the words", async () => {
 
 it.each([["refused", refused, "the task wasn't reopened"], ["unconfirmed", unsure, "Yoke can't tell whether the task was reopened"], ["timed out", slow, "Yoke can't tell whether the task was reopened"], ["cut off", dropped, "Yoke can't tell whether the task was reopened"]])("a reopen %s after the note was saved says which half is done, and trying again posts no second note", async (_n, e, words) => {
   await out();
-  fail = (w) => (w.kind === "status" ? e : null);
+  fail = (w) => (w.kind === "reopen" ? e : null);
   await writeNote("It is still green");
   expect(text()).toContain(words);
   fail = () => null;
   await press("Reopen the task");
-  expect(writes.map((w) => w.kind)).toEqual(["comment", "status"]);
+  expect(writes.map((w) => w.kind)).toEqual(["comment", "reopen"]);
   expect(text()).toContain("Reopened with your note.");
 });
 
 it("a reopen that went through though its answer was lost can still be undone with its reason", async () => {
   await out();
   fail = (w) => {
-    if (w.kind !== "status") return null;
+    if (w.kind !== "reopen") return null;
     Object.assign(task, { status: "open", close_reason: null });
     return unsure;
   };
@@ -268,33 +273,6 @@ it.each(["Works", "Not yet"])("%s saved though bd was too slow to say so isn't p
   if (answer === "Not yet") expect(chat.tell.mock.calls[0][1]).toContain("Dan commented on t-1 “Blue button”:");
 });
 
-it("an Undo whose close failed after the task was closed carries on", async () => {
-  await out();
-  await writeNote("It is still green");
-  fail = (w) => {
-    if (w.kind !== "close") return null;
-    Object.assign(task, { status: "closed", closed_at: new Date().toISOString(), close_reason: w.reason });
-    return refused;
-  };
-  await press("Undo");
-  expect(chat.tell).toHaveBeenCalledTimes(2);
-  expect(text()).toBe("The task is closed again. “Make the button blue”");
-});
-
-it("an Undo beaten by someone else's close leaves it theirs", async () => {
-  await out();
-  await writeNote("It is still green");
-  fail = (w) => {
-    if (w.kind !== "close") return null;
-    Object.assign(task, { status: "closed", close_reason: "Not needed" });
-    return refused;
-  };
-  await press("Undo");
-  expect(writes).toHaveLength(2);
-  expect(chat.tell).toHaveBeenCalledTimes(1);
-  expect(text()).toContain("Someone had already closed it.");
-});
-
 it("an Undo that was refused says so, and leaves a later close by someone else theirs", async () => {
   await out();
   await writeNote("It is still green");
@@ -316,12 +294,10 @@ it("an Undo that closed the task though Yoke couldn't tell is finished by trying
     Object.assign(task, { status: "closed", closed_at: new Date().toISOString(), close_reason: w.reason });
     return slow;
   };
-  const real = app.call.getMockImplementation()!;
-  app.call.mockImplementation(async (cmd: string, a: unknown) => { if (cmd === "bead_show" && task.status === "closed") throw slow; return real(cmd, a); });
   await press("Undo");
-  expect(text()).toContain("Yoke can't tell whether the task was closed again.");
+  expect(text()).toContain("Yoke can't tell whether that was saved.");
   expect(chat.tell).toHaveBeenCalledTimes(1);
-  app.call.mockImplementation(real);
+  fail = () => null;
   await press("Undo");
   expect(comments.at(-1)!.text).toContain("Took back “Not yet”.");
   expect(chat.tell).toHaveBeenCalledTimes(2);
@@ -361,7 +337,7 @@ it("a draw while the window is hidden isn't a look, so it is read once it is bac
 
 it("Undo never closes a task someone else reopened after this reopen was refused", async () => {
   await out();
-  fail = (w) => (w.kind === "status" ? refused : null);
+  fail = (w) => (w.kind === "reopen" ? refused : null);
   await writeNote("It is still green");
   fail = () => null;
   Object.assign(task, { status: "open", close_reason: null });
@@ -438,4 +414,81 @@ it("Cancel and leaving the Inbox keep a half-written note", async () => {
   endShippedAnswers();
   await press("Not yet");
   expect(row()!.querySelector("textarea")!.value).toBe("It is sti");
+});
+
+it("a stale read never reopens a task someone else had reopened", async () => {
+  await out();
+  const real = app.call.getMockImplementation()!;
+  const old = { ...task };
+  Object.assign(task, { status: "in_progress", close_reason: null });
+  app.call.mockImplementation(async (cmd: string, a: unknown) => (cmd === "bead_show" ? { bead: old, comments: [] } : real(cmd, a)));
+  await writeNote("It is still green");
+  expect(task.status).toBe("in_progress");
+  expect(text()).toContain("Someone had already reopened the task. Your note is on it.");
+  expect([...row()!.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Undo");
+});
+
+it("Undo goes by the task, not by a read that still has it closed", async () => {
+  await out();
+  const old = { ...task };
+  await writeNote("It is still green");
+  const real = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string, a: unknown) => (cmd === "bead_show" ? { bead: old, comments: [] } : real(cmd, a)));
+  await press("Undo");
+  expect(task).toMatchObject({ status: "closed", close_reason: "Merged in #12" });
+  expect(text()).toBe("The task is closed again. “Make the button blue”");
+});
+
+it("says when Undo's comment wasn't saved", async () => {
+  await out();
+  await writeNote("It is still green");
+  fail = (w) => (w.kind === "comment" ? refused : null);
+  await press("Undo");
+  expect(text()).toContain("The task is closed again. “Make the button blue”The task's comments may not say so.");
+});
+
+it("finds a comment it had saved though someone else commented since", async () => {
+  await out();
+  fail = (w) => { comments.push({ author: "Dan", text: w.text, created_at: "" }, { author: "Ana", text: "Nice", created_at: "" }); return slow; };
+  await press("Works");
+  fail = () => null;
+  await press("Works");
+  expect(comments.filter((c) => c.author === "Dan")).toHaveLength(1);
+  expect(text()).toContain("Marked as working.");
+});
+
+it("a failure beside a half-written note doesn't hold the row once the Inbox is left", async () => {
+  await out();
+  await press("Not yet");
+  row()!.querySelector("textarea")!.value = "half";
+  await press("Cancel");
+  fail = () => refused;
+  await press("Works");
+  expect(text()).toContain("That wasn't saved.");
+  endShippedAnswers();
+  Object.assign(task, { status: "in_progress" });
+  list();
+  expect(row()).toBeNull();
+});
+
+it("one message sent to two agents is asked about once, when both are done", async () => {
+  const OTHER = MSG.slice(0, -1) + "9";
+  chat.events = [sent({ group_id: "g" }), sent({ id: OTHER, group_id: "g" })];
+  const second = { ...task, id: "t-2", description: `msg-${OTHER}` };
+  chat.beads = [{ ...task }, { ...second, status: "open", closed_at: null, close_reason: null }];
+  await out();
+  expect(row()).toBeNull();
+  chat.beads = [{ ...task }, second];
+  await out();
+  expect(shippedAsks()).toHaveLength(1);
+});
+
+it("an ask drawn while the window is hidden hasn't been shown", async () => {
+  await out();
+  Object.defineProperty(document, "hidden", { value: true, configurable: true });
+  row();
+  Object.defineProperty(document, "hidden", { value: false, configurable: true });
+  vi.setSystemTime(NOW + 8 * 24 * 60 * 60_000);
+  await out();
+  expect(text()).toContain("Did it work?");
 });

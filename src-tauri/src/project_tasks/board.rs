@@ -54,23 +54,37 @@ pub fn write(server: &dyn Server, id: &str, w: &Write) -> Result<(), BridgeError
             json!({ "status": status, "close_reason": null }),
         ),
         // Any other status settles whatever the task asked of a person, as bd's writes do.
-        Write::Status { .. } | Write::Close { .. } => change(server, id, |task| {
-            let mut body = json!({ "status": w.status() });
-            match w {
-                Write::Close { reason } => body["close_reason"] = json!(reason.trim()),
-                // As bd does: a task that isn't closed has no reason it was.
-                _ if w.status() != Some("closed") => body["close_reason"] = Value::Null,
-                _ => {}
-            }
-            let labels = labels(task);
-            if labels.iter().any(|l| l == "needs-you") {
-                body["labels"] = json!(labels
-                    .into_iter()
-                    .filter(|l| l != "needs-you")
-                    .collect::<Vec<_>>());
-            }
-            Some(body)
-        }),
+        Write::Status { .. } | Write::Reopen | Write::Close { .. } => {
+            // Judged on the task `if_seq` then holds the write to, so no change slips in between.
+            let moved_on = std::cell::RefCell::new(None);
+            change(server, id, |task| {
+                let status = task["status"].as_str().unwrap_or_default();
+                match w.still_applies(status, task["close_reason"].as_str()) {
+                    Ok(true) => {}
+                    Ok(false) => return None,
+                    Err(e) => {
+                        moved_on.replace(Some(e));
+                        return None;
+                    }
+                }
+                let mut body = json!({ "status": w.status() });
+                match w {
+                    Write::Close { reason } => body["close_reason"] = json!(reason.trim()),
+                    // As bd does: a task that isn't closed has no reason it was.
+                    _ if w.status() != Some("closed") => body["close_reason"] = Value::Null,
+                    _ => {}
+                }
+                let labels = labels(task);
+                if labels.iter().any(|l| l == "needs-you") {
+                    body["labels"] = json!(labels
+                        .into_iter()
+                        .filter(|l| l != "needs-you")
+                        .collect::<Vec<_>>());
+                }
+                Some(body)
+            })?;
+            moved_on.into_inner().map_or(Ok(()), Err)
+        }
         Write::Label { label: l } => label(server, id, l, true),
         Write::Rank { rank } => change(server, id, |task| {
             let mut metadata = task["metadata"].as_object().cloned().unwrap_or_default();

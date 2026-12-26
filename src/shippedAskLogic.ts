@@ -31,8 +31,8 @@ export const RELEASE_WITHIN_MS = 30 * DAY;
 export const askKey = (a: Pick<FinishedAsk, "project" | "tasks" | "at">): string => JSON.stringify([a.project, a.tasks, a.at]);
 
 /** The host's asks in `project` that are finished, newest first. `said`: a message's words when the
- *  host wrote it, else null. Two messages with the same tasks are one ask, under the newer. */
-export function finishedAsks(project: string, beads: readonly Bead[], said: (message: string) => { text: string; at: number } | null): FinishedAsk[] {
+ *  host wrote it, else null; `group` ties one message sent to several agents together. Two messages with the same tasks are one ask, under the newer. */
+export function finishedAsks(project: string, beads: readonly Bead[], said: (message: string) => { text: string; at: number; group?: string } | null): FinishedAsk[] {
   const byId = new Map(beads.map((b) => [b.id, b]));
   const children = new Map<string, Bead[]>();
   for (const b of beads) if (b.parent) children.set(b.parent, [...(children.get(b.parent) ?? []), b]);
@@ -45,11 +45,20 @@ export function finishedAsks(project: string, beads: readonly Bead[], said: (mes
     return under.length ? under.flatMap((c) => leaves(c, seen)) : [b];
   };
   const found = new Map<string, FinishedAsk & { said: number }>();
+  // Each agent a message went to has its own copy of it, and its tasks cite that copy.
+  const asked = new Map<string, { message: string; words: { text: string; at: number }; ids: Set<string> }>();
   for (const [message, ids] of citedMessages([...beads])) {
     const words = said(message);
     if (!words) continue;
+    const key = words.group ?? message;
+    const had = asked.get(key);
+    // The lowest id stands for them all, whatever order the tasks are listed in.
+    asked.set(key, had && had.message < message ? had : { message, words, ids: had?.ids ?? new Set() });
+    for (const id of ids) asked.get(key)!.ids.add(id);
+  }
+  for (const { message, words, ids } of asked.values()) {
     const seen = new Set<string>();
-    const tasks = ids.flatMap((id) => leaves(byId.get(id)!, seen));
+    const tasks = [...ids].flatMap((id) => leaves(byId.get(id)!, seen));
     if (!tasks.length || tasks.some((b) => b.status !== "closed")) continue;
     const shipped = tasks.filter((b) => shippedIn(b.close_reason).length);
     if (!shipped.length) continue;

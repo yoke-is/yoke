@@ -97,6 +97,13 @@ impl<'a> TaskStore<'a> {
         if !task.is_object() {
             return Err(invalid());
         }
+        if let Change::Edit(w) = &change {
+            // The row is locked, so the task stays as judged here until the write is in.
+            let status = task["status"].as_str().unwrap_or_default();
+            if !w.still_applies(status, task["close_reason"].as_str())? {
+                return Ok(());
+            }
+        }
         match change {
             Change::Priority(n) => task["priority"] = json!(n),
             Change::Edit(Write::Title { title }) => task["title"] = json!(title.trim()),
@@ -105,7 +112,7 @@ impl<'a> TaskStore<'a> {
                 .as_array_mut()
                 .ok_or_else(invalid)?
                 .push(json!({"text":text.trim(),"author":by,"created_at":now})),
-            Change::Edit(w @ (Write::Status { .. } | Write::Close { .. })) => {
+            Change::Edit(w @ (Write::Status { .. } | Write::Reopen | Write::Close { .. })) => {
                 task["status"] = json!(w.status());
                 task["closed_at"] = if w.status() == Some("closed") {
                     json!(now)

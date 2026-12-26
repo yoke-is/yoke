@@ -35,8 +35,6 @@ interface Row {
   /** Why the task was closed, which reopening clears; null until this row found it closed, so Undo
    *  never closes a task someone else had reopened. */
   reason: string | null;
-  /** Undo has tried to close the task, so finding it closed may be its own doing. */
-  closing: boolean;
   /** The answer has been on screen, so it may go when the Inbox is left. */
   seen: boolean;
 }
@@ -50,7 +48,7 @@ function asksIn(project: string): FinishedAsk[] {
   if (!beads.length || !events) return [];
   const had = listed.get(beads);
   if (had?.events === events) return had.asks;
-  const mine = new Map(events.flatMap((e) => ((e.type === "sent" && !e.unwatched) || e.type === "steered") && (e.author ?? HOST).role === "host" ? [[e.id, e] as const] : []));
+  const mine = new Map(events.flatMap((e) => ((e.type === "sent" && !e.unwatched) || e.type === "steered") && (e.author ?? HOST).role === "host" ? [[e.id, { text: e.text, at: e.at, group: e.type === "sent" ? e.group_id : undefined }] as const] : []));
   const asks = finishedAsks(project, beads, (id) => mine.get(id) ?? null);
   listed.set(beads, { events, asks });
   return asks;
@@ -65,11 +63,10 @@ const looks = new Map<string, { at: number; found: Shipping | null }>();
 function releasedIn(ask: FinishedAsk, now: number): string | null {
   const key = askKey(ask);
   const last = looks.get(key);
-  // One never read yet is left to `taskShipping`, which waits longer after each failure.
-  if (last?.found && last.found.key !== "in_production" && now - last.at < LOOK_MS) return null;
+  if (last && last.found?.key !== "in_production" && now - last.at < LOOK_MS) return null;
   const { now: known, next } = taskShipping(call, ask.project, ask.reasons);
   // Nothing is read while everything is stopped or the window is hidden, so that is no look.
-  if (!next && connectionsRunning() && !document.hidden) looks.set(key, { at: now, found: known });
+  if (!next && known && connectionsRunning() && !document.hidden) looks.set(key, { at: now, found: known });
   void next?.then((found) => {
     looks.set(key, { at: Date.now(), found });
     if (found?.key === "in_production" && known?.key !== "in_production") render(SOON);
@@ -96,12 +93,17 @@ export function shippedAsks(now = Date.now()): { ask: FinishedAsk; where: string
 /** The Inbox was left: answers and failures that were shown go. One not shown yet stays, as does a
  *  half-written note. */
 export function endShippedAnswers() {
-  for (const [key, r] of rows) if (r.seen && !r.busy && !r.box?.value.trim()) rows.delete(key);
+  for (const [key, r] of rows) {
+    if (!r.seen || r.busy) continue;
+    if (!r.box?.value.trim()) rows.delete(key);
+    // Only the words are kept: the failure was read, and would hold the row here.
+    else if (r.now === "asking") r.problem = "";
+  }
 }
 
 function rowOf(ask: FinishedAsk): Row {
   const key = askKey(ask);
-  const r = rows.get(key) ?? { ask, now: "asking", busy: false, problem: "", box: null, posted: "", by: "", unsure: "", reason: null, closing: false, seen: false };
+  const r = rows.get(key) ?? { ask, now: "asking", busy: false, problem: "", box: null, posted: "", by: "", unsure: "", reason: null, seen: false };
   rows.set(key, r);
   return r;
 }
@@ -115,14 +117,21 @@ class Unwritten extends Error {
   get maybe() {
     return isUnconfirmed(this.why) || isUnreachable(toUiError(this.why));
   }
+  /** Someone else had moved the task on, so it was left as it is; the message says how. */
+  get changed() {
+    return toUiError(this.why).kind === "changed";
+  }
 }
 const write = (ask: FinishedAsk, w: Record<string, string>) => call<string>("bead_write", { id: ask.project, bead: ask.last.id, write: w }).catch((e) => { throw new Unwritten(e); });
 const detail = (ask: FinishedAsk) => call<BeadDetail>("bead_show", { id: ask.project, bead: ask.last.id });
 const taskNow = async (ask: FinishedAsk): Promise<Bead> => (await detail(ask)).bead;
 
+/** What this row writes on a task, newest last: another person's comment may have come after it. */
+const OURS = /^(Works, now that it's out\.$|Not yet, now that it's out: |Took back “)/;
+
 /** Say `text` on the task, unless it is what an earlier try of this row turns out to have saved. */
 async function comment(r: Row, text: string) {
-  const last = r.unsure === text ? (await detail(r.ask)).comments.at(-1) : undefined;
+  const last = r.unsure === text ? (await detail(r.ask)).comments.filter((c) => OURS.test(c.text.trim())).at(-1) : undefined;
   try {
     r.by = last?.text.trim() === text ? last.author : await write(r.ask, { kind: "comment", text });
     r.unsure = "";
@@ -170,15 +179,17 @@ const notYet = (r: Row) => run(r, async () => {
   if (r.posted !== text) await comment(r, text);
   r.posted = text;
   if (task.status === "closed") {
+    // Set by an earlier try that may have reopened it, which is then why it is open.
+    const tried = r.reason;
     r.reason = task.close_reason ?? "";
     try {
-      await write(ask, { kind: "status", status: "open" });
+      await write(ask, { kind: "reopen" });
     } catch (e) {
       if (!(e instanceof Unwritten)) throw e;
       if (e.maybe) return "Your note is on the task, but Yoke can't tell whether the task was reopened. Try again: it looks at the task first.";
       // It wasn't reopened, so whoever reopens it from here isn't this row.
-      r.reason = null;
-      return `Your note is on the task, but the task wasn't reopened. ${plainSentence(call, e.why)}`;
+      r.reason = e.changed ? tried : null;
+      if (!e.changed) return `Your note is on the task, but the task wasn't reopened. ${plainSentence(call, e.why)}`;
     }
   }
   setAnswered(ask, true, Date.now());
@@ -192,36 +203,21 @@ const notYet = (r: Row) => run(r, async () => {
 });
 
 const undoNotYet = (r: Row) => run(r, async () => {
-  const task = await taskNow(r.ask);
-  // Closed with another reason, it was someone else, though this Undo had tried.
-  const notOurs = (t: Bead) => t.status === "closed" && !(r.closing && (t.close_reason ?? "").trim() === (r.reason ?? "").trim());
-  const theirs = () => {
-    r.now = "closed";
-    return "Someone had already closed it.";
-  };
-  if (notOurs(task)) return theirs();
-  if (task.status !== "open" && task.status !== "closed") {
-    return `${task.status === "in_progress" ? "Work on the task has started again" : "The task has changed since"}, so it wasn't closed. You can close it on the Board.`;
-  }
-  r.closing = true;
-  if (task.status === "open") {
-    try {
-      await write(r.ask, r.reason?.trim() ? { kind: "close", reason: r.reason } : { kind: "status", status: "closed" });
-    } catch (e) {
-      // Closing takes bd two steps, so a failure can come after the task was closed: the task says.
-      const after = await taskNow(r.ask).catch(() => null);
-      if (!after) return "Yoke can't tell whether the task was closed again. Try again: it looks at the task first.";
-      if (after.status !== "closed") throw e;
-      if (notOurs(after)) return theirs();
-    }
+  try {
+    // "Closed" is the reason bd gives a task closed without one.
+    await write(r.ask, { kind: "close", reason: r.reason?.trim() || "Closed" });
+  } catch (e) {
+    if (!(e instanceof Unwritten) || !e.changed) throw e;
+    if ((await taskNow(r.ask).catch(() => null))?.status === "closed") r.now = "closed";
+    return toUiError(e.why).message;
   }
   setAnswered(r.ask, false, Date.now());
-  const p = state.projects.find((x) => x.id === r.ask.project);
-  const undone = "Took back “Not yet”. The task is closed again.";
-  await write(r.ask, { kind: "comment", text: undone }).catch(() => "");
   r.now = "closed";
-  if (!p || !(await tellConcierge(p, commentTicket(task, r.by, undone)).catch(() => false))) return "The Concierge wasn't told, so an agent may still start on it.";
-  return "";
+  const undone = "Took back “Not yet”. The task is closed again.";
+  const said = await write(r.ask, { kind: "comment", text: undone }).then(() => true, () => false);
+  const p = state.projects.find((x) => x.id === r.ask.project);
+  const told = !!p && (await tellConcierge(p, commentTicket(r.ask.last, r.by, undone)).catch(() => false));
+  return [said ? "" : "The task's comments may not say so.", told ? "" : "The Concierge wasn't told, so an agent may still start on it."].filter(Boolean).join(" ");
 });
 
 /** A control's place for the keyboard. By message, since closing a task again makes it a new ask. */
@@ -255,7 +251,7 @@ export function shippedRow({ ask, where }: { ask: FinishedAsk; where: string }, 
   const r = rows.get(askKey(ask));
   const at = r?.now ?? "asking";
   if (r && !r.busy) r.seen = true;
-  noteShown(ask, Date.now());
+  if (!document.hidden) noteShown(ask, Date.now());
   // `next`: the button or field that takes the keyboard's place once this one goes.
   const act = (label: string, f: (r: Row) => void, next: string, cls = "shipped-answer") => {
     const b = button(label, () => f(rowOf(ask)), cls);
