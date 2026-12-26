@@ -1,11 +1,11 @@
 // The room's people in an invited Owner's window, as the host's app last answered. Only an admitted
 // Owner is given that list, so nobody else's window has one or asks for it.
 
-import { call, render, state } from "./app";
+import { call, render } from "./app";
 import { PHOTO_RETRY_MS, photoAt } from "./photos";
 import { browserGuest } from "./platform";
 import { SOON } from "./renderSoon";
-import { admittedOwner } from "./role";
+import { admittedOwner, joinedIn } from "./role";
 import type { Member } from "./room";
 
 interface Roster {
@@ -31,7 +31,7 @@ function rosterOf(room: string, me: string | undefined): Roster {
 
 /** Ask the host's app to list, admit or remove people, and keep the list it answers with. */
 export async function askMembers(room: string, act: "list" | "admit" | "remove", member?: string): Promise<Member[]> {
-  const r = rosterOf(room, state.joined?.member);
+  const r = rosterOf(room, joinedIn(room)?.member);
   const people = await call<Member[]>("guest_members", { id: room, act, ...(member ? { member } : {}) });
   if (Array.isArray(people)) r.people = people;
   return people;
@@ -44,16 +44,17 @@ function ownRoster(room: string): Roster | null {
   return v && rosterOf(room, v.member);
 }
 
-/** Whether the owner's Yoke can be asked now: online, and not within a minute of a failed ask. */
-function reachable(r: Roster): boolean {
-  return !!state.joined?.connected && state.joined.host_online && Date.now() - (r.failedAt ?? -Infinity) >= PHOTO_RETRY_MS;
+/** Whether the owner's Yoke can be asked for `room`'s list now: online, and not within a minute of a failed ask. */
+function reachable(room: string, r: Roster): boolean {
+  const v = joinedIn(room);
+  return !!v?.connected && v.host_online && Date.now() - (r.failedAt ?? -Infinity) >= PHOTO_RETRY_MS;
 }
 
 /** What a message kept from an earlier draw needs drawing again for: the people, whether each one's
  *  photo has loaded, and whether a list that couldn't be asked for then can be now. */
 export function rosterKey(room: string): unknown {
   const r = ownRoster(room);
-  return r && [reachable(r), r.people && photoKey(r.people)];
+  return r && [reachable(room, r), r.people && photoKey(r.people)];
 }
 
 /** Each person's name, and their photo and whether it has loaded. */
@@ -65,7 +66,7 @@ export function rosterPhoto(room: string, id: string): string | null {
   if (!r) return null;
   const known = r.people?.find((m) => m.id === id);
   if (known) return known.photo ?? null;
-  if (r.askedFor.has(id) || !reachable(r)) return null;
+  if (r.askedFor.has(id) || !reachable(room, r)) return null;
   r.wanted.add(id);
   if (!r.asking) void read(room, r);
   return null;

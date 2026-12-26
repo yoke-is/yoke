@@ -368,16 +368,25 @@ impl Threads {
         look: bool,
         now: u64,
     ) -> Result<Option<Event>> {
-        let Some((to, at, author, cook, ticket)) = events.iter().find_map(|e| match e {
+        let Some((to, at, author, cook, ticket, private)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
                 to,
                 at,
+                text,
+                context,
                 author,
                 cook,
                 ticket,
                 ..
-            } if id == message => Some((to, *at, author, cook.as_deref(), ticket.as_deref())),
+            } if id == message => Some((
+                to,
+                *at,
+                author,
+                cook.as_deref(),
+                ticket.as_deref(),
+                private_to_host(e).then_some((text.as_str(), context.as_deref())),
+            )),
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
@@ -399,7 +408,11 @@ impl Threads {
                 "that message is already answered or cancelled".into(),
             ));
         }
-        let project = bridge.store().get_project(to)?;
+        let mut project = bridge.store().get_project(to)?;
+        let (text, context) = match private {
+            Some(stored) => stored,
+            None => (text, context),
+        };
         // The latest ticket its words went with, and the agent holding it after any move.
         let ticket = latest_ticket(events, message).or(ticket.map(str::to_owned));
         let route = (ticket.as_deref())
@@ -456,6 +469,21 @@ impl Threads {
         if look {
             return Ok(None);
         }
+        // The host's iMessage: its words, or a reminder quoting them, go only to a swarm whose
+        // screens Memory never reads, as the message itself did. The project may have changed
+        // swarms since. They go as the thread holds them, with the mark that says they're private.
+        if private.is_some() {
+            project = match bridge.hold_imessage_session(&project) {
+                Ok(pinned) => pinned,
+                // Nothing went, so a later try may still send it.
+                Err(e) if retry.is_some() => {
+                    self.set_stuck(thread, message, true, now);
+                    eprintln!("yoke: asking again for {message} in {thread} waits: {e}");
+                    return Ok(None);
+                }
+                Err(e) => return Err(e),
+            };
+        }
         // Last, as everything above takes a while: an answer may have come since the poll that led
         // here. One written from now until the ticket is queued doesn't stop it, and its agent is
         // asked once more for what it has answered.
@@ -472,7 +500,16 @@ impl Threads {
                 .is_some_and(|held| held.maybe_sent)
         };
         let (resent, words) = if has {
-            (false, reminder(message, at, now, text))
+            let mut words = reminder(message, at, now, imessage_words(text));
+            if private.is_some() {
+                let kept = if text.starts_with(super::IMESSAGE_QUOTED) {
+                    super::IMESSAGE_QUOTES_PRIVATE
+                } else {
+                    IMESSAGE_PRIVATE
+                };
+                words = format!("{words}\n\n{kept}");
+            }
+            (false, words)
         } else if maybe_sent {
             (true, format!("{MAYBE_SENT}\n\n{text}"))
         } else {
@@ -687,6 +724,180 @@ mod tests {
                 "{status}"
             );
         }
+    }
+
+    /// The host's iMessage m1 in the thread, delivered as t0.
+    fn imessage(s: &Swarm) {
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        private_message(s, imessage_text(&from, "Book the clinic"));
+    }
+
+    /// The host's message m1 in the thread, delivered as t0.
+    fn private_message(s: &Swarm, text: String) {
+        s.add(Event::Sent {
+            id: "m1".into(),
+            at: s.sent,
+            text,
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: None,
+            context: Some("the quoted form".into()),
+            author: Author::default(),
+            ticket: Some("t0".into()),
+            group_id: None,
+            unwatched: false,
+        });
+    }
+
+    #[test]
+    fn asking_again_about_an_imessage_marks_the_swarm_it_goes_to_and_says_it_is_private() {
+        for status in ["queued", "failed"] {
+            let s = Swarm::on(LOCAL);
+            imessage(&s);
+            s.says(&[("sous", idle())], &[("t0", "sous", status)]);
+            // The swarm the project uses now, which was never handed an iMessage.
+            s.rig.kitchen_cases(
+                r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+            );
+            assert!(s.rig.bridge.config().imessage_swarms.is_empty());
+            let e = ask(&s).unwrap();
+            assert_eq!(resent(&e), status == "failed");
+            assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"], "{status}");
+            let sent = tickets(&s);
+            assert_eq!(sent.len(), 1, "{status}");
+            // To that swarm by its id alone, with the thread's words, not the window's.
+            assert!(sent[0].contains("--kitchen-id i9"), "{status}: {}", sent[0]);
+            assert!(sent[0].contains("Book the clinic"), "{status}");
+            assert!(sent[0].contains(IMESSAGE_PRIVATE), "{status}");
+            assert!(!sent[0].contains("Fix the login page"), "{status}");
+            // What it quoted goes again with its words.
+            assert_eq!(
+                sent[0].contains("the quoted form"),
+                status == "failed",
+                "{status}"
+            );
+            // The line that records it stays with the host, as the message does.
+            let thread = s.threads.load(&s.project.id).unwrap();
+            assert!(host_only(&e, &private_ids(&thread)), "{status}");
+            assert!(!host_only(&e, &Default::default()), "{status}");
+        }
+    }
+
+    #[test]
+    fn yokes_own_retry_of_an_imessage_marks_its_swarm_only_when_it_goes() {
+        let ls = r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#;
+        // Delivery isn't known, so nothing goes, and that swarm's sessions stay as they were.
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.says(&[("sous", idle())], &[]);
+        s.rig.kitchen_cases(ls);
+        assert_eq!(retries(&s, 0, 120), Vec::<u64>::new());
+        assert!(s.rig.bridge.config().imessage_swarms.is_empty());
+        for status in ["queued", "failed"] {
+            let s = Swarm::on(LOCAL);
+            imessage(&s);
+            s.says(&[("sous", idle())], &[("t0", "sous", status)]);
+            s.rig.kitchen_cases(ls);
+            assert_eq!(retries(&s, 0, 10), vec![10], "{status}");
+            assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"], "{status}");
+            let sent = tickets(&s);
+            assert!(sent[0].contains("--kitchen-id i9"), "{status}: {}", sent[0]);
+            assert!(sent[0].contains("Book the clinic"), "{status}");
+            assert!(sent[0].contains(IMESSAGE_PRIVATE), "{status}");
+            let thread = s.threads.load(&s.project.id).unwrap();
+            let line = thread.last().unwrap();
+            assert!(matches!(line, Event::AskedAgain { retry: Some(1), .. }));
+            assert!(host_only(line, &private_ids(&thread)), "{status}");
+        }
+    }
+
+    #[test]
+    fn an_imessage_sent_again_as_a_maybe_second_copy_stays_private() {
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "paused")]);
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        assert_eq!(retries(&s, 0, 10), vec![10]);
+        let sent = tickets(&s);
+        assert!(sent[0].contains(MAYBE_SENT), "{}", sent[0]);
+        assert!(sent[0].contains("Book the clinic"));
+        assert!(sent[0].contains(IMESSAGE_PRIVATE));
+        assert!(sent[0].contains("--kitchen-id i9"), "{}", sent[0]);
+        assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"]);
+        // The waiting folder is shared with whichever swarm the project uses next.
+        assert!(crate::waiting::kept(s.rig.bridge.store().dir(), "m1").is_none());
+    }
+
+    #[test]
+    fn a_retry_of_an_imessage_held_at_a_prompt_leaves_its_swarm_unmarked() {
+        let s = Swarm::on("box");
+        imessage(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "delivered")]);
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        let screen = |lines: &[&str]| {
+            let peek = serde_json::json!({"state": "idle", "lines": lines});
+            fs::write(s.rig.dir.path().join("peek.json"), peek.to_string()).unwrap();
+        };
+        screen(&["Do you want to proceed?", "❯ 1. Yes", "  2. No (esc)"]);
+        assert_eq!(retries(&s, 0, 120), Vec::<u64>::new());
+        assert!(s.rig.bridge.config().imessage_swarms.is_empty());
+        screen(&["Ready"]);
+        assert_eq!(retries(&s, 150, 150), vec![150]);
+        assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"]);
+    }
+
+    #[test]
+    fn yokes_own_retry_of_an_imessage_waits_out_a_swarm_that_cant_be_marked() {
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        s.rig.kitchen_cases("  ls) exit 1 ;;");
+        assert_eq!(retries(&s, 0, 120), Vec::<u64>::new());
+        assert!(asking(&s, 120).is_empty(), "the window doesn't say it is");
+        assert!(ask(&s).is_err(), "asked by hand, it says so");
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        assert_eq!(retries(&s, 150, 150), vec![150]);
+        assert_eq!(asking(&s, 151), ["m1"]);
+        assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"]);
+    }
+
+    #[test]
+    fn a_reminder_of_a_message_that_quotes_an_imessage_still_lets_the_agent_do_what_it_asks() {
+        let s = Swarm::on(LOCAL);
+        private_message(
+            &s,
+            format!("{IMESSAGE_QUOTED} {IMESSAGE_QUOTES_PRIVATE} -->\nGo ahead"),
+        );
+        s.says(&[("sous", idle())], &[("t0", "sous", "queued")]);
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        assert!(!resent(&ask(&s).unwrap()));
+        let sent = tickets(&s);
+        assert!(sent[0].contains("--kitchen-id i9"), "{}", sent[0]);
+        assert!(sent[0].contains("Go ahead"));
+        assert!(sent[0].contains(IMESSAGE_QUOTES_PRIVATE));
+        assert!(!sent[0].contains(IMESSAGE_PRIVATE));
+    }
+
+    #[test]
+    fn an_imessage_isnt_asked_about_again_in_a_swarm_that_cant_be_marked() {
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        s.rig.kitchen_cases(r#"  ls) echo '{"kitchens":[]}' ;;"#);
+        assert!(ask(&s).is_err());
+        assert!(tickets(&s).is_empty());
     }
 
     #[test]
@@ -939,6 +1150,28 @@ mod tests {
         fs::write(s.rig.dir.path().join("on-status"), "").unwrap();
         fs::remove_file(s.rig.dir.path().join(".yoke/replies/m1.md")).unwrap();
         assert_eq!(went(&s, [20, 40]), vec![40]);
+    }
+
+    #[test]
+    fn an_imessages_retry_held_back_for_a_reply_goes_private_once_none_waits() {
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        replies_at_status(&s, "m1.md", "Booked.");
+        assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        assert!(tickets(&s).is_empty());
+        // The swarm was settled before the last look for a reply, so it is marked though nothing went.
+        assert_eq!(s.rig.bridge.config().imessage_swarms, ["i9"]);
+        fs::write(s.rig.dir.path().join("on-status"), "").unwrap();
+        fs::remove_file(s.rig.dir.path().join(".yoke/replies/m1.md")).unwrap();
+        assert_eq!(went(&s, [20, 40]), vec![40]);
+        let sent = tickets(&s);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("--kitchen-id i9"), "{}", sent[0]);
+        assert!(sent[0].contains(IMESSAGE_PRIVATE));
     }
 
     #[test]
