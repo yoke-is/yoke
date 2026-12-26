@@ -88,7 +88,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     return opened;
   }
   /** What the window asks of the server project on screen. */
-  async function onServer(p: ServerProject, cmd: string, args: Record<string, any>): Promise<unknown> {
+  async function onServer(p: ServerProject, cmd: string, args: Record<string, any>, copy?: RoomRecord): Promise<unknown> {
     switch (cmd) {
       case 'guest_view': return p.view();
       case 'chat_history': return p.thread();
@@ -119,7 +119,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         if (!p.view().removed) await p.write('POST', '/leave', {});
         if (server === p) server = null;
         p.stop(); mine = null;
-        await dropSaved(p.sub, p.id);
+        await dropSaved(p.sub, copy);
         return undefined;
       default: throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
     }
@@ -143,10 +143,9 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   };
   /** Removes the copy kept here from when a project was on a Mac, or it would be listed again once
    *  the server stops listing it. */
-  async function dropSaved(person: string, id: string) {
-    const saved = (await store.rooms(person)).find(r => r.room === id);
+  async function dropSaved(person: string, saved?: RoomRecord) {
     if (!saved) return;
-    recoveries.get(id)?.stop(); recoveries.delete(id);
+    recoveries.get(saved.room)?.stop(); recoveries.delete(saved.room);
     try {
       const { room, join_id } = await store.removeRoom(person, saved);
       channel?.postMessage({ room, join_id });
@@ -195,13 +194,19 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     const person = sub();
     for (const record of await store.rooms(person)) if (record.secret && trusted.includes(record.relay)) await openStored(record, person, !room, false);
   }
+  /** Whether another tab has joined project `id` again since the person began to leave it. `left` is
+   *  this browser's copy from then. A new join is saved here before the relay hears of it. */
+  async function joinedAgain(person: string, id: string, left?: RoomRecord) {
+    const saved = (await store.rooms(person)).find(r => r.room === id);
+    return !!saved && saved.join_id !== left?.join_id;
+  }
   /** The relay takes out someone still waiting, or let in to a project on the server. For one let in to
    *  a project on its owner's Mac it changes nothing. */
   async function notifyLeave(person: string, record: RoomRecord) {
     const { relay, room, member } = record;
     if (!member || sub() !== person) return;
     const token = await env.token();
-    if (!await store.valid(person) || sub() !== person) return;
+    if (!await store.valid(person) || await joinedAgain(person, room, record) || sub() !== person) return;
     await env.fetch(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, keepalive: true });
   }
   function verifyRooms(records: RoomRecord[]) {
@@ -248,7 +253,15 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       return snapshot;
     };
     const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'web_create_project', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify', 'set_title'];
-    if (server && !global.includes(cmd) && (args.id == null || args.id === server.id)) return await onServer(server, cmd, args) as T;
+    if (server && !global.includes(cmd) && (args.id == null || args.id === server.id)) {
+      const open = server, copy = records.find(saved => saved.room === open.id);
+      if (cmd === 'guest_leave' && !open.view().removed) {
+        // The token can take a while, and the request must not end a join made meanwhile.
+        await env.token();
+        if (await joinedAgain(person, open.id, copy)) throw { kind: 'failed', message: "You joined this project again, so Yoke didn't leave it." };
+      }
+      return await onServer(open, cmd, args, copy) as T;
+    }
     switch (cmd) {
       case 'app_mode': {
         // As the Mac app does, open on a project: the one this tab had open, else the first. An invite waiting shows above it.
