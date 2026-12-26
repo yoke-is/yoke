@@ -115,7 +115,8 @@ fn who(cook: Option<&str>) -> String {
 
 /// The id of the channel that message `id` of the chat `events` is in (none for General), for a
 /// post by `cook` that answers it, or why it isn't posted. The rule is `find`'s: an agent posts
-/// only in a channel that holds it. The reason names only the message, as the sender did.
+/// only in a channel that holds it, and never in answer to a message only the host sees
+/// (`private_to_host`). The reason names only the message, as the sender did.
 pub(super) fn answered<'a>(
     view: &'a View,
     events: &[Event],
@@ -140,6 +141,12 @@ pub(super) fn answered<'a>(
             "there is no message \"msg-{id}\" in this project's chat"
         ));
     };
+    // A post goes to everyone in its channel, and an older Yoke doesn't read what it answers.
+    if super::private_to_host(message) {
+        return Err(format!(
+            "only the project's owner sees \"msg-{id}\", so only a reply to it can answer it"
+        ));
+    }
     let Some(channel) = crate::channels::added_of(view, message) else {
         return Ok(None);
     };

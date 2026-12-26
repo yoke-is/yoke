@@ -6047,14 +6047,42 @@ exit 5
             at: 2,
             deleted: true,
         };
-        let before = [sent("BUG", 1), sent("OPEN", 1), sent("GONE", 1), gone, help];
+        let from = FromImessage {
+            chat: "c".into(),
+            message: "m".into(),
+            sent: None,
+        };
+        // The host's iMessage, and their message that quotes one.
+        let private = |id: &str, words: String| {
+            let mut e = sent(id, 1);
+            if let Event::Sent { text, .. } = &mut e {
+                *text = words;
+            }
+            e
+        };
+        let before = [
+            sent("BUG", 1),
+            sent("OPEN", 1),
+            sent("GONE", 1),
+            gone,
+            help,
+            private("PHONE", imessage_text(&from, "My PIN?")),
+            private("QUOTES", format!("{IMESSAGE_QUOTED} x -->\nThat one.")),
+        ];
         t.append(&p.id, &before).unwrap();
+        let owners = |id: &str| {
+            format!(
+                "only the project's owner sees \"msg-{id}\", so only a reply to it can answer it"
+            )
+        };
         let unknown = |id: &str| format!("there is no message \"msg-{id}\" in this project's chat");
         let unreadable = "Yoke can't read the channel or message it names: its first line says one of them, as <!-- yoke:channel NAME --> alone on it or <!-- yoke:answers msg-ID -->; a name with --> in it goes in an agent-chat request's \"channel\" instead";
         for (first, why) in [
             ("<!-- yoke:answers msg-NONE -->", unknown("NONE")),
             ("<!-- yoke:answers msg-GONE -->", unknown("GONE")),
             ("<!-- yoke:answers msg-HELP -->", unknown("HELP")),
+            ("<!-- yoke:answers msg-PHONE -->", owners("PHONE")),
+            ("<!-- yoke:answers msg-QUOTES -->", owners("QUOTES")),
             (
                 "<!-- yoke:answers msg-BUG -->",
                 "the project's lead isn't in the channel \"msg-BUG\" is in".into(),
