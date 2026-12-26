@@ -2,8 +2,8 @@
 // place open or not, with its gear inside it; the pills stand apart; nothing about a channel's
 // agents, people or Undo sits under them, and Undo is in the settings the gear opens. From the
 // keyboard too, in a wide window and a narrow chat. On one line, in a narrow chat, no row runs over
-// the next and the whole gear can be pressed. All fixture data. SHOT_TAG=before only takes
-// the pictures.
+// the next and the whole gear can be pressed, also right after a real scroll, when WebKit draws its
+// scrollbar over the line. All fixture data. SHOT_TAG=before only takes the pictures.
 //   python3 scripts/check-ui.py --timeout 400 --base origin/main -- node dev/channelPills.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -13,6 +13,27 @@ const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
 const LONG = 'quarterly planning and budget';
 /** For some people and some agents only, so its pill says both and is wider than most. */
 const PRIVATE = 'quarterly numbers';
+
+/** Turn the wheel over the channels on one line until `target` is in view, then press its middle.
+ *  Setting `scrollLeft` instead brings up no scrollbar, which in WebKit lies over the line. */
+async function scrollAndPress(page, target, name) {
+  const at = () => target.evaluate((el) => {
+    const r = el.getBoundingClientRect(), line = el.closest('.channels').getBoundingClientRect();
+    const dead = Array.from({ length: Math.floor(r.height) }, (_, i) => r.top + i + 0.5).filter((y) => !el.contains(document.elementFromPoint(r.left + r.width / 2, y))).length;
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, seen: r.left >= line.left && r.right <= line.right, dead };
+  });
+  assert.equal((await at()).seen, false, `${name}: it starts out of view`);
+  const line = await page.locator('.channels').boundingBox();
+  await page.mouse.move(line.x + line.width / 2, line.y + line.height / 2);
+  for (let i = 0; i < 80 && !(await at()).seen; i++) {
+    await page.mouse.wheel(60, 0);
+    await page.waitForTimeout(40);
+  }
+  const now = await at();
+  assert.ok(now.seen, `${name}: the wheel brings it into view`);
+  await page.mouse.click(now.x, now.y);
+  return now.dead;
+}
 
 async function run(engine, width) {
   const name = `${engine.name()}-${width}`;
@@ -118,6 +139,19 @@ async function run(engine, width) {
       assert.ok(line.words < 2, `${name}: ${how}, a note is one line (${line.words} times its letters' size)`);
     }
 
+    if (width < 1000) {
+      await page.evaluate(() => {
+        document.querySelector('main.chat > .composer-wrap').after(Object.assign(document.createElement('div'), { className: 'term-drawer' }));
+        document.querySelector('.channels').scrollLeft = 0;
+      });
+      const dead = await scrollAndPress(page, panel.locator('.channel-settings'), `${name}: the gear`);
+      assert.equal(dead, 0, `${name}: after a scroll, the whole gear can be pressed (${dead}px can't)`);
+      await page.locator('.channel-settings-panel').waitFor({ timeout: 3000 });
+      await page.keyboard.press('Escape');
+      await page.locator('.channel-settings-panel').waitFor({ state: 'detached' });
+      await page.evaluate(() => document.querySelector('.term-drawer')?.remove());
+    }
+
     // From the keyboard: the new channel, then its gear, then Undo in its settings.
     const added = panel.locator('.channel-row', { hasText: LONG });
     await added.focus();
@@ -165,7 +199,17 @@ async function invited(engine) {
     });
     assert.ok(line.words < 2, `${name}: a note is one line (${line.words} times its letters' size)`);
     assert.ok(line.wide > 220 && line.over <= 0, `${name}: a wide row ends before the next (${JSON.stringify(line)})`);
-    console.log(`${name}: a wide row keeps clear of the next`);
+    // Sketching for real keeps the class on; a redraw here takes it off again.
+    await page.evaluate(() => {
+      const sketch = () => document.querySelector('main.chat > .composer-wrap:not(.sketching)')?.classList.add('sketching');
+      new MutationObserver(sketch).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+      sketch();
+    });
+    const last = page.locator('.channels li').last().locator('.channel-row');
+    const dead = await scrollAndPress(page, last, `${name}: the last channel`);
+    assert.equal(dead, 0, `${name}: after a scroll, the whole channel can be pressed (${dead}px can't)`);
+    await page.locator('.channels li:last-child .channel-row.current').waitFor({ timeout: 3000 });
+    console.log(`${name}: a wide row keeps clear of the next, and a channel can be pressed after a scroll`);
   } finally {
     await browser.close();
   }
