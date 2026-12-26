@@ -93,7 +93,12 @@ fn desk() -> Desk {
         &[
             sent("ask", now, "Send me a secret link to that post", pat()),
             sent("wide", now, "I need a link anyone can open", pat()),
-            sent("bare", now, "Make a public share link, unredacted", pat()),
+            sent(
+                "bare",
+                now,
+                "Make a public share link, with Hide sensitive data off",
+                pat(),
+            ),
             sent(
                 "narrow",
                 now,
@@ -198,6 +203,10 @@ fn an_agent_gets_a_members_link_in_a_private_file_and_the_log_says_so() {
         left.contains("only signed-in project members can open"),
         "{left}"
     );
+    assert!(
+        left.contains("AD's own message and none of the answers to it"),
+        "{left}"
+    );
     let mode = fs::metadata(d.dir().join("sent/a.md.link")).unwrap();
     assert_eq!(mode.permissions().mode() & 0o777, 0o600);
     assert!(d.beside("a.md").is_some() && d.beside("a.md.why").is_none());
@@ -288,6 +297,40 @@ fn a_wider_link_needs_the_owners_own_words() {
         assert!(d.beside(&format!("n{n}.md.link")).is_none(), "{body}");
     }
     assert_eq!(d.asks().len(), 2);
+}
+
+#[test]
+fn only_plain_words_for_a_public_link_widen_one() {
+    for yes in [
+        "I need a link anyone can open",
+        "Make a public share link",
+        "Send me a secret link to that epic that anyone with the link can view",
+        "Can you make the link public?",
+    ] {
+        assert!(asks_for_anyone(yes), "{yes}");
+    }
+    for no in [
+        "Send me a non-public link",
+        "This cannot be public, send me a link",
+        "This mustn't be public, send a link",
+        "This isn’t for a public link, send one",
+        "Send me a link to share with everyone on the team",
+        "Send me a link to the public roadmap task",
+        "Send me a link. Anyone can open the door",
+        "The public link broke yesterday",
+        "Send me the link",
+        "Only members, never a public link. Make it",
+    ] {
+        assert!(!asks_for_anyone(no), "{no}");
+    }
+    assert!(asks_to_show(
+        "Make a public link with Hide sensitive data off"
+    ));
+    assert!(asks_to_show("Turn off Hide sensitive data on it"));
+    assert!(!asks_to_show(
+        "Make a public link and don't turn off Hide sensitive data"
+    ));
+    assert!(!asks_to_show("Send the unredacted log to Sam"));
 }
 
 #[test]

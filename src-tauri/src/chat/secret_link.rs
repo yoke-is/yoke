@@ -91,33 +91,37 @@ impl Request {
     }
 }
 
-/// `words` say what `wanted` looks for, and no "not", "don't" or the like comes shortly before it.
-fn says(words: &str, wanted: &Regex) -> bool {
-    static NOT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:not|never|no|nobody|without|isn['’]?t|don['’]?t|doesn['’]?t|shouldn['’]?t|can['’]?t|won['’]?t)\b[^.!?\n]*$").unwrap()
+/// Whether a sentence of `words` asks (send, make, need…) for what `wanted` lists. Only that: words
+/// with any "no", "not" or the like in them, or put another way, don't, since what this lets through
+/// can't be taken back once someone has read it.
+fn asks_for(words: &str, wanted: &Regex) -> bool {
+    static NO: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:no|not|non|none|nobody|never|nothing|cannot|cant|dont|without|avoid|unless|instead|rather|only|\w+n['’]t)\b").unwrap()
     });
-    let mut found = wanted.find_iter(words).peekable();
-    found.peek().is_some() && found.all(|m| !NOT.is_match(&words[..m.start()]))
+    static ASKS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:make|send|give|get|create|need|want|share|turn|switch)\b").unwrap()
+    });
+    !NO.is_match(words)
+        && (words.split(['.', '!', '?', '\n'])).any(|sentence| {
+            (wanted.find(sentence)).is_some_and(|m| ASKS.is_match(&sentence[..m.end()]))
+        })
 }
 
 /// Whether the host's own words ask for a link that opens for more than the project's members. A
 /// check that fails closed: the agent reads what was meant, and this keeps it to what was said.
 fn asks_for_anyone(words: &str) -> bool {
-    static LINK: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(?:links?|urls?|share|shareable)\b").unwrap());
     static ANYONE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:any ?one|any ?body|every ?one|every ?body|public|publicly)\b")
-            .unwrap()
+        Regex::new(r"(?i)\b(?:public (?:secret |share |shareable )?link|(?:link|it) public|link\b.{0,60}\b(?:any ?one|any ?body)(?: with (?:it|the link))? can (?:open|see|view|read|use))\b").unwrap()
     });
-    LINK.is_match(words) && says(words, &ANYONE)
+    asks_for(words, &ANYONE)
 }
 
 /// Whether the host's own words ask for the link to leave sensitive data showing.
 fn asks_to_show(words: &str) -> bool {
     static SHOW: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:unredacted|unhidden|hide sensitive data off|(?:turn|switch) off hide sensitive data|show (?:the )?sensitive data)\b").unwrap()
+        Regex::new(r"(?i)\b(?:link\b.{0,60}\bunredacted|unredacted\b.{0,20}\blink|hide sensitive data (?:turned |switched )?off|(?:turn|switch) off hide sensitive data|sensitive data showing)\b").unwrap()
     });
-    says(words, &SHOW)
+    asks_for(words, &SHOW)
 }
 
 /// The words of the host's own message `asked` in `events`, or why it can't be asked for by it.
@@ -233,7 +237,7 @@ fn message(
     Ok(Ok((target, author, text.clone())))
 }
 
-/// How an entry in the audit log, or a line to the agent, names an item.
+/// How an entry in the audit log names an item.
 fn item_name(target: &Target) -> String {
     let id = target.id.as_str();
     let short = &id[id.rfind('-').map_or(0, |i| i + 1)..];
@@ -283,7 +287,7 @@ impl Threads {
             Ok(done) => done,
             Err(LinkRefusal::Stopped) => return Ok(false),
             Err(LinkRefusal::No(why)) => {
-                let why = format!("No link was made: {why}.");
+                let why = format!("No link was made: {}.", why.trim_end_matches('.'));
                 agent::tell_session(bridge, project, &from, (&post.file, None), &why, deliver);
                 return Ok(true);
             }
@@ -322,8 +326,16 @@ impl Threads {
             fact.output = posted.map(|_| crate::audit::hash(&ask.text));
             crate::audit::record(dir, &project.id, &[fact])?;
         }
+        // An answer shares its message's id, so say which of them this is.
+        let whose = match ask.target.kind {
+            Kind::Message => format!(
+                ", {}'s own message and none of the answers to it,",
+                ask.author
+            ),
+            _ => String::new(),
+        };
         let note = format!(
-            "{}\nThis link to {name} is one {opens}. Give it only to the owner, in a chat nobody else reads, then delete this file.",
+            "{}\nThis link to {name}{whose} is one {opens}. Give it only to the owner, in a chat nobody else reads, then delete this file.",
             made.url
         );
         bridge.note_outbox(project, &post.file, OutboxNote::Link, &note)?;
@@ -365,10 +377,10 @@ impl Threads {
         let visibility = request.visibility.unwrap_or(Visibility::Members);
         let hide = request.hide.unwrap_or(true);
         if visibility == Visibility::Anyone && !asks_for_anyone(&words) {
-            return no("the owner's message doesn't ask for a link anyone can open. Ask for one for members, or have the owner say so".into());
+            return no("the owner's message doesn't ask in so many words for \"a link anyone can open\" or \"a public link\". Ask for one for members, or have the owner write that".into());
         }
         if !hide && (visibility == Visibility::Members || !asks_to_show(&words)) {
-            return no("Hide sensitive data goes off only on a link for anyone, and only when the owner's message says so".into());
+            return no("Hide sensitive data goes off only on a link for anyone, and only when the owner's message says to turn off Hide sensitive data".into());
         }
         let (target, author, text) = match named {
             Named::Message(named) => match message(bridge, project, &events, named)? {

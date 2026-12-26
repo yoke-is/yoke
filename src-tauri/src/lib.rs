@@ -8108,28 +8108,46 @@ impl AgentLinks {
     /// What the window would send for the item: who the project's names are now.
     fn words(&self, ask: &chat::LinkAsk) -> ItemShareWords {
         let host = share_host_name(&self.bridge);
-        let project = self.bridge.store().get_project(&ask.project).ok();
-        let roster = project
-            .and_then(|p| self.bridge.status(&p).ok())
+        let store = self.bridge.store();
+        let project = store.get_project(&ask.project).ok();
+        let roster = (project.as_ref())
+            .and_then(|p| self.bridge.status(p).ok())
             .map_or(Vec::new(), |s| s.agents);
-        let people = (self.rooms.members(&ask.project).into_iter())
-            .map(|m| m.name)
-            .filter(|name| !name.trim().is_empty() && *name != host)
+        let renamed = (agents::load_aliases(store).ok())
+            .and_then(|mut a| a.projects.remove(&ask.project))
+            .unwrap_or_default();
+        let agents = (roster.into_iter())
+            .map(|a| {
+                let shown = match &project {
+                    Some(p) if a.role == "sous" => Some(p.chief.clone()),
+                    _ => renamed.get(&a.name).cloned(),
+                };
+                let names = [Some(a.name), shown].into_iter().flatten().collect();
+                (names, a.backend)
+            })
             .collect();
+        let members: Vec<_> = (self.rooms.members(&ask.project).into_iter())
+            .filter(|m| !m.name.trim().is_empty())
+            .collect();
+        let own = self.bridge.host_author().name;
+        let mut handled: Vec<_> = (!own.is_empty())
+            .then_some((own, None))
+            .into_iter()
+            .collect();
+        let admitted = members.iter().filter(|m| m.admitted);
+        handled.extend(admitted.map(|m| (m.name.clone(), m.photo.clone())));
         ItemShareWords {
             title: format!("Message from {}", ask.author),
             text: ask.text.clone(),
-            who: Some(
-                (roster.into_iter())
-                    .map(|a| item_shares::Mention {
-                        name: a.name,
-                        agent: Some(a.backend.unwrap_or_default()),
-                        photo: None,
-                    })
+            who: Some(item_share_mentions::table(agents, &handled)),
+            author: Some(ask.author.clone()),
+            // Everyone the room lists, let in yet or not: Hide sensitive data hides them all.
+            people: Some(
+                (members.into_iter())
+                    .map(|m| m.name)
+                    .filter(|n| *n != host)
                     .collect(),
             ),
-            author: Some(ask.author.clone()),
-            people: Some(people),
         }
     }
 
@@ -8191,7 +8209,7 @@ impl chat::Links for AgentLinks {
             if self.stop.is_stopped() {
                 chat::LinkRefusal::Stopped
             } else {
-                chat::LinkRefusal::No(why.trim_end_matches('.').into())
+                chat::LinkRefusal::No(why)
             }
         })
     }
@@ -11308,110 +11326,150 @@ mod tests {
 
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
 
-    /// An agent's outbox file, read by the app's own code, puts one sealed message on the relay for
-    /// members only and gives the agent the link that opens it: the one the Share dialog then shows.
-    #[test]
-    fn an_agents_outbox_file_makes_the_link_the_share_dialog_shows() {
-        use crate::chat::{Author, Event, Threads};
-        use crate::item_shares::{Kind, Shares, Target, Visibility};
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
-        use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
-        use std::io::Write as _;
-        use std::sync::{mpsc, Arc};
-        const ROOM: &str = "0123456789abcdef0123456789abcdef";
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let relay = format!("http://{}", l.local_addr().unwrap());
-        let (seen, requests) = mpsc::channel();
-        std::thread::spawn(move || {
-            for socket in l.incoming() {
-                let mut socket = socket.unwrap();
-                let request = crate::relay::read_whole(&mut socket);
-                let _ = socket.write_all(crate::relay::json_reply("201 Created", "").as_bytes());
-                if seen.send(request).is_err() {
-                    return;
+    /// A hosted project with a room on a stand-in relay, whose agents' links the app makes.
+    struct LinkDesk {
+        home: tempfile::TempDir,
+        bridge: std::sync::Arc<crate::bridge::KitchenBridge>,
+        threads: crate::chat::Threads,
+        shares: std::sync::Arc<crate::item_shares::Shares>,
+        p: crate::store::Project,
+        room: crate::room::Room,
+        relay: String,
+        requests: std::sync::mpsc::Receiver<String>,
+    }
+
+    impl LinkDesk {
+        const ROOM: &'static str = "0123456789abcdef0123456789abcdef";
+
+        /// `members` are who the room lists, let in.
+        fn new(members: &[&str]) -> LinkDesk {
+            use std::io::Write as _;
+            use std::sync::{mpsc, Arc};
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let relay = format!("http://{}", l.local_addr().unwrap());
+            let (seen, requests) = mpsc::channel();
+            std::thread::spawn(move || {
+                for socket in l.incoming() {
+                    let mut socket = socket.unwrap();
+                    let request = crate::relay::read_whole(&mut socket);
+                    let reply = crate::relay::json_reply("201 Created", "");
+                    let _ = socket.write_all(reply.as_bytes());
+                    if seen.send(request).is_err() {
+                        return;
+                    }
                 }
-            }
-        });
-        let rig = crate::bridge::tests::Rig::new();
-        let p = rig.project(crate::store::LOCAL, "ad", "/work/chef");
-        let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
-        let crate::bridge::tests::Rig { dir: home, bridge } = rig;
-        let bridge = Arc::new(bridge);
-        let dir = bridge.store().dir().to_path_buf();
-        let room = crate::room::new_room(&p.id, &relay, ROOM, "org_1", 0);
-        crate::room::HostRoom::new(&dir, room.clone()).unwrap();
-        let shares = Arc::new(Shares::new(dir.clone()));
-        let stop = Arc::new(crate::stop::Stop::load(&dir));
-        let threads = Threads::new(&dir);
-        threads.make_links_with(Arc::new(super::AgentLinks {
-            rooms: Arc::new(crate::rooms::Rooms::at(&dir, Arc::clone(&bridge), &relay)),
-            shares: Arc::clone(&shares),
-            bridge: Arc::clone(&bridge),
-            stop,
-            guest: Arc::new(crate::guest::Guest::new(dir.clone())),
-        }));
-        let say = |id: &str, text: &str| {
-            let event = serde_json::json!({
-                "type": "sent", "id": id, "at": crate::chat::now_ms(), "text": text, "to": p.id,
-                "label": "AD", "author": Author { name: "Pat".into(), ..Author::default() },
             });
-            let event: Event = serde_json::from_value(event).unwrap();
-            threads.append(&p.id, &[event]).unwrap();
-        };
-        say("m1", "Ship it on Friday");
-        say(
-            "m2",
-            "Send me a secret link to that, one anyone can open is fine later",
-        );
-        let outbox = home.path().join(".yoke/outbox").join(&p.id);
-        std::fs::create_dir_all(&outbox).unwrap();
-        let ask = |file: &str, more: &str| {
-            let body = format!(r#"{{"from":"AD","asked":"msg-m2","message":"msg-m1"{more}}}"#);
-            std::fs::write(
-                outbox.join(file),
-                format!("<!-- yoke:secret-link -->\n{body}"),
-            )
-            .unwrap();
-            threads.outbox(&bridge, &p.id).unwrap();
+            let rig = crate::bridge::tests::Rig::new();
+            // Its tasks are what `list.json` beside it says.
+            let folder = rig.dir.path().join("project");
+            std::fs::create_dir_all(folder.join(".beads")).unwrap();
+            std::fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
+            let folder = folder.to_str().unwrap();
+            let p = rig.project(crate::store::LOCAL, "ad", folder);
+            let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+            let crate::bridge::tests::Rig { dir: home, bridge } = rig;
+            let bridge = Arc::new(bridge);
+            let dir = bridge.store().dir().to_path_buf();
+            let mut room = crate::room::new_room(&p.id, &relay, Self::ROOM, "org_1", 0);
+            room.members = (members.iter())
+                .map(|name| crate::room::Member {
+                    id: format!("user_{}", name.len()),
+                    name: name.to_string(),
+                    admitted: true,
+                    ..Default::default()
+                })
+                .collect();
+            crate::room::HostRoom::new(&dir, room.clone()).unwrap();
+            let shares = Arc::new(crate::item_shares::Shares::new(dir.clone()));
+            let threads = crate::chat::Threads::new(&dir);
+            threads.make_links_with(Arc::new(super::AgentLinks {
+                rooms: Arc::new(crate::rooms::Rooms::at(&dir, Arc::clone(&bridge), &relay)),
+                shares: Arc::clone(&shares),
+                bridge: Arc::clone(&bridge),
+                stop: Arc::new(crate::stop::Stop::load(&dir)),
+                guest: Arc::new(crate::guest::Guest::new(dir)),
+            }));
+            LinkDesk {
+                home,
+                bridge,
+                threads,
+                shares,
+                p,
+                room,
+                relay,
+                requests,
+            }
+        }
+
+        /// The owner, Pat, writes `text` as message `id`.
+        fn say(&self, id: &str, text: &str) {
+            let event = serde_json::json!({
+                "type": "sent", "id": id, "at": crate::chat::now_ms(), "text": text,
+                "to": self.p.id, "label": "AD",
+                "author": crate::chat::Author { name: "Pat".into(), ..Default::default() },
+            });
+            let event = serde_json::from_value(event).unwrap();
+            self.threads.append(&self.p.id, &[event]).unwrap();
+        }
+
+        /// What an agent finds beside its request `file` for `what`, asked for in message `m2`: the
+        /// link's note, and why there is none.
+        fn ask(&self, file: &str, what: &str) -> (Option<String>, Option<String>) {
+            let outbox = self.home.path().join(".yoke/outbox").join(&self.p.id);
+            std::fs::create_dir_all(&outbox).unwrap();
+            let body = format!(r#"{{"from":"AD","asked":"msg-m2",{what}}}"#);
+            let text = format!("<!-- yoke:secret-link -->\n{body}");
+            std::fs::write(outbox.join(file), text).unwrap();
+            self.threads.outbox(&self.bridge, &self.p.id).unwrap();
             let beside = |kind: &str| {
                 std::fs::read_to_string(outbox.join("sent").join(format!("{file}.{kind}"))).ok()
             };
             (beside("link"), beside("why"))
-        };
+        }
 
-        let (link, why) = ask("a.md", "");
-        assert_eq!(why, None);
-        let url = link.unwrap().lines().next().unwrap().to_string();
-        assert!(
-            url.starts_with(&format!("{relay}/s/{ROOM}/")),
-            "the room's own item link"
-        );
-        let request = requests
-            .recv_timeout(std::time::Duration::from_secs(4))
-            .unwrap();
-        assert!(
-            request.starts_with(&format!("POST /api/rooms/{ROOM}/shares/")),
-            "{request}"
-        );
+        fn request(&self) -> String {
+            let soon = std::time::Duration::from_secs(4);
+            self.requests.recv_timeout(soon).unwrap()
+        }
+    }
+
+    /// The JSON the relay was sent in `request`.
+    fn sent_to_relay(request: &str) -> serde_json::Value {
+        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
+    /// The snapshot in what the relay was sent, opened with the key of `url`.
+    fn opened_with(url: &str, sent: &serde_json::Value) -> serde_json::Value {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
+        use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
         let key = B64.decode(url.split_once("#k=").unwrap().1).unwrap();
-        assert!(
-            !request.contains(url.split_once("#k=").unwrap().1),
-            "the key stays here"
-        );
-        let sent: serde_json::Value =
-            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
-        assert_eq!(sent["visibility"], "members");
-        let sealed = (sent.as_object().unwrap().values())
-            .filter_map(|v| B64.decode(v.as_str()?).ok())
-            .max_by_key(Vec::len)
-            .unwrap();
-        let mut sealed = sealed;
+        let mut sealed = B64.decode(sent["sealed"].as_str().unwrap()).unwrap();
         let nonce = Nonce::try_assume_unique_for_key(&sealed[..12]).unwrap();
         let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).unwrap());
-        let plain = key
-            .open_in_place(nonce, Aad::empty(), &mut sealed[12..])
-            .unwrap();
-        let plain: serde_json::Value = serde_json::from_slice(plain).unwrap();
+        let plain = key.open_in_place(nonce, Aad::empty(), &mut sealed[12..]);
+        serde_json::from_slice(plain.unwrap()).unwrap()
+    }
+
+    /// An agent's outbox file, read by the app's own code, puts one sealed message on the relay for
+    /// members only and gives the agent the link that opens it: the one the Share dialog then shows.
+    #[test]
+    fn an_agents_outbox_file_makes_the_link_the_share_dialog_shows() {
+        use crate::item_shares::{Kind, Target, Visibility};
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "Ship it on Friday");
+        d.say("m2", "Make me a link to that anyone can open");
+        let (link, why) = d.ask("a.md", r#""message":"msg-m1""#);
+        assert_eq!(why, None);
+        let url = link.unwrap().lines().next().unwrap().to_string();
+        let room = LinkDesk::ROOM;
+        assert!(url.starts_with(&format!("{}/s/{room}/", d.relay)));
+        let request = d.request();
+        assert!(request.starts_with(&format!("POST /api/rooms/{room}/shares/")));
+        let key = url.split_once("#k=").unwrap().1;
+        assert!(!request.contains(key), "the key stays here");
+        let sent = sent_to_relay(&request);
+        assert_eq!(sent["visibility"], "members");
+        let plain = opened_with(&url, &sent);
         assert_eq!(plain["text"], "Ship it on Friday");
         assert_eq!(plain["title"], "Message from Pat");
 
@@ -11420,30 +11478,128 @@ mod tests {
             kind: Kind::Message,
             id: "m1".into(),
         };
-        let shown = shares.get(&p.id, &target, &room).unwrap().unwrap();
-        assert!(shown.url == url && shown.visibility == Visibility::Members);
+        let shown = || d.shares.get(&d.p.id, &target, &d.room).unwrap().unwrap();
+        assert!(shown().url == url && shown().visibility == Visibility::Members);
 
         // Asked again, the same link; asked wider, the host's link is left as it is.
-        let (again, _) = ask("b.md", "");
+        let (again, _) = d.ask("b.md", r#""message":"msg-m1""#);
         assert_eq!(again.unwrap().lines().next(), Some(url.as_str()));
-        let (wider, why) = ask("c.md", r#","visibility":"anyone""#);
+        let (wider, why) = d.ask("c.md", r#""message":"msg-m1","visibility":"anyone""#);
         assert_eq!(wider, None);
         assert!(why
             .unwrap()
             .contains("already has a link with other settings"));
-        assert!(shares.get(&p.id, &target, &room).unwrap().unwrap().url == url);
+        assert!(shown().url == url && shown().visibility == Visibility::Members);
         assert!(
-            requests.try_recv().is_err(),
+            d.requests.try_recv().is_err(),
             "nothing more went to the relay"
         );
-        let log =
-            std::fs::read_to_string(dir.join("audit").join(format!("{}.jsonl", p.id))).unwrap();
+        let log = d
+            .bridge
+            .store()
+            .dir()
+            .join(format!("audit/{}.jsonl", d.p.id));
+        let log = std::fs::read_to_string(log).unwrap();
         assert_eq!(log.matches("made a secret link to msg-m1").count(), 1);
         assert_eq!(
             log.matches("was given the secret link to msg-m1").count(),
             1
         );
         assert!(!log.contains("#k="));
+    }
+
+    /// A link anyone can open, made by the app for an agent, hides the project's people however the
+    /// message names them, in the sealed item and in the card chat apps show, and not its agents.
+    #[test]
+    fn an_agents_link_for_anyone_hides_the_projects_people() {
+        let d = LinkDesk::new(&["Dana Whitfield"]);
+        d.say(
+            "m1",
+            "Dana Whitfield said yes. Ask Dana, or @dana-whitfield, then @sous",
+        );
+        d.say("m2", "Make me a link to that anyone can open");
+        let (link, why) = d.ask("a.md", r#""message":"msg-m1","visibility":"anyone""#);
+        assert_eq!(why, None);
+        let link = link.unwrap();
+        assert!(link.contains("anyone with it can open, with sensitive data hidden"));
+        let sent = sent_to_relay(&d.request());
+        assert_eq!(sent["visibility"], "anyone");
+        let plain = opened_with(link.lines().next().unwrap(), &sent);
+        for (what, shown) in [
+            ("the item", plain.to_string()),
+            ("the card", sent.to_string()),
+        ] {
+            let low = shown.to_lowercase();
+            assert!(
+                !low.contains("dana") && !low.contains("whitfield"),
+                "{what}: {shown}"
+            );
+        }
+        assert!(
+            plain["text"].as_str().unwrap().contains("then @sous"),
+            "{plain}"
+        );
+        assert!(
+            sent.to_string().contains("said yes"),
+            "the card has its words: {sent}"
+        );
+    }
+
+    /// Tasks and epics are found in the project's own tracker by the ids people see, each as what
+    /// it is.
+    #[test]
+    fn an_agents_link_finds_a_task_or_an_epic_by_the_id_people_see() {
+        let d = LinkDesk::new(&[]);
+        let beads = r#"[{"id":"yoke-7k2","title":"Paint it","status":"open","issue_type":"task"},
+            {"id":"yoke-e01","title":"The house","status":"open","issue_type":"epic"}]"#;
+        std::fs::write(d.home.path().join("list.json"), beads).unwrap();
+        d.say("m2", "Send me secret links to those");
+        for (n, (what, title)) in [
+            (r#""task":"task-7k2""#, "Paint it"),
+            (r#""epic":"epic-e01""#, "The house"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (link, why) = d.ask(&format!("ok{n}.md"), what);
+            assert_eq!(why, None, "{what}");
+            let link = link.unwrap();
+            let plain = opened_with(link.lines().next().unwrap(), &sent_to_relay(&d.request()));
+            assert_eq!(plain["title"], title);
+        }
+        for (n, (what, said)) in [
+            (
+                r#""task":"epic-e01""#,
+                r#"there is no task "epic-e01" in this project"#,
+            ),
+            (
+                r#""task":"task-e01""#,
+                r#"there is no task "task-e01" in this project"#,
+            ),
+            (
+                r#""task":"yoke-e01""#,
+                r#"there is no task "yoke-e01" in this project"#,
+            ),
+            (
+                r#""epic":"task-7k2""#,
+                r#"there is no epic "task-7k2" in this project"#,
+            ),
+            (
+                r#""task":"task-nope""#,
+                r#"there is no task "task-nope" in this project"#,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (link, why) = d.ask(&format!("no{n}.md"), what);
+            assert_eq!(link, None, "{what}");
+            assert_eq!(
+                why.unwrap(),
+                format!("No link was made: {said}.\n"),
+                "{what}"
+            );
+        }
     }
 
     /// On a Mac that joined someone's project, an agent gets no link to anything in it.

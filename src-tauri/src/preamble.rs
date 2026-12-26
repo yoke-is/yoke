@@ -314,7 +314,8 @@ const SECRET_LINK: &str =
   an outbox file (single-use name, tmp-then-rename) whose first line is
   <!-- yoke:secret-link --> and whose next line is
   {\"from\":\"YOUR_ROSTER_NAME\",\"asked\":\"msg-{{id}}\",\"message\":\"msg-<id>\"}, or \"task\" or \"epic\"
-  with its id in place of \"message\". It opens for project members only. Add
+  with its id in place of \"message\". msg-<id> is the message itself, never an answer to
+  it: for an answer, say it can be shared from its own Secret link button. It opens for project members only. Add
   \"visibility\":\"anyone\" only if this message asks for a link anyone can open.
   Yoke leaves the link in ~/.yoke/outbox/{{project}}/sent/<name>.md.link, or the reason
   there is none in <name>.md.why. Give the link only to the owner, in a chat nobody else
