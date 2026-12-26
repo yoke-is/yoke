@@ -403,7 +403,8 @@ pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), RoomErro
 }
 
 /// Tell a room the signed-in guest left it, so a host who hadn't admitted them yet stops
-/// waiting on them. A member already admitted stays until the host removes them.
+/// waiting on them. A member already admitted stays until the host removes them, unless the
+/// project is on the server: there it takes them out.
 pub fn leave_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
     agent()
         .post(&format!("{base}/api/rooms/{room}/leave"))
@@ -921,7 +922,7 @@ fn stream_refusal(status: u16, code: Option<&str>) -> String {
         (_, Some("needs_hide")) => {
             "A live stream for anyone with the link must hide sensitive data.".into()
         }
-        (_, Some("host_only")) => "Only the project's host can manage its live streams.".into(),
+        (_, Some("host_only")) => "Only the project's owner can manage its live streams.".into(),
         (_, Some("tasks_not_here")) => {
             "Only a project on its server can be live streamed. Move this project to the server first.".into()
         }
@@ -1248,6 +1249,15 @@ impl crate::room::Links for Api {
 }
 
 impl crate::room::KeyRelay for Api {
+    fn put_chain(&self, added: &[crate::device::Countersign]) -> Result<(), String> {
+        let rows: Vec<_> = added.iter().filter_map(|c| c.wire()).collect();
+        agent()
+            .put(&format!("{}/chain", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "rows": rows }))
+            .map_err(identity)
+            .map(drop)
+    }
     fn put_rows(&self, rows: &[crate::device::epochs::KeyRow], signer: &str) -> Result<(), String> {
         let rows: Vec<_> = rows.iter().map(|r| r.wire(signer)).collect();
         agent()
@@ -1948,6 +1958,11 @@ fn session(
                     out.queue.extend(released);
                     changed();
                 }
+                let (asked, settled) = lock().settle_asked(crate::chat::now_ms(), sous);
+                out.queue.extend(asked);
+                if settled {
+                    changed();
+                }
                 ticked = Instant::now();
             }
             let seen = tasks.next(snapped.elapsed() >= SNAPSHOT_EVERY);
@@ -2087,7 +2102,7 @@ fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Resul
         ),
         Some(4013) => Err("the relay can't reach Yoke's sign-in service; retrying".into()),
         Some(CLOSE_DELETED) => Err("sharing for this project was deleted; not reconnecting".into()),
-        Some(4001) if !greeted => Err("the relay refused the host's sign-in".into()),
+        Some(4001) if !greeted => Err("the relay refused the owner's sign-in".into()),
         _ if greeted => Ok(()),
         _ => Err("the relay closed the connection before saying hello".into()),
     }
@@ -3066,11 +3081,8 @@ mod tests {
 
     #[test]
     fn nothing_listening_or_no_such_name_is_unavailable() {
-        let closed = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        assert!(!answers(&format!("http://{closed}")), "nothing listening");
+        // No port a test is given is as low as 9.
+        assert!(!answers("http://127.0.0.1:9"), "nothing listening");
         assert!(
             !answers("http://relay.invalid"),
             "a name that doesn't resolve"

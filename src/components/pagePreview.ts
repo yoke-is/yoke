@@ -1,5 +1,6 @@
+import { callOwner } from "../role";
 import { messagePill } from "./messageReference";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { hostOnlyPage, type PageMedia } from "../pageMediaLogic";
 import { onStop, connectionPauseReason } from "../stopSignal";
 import "./pagePreview.css";
@@ -87,7 +88,7 @@ class Viewer {
 
   async load() {
     if(!this.access.running()){this.destroy(connectionPauseReason("loading a page"));return;}
-    if(this.access.guest&&hostOnlyPage(this.page.src)){this.destroy("Host only");return;}
+    if(this.access.guest&&hostOnlyPage(this.page.src)){this.destroy("Owner only");return;}
     const serial=++this.serial;const started=generation;
     this.frame?.remove();this.frame=null;
     this.surface.replaceChildren(this.page.snapshot?h("img",{src:this.page.snapshot,alt:this.page.alt}):h("p",{},"Loading the page…"));
@@ -171,7 +172,7 @@ export function pagePreview(page:PageMedia,access:PageAccess):HTMLElement {
   page=publishedPage(page,access.publications??[]);
   const key=JSON.stringify([access.scope??"window",access.guest,page.id,page.revision??"",page.src]);
   const hostOnly=access.guest&&hostOnlyPage(page.src);
-  const status=h("p",{class:"page-status",role:"status"},hostOnly?"Host only · ask the host to deploy a preview.":browserGuest?"Open externally to view the live page.":page.publishedFrom?"Load the published preview. Use Open externally if sign-in is needed.":page.snapshot?"Snapshot · not live":"No snapshot supplied. Load the page to view it.");
+  const status=h("p",{class:"page-status",role:"status"},hostOnly?callOwner("Owner only · ask the owner to deploy a preview."):browserGuest?"Open externally to view the live page.":page.publishedFrom?"Load the published preview. Use Open externally if sign-in is needed.":page.snapshot?"Snapshot · not live":"No snapshot supplied. Load the page to view it.");
   const get=()=>live.get(key)??new Viewer(key,page,access);
   const load=button("Load live page",()=>{if(!access.running()){write(status,connectionPauseReason("loading a page"));return;}void get().load();},"btn page-load");load.disabled=hostOnly;
   const still=button("Snapshot",()=>{const viewer=live.get(key);if(viewer)viewer.snapshot();else write(status,page.snapshot?"Snapshot · not live":"No snapshot supplied.");},"btn");
@@ -179,11 +180,15 @@ export function pagePreview(page:PageMedia,access:PageAccess):HTMLElement {
   const expand=button("Expand",()=>get().expand(),"btn page-expand");
   const external=button("Open externally",()=>{if(!hostOnly)void access.open(page.src).catch(()=>write(status,"Couldn't open the page in your browser."));},"btn");external.disabled=hostOnly;
   const deploy=deploymentButton(page,access,status);
+  const source=page.source?.message&&access.show?messagePill(page.source.message,(message)=>{live.get(key)?.collapse();access.show?.(message);}):null;
+  // Named by where the page comes from, not `src`: publishing it gives it another address.
+  const place=JSON.stringify([access.scope??"window",page.id,page.revision??"",page.publishedFrom??page.src]);
+  for(const [name,control] of Object.entries({load,still,reload,expand,external,deploy,source}))if(control)focusKeyed(control,`page-${name}:${place}`);
   const surface=h("div",{class:"page-surface","data-page-key":key},page.snapshot?h("img",{src:page.snapshot,alt:page.alt}):h("p",{class:"page-placeholder"},page.alt));
   const card=h("article",{class:"page-preview","data-media-id":page.id},h("header",{},h("strong",{},page.alt),h("span",{class:"page-origin"},new URL(page.src).origin)),
     page.publishedFrom?h("small",{},"Published build · newer changes need another deploy."):null,
     page.source?.author?h("small",{},`From ${page.source.author}`):null,
-    page.source?.message&&access.show?messagePill(page.source.message,(message)=>{live.get(key)?.collapse();access.show?.(message);}):null,
+    source,
     h("div",{class:"page-tools"},...(browserGuest ? [external] : [load,still,reload,expand,external,deploy])),surface,status,
     page.capturedAt?h("small",{},`Reported capture ${page.capturedAt}${page.revision?` · ${page.revision}`:""}`):null);
   live.get(key)?.adopt(card);

@@ -51,6 +51,8 @@ struct FakeDisk {
     attached: RefCell<std::collections::HashSet<PathBuf>>,
     /// Set: an image left unlocked can't be ejected.
     stays: Cell<bool>,
+    /// How many more times an image left unlocked is busy when it is ejected.
+    held: Cell<u32>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -65,6 +67,8 @@ enum FakeClosing {
     Stuck,
     /// It says it closed, and it is still open.
     SaysSo,
+    /// It says the volume is busy, which it took out of its folder all the same.
+    BusyButOut,
 }
 
 fn covered(at: &Path) -> PathBuf {
@@ -97,6 +101,11 @@ impl Disk for FakeDisk {
         if self.busy.get() && !force {
             return Err(Closing::Busy);
         }
+        // One still in its folder counts down the same, forced or not.
+        if self.held.get() > 0 {
+            self.held.set(self.held.get() - 1);
+            return Err(Closing::Busy);
+        }
         let timed_out = Err(Closing::Failed("timed out".into()));
         match self.closing.get() {
             FakeClosing::Stuck => return timed_out,
@@ -111,6 +120,10 @@ impl Disk for FakeDisk {
         }
         match self.closing.get() {
             FakeClosing::LeftUnlocked => return timed_out,
+            FakeClosing::BusyButOut => {
+                self.held.set(2);
+                return Err(Closing::Busy);
+            }
             _ => self.attached.borrow_mut().remove(&bundle),
         };
         match self.closing.get() {
@@ -121,6 +134,10 @@ impl Disk for FakeDisk {
     fn eject(&self, bundle: &Path, force: bool) -> Result<(), Closing> {
         if self.attached.borrow().contains(bundle) {
             if self.busy.get() && !force {
+                return Err(Closing::Busy);
+            }
+            if self.held.get() > 0 {
+                self.held.set(self.held.get() - 1);
                 return Err(Closing::Busy);
             }
             if self.stays.get() {
@@ -772,6 +789,28 @@ fn an_image_in_use_closes_only_when_forced() {
 }
 
 #[test]
+fn an_image_left_unlocked_and_busy_for_a_moment_still_opens_and_is_still_found_made() {
+    let (_d, keys, disk, p) = stand_ins();
+    make(&p, &keys, &disk).unwrap();
+    let left_unlocked = || {
+        disk.attached.borrow_mut().insert(p.bundle.clone());
+        disk.held.set(5);
+    };
+    left_unlocked();
+    assert_eq!(make(&p, &keys, &disk), Ok(State::Closed));
+    assert!(disk.attached.borrow().is_empty());
+    left_unlocked();
+    assert_eq!(open(&p, &keys, &disk), Ok(()));
+    close(&p, &disk, false).unwrap();
+    // One that stays busy is a program's.
+    disk.attached.borrow_mut().insert(p.bundle.clone());
+    disk.busy.set(true);
+    let said = "a program is using the image outside its folder";
+    assert_eq!(open(&p, &keys, &disk), Err(said.into()));
+    assert!(disk.attached.borrow().contains(&p.bundle));
+}
+
+#[test]
 fn nothing_can_be_written_where_a_closed_image_opens() {
     let (_d, keys, disk, p) = stand_ins();
     let refused = || {
@@ -885,6 +924,23 @@ fn closing_goes_by_what_happened_not_by_what_hdiutil_says() {
     disk.closing.set(FakeClosing::Honest);
     disk.detach(&p.at, true).unwrap();
     assert!(append(&p.at).is_err());
+}
+
+#[test]
+fn a_forced_close_told_the_volume_is_busy_goes_on_until_it_is_closed() {
+    for closing in [FakeClosing::Honest, FakeClosing::BusyButOut] {
+        let (_d, keys, disk, p) = stand_ins();
+        make(&p, &keys, &disk).unwrap();
+        open(&p, &keys, &disk).unwrap();
+        disk.closing.set(closing);
+        disk.held.set(2);
+        // One not forced doesn't wait.
+        assert_eq!(close(&p, &disk, false), Err(Closing::Busy));
+        assert_eq!(disk.held.get(), 1);
+        assert_eq!(close(&p, &disk, true), Ok(()));
+        assert!(!disk.mounted(&p.at) && disk.attached.borrow().is_empty());
+        assert!(append(&p.at).is_err());
+    }
 }
 
 #[test]
@@ -1028,6 +1084,8 @@ fn a_link_where_an_image_opens_is_refused() {
     assert!(std::fs::write(elsewhere.join("mine.txt"), "x").is_ok());
 }
 
+mod moving;
+
 /// Whether the tests of the real `hdiutil` may run: on CI's Mac, when its step asks, never on a
 /// person's.
 #[cfg(target_os = "macos")]
@@ -1077,6 +1135,58 @@ mod real {
             if Hdiutil.mounted(&self.0.at) {
                 let _ = Hdiutil.detach(&self.0.at, true);
             }
+        }
+    }
+
+    /// Copies the image's files as they are on the disk at this moment, open or not: what a Mac that
+    /// lost power now would start from, but for what the disk itself hadn't written yet.
+    fn as_cut_off(bundle: &Path, to: &Path) {
+        let done = std::process::Command::new("/bin/cp")
+            .arg("-R")
+            .args([bundle, to])
+            .status();
+        assert!(done.unwrap().success());
+    }
+
+    #[test]
+    #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
+    fn hdiutil_opens_an_image_cut_off_at_any_step_of_copying_files_in() {
+        use super::move_in::{copy_until, Step};
+        asked();
+        let d = tempfile::tempdir().unwrap();
+        let (keys, p) = (FakeKeys::default(), place(d.path()));
+        let _guard = Opened(&p);
+        let sources = moving::originals(d.path());
+        let words = moving::contents(d.path());
+        let cuts = RefCell::new(Vec::new());
+        let copied = copy_until(&p, &keys, &Hdiutil, "p-1", &sources, &|step| {
+            let to = d.path().join(format!("{step:?}.sparsebundle"));
+            as_cut_off(&p.bundle, &to);
+            cuts.borrow_mut().push((step, to));
+            Ok(())
+        });
+        drop(copied.unwrap());
+        close(&p, &Hdiutil, false).unwrap();
+        assert!(!contains(&d.path().join("private"), b"private words"));
+        assert_eq!(moving::contents(d.path()), words, "the originals changed");
+        let key = keys.items.borrow()[&p.id().unwrap()].clone();
+        assert_eq!(cuts.borrow().len(), 5);
+        for (step, bundle) in cuts.into_inner() {
+            let cut = Place {
+                at: bundle.with_extension("open"),
+                bundle,
+                ..place(d.path())
+            };
+            let _guard = Opened(&cut);
+            std::fs::create_dir(&cut.at).unwrap();
+            (Hdiutil.attach(&cut.bundle, &cut.at, &key))
+                .unwrap_or_else(|e| panic!("cut off at {step:?}: {e}"));
+            // Once the copy is said to be flushed, every file is there whole.
+            if !matches!(step, Step::Opened | Step::Cleared) {
+                let kept = cut.at.join("incoming/p-1");
+                assert_eq!(moving::read(&kept), moving::as_copied(&words), "{step:?}");
+            }
+            unmount(&cut, &Hdiutil, &cut.bundle, true).unwrap();
         }
     }
 

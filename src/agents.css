@@ -35,6 +35,7 @@
 .agent .proj.rename { grid-row: 1; grid-column: 2; display: flex; padding: 0; background: none; }
 .agent .proj.rename input { width: 100%; max-width: 220px; font-weight: 400; border-color: var(--rule); }
 .agent .now { grid-column: 2 / 4; }
+.agent .not-running { grid-column: 2 / 4; font-size: 12px; }
 /* The Concierge's row: how long the oldest person's message has waited, on a line of its own. */
 .agent .oldest-wait { grid-column: 2 / 4; color: var(--muted); font-size: 12px; }
 /* The complete task pill gets its own line so badges never squeeze the agent name. */
@@ -110,8 +111,8 @@
    above (toneColor: ok green, idle gray, blocked red, problem amber); trash at the top right on hover.
    White reads on red and amber; the lighter squares take a dark letter. */
 .projects li { position: relative; }
-.proj .mono.green { background: var(--ok); color: var(--ink); }
-.proj .mono.gray { background: var(--idle); color: var(--ink); }
+.proj .mono.green { background: var(--ok); color: var(--on-light); }
+.proj .mono.gray { background: var(--idle); color: var(--on-light); }
 .proj .mono.red { background: var(--bad); }
 .proj .mono.amber { background: var(--warn-mark); }
 .projects li > .trash { position: absolute; top: 4px; right: 4px; }
@@ -158,7 +159,6 @@
 .owner-agent-who .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .owner-agent-who .kind { flex: none; color: var(--muted); }
 .owner-agent-who .kind svg { width: 14px; height: 14px; }
-.owner-agent-who .owner-agent-remove { margin-inline-start: auto; padding: 2px 10px; font-size: 12px; }
 .owner-agent .note { font-size: 12px; color: var(--muted); }
 .owner-agent-who .owner-offer-actions { margin-inline-start: auto; display: flex; gap: 6px; }
 .owner-offer-actions .btn { padding: 2px 10px; font-size: 12px; }
@@ -199,6 +199,8 @@
 .remote-problem-label .icon { width: 14px; height: 14px; flex: none; }
 .remote-problem time, .remote-problem > span:not(.remote-problem-label) { color: var(--muted); font-size: 11px; }
 .remote-problem .remote-action { margin: 0; color: var(--ink); }
+/* An error's own words, which can hold one long word. */
+.remote-problem .remote-detail { min-width: 0; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
 
 .agent.disconnected .now { color: var(--muted); font-style: normal; }
 .remote-problem.connected .remote-problem-label { color: var(--ink); }
