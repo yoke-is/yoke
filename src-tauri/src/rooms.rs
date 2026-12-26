@@ -1948,8 +1948,9 @@ fn movable(room: &room::Room, base: &str) -> bool {
 }
 
 /// The host's member id in `h`'s room when it can move to this app's relay `base` now, or why it
-/// can't. A room the host may not act in (K2a) can't: the new room has no number in the Keychain
-/// yet, so a room file older than the old one's would count there.
+/// can't. One whose key each device gets for itself can't: its device chains, key rows and
+/// announcement all name the old room and are on its relay, and the new room has no number in the
+/// Keychain, so a room file older than that number (K2a) would count there.
 pub(crate) fn may_move(h: &HostRoom, base: &str) -> Result<String, String> {
     if h.is_closed() || h.is_cut_off() {
         return Err("this project isn't shared".into());
@@ -1957,12 +1958,15 @@ pub(crate) fn may_move(h: &HostRoom, base: &str) -> Result<String, String> {
     if !movable(&h.room, base) {
         return Err(NOT_MOVABLE.into());
     }
-    if let Some(why) = h.key_state().halt {
-        return Err(why.into());
+    if h.migrating() || h.room.migrated {
+        return Err(KEYS_STAY.into());
     }
     Ok(h.me().ok_or(MOVE_OFFLINE)?.to_string())
 }
 
+/// Moving a room whose devices each have their own copy of its key.
+pub(crate) const KEYS_STAY: &str =
+    "Each Mac in this project has its own copy of the project's key, and those can't move to the live server yet.";
 /// Moving a room before its connection has said who the host is.
 pub const MOVE_OFFLINE: &str =
     "Wait until this project's sharing is connected, then move it again.";

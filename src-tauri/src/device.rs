@@ -739,12 +739,6 @@ impl HostChains {
         if s.body.room != self.room {
             return Err(Refusal::WrongRoom);
         }
-        self.store(host, s)
-    }
-
-    /// `accept`, for a statement known to be for this room. One held from before the room moved
-    /// names the old room, and counts here as it did there.
-    fn store(&mut self, host: &DeviceKey, s: Statement) -> Result<Accepted, Refusal> {
         let member = s.body.member.clone();
         let mc = self.members.get(&member).ok_or(Refusal::NoChain)?;
         if s.body.chain != mc.chain {
@@ -1074,7 +1068,7 @@ impl HostChains {
                     mc.devices.remove(&device.id());
                 }
             }
-            if let Ok(a) = self.store(host, h) {
+            if let Ok(a) = self.accept(host, h) {
                 out.push(a);
             }
         }

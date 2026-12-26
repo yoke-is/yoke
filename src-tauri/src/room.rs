@@ -754,17 +754,6 @@ impl Room {
         r.taken_out.extend(r.missing.drain(..).map(|(m, _)| m));
         r.outs_read.clear();
         r.name_sent = None;
-        // The key changes once more, for the new room: the rows and the announcement there were
-        // name the old one, and only its relay has them. A change under way starts over with it.
-        r.key_change = None;
-        r.announcement = None;
-        r.rekey |= r.migrated;
-        if let Some(chains) = &mut r.chains {
-            chains.moved_to(room);
-            // Nor does the new relay have any device's countersignature.
-            let trusted = chains.trusted_devices().into_iter();
-            r.unsent_additions = trusted.map(|(m, d)| (m, d.id())).collect();
-        }
         r
     }
 

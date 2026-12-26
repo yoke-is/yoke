@@ -349,15 +349,6 @@ impl HostChains {
         Ok(released)
     }
 
-    /// The project's sharing moved to `room`, another room at another relay: what is countersigned
-    /// from here on names that one, and so does the number in the Keychain.
-    pub fn moved_to(&mut self, room: &str) {
-        self.room = room.into();
-        for b in self.waiting.iter_mut().flat_map(|w| &mut w.bodies) {
-            b.room = room.into();
-        }
-    }
-
     /// Every minute: raise the Keychain behind a removal that went ahead. It countersigns
     /// nothing; what adds trust still waits for Try again.
     pub fn retry<V: Vault>(&mut self, numbers: &RoomNumbers<V>, now: u64) -> Result<(), String> {
