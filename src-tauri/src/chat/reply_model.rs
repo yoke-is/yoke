@@ -100,6 +100,21 @@ fn unnamed(events: &[Event], project: &str, after: u64) -> Vec<(String, String, 
     replies.take(AT_ONCE).collect()
 }
 
+/// The script that finds the models of `replies`, with kitchen's folder at `root` when given.
+fn script(lead: &Lead, replies: &[(String, String, u64)], root: Option<&Path>) -> String {
+    let mut args: Vec<String> = [&lead.backend, &lead.transcript, &lead.session]
+        .map(|a| sh_quote(a))
+        .into();
+    for (id, _, at) in replies {
+        args.push(sh_quote(id));
+        args.push(sh_quote(&crate::project_tasks::utc(*at)));
+    }
+    let root = root.map_or(String::new(), |r| {
+        format!("KITCHEN_HOME={}\n", sh_quote(&r.to_string_lossy()))
+    });
+    format!("{root}set -- {}\n{SCRIPT}", args.join(" "))
+}
+
 impl Threads {
     /// Looks up the models of `thread`'s recent replies, once for each read of its activity. Only
     /// for the background read: another Mac can take a while to answer, and no reply waits on this.
@@ -140,21 +155,10 @@ impl Threads {
         if replies.is_empty() {
             return Ok(());
         }
-        let mut args = vec![&lead.backend, &lead.transcript, &lead.session]
-            .into_iter()
-            .map(|a| sh_quote(a))
-            .collect::<Vec<_>>();
-        for (id, _, at) in &replies {
-            args.push(sh_quote(id));
-            args.push(sh_quote(&crate::project_tasks::utc(*at)));
-        }
-        let mut script = format!("set -- {}\n{SCRIPT}", args.join(" "));
         // This Mac's scripts run without Yoke's own `KITCHEN_` variables.
-        if project.kitchen.host == crate::store::LOCAL {
-            if let Ok(root) = std::env::var("KITCHEN_HOME") {
-                script = format!("KITCHEN_HOME={}\n{script}", sh_quote(&root));
-            }
-        }
+        let root = (project.kitchen.host == crate::store::LOCAL && !cfg!(test))
+            .then(crate::account_launch::kitchen_root);
+        let script = script(lead, &replies, root.as_deref());
         let out = bridge.run_script(&project.kitchen.host, &script)?;
         let fresh: Vec<Event> = (replies.into_iter().zip(out.stdout.lines()))
             .filter_map(|((id, file, at), line)| {
@@ -170,16 +174,20 @@ impl Threads {
         if fresh.is_empty() {
             return Ok(());
         }
+        self.add_models(&project.id, after, fresh)
+    }
+
+    /// Adds `found` to `thread`, but for those another read named meanwhile.
+    fn add_models(&self, thread: &str, after: u64, found: Vec<Event>) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        // Another read may have named some of them meanwhile.
-        let left = unnamed(&self.load(&project.id)?, &project.id, after);
-        let fresh: Vec<Event> = (fresh.into_iter())
+        let left = unnamed(&self.load(thread)?, thread, after);
+        let fresh: Vec<Event> = (found.into_iter())
             .filter(|e| {
                 matches!(e, Event::Model { id, file, .. }
                     if left.iter().any(|(i, f, _)| i == id && f == file))
             })
             .collect();
-        self.append(&project.id, &fresh)?;
+        self.append(thread, &fresh)?;
         Ok(())
     }
 }
@@ -362,6 +370,70 @@ mod tests {
             answered("01ONE", at),
         ];
         assert_eq!(noted(&rig, &other, &events), sol);
+    }
+
+    #[test]
+    fn a_saved_account_is_found_in_a_custom_kitchen_folder() {
+        let rig = Rig::new();
+        let dir = rig.dir.path();
+        let (account, root) = (dir.join("account"), dir.join("a root"));
+        std::fs::create_dir_all(account.join("sessions")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let turn = codex(
+            1_000,
+            "turn_context",
+            serde_json::json!({"model": "gpt-6.1-sol"}),
+        );
+        let call = codex(
+            2_000,
+            "response_item",
+            serde_json::json!({"type": "function_call", "arguments": "01ONE"}),
+        );
+        std::fs::write(
+            account.join("sessions/rollout-1-s1.jsonl"),
+            format!("{turn}\n{call}\n"),
+        )
+        .unwrap();
+        let accounts = serde_json::json!({"accounts": {"a": {"codex_home": account}}});
+        std::fs::write(root.join("kitchen.json"), accounts.to_string()).unwrap();
+        let lead = Lead {
+            backend: "codex".into(),
+            transcript: String::new(),
+            session: "s1".into(),
+        };
+        let replies = [("01ONE".to_string(), "01ONE.md".to_string(), 3_000)];
+        let found = |root| {
+            let out = rig.bridge.run_script(LOCAL, &script(&lead, &replies, root));
+            out.unwrap().stdout
+        };
+        assert_eq!(found(Some(root.as_path())), "gpt-6.1-sol\n");
+        assert_eq!(found(Some(dir)), "", "no account is named there");
+    }
+
+    #[test]
+    fn a_reply_another_read_named_meanwhile_isnt_named_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Threads::new(dir.path());
+        let model = |id: &str| Event::Model {
+            id: id.into(),
+            at: 5,
+            file: format!("{id}.md"),
+            model: OPUS.into(),
+        };
+        t.append(
+            "P",
+            &[
+                asked("A", 1, "P", None),
+                asked("B", 1, "P", None),
+                answered("A", 5),
+                answered("B", 5),
+                model("A"),
+            ],
+        )
+        .unwrap();
+        t.add_models("P", 0, vec![model("A"), model("B")]).unwrap();
+        let events = t.load("P").unwrap();
+        assert_eq!(events[4..], [model("A"), model("B")]);
     }
 
     #[test]
