@@ -166,6 +166,35 @@ try {
     assert.deepEqual(errors, []);
     await context.close();
   }
+  // Folded, a failed restart is still read out, once, though its note isn't drawn.
+  {
+    const { page, errors, context } = await open('?update=none&silent=1');
+    await page.locator('aside.panel > .panel-head button.agents-collapse').click();
+    await page.locator('button.agents-panel-open').waitFor();
+    const says = "couldn't start this project's agents again";
+    const heard = () => page.locator('.restart-live p').filter({ hasText: says }).count();
+    assert.equal(await heard(), 0);
+    await page.evaluate(async () => {
+      const { state, render } = await import('/src/app.ts');
+      state.status.set(state.selected, { kind: 'restart_failed', message: 'exit 1' });
+      render();
+      render();
+    });
+    assert.equal(await heard(), 1, 'a failed restart is read out while the panel is folded');
+    assert.equal(await page.locator('.restart-chat').getByText(says).count(), 1, 'the chat says it');
+    assert.equal(await page.getByText(says).filter({ visible: true }).count(), 2, 'only the chat and the read-out line hold the words');
+    assert.equal(await page.locator('.restart-unseen').first().isVisible(), false, 'nothing of the note shows');
+    await page.screenshot({ path: `${out}/5-folded-restart-failed-${tag}.png` });
+    await page.evaluate(async () => {
+      const { state } = await import('/src/app.ts');
+      state.status.set(state.selected, { kind: 'restart_failed', message: 'exit 1' });
+      document.querySelector('button.agents-panel-open').click();
+    });
+    await page.locator('aside.panel .restart-failed').waitFor();
+    assert.equal(await heard(), 1, 'opening the panel does not read it again');
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
   console.log('ok agents panel header');
 } finally {
   await browser.close();

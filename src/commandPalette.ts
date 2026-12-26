@@ -3,7 +3,7 @@ import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
 import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
-import { h, button } from "./dom";
+import { button, focusKeyed, h } from "./dom";
 import { Bot, CornerDownRight, Folder, Hash, Inbox, MessageSquare, MessagesSquare, Search, Settings, SquareCheck, User } from "lucide";
 import type { Icon } from "./components/icons";
 import { icon } from "./components/icons";
@@ -115,7 +115,7 @@ export function openCommandPalette(beforeActivate?: () => void) {
   input.addEventListener("input", () => { current.selected = 0; current.explicitSelection = false; draw(current, false); });
   // A search is quick to type again.
   dismissible(el, { close: () => closeCommandPalette(), unsaved: () => false });
-  document.body.append(el); draw(current); input.focus();
+  document.body.append(el); place(el); draw(current); input.focus();
   if (state.role === "host") {
     const setting = (section: string, keywords: string) => {
       if (palette !== current) return;
@@ -138,6 +138,22 @@ export function openCommandPalette(beforeActivate?: () => void) {
     if (palette !== current) return;
     current.pending.delete(p.id); draw(current);
   });
+}
+
+/** The least room to the right of the magnifier, in px, that the palette opens in. */
+const BESIDE_MIN = 240;
+/** Put the palette to the right of the sidebar's magnifier, its search box level with it. With too
+ *  little room there it opens under the magnifier, and with none on screen, at the window's top. */
+function place(el: HTMLElement) {
+  const glass = document.querySelector<HTMLElement>(".command-launch")?.getBoundingClientRect();
+  const shown = !!glass && glass.width > 0 && glass.right > 0 && glass.left < window.innerWidth;
+  el.classList.toggle("beside", shown);
+  if (!shown) return;
+  const row = el.querySelector<HTMLElement>(".command-search")!.offsetHeight;
+  const right = glass.right + 8;
+  const fits = window.innerWidth - right - 12 >= BESIDE_MIN;
+  el.style.setProperty("--at-left", `${fits ? right : 12}px`);
+  el.style.setProperty("--at-top", `${fits ? Math.max(4, glass.top + (glass.height - row) / 2) : glass.bottom + 6}px`);
 }
 
 export function closeCommandPalette(restore = true) {
@@ -215,7 +231,7 @@ function activate(entry: PaletteEntry) {
   palette?.beforeActivate?.();
   const t = entry.target;
   // A dialog opened from here gives focus back, when it closes, to where the palette would have.
-  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite"));
+  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite" || t.action === "report"));
   if (t.kind === "project") { select(t.project); setView("chat"); }
   else if (t.kind === "task") openProjectTask(t.project, t.task, returnTo);
   else if (t.kind === "agent-log") { select(t.project); setMode({ kind: "view" }); openAgentChatLog(t.project); }
@@ -239,6 +255,8 @@ function activate(entry: PaletteEntry) {
 }
 
 export function installCommandPalette(beforeActivate?: () => void) {
+  // On the next frame, once the sidebar has taken its new width.
+  window.addEventListener("resize", () => requestAnimationFrame(() => { if (palette) place(palette.el); }));
   document.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     if (e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(beforeActivate); return; }
@@ -261,5 +279,6 @@ export function commandPaletteButton(beforeActivate?: () => void) {
   b.setAttribute("aria-label", "Search");
   b.setAttribute("aria-keyshortcuts", "Meta+K");
   b.title = "Search (⌘K)";
-  return b;
+  // In a narrow guest window it sits in the Projects drawer, which can close while a dialog it led to is up.
+  return focusKeyed(b, "side-search", "guest-projects");
 }

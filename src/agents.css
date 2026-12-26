@@ -111,8 +111,8 @@
    above (toneColor: ok green, idle gray, blocked red, problem amber); trash at the top right on hover.
    White reads on red and amber; the lighter squares take a dark letter. */
 .projects li { position: relative; }
-.proj .mono.green { background: var(--ok); color: var(--ink); }
-.proj .mono.gray { background: var(--idle); color: var(--ink); }
+.proj .mono.green { background: var(--ok); color: var(--on-light); }
+.proj .mono.gray { background: var(--idle); color: var(--on-light); }
 .proj .mono.red { background: var(--bad); }
 .proj .mono.amber { background: var(--warn-mark); }
 .projects li > .trash { position: absolute; top: 4px; right: 4px; }
@@ -199,6 +199,8 @@
 .remote-problem-label .icon { width: 14px; height: 14px; flex: none; }
 .remote-problem time, .remote-problem > span:not(.remote-problem-label) { color: var(--muted); font-size: 11px; }
 .remote-problem .remote-action { margin: 0; color: var(--ink); }
+/* An error's own words, which can hold one long word. */
+.remote-problem .remote-detail { min-width: 0; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
 
 .agent.disconnected .now { color: var(--muted); font-style: normal; }
 .remote-problem.connected .remote-problem-label { color: var(--ink); }
@@ -274,8 +276,14 @@
 .front-desk-saved { margin: 2px 0 8px; }
 .front-desk-saved .front-desk-clear { padding: 0; background: none; border: 0; font: inherit; color: var(--mention-text); text-decoration: underline; cursor: pointer; }
 
-/* The agents panel while Yoke starts a project's agents again, or after it couldn't. */
-.restart-failed p { margin: 0 0 8px; }
-.restart-failed .restart-retry { margin-bottom: 8px; }
+/* The agents panel while Yoke starts a project's agents again, after it couldn't, or when they aren't running. */
+.restart-failed p, .restart-off p { margin: 0 0 8px; }
+.restart-unsafe .link { padding: 0; font: inherit; }
+/* The same above the chat: a strip across it. */
+.restart-chat { flex: none; padding: 9px 20px; border-bottom: 1px solid var(--line); background: rgb(var(--tint) / 0.04); }
+.restart-chat .note { margin: 0; }
+.restart-chat .restart-off, .restart-chat .restart-failed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.restart-chat p { margin: 0; }
+.restart-chat .restart-details[open] { flex-basis: 100%; }
 .restart-details summary { cursor: pointer; color: var(--muted); }
 .restart-details p { margin: 6px 0 0; overflow-wrap: anywhere; }

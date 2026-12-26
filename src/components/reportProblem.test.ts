@@ -8,7 +8,8 @@ const call = vi.fn(async (cmd: string, _a?: unknown) => {
   if (cmd === "report_send") return sendResult();
   return null;
 });
-vi.mock("../app", () => ({ call, render: vi.fn() }));
+const render = vi.hoisted(() => vi.fn());
+vi.mock("../app", () => ({ call, render }));
 const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("../platform", () => ({ get browserGuest() { return platform.browserGuest; } }));
 const store = new Map<string, string>();
@@ -37,6 +38,30 @@ describe("report a problem", () => {
     call.mockClear();
     localStorage.clear();
     sendResult = async () => "https://yoke.is/support/t/#abc";
+  });
+
+  it("puts focus in the first empty field as it opens, and gives it back as it closes", async () => {
+    const mod = await import("./reportProblem");
+    // A redraw makes the control that opened it anew, as the sidebar's is.
+    const draw = () => {
+      const help = Object.assign(document.createElement("button"), { textContent: "Help" });
+      help.dataset.focusKey = "help";
+      document.body.replaceChildren(help, ...[mod.reportModal()].filter((x) => x !== null));
+    };
+    render.mockImplementation(draw);
+    try {
+      for (const [email, field] of [["", "email"], ["pat@example.com", "subject"]]) {
+        store.set("yoke.report.email", email);
+        draw();
+        document.querySelector("button")!.focus();
+        mod.openReport();
+        expect(document.activeElement!.getAttribute("name")).toBe(field);
+        escape();
+        expect(document.activeElement!.textContent).toBe("Help");
+      }
+    } finally {
+      render.mockReset();
+    }
   });
 
   it("sends exactly the previewed diagnostics, then links to the ticket", async () => {

@@ -43,7 +43,7 @@ beforeEach(() => {
   app.select.mockImplementation((id: string) => { app.state.selected = id; });
   app.call.mockImplementation(async (_cmd, { id }) => [{ id: "yoke-abc", title: id === "remote" ? "Remote repair" : "Local repair", issue_type: "task", status: "open" }]);
 });
-afterEach(() => { closeCommandPalette(false); clearChatTask(); delete (app.state as any).joined; });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); closeCommandPalette(false); clearChatTask(); delete (app.state as any).joined; });
 it("opens from an editor with Cmd-K, supports arrows, traps Tab, and restores focus on Escape", async () => {
   const editor = document.createElement("textarea"); document.body.append(editor); editor.focus();
   key("k", { metaKey: true }); expect(document.activeElement).toBe(input());
@@ -91,6 +91,35 @@ it("leaves Settings before opening a dialog, since Settings hides the dialog lay
     expect(routes.openDialog).toHaveBeenCalledWith(kind, "local");
     expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
     expect(app.setMode.mock.invocationCallOrder[0]).toBeLessThan(routes.openDialog.mock.invocationCallOrder[0]);
+  }
+});
+it("has given focus back when Report a problem opens, so the dialog can return it there", () => {
+  const from = document.createElement("button");
+  document.body.append(from);
+  from.focus();
+  let at: Element | null = null;
+  routes.openReport.mockImplementationOnce(() => { at = document.activeElement; });
+  openCommandPalette(); search("report a problem"); key("Enter");
+  expect(routes.openReport).toHaveBeenCalledOnce();
+  expect(at).toBe(from);
+});
+it("gives focus back to Search when Report a problem closes, though opening it redrew the sidebar", async () => {
+  const report = await vi.importActual<typeof import("./components/reportProblem")>("./components/reportProblem");
+  const redraw = () => document.body.replaceChildren(...[commandPaletteButton(), report.reportModal()].filter((x) => x !== null));
+  app.render.mockImplementation(redraw);
+  routes.openReport.mockImplementationOnce(report.openReport);
+  app.call.mockImplementation(async (cmd) => (cmd === "report_preview" ? { diagnostics: "", email: null } : []));
+  try {
+    redraw();
+    const first = document.querySelector<HTMLElement>(".command-launch")!;
+    first.focus(); first.click(); search("report a problem"); key("Enter");
+    expect(document.activeElement!.getAttribute("name")).toBe("email");
+    expect(first.isConnected).toBe(false);
+    key("Escape");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(document.querySelector(".command-launch"));
+  } finally {
+    app.render.mockReset();
   }
 });
 it("shows loading and failure honestly, preserves a query, and ignores a closed session's late response", async () => {
@@ -378,4 +407,26 @@ it("names a project's Mac only when it is another Mac, with no word Project", ()
   openCommandPalette();
   const projects = [...document.querySelectorAll('[aria-label="Projects"] .command-option')];
   expect(projects.map((r) => [r.querySelector(".command-option-label")!.textContent, r.querySelector(".command-option-detail")!.textContent])).toEqual([["Yoke", ""], ["Pool House iMac", "imac"]]);
+});
+/** The sidebar's magnifier, as laid out at `rect`; jsdom lays nothing out itself. */
+function glassAt(rect: Partial<DOMRect>) {
+  const glass = commandPaletteButton(); document.body.append(glass);
+  glass.getBoundingClientRect = () => rect as DOMRect;
+}
+const placed = () => {
+  const el = document.querySelector<HTMLElement>(".command-scrim")!;
+  return [el.classList.contains("beside"), el.style.getPropertyValue("--at-left"), el.style.getPropertyValue("--at-top")];
+};
+it("opens to the right of the sidebar's magnifier, and under it where there is no room beside it", () => {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(40);
+  glassAt({ left: 14, right: 42, top: 12, bottom: 40, width: 28, height: 28 });
+  vi.stubGlobal("innerWidth", 302); openCommandPalette();
+  expect(placed()).toEqual([true, "50px", "6px"]);
+  closeCommandPalette(); vi.stubGlobal("innerWidth", 301); openCommandPalette();
+  expect(placed()).toEqual([true, "12px", "46px"]);
+});
+it("opens at the top of the window when the magnifier isn't on screen", () => {
+  openCommandPalette(); expect(placed()[0]).toBe(false); closeCommandPalette();
+  glassAt({ left: -218, right: -190, top: 12, bottom: 40, width: 28, height: 28 });
+  openCommandPalette(); expect(placed()[0]).toBe(false);
 });
