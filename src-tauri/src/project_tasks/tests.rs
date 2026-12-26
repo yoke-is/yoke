@@ -129,6 +129,29 @@ impl Server for Unread {
     }
 }
 
+/// A server that gives no answer to a read (`reads`) or to a write, after the first `answers`.
+pub(crate) struct Silent {
+    pub server: std::rc::Rc<Fake>,
+    pub reads: bool,
+    pub answers: std::cell::Cell<u32>,
+}
+
+impl Server for Silent {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if (method == "GET") == self.reads {
+            if let Some(left) = self.answers.get().checked_sub(1) {
+                self.answers.set(left);
+                return self.server.ask(method, path, body);
+            }
+            return Err(Refusal {
+                code: None,
+                why: "Yoke can't reach the project server: timed out.".into(),
+            });
+        }
+        self.server.ask(method, path, body)
+    }
+}
+
 impl Server for Fake {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let refuse = |code: &str| {
@@ -1336,4 +1359,97 @@ fn what_a_mirror_found_is_kept_when_bd_wont_take_a_memory() {
         done.error.as_deref(),
         Some("bd didn't take the project server's version of empty.")
     );
+}
+
+/// A real `Project` asked to add a task, over a server that gives each connection the next of
+/// `answers` (an empty one hangs up); its sign-in works `tokens` times.
+fn asked_over_http(answers: &'static [&'static str], tokens: usize) -> Refusal {
+    let add = Some(json!({ "title": "Water" }));
+    over_http("POST", add, answers, tokens)
+}
+
+fn over_http(
+    method: &str,
+    body: Option<Value>,
+    answers: &'static [&'static str],
+    tokens: usize,
+) -> Refusal {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    // An open connection keeps the port from every other test once the stand-in stops listening.
+    let _near = std::net::TcpStream::connect(addr).unwrap();
+    let (_far, _) = listener.accept().unwrap();
+    let at = format!("http://{addr}");
+    let end = if body.is_some() { "Water" } else { "\r\n\r\n" };
+    // one-shot: a local stand-in with one response per expected request
+    std::thread::spawn(move || {
+        for answer in answers {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            let mut part = [0; 1024];
+            while !String::from_utf8_lossy(&got).contains(end) {
+                match c.read(&mut part) {
+                    Ok(n) if n > 0 => got.extend(&part[..n]),
+                    _ => break,
+                }
+            }
+            let _ = c.write_all(answer.as_bytes());
+        }
+    });
+    let left = AtomicUsize::new(tokens);
+    let server = at.clone();
+    let token: crate::relay::Token = std::sync::Arc::new(move |asked: &str| {
+        assert_eq!(asked, server, "asked for another server's token");
+        if left.load(SeqCst) == 0 {
+            return Err("Signed out.".to_string());
+        }
+        left.fetch_sub(1, SeqCst);
+        Ok("token".to_string())
+    });
+    super::Project::new(&at, "room", token)
+        .ask(method, "/tasks", body)
+        .unwrap_err()
+}
+
+#[test]
+fn a_write_the_server_may_have_taken_says_so() {
+    const GARBLED: &str =
+        "HTTP/1.1 201 Created\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops";
+    const REFUSED: &str =
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    assert!(asked_over_http(&[GARBLED], 1).maybe_done());
+    assert!(asked_over_http(&[""], 1).maybe_done());
+    assert!(asked_over_http(&["", "", ""], 3).maybe_done());
+    let signed_out = asked_over_http(&["", REFUSED], 2);
+    assert!(signed_out.maybe_done());
+    assert_eq!(
+        signed_out.why,
+        "The project server may have done that already. The project server didn't accept your sign-in. Sign out, log in again, then try again."
+    );
+    assert!(over_http("DELETE", None, &["", REFUSED], 2).maybe_done());
+    let read = over_http("GET", None, &[GARBLED], 1);
+    assert!(!read.maybe_done());
+    assert!(read
+        .why
+        .starts_with("Yoke couldn't read the project server's answer"));
+    // Sent at the first try, and then nobody listens any more.
+    assert!(asked_over_http(&[""], 3).maybe_done());
+    const BUSY: &str = "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    assert!(asked_over_http(&[BUSY], 3).maybe_done());
+    // Nobody listens there, so no try sent it.
+    let token: crate::relay::Token = std::sync::Arc::new(|_: &str| Ok("token".to_string()));
+    let unsent = super::Project::new("http://127.0.0.1:9", "room", token)
+        .ask("POST", "/tasks", Some(json!({ "title": "Water" })))
+        .unwrap_err();
+    assert!(!unsent.maybe_done(), "{unsent:?}");
+    assert_eq!(
+        unsent.why,
+        "Yoke couldn't connect to the project server: Connection Failed."
+    );
+    assert!(super::no_answer(&unsent.why));
+    // Nothing was sent, or it was turned away at the first try.
+    assert!(!asked_over_http(&[], 0).maybe_done());
+    assert!(!asked_over_http(&[REFUSED], 1).maybe_done());
 }

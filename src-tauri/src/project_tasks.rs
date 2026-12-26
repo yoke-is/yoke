@@ -89,11 +89,17 @@ impl Refusal {
         self.code.is_none() && self.why == UNREAD_WRITE
     }
 
-    /// Whether the server answered and may have done what was asked all the same. A write that got
-    /// no answer at all may have been made too; that one still counts as not made here.
+    /// Whether the server may have made the write it was sent all the same: no answer came, or none
+    /// that says. Only for a write: a read that got no answer changed nothing.
     pub(crate) fn maybe_done(&self) -> bool {
         self.unread()
+            || self.code.is_none() && [NO_ANSWER, UNSURE].iter().any(|s| self.why.starts_with(s))
     }
+}
+
+/// Whether `why` says the server gave no answer at all, after every try.
+pub(crate) fn no_answer(why: &str) -> bool {
+    [NO_ANSWER, NOT_SENT].iter().any(|s| why.starts_with(s))
 }
 
 impl From<Refusal> for String {
@@ -105,6 +111,15 @@ impl From<Refusal> for String {
 /// Said when the server doesn't take the sign-in Yoke sent.
 pub(crate) const SIGN_IN_AGAIN: &str =
     "The project server didn't accept your sign-in. Sign out, log in again, then try again.";
+
+/// How a refusal starts when no answer came: the server may still have done what was asked.
+const NO_ANSWER: &str = "Yoke can't reach the project server";
+
+/// How a write's refusal starts when no try got as far as sending it.
+const NOT_SENT: &str = "Yoke couldn't connect to the project server";
+
+/// How a refusal starts when an answer came that doesn't say whether an earlier send was taken.
+const UNSURE: &str = "The project server may have done that already";
 
 /// One project on the relay at `relay`, asked with the signed-in person's token.
 pub struct Project {
@@ -159,10 +174,20 @@ impl Server for Project {
             }
             b
         });
+        let writes = method != "GET";
         let mut tries = 0;
+        // Whether a try sent the write, so it may have been taken whatever stops the next one.
+        let mut sent = false;
+        let unsure = |why: &str| unasked(format!("{UNSURE}. {why}"));
         loop {
             tries += 1;
-            let token = (self.token)(&self.relay).map_err(unasked)?;
+            let token = (self.token)(&self.relay).map_err(|why| {
+                if sent {
+                    unsure(&why)
+                } else {
+                    unasked(why)
+                }
+            })?;
             let request = agent
                 .request(method, &format!("{}{path}", self.url))
                 .set("Authorization", &format!("Bearer {token}"));
@@ -178,6 +203,9 @@ impl Server for Project {
                         ));
                         unasked(unreadable(method).into())
                     })
+                }
+                Err(ureq::Error::Status(401, _)) if sent => {
+                    return Err(unsure(SIGN_IN_AGAIN));
                 }
                 // The sign-in wasn't taken: like being signed out, the server wasn't asked.
                 Err(ureq::Error::Status(401, _)) => {
@@ -198,13 +226,23 @@ impl Server for Project {
                         ),
                     });
                 }
-                Err(ureq::Error::Status(code, _)) => format!("it answered {code}"),
-                Err(ureq::Error::Transport(t)) => t.kind().to_string(),
+                Err(ureq::Error::Status(code, _)) => {
+                    sent = writes;
+                    format!("it answered {code}")
+                }
+                Err(ureq::Error::Transport(t)) => {
+                    // These two come before the request is written.
+                    let connected = !matches!(
+                        t.kind(),
+                        ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed
+                    );
+                    sent |= writes && connected;
+                    t.kind().to_string()
+                }
             };
             if tries == 3 {
-                return Err(unasked(format!(
-                    "Yoke can't reach the project server: {failed}."
-                )));
+                let start = if writes && !sent { NOT_SENT } else { NO_ANSWER };
+                return Err(unasked(format!("{start}: {failed}.")));
             }
             std::thread::sleep(Duration::from_secs(tries));
         }
