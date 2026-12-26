@@ -10,16 +10,17 @@ const out = process.argv[2] ?? '.';
 const check = !process.env.SHOTS_ONLY;
 const browser = process.env.ENGINE === 'webkit' ? await webkit.launch({ headless: true })
   : await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
-// The panel is drawn again as things are read, and an element's own screenshot fails when that replaces
-// it. This scrolls and measures in one step, then takes that part of the page.
-const shoot = async (page, selector, path) => {
-  const clip = await page.evaluate((selector) => {
-    const el = document.querySelector(selector);
-    el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-    const { x, y, width, height } = el.getBoundingClientRect();
-    return { x, y, width, height };
-  }, selector);
-  await page.screenshot({ path, clip });
+// The panel is drawn again as things are read, which can replace the element in the middle of its
+// picture: that picture is taken again.
+const shoot = async (locator, path) => {
+  const until = Date.now() + 10_000;
+  for (;;) {
+    try {
+      return await locator.screenshot({ path });
+    } catch (e) {
+      if (Date.now() > until || !/not attached to the DOM/.test(e.message)) throw e;
+    }
+  }
 };
 try {
   for (const width of [760, 1440]) {
@@ -28,11 +29,10 @@ try {
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
     await page.locator('html[data-mock-ready]').waitFor();
-    const remote = 'aside.panel .remote-cooks';
-    const group = page.locator(remote);
+    const group = page.locator('aside.panel .remote-cooks');
     // The rows come first, by name; those on a task change to its pill once the tasks are read.
     await group.locator('.remote-cook .task-pill').first().waitFor();
-    await shoot(page, remote, `${out}/remote-closed-${width}.png`);
+    await shoot(group, `${out}/remote-closed-${width}.png`);
     if (check) {
       const cooks = group.locator('.remote-cook.agent-child');
       assert.ok((await cooks.count()) > 0, 'remote cooks listed');
@@ -46,7 +46,7 @@ try {
       await first.locator('.caret').click();
       await group.locator('.remote-cook .caret[aria-expanded="true"]').first().waitFor();
       assert.equal(await first.locator('button.name').count(), 1, 'an open name renames');
-      await shoot(page, remote, `${out}/remote-open-${width}.png`);
+      await shoot(group, `${out}/remote-open-${width}.png`);
       const cook = await first.getAttribute('data-cook');
       assert.equal(await first.locator('.acts button').count(), 1, 'an open remote row has its ⋯ actions');
       await first.locator('.peek').click();
