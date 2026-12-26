@@ -266,6 +266,15 @@ pub fn paired(dir: &Path) -> Result<Option<(String, String)>, String> {
     }))
 }
 
+/// The server's id for this Mac's node, for marking its row in a list: the pairing the node
+/// vouches for or, when it can't say, the one `server.json` names. Never act on it.
+pub fn this_node(dir: &Path) -> Option<String> {
+    match paired(dir) {
+        Ok(p) => p.map(|(_, node)| node),
+        Err(_) => crate::yoked::pairing::Paired::unverified(dir).map(|p| p.node),
+    }
+}
+
 /// Make sure this Mac's node runs, and is the app's own version unless agents run on an older
 /// one. It needs no pairing.
 pub fn ensure(home: &Path) -> Result<(), String> {
@@ -827,6 +836,15 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
+/// Whether this Mac's node may be running an agent in `project`: also when the node can't say.
+pub fn may_run_any(home: &Path, project: &str) -> bool {
+    list_agents(home, project).map_or(true, |agents| agents.iter().any(|a| !ended(a)))
+}
+
+fn ended(agent: &Value) -> bool {
+    matches!(agent["life"].as_str(), Some("exited" | "stopped"))
+}
+
 /// The own agent on this Mac that had the id `pinned` when its person added it, running or ended:
 /// its id now and the project it works in. None while the node doesn't answer.
 pub fn own_run(home: &Path, pinned: &str) -> Option<Result<(String, String), String>> {
@@ -964,7 +982,6 @@ pub fn own_agents(home: &Path) -> Vec<(String, String)> {
 
 /// This Mac's agents that may still run, besides its Concierges.
 fn own_live(agents: &Value) -> Vec<&Value> {
-    let ended = |a: &&Value| matches!(a["life"].as_str(), Some("exited" | "stopped"));
     (agents.as_array().into_iter().flatten())
         .filter(|a| !ended(a) && a["role"] != "concierge")
         .collect()
@@ -992,7 +1009,6 @@ fn shown(agents: &Value, project: &str) -> Vec<Value> {
         .cloned()
         .collect();
     mine.sort_by_key(|a| std::cmp::Reverse(a["at"].as_u64().unwrap_or(0)));
-    let ended = |a: &Value| matches!(a["life"].as_str(), Some("exited" | "stopped"));
     let (gone, live): (Vec<Value>, Vec<Value>) = mine.into_iter().partition(ended);
     live.into_iter()
         .chain(gone.into_iter().take(ENDED_SHOWN))
@@ -1395,6 +1411,33 @@ mod tests {
         // No node, no pairing to act on: nothing is revoked on the file's word.
         let d3 = tempfile::tempdir().unwrap();
         assert_eq!(paired(d3.path()).unwrap_err(), NOT_RUNNING);
+    }
+
+    #[test]
+    fn this_macs_row_is_the_nodes_pairing_and_the_files_only_when_the_node_cant_say() {
+        let row = |answer: Option<fn(&str) -> Message>| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(
+                crate::yoked::pairing::Paired::path(d.path()),
+                json!({"server": "https://yoke.is", "user": "user_a", "node": "n-bbbbbbbbbbbbbbbb"})
+                    .to_string(),
+            )
+            .unwrap();
+            if let Some(answer) = answer {
+                stand_in(d.path(), answer);
+            }
+            this_node(d.path())
+        };
+        let own = row(Some(|id| {
+            Message::ok(
+                id,
+                json!({"paired": {"server": "https://yoke.is", "node": "n-aaaaaaaaaaaaaaaa"}}),
+            )
+        }));
+        assert_eq!(own.as_deref(), Some("n-aaaaaaaaaaaaaaaa"));
+        let none = row(Some(|id| Message::ok(id, json!({"paired": null}))));
+        assert_eq!(none, None, "a file left behind marks no Mac");
+        assert_eq!(row(None).as_deref(), Some("n-bbbbbbbbbbbbbbbb"));
     }
 
     #[test]
