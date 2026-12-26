@@ -410,7 +410,7 @@ export function ownerAgentsFrom(f: (p: Project) => readonly OwnerAgentMention[])
 
 /** The Owner's own agent a message goes to, alone: the one it starts by naming or, from the host,
  *  the only one it @-mentions anywhere. Beside another agent's name it is only spoken of. */
-function ownerAgentFor(p: Project, recipientText: string): OwnerAgentMention | undefined {
+export function ownerAgentFor(p: Project, recipientText: string): OwnerAgentMention | undefined {
   const owned = new Map(ownerAgents(p).map((m) => [mentionKey(m.handle), m]));
   if (!owned.size) return undefined;
   const lead = owned.get(mentionKey(leadingMention(recipientText)?.[1] ?? ""));

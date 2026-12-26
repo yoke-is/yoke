@@ -4,9 +4,17 @@
 import { chat } from "./chat";
 import { takeVoice } from "./voice/holder";
 import { createVoiceComposer, type VoiceComposer } from "./voice/composer";
-import type { TextBox } from "./voice/textBox";
+import type { MentionMenu } from "./components/mentionMenu";
+import type { AgentIcon, Run, TextBox } from "./voice/textBox";
 import { DRAFT_REPLACED } from "./voice/draftReplaced";
 import { voicePrefs } from "./voicePrefs";
+
+/** The project's @-names in the box: offered as they are typed, and drawn as pills. */
+export interface CardMentions {
+  marks: (draft: string) => Run[];
+  agentIcon: AgentIcon;
+  menu: (text: TextBox, box: HTMLElement) => MentionMenu;
+}
 
 export interface CardComposer {
   readonly card: string;
@@ -31,6 +39,7 @@ export function cardComposer(opts: {
   keep: (words: string) => void;
   /** Post the words; throwing hands them back to the box, which says why. */
   send: (words: string) => Promise<void>;
+  mentions?: CardMentions;
 }): CardComposer {
   const about = `Message about this ${opts.epic ? "epic" : "task"}`;
   const vc: VoiceComposer = createVoiceComposer({
@@ -40,12 +49,23 @@ export function cardComposer(opts: {
     onlyOnScreen: true,
     standsBy: true,
     send: opts.send,
+    marks: opts.mentions?.marks,
+    agentIcon: opts.mentions?.agentIcon,
   });
   vc.el.classList.add("card-composer");
   const text = vc.el.querySelector<TextBox>(".vc-text")!;
   text.setAttribute("aria-label", about);
   // An update waits for the words in it, as for any draft.
   text.dataset.updateDraft = "";
+  const menu = opts.mentions?.menu(text, vc.el.querySelector<HTMLElement>(".vc-box")!);
+  if (menu) {
+    // Capture phase, so taking a suggestion runs before the composer's own Enter-to-send.
+    vc.el.addEventListener("keydown", (e) => {
+      if (e.target === text && !e.isComposing) menu.key(e);
+    }, true);
+    // A redraw around the card can blur the box and focus it again at once.
+    text.addEventListener("blur", () => queueMicrotask(() => document.activeElement !== text && menu.hide()));
+  }
   let listening = true;
   vc.controller.handBack(opts.draft);
   for (const change of ["input", DRAFT_REPLACED]) text.addEventListener(change, () => listening && opts.keep(text.value));
