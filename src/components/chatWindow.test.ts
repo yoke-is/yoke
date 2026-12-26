@@ -1029,7 +1029,9 @@ describe("after a slow redraw", () => {
     app.render.mockImplementation(() => { chatView(p as never); });
     try {
       const drawn = () => box.querySelectorAll('[data-msg^="t"]').length;
-      for (const second of [false, true]) {
+      // `heard`: their scroll event comes before the redraw is shown.
+      for (const { second, heard } of [{ second: false, heard: true }, { second: true, heard: true }, { second: false, heard: false }]) {
+        const how = JSON.stringify({ second, heard });
         chat.threads.set("w", thread(150));
         size.height = 3000;
         reader(2500); // Up a little: a page of older turns is drawn.
@@ -1043,12 +1045,12 @@ describe("after a slow redraw", () => {
         box.dispatchEvent(new Event("scroll"));
         await redraw(1);
         reader(9600);
-        box.dispatchEvent(new Event("scroll"));
+        if (heard) box.dispatchEvent(new Event("scroll"));
         if (second) await redraw(1);
         let fewest = 100;
         for (let i = 0; i < 6; i++) { pass(60); fewest = Math.min(fewest, drawn()); await Promise.resolve(); }
-        expect(lands(), String(second)).toBe(true);
-        expect(fewest, String(second)).toBe(100);
+        expect(lands(), how).toBe(true);
+        expect(fewest, how).toBe(100);
       }
     } finally {
       app.render.mockReset();
