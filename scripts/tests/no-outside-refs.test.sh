@@ -11,7 +11,7 @@ trap 'rm -rf "$tmp"' EXIT
 failures=0
 verdict() {
   jq -n --arg c "$1" --arg d "$tmp" '{tool_name: "Bash", cwd: $d, tool_input: {command: $c}}' |
-    OUTSIDE_REFS_TEST_DIR=$tmp bash "$repo/scripts/no-outside-refs.sh" >/dev/null 2>"$tmp/said"
+    HOME=$tmp OUTSIDE_REFS_TEST_DIR=$tmp bash "$repo/scripts/no-outside-refs.sh" >/dev/null 2>"$tmp/said"
   local status=${PIPESTATUS[1]}
   case $status in 0) echo allow ;; 2) echo block ;; *) echo "error $status" ;; esac
 }
@@ -48,6 +48,10 @@ expect block "git commit -F - <<'EOF'
 Port acme/widgets#12
 EOF"
 
+expect block '# Commit the port
+git commit -m "Port acme/widgets#12"'
+expect block 'git commit -m "Port acme/widgets#12" # the port'
+expect block 'gh pr new --title x --body "Port acme/widgets#12"'
 expect block 'git \
   commit -m "Port acme/widgets#12"'
 
@@ -63,6 +67,18 @@ expect block 'gh pr create --title x --body-file "$OUTSIDE_REFS_TEST_DIR/bad.md"
 expect block "S=$tmp; gh pr create --title x --body-file \"\$S/bad.md\""
 expect block 'cd "sub dir" && git commit -F deep.md'
 expect block 'git -C "sub dir" commit -F deep.md'
+expect block 'gh pr create --title x --body "$(cat bad.md)"'
+expect block 'gh pr create --title x --body "$(< bad.md)"'
+expect block 'gh pr create --title x --body $(cat bad.md)'
+expect block 'BODY=$(<bad.md); gh pr create --title x --body "$BODY"'
+expect block 'BODY=$(date; cat bad.md); gh pr create --title x --body "$BODY"'
+expect block 'gh pr create --title x -F - < bad.md'
+expect block 'gh pr create --title x -F - <bad.md'
+expect block "export S=$tmp; gh pr create --title x --body-file \"\$S/bad.md\""
+expect block 'git -C ~/sub\ dir commit -F deep.md'
+expect allow 'gh pr create --title x --body "$(cat good.md)"'
+expect allow 'cat bad.md && git commit -m "Tidy"'
+expect allow 'n=$(wc -l bad.md); git commit -m "Tidy"'
 expect allow 'git commit -F good.md'
 expect allow 'gh pr create --title x --body-file missing.md'
 
@@ -76,7 +92,13 @@ expect allow 'git commit -m "Use acme/widgets#main, acme/widgets#12px and a/b/c#
 # A project's own page naming its own pull request marks nobody else's.
 expect allow 'gh pr comment 12 -R acme/widgets --body "Review of acme/widgets#12"'
 expect allow 'R=Acme/Widgets; gh pr comment 12 --repo="$R" --body "See https://github.com/acme/Widgets/pull/9"'
+expect allow 'gh pr comment https://github.com/acme/widgets/pull/12 --body "As in acme/widgets#9"'
+expect allow 'gh pr comment 12 -R https://github.com/acme/widgets --body "As in acme/widgets#9"'
 expect block 'gh pr comment 12 -R acme/widgets --body "Review of acme/other#12"'
+expect block 'gh pr comment 1 -R acme/widgets --body ok && git commit -m "Port acme/widgets#12"'
+expect block 'gh pr comment 1 -R acme/widgets --body ok && gh pr comment 3 --body "Port acme/widgets#12"'
+expect block 'gh pr comment https://github.com/acme/widgets/pull/12 --body "As in acme/other#9"'
+expect block 'gh pr comment 3 --body https://github.com/acme/widgets/pull/12'
 expect block 'gh pr view 12 -R acme/widgets; gh pr comment 3 --body "Port acme/widgets#12"'
 
 # Commands that post nothing, though they name one.
