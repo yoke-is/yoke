@@ -1,13 +1,13 @@
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BASE, addresses, call, clerk, gone, joinTeam, mockClerk, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
+import { BASE, addresses, call, clerk, gone, joinTeam, mockClerk, named, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
 import { inviteAddress } from "../src/clerk";
 import { INVITE_KEEP_MS } from "../src/room";
 import { Directory } from "../src/mail";
 import worker, { type Env } from "../src/index";
 
 beforeEach(mockClerk);
-afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); });
+afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); named.clear(); });
 
 const mail = (who: Someone) => `${who.user}@example.com`;
 const list = async (who: Someone) => (await call(who, "GET", "/api/projects")).body;
@@ -459,6 +459,42 @@ it("ends the invite to someone who joins a team's project by a link, as Clerk re
   const reusable = (await call(host, "POST", `/api/rooms/${room}/invites`, { role: "viewer", reusable: true })).body;
   expect((await call(ada, "POST", `/api/rooms/${room}/redeem`, { invite: reusable.secret })).body).toMatchObject({ role: "viewer", admitted: true });
   expect((await api("GET", "/invites")).body).toEqual({ invites: [] });
+  // One the team's list has no name for is looked up for their username first. An invite to an
+  // address that couldn't let them in ends as well.
+  const una = await person("una");
+  named.set(una.user, { username: "una" });
+  joinTeam("org_t", una);
+  addresses.set(una.user, [{ id: "work", email_address: "una@work.example", verification: { status: "verified", strategy: "oauth_microsoft" } }]);
+  expect((await api("POST", "/invites", { email: "una@work.example", role: "owner" })).status).toBe(201);
+  expect((await call(una, "POST", `/api/rooms/${room}/redeem`, { invite: reusable.secret, asks_name: true })).body).toMatchObject({ name: "una", admitted: true });
+  expect((await api("GET", "/invites")).body).toEqual({ invites: [] });
+});
+
+it("keeps an invite sent again to someone removed while their join was finishing", async () => {
+  const p = await project();
+  expect((await p.api(p.host, "POST", "/domains", { domain: "ibm.com", role: "viewer" })).status).toBe(201);
+  const reusable = (await p.rooms("POST", "/invites", { role: "viewer", reusable: true })).body;
+  const ways: [string, (who: Someone) => Promise<{ status: number }>][] = [
+    ["ada", (who) => call(who, "POST", `/api/rooms/${p.room}/redeem`, { invite: reusable.secret })],
+    ["bo", (who) => p.api(who, "POST", "/join", { domain: "ibm.com" })],
+  ];
+  for (const [name, comeIn] of ways) {
+    const who = await person(name);
+    addresses.set(who.user, [{ id: "ibm", email_address: `${name}@ibm.com`, verification: { status: "verified", strategy: "email_code" } }]);
+    await p.invite(mail(who), "viewer");
+    // The join waits for the project to be noted in their list. The creator acts in that moment.
+    const noting = vi.spyOn(Directory.prototype, "noteProject").mockImplementationOnce(async () => {
+      expect((await p.api(p.host, "DELETE", `/members/${who.user}`)).status).toBe(204);
+      expect((await p.invite(mail(who), "owner")).status).toBe(201);
+    });
+    expect((await comeIn(who)).status, name).toBe(201);
+    expect(noting, name).toHaveBeenCalled();
+    noting.mockRestore();
+    expect((await p.api(p.host, "GET", "/invites")).body.invites, name).toMatchObject([{ email: mail(who), role: "owner" }]);
+    expect((await env.DIRECTORY.get(env.DIRECTORY.idFromName(`email:${mail(who)}`)).notedProjects()).map((r) => r.room), name).toEqual([p.room]);
+    // It is theirs to take, and waits for Admit, as any invite does after a removal.
+    expect((await p.api(who, "POST", "/join")).body, name).toMatchObject({ role: "owner", admitted: false });
+  }
 });
 
 it("leaves an invite that changes the role of someone already in, and one Clerk couldn't be asked about", async () => {
