@@ -816,4 +816,91 @@ describe("the thread panel", () => {
     await to("z");
     expect(each()).toEqual([true, true, true, false, false, false]);
   });
+
+  it("is still open on the way back from another view, where the reader left it", async () => {
+    const { to, draw, openThread } = await start();
+    const { leaveThread } = await import("./threadPanel");
+    await to("a");
+    const list = document.querySelector<HTMLElement>(".thread-list")!;
+    let height = 2000;
+    Object.defineProperty(list, "scrollHeight", { get: () => height });
+    Object.defineProperty(list, "clientHeight", { get: () => 500 });
+    const awayAndBack = async () => {
+      leaveThread();
+      document.body.replaceChildren();
+      list.scrollTop = 0; // A browser resets a list off the page.
+      leaveThread(); // The other view is drawn again.
+      draw();
+      await flush();
+    };
+    list.scrollTop = 700;
+    await awayAndBack();
+    expect(openThread("p")?.root).toBe("a");
+    expect(document.querySelector(".thread-list")).toBe(list);
+    expect(list.scrollTop).toBe(700);
+    // Drawn and left again at once, before the list has its place back.
+    leaveThread();
+    document.body.replaceChildren();
+    list.scrollTop = 0;
+    draw();
+    leaveThread();
+    document.body.replaceChildren();
+    await flush();
+    list.scrollTop = 0;
+    draw();
+    await flush();
+    expect(list.scrollTop).toBe(700);
+    height = 2400;
+    list.scrollTop = 1900;
+    await awayAndBack();
+    expect(list.scrollTop).toBeGreaterThanOrEqual(1900);
+    // The message box is back in it at once, for a key that goes there to write.
+    leaveThread();
+    document.body.replaceChildren();
+    draw();
+    expect(document.querySelector(".thread-panel .composer-wrap .vc-text")).toBe(box());
+    box().focus();
+    expect(document.activeElement).toBe(box());
+    expect((await import("../threadOpen")).placeOf("p")).toBe("a");
+    await flush();
+
+    // Something opens the chat for the channel: a thread on screen stays, one left behind doesn't cover it.
+    const { closeThreadLeft } = await import("../threadOpen");
+    closeThreadLeft();
+    expect(openThread("p")?.root).toBe("a");
+    leaveThread();
+    closeThreadLeft();
+    draw();
+    await flush();
+    expect(document.querySelector(".thread-panel")).toBeNull();
+  });
+
+  it("keeps the list of threads behind the thread left open from it, and closes a list left with none", async () => {
+    const { to, openThread } = await start();
+    const { leaveThread } = await import("./threadPanel");
+    const { closeThreadLeft, dropThread, listThreads, setThread, threadsListed } = await import("../threadOpen");
+    await to("a");
+    listThreads("p");
+    setThread("p", "a");
+    leaveThread();
+    expect([openThread("p")?.root, threadsListed("p")]).toEqual(["a", true]);
+    // Also while another project is on screen.
+    const { state } = await import("../app");
+    const was = state.selected;
+    state.selected = "other";
+    leaveThread();
+    state.selected = was;
+    expect(threadsListed("p")).toBe(true);
+    // Something for the channel closes both, or the list would show in the channel's place.
+    closeThreadLeft();
+    expect([openThread("p"), threadsListed("p")]).toEqual([null, false]);
+    listThreads("p");
+    setThread("other", "x");
+    leaveThread();
+    expect(threadsListed("p")).toBe(false);
+    listThreads("p");
+    dropThread();
+    leaveThread();
+    expect(threadsListed("p")).toBe(false);
+  });
 });

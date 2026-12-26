@@ -23,6 +23,7 @@ import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
 import { closeX } from "./closeX";
 import { markdown } from "./markdownView";
+import { closeThreadLeft } from "../threadOpen";
 import { leaveInboxFor } from "./inboxArrival";
 
 /** `approved` runs once Approve has recorded the approval, even if the card was closed by then.
@@ -316,6 +317,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   }
   closeInboxCard();
   leaveInboxFor(p.id);
+  closeThreadLeft();
   setMode({ kind: "view" });
   select(p.id);
   showChannel(p.id, channel || GENERAL);

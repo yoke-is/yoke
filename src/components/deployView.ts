@@ -12,6 +12,7 @@ import { COST } from "../knightwatchSettings";
 import { knightwatchAsk, reloadAsk, type Ask, type Pull } from "./knightwatchAsk";
 import { pullRequestSection, reloadPullCount, type OpenPull } from "./deployPulls";
 import { reloadShipping, shippingSection } from "./shippingStats";
+import { closeThreadLeft } from "../threadOpen";
 
 export interface DeployDiscovery {
   repository: string | null;
@@ -276,6 +277,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
       state.sent = ok;
       if (ok) {
         watchNote(p, state);
+        closeThreadLeft();
         setView("chat");
       }
       else state.sendError = "The request was not sent. Open Chat to check the connection and try again.";
@@ -291,7 +293,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
         h("h2", {}, showAsk ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),
         retry),
       showAsk ? ask : null,
-      value?.needs_instructions && state.sent ? button("View request in Chat", () => setView("chat"), "deploy-chat-link") : null,
+      value?.needs_instructions && state.sent ? button("View request in Chat", () => { closeThreadLeft(); setView("chat"); }, "deploy-chat-link") : null,
       state.sendError && value?.needs_instructions ? h("p", { role: "alert" }, state.sendError) : null,
       value?.needs_instructions ? writeNote(p, state, refresh) : null),
     sitePreview(p, value?.head_checks),

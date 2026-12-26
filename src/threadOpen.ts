@@ -3,6 +3,8 @@
 let open: { project: string; root: string; /** The reply to bring into view. */ show?: string } | null = null;
 
 export const openThread = (project: string) => (open?.project === project ? open : null);
+/** The open thread is another project's: its chat is off the page while `project`'s is shown. */
+export const threadElsewhere = (project: string) => !!open && open.project !== project;
 export function setThread(project: string, root: string, show?: string) {
   open = { project, root, show };
 }
@@ -10,6 +12,19 @@ export function dropThread(): boolean {
   const was = !!open;
   open = null;
   return was;
+}
+
+/** The open thread's chat is off the page: another view or screen is shown. */
+let left = false;
+export const setThreadLeft = (is: boolean) => { left = is; };
+/** What opens the chat for something in the channel (Help's greeting, a request just sent) calls this
+ *  before the chat is drawn: a thread left open there would cover it and take the message box. One
+ *  open on screen stays. Going back to the chat by itself, or to its message box, brings the thread
+ *  back, with the box in it. */
+export function closeThreadLeft() {
+  if (!left) return;
+  dropThread();
+  closeThreadList();
 }
 
 /** The project whose list of threads is shown in place of its channel. */
@@ -21,6 +36,10 @@ export function listThreads(project: string) {
 }
 export function closeThreadList() {
   listed = null;
+}
+/** Close the list unless a thread of its own project is open, whichever project is on screen. */
+export function closeThreadListAlone() {
+  if (open?.project !== listed) listed = null;
 }
 
 /** The thread each project's message box writes in: absent for the channel itself. What the box holds
@@ -72,6 +91,7 @@ export function markThreadRead(project: string, root: string, last: number) {
 }
 export function resetThreads() {
   open = null;
+  left = false;
   listed = null;
   places.clear();
   cache.clear();

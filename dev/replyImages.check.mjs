@@ -87,13 +87,10 @@ try {
       }
     });
     watch.observe(document.body, { childList: true, subtree: true });
-    Promise.all([import("/src/app.ts"), import("/src/threadOpen.ts")]).then(async ([{ setView, render }, { setThread }]) => {
+    import("/src/app.ts").then(async ({ setView }) => {
       setView("board");
       await new Promise((r) => setTimeout(r, 200));
       setView("chat");
-      // Leaving the chat closed its thread.
-      setThread("01SEEDLOCAL", "01VISUALASK");
-      render();
       setTimeout(() => { watch.disconnect(); done({ drawn, seen }); }, 1500);
     });
   }));

@@ -169,10 +169,16 @@ it("a reply after the cursor shows under your threads, opens in its chat, and Ma
   let el = inboxView();
   expect(sections(el)["New in your threads"]).toHaveLength(1);
   expect([inboxBadge(), inboxUnreadCount()]).toEqual([2, 2]);
+  const { openThread, setThread, setThreadLeft } = await import("../threadOpen");
+  setThread("p", "s1");
+  setThreadLeft(true);
+  // Going there draws the chat, and the thread with it.
+  app.setMode.mockImplementationOnce(() => setThreadLeft(false));
   el.querySelector<HTMLButtonElement>("section[aria-label='New in your threads'] .inbox-item")!.click();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   expect(app.select).toHaveBeenCalledWith("p");
   expect(showInChat).toHaveBeenCalledWith("p", "s1");
+  expect(openThread("p")).toBeFalsy();
   el = inboxView();
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
   expect(sections(inboxView())["New in your threads"]).toBeUndefined();

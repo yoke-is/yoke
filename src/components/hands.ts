@@ -14,6 +14,7 @@ import { leaveInboxFor } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { KEEP_SHOWN, ONLY_YOU_TITLE, needsDisclosure } from "./needsDisclosure";
 import { roleIn } from "../role";
+import { closeThreadLeft } from "../threadOpen";
 
 export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean; settled?: string | null }
 interface Snapshot { items: HandsItem[]; problem?: string | null }
@@ -124,7 +125,7 @@ export function handsIn(project: string, priority: (task: string | null) => Prio
   void refreshHands();
   const rows = byPriority(pending().filter(i => i.project === project), i => priority(taskOf(i))).map(item => handsRow(item, priority(taskOf(item))));
   const p = state.projects.find(x => x.id === project);
-  const live = p && listsPrompts(p.id) ? [h("div", { class: "hands-live" }, ...promptCards(p, () => setView("chat")))] : [];
+  const live = p && listsPrompts(p.id) ? [h("div", { class: "hands-live" }, ...promptCards(p, () => { closeThreadLeft(); setView("chat"); }))] : [];
   return [...(rows.length ? [h("ul", { class: "hands-list" }, ...rows)] : []), ...(error ? [h("p", { class: "notice", role: "status" }, error)] : []), ...live];
 }
 
@@ -142,7 +143,7 @@ export function handsSection(keep: (project: string, task: string | null) => boo
     return i.active && keep(i.project, task) && (i.done || !task || !elsewhere(i.project, task));
   });
   const rows = byPriority(active, i => priority(i.project, taskOf(i))).sort((a, b) => Number(a.done) - Number(b.done)).map(item => handsRow(item, priority(item.project, taskOf(item))));
-  const live = state.projects.flatMap(p => listsPrompts(p.id) && keepLive(p.id) ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
+  const live = state.projects.flatMap(p => listsPrompts(p.id) && keepLive(p.id) ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...promptCards(p, () => { closeThreadLeft(); goTo(p.id); setView("chat"); }))] : []);
   // Left out of the Inbox while there is nothing in it to show, the filter's hidden items included.
   if (!rows.length && !live.length && !error) return null;
   // The count is what the filter shows.

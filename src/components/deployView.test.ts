@@ -12,6 +12,7 @@ import { sendMessage, threadTurns } from "../chat";
 import type { Turn } from "../thread";
 import { sitePreview } from "./sitePreview";
 import type { Project } from "../logic";
+import { openThread, setThread, setThreadLeft } from "../threadOpen";
 const project = { id: "search", name: "Search" } as Project;
 afterEach(() => vi.clearAllMocks());
 it("keeps deployment candidates and errors separate from any live claim", () => {
@@ -49,17 +50,23 @@ it("asks the project's Concierge once and switches to Chat only after sending su
  const state = {loading:false,sending:false,sent:false,value:{repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true}};
  const view = discoveryView(project,state,vi.fn());
  const ask = view.querySelector<HTMLButtonElement>(".deploy-document")!;
+ // A thread left open doesn't cover the request, just sent or gone back to.
+ const leave = () => { setThread("search", "m1"); setThreadLeft(true); };
+ leave();
  ask.click(); ask.click();
  expect(sendMessage).toHaveBeenCalledTimes(1);
  expect(sendMessage).toHaveBeenCalledWith(project, expect.stringContaining(".yoke/deploy.md"));
  expect(setView).not.toHaveBeenCalled();
  resolve(true); await vi.waitFor(()=>expect(setView).toHaveBeenCalledWith("chat"));
+ expect(openThread("search")).toBeFalsy();
  expect(state.sent).toBe(true);
  const sent = discoveryView(project, state, vi.fn());
  expect(sent.querySelector(".deploy-document")).toBeNull();
  const chat = sent.querySelector<HTMLButtonElement>(".deploy-chat-link")!;
  expect(chat.textContent).toBe("View request in Chat");
+ leave();
  chat.click();
+ expect(openThread("search")).toBeFalsy();
  expect(setView).toHaveBeenCalledTimes(2);
  expect(sendMessage).toHaveBeenCalledTimes(1);
 });

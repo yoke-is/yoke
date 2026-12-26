@@ -13,7 +13,7 @@ import { toast } from "./components/toast";
 import { callOwner, isGuestIn } from "./role";
 import { kitchenWorded } from "./kitchenWords";
 import { logLeftOut, plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
-import { closeThreadList, openThread } from "./threadOpen";
+import { closeThreadListAlone } from "./threadOpen";
 
 export interface KitchenInfo {
   id: string;
@@ -254,7 +254,7 @@ export function setView(view: View) {
   const build = [view, state.view].find((v) => v === "chat" || v === "board");
   if (build) localStorage.setItem("yoke.build", build);
   // Asking for the chat shows its channel; a thread opened from the list keeps the list behind it.
-  if (view === "chat" && !(state.selected && openThread(state.selected))) closeThreadList();
+  if (view === "chat") closeThreadListAlone();
   state.view = view;
   localStorage.setItem("yoke.view", view);
   render();

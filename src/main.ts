@@ -25,9 +25,9 @@ import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
-import { chatView, dropScrollers, threadsView, tickClocks } from "./components/chatView";
+import { chatView, dropScrollers, keepingPlace, leaveThreadsList, threadsView, tickClocks } from "./components/chatView";
 import { watchChannels } from "./components/channelsPanel";
-import { threadsListed } from "./threadOpen";
+import { threadElsewhere, threadsListed } from "./threadOpen";
 import { chatHidden } from "./components/readAloudSwitch";
 import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
@@ -36,7 +36,7 @@ import { readsSame, shows } from "./arrivalRedraw";
 import { chat, loadBots, noteDraw, startPolling, threadTurns, watchThreads } from "./chat";
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
-import { leaveThread, threadPanel } from "./components/threadPanel";
+import { leaveThread, noteThreadPlace, threadPanel } from "./components/threadPanel";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { leaveBoard, onBoardTask } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
@@ -234,6 +234,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const waiting = p && guest && (state.view === "board" || state.view === "library") ? waitingRoom(p, state.view) : null;
   let main: HTMLElement;
   const stays = mainStays(came);
+  if (p && threadElsewhere(p.id)) noteThreadPlace();
   if (stays) main = drawn!.main;
   else if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings, setLimitMovePaused));
@@ -266,7 +267,12 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
-  else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : chatView(p));
+  else if (threadsListed(p.id)) {
+    const list = main = threadsView(p);
+    // Off the page it reads as 0 wide, as the chat does.
+    markNarrowChat(list, (change) => { if (list.isConnected) change(); });
+  } else markNarrowChat(main = chatView(p), (change) => keepingPlace(p.id, change));
+  leaveThreadsList(main);
   if (!stays) withBuildBar(main, p);
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
   if (!stays && p && guestShutOut(p.id) && state.mode.kind === "view" && !main.classList.contains("chat")) {
