@@ -758,7 +758,7 @@ fn hire_in(
         }
         None => {
             args.extend(["--", name]);
-            crate::instructions::hire(b, &k, name, &args, &text)
+            crate::instructions::hire(b, &k, name, &args, &text, &|| Ok(()))
         }
     };
     if let Err(e) = started {

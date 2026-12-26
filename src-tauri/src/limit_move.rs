@@ -2637,14 +2637,15 @@ fn replace(
     let before = interrupted_tickets(&full, &m.cook, &[])?;
     let pending = pending_tickets(&full, &m.cook, &handed_over(b.store(), &m.project)?)?;
     let (folder, mut profile) = rehire_profile(&full, &m.cook, &p.folder);
-    // An agent on Yoke's own instructions keeps its text; one on a kitchen role has the role's.
-    if profile.role.is_none() {
-        let own = crate::instructions::get(b, p, &m.cook);
-        // A dropped connection to another Mac mustn't start the new agent on the default ones.
-        if own.is_err() && !p.is_local() {
-            return Err(failed("its own instructions couldn't be read"));
-        }
-        profile.instructions = own.ok().filter(|i| i.own).map(|i| i.text);
+    let own = crate::instructions::get(b, p, &m.cook);
+    // A dropped connection to another Mac mustn't start the new agent on other instructions.
+    if own.is_err() && !p.is_local() {
+        return Err(failed("its own instructions couldn't be read"));
+    }
+    // Its own text wins over its kitchen role's; the hire is sent one or the other.
+    if let Some(own) = own.ok().filter(|i| i.own) {
+        profile.instructions = Some(own.text);
+        profile.role = None;
     }
     let hands = LiveHands {
         b,
@@ -2741,8 +2742,15 @@ impl Hands for LiveHands<'_> {
             .unwrap_or_else(|e| e.into_inner())
             .insert((id.clone(), self.cook.to_string()), name.to_string());
         if !self.project.is_local() {
-            let problem =
-                remote::hire_there(b, self.project, name, &self.folder, self.to, &self.profile)?;
+            let problem = remote::hire_there(
+                b,
+                self.project,
+                name,
+                &self.folder,
+                self.to,
+                &self.profile,
+                self.stop,
+            )?;
             if problem.is_none() {
                 crate::owners::hired(store, id, name, self.owner.clone())?;
             }

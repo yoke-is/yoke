@@ -244,7 +244,8 @@ fn named_by_kitchen(st: &mut crate::bridge::KitchenStatus) {
 
 /// Start `name` in `folder` on `project`'s swarm on another Mac, on `to`, an account that swarm
 /// names in its own `kitchen.json` (none for that Mac's own login), with `profile`'s role, model,
-/// effort and instructions. Says why when the name is already someone's in the project.
+/// effort and instructions. Says why when the name is already someone's in the project. A Stop
+/// pressed while that Mac answers a question sends it no hire.
 pub(super) fn hire_there(
     b: &KitchenBridge,
     project: &Project,
@@ -252,7 +253,12 @@ pub(super) fn hire_there(
     folder: &str,
     to: &str,
     profile: &Profile,
+    stop: &crate::stop::Stop,
 ) -> Result<Option<String>> {
+    let may_hire = || match stop.is_stopped() {
+        true => Err(failed("Stop is on")),
+        false => Ok(()),
+    };
     let roster = b.status(project)?;
     if agents::name_taken(b.store(), project, &roster.agents, name)? {
         return Ok(Some(agents::name_taken_text(name)));
@@ -271,6 +277,7 @@ pub(super) fn hire_there(
     match &profile.role {
         Some(role) => {
             args.extend(["--role", role, "--", name]);
+            may_hire()?;
             b.kitchen_call(&k.host, &k.name, &args)?;
         }
         None => {
@@ -279,7 +286,7 @@ pub(super) fn hire_there(
                 Some(own) => own.clone(),
                 None => crate::instructions::default_text(b.store())?,
             };
-            crate::instructions::hire(b, &k, name, &args, &text)?;
+            crate::instructions::hire(b, &k, name, &args, &text, &may_hire)?;
         }
     }
     Ok(None)
@@ -828,15 +835,87 @@ mod tests {
     #[test]
     fn a_remote_agent_whose_own_instructions_cant_be_read_isnt_replaced_without_them() {
         let now = super::super::now_secs();
+        for role in ["_default", "eng"] {
+            let (rig, _) = remote_rig(true);
+            ready_after_hire_of(&rig, role);
+            fs::write(rig.dir.path().join("instructions-fail"), "").unwrap();
+            let stop = stop(&rig);
+            let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+            let e = super::super::move_next(&remote, now, "button").unwrap_err();
+            assert!(
+                e.to_string().contains("its own instructions"),
+                "{role}: {e}"
+            );
+            assert!(hires(&rig).is_empty(), "{role}");
+            assert!(rig.calls().iter().all(|c| c[0] != "clock-out"), "{role}");
+        }
+    }
+
+    #[test]
+    fn a_remote_agent_with_a_role_and_its_own_instructions_keeps_its_own() {
         let (rig, _) = remote_rig(true);
-        ready_after_hire_of(&rig, "_default");
-        fs::write(rig.dir.path().join("instructions-fail"), "").unwrap();
-        let stop = stop(&rig);
-        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
-        let e = super::super::move_next(&remote, now, "button").unwrap_err();
-        assert!(e.to_string().contains("its own instructions"), "{e}");
-        assert!(hires(&rig).is_empty());
-        assert!(rig.calls().iter().all(|c| c[0] != "clock-out"));
+        ready_after_hire_of(&rig, "eng");
+        let own = r#"{"name":"eng1","role":"eng","instructions":"Only docs.\n"}"#;
+        fs::write(rig.dir.path().join("instructions.json"), own).unwrap();
+        moved(next(&rig, "button"));
+        let hire = &hires(&rig)[0];
+        assert!(hire.iter().any(|a| a == "--instructions"), "{hire:?}");
+        assert!(hire.iter().all(|a| a != "--role"), "{hire:?}");
+        let sent = fs::read_to_string(rig.dir.path().join("instructions.seen")).unwrap();
+        assert_eq!(sent, "Only docs.\n");
+    }
+
+    /// Presses Stop while that Mac is still answering the call `arm` handles, and returns the
+    /// hires it was sent and what [`hire_there`] said.
+    fn stopped_during(arm: &str, role: Option<&str>) -> (Vec<Vec<String>>, String) {
+        let (rig, p) = remote_rig(true);
+        let d = rig.dir.path();
+        let wait = format!(
+            ": > {0}/asked; while [ ! -e {0}/go ]; do sleep 0.02; done",
+            d.to_str().unwrap()
+        );
+        rig.kitchen_cases(&arm.replace("WAIT", &wait));
+        let stop = std::sync::Arc::new(stop(&rig));
+        let profile = Profile {
+            role: role.map(str::to_string),
+            ..Profile::default()
+        };
+        let said = std::thread::scope(|s| {
+            let hiring = s.spawn(|| {
+                hire_there(
+                    &rig.bridge,
+                    &p,
+                    "eng1-moved",
+                    &p.folder,
+                    "spare",
+                    &profile,
+                    &stop,
+                )
+            });
+            let until = Instant::now() + Duration::from_secs(10);
+            while !d.join("asked").exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            stop.stop("test");
+            fs::write(d.join("go"), "").unwrap();
+            hiring.join().unwrap()
+        });
+        (hires(&rig), said.unwrap_err().to_string())
+    }
+
+    #[test]
+    fn a_stop_pressed_while_that_mac_answers_sends_it_no_hire() {
+        for role in [Some("eng"), None] {
+            let (hires, said) = stopped_during("  status) WAIT; exit 99 ;;", role);
+            assert!(hires.is_empty(), "{hires:?}");
+            assert!(said.contains("Stop is on"), "{said}");
+        }
+        // An older Kitchen refuses the first command and would be sent a second.
+        let refuses =
+            "  hire) WAIT; echo \"unexpected argument '--instructions' found\" >&2; exit 2 ;;";
+        let (hires, said) = stopped_during(refuses, None);
+        assert_eq!(hires.len(), 1, "{hires:?}");
+        assert!(said.contains("Stop is on"), "{said}");
     }
 
     #[test]
@@ -850,6 +929,7 @@ mod tests {
             &p.folder,
             "spare",
             &Profile::default(),
+            &stop(&rig),
         );
         assert!(said.unwrap().unwrap().contains("already used"));
         assert!(hires(&rig).is_empty());
