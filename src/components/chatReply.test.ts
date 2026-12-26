@@ -51,3 +51,24 @@ it("falls back to the quote's words when the quoted image can't be shown", () =>
     expect([shown.querySelector(".reply-quote-media"), shown.querySelector(".reply-quote-text")?.textContent?.startsWith("[Image")]).toEqual([null, true]);
   }
 });
+it("says a quoted message was deleted in place of its words or picture", () => {
+  const answered: ChatEvent[] = [...pictures, { type: "reply", id: "original", at: 3, file: "r1.md", seq: 0, is_final: true, text: "The answer" }, { type: "posted", id: "news", at: 4, file: "news.md", text: "The news" }];
+  const quotes: [string, string][] = [
+    [encodeReply({ id: "original", source: "message|original", from: "Host", text: "The original question" }), "original"],
+    [encodeReply({ id: "original", source: "reply|original|r1.md", from: "AD", text: "The answer" }), "original/r1.md"],
+    [encodeReply({ id: "news", source: "posted|news", from: "Concierge", text: "The news" }), "news"],
+    [imageQuote(1, "Option A"), "looks"],
+  ];
+  for (const [context, id] of quotes) {
+    const drawn = (events: ChatEvent[]) => quotedContext(context, { project: "p", events: () => events, choose: vi.fn(), show: vi.fn() });
+    expect(drawn(answered).textContent).not.toContain("deleted");
+    const quote = drawn([...answered, { type: "cancelled", id, at: 9, deleted: true }]);
+    expect(quote.querySelector(".reply-quote-text")?.textContent).toBe("This message was deleted.");
+    expect([quote.querySelector("img"), quote.querySelector<HTMLButtonElement>(".msg-pill")!.disabled]).toEqual([null, true]);
+    expect(quote.textContent).not.toMatch(/The original question|The answer|The news|Option A|unavailable/);
+  }
+  // Deleting an answer leaves a quote of the message it answered, and a cancel deletes nothing.
+  const thread = (last: ChatEvent) => ({ project: "p", events: () => [...answered, last], choose: vi.fn(), show: vi.fn() });
+  expect(quotedContext(quotes[0][0], thread({ type: "cancelled", id: "original/r1.md", at: 9, deleted: true })).textContent).toContain("The original question");
+  expect(quotedContext(quotes[0][0], thread({ type: "cancelled", id: "original", at: 9 })).textContent).toContain("The original question");
+});

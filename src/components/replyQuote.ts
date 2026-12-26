@@ -24,3 +24,14 @@ export function replyQuote(ref: ReplyReference, show: (() => void) | null, remov
   const media: HTMLElement = h("div", { class: "reply-quote-media" }, messageImage(image.src, image.alt, project, undefined, ref.image, () => media.replaceWith(text)));
   return h("blockquote", { class: "reply-quote", "data-reply-source": ref.source }, header, media);
 }
+
+/** A quote of a message deleted since: whose it was, and that it is gone. */
+export function deletedQuote(ref: ReplyReference): HTMLElement {
+  const pill = messagePill(ref.id, () => {});
+  pill.disabled = true;
+  pill.title = "The original message was deleted";
+  pill.setAttribute("aria-label", pill.title);
+  return h("blockquote", { class: "reply-quote", "data-reply-source": ref.source },
+    h("div", { class: "reply-quote-head ref-chip" }, h("span", {}, "RE: "), pill, h("span", { class: "reply-quote-from" }, ref.from)),
+    h("div", { class: "reply-quote-text" }, "This message was deleted."));
+}
