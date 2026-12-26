@@ -3,6 +3,7 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import shutil
 import socket
 import signal
 import subprocess
@@ -280,7 +281,7 @@ server.serve_forever()
         self.assertEqual(self.run_check('import os,urllib.request; urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html","/"),timeout=2).read()'), 0)
         self.assert_server_gone()
 
-    def start_wrapper(self, code):
+    def start_wrapper(self, code, *flags):
         """Run check-ui.py itself, with a `node` that starts the stand-in server in place of Vite."""
         vite = self.repo / "node_modules/vite/bin/vite.js"
         vite.parent.mkdir(parents=True)
@@ -293,7 +294,7 @@ server.serve_forever()
         node.chmod(0o755)
         # Its own temporary root, so other runs' folders can't hide a leftover.
         (self.repo / "temp").mkdir()
-        return subprocess.Popen([sys.executable, "-B", str(Path(ui.__file__)), "--repo", str(self.repo), "--timeout", "5", "--",
+        return subprocess.Popen([sys.executable, "-B", str(Path(ui.__file__)), "--repo", str(self.repo), "--timeout", "5", *flags, "--",
                                  sys.executable, "-c", code],
                                 env={**os.environ, "TMPDIR": str(self.repo / "temp"),
                                      "PATH": str(binary) + os.pathsep + os.environ["PATH"]},
@@ -369,6 +370,35 @@ server.serve_forever()
         self.assertEqual((logs / "check.log").read_text(), "what went wrong\n")
         self.assertIn(f"Full output of this run: {logs / 'check.log'} ", out.decode())
         self.assertNotIn("Removed", out.decode())
+
+    def test_base_keeps_the_logs_when_only_the_base_failed(self):
+        self.base_repo()
+        for before, kept in ((3, ["after-vite.log", "after.log", "before-vite.log", "before.log"]), (0, [])):
+            with self.subTest(before=before):
+                shutil.rmtree(self.repo / "node_modules", ignore_errors=True)
+                shutil.rmtree(self.repo / "bin", ignore_errors=True)
+                shutil.rmtree(self.repo / "temp", ignore_errors=True)
+                wrapper = self.start_wrapper(f'import os; raise SystemExit({before} if os.environ["SHOT_TAG"] == "before" else 0)', "--base", "HEAD")
+                out, error = wrapper.communicate(timeout=30)
+                self.assertEqual(wrapper.returncode, 0, error)
+                self.assertEqual(sorted(p.name for p in (self.repo / "temp").glob("check-ui-logs-*/*")), kept, out)
+
+    def test_a_stopped_run_whose_reader_is_gone_still_removes_its_logs(self):
+        wrapper = self.start_wrapper('from pathlib import Path; import time; Path("ready").touch(); time.sleep(10)')
+        try:
+            deadline = time.monotonic() + 5
+            while not (self.repo / "ready").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue((self.repo / "ready").exists())
+            wrapper.stdout.close()
+            wrapper.stderr.close()
+            wrapper.send_signal(signal.SIGHUP)
+            wrapper.wait(timeout=10)
+            self.assertEqual(list((self.repo / "temp").iterdir()), [])
+        finally:
+            if wrapper.poll() is None:
+                wrapper.kill()
+                wrapper.wait(timeout=3)
 
     def test_a_run_that_wrote_no_logs_leaves_no_empty_folder(self):
         with patch.object(ui.tempfile, "tempdir", str(self.repo)), patch.object(ui, "node_too_old", return_value=None), \

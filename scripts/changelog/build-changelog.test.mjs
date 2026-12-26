@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitFixtureEnv } from "../git-fixture-env";
 import { mkdtempSync } from "../temp-folder";
-import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, onlyShas, partition, prompt, readCommits, MODEL, sync, SYSTEM } from "./build-changelog.mjs";
+import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, onlyShas, partition, prompt, readCommits, runInEmptyFolder, MODEL, sync, SYSTEM } from "./build-changelog.mjs";
 
 const c = (o = {}) => ({ sha: "a".repeat(40), date: "2026-12-12T10:40:00-08:00", subject: "Board: drag cards (#42)", body: "", pr: 42, files: ["src/board.ts"], ...o });
 
@@ -274,6 +274,11 @@ process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ 
       else await expect(call).rejects.toThrow(mode === "fail" ? "claude: exit 1" : "ENOENT");
       expect(readdirSync(temp), mode).toEqual([]);
     }
+  });
+  it("says a call got no answer in time, also when the command then exits as if all were well", async () => {
+    const stays = 'process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000);';
+    const { status, error } = await runInEmptyFolder(process.execPath, ["-e", stays], { input: "", env: process.env, timeout: 1500 });
+    expect({ status, said: error.message }).toEqual({ status: null, said: "no answer after 1.5 s" });
   });
   it("removes it when the run is stopped during a call", async () => {
     const { bin, temp } = alone();

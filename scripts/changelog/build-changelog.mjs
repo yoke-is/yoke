@@ -157,19 +157,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Runs a command in an empty folder of its own, which goes when the command ends or this process exits.
 // `error` is only for a command that didn't run to its end; one that did has its exit status.
-function runInEmptyFolder(bin, args, { input, env, timeout = 300_000 }) {
+export function runInEmptyFolder(bin, args, { input, env, timeout = 300_000 }) {
   const cwd = mkdtempSync(join(tmpdir(), "changelog-curator-"));
   return new Promise((resolve) => {
-    let child;
+    let child, late = false;
     const clear = () => { child?.kill(); rmSync(cwd, { recursive: true, force: true }); };
     process.once("exit", clear);
-    child = execFile(bin, args, { cwd, env, encoding: "utf8", timeout, maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
+    child = execFile(bin, args, { cwd, env, encoding: "utf8", maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
+      clearTimeout(timer);
       process.off("exit", clear);
       clear();
-      const ran = !err || typeof err.code === "number";
-      const error = ran ? null : typeof err.code === "string" ? err : new Error(err.killed ? `no answer after ${timeout / 1000} s` : `ended by ${err.signal}`);
+      const ran = !late && (!err || typeof err.code === "number");
+      const error = ran ? null : late ? new Error(`no answer after ${timeout / 1000} s`) : typeof err.code === "string" ? err : new Error(`ended by ${err.signal}`);
       resolve({ status: ran ? err?.code ?? 0 : null, error, stdout, stderr });
     });
+    // Its own timer: told to stop, a command can still exit with a status, even 0, which hides that it was late.
+    const timer = setTimeout(() => { late = true; child.kill(); }, timeout);
     // A command that ends before it has read its input breaks the pipe; its own exit says why.
     child.stdin.on("error", () => {});
     child.stdin.end(input);

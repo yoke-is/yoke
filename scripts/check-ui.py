@@ -246,11 +246,19 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
             log.close()
         if kept:
             kept.close()
-            print(f"Full output of this run: {kept.name} (dev server: {log.name})", flush=True)
+            # The reader may be gone, as when a terminal closes; that mustn't replace why the run ended.
+            with contextlib.suppress(OSError, ValueError):
+                print(f"Full output of this run: {kept.name} (dev server: {log.name})", flush=True)
 
 
 def compare(repo, command, base, **options):
-    """Run the check on this checkout (SHOT_TAG=after), then on `base`'s files (SHOT_TAG=before).
+    return compare_both(repo, command, base, **options)[0]
+
+
+def compare_both(repo, command, base, **options):
+    """compare(), and whether either run failed: (exit status, failed).
+
+    Run the check on this checkout (SHOT_TAG=after), then on `base`'s files (SHOT_TAG=before).
 
     The check script still runs from this checkout; only the page Vite serves comes from `base`,
     exported to a temporary folder that shares this checkout's node_modules. The after run's
@@ -259,7 +267,7 @@ def compare(repo, command, base, **options):
                            capture_output=True, text=True)
     if found.returncode != 0:
         print(f"--base {base}: not a commit in {repo}", file=sys.stderr)
-        return 1
+        return 1, True
     if "SHOT_TAG" in os.environ:
         print(f"SHOT_TAG={os.environ['SHOT_TAG']} from your shell is ignored: --base names the runs after and before.",
               file=sys.stderr, flush=True)
@@ -279,7 +287,7 @@ def compare(repo, command, base, **options):
         archive.stdout.close()
         if archive.wait() != 0 or untar.returncode != 0:
             print(f"--base {base}: couldn't export its files", file=sys.stderr)
-            return 1
+            return 1, True
         if (repo / "node_modules").exists():
             os.symlink(repo / "node_modules", Path(folder) / "node_modules")
         print(f"Before ({base}):", flush=True)
@@ -289,13 +297,13 @@ def compare(repo, command, base, **options):
     missing = [side for side, started in (("this checkout", after_started), (base, before_started)) if not started]
     if missing:
         print(f"Vite didn't start on {' or '.join(missing)}, so nothing was compared", flush=True)
-        return after or 1
+        return after or 1, True
     print(f"Check exited {after} on this checkout and {before} on {base}", flush=True)
     if before == 0:
         # One that skips its asserts under SHOT_TAG=before exits 0 whatever the base does.
         print("A check that skips its asserts when SHOT_TAG=before also exits 0 there, "
               "so read its before shots rather than that status.", flush=True)
-    return after
+    return after, after != 0 or before != 0
 
 
 def main():
@@ -337,25 +345,27 @@ def main():
         # Taken before any deadline starts, so waiting for a slot can't time a check out.
         with slot(f"check-ui {args.repo.resolve()}"):
             if args.base:
-                result = compare(args.repo.resolve(), command, args.base, timeout=args.timeout,
-                                 startup_timeout=args.startup_timeout, log_dir=log_dir)
+                result, failed = compare_both(args.repo.resolve(), command, args.base, timeout=args.timeout,
+                                              startup_timeout=args.startup_timeout, log_dir=log_dir)
             else:
                 result = check(args.repo.resolve(), command, args.timeout, args.startup_timeout, log_dir=log_dir)
-        failed = result != 0
+                failed = result != 0
         return result
     except Exception:
         failed = True
         raise
     finally:
-        # The logs are there to read a failure after it scrolled by, so only a failed run's stay.
+        # The logs are there to read a failure after it scrolled by, so only a failed run's stay. With
+        # --base, one that fails on the base counts too: which assert went red there is the point.
         for signum in previous:
             signal.signal(signum, signal.SIG_IGN)
         wrote = own_logs is not None and own_logs.is_dir() and any(own_logs.iterdir())
         if own_logs and not (failed and wrote):
+            shutil.rmtree(own_logs, ignore_errors=True)
             if wrote:
                 why = "it was stopped" if failed is None else "the check passed"
-                print(f"Removed this run's logs, as {why}; --log-dir DIR keeps them.", flush=True)
-            shutil.rmtree(own_logs, ignore_errors=True)
+                with contextlib.suppress(OSError, ValueError):
+                    print(f"Removed this run's logs, as {why}; --log-dir DIR keeps them.", flush=True)
         for signum, handler in previous.items():
             signal.signal(signum, handler)
 
