@@ -14,9 +14,10 @@ const LONG = 'quarterly planning and budget';
 /** For some people and some agents only, so its pill says both and is wider than most. */
 const PRIVATE = 'quarterly numbers';
 
-/** Turn the wheel over the channels on one line until `target` is in view, then press its middle.
+/** Turn the wheel `by` this much over the channels on one line until `target` is in view, then press
+ *  its middle.
  *  Setting `scrollLeft` instead brings up no scrollbar, which in WebKit would lie over the line. */
-async function scrollAndPress(page, target, name) {
+async function scrollAndPress(page, target, by, name) {
   const at = () => target.evaluate((el) => {
     const r = el.getBoundingClientRect(), line = el.closest('.channels').getBoundingClientRect();
     const dead = Array.from({ length: Math.floor(r.height) }, (_, i) => r.top + i + 0.5).filter((y) => !el.contains(document.elementFromPoint(r.left + r.width / 2, y))).length;
@@ -26,7 +27,7 @@ async function scrollAndPress(page, target, name) {
   const line = await page.locator('.channels').boundingBox();
   await page.mouse.move(line.x + line.width / 2, line.y + line.height / 2);
   for (let i = 0; i < 80 && !(await at()).seen; i++) {
-    await page.mouse.wheel(60, 0);
+    await page.mouse.wheel(...by);
     await page.waitForTimeout(40);
   }
   const now = await at();
@@ -139,12 +140,13 @@ async function run(engine, width) {
       assert.ok(line.words < 2, `${name}: ${how}, a note is one line (${line.words} times its letters' size)`);
     }
 
-    if (width < 1000) {
+    // By trackpad, and by a mouse whose wheel turns only up and down.
+    for (const by of width < 1000 ? [[60, 0], [0, 60]] : []) {
       await page.evaluate(() => {
         document.querySelector('main.chat > .composer-wrap').after(Object.assign(document.createElement('div'), { className: 'term-drawer' }));
         document.querySelector('.channels').scrollLeft = 0;
       });
-      const dead = await scrollAndPress(page, panel.locator('.channel-settings'), `${name}: the gear`);
+      const dead = await scrollAndPress(page, panel.locator('.channel-settings'), by, `${name}: the gear, by ${by}`);
       assert.equal(dead, 0, `${name}: after a scroll, the whole gear can be pressed (${dead}px can't)`);
       await page.locator('.channel-settings-panel').waitFor({ timeout: 3000 });
       await page.keyboard.press('Escape');
@@ -201,8 +203,8 @@ async function invited(engine) {
     assert.ok(line.wide > 220 && line.over <= 0, `${name}: a wide row ends before the next (${JSON.stringify(line)})`);
     // Not sketching: the line scrolls in a narrower window.
     const last = page.locator('.channels li').last().locator('.channel-row');
-    const pressLast = async (how) => {
-      const dead = await scrollAndPress(page, last, `${name}: ${how}, the last channel`);
+    const pressLast = async (how, by) => {
+      const dead = await scrollAndPress(page, last, by, `${name}: ${how}, the last channel`);
       assert.equal(dead, 0, `${name}: ${how}, after a scroll the whole channel can be pressed (${dead}px can't)`);
       await page.locator('.channels li:last-child .channel-row.current').waitFor({ timeout: 3000 });
     };
@@ -210,7 +212,7 @@ async function invited(engine) {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.setViewportSize({ width: 320, height: 760 });
     await last.waitFor();
-    await pressLast('not sketching');
+    await pressLast('not sketching', [0, 60]);
     await page.setViewportSize({ width: 420, height: 760 });
     await page.locator('.channels .channel-row').first().click();
     await page.evaluate(() => { document.querySelector('.channels').scrollLeft = 0; });
@@ -220,7 +222,7 @@ async function invited(engine) {
       new MutationObserver(sketch).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
       sketch();
     });
-    await pressLast('sketching');
+    await pressLast('sketching', [60, 0]);
     console.log(`${name}: a wide row keeps clear of the next, and a channel can be pressed after a scroll`);
   } finally {
     await browser.close();
