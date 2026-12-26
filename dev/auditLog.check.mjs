@@ -44,7 +44,9 @@ try {
     assert.match(rows[1], /Denied by DROdio/);
     assert.match(rows[2], /Waiting for approval#Generalmsg-1MOCKM3Show/);
     assert.match(rows[3], /Approved by DROdio/);
-    assert.match(rows[4], /By Megan · Agent dragon \(DROdio's agent\) · Accountable: DROdio/);
+    assert.match(rows[4], /By Megan · Rdragon \(DROdio's agent\) · ADROdio/);
+    const letters = await dialog.locator('.audit-row').evaluateAll((els) => els.map((el) => [...el.querySelectorAll('.audit-who .arci')].map((x) => x.textContent).join('')));
+    assert.deepEqual(letters, Array(6).fill('RA'), 'each entry marks its agent and its Accountable person');
     assert.match(rows[4], /Waiting for approval#Generalmsg-1MOCKM2Show/);
     assert.match(rows[5], /No approval needed/);
     const alert = await dialog.locator('[role="alert"]').count();
