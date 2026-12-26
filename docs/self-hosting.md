@@ -1,7 +1,8 @@
 # Run your own Yoke server
 
-Yoke's server is open source, like the app. yoke.is runs it for you, paid for with credits. You can also
-run it yourself, on a machine you control, with no Cloudflare account. This page covers how.
+Yoke's server is open source, like the app. yoke.is runs it for you. Sharing projects
+there is free; credits pay for AI features and site previews. You can also run it yourself, on a machine
+you control, with no Cloudflare account. This page covers how.
 
 You don't need any server to use Yoke alone. Local projects, your own agents, the Board and chat all run
 on your Mac. A server is for sharing a project with other people and for signing in.

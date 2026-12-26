@@ -4,6 +4,7 @@ import { type Put, type Read, TRANSFER_TABLES, transferExpiry, transferPut, tran
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { AUTH_TIMEOUT_MS, cleanName } from "./room";
 import { jsonWithin } from "./body";
+import { type FairUseLimit, type FairUseLimits } from "./fairUse";
 import { VIDEO_OPS, VIDEO_QUOTA, VIDEOS_MAX, type VideoOp } from "./videoLinks";
 
 /** Unacked mail waits this long for its Mac, then the sender is told it expired. */
@@ -85,6 +86,8 @@ export class Directory extends DurableObject<MailEnv> {
       CREATE TABLE IF NOT EXISTS video_ops (op TEXT PRIMARY KEY, day TEXT NOT NULL, n INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS listed (room TEXT PRIMARY KEY, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS left_rooms (room TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS room_use (room TEXT PRIMARY KEY, month TEXT NOT NULL, ms INTEGER NOT NULL, bytes INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS fair_use_notes (over TEXT PRIMARY KEY, month TEXT NOT NULL);
     `);
     this.sql.exec(LINK_TABLE);
     // An early room didn't know its id, so its notes lead nowhere.
@@ -206,6 +209,8 @@ export class Directory extends DurableObject<MailEnv> {
   async tryMarkDeleted(): Promise<boolean> {
     if (this.sql.exec("SELECT 1 FROM listed UNION ALL SELECT 1 FROM left_rooms LIMIT 1").toArray().length) return false;
     await this.ctx.storage.put("account_deleted", true);
+    this.sql.exec("DELETE FROM room_use");
+    this.sql.exec("DELETE FROM fair_use_notes");
     return true;
   }
 
@@ -221,6 +226,32 @@ export class Directory extends DurableObject<MailEnv> {
 
   async releaseRoom(room: string): Promise<void> {
     this.sql.exec("DELETE FROM rooms WHERE id = ?", room);
+    // What it held is gone; the hours it was awake this month still count.
+    this.sql.exec("UPDATE room_use SET bytes = 0 WHERE room = ?", room);
+  }
+
+  /** Takes one room's awake time in `month` so far and the bytes it holds, and answers what all of
+   *  this person's rooms come to, with each limit they are now past that this month has no note for:
+   *  one note a month per limit. Those count as noted from here, so two rooms asking at once can't both send one. */
+  async roomUse(room: string, month: string, ms: number, bytes: number, limits: FairUseLimits): Promise<{ over: FairUseLimit[]; ms: number; bytes: number }> {
+    if (await this.accountDeleted() || !this.sql.exec("SELECT 1 FROM rooms WHERE id = ?", room).toArray().length) return { over: [], ms: 0, bytes: 0 };
+    this.sql.exec("DELETE FROM room_use WHERE month < ? AND bytes = 0", month);
+    this.sql.exec("INSERT INTO room_use (room, month, ms, bytes) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (room) DO UPDATE SET month = ?2, ms = ?3, bytes = ?4", room, month, ms, bytes);
+    // A room that slept all month still holds what it did.
+    const used = this.sql.exec<{ ms: number; bytes: number }>(
+      `SELECT coalesce(sum(CASE WHEN month = ? THEN ms END), 0) AS ms,
+         coalesce(sum(bytes), 0) + (SELECT coalesce(sum(bytes), 0) FROM videos) AS bytes FROM room_use`, month,
+    ).one();
+    const past: Record<FairUseLimit, boolean> = { hours: used.ms > limits.hours * 3_600_000, storage: used.bytes > limits.bytes };
+    const over = (["hours", "storage"] as const).filter((l) => past[l] && this.sql.exec(
+      "INSERT INTO fair_use_notes (over, month) VALUES (?1, ?2) ON CONFLICT (over) DO UPDATE SET month = ?2 WHERE month <> ?2", l, month,
+    ).rowsWritten > 0);
+    return { over, ...used };
+  }
+
+  /** The note about `over` certainly wasn't sent, so a later report tries again. */
+  async fairUseUnsent(over: FairUseLimit[]): Promise<void> {
+    for (const l of over) this.sql.exec("DELETE FROM fair_use_notes WHERE over = ?", l);
   }
 
   /** Counts a video link of this person's against what they may have hosted, in all their rooms.

@@ -30,6 +30,7 @@ import {
   underLimits,
   type InviteEmailEnv,
 } from "./inviteEmail";
+import { REPORT_MS, countAwake, fairUseLimits, fairUseMail, type Awake, type FairUseEnv, type FairUseLimits } from "./fairUse";
 
 const LIBRARY_REPLY = "library-reply";
 /** One person's sealed message to one other admitted person in the project, the host included. */
@@ -220,7 +221,7 @@ interface Attachment {
   log?: "behind" | "live";
 }
 
-interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
+interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv, FairUseEnv {
   AUTH_TIMEOUT_MS?: string;
   NODES?: DurableObjectNamespace<NodeHub>;
   DEPLOY_LOGIN_ORIGIN?: string;
@@ -320,6 +321,8 @@ export class Room extends DurableObject<RoomEnv> {
   private seq: number;
   /** The room's tables are known to exist: only destroy() removes them. */
   private made = false;
+  /** Until when this room's awake time is counted already (`countAwake`). */
+  private awakeUntil = 0;
   private projectLog?: ProjectLog;
   /** Clerk's answers about people on the team who aren't in the project, for MEMBER_TTL_MS. Never stored:
    *  nothing would delete them. Oldest first. */
@@ -497,6 +500,46 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", k, v);
   }
 
+  /** Counts that this project is awake now and, once an hour while it is in use, tells its owner's
+   *  Directory. It refuses nothing, and a failure here never reaches what woke the room. */
+  private countAwake() {
+    const failed = (e: unknown) => console.error(`fair use: ${e instanceof Error ? e.name : "error"}`);
+    try {
+      const now = Date.now();
+      // Kept in memory too, so most events read nothing.
+      if (now < this.awakeUntil) return;
+      const limits = fairUseLimits(this.env);
+      // A deleted account's room counts for no one.
+      if (!limits || this.meta("kind") !== "project" || this.meta("shares_closed")) return;
+      const kept = this.meta("awake");
+      const had: Awake | null = kept ? JSON.parse(kept) : null;
+      const next = countAwake(had, now);
+      this.awakeUntil = (next ?? had!).until;
+      if (!next) return;
+      const tell = now - next.told >= REPORT_MS;
+      if (tell) next.told = now;
+      this.setMeta("awake", JSON.stringify(next));
+      if (tell) this.ctx.waitUntil(this.tellUse(next, limits).catch(failed));
+    } catch (e) {
+      failed(e);
+    }
+  }
+
+  private async tellUse(awake: Awake, limits: FairUseLimits): Promise<void> {
+    const owner = this.meta("owner")!;
+    // An early room doesn't know its id, so its owner's list can't name it.
+    const room = this.meta("room");
+    if (!room) return;
+    const to = this.sql.exec<{ email: string }>("SELECT email FROM people WHERE id = ?", owner).toArray()[0]?.email;
+    const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner));
+    const { over, ...used } = await directory.roomUse(room, awake.month, awake.ms, this.sql.databaseSize, limits);
+    if (!over.length) return;
+    const sent = to && isEmail(to) ? await sendInviteEmail(this.env, { to, ...fairUseMail(over, used, limits) }) : null;
+    // One that may have arrived counts as sent: better no note this month than the same one twice. An
+    // idempotency key wouldn't do: Resend keeps one a day, and the next try's figures differ.
+    if (!sent?.ok && !sent?.unsure) await directory.fairUseUnsent(over);
+  }
+
   /** Called once by the Worker when it creates the room for `owner`, a member of `org`. False if the room already exists. */
   async init(org: string, owner: string, person: Person, kind: RoomKind, room: string, projectGuests = false): Promise<boolean> {
     if (this.meta("owner") || (projectGuests && kind !== "project")) return false;
@@ -670,7 +713,7 @@ export class Room extends DurableObject<RoomEnv> {
       // gone no one could delete them. Nothing makes it again: every project route refuses from here.
       eraseLog(this.sql);
       // Its name, which the creator's app keeps here for a project still on a Mac too.
-      this.sql.exec("DELETE FROM meta WHERE k = 'name'");
+      this.sql.exec("DELETE FROM meta WHERE k IN ('name', 'awake')");
     });
     this.projectLog = undefined;
     for (const ws of this.ctx.getWebSockets()) {
@@ -1209,6 +1252,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   async fetch(request: Request): Promise<Response> {
+    this.countAwake();
     const { pathname } = new URL(request.url);
     this.keepId(request.headers.get("x-yoke-room"));
     const streamPath = /^\/streams\/([0-9a-f]{32})$/.exec(pathname);
@@ -2600,6 +2644,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Closes sockets that never authenticated, whose token expired, or whose person left the org. */
   async alarm(): Promise<void> {
+    this.countAwake();
     const now = Date.now();
     const ranOut = this.exists() ? this.prune(now) : [];
     this.openLog()?.expire(now);
@@ -2674,6 +2719,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    this.countAwake();
     // Not readyState: a client's own close leaves the frames it sent before it still to be read.
     const att = ws.deserializeAttachment() as Attachment;
     if (att.closed) return;
