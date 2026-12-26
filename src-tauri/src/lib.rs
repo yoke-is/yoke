@@ -685,6 +685,7 @@ const GUEST_SAFE: &[&str] = &[
     "voice_status",
     "voice_stop",
     "voice_talk_key",
+    "voice_transcribe",
     "voice_voiceprint",
     "whats_new",
     "whats_new_seen",

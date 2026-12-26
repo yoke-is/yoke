@@ -257,6 +257,75 @@ it.each([["epic", "demo-ep"], ["task", "demo-2"]])("shows the %s's description u
   expect(panel.querySelector(".task-compose .vc-row")!.textContent).toMatch(/to talk/);
 });
 
+it("keeps a voice note's words that come after its Board closed for the card's next opening", async () => {
+  let insert!: (words: string) => void;
+  const links: Partial<ChatLinks> = {
+    discussion: () => [],
+    discuss: async () => null,
+    voiceNote: (_id, fn) => {
+      insert = fn;
+      return Object.assign(document.createElement("span"), { said: document.createElement("p") });
+    },
+  };
+  await open(links).ready;
+  const words = insert;
+  stopBoard();
+  words("what the note said");
+  // Another card's box doesn't take them, and leaving the Board again before opening theirs keeps them.
+  const other = open(links, "demo-2");
+  await other.ready;
+  expect(cardBox(other.el)!.value).toBe("");
+  stopBoard();
+  const again = open(links);
+  await again.ready;
+  expect(cardBox(again.el)!.value).toBe("what the note said");
+  // Words that come from the closed Board while the card is open go into the box on screen, once.
+  words("and more");
+  expect(cardBox(again.el)!.value).toBe("what the note said and more");
+});
+
+it("saves a voice note's words with what was typed on its card, open or closed", async () => {
+  let insert!: (words: string) => void;
+  const links: Partial<ChatLinks> = {
+    discussion: () => [],
+    discuss: async () => null,
+    voiceNote: (_id, fn) => {
+      insert = fn;
+      return Object.assign(document.createElement("span"), { said: document.createElement("p") });
+    },
+  };
+  const { el, ready } = open(links);
+  await ready;
+  typeInCard(el, "Ship the memo.");
+  insert("Then tell Ana.");
+  expect(cardDraft(room.id, "demo-ep")).toBe("Ship the memo. Then tell Ana.");
+  leaveBoard();
+  insert("And Bo.");
+  expect(JSON.parse(savedDrafts()!)).toEqual({ "demo-ep": "Ship the memo. Then tell Ana. And Bo." });
+});
+
+it("keeps nothing of a removed project when a voice note's words then come, even once it is added again", async () => {
+  const inserts: ((words: string) => void)[] = [];
+  const links: Partial<ChatLinks> = {
+    discussion: () => [],
+    discuss: async () => null,
+    voiceNote: (_id, fn) => {
+      inserts.push(fn);
+      return Object.assign(document.createElement("span"), { said: document.createElement("p") });
+    },
+  };
+  await open(links).ready;
+  leaveBoard();
+  forgetCardDrafts(room.id);
+  inserts[0]("what the note said");
+  expect(savedDrafts()).toBeNull();
+  const again = open(links);
+  await again.ready;
+  inserts[0]("what the note said");
+  expect(cardBox(again.el)!.value).toBe("");
+  expect(savedDrafts()).toBeNull();
+});
+
 it("marks a message on its way as Sending…, then gives it its pill once it has gone", async () => {
   const waiting: DiscussionLine = { ...lines[0], sending: true };
   let shown = [waiting];

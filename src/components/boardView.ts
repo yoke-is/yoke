@@ -27,6 +27,10 @@ import { beadChip } from "./beadChip";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
 import "./projectRegistry.css";
+import { voiceNoteButton } from "./voiceNoteButton";
+import { mayAddToLibrary } from "./libraryView";
+import { libraryRuns } from "./libraryPill";
+import { browserGuest } from "../platform";
 import { lastSyncLine, loadLastSync, saveLastSync, syncDoneWords, type LastSync, type SyncOutcome } from "./syncOutcomeLogic";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
@@ -89,6 +93,9 @@ function content(p: Project, presentation?: DetailPresentation) {
       chat.sendError.delete(p.id);
       return (await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId())) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
     },
+    // The web app has no speech model and no Library recording: no voice notes there.
+    voiceNote: browserGuest ? undefined : (id, insert) => voiceNoteButton(() => ({ key: `card:${p.id}:${id}`, project: p, insert, mayRecord: mayAddToLibrary(p) })),
+    library: (text) => libraryRuns(p.id, text),
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     // An agent's line to another agent is kept in the agent-to-agent chat log, not the chat.

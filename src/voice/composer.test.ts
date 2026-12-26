@@ -9,7 +9,7 @@ import { ROOM_NOTICE } from "./controller";
 // fresh copy that the composers they mount don't use.
 import { onSpeakPicked, setRepliesMuted, setSpeechPlaying } from "../speech/playback";
 import type { TextBox } from "./textBox";
-import { voiceMoved } from "./holder";
+import { noteHasMic, voiceMoved } from "./holder";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -48,9 +48,12 @@ const unbrokenSpeech: VoiceEvent[] = [
   { type: "interim", text: "I should be able to just talk to it. Here it is." },
 ];
 
-async function mount(mode = "speak", start: VoiceBackend["start"] = async () => "MacBook Microphone") {
+async function mount(mode = "speak", start: VoiceBackend["start"] = async () => "MacBook Microphone", sending: () => void | Promise<void> = () => {}) {
   const sent: string[] = [];
-  const send = (t: string) => void sent.push(t);
+  const send = (t: string) => {
+    sent.push(t);
+    return sending();
+  };
   let emit: (e: VoiceEvent) => void = () => {};
   const backend: VoiceBackend = {
     status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
@@ -918,5 +921,423 @@ describe("two composers on the page", () => {
     await vi.waitFor(() => expect(starts).toHaveLength(4));
     chat.el.remove();
     card.el.remove();
+  });
+
+  it("closes the mic in every box while a voice note records, and says why, then listens again", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { starts, make } = page();
+    const chat = make("chat", "speak", false);
+    await vi.waitFor(() => expect(starts).toEqual(["chat on"]));
+    const card = make("card", "speak", true);
+    await card.controller.init();
+    try {
+      noteHasMic(true);
+      await vi.waitFor(() => expect(starts).toEqual(["chat on", "chat off"]));
+      // Pressing the microphone in a card's box is a use of it, which would open the mic there.
+      use(card);
+      await flush();
+      expect(starts).toEqual(["chat on", "chat off"]);
+      expect(card.el.querySelector(".vc-listen")!.textContent).toContain("Paused while a voice note records");
+    } finally {
+      noteHasMic(false);
+    }
+    await vi.waitFor(() => expect(starts).toEqual(["chat on", "chat off", "card on"]));
+    expect(card.controller.view().mode).toBe("speak");
+    chat.el.remove();
+    card.el.remove();
+  });
+});
+
+describe("a voice note beside a box in use", () => {
+  /** Speak hears a sentence, a note takes the mic at `when`, and gives it back; then a minute passes. */
+  const sentAfterNote = async (when: "counting" | "transcribing" | "never", words = "Ship the memo to everyone today.", after = "") => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { vc, sent, box, emit } = await mount();
+      const hear = () => {
+        emit({ type: "speaking", speaking: false });
+        emit({ type: "partial", text: words });
+        emit({ type: "speech-end" });
+      };
+      emit({ type: "speaking", speaking: true });
+      if (when !== "transcribing") hear();
+      if (when !== "never") noteHasMic(true);
+      if (when === "transcribing") hear();
+      await flush();
+      noteHasMic(false);
+      if (after) {
+        emit({ type: "speaking", speaking: true });
+        emit({ type: "speaking", speaking: false });
+        emit({ type: "partial", text: after });
+        emit({ type: "speech-end" });
+      }
+      for (let i = 0; i < 60; i++) {
+        vi.setSystemTime(Date.now() + 1000);
+        vc.controller.tick();
+        await flush();
+      }
+      return { sent, box: box() };
+    } finally {
+      noteHasMic(false);
+      vi.useRealTimers();
+    }
+  };
+  it("holds what was said before it, though its countdown ran", async () => {
+    expect((await sentAfterNote("never")).sent).toEqual(["Ship the memo to everyone today."]);
+    expect(await sentAfterNote("counting")).toEqual({ sent: [], box: "Ship the memo to everyone today." });
+  });
+  it("holds words still being transcribed as it starts, a spoken send it too", async () => {
+    expect(await sentAfterNote("transcribing")).toEqual({ sent: [], box: "Ship the memo to everyone today." });
+    expect((await sentAfterNote("transcribing", "Ship the memo to everyone today. Send it.")).sent).toEqual([]);
+  });
+
+  it("holds a draft typed since an earlier note, though nothing was said between them", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { vc, sent, emit } = await mount();
+      noteHasMic(true);
+      noteHasMic(false);
+      vc.controller.typed("First.");
+      vc.controller.sendNow();
+      await flush();
+      vc.controller.typed("Ship the memo to everyone today.");
+      noteHasMic(true);
+      noteHasMic(false);
+      emit({ type: "speaking", speaking: true });
+      emit({ type: "speaking", speaking: false });
+      emit({ type: "speech-end" });
+      for (let i = 0; i < 40; i++) {
+        vi.setSystemTime(Date.now() + 1000);
+        vc.controller.tick();
+        await flush();
+      }
+      expect(sent).toEqual(["First."]);
+    } finally {
+      noteHasMic(false);
+      vi.useRealTimers();
+    }
+  });
+
+  /** A box on screen in `mode`, with what a voice note does to it and a minute of quiet. */
+  const beside = async (mode = "speak", send?: () => Promise<void>) => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { vc, sent, emit, box } = await mount(mode, undefined, send);
+    return {
+      vc, sent, emit, box,
+      say: (...events: ("on" | "off" | "end" | string)[]) => {
+        for (const e of events) {
+          if (e === "on" || e === "off") emit({ type: "speaking", speaking: e === "on" });
+          else if (e === "end") emit({ type: "speech-end" });
+          else emit({ type: "partial", text: e });
+        }
+      },
+      /** A reply is about to be read aloud: the mic closes, and its last words come. */
+      prepare: async () => {
+        const ready = vc.controller.prepareAutomaticReply();
+        await flush();
+        emit({ type: "final", text: "" });
+        await ready;
+      },
+      record: async () => {
+        noteHasMic(true);
+        await flush();
+        noteHasMic(false);
+        await flush();
+      },
+      insert: (words: string) => {
+        const text = vc.el.querySelector<TextBox>(".vc-text")!;
+        text.value = [text.value, words].filter(Boolean).join(" ");
+        text.dispatchEvent(new Event("input"));
+        vc.controller.waitForSend();
+      },
+      quiet: async () => {
+        for (let i = 0; i < 60; i++) {
+          vi.setSystemTime(Date.now() + 1000);
+          vc.controller.tick();
+          await flush();
+        }
+      },
+    };
+  };
+  const NOTE = "lib-1 Please ship the release.";
+  const DRAFT = "Ship the memo to everyone today.";
+  afterEach(() => {
+    noteHasMic(false);
+    vi.useRealTimers();
+  });
+
+  it.each(["playing", "being prepared"])("isn't sent when a reply that was %s ends, though a countdown ran before it", async (reply) => {
+    const { vc, sent, say, prepare, record, insert, quiet, box } = await beside();
+    say("on", "off", DRAFT, "end");
+    if (reply === "playing") vc.controller.setPlayback(true);
+    else await prepare();
+    await record();
+    insert(NOTE);
+    if (reply === "playing") vc.controller.setPlayback(false);
+    else vc.controller.releaseAutomaticReply();
+    await quiet();
+    expect(sent).toEqual([]);
+    expect(box()).toBe(`${DRAFT} ${NOTE}`);
+  });
+
+  it.each(["playing", "being prepared"])("a countdown starts over when a reply that was %s ends, with no note", async (reply) => {
+    const { vc, sent, say, prepare, quiet } = await beside();
+    say("on", "off", DRAFT, "end");
+    if (reply === "playing") vc.controller.setPlayback(true);
+    else await prepare();
+    if (reply === "playing") vc.controller.setPlayback(false);
+    else vc.controller.releaseAutomaticReply();
+    await quiet();
+    expect(sent).toEqual([DRAFT]);
+  });
+
+  it("sent during a reply, leaves what is typed next to wait for Send", async () => {
+    const { vc, sent, say, insert, quiet } = await beside();
+    say("on", "off", DRAFT, "end");
+    vc.controller.setPlayback(true);
+    insert(NOTE);
+    vc.controller.sendNow();
+    await flush();
+    vc.controller.typed("Not finished with this one yet.");
+    vc.controller.setPlayback(false);
+    await quiet();
+    expect(sent).toEqual([`${DRAFT} ${NOTE}`]);
+  });
+
+  it("isn't needed for words handed back during a reply to wait for Send", async () => {
+    const { vc, sent, say, quiet } = await beside();
+    say("on", "off", DRAFT, "end");
+    vc.controller.setPlayback(true);
+    vc.controller.handBack("Please ship the release.");
+    vc.controller.setPlayback(false);
+    await quiet();
+    expect(sent).toEqual([]);
+  });
+
+  it("isn't sent by words heard as the mic closes for it, or after their own end", async () => {
+    const closing = await beside();
+    noteHasMic(true);
+    closing.say("on", "off", DRAFT, "end");
+    noteHasMic(false);
+    await closing.quiet();
+    expect(closing.sent).toEqual([]);
+    const after = await beside();
+    after.say("on", "off", "end");
+    after.insert(NOTE);
+    after.say(DRAFT, "end");
+    await after.quiet();
+    expect(after.sent).toEqual([]);
+  });
+
+  it("isn't sent when a reply that began after it ends", async () => {
+    const { vc, sent, say, insert, quiet } = await beside();
+    say("on", "off", DRAFT, "end");
+    vc.controller.setPlayback(true);
+    insert(NOTE);
+    vc.controller.setPlayback(false);
+    await quiet();
+    expect(sent).toEqual([]);
+  });
+
+  it("isn't sent by a sentence said before its words came, heard after them", async () => {
+    for (const late of ["Then tell Ana it is ready.", "Then tell Ana it is ready. Send it."]) {
+      const { sent, say, record, insert, quiet, box } = await beside();
+      await record();
+      say("on", "off");
+      insert(NOTE);
+      say(late, "end");
+      await quiet();
+      expect(sent, late).toEqual([]);
+      expect(box()).toBe(`${NOTE} ${late}`);
+    }
+  });
+
+  it("isn't sent by such a sentence when a cough follows it, or when it runs on past the note's words", async () => {
+    const cough = await beside();
+    await cough.record();
+    cough.say("on", "off");
+    cough.insert(NOTE);
+    cough.say("on", "off", "Then tell Ana it is ready.", "end", "end");
+    await cough.quiet();
+    expect(cough.sent).toEqual([]);
+    const long = await beside();
+    await long.record();
+    long.say("on");
+    long.insert(NOTE);
+    // Cut at 8 s, mid-sentence.
+    long.say("Then tell Ana it is ready", "end", "off", "and thank her for it.", "end");
+    await long.quiet();
+    expect(long.sent).toEqual([]);
+  });
+
+  it("goes with a sentence begun after its words came, though an earlier one was heard late", async () => {
+    const { sent, say, record, insert, quiet } = await beside();
+    await record();
+    say("on", "off");
+    insert(NOTE);
+    say("on", "Then tell Ana it is ready.", "end", "off", "And thank her for it.", "end");
+    await quiet();
+    expect(sent).toEqual([`${NOTE} Then tell Ana it is ready. And thank her for it.`]);
+  });
+
+  it.each(["while the key is held", "as it is let go"])("isn't sent by a push to talk begun before its words came %s", async (when) => {
+    const { vc, sent, say, emit, insert, quiet } = await beside("ptt");
+    vc.controller.pttDown();
+    await flush();
+    say("on", "off");
+    if (when === "while the key is held") insert(NOTE);
+    say("Then tell Ana it is ready.", "end");
+    vc.controller.pttUp();
+    if (when !== "while the key is held") insert(NOTE);
+    emit({ type: "final", text: "" });
+    await quiet();
+    expect(sent).toEqual([]);
+    // The next one, begun with the note's words in the box, sends them.
+    vc.controller.pttDown();
+    await flush();
+    say("on", "off", "And thank her for it.", "end");
+    vi.setSystemTime(Date.now() + 1000);
+    vc.controller.pttUp();
+    emit({ type: "final", text: "" });
+    await quiet();
+    expect(sent).toHaveLength(1);
+  });
+
+  it.each(["on its words", "before anything is said"])("isn't sent by a push to talk that goes on past its words, which came %s", async (when) => {
+    const { vc, sent, say, emit, insert, quiet, box } = await beside("ptt");
+    const hold = async (...said: string[]) => {
+      vc.controller.pttDown();
+      await flush();
+      say(...said);
+      vi.setSystemTime(Date.now() + 1000);
+    };
+    const letGo = async () => {
+      vc.controller.pttUp();
+      emit({ type: "final", text: "" });
+      await quiet();
+    };
+    const first = when === "on its words" ? ["on", "off", "Then tell Ana it is ready.", "end"] : [];
+    await hold(...first);
+    insert(NOTE);
+    say("on", "off", "And thank her for it.", "end");
+    await letGo();
+    expect(sent).toEqual([]);
+    const draft = box();
+    // One that says nothing leaves it too; one begun with the note's words there sends them.
+    await hold();
+    await letGo();
+    expect(sent).toEqual([]);
+    await hold("on", "off", "Copy Sam on it as well.", "end");
+    await letGo();
+    expect(sent).toEqual([`${draft} Copy Sam on it as well.`]);
+  });
+
+  it.each(["one word said in the hold its words came in", "words from the hold before, heard late"])("isn't sent by a silent push to talk after %s", async (when) => {
+    const { vc, sent, say, emit, insert, quiet } = await beside("ptt");
+    const down = async () => {
+      vc.controller.pttDown();
+      await flush();
+    };
+    await down();
+    if (when.startsWith("one word")) {
+      insert(NOTE);
+      say("on", "off", "Thanks.", "end");
+      vc.controller.pttUp();
+      emit({ type: "final", text: "" });
+      await quiet();
+      await down();
+    } else {
+      say("on", "off");
+      vc.controller.pttUp();
+      insert(NOTE);
+      await down();
+      say("Then tell Ana it is ready.", "end");
+      emit({ type: "final", text: "" });
+      await flush();
+    }
+    vi.setSystemTime(Date.now() + 1000);
+    vc.controller.pttUp();
+    await flush();
+    emit({ type: "final", text: "" });
+    await quiet();
+    expect(sent).toEqual([]);
+  });
+
+  it("isn't sent by a Send that was waiting for the message before it, which goes if the words aren't there yet", async () => {
+    for (const came of [true, false]) {
+      const went: (() => void)[] = [];
+      const { vc, sent, record, insert, quiet, box } = await beside("send", () => new Promise((done) => void went.push(done)));
+      const type = (words: string) => {
+        const text = vc.el.querySelector<TextBox>(".vc-text")!;
+        text.value = words;
+        text.dispatchEvent(new Event("input"));
+      };
+      type("First.");
+      vc.controller.sendNow();
+      type("Second.");
+      vc.controller.sendNow();
+      await record();
+      if (came) insert(NOTE);
+      went[0]();
+      await quiet();
+      expect(sent).toEqual(came ? ["First."] : ["First.", "Second."]);
+      expect(box()).toBe(came ? `Second. ${NOTE}` : "");
+    }
+  });
+
+  it("sends on a pause again once more is said after it", async () => {
+    const { sent } = await sentAfterNote("transcribing", undefined, "Then tell Ana it is ready.");
+    expect(sent).toEqual(["Ship the memo to everyone today. Then tell Ana it is ready."]);
+  });
+
+  it("keeps the Push to talk button from opening the mic, and says why, until it is over", async () => {
+    let starts = 0;
+    const { vc } = await mount("ptt", async () => (starts++, "Mic"));
+    const ptt = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
+    const press = () => ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0 }));
+    try {
+      noteHasMic(true);
+      press();
+      await flush();
+      expect(starts).toBe(0);
+      expect(vc.el.querySelector(".vc-state")!.textContent).toBe("Paused while a voice note records");
+    } finally {
+      noteHasMic(false);
+    }
+    expect(vc.el.querySelector(".vc-state")!.textContent).toBe("Fn to talk");
+    press();
+    await flush();
+    expect(starts).toBe(1);
+  });
+});
+
+describe("words that wait for Send", () => {
+  const sentAfterNoise = async (wait: boolean) => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { vc, sent, emit } = await mount();
+      vc.controller.typed("Ship the memo to everyone today.");
+      if (wait) vc.controller.waitForSend();
+      // A door shuts: a speech end with no words.
+      emit({ type: "speaking", speaking: true });
+      emit({ type: "speaking", speaking: false });
+      emit({ type: "speech-end" });
+      for (let i = 0; i < 40; i++) {
+        vi.setSystemTime(Date.now() + 1000);
+        vc.controller.tick();
+        await flush();
+      }
+      return sent;
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+  it("aren't sent by a noise in Speak, as typed ones are", async () => {
+    expect(await sentAfterNoise(false)).toEqual(["Ship the memo to everyone today."]);
+    expect(await sentAfterNoise(true)).toEqual([]);
   });
 });

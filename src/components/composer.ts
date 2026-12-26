@@ -50,9 +50,12 @@ import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionIte
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { pastedPill } from "./pastedPill";
 import { guestShutOut, isGuestIn, joinedIn, onServer, ownProjects, roleIn } from "../role";
+import { holdsVoice } from "../voice/holder";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
+import { voiceNoteButton } from "./voiceNoteButton";
+import { mayAddToLibrary } from "./libraryView";
 import { signedInPerson } from "../signin";
 import { supportChoices, supportMentionAction, supportTeamNow, type SupportMember } from "../supportTeam";
 
@@ -227,6 +230,8 @@ interface Built {
   vc: VoiceComposer;
   text: TextBox;
   terminal: HTMLButtonElement;
+  /** Draws the voice note control again, for the project now on screen. */
+  voice: () => void;
   attach: HTMLButtonElement[];
   /** Holds the task the shown project's next message is about, as a pill, inside the box. */
   ref: HTMLElement;
@@ -247,6 +252,8 @@ let switching = false;
 /** The next send steers (⌥↩): typed into the agent mid-task instead of queued. */
 let steerNext = false;
 const drafts = new Map<string, string>();
+/** The kept drafts that wait for Send in the box too, as a voice note's words do. */
+const waitForSend = new Map<string, true>();
 /** The last failed send in each project: what it sent, when, and the id a retry of it sends under. */
 const retries = new Map<string, { same: string; at: number; id: string }>();
 /** How long a failed send's id waits for its retry: a send much later is a new message. */
@@ -297,7 +304,7 @@ function swapPlace(id: string, to: string) {
     if (was !== undefined) map.set(parked(id, from), was);
     if (now !== undefined) map.set(id, now);
   };
-  for (const map of [drafts, refs, taskMentions, pastes, retries] as Map<string, unknown>[]) swap(map);
+  for (const map of [drafts, waitForSend, refs, taskMentions, pastes, retries] as Map<string, unknown>[]) swap(map);
   swapReplies(swap);
   swapAttachments(swap);
   swapWritten(swap);
@@ -311,7 +318,10 @@ function toChannel(p: Project) {
   shownPlace = "";
   if (!placeOf(p.id) || going.has(p.id)) return;
   const live = built && current?.id === p.id ? built : null;
-  if (live) drafts.set(p.id, live.text.value);
+  if (live) {
+    drafts.set(p.id, live.text.value);
+    keepWait(p.id, live, live.text.value);
+  }
   swapPlace(p.id, "");
   if (live) take(live, p, "");
 }
@@ -411,6 +421,7 @@ export function composer(p: Project, place = ""): HTMLElement {
   shownPlace = place;
   if (moved) movedOn();
   syncTerminalIcon(built.terminal, p);
+  built.voice();
   showRef(built);
   built.vc.refresh();
   if (!current) take(built, p, landing(p.id, place));
@@ -449,6 +460,7 @@ function take(b: Built, p: Project, place: string) {
   puttingBack(() => setDraft(b, drafts.get(p.id) ?? ""));
   // The box has them now: what is kept from here on came back while it was letting go.
   drafts.delete(p.id);
+  if (waitForSend.delete(p.id)) b.vc.controller.waitForSend();
   label(b, p);
   showRef(b);
   showAttached(b, p);
@@ -625,6 +637,7 @@ async function switchTo(b: Built) {
       b.note.textContent = `Finishing what you said${old.id === to.id ? "" : ` to ${old.name}`}…`;
       b.note.hidden = false;
       const words = await b.vc.controller.handOff();
+      keepWait(old.id, b, words);
       keepDraft(old.id, words);
       take(b, to, place);
     }
@@ -659,7 +672,10 @@ const mic = handover({
       if (b) {
         try {
           const words = await b.vc.controller.release();
-          if (p) keepDraft(p.id, words);
+          if (p) {
+            keepWait(p.id, b, words);
+            keepDraft(p.id, words);
+          }
         } finally {
           lettingGo = false;
           b.vc.destroy();
@@ -677,6 +693,11 @@ export function composerShown() {
   built?.vc.refreshFront();
 }
 
+/** `words`, let go by project `id`'s box, go on waiting for Send where they are kept. */
+function keepWait(id: string, b: Built, words: string) {
+  if (b.vc.controller.view().pauseWontSend && words.trim()) waitForSend.set(id, true);
+}
+
 /** Keep `words` as a project's draft, after any sent earlier that came back meanwhile. */
 function keepDraft(id: string, words: string) {
   if (state.projects.some((x) => x.id === id)) drafts.set(id, [drafts.get(id) ?? "", words].filter(Boolean).join(" "));
@@ -687,6 +708,7 @@ export function dropComposers(keep: Set<string>) {
   const gone = (id: string) => !keep.has(id.split("\0")[0]);
   for (const id of places.keys()) if (gone(id)) places.delete(id);
   for (const id of drafts.keys()) if (gone(id)) drafts.delete(id);
+  for (const id of waitForSend.keys()) if (gone(id)) waitForSend.delete(id);
   for (const id of refs.keys()) if (gone(id)) refs.delete(id);
   for (const id of taskMentions.keys()) if (gone(id)) taskMentions.delete(id);
   for (const id of pastes.keys()) if (gone(id)) pastes.delete(id);
@@ -834,6 +856,28 @@ function keptOf(before: string, now: string): number {
   return start + end;
 }
 
+/** Add `words`, said in `channel`, to the end of what is drafted in `place` of project `id`, on screen
+ *  or kept for later. */
+function addToDraft(id: string, place: string, channel: string, words: string) {
+  const join = (had: string) => (had.trim() ? `${had.trimEnd()} ${words}` : words);
+  const held = heldAt(id, place);
+  wroteIn(held, channel);
+  if (built && current?.id === id && held === id) {
+    const b = built;
+    // The channel on screen by now isn't where they were said.
+    puttingBack(() => setDraft(b, join(b.text.value)));
+    // The person reads a note's words before they go.
+    b.vc.controller.waitForSend();
+    showTo(b);
+    b.vc.refresh();
+    // Focus also gives this box the voice, which the person may have taken to a card's by now.
+    if (holdsVoice(b.vc.el)) b.text.focus();
+  } else {
+    drafts.set(held, join(drafts.get(held) ?? ""));
+    waitForSend.set(held, true);
+  }
+}
+
 function setDraft(b: Built, text: string) {
   before = b.text.value;
   b.text.value = text;
@@ -895,6 +939,15 @@ function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
   const attach = browserGuest ? [] : attachIcons(() => shown);
+  // The web app has no speech model and no Library recording: no voice notes there.
+  const voiceControl = browserGuest ? null : voiceNoteButton(() => {
+    // The note's words go to the project and thread it was recorded in, and are for that channel,
+    // whichever is on screen when it's done.
+    const [p, place] = [shown, shownPlace];
+    const channel = p ? currentChannel(p.id) : "";
+    return p ? { key: `chat:${place ? parked(p.id, place) : p.id}`, project: p, insert: (words: string) => addToDraft(p.id, place, channel, words), mayRecord: mayAddToLibrary(p) } : null;
+  }, true);
+  const voice = voiceControl ? [voiceControl] : [];
   const emoji = emojiMenu(() => current?.id);
   // What's attached sits in the box above the words.
   const strip = h("div", { class: "attach-slot" });
@@ -903,7 +956,7 @@ function build(): Built {
   /** Where each draft Undo can bring back was written. */
   const wroteAs = new Map<string, readonly string[]>();
   const vc = createVoiceComposer({
-    tools: browserGuest ? [emoji.button] : [...attach, terminal, emoji.button],
+    tools: browserGuest ? [emoji.button] : [...voice, ...attach, terminal, emoji.button],
     above: h("div", { class: "above-slot" }, ref, pasted, strip),
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => canSendEmpty(current?.id),
@@ -1345,6 +1398,6 @@ function build(): Built {
   const where = h("div", { class: "words-for-slot" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el)), note, to, where, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el, voiceControl?.said ?? null)), note, to, where, vc, text, terminal, voice: () => voiceControl?.refresh(), attach, ref, strip, pasted, attachNote, sketch };
   return b;
 }

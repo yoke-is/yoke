@@ -35,6 +35,6 @@ describe("message and task pills", () => {
 
   it("keep their box on the board and in the panel", () => {
     const board = css("board.css");
-    for (const sel of [".board-view .chip", ".board-view .drawer .chip"]) expect(board).toContain(`${sel}:not(:where(.task-id-pill, .msg-pill, .mem-pill))`);
+    for (const sel of [".board-view .chip", ".board-view .drawer .chip"]) expect(board).toContain(`${sel}:not(:where(.task-id-pill, .msg-pill, .mem-pill, .lib-pill))`);
   });
 });

@@ -13,16 +13,17 @@ vi.mock("./voice/backend", async (real) => ({
 
 import { cardComposer, type CardComposer } from "./cardComposer";
 import { chat } from "./chat";
+import { dropVoice, holdsVoice, takeVoice } from "./voice/holder";
 import type { TextBox } from "./voice/textBox";
 import { ROOM_NOTICE } from "./voice/controller";
 
 let card: CardComposer | null = null;
 afterEach(() => { card?.destroy(); card?.el.remove(); card = null; mic.said = ""; chat.onRoomConversation = null; localStorage.clear(); vi.restoreAllMocks(); });
 
-const open = async (mode: string, draft = "", send = vi.fn(async () => {}), keep = vi.fn()) => {
+const open = async (mode: string, draft = "", send = vi.fn(async () => {}), voiceNote?: HTMLElement & { said: HTMLElement }, keep = vi.fn()) => {
   localStorage.setItem("yoke.voice.mode", mode);
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  card = cardComposer({ project: "p", card: "demo-1", epic: false, draft, keep, send });
+  card = cardComposer({ project: "p", card: "demo-1", epic: false, draft, keep, send, voiceNote });
   document.body.append(card.el);
   await new Promise((r) => setTimeout(r, 0));
   card.shown();
@@ -64,4 +65,34 @@ it("gives back only the words still being heard when it closes: the typed ones a
   mic.said = "Then tell Ana.";
   expect(await card!.release()).toBe("Then tell Ana.");
   expect(keep).toHaveBeenLastCalledWith("Ship the memo.");
+});
+
+it("has the voice note control among its tools, and adds a note's words after the draft", async () => {
+  const control = Object.assign(document.createElement("span"), { said: document.createElement("p") });
+  const { el, box, send } = await open("send", "Then tell Ana.", undefined, control);
+  expect(el.querySelector(".vc-tools")!.contains(control)).toBe(true);
+  expect(el.contains(control.said)).toBe(true);
+  card!.addWords("lib-1 Ship the memo.");
+  expect(box.value).toBe("Then tell Ana. lib-1 Ship the memo.");
+  el.querySelector<HTMLButtonElement>(".vc-send")!.click();
+  await vi.waitFor(() => expect(send).toHaveBeenCalledWith("Then tell Ana. lib-1 Ship the memo."));
+});
+
+it("keeps a note's words for Send, and doesn't take the voice from the box used since", async () => {
+  const { box } = await open("speak");
+  const other = document.createElement("textarea");
+  document.body.append(other);
+  other.focus();
+  takeVoice(other);
+  card!.addWords("lib-1 Ship the memo.");
+  expect(box.value).toBe("lib-1 Ship the memo.");
+  expect(holdsVoice(other)).toBe(true);
+  expect(document.activeElement).toBe(other);
+  takeVoice(card!.el);
+  card!.addWords("And tell Ana.");
+  expect(card!.el.contains(document.activeElement)).toBe(true);
+  // Speak listens on; what was said in the note isn't sent by a pause.
+  await vi.waitFor(() => expect(card!.el.querySelector(".vc-listen")!.textContent).toContain("press Send"));
+  dropVoice(card!.el);
+  other.remove();
 });

@@ -1282,8 +1282,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .vc-tools:empty { display: none; }
 /* In a narrow box the row wraps: Send stays at its right edge. */
 .vc-row > .vc-send { margin-left: auto; }
-.vc-tool { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
-.vc-tool:hover { background: rgb(var(--tint) / 0.06); color: var(--ink); }
+.vc-tool, .voice-note-mic, .voice-note-cancel { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
+.vc-tool:hover, .voice-note-mic:hover, .voice-note-cancel:hover { background: rgb(var(--tint) / 0.06); color: var(--ink); }
 .vc-tool[aria-pressed="true"] { background: var(--side-sel); color: var(--ink); }
 .vc-tool[hidden] { display: none; }
 .attach-slot:empty, .attach-note-slot:empty, .ref-slot:empty { display: none; }
@@ -1446,7 +1446,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .stop-bar .stop-retry { padding: 1px 8px; border-radius: 6px; background: var(--ink); color: var(--white); font-size: 12px; }
 
 .msg-pill { display: inline-flex; align-items: center; gap: 4px; }
-.board-view .chip.mem-pill::before, .board-view .chip.msg-pill::before { content: none; }
+.board-view .chip.mem-pill::before, .board-view .chip.msg-pill::before, .board-view .chip.lib-pill::before { content: none; }
 
 .memory .mem-pill { font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); margin: 4px 6px 4px 0; }
 .memory button.mem-pill { cursor: pointer; }
@@ -1940,3 +1940,20 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .camera-bubble-resize::after { content: ""; position: absolute; inset: 6px; border-top: 2px solid currentColor; border-right: 2px solid currentColor; }
 .camera-bubble-off { top: 4%; left: 4%; }
 .camera-bubble:hover .camera-bubble-resize, .camera-bubble:hover .camera-bubble-off, .camera-bubble:focus-within .camera-bubble-resize, .camera-bubble:focus-within .camera-bubble-off { opacity: 1; }
+
+/* A voice note beside a message box: the mic, then while recording a timer with Stop and Cancel. */
+.voice-note { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.voice-note:empty { display: none; }
+.voice-note-mic:disabled { opacity: 0.4; cursor: default; }
+.voice-note-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber-strong); animation: voice-note-pulse 1.2s ease-in-out infinite; }
+@keyframes voice-note-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .voice-note-dot { animation: none; } }
+.voice-note-clock { font-variant-numeric: tabular-nums; color: var(--ink); }
+.voice-note-stop { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: var(--radius-control); border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-size: 12px; }
+.voice-note-said { margin: 4px 4px 0; font-size: 12px; color: var(--muted); line-height: 1.35; }
+.voice-note-said[hidden] { display: none; }
+/* A recording named in a message: its pill, then Play, which becomes a player. */
+.lib-audio { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
+.lib-audio-play { display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 7px; border-radius: var(--radius-control); border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-size: 12px; }
+.lib-audio-player { height: 28px; max-width: 260px; }
+.voice-note-where { color: var(--muted); white-space: nowrap; }

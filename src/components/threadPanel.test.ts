@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
 import { encodeReply, decodeReply } from "../replyLogic";
+import { fakeMicrophone } from "../voiceNoteTestHelpers";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 let next = 0;
@@ -341,6 +342,34 @@ describe("the thread panel", () => {
     expect(box().closest(".thread-panel")).toBeNull();
     await to("a");
     expect(box().value).toBe("for the logo");
+  });
+
+  const NOTED = "typed there lib-NOTE ship it";
+  it.each([
+    ["a thread", "a", "the channel", null, ""],
+    ["a thread", "a", "another thread", "z", ""],
+    ["a thread", "a", "that thread", "a", NOTED],
+    ["the channel", null, "a thread", "a", ""],
+  ])("puts a voice note recorded in %s (%s) there, with %s open when its words come", async (_in, from, _open, open, shown) => {
+    let heard!: (words: string) => void;
+    call.mockImplementation(async (cmd) => cmd === "library_add" ? { id: "NOTE" } : cmd === "voice_transcribe" ? new Promise((done) => (heard = done)) : null);
+    fakeMicrophone();
+    (await import("../stopSignal")).observeStop(false);
+    const { to } = await start();
+    await to(from);
+    write("typed there");
+    document.querySelector<HTMLButtonElement>(".voice-note-mic")!.click();
+    await flush();
+    document.querySelector<HTMLButtonElement>(".voice-note-stop")!.click();
+    await vi.waitFor(() => expect(heard).toBeTypeOf("function"));
+    await to(open);
+    heard("ship it");
+    await flush();
+    expect(box().value).toBe(shown);
+    await to(from);
+    expect(box().value).toBe(NOTED);
+    await to(from ? null : "a");
+    expect(box().value).toBe("");
   });
 
   it("sends to whoever answered last, and leaves the channel's words alone", async () => {
