@@ -199,7 +199,7 @@ impl HostRoom {
     /// The relay's frame `f` says someone left: by themselves, or taken out with their domain.
     pub(super) fn how_they_left(&mut self, f: &Frame) {
         let Some(id) = &f.member else { return };
-        self.settle(id);
+        self.unlist(id);
         if f.taken_out != Some(true) && f.left_domain.is_none() {
             return;
         }
@@ -221,11 +221,6 @@ impl HostRoom {
         self.room.missing.iter().any(|(m, _)| m == member)
     }
 
-    /// The host knows how `member` came to be out.
-    fn settle(&mut self, member: &str) {
-        self.room.missing.retain(|(m, _)| m != member);
-    }
-
     /// Give the frames that say how the missing left their time again: they come after a connect.
     pub(super) fn wait_again_for_the_missing(&mut self, now: u64) {
         for (_, since) in &mut self.room.missing {
@@ -243,7 +238,7 @@ impl HostRoom {
     /// `member` is out, and the host knows how.
     pub(super) fn unlist(&mut self, member: &str) {
         self.room.listed.retain(|m| m != member);
-        self.settle(member);
+        self.room.missing.retain(|(m, _)| m != member);
     }
 
     /// Note who the relay let in before but no longer has in its member `list`. A frame saying they

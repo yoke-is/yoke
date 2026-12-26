@@ -1586,7 +1586,12 @@ fn a_leave_read_while_the_room_is_frozen_counts_at_once_and_only_once() {
         left_domain: Some("ibm.com".into()),
         ..Frame::default()
     };
-    for (more, taken_out) in [(Frame::default(), false), (lapsed, true)] {
+    for (more, taken_out, back) in [
+        (Frame::default(), false, true),
+        (Frame::default(), false, false),
+        (lapsed.clone(), true, true),
+        (lapsed, true, false),
+    ] {
         let d = tempfile::tempdir().unwrap();
         let relay = Relay::default();
         let sous = FakeSous::default();
@@ -1595,7 +1600,10 @@ fn a_leave_read_while_the_room_is_frozen_counts_at_once_and_only_once() {
         relay.no_epoch.set(true);
         h.revoke(CY, &relay).unwrap();
         assert!(h.frozen());
-        // Bo is back at once. The relay may send the frame again at any connect.
+        // Bo is back at once or not at all. The relay may send the frame again at any connect.
+        if !back {
+            relay.take_out(BO);
+        }
         for _ in 0..2 {
             h.on_frame(out(7, BO, more.clone()), &sous, &relay);
         }
@@ -1603,14 +1611,18 @@ fn a_leave_read_while_the_room_is_frozen_counts_at_once_and_only_once() {
         try_again(&mut h, &dev, &kc);
         relay.no_epoch.set(false);
         h.retry_key_change(&relay).unwrap();
-        // Someone who left by themselves gets the key; a take-out changes it once more.
-        assert_eq!(wrapped_to(&relay).contains(&bo.id()), !taken_out);
+        // Someone who left by themselves and is back gets the key; a take-out changes it once more.
+        assert_eq!(wrapped_to(&relay).contains(&bo.id()), back && !taken_out);
+        h.retry_key_change(&relay).unwrap();
         a_minute_later(&mut h);
         h.retry_key_change(&relay).unwrap();
         let epoch = if taken_out { 3 } else { 2 };
         assert_eq!(h.key.epoch(), epoch);
         let chains = h.room.chains.as_ref().unwrap();
         assert_eq!(chains.members.contains_key(BO), !taken_out);
+        a_minute_later(&mut h);
+        h.retry_key_change(&relay).unwrap();
+        assert_eq!(h.key.epoch(), epoch);
         h.on_frame(out(7, BO, more.clone()), &sous, &relay);
         h.retry_key_change(&relay).unwrap();
         assert_eq!(h.key.epoch(), epoch);
@@ -1873,22 +1885,29 @@ fn someone_back_after_a_removal_is_sent_nothing_until_the_host_admits_them() {
 
 #[test]
 fn someone_who_may_have_been_taken_out_is_sent_nothing_until_that_is_settled() {
-    let d = tempfile::tempdir().unwrap();
-    let relay = Relay::default();
-    let (dev, kc) = (Kc::default(), Kc::default());
-    let (mut h, ann, _) = two_unsent(d.path(), &relay, &dev, &kc);
-    let list = relay.members.borrow().clone();
-    relay.take_out(BO);
-    h.merge_read(relay.list().unwrap(), h.changes());
-    *relay.members.borrow_mut() = list;
-    h.retry_key_change(&relay).unwrap();
-    assert_eq!(sent_to(&relay), [ann.id()]);
-    // No frame said Bo left: that was a take-out, which ends the chain the addition is in.
-    a_minute_later(&mut h);
-    h.retry_key_change(&relay).unwrap();
-    assert_eq!(h.key.epoch(), 3);
-    assert_eq!(sent_to(&relay), [ann.id()]);
-    assert_eq!(h.room.unsent_additions, []);
+    // Bo is missing from the list read at a connect, or from the one read to send the additions.
+    for at_connect in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let (mut h, ann, _) = two_unsent(d.path(), &relay, &dev, &kc);
+        let list = relay.members.borrow().clone();
+        relay.take_out(BO);
+        if at_connect {
+            h.merge_read(relay.list().unwrap(), h.changes());
+        } else {
+            h.retry_key_change(&relay).unwrap();
+        }
+        *relay.members.borrow_mut() = list;
+        h.retry_key_change(&relay).unwrap();
+        assert_eq!(sent_to(&relay), [ann.id()]);
+        // No frame said Bo left: that was a take-out, which ends the chain the addition is in.
+        a_minute_later(&mut h);
+        h.retry_key_change(&relay).unwrap();
+        assert_eq!(h.key.epoch(), 3);
+        assert_eq!(sent_to(&relay), [ann.id()]);
+        assert_eq!(h.room.unsent_additions, []);
+    }
 }
 
 #[test]
