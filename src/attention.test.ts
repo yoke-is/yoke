@@ -6,6 +6,7 @@ vi.mock("./app", () => ({ call, select: vi.fn(), setMode: vi.fn(), setView: vi.f
 vi.mock("./components/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 const { Attention, QUIET_MS, bannerAboutTask, firstLine, itemsIn, tellAboutTask } = await import("./attention");
+import { personMentions } from "./peopleMentionLogic";
 import { authoredMentions, HOST, ROOM_MARKER, turns, type Author, type ChatEvent } from "./thread";
 
 const sam: Author = { id: "m-sam", name: "Sam", role: "guest" };
@@ -44,6 +45,41 @@ describe("itemsIn", () => {
     "a post nobody asked for: $name", ({ text, notifies }) => {
       expect(itemsIn([posted("p1", text)], HOST, "AD")).toEqual(notifies ? [{ key: "posted|p1", who: "AD", text, message: "p1#0" }] : []);
     });
+});
+
+describe("what one agent asks another", () => {
+  // presence.rs reads the same cases, so Away and this Mac's banners leave out the same questions.
+  const f = JSON.parse(readFileSync(new URL("../test-fixtures/agent-addressed-posts.json", import.meta.url), "utf8")) as { host: string; leads: string[]; agents: string[]; cases: { name: string; text: string; notifies: boolean; host?: string }[] };
+  // The handles the app itself gives the person.
+  const knownTo = (host: string) => ({ leads: f.leads, agents: f.agents, viewer: [...personMentions("p", [{ name: host, self: true }], []).map((m) => m.handle), "all", "all-people"] });
+  const known = knownTo(f.host);
+  const news = (before: ChatEvent[], after: ChatEvent[], known = knownTo(f.host)) => {
+    const a = new Attention();
+    a.observe("p", before, HOST, { ...away, known });
+    return { a, banner: a.observe("p", after, HOST, { ...away, known }) };
+  };
+  it.each(f.cases)("$name", ({ text, notifies, host = f.host }) => {
+    for (const { a, banner } of [news([], [posted("p1", text)], knownTo(host)), news([sent("a")], [sent("a"), reply("a", text)], knownTo(host))]) {
+      expect(a.count()).toBe(notifies ? 1 : 0);
+      expect(!!banner).toBe(notifies);
+    }
+  });
+  it.each([
+    ["a zero-width joiner in the name", ["می\u200Cنا"], "For Dragon, می\u200Cنا: should we ship?"],
+    ["a joined emoji after the name", ["Ana"], "For Dragon, Ana 👩\u200D💻: should we ship?"],
+    ["a full stop in the name", ["John", "John-Q-Public"], "@Dragon, John Q. Public: should we ship?"],
+  ])("knows the viewer beside an agent: %s", (_, viewer, text) => {
+    const a = new Attention();
+    const known = { leads: ["Dragon"], agents: [], viewer };
+    a.observe("p", [], HOST, { ...away, known });
+    expect(a.observe("p", [posted("p1", text)], HOST, { ...away, known })).not.toBeNull();
+  });
+  it("stays no news once the agent it was for is gone", () => {
+    const events = [posted("p1", "@dune can you rebase #12?")];
+    const { a } = news([], events);
+    expect(a.observe("p", [...events], HOST, { ...away, known: { ...known, agents: [] } })).toBeNull();
+    expect(a.count()).toBe(0);
+  });
 });
 
 describe("firstLine", () => {

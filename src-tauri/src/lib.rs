@@ -6,6 +6,7 @@ pub mod accountable;
 pub mod accounts;
 mod activity;
 pub mod adapters;
+mod addressed;
 pub mod agent_autonomy;
 pub mod agent_models;
 pub mod agent_sessions;

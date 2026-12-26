@@ -44,6 +44,11 @@ to iMessage while Away only when it needs the host:
 - Yoke itself marked it as an urgent warning; or
 - it holds two people's asks that need one reading (`<!-- yoke:one-reading … -->`).
 
+A question an agent asks another agent is none of the host's, marked or not, and neither raises a
+banner nor is copied: one that opens with "For NAME:", where NAME is a project's Concierge, or
+with `@agent,`, `@agent:` or `@agent can you`. It counts as the host's all the same when it
+@-mentions them (`src-tauri/src/addressed.rs`, `src/addressedLogic.ts`).
+
 One that @-mentions them also raises a banner and counts on the badge. Any other post is a
 routine update: it shows in Chat and notifies no one. An ask gets its banner even right after
 another. Answers to the host's own messages and other people's messages notify as before
