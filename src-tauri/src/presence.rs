@@ -1161,7 +1161,9 @@ fn feedback<'a>(
         }
         _ => (false, false, true),
     };
-    if quiet || !to_person || agents_delivery_error(events, e) {
+    let unconfirmed =
+        matches!(e, Event::Posted { file, .. } if crate::chat::is_unconfirmed_file(file));
+    if quiet || !to_person || unconfirmed || agents_delivery_error(events, e) {
         return None;
     }
     let host_request = |id: &str| {
@@ -3248,6 +3250,21 @@ mod hands_feedback_tests {
             by_concierge: false,
         };
         assert!(feedback("p", &[], &urgent, &Names::default()).is_some());
+    }
+
+    #[test]
+    fn a_note_that_a_message_may_not_have_arrived_stays_in_yoke_urgent_or_not() {
+        let note = crate::chat::unconfirmed_note("AD");
+        for text in [format!("<!-- yoke:urgent -->\n{note}"), note] {
+            let post = Event::Posted {
+                id: "n1".into(),
+                at: 1,
+                file: crate::chat::unconfirmed_file("m1"),
+                text,
+                by_concierge: false,
+            };
+            assert!(feedback("p", &[], &post, &Names::default()).is_none());
+        }
     }
 }
 

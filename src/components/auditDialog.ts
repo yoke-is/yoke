@@ -5,7 +5,7 @@ import { MessagesSquare } from "lucide";
 import { agentName } from "../agentLogic";
 import { agents } from "../agents";
 import { call, showNotice, state } from "../app";
-import { auditMarkdown, auditRows, brokenText, peopleIn, sharedEntry, shareableLog, sharedLog, WHOLE_LOG, type AuditLog, type AuditRow, type HostAuditLog } from "../auditLogic";
+import { auditMarkdown, auditRows, brokenText, peopleIn, sharedEntry, shareableLog, sharedLog, WHOLE_LOG, type AuditLog, type AuditRow, type HostAuditLog, type Run } from "../auditLogic";
 import { channelOf, channelTag, readChannels, type ChannelsView } from "../channelsLogic";
 import { button, h } from "../dom";
 import { withoutTicket } from "../help";
@@ -132,11 +132,12 @@ function openChannel(r: AuditRow, view: ChannelsView | null): string {
 }
 
 function row(p: Project, r: AuditRow, shown: Read, names: Named[], close: () => void): HTMLElement {
-  const named = (text: string) => {
+  const named = (runs: Run[]) => runs.map(({ text, agents }) => {
+    if (!agents || r.elsewhere) return text;
     const el = h("span", {}, text);
-    if (!r.elsewhere) names.push({ el, text, unsure: r.unsure, roster: "" });
+    names.push({ el, text, unsure: r.unsure, roster: "" });
     return el;
-  };
+  });
   const at = channel(r, shown.channels);
   const about = r.message;
   const { shareable } = shown;
@@ -154,8 +155,8 @@ function row(p: Project, r: AuditRow, shown: Read, names: Named[], close: () => 
   return h(
     "li",
     { class: "audit-row" },
-    h("div", { class: "audit-head" }, h("time", { datetime: new Date(r.at).toISOString() }, new Date(r.at).toLocaleString()), h("span", { class: "audit-action" }, named(r.action), r.place)),
-    r.who ? h("div", { class: "audit-who" }, named(r.who)) : null,
+    h("div", { class: "audit-head" }, h("time", { datetime: new Date(r.at).toISOString() }, new Date(r.at).toLocaleString()), h("span", { class: "audit-action" }, ...named(r.actionRuns), r.place)),
+    r.who ? h("div", { class: "audit-who" }, ...named(r.whoRuns)) : null,
     r.terms ? h("div", { class: "audit-terms" }, r.terms) : null,
     links.length ? h("div", { class: "audit-links" }, ...links) : null,
   );

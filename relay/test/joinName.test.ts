@@ -211,21 +211,31 @@ describe("an older team's room", () => {
     });
   });
 
+  /** Holds Clerk's next answer about one account, which is the username lookup: the team list goes on answering. */
+  const holdUsername = () => {
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    let release = () => {}, arrived = false;
+    const held = new Promise<void>((done) => { release = done; });
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (!arrived && new URL(input instanceof Request ? input.url : String(input)).pathname.startsWith("/v1/users/")) {
+        arrived = true;
+        await held;
+      }
+      return answer(input, init);
+    });
+    return { reached: () => vi.waitFor(() => expect(arrived).toBe(true)), release };
+  };
+
   it("keeps someone let in while their username was being looked up", async () => {
     const p = await team();
     const nora = await onTeam();
     const use = await listed["a shared item"](p);
-    // Reading where they stand has Clerk's team list answered already, so only the username is asked for.
-    expect((await call(nora, "GET", `/api/rooms/${p.room}/shares/${SHARE}/join`)).status).toBe(200);
-    let open = () => {};
-    clerk.gate = new Promise((done) => { open = done; });
-    const before = clerk.asked;
+    const lookup = holdUsername();
     const asking = use(nora);
-    await vi.waitFor(() => expect(clerk.asked).toBe(before + 1));
-    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("INSERT INTO members (id, role, admitted, created) VALUES (?, 'collaborator', 1, ?)", nora.user, Date.now()));
+    await lookup.reached();
+    expect((await (await link(true)(p))(nora, {})).status).toBe(201);
     clerk.answers = 0;
-    open();
-    clerk.gate = null;
+    lookup.release();
     expect((await asking).status).toBe(503);
     expect(await kept(p, nora)).toBe(1);
   });
@@ -234,16 +244,12 @@ describe("an older team's room", () => {
     const p = await team();
     const nora = await onTeam();
     const use = await listed["a shared item"](p);
-    expect((await call(nora, "GET", `/api/rooms/${p.room}/shares/${SHARE}/join`)).status).toBe(200);
-    let open = () => {};
-    clerk.gate = new Promise((done) => { open = done; });
-    const before = clerk.asked;
+    const lookup = holdUsername();
     const asking = use(nora);
-    await vi.waitFor(() => expect(clerk.asked).toBe(before + 1));
+    await lookup.reached();
     await runInDurableObject(p.stub, (room) => (room as unknown as { erase(): Promise<void> }).erase());
     clerk.answers = 0;
-    open();
-    clerk.gate = null;
+    lookup.release();
     expect(await asking).toEqual({ status: 503, body: { error: "identity_unavailable" } });
   });
 
