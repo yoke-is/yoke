@@ -3,7 +3,7 @@
 //! same for this Mac's banners (test-fixtures/agent-addressed-posts.json).
 use crate::bridge::KitchenBridge;
 use crate::mention::{handles, mention_key};
-use regex::{Captures, Regex};
+use regex::Regex;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 use unicode_normalization::char::is_combining_mark;
@@ -113,7 +113,7 @@ impl Names {
     /// Whether `name` is the host's, or a group's that reaches them and no agent has as its name.
     fn reaches_host(&self, name: &str) -> bool {
         let said = name_key(name);
-        let group = |g: &&str| said == name_key(g) && !self.agent(g);
+        let group = |g: &&str| same_name(&said, &name_key(g)) && !self.agent(g);
         self.host.iter().any(|h| same_name(&said, h)) || ["all", "all-people"].iter().any(group)
     }
 
@@ -131,14 +131,21 @@ impl Names {
                 format!(
                     r"\A(?i:for\s+)?{HANDLE}(?:[\s,]+@[\w.-]+)*[*_]*(?:\s*[:,—–]|\s+(?i:please|what|which|who|when|where|why|how|(?:can|could|will|would|do|did|are|were|have|should|shall|may)\s+(?:you|we|i))\b)"
                 ),
-                format!(r"(?:^|[^A-Za-z0-9@]){HANDLE}((?:[^\S\n]+[\p{{L}}\p{{M}}\p{{N}}_.-]+){{0,3}})"),
+                format!(r"\A{HANDLE}((?:[^\S\n]+[\p{{L}}\p{{M}}\p{{N}}_.-]+){{0,3}})"),
                 r"(?i)\A\s*for\s|[,;(，、；（]|\s(?:and|&|-)\s".into(),
                 r"[.?!](?:\s|\z)|[。？！]".into(),
             ]
             .map(|p: String| Regex::new(&p).expect("valid"))
         });
         // An agent may write a whole name after the @, spaces and all: "@李 雷".
-        let mentioned = |m: Captures| {
+        let mentioned = |(at, _): (usize, &str)| {
+            // An address ("me@ana.com") mentions no one.
+            if words[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '@') {
+                return false;
+            }
+            let Some(m) = mention.captures(&words[at..]) else {
+                return false;
+            };
             let mut said = m[1].to_string();
             self.reaches_host(&said)
                 || m[2].split_whitespace().any(|word| {
@@ -146,7 +153,7 @@ impl Names {
                     self.reaches_host(&said)
                 })
         };
-        if mention.captures_iter(words).any(mentioned) {
+        if words.match_indices('@').any(mentioned) {
             return false;
         }
         let bare = |name: &str| {

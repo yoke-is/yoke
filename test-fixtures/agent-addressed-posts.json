@@ -3,6 +3,11 @@
   "leads": ["Dragon", "AP", "Concierge"],
   "agents": ["dune", "researcher-1", "ana", "pool-house-imac"],
   "cases": [
+    {"name": "a Chinese host's @mention after an agent's", "host": "李 雷", "text": "For Dragon: 问过@dune 能否发布请@李雷确认？", "notifies": true},
+    {"name": "the person's @mention right after an agent's", "text": "For Dragon: @dune is paused. _@Ana_ drop it?", "notifies": true},
+    {"name": "an address with the person's name", "text": "For Dragon: is me@ana.com yours?", "notifies": false},
+    {"name": "everyone's @mention with words right after it", "text": "For Dragon: 暂停了。@all请确认是否发布？", "notifies": true},
+    {"name": "every agent's @mention with words right after it", "text": "For Dragon: 暂停了。@all-agents请确认是否发布？", "notifies": false},
     {"name": "a host whose name holds a joiner", "host": "می\u200Cنا", "text": "For Dragon: held. @می\u200Cنا, should we ship?", "notifies": true},
     {"name": "a Chinese host by whole name", "host": "李 雷", "text": "For Dragon, 李 雷: should we ship?", "notifies": true},
     {"name": "a Chinese host by handle, in the list", "host": "李 雷", "text": "For Dragon, 李雷: should we ship?", "notifies": true},

@@ -26,7 +26,7 @@ const STOP = /[.?!](?:\s|$)|[。？！]/;
 const bare = (name: string) => name.replace(/^[\s*_]+|[\s*_]+$/g, "");
 
 // An agent may write a whole name after the @, spaces and all: "@李 雷".
-const MENTION = /(?:^|[^A-Za-z0-9@])@([\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)((?:[^\S\n]+[\p{L}\p{M}\p{N}_.-]+){0,3})/gu;
+const MENTION = /(?<![A-Za-z0-9@])@([\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?)(?=((?:[^\S\n]+[\p{L}\p{M}\p{N}_.-]+){0,3}))/gu;
 
 /** What names are compared by, however they are spaced, joined or marked: a handle's letters and
  *  digits alone. "李 雷" and "@李雷" are one name, as are "田中さくら" and "@田中-さくら". */
