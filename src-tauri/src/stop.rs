@@ -1240,6 +1240,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("support_dm_send", "send a message to the Yoke team"),
     ("support_dm_team", "find the Yoke team"),
     ("sync_project_tasks", "sync tasks"),
+    ("task_from_message", "add a task"),
     ("tts_charge", "read a reply aloud"),
     ("tts_natural", "read a reply aloud"),
     ("tts_preview", "preview a voice"),

@@ -50,7 +50,10 @@ export function toolbar(): HTMLElement {
   };
   const shown = projectView();
   toggle.append(tab(DiscussIcon, "Discuss", "Show Chat and Sketch", shown === "chat", () => setView("chat")));
-  toggle.append(boardTab(p, tab(Hammer, "Build", "Show this project's task board", shown === "board", () => setView("board"), "board")));
+  const build = tab(Hammer, "Build", "Show this project's task board", shown === "board", () => setView("board"), "board");
+  // A message dragged here opens the Board (messageDrag.ts).
+  build.dataset.opensBoard = "";
+  toggle.append(boardTab(p, build));
   const can = featuresIn(p.id);
   if (can.deploy) toggle.append(tab(Rocket, "Ship", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
   if (can.shipped) toggle.append(tab(PackageCheck, "Use", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));

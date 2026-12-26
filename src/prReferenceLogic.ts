@@ -25,6 +25,8 @@ export function prReferences(text: string, prContext = false, agent = false): Pr
     const url = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)(?:[/?#].*)?$/i.exec(token);
     const named = /^PR\s*#/i.test(token) ? null : /^((?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+|[A-Za-z0-9_-]+))#([1-9][0-9]*)$/.exec(token);
     if (named && /^(?:C|issue|issues|bead|task|epic)$/i.test(named[1])) continue;
+    // A chat message's reply, `msg-<id>#n` (messageReference.ts).
+    if (named && /^(?:msg-)?(?:s-)?[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(named[1])) continue;
     // Ambiguous filename-shaped references stay prose until a PR context or GitHub URL identifies them.
     if (named && !contextual && named[1].split("/").pop()!.includes(".")) continue;
     const local = /^(?:PR\s*)?#([1-9][0-9]*)$/i.exec(token);

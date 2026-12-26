@@ -20,10 +20,11 @@ export function messageReferences(text: string, show: (id: string) => void, deco
   let at = 0;
   for (const match of text.matchAll(refs)) {
     parts.push(...decorate(text.slice(at, match.index)));
-    const id = match[1];
-    const pill = messagePill(id, show);
-    parts.push(pill);
     at = match.index! + match[0].length;
+    // `#n` after it names that reply to the message.
+    const reply = /^#\d+(?![\w-])/.exec(text.slice(at))?.[0] ?? "";
+    parts.push(messagePill(match[1] + reply, show));
+    at += reply.length;
   }
   parts.push(...decorate(text.slice(at)));
   return parts;
@@ -31,6 +32,8 @@ export function messageReferences(text: string, show: (id: string) => void, deco
 
 /** Decorate prose text nodes while preserving any existing bead, PR or copy controls. */
 export function decorateMessageReferences(root: HTMLElement, show: (id: string) => void): void {
+  // A caller's own decorating can leave one citation in several text nodes.
+  root.normalize();
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
   while (walk.nextNode()) {

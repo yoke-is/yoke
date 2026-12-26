@@ -461,6 +461,7 @@ const HOST_ONLY: &[&str] = &[
     "setup_status",
     "start_plow_chat",
     "sync_project_tasks",
+    "task_from_message",
     "team_offer",
     "team_shared_choice",
     "terminal_close",
@@ -4480,6 +4481,27 @@ async fn idea_create(b: State<'_, Bridge>, id: String, title: String, words: Str
         let actor = b.host_author().name;
         let project = b.store().get_project(&id)?;
         Ok(ideas::create(b, &project, &title, &words, &actor)?)
+    })
+    .await
+}
+
+/// Make a task of the chat message `message` as the host; returns its id. `words` quote it. One only
+/// the host sees isn't taken, since the project's people see the Board.
+#[tauri::command]
+async fn task_from_message(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    title: String,
+    words: String,
+    message: String,
+) -> R<String> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(beads::from_message(
+            b, &t, &project, &title, &words, &message,
+        )?)
     })
     .await
 }
@@ -10888,6 +10910,7 @@ pub fn run() {
             idea_set_aside,
             idea_reopen,
             idea_undo,
+            task_from_message,
             bead_show,
             bead_activity,
             bead_blocked_comments,

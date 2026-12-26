@@ -2761,6 +2761,14 @@ mockIPC(async (cmd, args) => {
       return fieldLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "accountable_history":
       return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
+    // As the core does: an open task in Backlog that nobody is Responsible for yet.
+    case "task_from_message": {
+      const { title, words } = args as { title: string; words: string };
+      const id = `task-m${SAMPLE_BEADS.length}`;
+      const at = new Date().toISOString();
+      SAMPLE_BEADS.push({ id, title, description: words, status: "open", priority: 2, issue_type: "task", labels: [], assignee: null, created_at: at, updated_at: at } as never);
+      return id;
+    }
     case "bead_write": {
       // Changes the built-in set (a beads.local.json dump is re-read and stays as it is).
       // A check stands in for a slow bd (`__bdWriteMs`) or one that refuses the write (`__bdWriteFails`).
