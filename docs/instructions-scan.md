@@ -38,7 +38,7 @@ a development worktree path must never become the permanent schedule target.
 
 ## Settings and weekly schedule
 
-Settings → Agents reads setup metadata with the host-only `instruction_scan_status`
+Settings → Agents reads setup metadata with the Owner-only `instruction_scan_status`
 command. The setup line stays visible even when there are no recommendations.
 Vault failures are shown as connection errors, not as a missing key. The global stop
 prevents the metadata lookup; it never returns credential values.
