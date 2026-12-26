@@ -12,13 +12,13 @@ const scopeOf = (el: HTMLElement) => el.closest<HTMLElement>("[data-scroll-scope
 /** Match rebuilt containers only within the same screen, project or dialog. Code blocks
  *  belong to their message, or their unchanged text outside chat, so a new reply
  *  never inherits another's scroll and streaming can extend the current one. */
-function keys(root: HTMLElement): Map<HTMLElement, string> {
+function keys(root: HTMLElement, kinds = BOXES): Map<HTMLElement, string> {
   const found = new Map<HTMLElement, string>();
   const counts = new Map<string, number>();
-  const boxes = [...(root.matches(BOXES.join(",")) ? [root] : []), ...root.querySelectorAll<HTMLElement>(BOXES.join(","))];
+  const boxes = [...(root.matches(kinds.join(",")) ? [root] : []), ...root.querySelectorAll<HTMLElement>(kinds.join(","))];
   for (const el of boxes) {
     if (!(el instanceof HTMLElement)) continue;
-    const kind = BOXES.find((selector) => el.matches(selector))!;
+    const kind = kinds.find((selector) => el.matches(selector))!;
     const scope = scopeOf(el);
     const owner = el.closest("[data-msg], [data-column]");
     const field = el.getAttribute("name") ?? el.getAttribute("aria-label") ?? el.id;
@@ -49,8 +49,74 @@ function shown(root: HTMLElement): HTMLElement[] {
 /** Read scroll before building anything (building can detach retained nodes), then restore
  *  after attachment. Synchronous restoration leaves chat/live follow and explicit jumps to
  *  their own queued post-render logic. Owner-managed synchronous scrolling opts out
- *  with data-scroll-managed="true" on the scroller or an ancestor. No positions survive into a later render or screen. */
+ *  with data-scroll-managed="true" on the scroller or an ancestor. The boxes a view is made of are
+ *  also remembered when it leaves the page, and put back there when it returns. */
 export function keepingScroll(root: HTMLElement, render: () => void) {
+  const leaving = root.isConnected ? viewBoxes(root) : new Map<string, HTMLElement>();
+  for (const [key, el] of leaving) if (!returning.has(key)) left.set(key, { top: el.scrollTop, left: el.scrollLeft });
+  const were = scopesShown();
+  keepOver(root, render);
+  if (!root.isConnected) return;
+  const now = scopesShown();
+  for (const [key, place] of left) {
+    const scope = scopeIn(key);
+    if (!now.has(scope)) returning.delete(key);
+    else if (!were.has(scope) && (place.top || place.left)) returning.set(key, { ...place, wrote: 0, until: Date.now() + RETURN_MS });
+  }
+  putBack();
+}
+
+/** The scrolled boxes of a view, remembered between visits. What is scrolled inside one message or
+ *  field, or in a dialog, starts again each time it is opened. */
+const VIEW_BOXES = ["main", ".lane-cards", ".task-panel-content", ".mem-saved", ".mem-timeline", ".mem-plex-viewport"];
+/** How long a returning view has to load what it was scrolled over. */
+const RETURN_MS = 10_000;
+/** Where each view's boxes were when last on the page, for this session. */
+const left = new Map<string, { top: number; left: number }>();
+/** The ones on their way back: what they wait for may still be loading. `wrote`: the scroll last
+ *  written, so a box that something else has moved since is left alone. */
+const returning = new Map<string, { top: number; left: number; wrote: number; until: number }>();
+let frame = 0;
+
+const scopeIn = (key: string): string => JSON.parse(key.slice(0, key.lastIndexOf(":")))[0];
+
+/** The views on the page, whichever part of it is being drawn. */
+const scopesShown = () => new Set([...document.querySelectorAll<HTMLElement>("[data-scroll-scope]")].map((el) => el.dataset.scrollScope!));
+
+function viewBoxes(root: HTMLElement): Map<string, HTMLElement> {
+  const found = new Map<string, HTMLElement>();
+  for (const [el, key] of keys(root, VIEW_BOXES)) {
+    const scope = scopeOf(el);
+    if (scope !== "window" && !scope.startsWith("dialog:") && !el.closest('[data-scroll-managed="true"]')) found.set(key, el);
+  }
+  return found;
+}
+
+/** The reader is scrolling or typing: what hasn't come back by now stays where they have it. */
+const letGo = () => returning.clear();
+if (typeof window !== "undefined") for (const input of ["wheel", "touchstart", "pointerdown", "keydown"]) window.addEventListener(input, letGo, { capture: true, passive: true });
+
+/** Scroll what is returning towards its place, each frame until it is there. */
+function putBack() {
+  cancelAnimationFrame(frame);
+  if (!returning.size || typeof document === "undefined") return;
+  const boxes = viewBoxes(document.body);
+  for (const [key, to] of returning) {
+    const el = boxes.get(key);
+    if (Date.now() > to.until || (el && el.scrollTop !== 0 && Math.abs(el.scrollTop - to.wrote) > 1)) {
+      returning.delete(key);
+      continue;
+    }
+    if (!el) continue;
+    if (el.scrollTop !== to.top) el.scrollTop = to.top;
+    if (el.scrollLeft !== to.left) el.scrollLeft = to.left;
+    to.wrote = el.scrollTop;
+    if (Math.abs(el.scrollTop - to.top) <= 1 && Math.abs(el.scrollLeft - to.left) <= 1) returning.delete(key);
+  }
+  if (returning.size) frame = requestAnimationFrame(putBack);
+}
+
+function keepOver(root: HTMLElement, render: () => void) {
   const scrolled = shown(root).filter((el) => el.scrollTop !== 0 || el.scrollLeft !== 0);
   const before = scrolled.length ? keys(root) : new Map<HTMLElement, string>();
   const saved = scrolled.map((el) => ({ el, key: before.get(el), scope: scopeOf(el), top: el.scrollTop, left: el.scrollLeft }));

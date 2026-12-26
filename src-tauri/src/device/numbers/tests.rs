@@ -1,5 +1,5 @@
 use super::*;
-use crate::device::MemberView;
+use crate::device::{Accepted, Body, Claim, MemberView, Refusal, Statement};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
@@ -306,4 +306,191 @@ fn rooms_keep_separate_numbers_that_only_rise_under_one_lock() {
     assert!(all.values().all(|v| *v == 20));
     n.raise("room-0", 3).unwrap();
     assert_eq!(numbers_of(&kc)["room-0"], 20);
+}
+
+/// `by`'s statement adding `new` to Ann's chain.
+fn adds(h: &HostChains, by: &DeviceKey, new: &DeviceKey) -> Statement {
+    Statement::sign(
+        by,
+        Body {
+            room: ROOM.into(),
+            member: ANN.into(),
+            chain: h.chain_of(ANN).unwrap().into(),
+            claim: Claim::Add {
+                device: new.public(),
+                name: "Ann's iMac".into(),
+                added_at: 5,
+            },
+        },
+    )
+}
+
+/// The host takes `s` as a trust change.
+fn take(
+    h: &mut HostChains,
+    host: &DeviceKey,
+    n: &RoomNumbers<&Kc>,
+    disk: &Disk,
+    kc: &Kc,
+    s: &Statement,
+) -> Changed<Result<Accepted, Refusal>> {
+    h.change(host, n, disk.save(kc), 0, |h, host| {
+        h.accept(host, s.clone())
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_countersignature_lost_in_a_crash_is_released_again_when_the_statement_comes_again() {
+    let (kc, disk, host, a, b) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    let first = admit(&mut h, &host, &n, &disk, &kc, &a);
+    let s = adds(&h, &a, &b);
+    let lost = take(&mut h, &host, &n, &disk, &kc, &s).released;
+    // Yoke quits before it sends them: the file says nothing waits.
+    let mut h = HostChains::open(ROOM, Some(disk.load()), &n, 0).unwrap();
+    assert!(h.waiting().is_empty());
+    let again = take(&mut h, &host, &n, &disk, &kc, &s);
+    assert_eq!(again.released, lost);
+    let mut v = MemberView::pin(ROOM, ANN, h.chain_of(ANN).unwrap(), &host.public().sign);
+    v.apply(&first.released[0]).unwrap();
+    v.apply(&again.released[0]).unwrap();
+    assert!(v.trusts(&b.id()));
+    // Its number has long been in the Keychain, so one that can't be written holds nothing up.
+    kc.no_write.store(true, SeqCst);
+    let again = take(&mut h, &host, &n, &disk, &kc, &s);
+    assert_eq!(again.released, lost);
+    assert!(h.waiting().is_empty());
+}
+
+#[test]
+fn a_statement_that_comes_again_while_its_addition_waits_gets_nothing_signed() {
+    let (kc, disk, host, a, b) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    let first = admit(&mut h, &host, &n, &disk, &kc, &a);
+    let s = adds(&h, &a, &b);
+    kc.no_write.store(true, SeqCst);
+    take(&mut h, &host, &n, &disk, &kc, &s);
+    let again = take(&mut h, &host, &n, &disk, &kc, &s);
+    assert!(again.released.is_empty());
+    assert_eq!(h.waiting(), [2]);
+    let mut v = MemberView::pin(ROOM, ANN, h.chain_of(ANN).unwrap(), &host.public().sign);
+    v.apply(&first.released[0]).unwrap();
+    for given in [again.value.unwrap(), h.accept(&host, s.clone()).unwrap()] {
+        let Accepted::Countersigned(c) = given else {
+            panic!("it was countersigned, unsigned so far");
+        };
+        assert!(v.apply(&c).is_err());
+    }
+    kc.no_write.store(false, SeqCst);
+    // The Keychain takes it with the next delivery: released once.
+    let done = take(&mut h, &host, &n, &disk, &kc, &s);
+    assert_eq!(done.released.len(), 1);
+    v.apply(&done.released[0]).unwrap();
+    assert!(v.trusts(&b.id()));
+}
+
+#[test]
+fn a_removed_members_waiting_addition_is_never_countersigned() {
+    let (kc, disk, host, a, bo) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    kc.no_write.store(true, SeqCst);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    h.change(&host, &n, disk.save(&kc), 0, |h, host| {
+        h.admit_device(host, "user_bo", bo.public(), "Bo's Mac", 1)
+            .unwrap()
+    })
+    .unwrap();
+    kc.no_write.store(false, SeqCst);
+    let gone = h
+        .change(&host, &n, disk.save(&kc), 0, |h, _| h.remove_member(ANN))
+        .unwrap();
+    let to: Vec<_> = gone
+        .released
+        .iter()
+        .map(|c| c.body.member.as_str())
+        .collect();
+    assert_eq!(to, ["user_bo"]);
+}
+
+#[test]
+fn an_addition_from_before_a_revocation_is_not_countersigned_again_once_the_device_is_back() {
+    let (kc, disk, host, a, b) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    let s = adds(&h, &a, &b);
+    take(&mut h, &host, &n, &disk, &kc, &s);
+    h.change(&host, &n, disk.save(&kc), 0, |h, host| {
+        h.host_revoke(host, ANN, &b.id(), vec![], 6).unwrap()
+    })
+    .unwrap();
+    // The host lets b back in, and the Keychain hasn't recorded that yet.
+    kc.no_write.store(true, SeqCst);
+    admit(&mut h, &host, &n, &disk, &kc, &b);
+    let again = take(&mut h, &host, &n, &disk, &kc, &s);
+    assert_eq!(again.value, Err(Refusal::Settled));
+    assert!(again.released.is_empty());
+    // Nor once it has: b's countersignature is the one for its return.
+    kc.no_write.store(false, SeqCst);
+    h.try_again(&host, &n, disk.save(&kc)).unwrap();
+    assert_eq!(h.accept(&host, s), Err(Refusal::Settled));
+}
+
+#[test]
+fn a_statement_delivered_twice_in_one_change_is_countersigned_once_and_only_after_the_keychain() {
+    let (kc, disk, host, a, b) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    let s = adds(&h, &a, &b);
+    let twice = |h: &mut HostChains| {
+        h.change(&host, &n, disk.save(&kc), 0, |h, host| {
+            h.accept(host, s.clone()).unwrap();
+            h.accept(host, s.clone()).unwrap();
+        })
+        .unwrap()
+    };
+    kc.no_write.store(true, SeqCst);
+    let held = twice(&mut h);
+    assert!(held.keychain_error.is_some());
+    assert!(held.released.is_empty(), "the Keychain never recorded b");
+    assert_eq!(h.waiting().len(), 1);
+    kc.no_write.store(false, SeqCst);
+    assert_eq!(h.try_again(&host, &n, disk.save(&kc)).unwrap().len(), 1);
+    // Recorded now: asked for twice in one change, it still goes once.
+    assert_eq!(twice(&mut h).released.len(), 1);
 }
