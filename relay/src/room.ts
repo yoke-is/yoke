@@ -306,6 +306,10 @@ const JOIN_REQUESTS_TABLE =
 /** Always empty: a room that has it keeps nobody's details in `people` but its creator's and members'.
  *  A table, since looking for one on each wake reads no row. */
 const UNJOINED_DROPPED_TABLE = "CREATE TABLE IF NOT EXISTS unjoined_dropped (id TEXT PRIMARY KEY)";
+/** A relay from before joins had ids, back after a rollback, writes a join of someone already in and
+ *  leaves their old id. This runs in storage whichever relay is on, and drops an id the join didn't replace. */
+const MEMBERSHIP_TRIGGER = `CREATE TRIGGER IF NOT EXISTS membership_per_join AFTER UPDATE OF invite ON members
+  WHEN NEW.membership IS OLD.membership BEGIN UPDATE members SET membership = NULL WHERE id = NEW.id; END`;
 
 /** The unpadded base64url envelope holds a 12-byte nonce, ciphertext and a 16-byte tag. */
 function sealedItem(value: unknown): value is string {
@@ -374,6 +378,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (!this.has(`SELECT ${col} FROM ${t} LIMIT 0`)) this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
     }
     this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
+    this.sql.exec(MEMBERSHIP_TRIGGER);
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
     this.sql.exec(ITEM_SHARES_TABLE);
     if (!this.has("SELECT preview FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN preview TEXT");
@@ -507,6 +512,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires);
       CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT, domain TEXT, came TEXT, membership TEXT);
       CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite);
+      ${MEMBERSHIP_TRIGGER};
       CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, photo TEXT, issuer TEXT NOT NULL DEFAULT '', addresses TEXT NOT NULL DEFAULT '[]');
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL DEFAULT '');

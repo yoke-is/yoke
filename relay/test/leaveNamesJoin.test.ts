@@ -29,6 +29,13 @@ const accept = async (p: Project, who: Someone) => {
   return answer.body.membership as string;
 };
 const isIn = async (p: Project, who: Someone) => (await p.api(who, "GET", "/events")).status === 200;
+/** Someone already in joins again on a relay from before joins had ids: that relay's own statement. */
+const olderRelayJoin = (p: Project, who: Someone) => runInDurableObject(p.stub, (_, state) => {
+  state.storage.sql.exec(
+    "INSERT INTO members (id, created, role, invite, domain, came) VALUES (?1, ?2, ?3, ?4, ?6, ?7) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, domain = ?6, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
+    who.user, Date.now(), "collaborator", "a".repeat(16), 0, null, "reusable",
+  );
+});
 
 for (const [name, leave] of Object.entries(routes)) {
   it(`${name} leave that names an older join leaves the newer one alone, and ends the one it names`, async () => {
@@ -55,6 +62,22 @@ for (const [name, leave] of Object.entries(routes)) {
     await accept(p, ada);
     expect(await leave(p, ada, { membership: first })).toEqual(AGAIN);
     expect(await isIn(p, ada)).toBe(true);
+  });
+
+  it(`${name} leave spares a join a relay from before joins had ids took, after a rollback and forward again`, async () => {
+    const p = await project();
+    const [ada, bo] = [await person("ada"), await person("bo")];
+    const [first, his] = [await redeem(p, ada, await link(p, true)), await accept(p, bo)];
+    await olderRelayJoin(p, ada);
+    await runInDurableObject(p.stub, (room) => (room as unknown as { upgrade(): void }).upgrade());
+    expect((await p.api(ada, "GET", "/members")).body).not.toHaveProperty("membership");
+    expect(await leave(p, ada, { membership: first })).toEqual(AGAIN);
+    expect(await isIn(p, ada)).toBe(true);
+    // Bo didn't join again, so his is still the join he is in.
+    expect((await leave(p, bo, { membership: his })).status).toBe(204);
+    // She can still leave, and a join from here on has an id.
+    const again = await accept(p, ada);
+    expect((await leave(p, ada, { membership: again })).status).toBe(204);
   });
 
   it(`${name} leave that names no join ends whichever there is`, async () => {
@@ -116,11 +139,15 @@ it("works in a room made before joins had ids", async () => {
   const [ada, bo] = [await person("ada"), await person("bo")];
   for (const who of [ada, bo]) await accept(p, who);
   await runInDurableObject(p.stub, (room, state) => {
+    state.storage.sql.exec("DROP TRIGGER membership_per_join");
     state.storage.sql.exec("ALTER TABLE members DROP COLUMN membership");
     (room as unknown as { upgrade(): void }).upgrade();
   });
   expect((await p.api(ada, "GET", "/members")).body).not.toHaveProperty("membership");
   expect((await p.api(ada, "POST", "/leave")).status).toBe(204);
+  const before = await accept(p, bo);
+  await olderRelayJoin(p, bo);
+  expect(await routes["the project's"](p, bo, { membership: before })).toEqual(AGAIN);
   const again = await accept(p, bo);
   expect((await p.api(bo, "POST", "/leave", { membership: again })).status).toBe(204);
 });
