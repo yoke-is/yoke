@@ -93,6 +93,56 @@ describe("an in-progress card's last update", () => {
   });
 });
 
+describe("a guest's card for a task whose comments the host couldn't read", () => {
+  const old = { updated_at: ago(3 * 86_400_000) };
+  /** A guest's board of t-1 and t-2; `sent` is what the host's Yoke sends as each one's `last_comment`. */
+  const guest = async (first: Bead["last_comment"][]) => {
+    const store = { sent: first };
+    const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? store.sent.map((last_comment, i) => ({ ...task(`t-${i + 1}`, old), last_comment })) : null));
+    const el = boardView(room, call as never, true);
+    document.body.append(el);
+    await vi.waitFor(() => expect(shown(el)).not.toEqual([]));
+    const send = async (next: Bead["last_comment"][]) => {
+      store.sent = next;
+      const before = call.mock.calls.length;
+      window.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() => expect(call.mock.calls.length).toBeGreaterThan(before));
+      await new Promise((r) => setTimeout(r));
+    };
+    return { el, send };
+  };
+
+  it("keeps the time it had until the host can read them again", async () => {
+    const { el, send } = await guest([ago(5 * HOUR), null]);
+    expect(age(el, "t-1")).toBe("Last update 5 hours ago");
+    // Twice: the time outlasts more than one list without it.
+    for (const at of [2 * HOUR, HOUR]) {
+      await send([false, ago(at)]);
+      expect(age(el, "t-1"), "not the tracker's older update").toBe("Last update 5 hours ago");
+    }
+    expect(age(el, "t-2")).toBe("Last update 1 hour ago");
+    await send([ago(60_000), false]);
+    expect(age(el, "t-1")).toBe("Last update 1 minute ago");
+    expect(age(el, "t-2")).toBe("Last update 1 hour ago");
+  });
+
+  it("keeps the age of a task that had no comments", async () => {
+    const { el, send } = await guest([null, null]);
+    await send([false, null]);
+    expect(age(el, "t-1")).toBe("Last update 3 days ago");
+  });
+
+  it("shows none when it never had one, and the filter keeps the card and its menu", async () => {
+    localStorage.setItem("yoke.board.stale.r1", JSON.stringify({ key: "week" }));
+    const { el, send } = await guest([false, false]);
+    expect(age(el, "t-1")).toBeNull();
+    expect(shown(el)).toEqual(["t-1", "t-2"]);
+    expect(staleButton(room.id)!.textContent).toBe("Not updated in:Over 1 week");
+    await send([null, false]);
+    expect(shown(el), "three days is known now").toEqual(["t-2"]);
+  });
+});
+
 describe("In progress, not updated in", () => {
   it("over 1 day hides a card updated an hour ago and keeps the one stuck for two days", async () => {
     const { el } = host([task("t-hour", { updated_at: ago(HOUR) }), task("t-stuck", { updated_at: ago(2 * 86_400_000) })]);

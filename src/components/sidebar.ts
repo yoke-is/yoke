@@ -115,7 +115,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     // Open, the current project's own pages sit indented under its name, and follow it when it changes.
     rail ? null : projectSections(sections),
     h("div", { class: "grow" }),
-    withContext(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), controlContext("Ask how to use Yoke, or report a problem")),
+    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
     ...(rail ? sections : []),
     accountMenu(),
   );
@@ -126,6 +126,21 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   }
   return nav;
 }
+
+/** Folded, puts the shortcut pill of the control pointed at, and of the one focused, level with it: fixed to the
+ *  window so the scrolling list can't cut them off, they don't move with it by themselves. One whose row is scrolled
+ *  out of the list goes off screen. Kept on the root, as a style on a row would read as a changed sidebar. */
+function levelPills(): void {
+  for (const how of ["hover", "focus-visible"]) {
+    const el = document.querySelector(`nav.side.collapsed [data-shortcut]:${how}`);
+    if (!el) continue;
+    const { top, height } = el.getBoundingClientRect();
+    const y = top + height / 2;
+    const list = el.closest(".side-lists")?.getBoundingClientRect();
+    document.documentElement.style.setProperty(`--pill-${how}-y`, list && (y < list.top || y > list.bottom) ? "-99px" : `${y}px`);
+  }
+}
+for (const on of ["pointerover", "focusin", "scroll", "resize"]) window.addEventListener(on, levelPills, true);
 
 /** Opens a project picked in the sidebar and closes the menu. */
 function openProject(id: string): void {
