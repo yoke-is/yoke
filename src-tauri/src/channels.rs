@@ -1104,6 +1104,14 @@ pub fn shared_with(view: &View, member: &str, let_in: impl Fn(&str) -> bool) -> 
         .collect()
 }
 
+impl View {
+    /// Whether row `key`, as in [`is_private`], is in a channel that is private now.
+    pub fn private_message(&self, key: &str) -> bool {
+        let placed = key.split('#').next().and_then(|id| self.placed.get(id));
+        placed.is_some_and(|at| (self.channels.iter()).any(|c| &c.id == at && c.people.is_some()))
+    }
+}
+
 /// What an invited person's window draws: General, then the channels shared with them.
 pub fn view_from(channels: &[Channel], placed: BTreeMap<String, String>) -> View {
     View {
@@ -1163,6 +1171,24 @@ pub fn private_at<'a>(
 ) -> Option<&'a Channel> {
     let was = |c: &&Channel| written.0.get(&c.id).is_some_and(|p| p.holds(at, e));
     private_of(view, e).or_else(|| added_of(view, e).filter(was))
+}
+
+/// Whether row `key` of the thread `events` (a message's id, with "#" and the reply's place for an
+/// answer to it, as the window names a row) was written in a private channel, so that it isn't kept
+/// where everyone in the project reads. `events` were read before this asks: a message is in its
+/// channel before it is in the thread.
+pub fn is_private(
+    dir: &Path,
+    project: &str,
+    events: &[crate::chat::Event],
+    key: &str,
+) -> Result<bool> {
+    let view = view(dir, project)?;
+    let written = written(dir, project)?;
+    let id = key.split('#').next();
+    Ok(view.private_message(key)
+        || (events.iter().enumerate())
+            .any(|(at, e)| message_of(e) == id && private_at(&view, &written, at, e).is_some()))
 }
 
 /// Who may read what was written in private in channel `c`, besides the host: its people, or once
@@ -1791,6 +1817,9 @@ mod tests {
         assert_eq!(private_of(&v, &post("p1")), None, "names none: General");
         assert_eq!(private_of(&v, &reply("m2")), None, "a channel for everyone");
         assert_eq!(private_of(&v, &reply("m3")), None, "not placed: General");
+        // As an invited person's window reads them too.
+        assert!(v.private_message("m1") && v.private_message("m1#0"));
+        assert!(!v.private_message("m2") && !v.private_message("m3#0"));
     }
 
     #[test]

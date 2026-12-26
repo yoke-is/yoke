@@ -5953,6 +5953,12 @@ async fn library_add(
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room((|| {
+                let channels = g.view(&id).and_then(|v| v.channels);
+                if (message.as_deref().zip(channels))
+                    .is_some_and(|(m, c)| c.view.private_message(m))
+                {
+                    return Err(library::PRIVATE_CHANNEL.into());
+                }
                 let (ask, payload) = library_room::add_ask(item)?;
                 match g.library(&id, &ask, &payload)? {
                     (library_room::Reply::Added { item }, _) => Ok(item.shown(false)),
@@ -6053,11 +6059,9 @@ async fn library_add_attachment(
             )
             .into());
         }
-        let library = project_library(b, &id)?;
         let by = b.host_author().name;
-        Ok(library
-            .add_attachment(&t.load(&id)?, &msg, &path, &by, chat::now_ms())?
-            .shown(true))
+        let now = chat::now_ms();
+        Ok(library::Library::attach_here(b.store(), &t, &id, &msg, &path, &by, now)?.shown(true))
     })
     .await
 }

@@ -70,6 +70,32 @@ try {
   assert.equal(replyTitle, 'The map is ready for a look. Cedar is checking the tests.');
   await page.screenshot({ path: `${out}/3-kept-a-reply.png` });
   console.log('kept', name, '|', replyTitle);
+
+  // Everyone in the project sees the Library, so a message stops offering it once its channel is private.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&calm=1&members=3&demochannels&relay=up`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.locator('.channel-row[data-channel="c-launch"]').click();
+  // Answered, so the chat keeps its row between redraws.
+  await page.evaluate(async () => (await import('/src/app.ts')).call('chat_record', { id: '01SEEDLOCAL', event: { type: 'reply', id: '01MSGLAUNCH1', at: Date.now(), file: 'l.md', seq: null, is_final: true, text: 'Drafted.' } }));
+  await page.locator('.thread').getByText('1 reply').waitFor();
+  const said = page.locator('.thread [data-msg="01MSGLAUNCH1"]');
+  const menu = said.locator('.msg-menu');
+  const offered = async () => {
+    await said.hover();
+    await menu.locator('summary').click();
+    await said.getByRole('menuitem').first().waitFor();
+    const n = await said.getByRole('menuitem', { name: 'Add to Library', exact: true }).count();
+    await menu.locator('summary').click();
+    return n;
+  };
+  assert.equal(await offered(), 1);
+  await page.locator('.channel-settings').click();
+  const settings = page.locator('.channel-settings-panel');
+  await settings.locator('.channel-access-private').click();
+  await settings.locator('.channel-person').first().check();
+  await settings.locator('.channel-settings-save').click();
+  await page.locator('.channel-row[data-channel="c-launch"] .channel-people').waitFor();
+  assert.equal(await offered(), 0);
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {

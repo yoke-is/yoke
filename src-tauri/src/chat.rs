@@ -1545,8 +1545,8 @@ impl Threads {
 
     /// Keep the picture at `path`, a sketch the composer just attached, in the project's Library
     /// before its message is sent. None when the Library already took it, or when the thread holds
-    /// a message only the host sees: what this one will quote isn't known yet, so sending it
-    /// decides ([`Self::send_from_host`]).
+    /// a message only the host sees or the project has a private channel: what this one will quote
+    /// and where it goes aren't known yet, so sending it decides ([`Self::send_from_host`]).
     pub(crate) fn keep_attached_sketch(
         &self,
         store: &crate::store::Store,
@@ -1555,7 +1555,12 @@ impl Threads {
         title: &str,
         by: &str,
     ) -> io::Result<Option<crate::library::Item>> {
-        if !private_ids(&self.load(thread)?).is_empty() {
+        let channels = crate::channels::view(store.dir(), thread)
+            .map_err(|e| io::Error::other(e.to_string()))?
+            .channels;
+        if channels.iter().any(|c| c.people.is_some())
+            || !private_ids(&self.load(thread)?).is_empty()
+        {
             let mut names = self.sketch_names.lock().unwrap_or_else(|e| e.into_inner());
             names.insert(path.into(), title.into());
             return Ok(None);
@@ -2047,7 +2052,20 @@ impl Threads {
                     .sent(app_dir, thread, &to.id, &id, t.clone(), at, joined);
             }
         }
-        if confirmed && author.role == Role::Host {
+        // The Library is everyone's: what is said in a private channel isn't kept there, nor when
+        // Yoke can't tell.
+        let kept = || {
+            let events = self.load(thread)?;
+            crate::channels::is_private(bridge.store().dir(), thread, &events, &id).map(|p| !p)
+        };
+        if confirmed
+            && author.role == Role::Host
+            && !sketches.is_empty()
+            && kept().unwrap_or_else(|e| {
+                eprintln!("yoke: a sent sketch isn't kept in the Library: {e}");
+                false
+            })
+        {
             let store = bridge.store();
             // One the Library took when it was attached isn't added again.
             for path in crate::sketch::sent_pictures(store.dir(), sketches) {
@@ -4371,6 +4389,52 @@ mod tests {
                 .map(|item| item.title)
                 .collect();
             assert_eq!(titles, vec!["Map"; kept], "{context:?}");
+        }
+    }
+
+    #[test]
+    fn a_sketch_sent_in_a_private_channel_stays_out_of_the_library() {
+        use crate::library::Library;
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let t = Threads::new(store.dir());
+        let library = Library::of(store.dir(), &p.id).unwrap();
+        let add = |name: &str, people| {
+            crate::channels::add(store.dir(), &p.id, name, None, people, "Ana")
+                .unwrap()
+                .0
+                .id
+        };
+        let private = add("Plans", Some(vec!["m1".into()]));
+        let open = add("Launch", None);
+        for (channel, kept) in [(Some(&private), 0), (Some(&open), 1), (None, 2)] {
+            let scene = r#"{"type":"excalidraw","elements":[]}"#;
+            let path = crate::sketch::save(store.dir(), b"\x89PNG\r\n\x1a\nsketch", scene).unwrap();
+            // Attaching doesn't say which channel it goes to, so it waits.
+            let attached = t.keep_attached_sketch(store, &p.id, &path, "Map", "Ada");
+            assert!(attached.unwrap().is_none());
+            let sketch = path.file_stem().unwrap().to_str().unwrap()["Sketch-".len()..].to_string();
+            let text = format!("Look\n\nAttached:\n- {}", path.display());
+            crate::channels::send_placed(store.dir(), &p.id, channel.map(String::as_str), |id| {
+                t.send_from_host(
+                    &rig.bridge,
+                    &p.id,
+                    &p,
+                    None,
+                    &text,
+                    None,
+                    None,
+                    &[sketch],
+                    true,
+                    id,
+                )
+            })
+            .unwrap();
+            let titles: Vec<_> = (library.list().unwrap().into_iter())
+                .map(|item| item.title)
+                .collect();
+            assert_eq!(titles, vec!["Map"; kept], "{channel:?}");
         }
     }
 

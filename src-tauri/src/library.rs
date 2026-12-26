@@ -425,8 +425,7 @@ impl Library {
     }
 
     /// `add_for`, for what the window keeps on this Mac: `message` is the chat row it came from,
-    /// when it came from one. One only the host sees isn't kept, since the project's people see
-    /// the Library.
+    /// when it came from one. One that not everyone in the project may read isn't kept.
     pub fn add_here(
         store: &Store,
         threads: &crate::chat::Threads,
@@ -437,11 +436,44 @@ impl Library {
         now: u64,
     ) -> io::Result<Item> {
         if let Some(message) = message {
-            if threads.stays_with_host(project, message)? {
-                return Err(invalid(PRIVATE));
-            }
+            let events = threads.load(project)?;
+            Self::for_everyone(store, project, &events, message)?;
         }
         Self::add_for(store, project, new, by, now)
+    }
+
+    /// `add_attachment`, for the file at `path` that message `msg` of `project` lists.
+    pub fn attach_here(
+        store: &Store,
+        threads: &crate::chat::Threads,
+        project: &str,
+        msg: &str,
+        path: &str,
+        by: &str,
+        now: u64,
+    ) -> io::Result<Item> {
+        let events = threads.load(project)?;
+        Self::for_everyone(store, project, &events, msg)?;
+        Self::of(store.dir(), project)?.add_attachment(&events, msg, path, by, now)
+    }
+
+    /// Refuses row `message` unless everyone in the project may read it, since they all read the
+    /// Library.
+    fn for_everyone(
+        store: &Store,
+        project: &str,
+        events: &[crate::chat::Event],
+        message: &str,
+    ) -> io::Result<()> {
+        if crate::chat::stays_with_host(events, message) {
+            return Err(invalid(PRIVATE));
+        }
+        let private = crate::channels::is_private(store.dir(), project, events, message)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        if private {
+            return Err(invalid(PRIVATE_CHANNEL));
+        }
+        Ok(())
     }
 
     /// `add_for`, for an item `adder`, an invited person, added from a room.
@@ -1582,6 +1614,10 @@ fn invisible(c: char) -> bool {
 /// Why a message only the host sees isn't kept.
 const PRIVATE: &str = "Only you see this message, so it can't be kept in the Library.";
 
+/// Why a message in a private channel isn't kept.
+pub const PRIVATE_CHANNEL: &str =
+    "This message is in a private channel, and everyone in the project sees the Library.";
+
 /// Whether `path` is one of the files message `msg` lists under "Attached:" (the list the
 /// composer writes), in a message the host sent. Anyone else's message can name any path on the
 /// host's Mac, and what's kept may be opened by the room's guests.
@@ -2091,6 +2127,78 @@ mod tests {
         assert_eq!(plain.card, None);
         let raw = fs::read_to_string(dir.path().join("library/01PROJECT/items.json")).unwrap();
         assert_eq!(raw.matches("\"card\"").count(), 1);
+    }
+
+    #[test]
+    fn a_message_in_a_private_channel_is_never_kept_nor_is_its_file() {
+        use crate::chat::Threads;
+        let rig = crate::bridge::tests::Rig::with_status("{}");
+        let store = rig.bridge.store();
+        let p = rig.project("local", "chef", "/");
+        let pic = store.dir().join("shot.png");
+        fs::write(&pic, b"png bytes").unwrap();
+        let pic = pic.to_str().unwrap();
+        let channel = |name: &str, people: Option<Vec<String>>| {
+            crate::channels::add(store.dir(), &p.id, name, None, people, "Ana")
+                .unwrap()
+                .0
+                .id
+        };
+        let only = || Some(vec!["m1".to_string()]);
+        let (private, open) = (channel("Plans", only()), channel("Launch", None));
+        let was_private = channel("Party", only());
+        for (id, at) in [
+            ("private", &private),
+            ("open", &open),
+            ("old", &was_private),
+        ] {
+            crate::channels::place(store.dir(), &p.id, id, at).unwrap();
+        }
+        let line = |id: &str| {
+            let text = format!("Look\n\nAttached:\n- {pic}");
+            let sent = serde_json::json!({"type": "sent", "id": id, "at": 1, "to": p.id, "label": "sous", "text": text});
+            let reply = serde_json::json!({"type": "reply", "id": id, "at": 2, "file": format!("{id}.md"),
+                "seq": null, "is_final": true, "text": "Done."});
+            format!("{sent}\n{reply}\n")
+        };
+        let file = store.dir().join("threads").join(format!("{}.jsonl", p.id));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            &file,
+            ["private", "open", "old", "general"].map(line).concat(),
+        )
+        .unwrap();
+        // Opened to everyone since: what was written before stays its people's.
+        crate::channels::set_people(store.dir(), &p.id, &was_private, None, "Ana").unwrap();
+        let threads = Threads::new(store.dir());
+        let keep = |id: &str| {
+            let words = NewItem {
+                kind: Some(Kind::Text),
+                text: Some("Look".into()),
+                ..Default::default()
+            };
+            Library::add_here(store, &threads, &p.id, Some(id), words, "AD", 5)
+                .map_err(|e| e.to_string())
+        };
+        let attach = |id: &str| {
+            Library::attach_here(store, &threads, &p.id, id, pic, "AD", 6)
+                .map_err(|e| e.to_string())
+        };
+        let said =
+            "This message is in a private channel, and everyone in the project sees the Library.";
+        for id in ["private", "private#0", "old", "old#0"] {
+            assert_eq!(keep(id).err().as_deref(), Some(said), "{id}");
+        }
+        for id in ["private", "old"] {
+            assert_eq!(attach(id).err().as_deref(), Some(said), "{id}");
+        }
+        let l = Library::of(store.dir(), &p.id).unwrap();
+        assert!(l.list().unwrap().is_empty());
+        for id in ["open", "general"] {
+            keep(id).unwrap();
+            attach(id).unwrap();
+        }
+        assert_eq!(l.list().unwrap().len(), 4);
     }
 
     #[test]
