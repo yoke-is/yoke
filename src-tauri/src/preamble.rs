@@ -586,11 +586,11 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// A label or a dependency is a row of its own, so a task another Mac held for a person or blocked
 /// merges with this claim and conflicts with nothing, whichever agent's pull brought it. So before
 /// queuing, the claimed task is put to the work order again (`still_order`); one it no longer takes
-/// is released, and the cook takes the next. When that can't be read the claim stands. A claim not
+/// is released, and the cook takes the next. When bd can't be read the claim stands. A claim not
 /// sent yet is simply undone. A release that conflicts with another Mac's change is undone and made
 /// again on top of it, three times at most, for the same reason as a claim is; one it can't undo is
-/// said, and ends the command. A task that is closed, put off or someone else's by then is left
-/// alone.
+/// said, and ends the command. A task that is closed or someone else's by then is left alone; one
+/// that was put off keeps that, and only loses this agent's name, or nobody could take it later.
 /// Pushing before queuing means a command cut off between the two leaves a task claimed with no
 /// ticket until someone releases it; queuing first left two cooks on one task, which nothing
 /// noticed.
@@ -641,13 +641,13 @@ owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r c
 [ -n \"$owner\" ] && [ \"$owner\" != \"$as\" ] || return 1; \
 undo \"$1\" && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
 conflict() {{ tracker_sync pull >/dev/null 2>&1; case $? in 0|137|143) return 1;; esac; }}; \
-release() {{ for k in 1 2 3 4; do j=$(bd show \"$id\" --json) && who=$(printf '%s' \"$j\" | jq -r '[.] | flatten[0] | select(.status == \"in_progress\").assignee // empty') || return 2; \
-[ \"$who\" = \"$as\" ] || return 0; [ $k -lt 4 ] || return 2; \
-bd --actor \"$as\" update \"$id\" --assignee '' --status open >&2 || return 2; \
+release() {{ for k in 1 2 3 4; do j=$(bd show \"$id\" --json) && st=$(printf '%s' \"$j\" | jq -r '[.] | flatten[0] | \"\\(.status) \\(.assignee // \"\")\"') || return 2; \
+case $st in \"in_progress $as\") o='--status open';; \"closed $as\") return 0;; *\" $as\") o='';; *) return 0;; esac; [ $k -lt 4 ] || return 2; \
+bd --actor \"$as\" update \"$id\" --assignee '' $o >&2 || return 2; \
 sync_or_why push && return 0; [ -z \"$alone\" ] && conflict || return 1; undo \"$id\" && sync_or_why pull || return 3; done; }}; \
 held() {{ now=$({still} 2>/dev/null) && [ -z \"$now\" ] || return 1; gone=\"$id can't be taken any more (held, blocked, split up, closed or given to someone else just now)\"; \
 if [ \"$1\" = unsent ] && undo \"$id\"; then g=0; else release; g=$?; fi; case $g in \
-2) echo \"No ticket was queued: $gone, but it couldn't be released: it is still claimed by $as. Tell the lead.\" >&2; exit 2;; \
+2) echo \"No ticket was queued: $gone, but it couldn't be released and may still be claimed by $as: run bd show $id. Tell the lead.\" >&2; exit 2;; \
 3) echo \"No ticket was queued: $gone, but giving it back could be neither sent nor made again ($why), so this Mac's copy of the tracker may not sync and the shared one may still name $as. Tell the lead.\" >&2; exit 2;; esac; \
 echo \"$gone, so this takes the next task.\" >&2; \
 [ $g -eq 0 ] || printf 'The release is not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$why\" \"$id\" \"$as\" >&2; }}; \
@@ -2953,10 +2953,12 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
 
     /// Closing or putting off a task keeps its assignee, so its status has to say it isn't ours to
     /// open again, whether that happens before the claim is checked or while the task is given back.
+    /// One put off comes back later, so it must not still name this agent.
     #[test]
     fn a_task_closed_or_put_off_meanwhile_is_not_opened_again() {
         let status = |other: &str, then: (&str, &str), left: &str| {
-            race_left(other, then, 1, ["nova", "nova"], Some(left));
+            let owner = if left == "closed" { "nova" } else { "" };
+            race_left(other, then, 1, [owner, "nova"], Some(left));
         };
         status(
             "true",
@@ -2999,7 +3001,8 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
     /// `NoFetch` pushes work, but Dolt's own fetch fails. With `NoDolt` this Mac has no dolt, and
     /// with `NoFolder` bd can't say where the tracker is; both refuse pushes. With `Held` the first
     /// push is refused and the pull after it brings a needs-you label for x-1; with `HeldUnsent` every
-    /// push is, and with `HeldStuck` the release conflicts instead.
+    /// push is, with `HeldStuck` the release conflicts instead,
+    /// and with `HeldKept` bd refuses to make it.
     #[derive(Clone, Copy)]
     enum Push {
         Works,
@@ -3012,6 +3015,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         Held,
         HeldUnsent,
         HeldStuck,
+        HeldKept,
     }
 
     /// The same with stand-ins, so it runs without bd and Dolt: the shared tracker answers `row`
@@ -3045,7 +3049,7 @@ date() {{ n=$(($(cat \"$HOME/now\") + {clock})); echo $n | tee \"$HOME/now\"; }}
 more() {{ echo $(($(cat \"$HOME/undone\") + 1)) > \"$HOME/undone\"; rm -f \"$HOME/claim\"; }}; \
 fits() {{ [ ! -e \"$HOME/claim\" ] || [ $(cat \"$HOME/undone\") -ge {conflicts} ]; }}; \
 bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) printf '%s' '{READY}';; 'where '*) [ -z \"$nowhere\" ] && echo \"$HOME\";; \
-'show '*) l=; [ $2 != x-1 ] || [ ! -e \"$HOME/refused\" ] || l='\"needs-you\"'; echo \"[{{\\\"id\\\":\\\"$2\\\",\\\"assignee\\\":\\\"nova\\\",\\\"status\\\":\\\"in_progress\\\",\\\"labels\\\":[$l]}}]\";; 'blocked '*) echo '[]';; \
+'show '*) l=; [ $2 != x-1 ] || [ ! -e \"$HOME/refused\" ] || l='\"needs-you\"'; echo \"[{{\\\"id\\\":\\\"$2\\\",\\\"assignee\\\":\\\"nova\\\",\\\"status\\\":\\\"in_progress\\\",\\\"labels\\\":[$l]}}]\";; 'blocked '*) echo '[]';; *' --assignee') {given};; \
 'dolt pull '*) {pulled};; 'dolt push '*) {pushed};; *--claim) : > \"$HOME/claim\";; esac; }}; \
 dolt() {{ case \"$*\" in fetch*) {fetched};; *CALL*) c=$(($(cat \"$HOME/tried\") + 1)); echo $c > \"$HOME/tried\"; [ $c -gt {failed_undos} ] && more;; sql*) printf 'assignee\\n{row}';; log*) echo 'abc123 bd: update (auto-commit) by nova [x-1]';; esac; }}; \
 kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
@@ -3058,7 +3062,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
 [ ! -e \"$HOME/sent\" ] || return 1; : > \"$HOME/sent\""
                 }
                 Push::HeldUnsent => ": > \"$HOME/refused\"; return 1",
-                Push::Held => "[ -e \"$HOME/refused\" ] || { : > \"$HOME/refused\"; return 1; }",
+                Push::Held | Push::HeldKept => "[ -e \"$HOME/refused\" ] || { : > \"$HOME/refused\"; return 1; }",
             },
             pulled = match push {
                 Push::AllCutOff => "[ ! -e \"$HOME/claim\" ] || return 137",
@@ -3066,6 +3070,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
                 _ => "fits",
             },
             fetched = !matches!(push, Push::NoFetch),
+            given = !matches!(push, Push::HeldKept),
             missing = match push {
                 Push::NoDolt =>
                     "command() { [ \"$1 $2\" != '-v dolt' ] || return 1; builtin command \"$@\"; }; ",
@@ -3189,6 +3194,18 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         );
         assert!(!out.contains("<ticket>"), "{out}");
         assert!(!out.contains("still claimed by"), "{out}");
+    }
+
+    /// The task is still this agent's, so it must not go on to a second one.
+    #[test]
+    fn a_held_task_that_cant_be_released_is_said_and_ends_the_command() {
+        let (code, out) = refused("\\n", 0, Push::HeldKept, 0, 0);
+        assert_eq!(code, 2, "{out}");
+        assert!(
+            out.contains("but it couldn't be released and may still be claimed by nova"),
+            "{out}"
+        );
+        assert!(!out.contains("<ticket>"), "{out}");
     }
 
     /// Without dolt or the tracker's folder nothing can be undone, so the pull alone decides.
@@ -3713,7 +3730,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         const PLAIN: usize = 32 * 1024;
         const LOADED: usize = 39 * 1024;
         // Measured with the next-task script in place. Until Yoke has written it to a Mac,
-        // tickets there are about 7 KB longer.
+        // tickets there are about 9 KB longer.
         let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
         let mut s = scope("P");
         let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));
