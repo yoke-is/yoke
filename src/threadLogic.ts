@@ -1,5 +1,6 @@
 // Reply threads, worked out from what each message quotes. A message that answers another carries a
 // quote of it (replyLogic.ts), so nothing else is stored: an older quoted reply is in a thread too.
+import { lineAbout } from "./imessageLogic";
 import { decodeReply } from "./replyLogic";
 import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
@@ -9,7 +10,8 @@ import { deletedWords, isMine, type Author, type ChatEvent, type Turn } from "./
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
 
-/** Page and draw one authored message at a time, while every recipient keeps its own turn. */
+/** Page and draw one authored message at a time, while every recipient keeps its own turn. `firstId`
+ *  also places what answers Yoke's note that a send may not have arrived: with that message. */
 export function groupTurns(turns: Turn[]) {
   const groups: TurnGroup[] = [];
   const byGroup = new Map<string, TurnGroup>();
@@ -24,6 +26,7 @@ export function groupTurns(turns: Turn[]) {
       if (t.group_id) byGroup.set(t.group_id, next);
       groups.push(next);
     }
+    if (t.unconfirmed) firstId.set(t.unconfirmed, (group ?? [t])[0].id);
   }
   return { groups, firstId };
 }
@@ -157,14 +160,15 @@ export const threadLinked = (id: string): string | null => (id.startsWith(THREAD
 
 const privates = new WeakMap<readonly ChatEvent[], Set<string>>();
 /** The messages no secret link may hold, by id: the host's iMessages, which only the host may see,
- *  and what quotes one. Yoke marks the first two in their text; an answer has its message's id. A
- *  deleted message is among them, since the words that said whether it was one are gone. */
+ *  what quotes one, and the lines about either. Yoke marks the first two in their text; an answer
+ *  has its message's id. A deleted message is among them, since the words that said whether it was
+ *  one are gone. */
 export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   let ids = privates.get(events);
   if (ids) return ids;
   privates.set(events, (ids = new Set(deletedWords(events))));
   for (const e of events) {
-    if (e.type === "sent" && (e.text.includes("<!-- yoke:imessage") || ids.has(decodeReply(e.context)?.id ?? ""))) ids.add(e.id);
+    if (e.type === "sent" ? e.text.includes("<!-- yoke:imessage") || ids.has(decodeReply(e.context)?.id ?? "") : ids.has(lineAbout(e) ?? "")) ids.add(e.id);
   }
   return ids;
 }

@@ -2,6 +2,7 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
+import { pacificDayEnd } from "../src/visitorDay";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS, RENEW_RETRY_MS } from "../src/deployMeter";
 import { UNITS_PER_CREDIT } from "../src/credits";
 import { previewName } from "../../hosting/src/dispatcher";
@@ -1176,6 +1177,28 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
     const renewed = await status("p");
     expect(renewed.state).toBe("live");
     expect(renewed.paid_until! - Date.now()).toBeGreaterThan(DEPLOY_PERIOD_MS - 60_000);
+  });
+
+  it("deletes the visitor secret at the day's end after a renewal, and at once when paused or no longer live", async () => {
+    const secret = async () => runInDurableObject(await meter("p"), (_o, state) => state.storage.get("visitor_day"));
+    const visit = async () => { expect((await (await meter("p")).resolveAccess("", true)).visitors).toBeDefined(); expect(await secret()).toBeDefined(); };
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(await (await meter("p")).setAccess(subject, "public")).toBe(true);
+    await visit(); await expire("p");
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("live");
+    expect(await alarmAt("p")).toBe(pacificDayEnd(Date.now()));
+    await visit(); await drain(); await expire("p");
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("paused");
+    expect(await secret()).toBeUndefined();
+    await topUp();
+    expect((await call("POST", "p", site())).status).toBe(200);
+    await visit(); await expire("p");
+    await runInDurableObject(ledger(), (_o, state) => state.storage.put("deploys_live", []));
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("down");
+    expect(await secret()).toBeUndefined();
   });
 
   it("puts up the paused page at zero credits, and a paid redeploy brings the site back", async () => {

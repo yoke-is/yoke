@@ -793,8 +793,9 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
         Some((all.len() + more.len()) as u64)
     );
     assert!(rx.try_iter().next().is_none());
-    // Nor does the line that says it was asked again, Yoke's note about it, a reaction to it or what
-    // came of sending it, each alone in its batch.
+    // Nor does the line that says it was asked again, Yoke's notes about it (that nobody took it,
+    // that its arrival wasn't confirmed), a reaction to it or what came of sending it, each alone in
+    // its batch.
     let again =
         line(serde_json::json!({"type":"asked_again","id":"i","at":6,"resent":false,"ticket":"t"}));
     let peer = |name: &str| serde_json::json!({"name":name,"project":"I"});
@@ -809,8 +810,12 @@ fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
     let came = line(
         serde_json::json!({"type":"delivery","id":"i","at":9,"attempt":1,"state":"queued","ticket":"t"}),
     );
+    let unsure = line(
+        serde_json::json!({"type":"posted","id":"u","at":10,"file":"send-unconfirmed-i.md",
+        "text":"Yoke couldn't confirm that AP got this message."}),
+    );
     let mut log = format!("{all}{more}");
-    for new in [again, waits, reacted, came] {
+    for new in [again, waits, reacted, came, unsure] {
         serde_json::from_str::<crate::chat::Event>(&new).unwrap();
         log.push_str(&new);
         std::fs::write(tmp.path().join("threads/I.jsonl"), &log).unwrap();
@@ -963,4 +968,71 @@ fn claim_text_outside_beads_states_the_rule_beads_projects_follow() {
             assert!(text.contains(rule), "{text}");
         }
     }
+}
+
+#[test]
+fn memory_stack_cannot_be_connected_and_a_project_on_it_can_go_back() {
+    for provider in ["memorycloud", "memorystack"] {
+        let setup: Setup = serde_json::from_value(serde_json::json!({
+            "tasks": "beads", "memories": provider, "chat": "jsonl",
+            "credentials": {"memorycloud": "k", "memorystack": "k", "endpoint": "https://m.test/api/v1"}
+        }))
+        .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let refusal = setup.prepare(tmp.path(), "P").unwrap_err().to_string();
+        assert!(refusal.contains(NO_STACK), "{refusal}");
+        let store = Store::new(tmp.path().into());
+        store
+            .add_with_storage(
+                "P".into(),
+                "Project",
+                "/folder",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "example".into(),
+                },
+                Plan::default(),
+            )
+            .unwrap();
+        let choice = |to: &str| -> MemoryChoice {
+            serde_json::from_value(serde_json::json!({ "provider": to })).unwrap()
+        };
+        for (to, why) in [
+            (provider, NO_STACK),
+            (
+                "postgres",
+                "Saved memories can only move to Beads or Markdown.",
+            ),
+        ] {
+            let refusal = change_memory(&store, "P", choice(to)).unwrap_err();
+            assert!(refusal.to_string().contains(why), "{refusal}");
+        }
+        assert_eq!(store.storage("P").unwrap().memories, Memories::Beads);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let id = "memory-stack-goes-back";
+    store
+        .add_with_storage(
+            id.into(),
+            "Project",
+            "/folder",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            Plan {
+                memories: Memories::MemoryCloud,
+                ..Plan::default()
+            },
+        )
+        .unwrap();
+    let c = Credentials {
+        memorycloud: "k".into(),
+        ..Credentials::default()
+    };
+    keychain::set(SERVICE, id, &serde_json::to_vec(&c).unwrap()).unwrap();
+    let back = serde_json::from_value(serde_json::json!({ "provider": "beads" })).unwrap();
+    change_memory(&store, id, back).unwrap();
+    assert_eq!(store.storage(id).unwrap().memories, Memories::Beads);
 }

@@ -1,0 +1,459 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { encodeReply } from "../replyLogic";
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const app = {
+  call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), setMode: vi.fn(), initBeads: vi.fn(), showNotice: vi.fn(), statusWriter: vi.fn(), selectedProject: () => p,
+  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), rooms: new Map(), mode: { kind: "view" } },
+};
+vi.mock("../app", () => app);
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+
+const png = "data:image/png;base64,iVBORw0KGgo=";
+const sent = (id: string, at: number, text: string, over: object = {}) => ({ type: "sent", id, at, text, to: "p", label: "AD", ...over });
+const answer = (id: string, at: number, text: string, over: object = {}) => ({ type: "reply", id, at, file: `${id}-${at}.md`, seq: null, is_final: true, text, ...over });
+const under = (id: string) => ({ context: encodeReply({ id, source: `message|${id}`, from: "Owner", text: "x" }) });
+const later = Date.now() + 60_000;
+const base = [
+  sent("a", 1, "Which logo?"), answer("a", 2, `<!-- yoke:needs-answer -->\n**This** one.\n\n![Logo](${png})`),
+  sent("b", 3, "Nice", { ...under("a"), author: { role: "guest", id: "m1", name: "Sam Lee" } }), answer("b", later, "Thanks."),
+  sent("z", 5, "Something else"), answer("z", 6, "Looking.", { is_final: false }),
+];
+
+async function start(events: unknown[] = base) {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { threadPanel } = await import("./threadPanel");
+  const threads = await import("../threadOpen");
+  const { keepingFocus } = await import("../dom");
+  chat.threads.set("p", events as never);
+  const root = document.createElement("div");
+  document.body.replaceChildren(root);
+  const draw = () => keepingFocus(() => root.replaceChildren(...[chatView(p as never), threadPanel(p as never, "")].filter((x) => x !== null)));
+  app.render.mockImplementation(draw);
+  draw();
+  return { chat, draw, root, ...threads };
+}
+const bar = (root = "a") => document.querySelector<HTMLButtonElement>(`.thread .thread-bar[data-thread="${root}"]`)!;
+const card = () => document.querySelector<HTMLElement>(".thread-preview");
+const rows = () => [...document.querySelectorAll<HTMLElement>(".thread-preview-row")].map((r) => [r.querySelector("b")!.textContent, r.querySelector("p")!.textContent]);
+const pointer = (type: string, on: EventTarget, more: object = {}) => on.dispatchEvent(new PointerEvent(type, { bubbles: type !== "pointerleave" && type !== "pointerenter", pointerType: "mouse", ...more }));
+/** The pointer leaves the line, for elsewhere on the page. */
+const leave = () => { pointer("pointerleave", bar()); pointer("pointerover", document.body, { clientX: 500, clientY: 500 }); };
+const key = (k: string, on: EventTarget = document.body) => {
+  const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true });
+  on.dispatchEvent(e);
+  return e;
+};
+const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+const rest = async (root = "a") => { pointer("pointerenter", bar(root)); pointer("pointermove", bar(root)); await wait(600); };
+const tabTo = async (root = "a") => { key("Tab"); bar(root).focus(); await wait(600); };
+
+/** Give the list room for `n` rows, which happy-dom doesn't lay out. */
+const roomFor = (n: () => number) => {
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".thread-preview-list") ? n() * 10 : 0; });
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".thread-preview-list") ? Math.max(n(), this.children.length) * 10 : 0; });
+};
+
+describe("the preview of a thread", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) });
+  });
+  afterEach(() => {
+    // Listeners on the document outlive a test's modules: an open preview closes first.
+    key("Escape");
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("opens once the pointer rests on the line, with the replies in order as plain words", async () => {
+    await start();
+    pointer("pointerenter", bar());
+    await wait(100);
+    expect(card(), "not in passing").toBeNull();
+    await wait(500);
+    expect(rows()).toEqual([["AD", "This one.\n\n[Image: Logo]"], ["Sam Lee", "Nice"], ["AD", "Thanks."]]);
+    expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe("3 replies");
+    expect(card()!.querySelector("a, button, img, input, [tabindex], [data-msg]"), "read-only, and nothing the chat could take for its own message").toBeNull();
+    expect(document.getElementById(bar().getAttribute("aria-describedby")!)).toBe(card());
+  });
+
+  it("says a reply was deleted, not nothing, and keeps its answers", async () => {
+    await start([...base, { type: "cancelled", id: "b", at: later + 1, deleted: true }]);
+    await rest();
+    expect(rows().slice(1)).toEqual([["Sam Lee", "Message deleted"], ["AD", "Thanks."]]);
+  });
+
+  it("doesn't open for a pointer that left, a finger or a press being dragged across", async () => {
+    await start();
+    pointer("pointerenter", bar());
+    await wait(100);
+    leave();
+    await wait(600);
+    expect(card()).toBeNull();
+    pointer("pointerenter", bar(), { pointerType: "touch" });
+    await wait(600);
+    expect(card()).toBeNull();
+    pointer("pointerenter", bar(), { buttons: 1 });
+    await wait(600);
+    expect(card()).toBeNull();
+  });
+
+  it("opens on the line that replaced the one rested on, unless the pointer has gone", async () => {
+    const t = await start();
+    const more = (n: number) => { t.chat.threads.set("p", [...base, ...Array.from({ length: n }, (_, i) => answer("b", later + 1 + i, `More ${i}`))] as never); t.draw(); };
+    // The browser may say nothing about a pointer that lies still over the new one.
+    const was = bar();
+    pointer("pointerenter", was);
+    await wait(100);
+    more(1);
+    expect(bar()).not.toBe(was);
+    await wait(600);
+    expect(rows().at(-1)).toEqual(["AD", "More 0"]);
+    key("Escape");
+    leave();
+    pointer("pointerenter", bar());
+    await wait(100);
+    more(2);
+    pointer("pointermove", document.body, { clientX: 500, clientY: 500 });
+    await wait(600);
+    expect(card()).toBeNull();
+  });
+
+  it("stays while the pointer is on it, and closes after it leaves both", async () => {
+    await start();
+    await rest();
+    pointer("pointermove", document.body);
+    await wait(50);
+    pointer("pointermove", card()!.querySelector("p")!);
+    await wait(2000);
+    expect(card()).not.toBeNull();
+    pointer("pointermove", document.body);
+    await wait(600);
+    expect(card()).toBeNull();
+  });
+
+  it("opens the thread when pressed, as the line does, and never beside the open thread", async () => {
+    const t = await start();
+    await rest();
+    card()!.click();
+    expect(t.openThread("p")).toMatchObject({ root: "a" });
+    expect(card()).toBeNull();
+    await rest();
+    expect(card(), "that thread is open already").toBeNull();
+    t.dropThread();
+    t.draw();
+    await rest();
+    pointer("pointerdown", bar());
+    bar().click();
+    expect(t.openThread("p")).toMatchObject({ root: "a" });
+    expect(card()).toBeNull();
+  });
+
+  it("closes on Escape alone, and stays closed until the pointer comes back", async () => {
+    await start();
+    await rest();
+    const others = vi.fn();
+    document.body.addEventListener("keydown", others);
+    expect(key("Escape").defaultPrevented).toBe(true);
+    expect(card()).toBeNull();
+    expect(others, "nothing else closes with it").not.toHaveBeenCalled();
+    pointer("pointermove", bar());
+    await wait(600);
+    expect(card()).toBeNull();
+    expect(key("Escape").defaultPrevented, "the next one is the app's").toBe(false);
+    document.body.removeEventListener("keydown", others);
+    leave();
+    await rest();
+    expect(card()).not.toBeNull();
+  });
+
+  it("opens for the line reached with Tab, not when focus is put back there, and closes as focus goes", async () => {
+    await start();
+    await tabTo();
+    expect(rows()).toHaveLength(3);
+    pointer("pointermove", document.body);
+    await wait(600);
+    expect(card(), "the pointer elsewhere doesn't close it").not.toBeNull();
+    bar().blur();
+    await wait(600);
+    expect(card()).toBeNull();
+    key("Escape");
+    bar().focus();
+    await wait(600);
+    expect(card(), "as closing a thread does").toBeNull();
+  });
+
+  it("closes for a pointer that flicks away after a preview that something else closed", async () => {
+    await start();
+    await rest();
+    pointer("pointermove", document.body);
+    await wait(100);
+    pointer("pointerdown", document.body);
+    expect(card()).toBeNull();
+    leave();
+    await rest();
+    expect(card()).not.toBeNull();
+    pointer("pointermove", document.body);
+    await wait(600);
+    expect(card()).toBeNull();
+  });
+
+  it("opens at the next rest on the line after Escape with the pointer on the preview", async () => {
+    await start();
+    await rest();
+    leave();
+    pointer("pointermove", card()!);
+    key("Escape");
+    expect(card()).toBeNull();
+    await rest();
+    expect(card()).not.toBeNull();
+  });
+
+  it("opens at the next rest after Escape on a line that was replaced, which hears of no pointer leaving", async () => {
+    const t = await start();
+    await rest();
+    t.chat.threads.set("p", [...base, answer("b", later + 1, "One more.")] as never);
+    t.draw();
+    await wait(50);
+    pointer("pointermove", bar());
+    key("Escape");
+    pointer("pointermove", document.body, { clientX: 500, clientY: 500 });
+    await rest();
+    expect(card()).not.toBeNull();
+  });
+
+  it("opens again for a pointer that left the window from the line and came straight back", async () => {
+    await start();
+    await rest();
+    key("Escape");
+    pointer("pointerleave", bar());
+    await rest();
+    expect(card()).not.toBeNull();
+  });
+
+  it("still opens for the pointer on a line whose preview the keyboard closed", async () => {
+    await start();
+    await tabTo();
+    key("Escape");
+    expect(card()).toBeNull();
+    expect(document.activeElement).toBe(bar());
+    await rest();
+    expect(card()).not.toBeNull();
+  });
+
+  it("stays through a redraw that keeps the line's focus, and closes when one loses it", async () => {
+    const t = await start();
+    await tabTo();
+    t.draw();
+    await wait(600);
+    expect(card()).not.toBeNull();
+    t.root.replaceChildren(...t.root.childNodes);
+    (document.activeElement as HTMLElement | null)?.blur();
+    await wait(600);
+    expect(card()).toBeNull();
+  });
+
+  it("doesn't mark the thread read", async () => {
+    const t = await start();
+    expect(bar().classList.contains("unread")).toBe(true);
+    await rest();
+    expect(card()).not.toBeNull();
+    t.draw();
+    expect(t.threadUnread("p", "a", later)).toBe(true);
+    expect(bar().classList.contains("unread")).toBe(true);
+  });
+
+  it("takes in a reply that comes while it is open, and closes when the line goes", async () => {
+    const t = await start();
+    await rest();
+    t.chat.threads.set("p", [...base, answer("b", later + 1, "One more.")] as never);
+    t.draw();
+    await wait(50);
+    expect(rows().at(-1)).toEqual(["AD", "One more."]);
+    expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe("4 replies");
+    t.chat.threads.set("p", [sent("z", 5, "Something else")] as never);
+    t.draw();
+    await wait(50);
+    expect(card()).toBeNull();
+  });
+
+  it("shows progress only while there is no answer, and says so", async () => {
+    await start([...base, answer("a", 1.5, "Checking.", { is_final: false })]);
+    await rest();
+    expect(rows().map(([, text]) => text)).not.toContain("Checking.");
+    key("Escape");
+    await rest("z");
+    expect(rows()).toEqual([["AD", "Looking."]]);
+    expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe("Progress so far");
+  });
+
+  it("closes when a reply comes and the line moves from under the pointer or out of the chat", async () => {
+    let top = 0;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.matches(".thread-bar") ? new DOMRect(0, top, 100, 28) : new DOMRect(0, 0, 800, 600);
+    });
+    const t = await start();
+    const more = async (n: number, to: number) => {
+      top = to;
+      t.chat.threads.set("p", [...base, ...Array.from({ length: n }, (_, i) => answer("b", later + 1 + i, `More ${i}`))] as never);
+      t.draw();
+      await wait(50);
+    };
+    pointer("pointermove", bar(), { clientX: 10, clientY: 10 });
+    await wait(600);
+    await more(1, 5);
+    expect(rows().at(-1), "still under the pointer").toEqual(["AD", "More 0"]);
+    await more(2, 90);
+    expect(card()).toBeNull();
+    await tabTo();
+    await more(3, 200);
+    expect(rows().at(-1), "goes with the line that has focus").toEqual(["AD", "More 2"]);
+    await more(4, -300);
+    expect(card()).toBeNull();
+  });
+
+  it("opens nothing for a line that has left the chat's view or the pointer", async () => {
+    let top = 0;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.matches(".thread-bar") ? new DOMRect(0, top, 100, 28) : new DOMRect(0, 0, 800, 600);
+    });
+    const t = await start();
+    await tabTo();
+    top = -300;
+    document.querySelector(".thread")!.dispatchEvent(new Event("scroll"));
+    expect(card()).toBeNull();
+    t.chat.threads.set("p", [...base, answer("b", later + 1, "More")] as never);
+    t.draw();
+    await wait(600);
+    expect(document.activeElement, "the focus is still there").toBe(bar());
+    expect(card(), "out of view").toBeNull();
+    expect(key("Escape").defaultPrevented).toBe(false);
+    bar().blur();
+    await wait(50);
+    top = 0;
+    pointer("pointermove", bar(), { clientX: 10, clientY: 10 });
+    await wait(200);
+    top = 120;
+    await wait(600);
+    expect(card(), "scrolled from under the pointer").toBeNull();
+  });
+
+  it("opens for a line partly scrolled out, by the part still in view", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.matches(".thread-bar") ? new DOMRect(0, -6, 100, 28) : new DOMRect(0, 0, 800, 600);
+    });
+    await start();
+    pointer("pointermove", bar(), { clientX: 10, clientY: 10 });
+    await wait(600);
+    expect(card()).not.toBeNull();
+  });
+
+  it("keeps what is being pressed when a reply comes, so the press still opens the thread", async () => {
+    const { installPressHold, pressInProgress } = await import("../pressHold");
+    installPressHold(document);
+    const t = await start();
+    await rest();
+    const pressed = card()!.querySelector("p")!;
+    pointer("pointerdown", pressed, { button: 0, buttons: 1, isPrimary: true });
+    expect(pressInProgress(), "redraws wait for it").toBe(true);
+    t.chat.threads.set("p", [...base, answer("b", later + 1, "One more.")] as never);
+    t.draw();
+    await wait(50);
+    expect(pressed.isConnected).toBe(true);
+    pointer("pointerup", pressed, { button: 0, isPrimary: true });
+    await wait(50);
+    expect(rows().at(-1), "once the press has ended without a click").toEqual(["AD", "One more."]);
+    card()!.querySelector("p")!.click();
+    expect(t.openThread("p")).toMatchObject({ root: "a" });
+  });
+
+  it("opens nothing under a press held on the line", async () => {
+    await start();
+    pointer("pointerenter", bar());
+    await wait(100);
+    pointer("pointerdown", bar(), { buttons: 1 });
+    await wait(600);
+    expect(card()).toBeNull();
+  });
+
+  it("names people and agents as the thread does", async () => {
+    vi.doMock("../room", async (real) => ({ ...(await real<typeof import("../room")>()), roomMembers: () => [{ id: "m1", name: "Samuel Lee", role: "collaborator" }] }));
+    const two = { ...under("a"), group_id: "g" };
+    const t = await start([sent("a", 1, "Which logo?"), sent("b", 3, "Nice", { ...under("a"), author: { role: "guest", id: "m1", name: "Sam Lee" } }),
+      sent("c1", 4, "Both of you?", { ...two, label: "eng", cook: "one" }), sent("c2", 4, "Both of you?", { ...two, label: "eng", cook: "two" }), answer("c1", 5, "First."), answer("c2", 6, "Second.")]);
+    await rest();
+    const names = rows().map(([who]) => who);
+    t.setThread("p", "a");
+    t.draw();
+    const panel = [...document.querySelectorAll(".thread-panel .thread-list .msg .who")].map((w) => (w.querySelector(".person-pill") ?? w.querySelector("b"))!.textContent);
+    vi.doUnmock("../room");
+    expect(names).toEqual(["Samuel Lee", "You", "eng (@one)", "eng (@two)"]);
+    expect(panel.slice(1)).toEqual(names);
+  });
+
+  it("shows the latest progress of each message still unanswered, not every note", async () => {
+    await start([...base, sent("c", 7, "And the icon?", under("a")), ...Array.from({ length: 30 }, (_, i) => answer("c", later + i, `Step ${i}`, { is_final: false }))]);
+    await rest();
+    expect(rows().map(([, text]) => text)).toEqual(["This one.\n\n[Image: Logo]", "Nice", "And the icon?", "Thanks.", "Step 29"]);
+    expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe("4 replies");
+  });
+
+  it("keeps to the newest of a long thread and says how many there are", async () => {
+    await start([sent("a", 1, "Go"), ...Array.from({ length: 60 }, (_, i) => answer("a", 10 + i, `Reply ${i}`))]);
+    await rest();
+    expect(rows().at(-1)).toEqual(["AD", "Reply 59"]);
+    const n = rows().length;
+    expect(n).toBeLessThan(60);
+    expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe(`Latest ${n} of 60 replies`);
+  });
+
+  it("names a page card by its title, never its source or its picture", async () => {
+    const page = { id: "pricing", url: "http://localhost:4321/pricing", title: "Pricing page", alt: "Pricing page", snapshot: png };
+    await start([sent("a", 1, "Go"), answer("a", 2, "Here it is.\n\n```preview\n" + JSON.stringify(page) + "\n```\n\n```\nnpm test\n```")]);
+    await rest();
+    const [[, text]] = rows();
+    expect(text).toContain("Pricing page");
+    expect(text).toContain("npm test");
+    expect(text).not.toMatch(/base64|"id"|[{}]/);
+  });
+
+  it("keeps the focus on the line while the preview is pressed, so the press opens the thread", async () => {
+    await start();
+    await tabTo();
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    card()!.querySelector("p")!.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+  });
+
+  it("never says it shows none of the replies", async () => {
+    roomFor(() => 1);
+    await start([...base, sent("c", 7, "And the icon?", under("a")), answer("c", later + 1, "Drawing it.", { is_final: false })]);
+    await rest();
+    expect(rows()).toEqual([["AD", "Drawing it."]]);
+    expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe("Progress so far, after 4 replies");
+  });
+
+  it("closes under a dialog, which then has Escape", async () => {
+    await start();
+    await rest();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    expect(key("Escape").defaultPrevented, "its first Escape too, before the preview has gone").toBe(false);
+    dialog.remove();
+    leave();
+    await rest();
+    expect(card()).not.toBeNull();
+    document.body.append(dialog);
+    await wait(50);
+    expect(card(), "with no key pressed").toBeNull();
+    leave();
+    await rest();
+    expect(card(), "and none opens under it").toBeNull();
+  });
+});

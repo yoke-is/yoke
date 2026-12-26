@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterResume, canResume, failedWhen, canRetry, failedWhileStopped, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopNote, stopSince, stopTitle, type KitchenStop } from "./stopLogic";
+import { afterResume, canResume, failedWhen, canRetry, failedWhileStopped, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopNote, stopSince, stopTitle, type KitchenStop, type StopState } from "./stopLogic";
 
 const key = (over: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({ key: ".", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over });
 
@@ -173,4 +173,12 @@ describe("stopNote", () => {
   it("doesn't claim the key failed before the state is known", () => {
     expect(stopNote(null)).toHaveLength(1);
   });
+});
+
+it("never shows Kitchen's own error on the stop bar", () => {
+  const base = { stopped: true, running: [], saved: true, global_key: true } as unknown as StopState;
+  const raw = "command failed: kitchen suspend on imac: ERR_KITCHEN supervisor unavailable";
+  expect(afterResume({ ...base, not_reopened: [`chef on imac: ${raw}`] })).toEqual(["Resumed, but couldn't reopen: chef on imac: its agents couldn't start again"]);
+  expect(kitchenLine({ host: "imac", name: "chef", result: "suspended", problem: raw })).toBe("chef on imac: suspended");
+  expect(kitchensUnchecked({ ...base, settled: true, checked: false, kitchens_problem: raw })).toBe("Agents may still run: Yoke couldn't check every project");
 });
