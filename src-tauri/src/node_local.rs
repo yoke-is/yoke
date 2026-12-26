@@ -856,15 +856,23 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
 }
 
 /// This Mac's node agents that may still run, across its projects, as `agent.list` gives them, or
-/// why the node didn't say. A node that isn't running runs none.
+/// why the node didn't say. A Mac with no node runs none, but agents can outlive a node that died.
 pub fn live_agents(home: &Path) -> Result<Vec<Value>, String> {
     live_within(home, LIVE_TIMEOUT)
 }
 
 fn live_within(home: &Path, wait: Duration) -> Result<Vec<Value>, String> {
-    let body = match ask_within(&contract::dir(home), "agent.list", json!({}), Some(wait)) {
+    let dir = contract::dir(home);
+    let body = match ask_within(&dir, "agent.list", json!({}), Some(wait)) {
         Ok(body) => body,
-        Err(e) if e == NOT_RUNNING => return Ok(Vec::new()),
+        // A node never removes its socket, so one that nothing answers on is from a node that
+        // died, or that was uninstalled, which also takes its launchd agent away.
+        Err(e)
+            if e == NOT_RUNNING
+                && !(dir.join(contract::CALL_SOCKET).exists() && plist_of(home).exists()) =>
+        {
+            return Ok(Vec::new())
+        }
         Err(e) => return Err(e),
     };
     let agents = body.get("agents").and_then(Value::as_array);
@@ -3231,6 +3239,22 @@ mod tests {
             .map(|a| a["id"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(ids, ["unsure", "old-run", "e6", "e5", "e4", "e3", "e2"]);
+    }
+
+    #[test]
+    fn a_node_that_died_is_a_failed_read_of_the_live_agents_until_it_is_uninstalled() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let dir = contract::dir(h);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(plist_of(h).parent().unwrap()).unwrap();
+        std::fs::write(plist_of(h), "plist").unwrap();
+        assert_eq!(live_agents(h), Ok(Vec::new()), "installed, never ran");
+        // A node leaves its socket behind when it dies, and its agents can outlive it.
+        drop(std::os::unix::net::UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap());
+        assert_eq!(live_agents(h), Err(NOT_RUNNING.into()));
+        std::fs::remove_file(plist_of(h)).unwrap();
+        assert_eq!(live_agents(h), Ok(Vec::new()), "uninstalled");
     }
 
     #[test]
