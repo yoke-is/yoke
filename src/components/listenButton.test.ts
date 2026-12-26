@@ -311,7 +311,7 @@ describe("listenButton", () => {
     await flush();
     await flush();
     expect(spoken()).toEqual([]);
-    expect(wrap.nextElementSibling?.textContent).toBe("To use credits, verify an email address on your Yoke account. For help, go to yoke.is/support.");
+    expect(wrap.nextElementSibling?.textContent).toBe("To use credits, verify your email address in Settings, under Credits.");
   });
 
   it("gives the voice menus a preview, which stops a reading and then speaks the fixed line", async () => {

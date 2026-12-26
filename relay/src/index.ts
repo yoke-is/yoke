@@ -207,6 +207,7 @@ const handler = {
       return previewAccess(request, env, preview[2], preview[1] === "grants");
     }
     if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env, { search, home: SIGN_IN_HOME.get(origin), webHome: SIGN_IN_HOME.has(origin) }) : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/sign-in/verify-email") return request.method === "GET" ? signInPage(env, { verify: true }) : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in/iphone") return request.method === "GET" ? iphoneCallbackPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/.well-known/apple-app-site-association") return request.method === "GET" ? appleAppSiteAssociation(env) : json({ error: "method_not_allowed" }, 405);

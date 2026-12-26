@@ -1,5 +1,6 @@
 import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
+import { signedInPerson } from "./signin";
 
 /** Announced on the document with each AI Enabled status read or saved, for whatever follows it. */
 export const AI_STATUS_EVENT = "yoke-ai-status";
@@ -10,12 +11,14 @@ export interface AiStatus {
   balance_units: number | null;
   units_per_credit: number;
   problem: string | null;
+  /** Where to verify the account's email address, when that is what credits wait for. */
+  verify_email_url?: string | null;
 }
 
 export const NO_CREDITS_NOTICE = "Credit-based AI is paused: no credits left. It resumes when credits are added.";
 export const AI_OFF_NOTICE = "AI Enabled is off on this Mac.";
 /** As the core words it for the Credits section (`VERIFY_EMAIL` in src-tauri/src/ai.rs). */
-export const VERIFY_EMAIL_NOTICE = "To use credits, verify an email address on your Yoke account. For help, go to yoke.is/support.";
+export const VERIFY_EMAIL_NOTICE = "To use credits, verify your email address in Settings, under Credits.";
 export const CREDITS_UNREADABLE_NOTICE = "Can't read your credits. Try again shortly.";
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string>, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
@@ -90,10 +93,18 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
     const refresh = h("button", { type: "button" }, "Refresh balance");
     refresh.disabled = saving || loading;
     refresh.onclick = () => { message = ""; void load(); };
+    const verifyUrl = status?.verify_email_url;
+    const verify = verifyUrl ? h("button", { type: "button" }, "Verify email address") : null;
+    if (verify) verify.onclick = () => {
+      // The page checks that the browser is logged in to this same account.
+      const url = `${verifyUrl}#${signedInPerson()?.user_id ?? ""}`;
+      void call("open_url", { url }).catch(() => { message = `Couldn't open the page. Go to ${verifyUrl} in your browser.`; draw(); });
+    };
     element.replaceChildren(
       h("h2", {}, "Credits"),
       h("p", { role: "status", "aria-label": "Credit balance", class: "credit-balance" }, balanceText),
-      h("p", { class: "help", "aria-live": "polite" }, notice),
+      h("p", { class: "help", "aria-live": "polite" }, verify ? "To use credits, verify your email address." : notice),
+      ...(verify ? [h("p", {}, verify)] : []),
       h("label", { class: "check" }, box, "AI Enabled"),
       h("p", { class: "help" }, "1 credit = $0.01; Memory uses 3/minute."),
       settingsHelp("On by default on this Mac. Credit-based AI pauses at zero credits. Turning it off here keeps it off when credits return. 1 credit = $0.01.", "Memory costs 3 credits per minute of Sparkle’s measured text use. Unused reserved credits are returned after each reading."),

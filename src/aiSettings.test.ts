@@ -43,6 +43,25 @@ describe("AI Enabled in Settings", () => {
     } finally { view.close(); }
   });
 
+  it("opens the page to verify an email address only when credits wait for one", async () => {
+    const verify_email_url = "https://yoke.is/sign-in/verify-email";
+    let status: AiStatus = { ...snapshot(true, null), problem: "words from the core", verify_email_url };
+    const view = mount(async (cmd) => { if (cmd === "open_url") throw new Error("no browser"); return status; });
+    const button = (name: string) => [...view.element.querySelectorAll("button")].find((b) => b.textContent === name);
+    try {
+      await flush();
+      expect(view.element.textContent).toContain("To use credits, verify your email address.");
+      button("Verify email address")!.click();
+      await flush();
+      expect(view.call).toHaveBeenCalledWith("open_url", { url: `${verify_email_url}#` });
+      expect(view.element.textContent).toContain(`Go to ${verify_email_url} in your browser.`);
+      status = snapshot(true);
+      button("Refresh balance")!.click();
+      await flush();
+      expect(button("Verify email address")).toBeUndefined();
+    } finally { view.close(); }
+  });
+
   it("announces an AI Enabled switch with its new status, then the status read after it", async () => {
     const heard = vi.fn();
     const view = mount(async (cmd, args) => (cmd === "set_ai_enabled" ? !!args?.on : snapshot(true)));
