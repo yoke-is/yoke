@@ -498,7 +498,8 @@ pub(crate) fn refuse_help(name: &str) -> Result<(), HelpName> {
 }
 
 /// The next tasks to take, first line first: ready, unclaimed, non-retro tasks by
-/// priority, then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
+/// priority, then those a person asked for (the task or a bead above it cites a chat
+/// message, msg and its id, or is labelled asked), then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
 /// metadata.rank, then unranked epics by priority and age; no epic last), then age. A task
 /// under a bead labelled one-reading, an epic or a task with child tasks (any number of parents
 /// up; 64 only guards a parent loop), is left out, as the label on the task is. So is a task with
@@ -506,7 +507,7 @@ pub(crate) fn refuse_help(name: &str) -> Result<(), HelpName> {
 /// places of their own. The first call lists every open bead, not only the epics, for both.
 /// Both bd calls print `[]` when nothing matches (bd 1.2.2), so fewer than two
 /// JSON values means one of them failed.
-pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading,yoke:idea --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | (.[0] | map(select(.status != "closed") | {key: (.parent // ""), value: true}) | from_entries) as $split | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and ($split[.id] | not) and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
+pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading,yoke:idea --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | (.[0] | map(select(.status != "closed") | {key: (.parent // ""), value: true}) | from_entries) as $split | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); def asked($b; $n): $n > 0 and $b != null and (($b.description // "" | test("\\bmsg[-_: ]+[\\w-]{20}")) or ($b.labels // [] | index("asked")) != null or asked($ep[$b.parent // ""]; $n - 1)); .[1] | map(select(.issue_type != "epic" and ($split[.id] | not) and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, (asked(.; 64) | not), ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
 /// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
@@ -1566,6 +1567,44 @@ mod tests {
             ),
             ["y", "x"]
         );
+    }
+
+    /// Within a priority, a task that cites a message in its description or is labelled asked, or
+    /// sits under such a bead, goes ahead of one agents thought up, whatever its epic's place. The
+    /// lead is told that order, and to label work a person asks for later.
+    #[test]
+    fn work_order_puts_what_people_asked_for_first_within_a_priority() {
+        let open = r#"[
+          {"id":"e1","issue_type":"epic","status":"open","metadata":{"rank":1}},
+          {"id":"e2","issue_type":"epic","status":"open","metadata":{"rank":2},"description":"Yoke msg 01MAKC1VPYCZP095D3SJHFAK9N."},
+          {"id":"sub","status":"open","parent":"e2"}
+        ]"#;
+        let ready = r#"[
+          {"id":"agents-top","priority":2,"parent":"e1","description":"Seen while testing."},
+          {"id":"under-ask","priority":2,"parent":"sub","created_at":"2026-05-01"},
+          {"id":"asked","priority":2,"description":"From msg-01MAKC57A40TRDXKHTHB3QDMQY: a CSV."},
+          {"id":"asked-top","priority":2,"parent":"e1","description":"DM msg_tIEf3yww_3JJ-iN74AVYyg"},
+          {"id":"names-none","priority":2,"created_at":"2026-01-01","description":"Link msg-<id>; each msg received in 01M9HVYV5NYG2WAZ2W2D2HCSFV."},
+          {"id":"asked-later","priority":2,"labels":["asked"],"created_at":"2026-06-01"},
+          {"id":"agents-bug","priority":1},
+          {"id":"asked-low","priority":3,"description":"msg-01MAKC57A40TRDXKHTHB3QDMQY"}
+        ]"#;
+        assert_eq!(
+            work_order(open, ready),
+            [
+                "agents-bug",
+                "asked-top",
+                "under-ask",
+                "asked-later",
+                "asked",
+                "agents-top",
+                "names-none",
+                "asked-low"
+            ]
+        );
+        let told = render("01J", "P", &host("Pat"), "hi").replace("\n  ", " ");
+        assert!(told.contains("then what a person asked for (it, or a bead above it, cites a message in its description or is labelled asked), then the epic's place"));
+        assert!(told.contains("not a \"Log: \" line. If a person asked, add the label asked."));
     }
 
     /// What is left of a task split into children is in them, so only they are handed out, each at
