@@ -15,7 +15,7 @@ export function taskPanelResize(board: HTMLElement): HTMLElement {
   let width: number | null = null;
   try {
     const saved = Number(board.style.getPropertyValue("--task-panel-w").replace("px", "") || localStorage.getItem(storageKey()));
-    if (Number.isFinite(saved) && saved >= 280) width = Math.min(900, saved);
+    if (Number.isFinite(saved) && saved >= 280) width = saved;
   } catch { /* Storage can be unavailable in a private webview. */ }
   const current = () => width ?? (edge.parentElement?.getBoundingClientRect().width || FALLBACK);
   const setWidth = (px: number | null) => {
@@ -23,7 +23,7 @@ export function taskPanelResize(board: HTMLElement): HTMLElement {
     board.style.setProperty("--task-panel-w", `${px}px`);
     board.style.setProperty("--task-panel-cap", "90%");
   };
-  const maxWidth = () => { const available = board.getBoundingClientRect().width; return Math.min(900, available > 0 ? available * .9 : 900); };
+  const maxWidth = () => { const available = board.getBoundingClientRect().width; return available > 0 ? available * .9 : window.innerWidth; };
   const apply = (px: number) => {
     const max = maxWidth();
     width = Math.round(Math.min(max, Math.max(Math.min(280, max), px)));
@@ -35,7 +35,7 @@ export function taskPanelResize(board: HTMLElement): HTMLElement {
     edge.setAttribute("aria-valuenow", String(width));
   };
   const save = () => { if (width !== null) try { localStorage.setItem(storageKey(), String(width)); } catch { /* Resizing still works without persistence. */ } };
-  const edge = h("div", { class: "task-panel-resize", role: "separator", "aria-label": "Resize the task panel", "aria-orientation": "vertical", "data-resize-handle": "", "aria-valuemin": "280", "aria-valuemax": "900", tabindex: "0" });
+  const edge = h("div", { class: "task-panel-resize", role: "separator", "aria-label": "Resize the task panel", "aria-orientation": "vertical", "data-resize-handle": "", "aria-valuemin": "280", "aria-valuemax": String(window.innerWidth), tabindex: "0" });
   setWidth(width);
   // Before the edge is in the drawer, current() can only guess; read the real widths on focus.
   // A window resize while the edge keeps focus isn't re-announced until the next focus or resize.
