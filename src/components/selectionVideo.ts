@@ -69,7 +69,7 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
     say(startRefusal(e));
     return;
   }
-  const { toggle, note, follow, lock, close: cameraOff } = camera;
+  const { toggle, press, note, follow, lock, close: cameraOff } = camera;
   void follow(at);
   const began = Date.now();
   const time = h("span", { class: "screen-video-time" }, `0:00 of ${clockText(cap)}`);
@@ -77,7 +77,7 @@ export async function startSelectionVideo(call: Call, rect: PageRect, say: (text
   bar.replaceChildren(
     h("span", { class: "screen-video-dot", "aria-hidden": "true" }),
     h("span", {}, sound ? "Recording Yoke in the area you selected, with the microphone "
-      : "Recording Yoke in the area you selected, without sound: Yoke doesn't have the Microphone permission "), time, toggle, stop,
+      : "Recording Yoke in the area you selected, without sound: Yoke doesn't have the Microphone permission "), time, press, toggle, stop,
     note,
     h("p", { class: "muted screen-video-note" }, "Only Yoke's windows are recorded, not other apps or notifications. The area stays where it was on screen if you move the window."));
   let ended = false;
