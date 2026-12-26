@@ -2220,6 +2220,7 @@ fn try_again_misses_a_waiting_device_once_and_none_that_has_the_key() {
     kc.1.store(false, SeqCst);
     h.try_again().unwrap();
     assert_eq!(h.key_state().missed, [(BO.to_string(), bo.id())]);
+    assert_eq!(h.room.unsent_additions.len(), 2, "one each for Ann and Bo");
 }
 
 #[test]
