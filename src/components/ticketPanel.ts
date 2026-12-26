@@ -1,13 +1,14 @@
 // A support ticket beside the chat: before the first Send, a box that makes it; after, its number
 // (which opens its page on yoke.is), a button that copies its link, both sides of its conversation
 // and a box to answer.
-import { LifeBuoy } from "lucide";
+import { Check, LifeBuoy, Link } from "lucide";
 import { call } from "../app";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { closeTicket, openTicket, sendTicket, ticketError, type OpenTicket, type Ticket, type TicketMessage } from "../supportTicket";
 import { chatTaskRequest } from "./chatTaskPanel";
-import { copyButton } from "./copyButton";
+import { LINK_COPIED_MS, writeClipboard } from "./copyButton";
+import { icon } from "./icons";
 import { sidePanel } from "./sidePanel";
 
 /** What the panel says about who reads a ticket, before it is made and above its conversation. */
@@ -34,16 +35,35 @@ function line(m: TicketMessage): HTMLElement {
     h("div", { class: "ticket-text" }, m.body));
 }
 
+/** Copies the open ticket's link, and says for a moment that it did, or that it couldn't. */
+function copyLink(o: OpenTicket): HTMLButtonElement {
+  const show = (label: string) => b.replaceChildren(icon(label === "Copied" ? Check : Link, 14), label);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const say = (label: string) => {
+    show(label);
+    clearTimeout(timer);
+    timer = setTimeout(() => show("Copy link"), LINK_COPIED_MS);
+  };
+  // Through a promise, so a missing clipboard (it throws) fails like a refused write.
+  const b = button("", () => void Promise.resolve().then(() => writeClipboard(o.ticket!.url)).then(
+    () => say("Copied"),
+    (err) => {
+      console.error("copy", err);
+      say("Couldn't copy");
+    },
+  ), "btn link-action ticket-copy");
+  show("Copy link");
+  return focusKeyed(b, "ticket:copy");
+}
+
 /** `linkDead`: the ticket's link no longer works, so it isn't offered to copy or said to open the
  *  ticket. The number stays: the page it opens leads to Your tickets. */
-function head(t: Ticket, linkDead: boolean): HTMLElement {
+function head(t: Ticket, copy: HTMLElement, linkDead: boolean): HTMLElement {
   const pill = button(`#${t.number}`, () => void call("open_url", { url: t.url }).catch(() => {}), "ticket-number");
   pill.title = "Open this ticket on yoke.is";
   pill.setAttribute("aria-label", `Open ticket ${t.number} on yoke.is`);
-  const copy = linkDead ? null : copyButton(() => t.url, `Copy the link to ticket ${t.number}`);
-  copy?.classList.add("ticket-copy");
   return h("div", { class: "ticket-made" },
-    h("p", { class: "ticket-created" }, "Created ticket ", pill, copy),
+    h("p", { class: "ticket-created" }, "Created ticket ", pill, linkDead ? null : copy),
     h("p", { class: "ticket-status muted", role: "status" }, statusWords(t.status)),
     linkDead ? null : h("p", { class: "note ticket-link-note" }, LINK_NOTE));
 }
@@ -58,6 +78,8 @@ interface Drawn {
   note: HTMLElement;
   panel: HTMLElement;
   top: HTMLElement;
+  /** One for as long as the ticket is open, so a redraw doesn't take back its "Copied". */
+  copy: HTMLElement;
   list: HTMLElement;
   box: HTMLTextAreaElement;
   send: HTMLButtonElement;
@@ -103,7 +125,7 @@ function make(p: Project, o: OpenTicket): Drawn {
   const panel = sidePanel({ name: "ticket", label: "Support ticket", kicker: "Yoke support", icon: LifeBuoy, title: "New ticket", onClose: closeTicket }, top, list, form);
   panel.classList.add("ticket-panel");
   toBox(box);
-  return { open: o, asked: o.asked, prefill: o.prefill, over: chatTaskRequest(p.id), note, panel, top, list, box, send, error, count: -1 };
+  return { open: o, asked: o.asked, prefill: o.prefill, over: chatTaskRequest(p.id), note, panel, top, copy: copyLink(o), list, box, send, error, count: -1 };
 }
 
 /** Create ticket, or a member of support, was picked while this panel was open: the box takes the
@@ -136,7 +158,7 @@ export function ticketPanel(p: Project): HTMLElement | null {
   const t = o.ticket;
   const title = d.panel.querySelector<HTMLElement>(".side-panel-head h3");
   if (title) title.textContent = t ? t.subject : "New ticket";
-  d.top.replaceChildren(t ? head(t, o.linkDead !== null) : h("p", { class: "note ticket-who-reads" }, WHO_READS));
+  d.top.replaceChildren(t ? head(t, d.copy, o.linkDead !== null) : h("p", { class: "note ticket-who-reads" }, WHO_READS));
   const messages = t?.messages ?? [];
   d.list.replaceChildren(...messages.map(line));
   d.box.placeholder = t ? "Answer support" : "";
