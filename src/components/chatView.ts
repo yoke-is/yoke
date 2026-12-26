@@ -18,6 +18,7 @@ import { drewAllAfterPress, earlierLabel, fillPage, laterLabel, listWindow, show
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
+import { writtenBy } from "../addAgent";
 import { markIcon } from "./beadMark";
 import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
@@ -1736,7 +1737,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           : agentFace(kindOf(agent?.backend)),
         h("b", {}, who),
         r.isFinal && !help ? answerRole(agent) : null,
-        h("span", { class: "who-at" }, `${where}${r.isFinal ? "" : " · progress"}`),
+        h("span", { class: "who-at" }, `${where}${r.isFinal ? "" : " · progress"}`, r.model ? h("span", { class: "who-model", title: `Written by ${r.model}` }, ` · ${writtenBy(r.model)}`) : null),
         reviewBadge(r.review),
         h("div", { class: "who-tools" },
           r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,

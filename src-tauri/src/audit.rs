@@ -741,6 +741,21 @@ pub fn from_event(e: &Event) -> Fact {
             f.link = Some(format!("message:{id}"));
             f
         }
+        Event::Model { id, at, model, .. } => {
+            let yoke = Actor {
+                name: "Yoke".into(),
+                kind: "yoke".into(),
+                id: None,
+            };
+            let mut f = Fact::new(
+                *at,
+                "model",
+                format!("A reply was written by {model}"),
+                yoke,
+            );
+            f.link = Some(format!("message:{id}"));
+            f
+        }
     }
 }
 

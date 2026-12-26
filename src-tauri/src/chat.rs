@@ -35,6 +35,7 @@ mod pickup;
 pub(crate) use pickup::phone_text;
 mod memory;
 mod reaction;
+mod reply_model;
 mod secret_link;
 pub use reaction::EMOJI as REACTIONS;
 pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
@@ -108,6 +109,7 @@ pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
             | Event::Reaction { .. }
             | Event::AskedAgain { .. }
             | Event::Delivery { .. }
+            | Event::Model { .. }
     ) || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
         || private_to_host(e)
 }
@@ -133,7 +135,8 @@ pub(crate) fn about_message(e: &Event) -> Option<&str> {
         | Event::Cancelled { id, .. }
         | Event::Interrupted { id, .. }
         | Event::AskedAgain { id, .. }
-        | Event::Delivery { id, .. } => Some(id),
+        | Event::Delivery { id, .. }
+        | Event::Model { id, .. } => Some(id),
         Event::AgentChat { reply_to, .. } => reply_to.as_deref(),
         Event::Posted { file, .. } => unconfirmed_id(file),
         // `message|id`, `reply|id|file` or `posted|id`.
@@ -485,6 +488,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
     },
+    /// The Concierge's reply `file` to message `id`, recorded at `at`, was written by `model`, as
+    /// its session log names it.
+    Model {
+        id: String,
+        at: u64,
+        file: String,
+        model: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,7 +536,8 @@ impl Event {
             | Event::Cancelled { at, .. }
             | Event::Reaction { at, .. }
             | Event::AskedAgain { at, .. }
-            | Event::Delivery { at, .. } => *at,
+            | Event::Delivery { at, .. }
+            | Event::Model { at, .. } => *at,
         }
     }
 }
@@ -671,7 +683,8 @@ fn texts(e: &Event) -> Vec<&String> {
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => Vec::new(),
+        | Event::Delivery { .. }
+        | Event::Model { .. } => Vec::new(),
     }
 }
 
@@ -772,7 +785,8 @@ pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => Vec::new(),
+        | Event::Delivery { .. }
+        | Event::Model { .. } => Vec::new(),
     };
     for text in fields {
         let images = shown_images(text);

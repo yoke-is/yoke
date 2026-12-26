@@ -111,6 +111,7 @@
 //   idsshown            a host message in the chat has a link for anyone, hidden before Hide hid task,
 //                       epic and PR numbers
 //   media               a reply carries pictures
+//   models              the Concierge's replies name the model that wrote them
 //   nodemacs=paired|revoked|fail  Settings → Paired Macs (with signedin): this Mac is already paired, its
 //                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
 //   reactions           an agent reacted to a message and a reply, and you to the reply
@@ -1487,6 +1488,24 @@ if (params.has("filed") && !thread(seed[0].id).some((e) => e.id === FILED_ASK)) 
     ask(FILED_ASK, now - 600_000, "Stop recording when I stop talking", "On it, under yoke-7k2. The detector work is under way now, with the countdown next as yoke-7k2.6. The mock data is yoke-7k2.7, which waits on you.");
     ask("01M9MAJBPEPKKS6V7RJBGMYF47", now - 300_000, "Make the board load faster on big projects", "Done, the board pages now.");
   }
+}
+
+// `?models`: the Concierge's replies written on three models, one named only once `__nameModel()` is
+// called, as the app names it a few seconds after the reply; and one whose model isn't known.
+if (params.has("models") && !thread(seed[0].id).some((e) => e.id === "01MODELOPUS")) {
+  const p = seed[0].id;
+  const ask = (id: string, minutes: number, text: string, answer: string, model?: string) => {
+    const at = Date.now() - minutes * 60_000;
+    record(p, { type: "sent", id, at, text, to: p, label: "AD" });
+    record(p, { type: "reply", id, at: at + 20_000, file: `${id}.md`, seq: null, is_final: true, text: answer });
+    if (model) record(p, { type: "model", id, at: at + 20_000, file: `${id}.md`, model });
+  };
+  ask("01MODELNONE", 9, "Is the build green?", "Yes, every check passed.");
+  ask("01MODELOPUS", 7, "Who has the export task?", "Otter has it.", "claude-opus-5-5");
+  ask("01MODELCODEX", 5, "Can you check the copy?", "I checked it. Two words changed.", "gpt-6.1-sol");
+  ask("01MODELLATE", 3, "What's next?", "The import screen is next.");
+  (window as unknown as { __nameModel: () => void }).__nameModel = () =>
+    record(p, { type: "model", id: "01MODELLATE", at: Date.now(), file: "01MODELLATE.md", model: "claude-fable-5-2" });
 }
 
 // `?media`: a reply carries its pictures in the same Markdown stored by the backend.

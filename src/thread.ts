@@ -111,7 +111,9 @@ export type ChatEvent =
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
   | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
   /** What came of sending message `id`, saved before it was sent; the latest one holds. */
-  | { type: "delivery"; id: string; at: number; attempt: number; state: "queued" | "unconfirmed" | "refused"; ticket?: string };
+  | { type: "delivery"; id: string; at: number; attempt: number; state: "queued" | "unconfirmed" | "refused"; ticket?: string }
+  /** The Concierge's reply `file` to message `id` was written by `model`, as its session log names it. */
+  | { type: "model"; id: string; at: number; file: string; model: string };
 
 /** Who reacted: a person, as any author, or an agent by its roster name. */
 export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
@@ -124,6 +126,8 @@ export interface ReplyPart {
   from?: string;
   /** A status line, not a reply. */
   note?: boolean;
+  /** The model that wrote it, as its agent's session log names it. */
+  model?: string;
   /** Its event's `eventKey`, which a redraw doesn't change; `turn#n` can name another reply. */
   key: string;
   /** A reviewer's edit replaced the words: why, and what the agent first said. */
@@ -282,6 +286,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     }
   }
   const seen = new Set<string>();
+  const models = new Map(events.flatMap((e) => (e.type === "model" ? [[`${e.id}/${e.file}`, e.model] as const] : [])));
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
       byId.get(e.id)?.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" }));
@@ -313,7 +318,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       t.handedOff = true;
       t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text.slice(RECEIPT.length), isFinal: false, note: true }));
     } else {
-      t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(e.from ? { from: e.from } : {}) }));
+      t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(e.from ? { from: e.from } : {}), ...(models.has(`${e.id}/${e.file}`) ? { model: models.get(`${e.id}/${e.file}`) } : {}) }));
       t.answered ||= e.is_final;
       // A researcher's findings on what the lead handed it: the message waits for the lead again.
       if (e.from && !e.is_final) [t.handedOff, t.foundAt] = [false, e.at];
@@ -795,6 +800,7 @@ function keyOf(e: ChatEvent): string {
   if (e.type === "reaction") return `reaction|${e.id}`;
   if (e.type === "asked_again") return `asked_again|${e.id}|${e.at}`;
   if (e.type === "delivery") return `delivery|${e.id}|${e.attempt}|${e.at}`;
+  if (e.type === "model") return `model|${e.id}|${e.file}`;
   return `sent|${e.id}`;
 }
 

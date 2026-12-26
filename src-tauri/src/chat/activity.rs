@@ -74,6 +74,12 @@ struct Agent {
     execution: String,
     ready: bool,
     #[serde(default)]
+    backend: Option<String>,
+    #[serde(default)]
+    transcript: Option<String>,
+    #[serde(default)]
+    session: Option<String>,
+    #[serde(default)]
     model: Option<String>,
     #[serde(default)]
     account: Option<String>,
@@ -474,7 +480,25 @@ impl Threads {
             snapshot = fetch(None)?;
         }
         self.time_pickups(project, &snapshot, asked);
-        self.ingest_activity(project, snapshot, previous, &path)
+        let lead = (snapshot.agents.iter().map(|v| &v.agent))
+            .find(|a| a.name == "sous")
+            .map(|a| reply_model::Lead {
+                backend: a.backend.clone().unwrap_or_default(),
+                transcript: a.transcript.clone().unwrap_or_default(),
+                session: a.session.clone().unwrap_or_default(),
+            });
+        self.ingest_activity(project, snapshot, previous, &path)?;
+        if let Some(lead) = lead.filter(|_| !stopped()) {
+            // A reply whose model can't be read only goes without its label.
+            if let Err(e) = self.note_models(bridge, project, &lead) {
+                crate::applog::write(&format!(
+                    "which model wrote {}'s replies not read: {}",
+                    project.id,
+                    error_kind(&e)
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Notes which people's messages this read, asked for at `asked`, shows taken up.
