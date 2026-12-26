@@ -2423,7 +2423,9 @@ impl GuestRoom {
             "agents" => {
                 let opened: Option<serde_json::Value> =
                     self.open_body("agents", &body, f.seq).map(|(_, v)| v);
-                if let Some(v) = &opened {
+                // One under an earlier key is shown, but puts no agent in or out: that starts and
+                // stops messages for it, and the host's app sends the list again after a change.
+                if let Some(v) = opened.as_ref().filter(|_| !self.under_earlier_key(&body)) {
                     self.reconcile_offers(v);
                 }
                 self.j.agents = opened.or(self.j.agents.take())

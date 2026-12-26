@@ -693,3 +693,36 @@ fn words_under_an_earlier_key_are_kept_only_in_the_rooms_order() {
     assert_eq!(p.dms(HOST_ID), ["dm-new"]);
     assert!(p.dms("m2").is_empty());
 }
+
+#[test]
+fn an_agent_list_under_an_earlier_key_takes_no_one_out() {
+    use crate::guest::OfferState;
+    let mut p = Pair::enrolled();
+    p.g.set_dm_relay(true);
+    p.g.j.access = crate::room::RoomRole::Owner;
+    p.g.offer("scout", &[("scout".into(), "claude".into())])
+        .unwrap();
+    p.g.j.offers[0].state = OfferState::Approved;
+    let old = p.h.sealing_with();
+    p.h.room.last_seq = 1000;
+    p.h.revoke("m2", &p.relay).unwrap();
+    let kept = p.kept();
+    p.g.take_keys(kept);
+    let list = |key: &RoomKey| Frame {
+        v: 1,
+        kind: "agents".into(),
+        body: Some(key.seal(
+            Sender::Host,
+            "agents",
+            ROOM,
+            "a1",
+            br#"{"owner_agents":[]}"#,
+        )),
+        ..Frame::default()
+    };
+    p.reach_guest(list(&old));
+    assert!(p.g.j.agents.is_some(), "shown");
+    assert_eq!(p.g.j.offers[0].state, OfferState::Approved);
+    p.reach_guest(list(&p.h.sealing_with()));
+    assert_eq!(p.g.j.offers[0].state, OfferState::Removed);
+}
