@@ -12,9 +12,11 @@ export interface MessageTask {
 
 /** The task that `text`, said by `who` in row `key`, makes. */
 export function messageTask(key: string, who: string, text: string): MessageTask {
-  const quote = text.trim().split(/\r\n?|\n/).map((l) => (l ? `> ${l}` : ">")).join("\n");
+  // A picture goes by its caption: a card can't show one, and it is a local reference or its bytes.
+  const said = text.replace(/!\[([^\]\r\n]*)\]\((?:data:image\/|yoke-image:)[^)\s]*\)/gi, (_, caption: string) => `[Image: ${caption || "image"}]`).trim();
+  const quote = said.split(/\r\n?|\n/).map((l) => (l ? `> ${l}` : ">")).join("\n");
   // The card turns the key into a pill that shows the message, or that reply, in the chat.
-  return { title: replyTitle(text, `Message from ${who}`), words: `From ${who}, msg-${key}\n\n${quote}`, message: key };
+  return { title: replyTitle(said, `Message from ${who}`), words: `From ${who}, msg-${key}\n\n${quote}`, message: key };
 }
 
 /** What to say when adding a task failed with `e`: one that may have been added isn't called a failure. */

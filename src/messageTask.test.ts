@@ -12,3 +12,9 @@ it("titles the task by the message's first line, and quotes and links the messag
 it("names who wrote a message with no words for a title", () => {
   expect(messageTask("m1", "Andi", "```\n```").title).toBe("Message from Andi");
 });
+
+it("quotes a picture by its caption", () => {
+  const { title, words } = messageTask("m1", "Andi", "![Shot](yoke-image:01KD.1.2)\nSee ![](data:image/png;base64,iVBORw0+/=) here");
+  expect(title).toBe("[Image: Shot]");
+  expect(words).toBe("From Andi, msg-m1\n\n> [Image: Shot]\n> See [Image: image] here");
+});
