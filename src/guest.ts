@@ -987,7 +987,7 @@ function forgetGuestRoom(room: string) {
   state.projects = state.projects.filter(p => p.id !== room);
 }
 
-/** Another tab already removed the saved room. Forget this tab's view of that room. */
+/** The room was left, here or in another tab. Forget this tab's view of it. */
 function forgetBrowserRoom(room: string) {
   if (openingRoom === room) {
     ++browserOpen;

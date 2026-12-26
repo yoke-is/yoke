@@ -592,7 +592,10 @@ describe('projects on the server', () => {
     } finally { f.end(); vi.useRealTimers(); }
   }, 15_000);
 
-  it('lists a project the person was taken out of by its name until this tab leaves it', async () => {
+  it.each([
+    ['lists a project the person was taken out of by its name until this tab leaves it', 4003, [['g'.repeat(32), 'Garden']]],
+    ["drops one that left with their organization, which the tab doesn't leave by itself", 4004, []],
+  ])('%s', async (_, code, kept) => {
     const store = await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
     let socket: WebSocket | undefined, now = 1, projects: object[] = [{ ...garden, admitted: true }];
@@ -609,31 +612,48 @@ describe('projects on the server', () => {
       // Taken out while this Mac slept: the list says so before the project's own connection does.
       now += 60_000; projects = [];
       expect(await listed()).toEqual([]);
-      socket!.onclose!({ code: 4003 } as CloseEvent);
-      expect(await listed()).toEqual([[garden.project, 'Garden']]);
+      socket!.onclose!({ code } as CloseEvent);
+      expect(await listed()).toEqual(kept);
       await bridge.invoke('guest_leave', { id: garden.project });
       expect(await listed()).toEqual([]);
     } finally { bridge.dispose(); store.db.close(); }
   });
 
-  it("doesn't list a project left since the list was asked for", async () => {
+  it('keeps the other projects and invites when one is left while the list is being read', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const f = await serverBridge();
+    const left = { ...garden, admitted: true };
+    const orchard = { project: 'o'.repeat(32), name: 'Orchard', role: 'viewer', admitted: true, host: 'Hana' };
+    const invite = { project: 'i'.repeat(32), name: 'Island', role: 'viewer', host: 'Hana' };
     try {
-      f.net.list = async () => ({ projects: [{ ...garden, admitted: true }], invites: [] });
+      f.net.list = async () => ({ projects: [left, orchard], invites: [invite] });
       await f.bridge.invoke('app_mode', {});
+      await f.bridge.invoke('guest_open', { room: left.project });
       vi.setSystemTime(Date.now() + 60_000);
       let late = (_: object) => {};
       f.net.list = () => new Promise(r => { late = r; });
-      const before = f.bridge.invoke('list_projects', {});
-      await vi.waitFor(() => expect(f.net.calls.filter(c => c === 'GET /api/projects')).toHaveLength(2));
-      await f.bridge.invoke('guest_leave', { id: garden.project });
-      late({ projects: [{ ...garden, admitted: true }], invites: [] });
-      expect(await before).toEqual([]);
-      f.net.list = async () => ({ projects: [], invites: [] });
-      expect(await f.bridge.invoke('list_projects', {})).toEqual([]);
+      const reads = () => f.net.calls.filter(c => c === 'GET /api/projects').length;
+      const before = reads();
+      const listing = f.bridge.invoke('list_projects', {}), inviting = f.bridge.invoke('web_invites', {});
+      await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+      await f.bridge.invoke('guest_leave', { id: left.project });
+      late({ projects: [left, orchard], invites: [invite] });
+      expect(await listing).toMatchObject([{ id: orchard.project }]);
+      expect(await inviting).toMatchObject({ invites: [invite] });
     } finally { f.end(); vi.useRealTimers(); }
   }, 15_000);
+
+  it('reads the list again after a leave, however fresh the one held', async () => {
+    const f = await serverBridge();
+    const orchard = { project: 'o'.repeat(32), name: 'Orchard', role: 'viewer', admitted: true, host: 'Hana' };
+    try {
+      f.net.list = async () => ({ projects: [{ ...garden, admitted: true }], invites: [] });
+      await f.bridge.invoke('app_mode', {});
+      f.net.list = async () => ({ projects: [orchard], invites: [] });
+      await f.bridge.invoke('guest_leave', { id: garden.project });
+      expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: orchard.project }]);
+    } finally { f.end(); }
+  });
 
   it('joins a project open to a domain through that domain, and names it when the server says no', async () => {
     const f = await serverBridge();
