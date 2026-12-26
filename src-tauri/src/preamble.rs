@@ -529,14 +529,15 @@ pub(crate) fn pull_order() -> String {
 
 /// The same work order asked of one task, `$id`, that `$as` has claimed: prints its line while a
 /// pull could still take it. `bd ready` leaves out every claimed task, so this gives the program the
-/// task itself in its place, unless it is someone else's by now, has a label in `PULL_SKIPS`, or
-/// `bd blocked` lists it (which covers a task under a blocked epic). It only reads. It doesn't see an epic put off to a later
-/// date, whose tasks `bd ready` hides and `bd blocked` doesn't list.
+/// task itself in its place, unless it is closed, put off or someone else's by now, has a label in
+/// `PULL_SKIPS`, or `bd blocked` lists it (which covers a task under a blocked epic). It only reads.
+/// It doesn't see an epic put off to a later date, whose tasks `bd ready` hides and `bd blocked`
+/// doesn't list.
 fn still_order() -> String {
     pull_order().replacen(
         &format!("bd ready --unassigned --exclude-label {PULL_SKIPS} --limit 0 --json"),
         &format!(
-            r#"{{ bd show "$id" --json; bd blocked --json; }} | jq -cs --arg as "$as" --arg x {PULL_SKIPS} 'if length != 2 then empty else ($x | split(",")) as $x | (.[1] // [] | map(.id)) as $b | [.[0]] | flatten | map(select(.assignee == $as and (.id | IN($b[]) | not) and (any(.labels[]?; IN($x[])) | not))) end'"#
+            r#"{{ bd show "$id" --json; bd blocked --json; }} | jq -cs --arg me "$as" --arg x {PULL_SKIPS} 'if length != 2 then empty else ($x | split(",")) as $x | (.[1] // [] | map(.id)) as $b | [.[0]] | flatten | map(select(.assignee == $me and .status == "in_progress" and (.id | IN($b[]) | not) and (any(.labels[]?; IN($x[])) | not))) end'"#
         ),
         1,
     )
@@ -588,7 +589,8 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// is released, and the cook takes the next. When that can't be read the claim stands. A claim not
 /// sent yet is simply undone. A release that conflicts with another Mac's change is undone and made
 /// again on top of it, three times at most, for the same reason as a claim is; one it can't undo is
-/// said, and ends the command. A task that is someone else's by then is left alone.
+/// said, and ends the command. A task that is closed, put off or someone else's by then is left
+/// alone.
 /// Pushing before queuing means a command cut off between the two leaves a task claimed with no
 /// ticket until someone releases it; queuing first left two cooks on one task, which nothing
 /// noticed.
@@ -639,13 +641,14 @@ owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r c
 [ -n \"$owner\" ] && [ \"$owner\" != \"$as\" ] || return 1; \
 undo \"$1\" && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
 conflict() {{ tracker_sync pull >/dev/null 2>&1; case $? in 0|137|143) return 1;; esac; }}; \
-release() {{ for k in 1 2 3; do j=$(bd show \"$id\" --json) && who=$(printf '%s' \"$j\" | jq -r '[.] | flatten[0].assignee // empty') || return 2; [ \"$who\" = \"$as\" ] || return 0; \
+release() {{ for k in 1 2 3 4; do j=$(bd show \"$id\" --json) && who=$(printf '%s' \"$j\" | jq -r '[.] | flatten[0] | select(.status == \"in_progress\").assignee // empty') || return 2; \
+[ \"$who\" = \"$as\" ] || return 0; [ $k -lt 4 ] || return 2; \
 bd --actor \"$as\" update \"$id\" --assignee '' --status open >&2 || return 2; \
-sync_or_why push && return 0; [ -z \"$alone\" ] && conflict || return 1; undo \"$id\" && sync_or_why pull || return 3; done; return 2; }}; \
-held() {{ now=$({still} 2>/dev/null) && [ -z \"$now\" ] || return 1; gone=\"$id can't be taken any more (held, blocked, split up or given to someone else just now)\"; \
+sync_or_why push && return 0; [ -z \"$alone\" ] && conflict || return 1; undo \"$id\" && sync_or_why pull || return 3; done; }}; \
+held() {{ now=$({still} 2>/dev/null) && [ -z \"$now\" ] || return 1; gone=\"$id can't be taken any more (held, blocked, split up, closed or given to someone else just now)\"; \
 if [ \"$1\" = unsent ] && undo \"$id\"; then g=0; else release; g=$?; fi; case $g in \
 2) echo \"No ticket was queued: $gone, but it couldn't be released: it is still claimed by $as. Tell the lead.\" >&2; exit 2;; \
-3) echo \"No ticket was queued: $gone, but giving it back clashed with another Mac's change ($why), so this Mac's copy of the tracker may not sync and the shared one may still name $as. Tell the lead.\" >&2; exit 2;; esac; \
+3) echo \"No ticket was queued: $gone, but giving it back could be neither sent nor made again ($why), so this Mac's copy of the tracker may not sync and the shared one may still name $as. Tell the lead.\" >&2; exit 2;; esac; \
 echo \"$gone, so this takes the next task.\" >&2; \
 [ $g -eq 0 ] || printf 'The release is not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$why\" \"$id\" \"$as\" >&2; }}; \
 again=''; alone=''; while :; do \
@@ -2706,7 +2709,18 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
 
     /// The same, and once more in the middle: just before this Mac's first bd call holding the words
     /// `when`, `then` runs in this Mac's folder (the other Mac's is `../b`; `$ID` as above).
-    fn race_with(other: &str, (when, then): (&str, &str), got: usize, owners: [&str; 2]) {
+    fn race_with(other: &str, then: (&str, &str), got: usize, owners: [&str; 2]) {
+        race_left(other, then, got, owners, None);
+    }
+
+    /// The same, checking the first task's status in both copies too.
+    fn race_left(
+        other: &str,
+        (when, then): (&str, &str),
+        got: usize,
+        owners: [&str; 2],
+        status: Option<&str>,
+    ) {
         let have = |p: &str| {
             std::process::Command::new("/bin/sh")
                 .args(["-c", &format!("command -v {p}")])
@@ -2789,12 +2803,12 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         assert!(out.contains(&format!("Claimed {}", ids[got])), "{out}");
         assert_eq!(out.matches("<ticket>").count(), 1, "{out}");
         assert!(!out.contains("Could not send the claim"), "{out}");
-        let owner = |dir: &str, id: &str| {
+        let field = |dir: &str, id: &str, name: &str| {
             sh(
                 dir,
                 &format!(
                     "bd dolt pull --remote origin >/dev/null 2>&1; bd show {id} --json 2>/dev/null | \
-                     jq -r 'if type == \"array\" then .[0] else . end | .assignee // \"\"'"
+                     jq -r 'if type == \"array\" then .[0] else . end | .{name} // \"\"'"
                 ),
             )
             .trim()
@@ -2803,7 +2817,10 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         // Both copies agree, so this Mac's copy syncs again.
         for dir in ["a", "b"] {
             for (id, name) in ids.iter().zip(owners) {
-                assert_eq!(owner(dir, id), name, "{dir} {id}: {out}");
+                assert_eq!(field(dir, id, "assignee"), name, "{dir} {id}: {out}");
+            }
+            if let Some(status) = status {
+                assert_eq!(field(dir, first, "status"), status, "{dir}: {out}");
             }
         }
         sh(
@@ -2934,6 +2951,30 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         );
     }
 
+    /// Closing or putting off a task keeps its assignee, so its status has to say it isn't ours to
+    /// open again, whether that happens before the claim is checked or while the task is given back.
+    #[test]
+    fn a_task_closed_or_put_off_meanwhile_is_not_opened_again() {
+        let status = |other: &str, then: (&str, &str), left: &str| {
+            race_left(other, then, 1, ["nova", "nova"], Some(left));
+        };
+        status(
+            "true",
+            ("dolt push", "command bd defer $ID --until 2099-01-01"),
+            "deferred",
+        );
+        status(
+            "bd --actor wren update $ID --add-label needs-you >/dev/null",
+            (
+                "--status open",
+                "cd ../b && command bd dolt pull --remote origin && \
+                 command bd --actor wren close $ID --reason done && \
+                 command bd dolt push --remote origin",
+            ),
+            "closed",
+        );
+    }
+
     /// One that says nothing of who may take it changes nothing.
     #[test]
     fn a_task_another_mac_only_labelled_otherwise_is_still_claimed() {
@@ -3004,7 +3045,7 @@ date() {{ n=$(($(cat \"$HOME/now\") + {clock})); echo $n | tee \"$HOME/now\"; }}
 more() {{ echo $(($(cat \"$HOME/undone\") + 1)) > \"$HOME/undone\"; rm -f \"$HOME/claim\"; }}; \
 fits() {{ [ ! -e \"$HOME/claim\" ] || [ $(cat \"$HOME/undone\") -ge {conflicts} ]; }}; \
 bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) printf '%s' '{READY}';; 'where '*) [ -z \"$nowhere\" ] && echo \"$HOME\";; \
-'show '*) l=; [ $2 != x-1 ] || [ ! -e \"$HOME/refused\" ] || l='\"needs-you\"'; echo \"[{{\\\"id\\\":\\\"$2\\\",\\\"assignee\\\":\\\"nova\\\",\\\"labels\\\":[$l]}}]\";; 'blocked '*) echo '[]';; \
+'show '*) l=; [ $2 != x-1 ] || [ ! -e \"$HOME/refused\" ] || l='\"needs-you\"'; echo \"[{{\\\"id\\\":\\\"$2\\\",\\\"assignee\\\":\\\"nova\\\",\\\"status\\\":\\\"in_progress\\\",\\\"labels\\\":[$l]}}]\";; 'blocked '*) echo '[]';; \
 'dolt pull '*) {pulled};; 'dolt push '*) {pushed};; *--claim) : > \"$HOME/claim\";; esac; }}; \
 dolt() {{ case \"$*\" in fetch*) {fetched};; *CALL*) c=$(($(cat \"$HOME/tried\") + 1)); echo $c > \"$HOME/tried\"; [ $c -gt {failed_undos} ] && more;; sql*) printf 'assignee\\n{row}';; log*) echo 'abc123 bd: update (auto-commit) by nova [x-1]';; esac; }}; \
 kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
@@ -3114,7 +3155,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         let (code, out) = refused("\\n", 0, Push::Held, 0, 0);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("x-1 can't be taken any more (held, blocked, split up or given to someone else just now), so this takes the next task."),
+            out.contains("x-1 can't be taken any more (held, blocked, split up, closed or given to someone else just now), so this takes the next task."),
             "{out}"
         );
         assert!(out.contains("Claimed x-2"), "{out}");
@@ -3143,7 +3184,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         let (code, out) = refused("\\n", 0, Push::HeldStuck, 0, 99);
         assert_eq!(code, 2, "{out}");
         assert!(
-            out.contains("giving it back clashed with another Mac's change (exit 1), so this Mac's copy of the tracker may not sync"),
+            out.contains("giving it back could be neither sent nor made again (exit 1), so this Mac's copy of the tracker may not sync"),
             "{out}"
         );
         assert!(!out.contains("<ticket>"), "{out}");
