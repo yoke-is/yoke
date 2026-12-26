@@ -4,10 +4,12 @@
 // event loop with one. It signs in as the control connection does, with the node's key.
 
 import { DurableObject } from "cloudflare:workers";
-import { AUTH_TIMEOUT_MS, b64url, post, serverOrigin, shut, type NodeHub } from "./nodes";
+import { AUTH_TIMEOUT_MS, b64url, post, PROJECT, serverOrigin, shut, type NodeHub } from "./nodes";
+import type { Room } from "./room";
 
 export interface NodeDataEnv {
   NODES?: DurableObjectNamespace<NodeHub>;
+  ROOMS?: DurableObjectNamespace<Room>;
   AUTH_TIMEOUT_MS?: string;
   NODE_SERVER_ORIGIN?: string;
 }
@@ -20,15 +22,40 @@ export const dataName = (env: { NODES: DurableObjectNamespace<NodeHub> }, user: 
 
 /** The most one message may carry. Larger transfers go in parts. */
 export const PART_BYTES = 1024 * 1024;
+/** The most the line before a part's bytes may be. */
+const HEAD_BYTES = 1024;
 /** The most a frame may carry before the node has signed in: an auth frame is about 150 bytes. */
 const AUTH_FRAME_MAX = 1024;
 /** How often an open connection asks the node's NodeHub whether its key is still accepted, in case
  *  the hub's word of a revoke never arrived. */
 export const RECHECK_MS = 60_000;
 
+interface Output { agent: string; project: string; offset: number; data: Uint8Array }
+
+/** The part of an agent's output `message` carries, a line of JSON naming it and then its bytes, or null
+ *  when it isn't one. */
+function outputOf(message: string | ArrayBuffer): Output | null {
+  if (typeof message === "string") return null;
+  const frame = new Uint8Array(message);
+  const line = frame.subarray(0, HEAD_BYTES).indexOf(10);
+  if (line < 0) return null;
+  try {
+    const { type, agent, project, offset, bytes } = JSON.parse(new TextDecoder().decode(frame.subarray(0, line))) as Record<string, unknown>;
+    const data = frame.subarray(line + 1);
+    const ok = type === "output" && typeof agent === "string" && /^[\w-]{1,64}$/.test(agent) && typeof project === "string" && PROJECT.test(project)
+      && Number.isSafeInteger(offset) && (offset as number) >= 0 && Number.isSafeInteger((offset as number) + data.length) && bytes === data.length;
+    return ok ? { agent: agent as string, project: project as string, offset: offset as number, data } : null;
+  } catch {
+    return null;
+  }
+}
+
 interface Attachment { server: string; user: string; node: string; nonce: string; deadline: number; authed?: true; closed?: true }
 
 export class NodeData extends DurableObject<NodeDataEnv> {
+  /** The parts taken so far, kept one after another: one sent again must not be overtaken by its first try. */
+  private keeping: Promise<unknown> = Promise.resolve();
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const [user, node] = [url.searchParams.get("user") ?? "", url.searchParams.get("node") ?? ""];
@@ -66,12 +93,32 @@ export class NodeData extends DurableObject<NodeDataEnv> {
       post(ws, { type: "hello", node: att.node, part_bytes: PART_BYTES });
       return this.schedule();
     }
-    // A part of a transfer. Nothing on the server reads them yet: each is acknowledged, so the node
-    // sends the next only as the last arrives.
-    if (length > PART_BYTES + 1024) return shut(ws, 1009, "part too large");
+    if (length > PART_BYTES + HEAD_BYTES) return shut(ws, 1009, "part too large");
     const bytes = typeof message === "string" ? new TextEncoder().encode(message).length : length;
-    if (bytes > PART_BYTES + 1024) return shut(ws, 1009, "part too large");
-    post(ws, { type: "ack", bytes });
+    if (bytes > PART_BYTES + HEAD_BYTES) return shut(ws, 1009, "part too large");
+    const kept = this.keeping.then(() => this.keep(ws, message));
+    this.keeping = kept.catch(() => {});
+    let refused: string | null;
+    try {
+      refused = await kept;
+    } catch (e) {
+      // Not acknowledged, so the node sends it again on its next connection.
+      console.error("keeping a part of an agent's output failed:", e);
+      return shut(ws, 1013, "try again");
+    }
+    // One refused is answered for too: the node goes on to its other projects' output.
+    post(ws, { type: "ack", bytes, ...(refused && { refused }) });
+  }
+
+  /** Has the project a part names keep it, or says why it wasn't kept. */
+  private async keep(ws: WebSocket, message: string | ArrayBuffer): Promise<string | null> {
+    const { user, node, closed } = ws.deserializeAttachment() as Attachment;
+    if (closed) return "closed";
+    const part = outputOf(message);
+    if (!part) return "bad_part";
+    const rooms = this.env.ROOMS;
+    if (!rooms) throw new Error("no rooms");
+    return rooms.get(rooms.idFromName(part.project)).keepOutput(user, node, part.agent, part.offset, part.data);
   }
 
   /** The node's key was revoked: its data connection ends with its control connection. */

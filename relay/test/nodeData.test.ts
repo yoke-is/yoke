@@ -50,7 +50,7 @@ it("signs in with the node's key alone, and ends when the key is revoked", async
   const conn = await data(ana.user, node, k);
   expect(await conn.until("hello")).toEqual({ type: "hello", node, part_bytes: PART_BYTES });
   conn.ws.send(new Uint8Array(1000));
-  expect(await conn.until("ack")).toEqual({ type: "ack", bytes: 1000 });
+  expect(await conn.until("ack")).toMatchObject({ type: "ack", bytes: 1000 });
   await call(ana, "DELETE", `/api/nodes/${node}`);
   expect(await conn.closed).toBe(4003);
   expect(await (await data(ana.user, node, k)).closed).toBe(4001);
@@ -126,7 +126,7 @@ it("closes the node's earlier data connection when another signs in", async () =
   await second.until("hello");
   expect(await first.closed).toBe(4009);
   second.ws.send(new Uint8Array(10));
-  expect(await second.until("ack")).toEqual({ type: "ack", bytes: 10 });
+  expect(await second.until("ack")).toMatchObject({ type: "ack", bytes: 10 });
 });
 
 it("ends a data connection whose key was revoked even when the revoke never told it", async () => {
@@ -153,7 +153,7 @@ it("keeps a data connection whose key is still accepted when it checks again", a
   const next = await runInDurableObject(dataObject(ana.user, node), (_, state) => state.storage.getAlarm());
   expect(next! - checked).toBeGreaterThanOrEqual(RECHECK_MS);
   conn.ws.send(new Uint8Array(10));
-  expect(await conn.until("ack")).toEqual({ type: "ack", bytes: 10 });
+  expect(await conn.until("ack")).toMatchObject({ type: "ack", bytes: 10 });
 });
 
 it("wakes for the earliest sign-in deadline, not the latest", async () => {
@@ -207,5 +207,5 @@ it("checks the key again later when its NodeHub can't be asked", async () => {
   const next = await runInDurableObject(dataObject(ana.user, node), (_, state) => state.storage.getAlarm());
   expect(next! - checked).toBeGreaterThanOrEqual(RECHECK_MS);
   conn.ws.send(new Uint8Array(10));
-  expect(await conn.until("ack")).toEqual({ type: "ack", bytes: 10 });
+  expect(await conn.until("ack")).toMatchObject({ type: "ack", bytes: 10 });
 });
