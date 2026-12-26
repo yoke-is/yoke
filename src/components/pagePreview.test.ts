@@ -73,6 +73,49 @@ it("does not attach a late wrapper after Stop",async()=>{
  let running=true;let finish:(url:string)=>void=()=>{};const root=pagePreview(page,{...access(),running:()=>running,frame:()=>new Promise(resolve=>{finish=resolve;})});document.body.append(root);
  action(root,"Load live page").click();running=false;stopped();running=true;finish("/isolated-preview-token");await flush();expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();
 });
+/** A page whose requests stay out until the test refuses or answers them, oldest first. */
+const held=()=>{
+ const out:{answer:(src:string)=>void;refuse:()=>void}[]=[];
+ const io={...access(),frame:()=>new Promise<string>((resolve,reject)=>{out.push({answer:resolve,refuse:()=>reject(new Error("refused"))});})};
+ const root=pagePreview(page,io);document.body.append(root);
+ const frame=()=>document.querySelector<HTMLIFrameElement>(".page-live-layer iframe");
+ return {root,out,frame,status:()=>root.querySelector('[role="status"]')!.textContent};
+};
+it("keeps the live page a Reload brought up when the request before it is refused",async()=>{
+ const {root,out,frame,status}=held();
+ action(root,"Load live page").click();action(root,"Reload").click();
+ out[1].answer("/isolated-preview-token");await flush();const shown=frame();expect(shown).not.toBeNull();
+ out[0].refuse();await flush();
+ expect(frame()).toBe(shown);expect(status()).toBe("Loading the page…");
+ shown!.dispatchEvent(new Event("load"));expect(status()).toBe("Live page requested. If it stays blank, use Open externally.");
+});
+it("goes on waiting for the newest request when an older one is refused, and says when the newest is",async()=>{
+ const {root,out,frame,status}=held();
+ action(root,"Load live page").click();action(root,"Reload").click();
+ out[0].refuse();await flush();
+ expect(status()).toBe("Loading the page…");expect(action(root,"Load live page").disabled).toBe(true);
+ out[1].refuse();await flush();
+ expect(frame()).toBeNull();expect(status()).toBe("Unavailable. Open the page externally or retry.");
+});
+it("changes nothing when a request that Snapshot ended is refused",async()=>{
+ const {root,out,frame,status}=held();
+ action(root,"Load live page").click();action(root,"Snapshot").click();
+ out[0].refuse();await flush();expect(status()).toBe("Snapshot · not live");
+ // Expanded, the page stays open on its snapshot.
+ action(root,"Expand").click();const layer=document.querySelector<HTMLElement>(".page-live-layer")!;
+ action(layer,"Load live page").click();action(layer,"Snapshot").click();
+ out[1].refuse();await flush();expect(layer.querySelector('[role="status"]')!.textContent).toBe("Snapshot · not live");
+ // Loaded again since, the page is a new one.
+ action(layer,"Load live page").click();action(layer,"Close preview").click();action(root,"Snapshot").click();
+ action(root,"Load live page").click();out[3].answer("/isolated-preview-token");await flush();const shown=frame();
+ out[2].refuse();await flush();
+ expect(frame()).toBe(shown);expect(action(root,"Load live page").hidden).toBe(true);expect(status()).toBe("Loading the page…");
+});
+it("still says Stopped when a request that Stop ended is refused",async()=>{
+ const {root,out,status}=held();
+ action(root,"Load live page").click();stopped();
+ out[0].refuse();await flush();expect(status()).toBe("Stopped. Load the page again after Resume.");
+});
 it("keeps the still after failure and returns focus after expansion",async()=>{
  const root=pagePreview(page,access());document.body.append(root);action(root,"Load live page").click();await flush();document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")!.dispatchEvent(new Event("error"));
  expect(root.textContent).toContain("Unavailable");expect(root.querySelector("img")?.src).toBe(page.snapshot);

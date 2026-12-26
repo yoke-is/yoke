@@ -104,7 +104,7 @@ class Viewer {
       // Best effort: browsers rarely fire error on a frame, so the load status above carries the blank-page cue.
       frame.addEventListener("error",()=>{if(this.frame===frame)this.snapshot("Unavailable · redirects to another site may be blocked. Open externally; the last snapshot is still available.");});
       this.frame=frame;frame.src=src;this.surface.replaceChildren(frame);
-    }catch{this.snapshot("Unavailable. Open the page externally or retry.");}
+    }catch{if(serial===this.serial)this.snapshot("Unavailable. Open the page externally or retry.");}
     finally{if(serial===this.serial){this.pending=false;if(live.get(this.key)===this)this.sync();}}
   }
 

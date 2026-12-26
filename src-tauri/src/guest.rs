@@ -6971,7 +6971,7 @@ pub(crate) mod tests {
             _: Option<&str>,
             author: &crate::chat::Author,
             message: Option<String>,
-        ) -> Result<Event, String> {
+        ) -> Result<Event, crate::room::Undelivered> {
             let mut t = self.0.lock().unwrap();
             let id = message.unwrap_or_else(|| format!("T{}", t.len()));
             let e = Event::Sent {
@@ -13678,6 +13678,7 @@ pub(crate) mod tests {
                 file: "a.md".into(),
                 text: "the launch slips a week".into(),
                 by_concierge: true,
+                answers: Some("s1".into()),
             }]);
             assert!(
                 !out.iter().any(|f| f.kind == "event"),
@@ -13687,7 +13688,8 @@ pub(crate) mod tests {
                 g.on_frame(f, Instant::now());
             }
             let posts = g.thread().into_iter();
-            let posts = posts.filter(|e| matches!(e, Event::Posted { .. }));
+            let posts = posts
+                .filter(|e| matches!(e, Event::Posted { answers: Some(to), .. } if to == "s1"));
             assert_eq!(posts.count(), read, "{people:?}");
         }
     }

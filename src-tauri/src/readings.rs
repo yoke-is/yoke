@@ -934,6 +934,7 @@ mod tests {
             file: "f".into(),
             text: format!("<!-- yoke:one-reading bead=p-x a=msg-{A} b=msg-{B} -->\nKeep both."),
             by_concierge: true,
+            answers: None,
         };
         assert_eq!(proposal_of(&[posted], &card).as_deref(), Some("Keep both."));
         for (id, at, text) in [
@@ -1174,6 +1175,7 @@ mod tests {
                 file: "c.md".into(),
                 text: format!("<!-- yoke:one-reading bead=task-e.2 a=msg-{A} b=msg-{B} -->\nTwo."),
                 by_concierge: false,
+                answers: None,
             }],
         );
         t.on(|d| d.answer(&t.project, card("p-e"), Choice::PickB, ""))
