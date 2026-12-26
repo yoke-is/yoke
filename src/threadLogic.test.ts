@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { encodeReply } from "./replyLogic";
 import { turns, type ChatEvent } from "./thread";
-import { groupTurns, repliesLabel, summarize, threadsIn } from "./threadLogic";
+import { groupTurns, privateIds, repliesLabel, summarize, threadsIn } from "./threadLogic";
 
 const sam = { role: "guest" as const, id: "m1", name: "Sam" };
 const sent = (id: string, at: number, over: object = {}) => ({ type: "sent", id, at, text: id, to: "p", label: "AD", ...over });
@@ -66,5 +66,16 @@ describe("a thread's line", () => {
     expect(line(sent("a", 1))).toBeNull();
     expect(line({ type: "posted", id: "a", at: 1, file: "a.md", text: "Backup done" })).toBeNull();
     expect([0, 1, 2].map(repliesLabel)).toEqual(["See progress", "1 reply", "2 replies"]);
+  });
+});
+
+describe("what no secret link holds", () => {
+  it("takes in Yoke's note about a private message, and what quotes the note", () => {
+    const note = (id: string, about: string) => ({ type: "posted", id, at: 4, file: `send-unconfirmed-${about}.md`, text: "Yoke couldn't confirm that AD got this message." });
+    const events = [
+      sent("i", 1, { text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic' }), sent("q", 2, of("i")), sent("m", 3),
+      note("ni", "i"), note("nq", "q"), note("nm", "m"), sent("about", 5, of("nq")), sent("other", 6, of("nm")),
+    ] as ChatEvent[];
+    expect([...privateIds(events)].sort()).toEqual(["about", "i", "ni", "nq", "q"]);
   });
 });

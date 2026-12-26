@@ -2259,14 +2259,25 @@ mod tests {
         let answer: Event = serde_json::from_value(serde_json::json!({"type":"reply","id":"i",
             "at":2000,"file":"i.md","seq":null,"is_final":true,"text":"private answer"}))
         .unwrap();
+        let unsure = |id: &str, agent: &str| -> Event {
+            serde_json::from_value(serde_json::json!({"type":"posted","id":format!("u-{id}"),
+                "at":2500,"file":format!("send-unconfirmed-{id}.md"),
+                "text":format!("Yoke couldn't confirm that {agent} got this message.")}))
+            .unwrap()
+        };
         let events = vec![
             sent("i", 1000, &private, Author::default(), None),
             answer,
+            unsure("i", "Ada"),
             sent("m2", 3000, "Public ask", Author::default(), None),
+            unsure("m2", "Bo"),
         ];
         let (out, _) = turns(&events, "You");
         let all = serde_json::to_string(&out).unwrap();
         assert!(!all.contains("private"), "{all}");
+        assert!(!all.contains("confirm that Ada"), "{all}");
+        // Nor is the note about any other message anyone's words.
+        assert!(!all.contains("confirm that Bo"), "{all}");
         assert!(all.contains("Public ask"), "{all}");
     }
 
