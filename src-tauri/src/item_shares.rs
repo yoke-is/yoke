@@ -3109,6 +3109,65 @@ mod tests {
     }
 
     #[test]
+    fn a_number_beside_a_hidden_persons_name_is_masked_in_the_seal_and_on_the_card() {
+        use crate::bridge::tests::{embedded_project, shown};
+        let (rig, project, _) = embedded_project(Duration::from_secs(3600));
+        shown(&rig, &project).unwrap();
+        let target = Target {
+            kind: Kind::Message,
+            id: "m1".into(),
+        };
+        for (text, sealed, card) in [
+            (
+                "See dana/app#1979.",
+                "See \u{E000}n4\u{E001}/app#•••.",
+                "See [hidden] /app#•••.",
+            ),
+            (
+                "In /Users/dana/app#1979",
+                "In /Users/\u{E000}h4\u{E001}/app#•••",
+                "In /Users/ [hidden] /app#•••",
+            ),
+            (
+                "Ask @dana#4",
+                "Ask @\u{E000}n4\u{E001}#•••",
+                "Ask @ [hidden] #•••",
+            ),
+            (
+                "Mail dana@example.com#4",
+                "Mail \u{E000}e16\u{E001}#•••",
+                "Mail [hidden] #•••",
+            ),
+            (
+                "PR #8/dana#9",
+                "PR #•••/\u{E000}n4\u{E001}#•••",
+                "PR #•••/ [hidden] #•••",
+            ),
+            (
+                "#1 priority for Dana",
+                "#1 priority for \u{E000}n4\u{E001}",
+                "#1 priority for [hidden]",
+            ),
+        ] {
+            let words = crate::ItemShareWords {
+                title: String::new(),
+                text: text.into(),
+                who: None,
+                author: Some("Dragon".into()),
+                people: Some(vec!["Dana Whitfield".into()]),
+            };
+            let snapshot =
+                crate::item_share_snapshot(&rig.bridge, &project.id, &target, words).unwrap();
+            let (host, who, names) = (&snapshot.host, &snapshot.who, &snapshot.names);
+            let redaction = redaction(Visibility::Anyone, true, host, who, names);
+            let (bytes, _) = snapshot_bytes(&target, &snapshot, who, &redaction).unwrap();
+            let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(page["text"], sealed);
+            assert_eq!(snapshot.preview.unwrap().text, card);
+        }
+    }
+
+    #[test]
     fn a_hidden_item_is_found_by_its_link_only_in_its_own_room() {
         let dir = tempfile::tempdir().unwrap();
         let target = Target {
