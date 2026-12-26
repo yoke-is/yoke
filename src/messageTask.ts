@@ -1,4 +1,5 @@
 // A chat message as a new task: its first line is the title, and the task quotes and links it.
+import { imageCaptions } from "./embeddedImage";
 import { replyTitle } from "./libraryLogic";
 import { isUnconfirmed, plainWords } from "./logic";
 
@@ -12,9 +13,10 @@ export interface MessageTask {
 
 /** The task that `text`, said by `who` in row `key`, makes. */
 export function messageTask(key: string, who: string, text: string): MessageTask {
-  const quote = text.trim().split(/\r\n?|\n/).map((l) => (l ? `> ${l}` : ">")).join("\n");
-  // The card turns the id into a pill that shows the message in the chat.
-  return { title: replyTitle(text, `Message from ${who}`), words: `From ${who}, msg-${key.split("#")[0]}\n\n${quote}`, message: key };
+  const said = imageCaptions(text).trim();
+  const quote = said.split(/\r\n?|\n/).map((l) => (l ? `> ${l}` : ">")).join("\n");
+  // The card turns the key into a pill that shows the message, or that reply, in the chat.
+  return { title: replyTitle(said, `Message from ${who}`), words: `From ${who}, msg-${key}\n\n${quote}`, message: key };
 }
 
 /** What to say when adding a task failed with `e`: one that may have been added isn't called a failure. */

@@ -23,6 +23,7 @@ async function run(type) {
       await app.setView('chat');
       await app.call('chat_record', { id, event: { type: 'sent', id: msg, at: Date.now() - 60_000, to: id, label: 'AP', text: 'Plan the launch post\n\nLead with the demo video.' } });
       await app.call('chat_record', { id, event: { type: 'reply', id: msg, at: Date.now() - 50_000, file: 'r.md', seq: null, is_final: true, text: 'On it.' } });
+      await app.call('chat_record', { id, event: { type: 'reply', id: msg, at: Date.now() - 45_000, file: 'r2.md', seq: null, is_final: true, text: 'The outline is ready.' } });
       // Yoke's own notice is for the project's owner alone.
       await app.call('chat_record', { id, event: { type: 'sent', id: 'notice1', at: Date.now() - 40_000, to: id, label: 'AP', text: 'An agent stopped.', author: { id: '', name: 'Yoke', role: 'notice' } } });
     }, [ID, MSG]);
@@ -88,6 +89,35 @@ async function run(type) {
     await page.keyboard.press('Enter');
     await page.getByText(/^Added task-\S+ to Backlog\.$/).waitFor();
     assert.equal((await made()).length, 2);
+
+    // A task made from an answer links to the answer, which the chat then shows.
+    await page.locator('.thread').getByText('2 replies').click();
+    const answer = page.locator(`[data-msg="${MSG}#1"]`);
+    await answer.locator('.msg-menu > summary').click();
+    await answer.getByRole('menuitem', { name: 'Make a task' }).click();
+    const filed = () => page.evaluate(async (id) => (await (await import('/src/app.ts')).call('beads_list', { id })).filter((b) => b.title === 'The outline is ready.').length, ID);
+    for (let tries = 0; !(await filed()) && tries < 20; tries++) await page.waitForTimeout(100);
+    assert.equal(await filed(), 1, 'Make a task on an answer');
+    // With its thread closed, only the link can bring the answer back.
+    await page.evaluate(async () => {
+      (await import('/src/threadOpen.ts')).dropThread();
+      (await import('/src/app.ts')).setView('board');
+    });
+    await page.locator('.board-view .lane-backlog .card', { hasText: 'The outline is ready.' }).click();
+    assert.equal(await answer.count(), 0);
+    await page.locator('.drawer .msg-pill').first().click();
+    await answer.waitFor();
+    await shot('6-answer-linked');
+
+    // Yoke can't add a task where the project keeps them in Linear or Postgres.
+    for (const [tracker, offered] of [['linear', false], ['beads', true], ['postgres', false], ['beads', true]]) {
+      await page.evaluate(async ([id, tracker]) => {
+        const app = await import('/src/app.ts');
+        app.state.projects = app.state.projects.map((p) => (p.id === id ? { ...p, task_tracker: tracker } : p));
+        app.render();
+      }, [ID, tracker]);
+      await row.locator('.message-grip').waitFor({ state: offered ? 'attached' : 'detached', timeout: 5000 });
+    }
 
     // Everyone in the project sees its tasks, so a message stops offering it once its channel is private.
     await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&calm=1&members=3&demochannels&relay=up`);

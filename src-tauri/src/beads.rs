@@ -1652,6 +1652,11 @@ pub fn from_message(
     let view = crate::channels::view(dir, &project.id)?;
     let written = crate::channels::written(dir, &project.id)?;
     let id = message.split('#').next().unwrap_or_default();
+    if !(events.iter()).any(|e| crate::channels::message_of(e) == Some(id)) {
+        return Err(BridgeError::Refused(
+            "That message isn't in this project's chat.".into(),
+        ));
+    }
     if events.iter().enumerate().any(|(at, e)| {
         crate::channels::message_of(e) == Some(id)
             && crate::channels::private_at(&view, &written, at, e).is_some()
@@ -4509,7 +4514,15 @@ mod tests {
         let make = |title: &str, message: &str| {
             from_message(&rig.bridge, &threads, &p, title, "> W\n", message)
         };
-        for id in ["own", "own#0", "private", "private#0", "notice"] {
+        for id in [
+            "own",
+            "own#0",
+            "private",
+            "private#0",
+            "thread-private",
+            "gone",
+            "notice",
+        ] {
             assert!(
                 matches!(make("Milk", id), Err(BridgeError::Refused(_))),
                 "{id}"

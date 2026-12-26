@@ -88,6 +88,9 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   menu.addEventListener("focusout", (e) => {
     if (e.relatedTarget instanceof Node && !menu.contains(e.relatedTarget)) close();
   });
+  // In a thread, whose list takes focus, WebKit would focus the list instead: a press on an item
+  // moves no focus, so the menu is still there for the click.
+  items.addEventListener("mousedown", (e) => e.preventDefault());
   return menu;
 }
 

@@ -45,3 +45,22 @@ it("names a source pill with its visible id and the full reply destination", () 
   expect(pill.getAttribute("aria-label")).toContain(id);
   expect(pill.getAttribute("aria-label")).toContain("reply 3");
 });
+
+it("opens the reply a citation names, and the message when what follows isn't one", () => {
+  const id = "01M9R1DFEHMFYJGSZP7BT3DPGM";
+  const show = vi.fn();
+  const root = document.createElement("div");
+  root.append(...messageReferences(`From Andi, msg-${id}#1. Also msg-${id}#top`, show));
+  for (const pill of root.querySelectorAll<HTMLButtonElement>(".msg-pill")) pill.click();
+  expect(show.mock.calls).toEqual([[`${id}#1`], [id]]);
+  expect(root.textContent).toBe("From Andi, msg-T3DPGM. Also msg-T3DPGM#top".replaceAll("T3DPGM", id.slice(-7)));
+});
+
+it("reads a citation the caller left in several text nodes", () => {
+  const show = vi.fn();
+  const root = document.createElement("div");
+  root.append("From Andi, msg-01M9R1DFEHMFYJGSZP7BT3DPGM", "#0", " today");
+  decorateMessageReferences(root, show);
+  root.querySelector<HTMLButtonElement>(".msg-pill")!.click();
+  expect(show).toHaveBeenCalledWith("01M9R1DFEHMFYJGSZP7BT3DPGM#0");
+});

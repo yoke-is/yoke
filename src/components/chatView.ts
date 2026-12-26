@@ -22,12 +22,9 @@ import { markIcon } from "./beadMark";
 import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
-import { messageGrip } from "../drag/messageDrag";
 import { isSelectionBlock } from "../drag/selection";
-import { messageTask } from "../messageTask";
-import { makeMessageTask } from "./makeMessageTask";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
-import { channelOf, splitChannelTags } from "../channelsLogic";
+import { splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
@@ -53,6 +50,9 @@ import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
 import { sessionNames } from "./sessionMembers";
+import { messageGrip } from "../drag/messageDrag";
+import { messageTask } from "../messageTask";
+import { makeMessageTask } from "./makeMessageTask";
 import { agentFace, asFace, ownName, ownSpeaker, ownSpeakerKey } from "./messageFace";
 import { helpCard, helpFace, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
@@ -1567,12 +1567,13 @@ const keepRow: typeof keepMessageAction = (project, key, text, title) =>
   hostOnlyRow(project, key) ? null : keepMessageAction(project, key, text, title);
 
 /** Row `key`, said by `who`, as a task: the grip that drags it to the Board and the menu's way to
- *  make it one. Null where the viewer can't, or for a row that not everyone in the project sees, as
+ *  make it one. Null where the viewer can't, where tasks aren't kept in Beads, or for a row that not everyone in the project sees, as
  *  everyone sees its tasks (`from_message` in beads.rs). */
 function taskOf(p: Project, key: string, who: string, text: () => string): { grip: HTMLElement; make: () => void } | null {
-  if (browserGuest || roleIn(p.id) !== "host" || !mayShare(p, key.split("#")[0]) || hostOnlyRow(p.id, key)) return null;
-  const view = channelsOf(p.id);
-  if (view.channels.find((c) => c.id === channelOf({ id: key.split("#")[0]! }, view))?.people) return null;
+  const id = key.split("#")[0]!;
+  if (browserGuest || roleIn(p.id) !== "host" || (p.task_tracker ?? "beads") !== "beads" || !mayShare(p, id) || hostOnlyRow(p.id, key)) return null;
+  const { channels, placed } = channelsOf(p.id);
+  if (channels.find((c) => c.id === placed[id])?.people) return null;
   const read = () => messageTask(key, who, text());
   return { grip: messageGrip(p.id, read), make: () => void makeMessageTask(p.id, read()) };
 }

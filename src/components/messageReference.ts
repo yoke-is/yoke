@@ -13,9 +13,10 @@ export function messagePill(key: string, show: (key: string) => void): HTMLButto
   return pill;
 }
 
-/** Decorate explicit Yoke message citations; other text keeps its caller's bead/code rendering. */
+/** Decorate explicit Yoke message citations, each a message's id or its reply's `id#n`;
+ *  other text keeps its caller's bead/code rendering. */
 export function messageReferences(text: string, show: (id: string) => void, decorate: (text: string) => (Node | string)[] = (t) => [t]): (Node | string)[] {
-  const refs = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/g;
+  const refs = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25}(?:#\d+)?)(?![\w-])/g;
   const parts: (Node | string)[] = [];
   let at = 0;
   for (const match of text.matchAll(refs)) {
@@ -31,6 +32,8 @@ export function messageReferences(text: string, show: (id: string) => void, deco
 
 /** Decorate prose text nodes while preserving any existing bead, PR or copy controls. */
 export function decorateMessageReferences(root: HTMLElement, show: (id: string) => void): void {
+  // A caller's own decorating can leave one citation in several text nodes.
+  root.normalize();
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
   while (walk.nextNode()) {
