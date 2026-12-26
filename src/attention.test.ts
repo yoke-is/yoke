@@ -61,6 +61,12 @@ describe("what one agent asks another", () => {
       expect(!!banner).toBe(notifies);
     }
   });
+  it("knows a viewer whose name holds a zero-width joiner", () => {
+    const a = new Attention();
+    const known = { leads: ["Dragon"], agents: [], viewer: ["می\u200Cنا"] };
+    a.observe("p", [], HOST, { ...away, known });
+    expect(a.observe("p", [posted("p1", "For Dragon, می\u200Cنا: should we ship?")], HOST, { ...away, known })).not.toBeNull();
+  });
   it("stays no news once the agent it was for is gone", () => {
     const events = [posted("p1", "@dune can you rebase #12?")];
     const { a } = news([], events);

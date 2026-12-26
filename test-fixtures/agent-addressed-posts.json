@@ -4,6 +4,11 @@
   "leads": ["Dragon", "AP", "Concierge"],
   "agents": ["dune", "researcher-1", "ana", "pool-house-imac"],
   "cases": [
+    {"name": "for an agent and the person, with brackets after", "text": "For Dragon, Ana (cc AP): should we ship?", "notifies": true},
+    {"name": "@agent and the person, with a hyphen after", "text": "@Dragon, Ana - should we ship?", "notifies": true},
+    {"name": "@agent and the person, with a full stop after", "text": "@Dragon, Ana. Should we ship?", "notifies": true},
+    {"name": "every agent spoken to", "text": "@all-agents, should we hold #12?", "notifies": false},
+    {"name": "every agent and the person", "text": "@all-agents, Ana: should we hold #12?", "notifies": true},
     {"name": "a later clause that starts with all", "text": "@dune please rebase #12, all tests should pass after. OK?", "notifies": false},
     {"name": "a later clause about the person", "text": "@dune please rebase #12, Ana wants it today. OK?", "notifies": false},
     {"name": "for an agent and every agent", "text": "For Dragon and @all-agents: should we hold?", "notifies": false},

@@ -64,15 +64,15 @@ impl Names {
     }
 
     fn agent(&self, handle: &str) -> bool {
-        self.lead(handle) || (self.agents.contains(&mention_key(handle)) && !self.is_host(handle))
+        let key = mention_key(handle);
+        self.lead(handle)
+            || ((key == "all-agents" || self.agents.contains(&key)) && !self.is_host(handle))
     }
 
-    /// Whether `name`, in the list "For …:" gives, is an agent's, or every agent's.
+    /// Whether `name`, in the list "For …:" gives, is an agent's.
     fn listed(&self, name: &str) -> bool {
-        name.strip_prefix('@').map_or_else(
-            || self.lead(name),
-            |handle| self.agent(handle) || mention_key(handle) == "all-agents",
-        )
+        name.strip_prefix('@')
+            .map_or_else(|| self.lead(name), |handle| self.agent(handle))
     }
 
     fn is_host(&self, name: &str) -> bool {
@@ -107,7 +107,7 @@ impl Names {
                     r"\A(?i:for\s+)?{HANDLE}(?:[\s,]+@[\w.-]+)*[*_]*(?:\s*[:,—–]|\s+(?i:please|what|which|who|when|where|why|how|(?:can|could|will|would|do|did|are|were|have|should|shall|may)\s+(?:you|we|i))\b)"
                 ),
                 format!(r"(?:^|[^\p{{L}}\p{{M}}\p{{N}}@]){HANDLE}"),
-                r"(?i)\A\s*for\s|,|\s(?:and|&)\s".into(),
+                r"(?i)\A\s*for\s|[,;(]|\s(?:and|&|-)\s|[.?!](?:\s|\z)".into(),
             ]
             .map(|p: String| Regex::new(&p).expect("valid"))
         });
