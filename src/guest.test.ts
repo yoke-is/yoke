@@ -1439,6 +1439,19 @@ describe("a guest the host shut out leaves on their own", () => {
       expect(app.state).toMatchObject({ projects: [flowers], joined: [], selected: "mac" });
     });
 
+    it("starts over when reading the list, not the person, moved them to a project that isn't open", async () => {
+      await openThenPick();
+      const orchard = { ...hooli, id: "o", name: "Orchard" };
+      // Hooli was on screen, and the list dropped it before its own connection said why.
+      Object.assign(app.state, { projects: [orchard, flowers], selected: "r" });
+      app.loadProjects.mockImplementationOnce(async () => void (app.state.selected = "o"));
+      now = view({ ...out, server: { ...out.server, project: "Hooli" } });
+      changed();
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      expect(app.loadProjects).toHaveBeenCalled();
+      expect(stored.get("yoke.guest.shutOutNote")).toContain("You're no longer in Hooli.");
+    });
+
     it.each(["settings", "add"])("leaves the %s screen they opened since as it is", async (kind) => {
       await openThenPick();
       app.state.mode = { kind };
