@@ -403,6 +403,7 @@ struct Message<'a> {
     author: String,
     role: Role,
     label: &'a str,
+    posted: bool,
     parent: Option<String>,
     group: Option<&'a str>,
     channel: &'a str,
@@ -545,12 +546,14 @@ pub(crate) fn conversation(
                 _ => Role::Agent,
             },
             label,
-            parent: if posted {
-                text.rsplit_once("\n\nReply check for msg-")
-                    .and_then(|(_, id)| id.strip_suffix('.'))
-                    .map(str::to_string)
-            } else {
-                reference(context).map(|v| v["id"].as_str().unwrap().to_string())
+            posted,
+            parent: match e {
+                Event::Posted { answers, .. } => answers.clone().or_else(|| {
+                    text.rsplit_once("\n\nReply check for msg-")
+                        .and_then(|(_, id)| id.strip_suffix('.'))
+                        .map(str::to_string)
+                }),
+                _ => reference(context).map(|v| v["id"].as_str().unwrap().to_string()),
             },
             group,
             channel: channel(id),
@@ -586,22 +589,50 @@ pub(crate) fn conversation(
         aliases.insert(m.id, first);
     }
     let by_id: HashMap<_, _> = messages.iter().map(|m| (m.id, m)).collect();
+    // A post can answer a message from a Mac whose clock is ahead. Resolve its saved ancestry
+    // independently of the timestamp order used for grouping and presentation.
+    let parents: HashMap<_, _> = messages
+        .iter()
+        .filter(|m| aliases[m.id] == m.id)
+        .filter_map(|m| {
+            m.parent
+                .as_deref()
+                .and_then(|id| aliases.get(id))
+                .and_then(|id| by_id.get(id))
+                .filter(|p| p.channel == m.channel && (m.posted || p.at <= m.at) && p.id != m.id)
+                .map(|p| (m.id, p.id))
+        })
+        .collect();
     let mut roots = HashMap::new();
     for m in &messages {
-        if aliases[m.id] != m.id {
+        if aliases[m.id] != m.id || roots.contains_key(m.id) {
             continue;
         }
-        let parent = m
-            .parent
-            .as_deref()
-            .and_then(|id| aliases.get(id))
-            .and_then(|id| by_id.get(id))
-            .filter(|p| p.channel == m.channel && p.at <= m.at && p.id != m.id);
-        let root = parent
-            .and_then(|p| roots.get(p.id))
-            .copied()
-            .unwrap_or(m.id);
-        roots.insert(m.id, root);
+        let mut path: Vec<&str> = Vec::new();
+        let mut positions: HashMap<&str, usize> = HashMap::new();
+        let mut id = m.id;
+        let root = loop {
+            if let Some(root) = roots.get(id) {
+                break *root;
+            }
+            if let Some(&at) = positions.get(id) {
+                // Malformed cycles keep one recorded root without recursing or losing rows.
+                break path[at..]
+                    .iter()
+                    .max_by_key(|id| by_id[**id].event_index)
+                    .copied()
+                    .unwrap();
+            }
+            positions.insert(id, path.len());
+            path.push(id);
+            match parents.get(id) {
+                Some(parent) => id = parent,
+                None => break id,
+            }
+        };
+        for id in path {
+            roots.insert(id, root);
+        }
     }
     let selected = *aliases.get(selected).ok_or_else(unavailable)?;
     let root = *roots.get(selected).ok_or_else(unavailable)?;
@@ -758,6 +789,128 @@ mod tests {
             .iter()
             .map(|r| r["text"].as_str().unwrap())
             .collect()
+    }
+
+    fn posted(id: &str, at: u64, text: &str, answers: Option<&str>) -> Event {
+        serde_json::from_value(serde_json::json!({
+            "type":"posted","id":id,"at":at,"text":text,"file":format!("{id}.md"),"answers":answers
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn posts_and_their_replies_keep_the_earlier_conversation_despite_clock_skew() {
+        for at in [0, 5] {
+            let events = [
+                sent("a", 1, "Original", None, None),
+                serde_json::from_value(serde_json::json!({
+                    "type":"reply","id":"a","at":2,"text":"Earlier answer","file":"a.md","is_final":true
+                })).unwrap(),
+                sent("earlier", 3, "Prior follow-up", Some("a"), None),
+                posted("f", at, "Posted answer", Some("earlier")),
+                sent("b", 6, "Follow-up", Some("f"), None),
+                posted("g", 7, "Another post", Some("f")),
+                sent("z", 8, "Unrelated", None, None),
+            ];
+            for selected in ["f", "a", "b", "g"] {
+                let (root, data) =
+                    conversation(&events, &view(), selected, "next", &Author::default()).unwrap();
+                assert_eq!(root, "a", "selected {selected}, post timestamp {at}");
+                assert_eq!(texts(&data).len(), 6);
+                for text in [
+                    "Original",
+                    "Earlier answer",
+                    "Prior follow-up",
+                    "Posted answer",
+                    "Follow-up",
+                    "Another post",
+                ] {
+                    assert!(texts(&data).contains(&text));
+                }
+                assert_eq!(data["messages"][0]["text"], "Original");
+                assert!(data["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["source"] == "posted|f"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_posts_recorded_parent_takes_precedence_and_old_corrections_still_attach() {
+        let events = [
+            sent("a", 1, "Original", None, None),
+            sent("z", 2, "Unrelated", None, None),
+            posted("f", 3, "Posted.\n\nReply check for msg-z.", Some("a")),
+            posted(
+                "correction",
+                4,
+                "Correction.\n\nReply check for msg-a.",
+                None,
+            ),
+        ];
+        let (root, data) = conversation(&events, &view(), "f", "next", &Author::default()).unwrap();
+        assert_eq!(root, "a");
+        assert_eq!(texts(&data).len(), 3);
+        assert!(!texts(&data).contains(&"Unrelated"));
+        assert_eq!(data["messages"][2]["source"], "posted|correction");
+    }
+
+    #[test]
+    fn a_posts_parent_link_keeps_channel_and_deleted_boundaries() {
+        let events = [
+            sent("a", 1, "Private words", None, None),
+            posted("f", 2, "Public post", Some("a")),
+        ];
+        let mut other_channel = view();
+        other_channel.placed.insert("a".into(), "private".into());
+        for author in [Author::default(), Author::guest("sam", "Sam")] {
+            let (root, data) = conversation(&events, &other_channel, "f", "next", &author).unwrap();
+            assert_eq!(root, "f");
+            assert_eq!(texts(&data), ["Public post"]);
+            let mut deleted = events.to_vec();
+            deleted.push(Event::Cancelled {
+                id: "a".into(),
+                at: 3,
+                deleted: true,
+            });
+            let (root, data) = conversation(&deleted, &view(), "f", "next", &author).unwrap();
+            assert_eq!(root, "f");
+            assert_eq!(texts(&data), ["Public post"]);
+        }
+    }
+
+    #[test]
+    fn a_post_clock_exception_does_not_attach_an_ordinary_reply_to_a_later_message() {
+        let events = [
+            sent("a", 9, "Later message", None, None),
+            sent("b", 3, "Follow-up", Some("a"), None),
+            posted("f", 0, "Posted answer", Some("b")),
+        ];
+        let (root, data) = conversation(&events, &view(), "f", "next", &Author::default()).unwrap();
+        assert_eq!(root, "b");
+        assert_eq!(texts(&data), ["Follow-up", "Posted answer"]);
+    }
+
+    #[test]
+    fn cyclic_self_and_missing_post_links_keep_their_rows_without_looping() {
+        let events = [
+            posted("a", 9, "A", Some("b")),
+            posted("b", 3, "B", Some("a")),
+            posted("self", 0, "Self", Some("self")),
+            posted("missing", 0, "Missing", Some("gone")),
+            sent("z", 10, "Unrelated", None, None),
+        ];
+        let (root, data) = conversation(&events, &view(), "a", "next", &Author::default()).unwrap();
+        assert_eq!(root, "b");
+        assert_eq!(texts(&data), ["B", "A"]);
+        for (selected, text) in [("self", "Self"), ("missing", "Missing")] {
+            let (root, data) =
+                conversation(&events, &view(), selected, "next", &Author::default()).unwrap();
+            assert_eq!(root, selected);
+            assert_eq!(texts(&data), [text]);
+        }
     }
 
     #[test]
