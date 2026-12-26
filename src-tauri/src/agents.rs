@@ -319,7 +319,8 @@ pub enum Hire {
 }
 
 /// Runtimes Add agent offers, as kitchen's `--backend` names them.
-const HIRE_BACKENDS: [&str; 2] = ["claude", "codex"];
+const HIRE_BACKENDS: [&str; 3] = ["claude", "codex", HERMES];
+const HERMES: &str = "hermes";
 
 /// Exit codes of [`HIRE_CHECK`].
 const NO_FOLDER: i32 = 10;
@@ -330,7 +331,8 @@ const SIGNED_OUT: i32 = 12;
 /// folder: is the folder there, is the runtime installed (on the PATH Yoke
 /// gives kitchen, else the login shell's) and, unless `$3` says the cook runs on
 /// a saved account, signed in. Signed out is only
-/// what the runtime itself says; a status it can't give lets the hire go on.
+/// what the runtime itself says; a status it can't give lets the hire go on. Hermes has no
+/// login of its own: kitchen checks its model provider as it starts it ([`hermes_problem`]).
 pub(crate) const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
 p=$(command -v "$1" 2>/dev/null)
 case "$p" in /*) ;; *) p=$("${SHELL:-/bin/zsh}" -lc "command -v $1" 2>/dev/null </dev/null | grep '^/' | tail -n 1) ;; esac
@@ -338,6 +340,7 @@ case "$p" in /*) ;; *) exit 11 ;; esac
 printf 'runtime=%s\n' "$p"
 [ -n "$3" ] && exit 0
 case "$1" in
+  hermes) exit 0 ;;
   codex) s=$("$p" login status 2>&1 </dev/null) ;;
   *) s=$("$p" auth status 2>&1 </dev/null) ;;
 esac
@@ -769,9 +772,47 @@ fn hire_in(
                 eprintln!("hire: putting back {name}'s route after a refused hire: {re}");
             }
         }
+        if backend == HERMES {
+            if let Some(p) = hermes_problem(&e.to_string(), &place) {
+                return Ok(p);
+            }
+        }
         return Err(e);
     }
     Ok(Hire::Hired)
+}
+
+/// The fixable problem in kitchen's refusal to hire a Hermes agent, if it is one: kitchen starts
+/// Hermes to hire it, so it alone knows whether Hermes can run.
+fn hermes_problem(refusal: &str, place: &str) -> Option<Hire> {
+    let (message, commands) = if refusal.contains("invalid value 'hermes'") {
+        (
+            format!("The swarm runtime on {place} is too old for Hermes agents. Update it, then click Add again."),
+            vec![],
+        )
+    } else if refusal.contains("no model provider set up") {
+        (
+            format!("Hermes has no model provider on {place}. To choose one, run this in Terminal on {place}, then click Add again."),
+            vec!["hermes setup"],
+        )
+    } else if refusal.contains("no `hermes` on PATH") {
+        (
+            format!("Hermes is installed on {place}, but this project's swarm can't find it. Put `hermes` in a folder on the PATH the swarm started with, then click Add again."),
+            vec![],
+        )
+    } else if refusal.contains("`hermes acp` didn't start") {
+        (
+            format!("Hermes didn't start on {place}. To see why, run this in Terminal on {place}."),
+            vec!["hermes acp --check"],
+        )
+    } else {
+        return None;
+    };
+    Some(Hire::Problem {
+        message,
+        commands,
+        setup: None,
+    })
 }
 
 /// The fixable problem [`HIRE_CHECK`]'s exit `code` names, if any.
@@ -784,6 +825,11 @@ fn check_problem(
 ) -> Option<Hire> {
     let (label, install, login) = match backend {
         "codex" => ("Codex", "npm install -g @openai/codex", "codex login"),
+        HERMES => (
+            "Hermes",
+            "curl -fsSL https://hermesagent.com/install.sh | bash",
+            "hermes setup",
+        ),
         _ => (
             "Claude Code",
             "curl -fsSL https://claude.ai/install.sh | bash",
@@ -792,7 +838,12 @@ fn check_problem(
     };
     // Host setup installs Claude Code and opens its sign-in on this Mac, so Add agent offers
     // that step as a button instead of a command.
-    let in_app = local && backend != "codex";
+    let in_app = local && backend == "claude";
+    let ready = if backend == HERMES {
+        "choose its model provider"
+    } else {
+        "sign in"
+    };
     let (message, commands, setup) = match code {
         Some(0) => return None,
         Some(NO_FOLDER) => (
@@ -806,7 +857,7 @@ fn check_problem(
             Some("claude"),
         ),
         Some(NO_RUNTIME) => (
-            format!("Yoke can't find {label} on {place}. If it isn't installed, run these in Terminal on {place}, one at a time, to install it and sign in. Then click Add again."),
+            format!("Yoke can't find {label} on {place}. If it isn't installed, run these in Terminal on {place}, one at a time, to install it and {ready}. Then click Add again."),
             vec![install, login],
             None,
         ),
@@ -2067,6 +2118,8 @@ mod tests {
                 r#"{ "loggedIn": true, "authMethod": "claude.ai" }"#,
             ),
             ("codex", "Not logged in", "Logged in using ChatGPT"),
+            // Asked for a login, it would say it has none.
+            ("hermes", "Not logged in", "Not logged in"),
         ] {
             let p = rig.dir.path().join(name);
             std::fs::write(
@@ -2330,6 +2383,80 @@ mod tests {
             ));
         }
         assert_eq!(hires(&rig), 1);
+    }
+
+    #[test]
+    fn a_hermes_agent_starts_without_a_login_check_or_a_model() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let folder = rig.dir.path().to_str().unwrap().to_string();
+        assert_eq!(
+            hire_t(&rig, &p, "Finch", &folder, "hermes", None).unwrap(),
+            Hire::Hired
+        );
+        assert_eq!(
+            hired(&rig),
+            [
+                "hire",
+                "--kitchen",
+                "chef",
+                "--instructions",
+                "FILE",
+                "--cwd",
+                &folder,
+                "--backend",
+                "hermes",
+                "--",
+                "Finch"
+            ]
+        );
+        let refused = rig.dir.path().join("hire-refused");
+        std::fs::write(&refused, "ERR_KITCHEN Hermes has no model provider set up. Run `hermes setup`, then hire again\n").unwrap();
+        assert_eq!(
+            hire_t(&rig, &p, "Wren", &folder, "hermes", None).unwrap(),
+            Hire::Problem {
+                message: "Hermes has no model provider on this Mac. To choose one, run this in Terminal on this Mac, then click Add again.".into(),
+                commands: vec!["hermes setup"],
+                setup: None,
+            }
+        );
+    }
+
+    #[test]
+    fn what_stops_a_hermes_agent_is_named_with_its_fix() {
+        let says = |refusal: &str| match hermes_problem(refusal, "box") {
+            Some(Hire::Problem {
+                message,
+                commands,
+                setup: None,
+            }) => (message, commands),
+            other => panic!("{other:?}"),
+        };
+        // The runtime's own words for each (its hermes.rs, and clap's for a build without Hermes).
+        assert_eq!(
+            says("ERR_KITCHEN Hermes has no model provider set up. Run `hermes setup`, then hire again"),
+            (
+                "Hermes has no model provider on box. To choose one, run this in Terminal on box, then click Add again.".into(),
+                vec!["hermes setup"]
+            )
+        );
+        assert_eq!(
+            says("error: invalid value 'hermes' for '--backend <BACKEND>'\n  [possible values: claude, codex, agy]"),
+            (
+                "The swarm runtime on box is too old for Hermes agents. Update it, then click Add again.".into(),
+                vec![]
+            )
+        );
+        assert_eq!(
+            says("ERR_KITCHEN Hermes isn't installed: no `hermes` on PATH. Install hermes-agent, run `hermes setup`, then hire again").0,
+            "Hermes is installed on box, but this project's swarm can't find it. Put `hermes` in a folder on the PATH the swarm started with, then click Add again."
+        );
+        assert_eq!(
+            says("ERR_KITCHEN `hermes acp` didn't start; run `hermes acp --check` to see why").1,
+            ["hermes acp --check"]
+        );
+        assert_eq!(hermes_problem("no running kitchen", "box"), None);
     }
 
     /// A saved Claude account in the rig's store: a Keychain one, or a folder logged in once.
@@ -2746,6 +2873,15 @@ mod tests {
             (
                 "Yoke can't find Codex on box. If it isn't installed, run these in Terminal on box, one at a time, to install it and sign in. Then click Add again.".to_string(),
                 vec!["npm install -g @openai/codex", "codex login"],
+                None
+            )
+        );
+        // Host setup installs Claude Code alone, so Hermes is commands on this Mac too.
+        assert_eq!(
+            fix(Some(NO_RUNTIME), "hermes", "this Mac", true),
+            (
+                "Yoke can't find Hermes on this Mac. If it isn't installed, run these in Terminal on this Mac, one at a time, to install it and choose its model provider. Then click Add again.".to_string(),
+                vec!["curl -fsSL https://hermesagent.com/install.sh | bash", "hermes setup"],
                 None
             )
         );

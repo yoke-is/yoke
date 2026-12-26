@@ -9297,8 +9297,8 @@ fn request_cap_host(g: &guest::Guest, project: &str) -> Result<(), UiError> {
     })
 }
 
-/// `project`'s limits on the requests each agent on the host's own subscription takes a day from
-/// people with each role, for Settings.
+/// `project`'s limits on the requests each agent on the host's own Claude or Codex sign-in, or run
+/// by Hermes, takes a day from people with each role, for Settings.
 #[tauri::command]
 async fn request_cap(
     b: State<'_, Bridge>,

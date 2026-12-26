@@ -12,6 +12,7 @@ import claude from "./assets/kinds/claudecode.svg?raw";
 import codex from "./assets/kinds/codex.svg?raw";
 import gemini from "./assets/kinds/gemini.svg?raw";
 import grok from "./assets/kinds/grok.svg?raw";
+import hermes from "./assets/kinds/hermes.svg?raw";
 import muse from "./assets/kinds/muse.svg?raw";
 import plow from "./assets/kinds/plow.svg?raw";
 
@@ -26,6 +27,7 @@ const svgElement = (markup: string) => {
 };
 const bundled = new Map(
   [
+    hermes,
     canvas, chatBubble, exportIcon, lightBulb, memory, sketching, shareBox, swarm, helpSquare, antigravity, claude, codex, gemini, grok, muse, plow,
     DemoPointer, DemoPen, DemoDrawing,
   ].map((markup) => [markup, svgElement(markup)]),

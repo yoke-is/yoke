@@ -124,7 +124,7 @@ export function agentTone(a: Pick<AgentState, "state" | "blocked">): Tone {
   return a.state === "idle" ? "idle" : "problem";
 }
 
-export type KindKey = "claude" | "codex" | "gemini" | "antigravity" | "grok";
+export type KindKey = "claude" | "codex" | "gemini" | "antigravity" | "grok" | "hermes";
 
 export interface Kind {
   key: KindKey;
@@ -139,6 +139,7 @@ export const KINDS: Record<KindKey, { label: string; mono: string }> = {
   gemini: { label: "Gemini", mono: "Ge" },
   antigravity: { label: "Antigravity", mono: "Ag" },
   grok: { label: "Grok", mono: "Gr" },
+  hermes: { label: "Hermes", mono: "He" },
 };
 
 /** What runs an agent, from kitchen's `backend`; null when unknown. */

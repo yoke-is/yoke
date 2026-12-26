@@ -1,5 +1,6 @@
 //! Limits the host can put, per project, on how many requests each of its agents on the host's own
-//! Claude or Codex sign-in takes in a day from Admins, from Team leads and from Collaborators.
+//! Claude or Codex sign-in, or run by Hermes, takes in a day from Admins, from Team leads and from
+//! Collaborators.
 //! There is none until the host sets one in Settings, under Autonomy, and with none nothing is
 //! counted or held. A limit saved before each role had its own (`per_day`) still holds everyone's
 //! requests together, beside the roles' own, until the host turns it off.
@@ -421,9 +422,10 @@ pub fn today() -> String {
 }
 
 /// Whether an agent run by `backend` (`claude`, `codex`, as its kitchen says) is on a personal
-/// subscription sign-in. One whose backend isn't known counts as one, so the limit holds.
+/// subscription sign-in. Hermes counts as one, as `hermes setup` may have chosen one and Yoke
+/// can't tell, and so does an agent whose backend isn't known, so the limit holds.
 pub fn on_subscription(backend: Option<&str>) -> bool {
-    backend.is_none_or(|b| matches!(b, "claude" | "codex"))
+    backend.is_none_or(|b| matches!(b, "claude" | "codex" | "hermes"))
 }
 
 /// What the host and the sender read at the limit.
@@ -435,7 +437,7 @@ pub fn full_note(agent: &str, host: &str, limit: u32, from: &str) -> String {
     };
     let requests = if limit == 1 { "request" } else { "requests" };
     format!(
-        "{agent} has taken {limit} {requests} from {from} today on {host}'s own subscription. It takes more tomorrow, or when {host} raises or turns off the limit in Settings, under Autonomy."
+        "{agent} has taken {limit} {requests} from {from} today. It takes more tomorrow, or when {host} raises or turns off the limit in Settings, under Autonomy."
     )
 }
 
@@ -713,6 +715,7 @@ mod tests {
     fn only_a_backend_known_not_to_be_a_subscription_is_left_out() {
         assert!(on_subscription(Some("claude")));
         assert!(on_subscription(Some("codex")));
+        assert!(on_subscription(Some("hermes")));
         assert!(on_subscription(None));
         assert!(!on_subscription(Some("grok")));
     }
