@@ -2773,3 +2773,48 @@ fn a_remote_set_back_is_the_one_the_panel_and_an_answer_go_by() {
         assert_ne!(body(&r.c.ask("y", "work.public", yes))["ok"], true);
     }
 }
+
+#[test]
+fn a_yes_refused_for_a_remote_set_back_lets_the_work_go_to_the_one_there_is() {
+    for refused in [false, true] {
+        let mut r = project(private, NEVER_AGAIN);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        let before = git(&a.folder, &["config", "remote.origin.url"]);
+        let other = r.at("other.git").to_string_lossy().into_owned();
+        git(&a.folder, &["remote", "set-url", "origin", &other]);
+        let one = commit(&a.folder, "one");
+        s.sees_why(&mut r, "haven't said yet");
+        if refused {
+            assert_eq!(r.may_go("n", false)["ok"], true);
+            s.sees_why(&mut r, "You chose not to");
+            looks(&mut s);
+        }
+        git(&a.folder, &["remote", "set-url", "origin", &before]);
+        let yes = json!({"project": r.room, "remote": other, "allow": true});
+        assert_ne!(body(&r.c.ask("y", "work.public", yes))["ok"], true);
+        if r.shown()["ask"] == json!(before) {
+            assert_eq!(r.may_go("y2", true)["ok"], true);
+        }
+        s.sees(&r, "t-1", &one);
+        comes_to_nothing_unsaved(&mut s, &mut r);
+    }
+}
+
+#[test]
+fn an_owner_who_said_no_gets_no_row_of_a_folder_that_couldnt_be_read() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    wait_for("the push to be noted", &|| r.log_count("work.saved") == 1);
+    assert_eq!(r.may_go("n", false)["ok"], true);
+    let log = git(&a.folder, &["rev-parse", "--absolute-git-dir"]);
+    fs::remove_file(Path::new(&log).join("logs/HEAD")).unwrap();
+    s.sees_why(&mut r, "git's log of it");
+    lost(&r, &mut s, &a, "t-1", 1);
+    comes_to_nothing_unsaved(&mut s, &mut r);
+}

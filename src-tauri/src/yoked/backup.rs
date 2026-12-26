@@ -446,13 +446,16 @@ impl Backup {
         (self.saved.goes.get(project)).is_some_and(|r| self.refused(project, r))
     }
 
-    /// Work is to go to `remote` now. A question about another is over.
+    /// Work is to go to `remote` now. A question about another is over, and what that held up is
+    /// looked at again.
     pub(super) fn goes_to(&mut self, project: &str, remote: &str) {
         if self.saved.goes.get(project).is_some_and(|r| r == remote) {
             return;
         }
         self.saved.goes.insert(project.into(), remote.into());
         self.saved.asks.remove(project);
+        let takes = &self.saved.takes;
+        (self.tried).retain(|id, _| takes.get(id).is_none_or(|t| t.project != project));
         self.keep();
     }
 
@@ -1251,8 +1254,8 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
             let _ = std::fs::remove_dir_all(dir);
         }
         let b = &mut s.backup;
-        let elsewhere = t.why.as_deref() == Some(ELSEWHERE);
-        let chosen = no && (left || refused || elsewhere);
+        let unclear = [ELSEWHERE, UNREAD].map(Some).contains(&t.why.as_deref());
+        let chosen = no && (left || refused || unclear);
         let saved = !left && (t.moved || t.why.is_none());
         if t.over.is_some_and(|at| at < old) || nothing || chosen || saved {
             b.saved.takes.remove(&id);
@@ -1346,9 +1349,17 @@ pub(super) fn answer(
         let folder = s.backup.saved.folders.get(project).cloned();
         (project.to_string(), folder.unwrap_or_default())
     };
-    if allow {
-        // The question may be about one that has changed since.
-        goes_now(shared, &project);
+    // The question may be about one that has changed since.
+    if allow && goes_now(shared, &project) {
+        let s = shared.lock();
+        if s.backup
+            .saved
+            .goes
+            .get(&project)
+            .is_none_or(|r| r != remote)
+        {
+            return Err(gone.into());
+        }
     }
     let mut wip = wip(shared, || false)?;
     if !(shared.lock().backup).asked(&project, remote, wip.public(&project).as_deref(), allow) {

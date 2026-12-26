@@ -147,7 +147,7 @@ it("shows the question, and says the agents didn't answer, when only the read of
   const el = nodeAgents(p)!;
   expect(el.hidden).toBe(false);
   expect(el.querySelector(".node-backup")!.textContent).toContain("https://example.com/x.git");
-  expect(el.querySelector(".node-stale")).toBeNull();
+  expect(el.querySelector(".node-stale")!.textContent).toBe("The agents on this Mac's node couldn't be listed just now. They are read again every few seconds.");
 });
 
 it("draws nothing when neither first read is answered, as while the project is being prepared", async () => {

@@ -25,6 +25,9 @@ const says = (b?: NodeBackup) => !!b && (!!backupChoice(b) || !!b.not_saved?.len
 /** What is said of agents' saved work when it couldn't be read now. */
 const STALE = "Whether agents' work is saved couldn't be checked just now, so anything here about it may be out of date. It is checked again every few seconds.";
 
+/** What is said when the agents couldn't be read and none is known. */
+const UNLISTED = "The agents on this Mac's node couldn't be listed just now. They are read again every few seconds.";
+
 /** What the section shows of `project`'s last read. With no agents, and nothing to say of their
  *  work, it is hidden, whether nothing is read yet, the node didn't answer or it runs none. */
 const shown = (project: string) => {
@@ -71,6 +74,7 @@ export function nodeAgents(p: Project): HTMLElement | null {
     { class: "node-agents", "data-project": p.id },
     h("h3", {}, "On this Mac's node"),
     h("ul", {}, ...agents.map((a) => row(p, a, !!got?.unanswered))),
+    ...(got?.unanswered && !agents.length ? [h("p", { class: "node-stale" }, UNLISTED)] : []),
     ...(got?.stale ? [h("p", { class: "node-stale" }, STALE)] : []),
     ...saved(p, got?.backup ?? {}),
   );
