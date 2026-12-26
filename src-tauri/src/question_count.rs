@@ -524,10 +524,8 @@ impl<'a> Look<'a> {
             };
             return self.checked(at, Rule::Default, &who);
         }
-        let asked = match e {
-            _ if accountable::names_a_bead(text) => None,
-            Event::Reply { id, .. } => author(id),
-            Event::Bot { id, .. } => self.events.iter().find_map(|e| match e {
+        let to_bot = |id: &str| {
+            self.events.iter().find_map(|e| match e {
                 Event::Bot {
                     id: of,
                     role,
@@ -535,7 +533,16 @@ impl<'a> Look<'a> {
                     ..
                 } if of == id && role == "me" => Some(author),
                 _ => None,
-            }),
+            })
+        };
+        let asked = match e {
+            _ if accountable::names_a_bead(text) => None,
+            Event::Reply { id, .. } => author(id),
+            Event::Bot { id, .. } => to_bot(id),
+            // A post can answer either kind of message.
+            Event::Posted {
+                answers: Some(id), ..
+            } => author(id).or_else(|| to_bot(id)),
             _ => None,
         };
         match asked {
@@ -827,6 +834,44 @@ mod tests {
             asked_by("m8", "Lee", "task-gone: which?"),
             (Rule::Else, "owner".into(), false)
         );
+    }
+
+    #[test]
+    fn a_post_that_answers_a_message_goes_to_who_wrote_it() {
+        let to_bot = json!({"type": "bot", "id": "b", "at": NOW - DAY, "alias": "ops", "role": "me", "from": "me", "text": "hi", "author": {"id": "m8", "name": "Lee", "role": "guest"}});
+        let case = |answers: &str, text: &str| {
+            let mut post = asks(text);
+            post["answers"] = json!(answers);
+            Case::new(vec![
+                sent("a", NOW - DAY, "m8", "Lee"),
+                sent("h", NOW - DAY, "host", "Dana"),
+                to_bot.clone(),
+                post,
+            ])
+        };
+        assert_eq!(case("a", "Which?").last(), (Rule::Asked, "m8", false));
+        assert_eq!(case("b", "Which?").last(), (Rule::Asked, "m8", false));
+        assert_eq!(case("h", "Which?").last(), (Rule::Asked, "owner", false));
+        assert_eq!(case("gone", "Which?").last(), (Rule::Else, "owner", false));
+        assert_eq!(
+            case("a", "task-t1: which?").last(),
+            (Rule::Picked, "m7", false)
+        );
+
+        // In a private channel, only when they can read it.
+        let mut private = case("a", "Which?");
+        let mut in_plans = |people: Value| {
+            let plans = json!({"id": "c1", "name": "Plans", "people": people});
+            let placed = ["a", "q"].map(|id| (id.to_string(), "c1".to_string()));
+            private.view = crate::channels::view_from(
+                &[serde_json::from_value(plans).unwrap()],
+                BTreeMap::from(placed),
+            );
+            let (rule, to, barred) = private.last();
+            (rule, to.to_string(), barred)
+        };
+        assert_eq!(in_plans(json!(["m8"])), (Rule::Asked, "m8".into(), false));
+        assert_eq!(in_plans(json!(["m7"])), (Rule::Asked, "owner".into(), true));
     }
 
     #[test]
