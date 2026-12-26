@@ -723,7 +723,9 @@ impl Threads {
                         file: reply.file.clone(),
                         seq: None,
                         is_final: true,
-                        text: crate::reply_review::without_attention_markers(&reply.text),
+                        text: crate::reply_pictures::with_notes(
+                            &crate::reply_review::without_attention_markers(&reply.text),
+                        ),
                         from: Some(super::desk_label(project)),
                     };
                     self.append(thread, &[event])?;
@@ -809,7 +811,9 @@ impl Threads {
                     file,
                     seq: None,
                     is_final: !dispatch.lead,
-                    text: crate::reply_review::without_attention_markers(&text),
+                    text: crate::reply_pictures::with_notes(
+                        &crate::reply_review::without_attention_markers(&text),
+                    ),
                     from: Some(dispatch.label.clone()),
                 };
                 fresh.push(answer);
@@ -1447,6 +1451,56 @@ mod tests {
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(reply_text(&t, &p.id, &id, true), ["Done."]);
         assert_eq!(tickets_to(&r, "sous").len(), tried + 1);
+    }
+
+    #[test]
+    fn a_broken_picture_in_a_helpers_or_the_leads_answer_is_named_in_its_place() {
+        let damaged = "![New board (actual)](data:image/png;base64,abcde)\n\nIt shipped.";
+        let noted = "_Picture not shown: “New board (actual)” arrived damaged. Ask for it again._\n\n\nIt shipped.";
+
+        let r = rig();
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        let sent = t.send(&r.bridge, &p.id, &p, "Show me the board.");
+        let Event::Sent { id, .. } = sent.unwrap() else {
+            panic!("expected a recorded human ask");
+        };
+        let handoff = progress(&id);
+        let request = handoff.text.strip_prefix(HANDOFF).unwrap();
+        t.desk_handoff(&r.bridge, &p, &p.id, &id, request, &handoff)
+            .unwrap();
+        let pattern = regex::Regex::new(r"<!-- yoke:helper-reply ([A-Z0-9]+) -->").unwrap();
+        let handed = &tickets_to(&r, "fern")[0];
+        let reply_id = &pattern.captures(handed).unwrap()[1];
+        let answer = format!("<!-- yoke:helper-reply {reply_id} -->\n{damaged}");
+        write_reply(&r, &format!("{reply_id}.md"), &answer);
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(reply_text(&t, &p.id, &id, true), [noted]);
+
+        // The lead's own answer, after a researcher's findings.
+        let r = researcher_rig(r#"{"name":"sous","role":"sous","state":"idle","queued":0}"#);
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let (to, host) = (Some("researcher-1"), Author::default());
+        let sent = t.send_from_room(
+            &r.bridge, &p.id, &p, to, "Show me.", None, &host, true, None,
+        );
+        let Event::Sent { id, .. } = sent.unwrap() else {
+            panic!("expected a recorded human ask");
+        };
+        let route = serde_json::json!({"thread": p.id, "project": p.id, "cook": "researcher-1", "researcher": true});
+        let path = record_path(&r.bridge, &id, "route").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, route.to_string()).unwrap();
+        write_reply(&r, &format!("{id}.md"), "Here is what I found.");
+        t.poll(&r.bridge, &p.id).unwrap();
+        let record = record_path(&r.bridge, &id, "follow-up").unwrap();
+        let owed = read_json::<FollowUp>(&record).unwrap().unwrap();
+        assert_ne!(owed.answer, id);
+        write_reply(&r, &format!("{}.md", owed.answer), damaged);
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(reply_text(&t, &p.id, &id, true), [noted]);
     }
 
     /// Moves the last refused ask for the lead's answer to `id` a minute back.

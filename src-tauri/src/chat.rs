@@ -616,11 +616,16 @@ pub(crate) fn image_line(line: &str) -> Option<(std::ops::Range<usize>, std::ops
     ok.then_some((2..alt_end, data..data + url.len()))
 }
 
+/// The marks that open a code fence on `line`, if it opens one.
+pub(crate) fn fence_opening(line: &str) -> Option<&str> {
+    static FENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
+    fence.captures(line).map(|c| c.get(1).unwrap().as_str())
+}
+
 /// The lines markdown.ts draws as images: a line that is only `![alt](data:image/...)` in a
 /// format it shows, outside a code fence (three or more marks, closed by at least as many).
 fn shown_images(text: &str) -> Vec<ShownImage> {
-    static FENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
     let mut found = Vec::new();
     if !text.contains("](data:image/") {
         return found;
@@ -643,8 +648,8 @@ fn shown_images(text: &str) -> Vec<ShownImage> {
                 alt: lead + alt.start..lead + alt.end,
                 data: lead + data.start..lead + data.end,
             });
-        } else if let Some(c) = fence.captures(body) {
-            open = Some(c.get(1).unwrap().as_str());
+        } else {
+            open = fence_opening(body);
         }
     }
     found
@@ -683,6 +688,12 @@ fn base64_bytes(b64: &str, start: usize, len: usize) -> Option<Vec<u8>> {
     bytes
         .get(start - group * 3..start - group * 3 + len)
         .map(<[u8]>::to_vec)
+}
+
+/// All the bytes of a `data:image/...;base64,` URL, read as leniently as the window does.
+pub(crate) fn image_bytes(data: &str) -> Option<Vec<u8>> {
+    let b64 = data.split_once(";base64,")?.1.trim_end_matches('=');
+    base64_bytes(b64, 0, b64.len() * 3 / 4)
 }
 
 /// An image's width and height from its header, for `data` (a `data:image/...;base64,` URL)
@@ -2859,7 +2870,9 @@ impl Threads {
                 .iter()
                 .map(|post| Outgoing {
                     file: post.file.clone(),
-                    text: crate::reply_review::without_attention_markers(&post.text),
+                    text: crate::reply_pictures::with_notes(
+                        &crate::reply_review::without_attention_markers(&post.text),
+                    ),
                 })
                 .collect();
             let shown: Vec<(String, String)> = published
@@ -2973,8 +2986,13 @@ impl Threads {
                     replies.retain(|reply| reply.text.starts_with(front_desk::RECEIPT));
                 }
             }
-            let mut fresh = agent::replies(&events, id, &replies)
-                .unwrap_or_else(|| new_replies(&events, id, replies, now_ms()));
+            // An agent that asked gets the answer as it was written, damaged pictures included.
+            let mut fresh = agent::replies(&events, id, &replies).unwrap_or_else(|| {
+                for reply in &mut replies {
+                    reply.text = crate::reply_pictures::with_notes(&reply.text);
+                }
+                new_replies(&events, id, replies, now_ms())
+            });
             // What a researcher found for a message an earlier Yoke gave it leaves the message open
             // for the lead, whom the next poll asks to answer it.
             if let Some(researcher) = front_desk::researcher_of(bridge, id) {

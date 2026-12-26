@@ -198,4 +198,63 @@ describe("a message's referenced image", () => {
     expect(messageImage(PNG, "shot", null).querySelector("img")!.getAttribute("src")).toBe(PNG);
     expect(call).not.toHaveBeenCalled();
   });
+
+  it("says it couldn't load when the browser can't draw its bytes, embedded or fetched", async () => {
+    call.mockResolvedValue(PNG);
+    const embedded = "data:image/png;base64,YnJva2Vu", sized = `yoke-image:01T.7.0.${PNG.length}.900.3201`;
+    for (const src of [embedded, sized]) {
+      const missing = vi.fn();
+      const shown = messageImage(src, "shot", "01T", undefined, 1, missing);
+      near();
+      await tick();
+      const img = shown.querySelector("img")!;
+      expect(shown.querySelector(".media-missing")).toBeNull();
+      img.dispatchEvent(new Event("error"));
+      expect(missing).toHaveBeenCalledOnce();
+      const button = shown.querySelector<HTMLButtonElement>(".message-image")!;
+      expect(button.classList.contains("missing") && button.disabled).toBe(true);
+      expect([".media-caption", ".media-missing"].map((s) => shown.querySelector(s)!.textContent)).toEqual(["shot", "This image can't be shown."]);
+      // It keeps the room its size gave it, so nothing below it moves.
+      expect(button.classList.contains("sized")).toBe(src === sized);
+      expect(img.getAttribute("src")!.startsWith("data:image/svg+xml,")).toBe(src === sized);
+    }
+    const unnamed = messageImage("data:image/png;base64,YmFkZGVy", "", null);
+    expect(unnamed.querySelector(".media-missing")).toBeNull();
+    unnamed.querySelector("img")!.dispatchEvent(new Event("error"));
+    expect(unnamed.querySelector(".media-caption")).toBeNull();
+    expect(unnamed.querySelector(".media-missing")!.textContent).toBe("This image can't be shown.");
+    expect(unnamed.querySelector(".message-image")!.getAttribute("aria-label")).toBe("Image (couldn't load)");
+  });
+
+  it("redrawn from a reference, a picture the browser can't draw is flagged at once in the room its size gives it", async () => {
+    call.mockResolvedValue(PNG);
+    const src = `yoke-image:01T.9.0.${PNG.length}.900.3201`;
+    const first = messageImage(src, "shot", "01T");
+    near();
+    await tick();
+    first.querySelector("img")!.dispatchEvent(new Event("error"));
+    const missing = vi.fn();
+    const redrawn = messageImage(src, "shot", "01T", undefined, 1, missing);
+    const button = redrawn.querySelector<HTMLButtonElement>(".message-image.missing.sized")!;
+    expect(button.disabled).toBe(true);
+    expect(redrawn.querySelector("img")!.getAttribute("src")!.startsWith("data:image/svg+xml,")).toBe(true);
+    expect(redrawn.querySelector(".media-missing")!.textContent).toBe("This image can't be shown.");
+    await tick();
+    expect(missing).toHaveBeenCalledOnce();
+  });
+
+  it("drawn twice, flags each copy the browser can't draw, and any redraw at once", async () => {
+    const src = "data:image/png;base64,dHdpY2U=";
+    const said = (el: HTMLElement) => el.querySelector(".media-missing")!.textContent;
+    const copies = [messageImage(src, "shot", null), messageImage(src, "shot", null)];
+    copies.forEach((c) => c.querySelector("img")!.dispatchEvent(new Event("error")));
+    expect(copies.map(said)).toEqual(["This image can't be shown.", "This image can't be shown."]);
+    const missing = vi.fn();
+    const redrawn = messageImage(src, "shot", null, undefined, 1, missing);
+    expect(said(redrawn)).toBe("This image can't be shown.");
+    expect(missing).not.toHaveBeenCalled();
+    await tick();
+    redrawn.querySelector("img")!.dispatchEvent(new Event("error"));
+    expect(missing).toHaveBeenCalledOnce();
+  });
 });
