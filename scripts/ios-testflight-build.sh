@@ -9,7 +9,7 @@
 # Xcode export it, which is where Apple's certificate and profile come in (tauri-cli 2.13.0,
 # crates/tauri-cli/src/mobile/ios/build.rs). The export keeps only the entitlements in that first
 # signature. --rehearse runs all of it but the export: any key makes the CLI take that path, so it
-# makes a throwaway one, and it answers the export itself, so nothing is sent to Apple.
+# makes a throwaway one, and it answers the export itself, so it never asks Apple to sign anything.
 set -euo pipefail
 usage() { echo "usage: scripts/ios-testflight-build.sh BUILD_NUMBER [--rehearse]" >&2; exit 2; }
 build="${1:-}" rehearse=""

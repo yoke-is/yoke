@@ -71,7 +71,7 @@ log=$(cat "$LOG")
 check "it runs TestFlight's own build" "npx tauri ios build --target aarch64 --export-method app-store-connect" "$log"
 check "with a throwaway key" "key REHEARSAL valid" "$log"
 check "it hands the rest on to Xcode" "xcodebuild archive" "$log"
-refute "but never the export, which would reach Apple" "xcodebuild -exportArchive" "$log"
+refute "but never the export, which asks Apple to sign" "xcodebuild -exportArchive" "$log"
 [ ! -e "$(sed -n 's/^key .* //p' <<<"$log")" ] && echo "ok   the key is gone afterwards" || { echo "FAIL the key was left behind"; failures=$((failures + 1)); }
 
 entitle '$(YOKE_APS_ENTITLEMENT)'
