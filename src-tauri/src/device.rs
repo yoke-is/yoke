@@ -1195,11 +1195,15 @@ impl MemberView {
             }
             Counted::Revoke { revoked, .. } => {
                 for id in revoked {
+                    // One from before the host let the device back in, delivered again.
+                    if self.trusted.get(id).is_some_and(|t| t.number > b.number) {
+                        continue;
+                    }
                     self.trusted.remove(id);
                     self.revoked.insert(id.clone());
+                    // A refusal of a device now revoked has nothing left to wait for.
+                    self.refused.retain(|_, t| t != id);
                 }
-                // A refusal of a device now revoked has nothing left to wait for.
-                self.refused.retain(|_, t| !revoked.contains(t));
             }
             Counted::Decline { revocation, .. } => {
                 self.refused.remove(revocation);
