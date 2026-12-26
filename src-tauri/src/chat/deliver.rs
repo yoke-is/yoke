@@ -277,13 +277,21 @@ impl Threads {
             group_id,
             unwatched,
         };
-        let Some(_turn) = self.take_turn(thread, &id)? else {
+        // An invited sender is told whether it may have gone, and before its swarm is asked it hasn't.
+        let unasked = |e: BridgeError| match (author.role, e) {
+            (_, refused @ BridgeError::Refused(_)) => refused,
+            (Role::Guest, e) => BridgeError::NotDelivered(e.to_string()),
+            (_, e) => e,
+        };
+        let turn = self.take_turn(thread, &id).map_err(unasked)?;
+        let Some(_turn) = turn else {
             return Err(BridgeError::Invalid(BEING_UPDATED.into()));
         };
         self.note(
             thread,
             &[e.clone(), delivery(&id, 1, Delivered::Saved, None)],
-        )?;
+        )
+        .map_err(|e| unasked(e.into()))?;
         step("saved");
         let handed = self.hand_over(bridge, thread, to, &mut e, 1, desk.as_deref(), may_hand_off);
         let confirmed = match handed {
@@ -291,13 +299,9 @@ impl Threads {
             Err(failed) => {
                 step("failed");
                 self.take_back(thread, &id);
-                return Err(match failed.error {
-                    refused @ BridgeError::Refused(_) => refused,
-                    // Their sender is told whether it may have gone, and it hasn't.
-                    e if !failed.asked && author.role == Role::Guest => {
-                        BridgeError::NotDelivered(e.to_string())
-                    }
-                    e => e,
+                return Err(match failed.asked {
+                    true => failed.error,
+                    false => unasked(failed.error),
                 });
             }
         };
@@ -915,6 +919,30 @@ mod tests {
         fs::create_dir_all(t.path(&p.id)).unwrap();
         assert!(t.send(&rig.bridge, &p.id, &p, "Ship it").is_err());
         assert!(rig.calls().is_empty(), "{:?}", rig.calls());
+    }
+
+    #[test]
+    fn an_invited_person_s_message_that_can_t_be_saved_is_said_not_sent() {
+        for blocked in ["the thread", "its turn"] {
+            let rig = Rig::new();
+            let p = rig.project(LOCAL, "chef", "/work/chef");
+            let t = Threads::new(rig.bridge.store().dir());
+            match blocked {
+                "the thread" => fs::create_dir_all(t.path(&p.id)).unwrap(),
+                _ => {
+                    fs::create_dir_all(&t.dir).unwrap();
+                    fs::write(t.dir.join("sending"), "").unwrap();
+                }
+            }
+            let sam = Author::guest("m1", "Sam");
+            let e =
+                (t.send_intake_with(&rig.bridge, &p.id, &p, "Ship it", None, &sam)).unwrap_err();
+            assert!(
+                matches!(e, BridgeError::NotDelivered(_)),
+                "{blocked}: {e:?}"
+            );
+            assert!(rig.calls().is_empty(), "{blocked}: {:?}", rig.calls());
+        }
     }
 
     #[test]

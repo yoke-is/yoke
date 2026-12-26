@@ -494,11 +494,14 @@ struct Done {
 
 /// A member's request going to the agents, kept until its answer is: `message` is its id in the
 /// thread. The relay, or the host's Approve, can bring the request again after a restart.
+/// `spent` is what it counted against its agent's day.
 #[derive(Clone, Serialize, Deserialize)]
 struct Going {
     member: String,
     id: String,
     message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spent: Option<Spent>,
 }
 
 /// A room as kept in app support (`rooms/<project id>.json`). Holds the room
@@ -2563,7 +2566,7 @@ impl HostRoom {
             return true;
         }
         let message = crate::store::new_id();
-        self.note_going(reply, &message);
+        self.note_going(reply, &message, None);
         let sent = sous.send(
             &reply.text,
             reply.context.as_deref(),
@@ -2780,6 +2783,10 @@ impl HostRoom {
                 return vec![self.finish(member, &id, Ack::Refused { error })];
             }
         };
+        // Yoke quit while sending it: settled before the day is counted, so it counts once.
+        if let Some(ack) = self.went_as(&held, sous) {
+            return vec![self.finish(&m.id, &id, ack)];
+        }
         let passes = self.passes(&m.id, held.cook.as_deref(), sous);
         let (spent, capped) = match passes.as_ref().map(|_| self.cap(&held, sous, None)) {
             Some(Err(why)) => (None, Some(why)),
@@ -2801,7 +2808,7 @@ impl HostRoom {
             self.room.held.push(held);
             return vec![self.ack(&id, &Ack::Held { error: capped })];
         }
-        match self.deliver(&m, &held, sous, false) {
+        match self.deliver(&m, &held, sous, false, spent.as_ref()) {
             Ok(f) => f.into_iter().collect(),
             Err(e) => {
                 // Nothing went, so the day keeps its place.
@@ -4412,7 +4419,7 @@ impl HostRoom {
                     channel: None,
                     ..h
                 };
-                match self.deliver(&m, &ticket, sous, true) {
+                match self.deliver(&m, &ticket, sous, true, None) {
                     Ok(f) => (f.into_iter().collect(), Ok(())),
                     Err(e) => {
                         let why = match e.why() {
@@ -5316,6 +5323,7 @@ impl HostRoom {
         h: &Held,
         sous: &dyn Sous,
         operations: bool,
+        spent: Option<&Spent>,
     ) -> Result<Option<Frame>, Undelivered> {
         // Yoke quit after the thread had it and before its sender was told.
         if let Some(ack) = self.went_as(h, sous) {
@@ -5349,7 +5357,7 @@ impl HostRoom {
         }
         let message =
             (self.place(h).map_err(Undelivered::NotSent)?).unwrap_or_else(crate::store::new_id);
-        self.note_going(h, &message);
+        self.note_going(h, &message, spent);
         let message = Some(message);
         let author = Author::guest(&m.id, &m.name);
         let sent = match &h.cook {
@@ -5367,12 +5375,13 @@ impl HostRoom {
     }
 
     /// Keep, before `h` goes to the agents, the id it goes under.
-    fn note_going(&mut self, h: &Held, message: &str) {
+    fn note_going(&mut self, h: &Held, message: &str, spent: Option<&Spent>) {
         self.forget_going(&h.member, &h.id);
         self.room.going.push(Going {
             member: h.member.clone(),
             id: h.id.clone(),
             message: message.into(),
+            spent: spent.cloned(),
         });
         self.persist();
     }
@@ -5383,10 +5392,17 @@ impl HostRoom {
 
     /// What to answer `h` when Yoke quit while it was being sent and it is in the thread already.
     fn went_as(&mut self, h: &Held, sous: &dyn Sous) -> Option<Ack> {
-        let going = (self.room.going.iter()).find(|g| g.member == h.member && g.id == h.id)?;
-        let message = going.message.clone();
+        let mut going = self.room.going.iter();
+        let going = going.find(|g| g.member == h.member && g.id == h.id)?;
+        let Going { message, spent, .. } = going.clone();
+        let fate = sous.fate(&message);
         self.forget_going(&h.member, &h.id);
-        Some(match sous.fate(&message)? {
+        if !matches!(fate, Some(Fate::Sent)) {
+            // Saved first: quitting between the two leaves it counted, never given back twice.
+            self.persist();
+            self.refund(spent);
+        }
+        Some(match fate? {
             Fate::Sent => Ack::Sent { message },
             Fate::NotSent => Ack::Refused {
                 error: NOT_SENT_SINCE.into(),
@@ -5869,7 +5885,8 @@ impl HostRoom {
         pick: impl Fn(&Held) -> Option<Approval>,
         sous: &dyn Sous,
     ) -> (Vec<Frame>, Result<(), String>) {
-        let (mut frames, mut result) = (Vec::new(), Ok(()));
+        // Settled before the day is counted, so a request Yoke quit while sending counts once.
+        let (mut frames, mut result) = (self.settle_going(sous), Ok(()));
         for h in self.room.held.clone() {
             let Some(m) = self.member(&h.member).filter(|m| m.admitted).cloned() else {
                 continue;
@@ -5951,7 +5968,7 @@ impl HostRoom {
                 continue;
             }
             // Held until it has gone, since the room is saved on the way: a restart then finds it.
-            let delivered = self.deliver(&m, &h, sous, false);
+            let delivered = self.deliver(&m, &h, sous, false, spent.as_ref());
             self.room.held.retain(kept);
             match delivered {
                 Ok(f) => frames.extend(f),
@@ -7765,6 +7782,7 @@ impl Shut {
 }
 
 /// A request counted against `cook`'s requests from other people on `day`.
+#[derive(Clone, Serialize, Deserialize)]
 struct Spent {
     cook: String,
     role: RoomRole,
@@ -10141,6 +10159,58 @@ pub(crate) mod tests {
         let error = "The owner's Yoke couldn't send this message. Try again.".into();
         assert_eq!(acks(&h, &out), [Ack::Refused { error }]);
         assert_eq!(sous.sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_request_yoke_quit_while_sending_counts_once_against_its_day_and_not_at_all_unsent() {
+        // Whether the thread had it before Yoke quit, whether it couldn't go after, and how many
+        // of the day's requests it takes.
+        let cases = [(true, false, 1), (false, false, 1), (true, true, 0)];
+        for (approved, (saved, refused, counted)) in [false, true]
+            .into_iter()
+            .flat_map(|a| cases.map(|c| (a, c)))
+        {
+            let case = format!("approved {approved}, saved {saved}, refused {refused}");
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            (sous.backends.borrow_mut()).insert("sous".into(), "claude".into());
+            let mut h = admitted(d.path(), &sous);
+            limit_of(d.path(), 2, 0);
+            h.room.auto_approve = !approved;
+            let f = send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"}));
+            if approved {
+                h.on_frame(f.clone(), &sous, &sam());
+            }
+            sous.quits.set(Some(saved));
+            match approved {
+                true => quits_in(|| h.approve("m1", "c1", &sous)),
+                false => quits_in(|| h.on_frame(f.clone(), &sous, &sam())),
+            }
+            sous.refused.set(refused);
+            let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            let out = match approved {
+                true => h.approve("m1", "c1", &sous).0,
+                false => h.on_frame(f, &sous, &sam()),
+            };
+            let told = acks(&h, &out);
+            match refused {
+                true => assert!(
+                    matches!(told[..], [Ack::Refused { .. }]),
+                    "{case}: {told:?}"
+                ),
+                false => assert!(matches!(told[..], [Ack::Sent { .. }]), "{case}: {told:?}"),
+            }
+            assert_eq!(sous.sent.borrow().len(), 1, "{case}");
+            // How many more of the day's two go.
+            let role = RoomRole::Collaborator;
+            let left = (0..3)
+                .take_while(|_| {
+                    let took = crate::request_cap::take(d.path(), "P", "sous", role, &sous.today());
+                    matches!(took, Ok(crate::request_cap::Take::Go))
+                })
+                .count();
+            assert_eq!(left, 2 - counted, "{case}");
+        }
     }
 
     #[test]
