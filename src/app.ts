@@ -12,7 +12,7 @@ import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { callOwner, isGuestIn } from "./role";
 import { kitchenWorded } from "./kitchenWords";
-import { plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { logLeftOut, plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 import { closeThreadList, openThread } from "./threadOpen";
 
 export interface KitchenInfo {
@@ -229,6 +229,7 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
     return await invoke<T>(cmd, args);
   } catch (e) {
     const error = kitchenWorded(toUiError(e));
+    if (error.details) logLeftOut(invoke, error.kind, error.details);
     // Joining and opening are about a project other than the one on screen.
     const room = cmd === "guest_join" || cmd === "guest_open" ? null : args.id ?? (cmd.startsWith("guest_") && state.joined?.length === 1 ? state.joined[0].room : null);
     throw typeof room === "string" ? { ...error, message: callOwner(error.message, room) } : error;

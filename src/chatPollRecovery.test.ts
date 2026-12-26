@@ -87,5 +87,5 @@ it("says a reply can't be checked without Kitchen's own error", async () => {
     : { events: [], errors: [["m", "command failed: kitchen reports on local: ERR_KITCHEN supervisor unavailable: kitchen p is not open; run kitchen open --resume in /p"]], agent_requests: [], cursor: 1, full: false });
   startPolling();
   await vi.advanceTimersByTimeAsync(4000);
-  expect(chat.pollError.get("m")).toBe("This project's agents aren't running.");
+  expect(chat.pollError.get("m")).toBe("This project's agents aren't running");
 });

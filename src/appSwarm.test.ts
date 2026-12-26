@@ -161,4 +161,5 @@ it("hands the window Kitchen's error as plain words, with Kitchen's own apart",a
  const raw="command failed: kitchen ticket on local: ERR_KITCHEN supervisor unavailable: kitchen p is not open; run kitchen open --resume in /p";
  invoke.mockImplementation(async()=>{throw {kind:"failed",message:raw};});
  await expect((await import("./app")).call("rename_project",{id:"p"})).rejects.toEqual({kind:"failed",message:"This project's agents aren't running.",details:raw});
+ expect(invoke).toHaveBeenCalledWith("log_ui",{line:`the window left out: failed: ${raw}`});
 });

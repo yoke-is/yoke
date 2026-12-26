@@ -293,7 +293,6 @@ const HOST_ONLY: &[&str] = &[
     "worker_setup",
     "worker_trust",
     // The host's own project kitchens.
-    "retry_kitchen_restart",
     "stop_retry_reopen",
     "stop_suspended_kitchens",
     // The host's window keeps the room's canvases and their files.
@@ -3092,21 +3091,6 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
             message: problem,
         },
     }
-}
-
-/// Try again on a kitchen Yoke couldn't start again by itself: why it didn't, or nothing.
-#[tauri::command]
-async fn retry_kitchen_restart(
-    b: State<'_, Bridge>,
-    s: State<'_, Arc<stop::Stop>>,
-    id: String,
-) -> R<Option<String>> {
-    let (stop, bridge) = (Arc::clone(s.inner()), Arc::clone(b.inner()));
-    blocking(&b, move |b| {
-        let kitchen = b.store().get_project(&id)?.kitchen;
-        Ok(kitchen_revive::retry(&bridge, &stop, &kitchen).err())
-    })
-    .await
 }
 
 #[tauri::command]
@@ -10720,7 +10704,6 @@ pub fn run() {
             remove_project,
             list_kitchens,
             kitchen_status,
-            retry_kitchen_restart,
             has_beads,
             bd_init,
             kitchens_overview,

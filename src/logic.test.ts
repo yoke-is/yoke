@@ -143,9 +143,20 @@ describe("kitchenWorded", () => {
     ["failed", "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /x", "This project's agents aren't running."],
     ["failed", "ERR_KITCHEN unknown cook fern", "That agent isn't in this project any more."],
     ["unconfirmed", "ERR_KITCHEN supervisor unavailable: timed out", "Yoke couldn't confirm that the agent got it. Check before sending it again."],
-    ["failed", "ERR_USAGE unexpected argument", "This project's agents didn't take that. Try again, and use Report a problem if it keeps happening."],
+    ["failed", "ERR_USAGE unexpected argument", "Yoke couldn't get an answer from this project's agents."],
+    ["failed", "ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8", "Yoke couldn't get an answer from this project's agents."],
   ])("keeps Kitchen's words for a %s error out of the message: %s", (kind, raw, message) => {
     expect(kitchenWorded({ kind, message: cmd + raw })).toEqual({ kind, message, details: cmd + raw });
+  });
+  it("keeps the words Yoke put around Kitchen's error", () => {
+    const said = (message: string) => kitchenWorded({ kind: "refused", message }).message;
+    expect(said("Escape may not have reached Fern (command failed: kitchen press on local: ERR_KITCHEN expected (text) not found). Open its live view to see whether it stopped."))
+      .toBe("Escape may not have reached Fern. Open its live view to see whether it stopped.");
+    expect(said("Couldn't read the projects: command failed: kitchen ls on local: ERR_KITCHEN supervisor unavailable")).toBe("Couldn't read the projects: Yoke couldn't get an answer from this project's agents.");
+  });
+  it("takes nothing of Kitchen's for Yoke's words, with no prefix ahead of it", () => {
+    expect(kitchenWorded({ kind: "not_delivered", message: "kitchen ticket on local: ERR_KITCHEN unknown cook fern" }).message).toBe("That agent isn't in this project any more.");
+    expect(kitchenWorded({ kind: "failed", message: "command failed: kitchen open on imac (attempt 2): ERR_KITCHEN busy (locked)" }).message).toBe("Yoke couldn't get an answer from this project's agents.");
   });
   it("leaves every other error as it is, and one already worded", () => {
     const ssh = { kind: "unreachable", message: "can't reach imac: kitchen didn't answer" };
@@ -157,5 +168,8 @@ describe("kitchenWorded", () => {
     const e = kitchenWorded({ kind: "failed", message: "ERR_KITCHEN expected text is not on screen" });
     expect(answerFailed(e.kind, e.message, "Fern")).toBe(pressedTooLate("Fern"));
     expect(enterFailed(e.kind, e.message).text).toMatch(/^Enter wasn't pressed/);
+    const other = kitchenWorded({ kind: "failed", message: "ERR_KITCHEN busy" });
+    expect(enterFailed(other.kind, other.message).text).toBe("Enter didn't go through (Yoke couldn't get an answer from this project's agents.).");
+    expect(answerFailed(other.kind, other.message, "Fern")).toBe("Couldn't answer Fern (Yoke couldn't get an answer from this project's agents.).");
   });
 });

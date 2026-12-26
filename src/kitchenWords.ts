@@ -5,16 +5,27 @@ import type { UiError } from "./logic";
 const KITCHEN_TEXT = /\bERR_(?:KITCHEN|USAGE)\b/;
 export const isKitchenText = (text: string): boolean => KITCHEN_TEXT.test(text);
 
-/** `text` in words for the person when it holds an error of Kitchen's, else as it is. */
+/** How Yoke's own text ahead of a tool's error starts and ends: "Escape may not have reached Fern (", "Couldn't X: ". */
+const TOOL_STARTS = /(?:command failed|not confirmed|timed out|unexpected output|kitchen [a-z-]+ on|ERR_)/.source;
+const IN_PARENS = new RegExp(String.raw`^(?!${TOOL_STARTS})(.+?) \(${TOOL_STARTS}.*\bERR_.*\)(.*)$`, "s");
+const AFTER_COLON = new RegExp(String.raw`^(?!${TOOL_STARTS})(.+?): ${TOOL_STARTS}`, "s");
+
+/** `text` in words for the person when it holds an error of Kitchen's, else as it is. Words Yoke put
+ *  around that error stay: they can say what may have happened and what to check. The rest claims
+ *  neither that something was refused nor that it is safe to send again. */
 export function kitchenPlain(text: string, kind = "failed"): string {
   if (!isKitchenText(text)) return text;
+  const around = IN_PARENS.exec(text);
+  if (around) return around[1] + around[2];
+  const before = AFTER_COLON.exec(text);
+  if (before) return `${before[1]}: ${kitchenPlain(text.slice(before[1].length + 2), kind)}`;
   if (/supervisor unavailable\b.* is not open\b/s.test(text)) return "This project's agents aren't running.";
   // It may have been queued, so nothing here says it wasn't.
-  if (kind === "unconfirmed") return "Yoke couldn't confirm that the agent got it. Check before sending it again.";
+  if (kind === "unconfirmed" || text.startsWith("not confirmed:")) return "Yoke couldn't confirm that the agent got it. Check before sending it again.";
   if (/ERR_KITCHEN unknown cook\b/.test(text)) return "That agent isn't in this project any more.";
   // `answerFailed` and `enterFailed` tell a refused press by the word "expected".
   if (/\bexpected\b/i.test(text) && !/argument/i.test(text)) return "The agent's screen no longer shows what was expected.";
-  return "This project's agents didn't take that. Try again, and use Report a problem if it keeps happening.";
+  return "Yoke couldn't get an answer from this project's agents.";
 }
 
 /** `e` with Kitchen's text moved out of its message into `details`. */

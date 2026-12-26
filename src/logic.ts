@@ -228,12 +228,16 @@ export function plainWords(call: (cmd: string, args: Record<string, unknown>) =>
   // A browser's own error (TypeError, a module that didn't load) is never worded for the person.
   const words = refusalWords(e instanceof Error && e.name !== "Error" ? { kind: "failed", message: `${e.name}: ${e.message}`.replace(/[.!?]$/, "") } : raw, says);
   const said = raw.details ?? raw.message;
-  const line = `the window left out: ${raw.kind}: ${said}`;
-  if (!said.endsWith(words) && !`${said}.`.endsWith(words) && Date.now() - (leftOut.get(line) ?? 0) >= 60_000) {
-    leftOut.set(line, Date.now());
-    void (async () => call("log_ui", { line }))().catch(() => {});
-  }
+  if (!said.endsWith(words) && !`${said}.`.endsWith(words)) logLeftOut(call, raw.kind, said);
   return words;
+}
+
+/** Puts a tool's text the window doesn't show in the app's log, which Report a problem reads. */
+export function logLeftOut(call: Parameters<typeof plainWords>[0], kind: string, said: string): void {
+  const line = `the window left out: ${kind}: ${said}`;
+  if (Date.now() - (leftOut.get(line) ?? 0) < 60_000) return;
+  leftOut.set(line, Date.now());
+  void (async () => call("log_ui", { line }))().catch(() => {});
 }
 
 /** `plainWords` as a sentence of its own, with no "Couldn't …: " before it. */

@@ -1944,10 +1944,6 @@ mockIPC(async (cmd, args) => {
         // A failure saved by yesterday's run.
         not_reopened_at: params.has("reopenfails") ? Date.now() - 86_400_000 : undefined,
       });
-    case "retry_kitchen_restart":
-      if (!mockRestart?.endsWith("failed")) return "These agents are already starting again.";
-      mockRestart = null;
-      return null;
     case "stop_retry_reopen":
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
