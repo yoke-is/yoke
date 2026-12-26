@@ -8,6 +8,7 @@ import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
 import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
+import { keepingStorage } from "./logic";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { callOwner, isGuestIn } from "./role";
@@ -112,7 +113,7 @@ export const state = {
   preparingSwarms: false,
   swarmFailures: new Set<string>(),
   selected: null as string | null,
-  view: (["board", "library", "memory", "deploy", "shipped"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
+  view: (["ideas", "board", "library", "memory", "deploy", "shipped"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
   mode: { kind: "view" } as Mode,
   loadError: null as UiError | null,
   notice: null as string | null,
@@ -291,15 +292,17 @@ export async function loadProjects() {
       render();
       // One check per Mac, side by side: a Mac slow to answer over SSH holds up only its own projects.
       const messages = new Map<string, string>();
+      // From the window's own list: it can be moved to other storage while a slow Mac is checked.
+      const stored = (p: Project) => keepingStorage(p, state.projects.find((x) => x.id === p.id));
       const check = async (host: string) => {
         const result = await call<Project[] | SwarmReport>("ensure_project_swarms", { host });
         if (generation !== projectLoad) return;
         const here = (list: Project[]) => list.filter((p) => p.kitchen.host === host);
         if (Array.isArray(result)) {
-          projects = [...result, ...joined];
+          projects = [...result.map(stored), ...joined];
           for (const p of here(result)) { state.swarmFailures.delete(p.id); readySwarms.set(p.id, swarmKey(p)); }
         } else if (result) {
-          projects = [...result.projects, ...joined];
+          projects = [...result.projects.map(stored), ...joined];
           for (const p of here(result.projects)) state.swarmFailures.delete(p.id);
           for (const p of here(result.ready)) readySwarms.set(p.id, swarmKey(p));
           for (const id of result.blocked) { state.swarmFailures.add(id); readySwarms.delete(id); state.status.set(id, {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."}); }

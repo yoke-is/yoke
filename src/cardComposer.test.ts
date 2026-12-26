@@ -22,7 +22,7 @@ afterEach(() => { card?.destroy(); card?.el.remove(); card = null; mic.said = ""
 const open = async (mode: string, draft = "", send = vi.fn(async () => {}), keep = vi.fn()) => {
   localStorage.setItem("yoke.voice.mode", mode);
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  card = cardComposer({ project: "p", card: "demo-1", epic: false, draft, keep, send });
+  card = cardComposer({ project: "p", card: "demo-1", kind: "task", draft, keep, send });
   document.body.append(card.el);
   await new Promise((r) => setTimeout(r, 0));
   card.shown();

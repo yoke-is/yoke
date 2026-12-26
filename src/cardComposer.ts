@@ -25,14 +25,14 @@ export interface CardComposer {
 export function cardComposer(opts: {
   project: string;
   card: string;
-  epic: boolean;
+  kind: "task" | "epic" | "idea";
   draft: string;
   /** Told the box's words each time they change. */
   keep: (words: string) => void;
   /** Post the words; throwing hands them back to the box, which says why. */
   send: (words: string) => Promise<void>;
 }): CardComposer {
-  const about = `Message about this ${opts.epic ? "epic" : "task"}`;
+  const about = `Message about this ${opts.kind}`;
   const vc: VoiceComposer = createVoiceComposer({
     placeholder: `${about}. @ an agent to ask it`,
     prefs: voicePrefs(() => opts.project),

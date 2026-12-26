@@ -23,6 +23,8 @@ import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogP
 import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
+import { ideasView, leaveIdeas } from "./components/ideasView";
+import { ideasIn } from "./role";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
 import { chatView, dropScrollers, threadsView, tickClocks } from "./components/chatView";
@@ -38,7 +40,7 @@ import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
 import { leaveThread, threadPanel } from "./components/threadPanel";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
-import { leaveBoard, onBoardTask } from "./board";
+import { dropIdeaPages, leaveBoard, onBoardTask } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { arrivalBar } from "./components/inboxArrival";
@@ -221,6 +223,8 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // A project still on a Mac is only named here: nothing below can read it.
   const later = chosen?.on_mac ? chosen : undefined;
   const p = later ? undefined : chosen;
+  // Going from a project of this Mac's to a joined one leaves no Ideas to show: Chat does.
+  if (p && state.view === "ideas" && !ideasIn(p.id)) state.view = "chat";
   const guest = guestHere();
   const taskRequest = p && state.mode.kind === "view" && state.view !== "board" ? chatTaskRequest(p.id) : null;
   if (!taskRequest) clearChatTask();
@@ -257,6 +261,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (waiting && state.view === "board") main = h("main", { class: "board waiting-room" }, waiting);
   else if (waiting) main = h("main", { class: "form-view waiting-room" }, waiting);
   else if (state.view === "board") main = boardView(p);
+  else if (state.view === "ideas") main = ideasView(p);
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
   else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : chatView(p));
@@ -298,12 +303,14 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   }
   // The board polls bd only while it's on screen.
   if ((waiting || !main.classList.contains("board")) && !taskPanel) leaveBoard();
+  if (!main.classList.contains("ideas")) leaveIdeas();
   if (!main.classList.contains("memory")) leaveMemory();
   if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
   dropScrollers(ids);
   dropAgentChatLogs(ids);
+  dropIdeaPages(ids);
   showPanel(!!panel && !side);
   const route = compact ? JSON.stringify([state.selected, state.view, state.mode.kind]) : null;
   // History and keyboard navigation also reveal the new destination. Poll redraws keep the pane.

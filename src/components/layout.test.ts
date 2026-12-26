@@ -485,7 +485,7 @@ describe("toolbar", () => {
     expect([add.getAttribute("aria-label"), await drawn(add, "BotPlus"), add.getAttribute("aria-keyshortcuts")]).toEqual(["Add agents to Yoke", true, "Meta+Shift+A"]);
   });
 
-  it("puts Discuss, Build, Ship and Use in one row between the bar's two sides, and Chat | Sketch in Discuss's own bar", async () => {
+  it("puts Discuss, Build, Ship and Use in one row between the bar's two sides, and Chat | Sketch | Ideas in Discuss's own bar", async () => {
     const { buildBar, toolbar } = await import("./toolbar");
     const bar = toolbar();
     // Equal sides around the tabs keep them in the bar's middle.
@@ -505,7 +505,14 @@ describe("toolbar", () => {
     expect(sub.className).toBe("sub-bar build-bar");
     const seg = sub.querySelector(".sub-seg")!;
     expect(seg.getAttribute("aria-label")).toBe("Discuss views");
-    const [chat, sketch] = seg.querySelectorAll("button");
+    const [chat, sketch, ideas] = seg.querySelectorAll("button");
+    app.setView.mockClear();
+    ideas.click();
+    expect([ideas.textContent, ideas.getAttribute("aria-pressed"), app.setView.mock.calls]).toEqual(["Ideas", "false", [["ideas"]]]);
+    app.state.view = "ideas";
+    expect([...toolbar().querySelectorAll(".view-toggle button")].map((b) => b.getAttribute("aria-pressed"))).toEqual(["true", "false", "false", "false"]);
+    expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "false", "true"]);
+    app.state.view = "chat";
     expect([chat, sketch].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Chat", "true"], ["Sketch", "false"]]);
     expect([chat, sketch].map((b) => b.querySelector("svg path")!.getAttribute("d")!.slice(0, 13))).toEqual(["M2.25 12.76c0", "M4 15c2 -4.97"]);
     // ⌘⇧C and ⌘⇧B are marked on the tabs that carry them.
@@ -515,6 +522,20 @@ describe("toolbar", () => {
       expect([...toolbar().querySelectorAll(".view-toggle button")].map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "true", "false", "false"]);
       expect(buildBar(p).querySelector(".sub-seg")).toBeNull();
     } finally { app.state.view = "chat"; }
+  });
+
+  it("offers Ideas only where the project's tasks can hold them", async () => {
+    const { buildBar } = await import("./toolbar");
+    const projects = app.state.projects;
+    const shown = () => [...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent);
+    try {
+      for (const task_tracker of ["linear", "postgres"]) {
+        app.state.projects = [{ ...p, task_tracker }] as never;
+        expect(shown(), task_tracker).toEqual(["Chat", "Sketch"]);
+      }
+      app.state.projects = [{ ...p, task_tracker: "beads" }] as never;
+      expect(shown()).toEqual(["Chat", "Sketch", "Ideas"]);
+    } finally { app.state.projects = projects; }
   });
 
   it("offers a Viewer Chat alone on Discuss, since they can't attach a sketch", async () => {
@@ -554,10 +575,10 @@ describe("toolbar", () => {
       press("Sketch");
       expect(app.setView).toHaveBeenLastCalledWith("chat");
       app.state.view = "chat";
-      await vi.waitFor(() => expect(pressed()).toEqual(["false", "true"]));
+      await vi.waitFor(() => expect(pressed()).toEqual(["false", "true", "false"]));
       const sketch = inline.inlineSketch(p.id)!;
       press("Chat");
-      expect([pressed(), inline.inlineSketch(p.id)]).toEqual([["true", "false"], null]);
+      expect([pressed(), inline.inlineSketch(p.id)]).toEqual([["true", "false", "false"], null]);
       press("Sketch");
       expect(inline.inlineSketch(p.id), "the same sketch, not a new one").toBe(sketch);
       // Taken out of the project with it open: the chat, which says so, is what shows.

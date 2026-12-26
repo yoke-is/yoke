@@ -74,6 +74,8 @@
 //                       access=owner so do the agents Sam adds
 //   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
+//   ideas               Discuss → Ideas starts with three ideas, one of them set aside; without it there are none.
+//                       Ideas added stay over a reload (localStorage), with their comments and sketches
 //   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
@@ -863,6 +865,25 @@ if (params.has("livemove")) comments.set("yoke-lm1", [{ author: "sous", text: "U
 if (MERGE_PR) comments.set("yoke-m1", [{ author: "app", text: `Unblock: approve merging PR #${MERGE_PR}. It ships the voice composer behind a flag, so nothing changes until someone turns the flag on; checks and review passed.`, created_at: "2026-12-12T09:30:00Z" }]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
 const CANVAS_KEY = "yoke-mock-canvas:";
+/** The local project's ideas, their comments and each one's last change, kept in localStorage. */
+const IDEAS_KEY = "yoke-mock-ideas";
+type MockIdea = { id: string; title: string; description: string; status: string; created_by: string; created_at: string; labels: string[]; comments: { author: string; text: string; created_at: string }[]; last: "aside" | "open" | null };
+const ideaSample = (id: string, title: string, description: string, by: string, hours: number, status = "open"): MockIdea =>
+  ({ id, title, description, status, created_by: by, created_at: new Date(Date.now() - hours * 3_600_000).toISOString(), labels: ["yoke:idea", "discussion"], comments: [], last: null });
+const mockIdeas = (): MockIdea[] => JSON.parse(localStorage.getItem(IDEAS_KEY) ?? "null") ?? (params.has("ideas") ? [
+  { ...ideaSample("yoke-i1", "Video calls inside a project", "Mark and Ana keep leaving for another app to talk. A call should live beside the work, and what we agree should turn into tasks.", "Mark Smith", 0.2), comments: [{ author: "Ana Lee", text: "Small group calls first. Recording can wait.", created_at: new Date(Date.now() - 600_000).toISOString() }] },
+  ideaSample("yoke-i2", "A weekly reel of what shipped", "Short clips, put together by an agent every Friday", "Priya Rao", 26),
+  ideaSample("yoke-i3", "Light and dark icons per project", "One icon is enough for now", "Priya Rao", 24 * 11, "closed"),
+] : []);
+const saveIdeas = (list: MockIdea[]) => localStorage.setItem(IDEAS_KEY, JSON.stringify(list));
+/** A comment on `bead`, on an idea or a task. */
+const addComment = (bead: string, comment: MockIdea["comments"][number]) => {
+  const ideas = mockIdeas();
+  const idea = ideas.find((i) => i.id === bead);
+  if (!idea) return void comments.set(bead, [...(comments.get(bead) ?? []), comment]);
+  idea.comments.push(comment);
+  saveIdeas(ideas);
+};
 const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
@@ -2565,7 +2586,7 @@ mockIPC(async (cmd, args) => {
       if (b && !(b.labels as string[] | undefined)?.includes("canvas")) b.labels = [...((b.labels as string[] | undefined) ?? []), "canvas"];
       const rel = `.yoke/canvas/${a.bead}/${canvas}`;
       const text = `Canvas: ${rel}.excalidraw (drawn in Yoke; opens in Excalidraw). A picture of it sits beside it at ${rel}.png when Yoke could draw one.`;
-      comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "You", text, created_at: new Date().toISOString() }]);
+      addComment(a.bead, { author: "You", text, created_at: new Date().toISOString() });
       return "linked";
     }
     case "canvas_picture":
@@ -2595,9 +2616,42 @@ mockIPC(async (cmd, args) => {
     case "open_spoken_content":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push("System Settings > Spoken Content");
       return null;
+    // `window.__ideaFails = { kind, message }` refuses the ideas' commands; `window.__ideaMs` slows a change.
+    case "ideas_list":
+      if ((window as unknown as { __ideaFails?: unknown }).__ideaFails) throw (window as unknown as { __ideaFails: unknown }).__ideaFails;
+      return find(a.id)?.kitchen.host !== "local" ? [] : mockIdeas().map((i) => ({ id: i.id, title: i.title, words: i.description, by: i.created_by, created_at: i.created_at, comments: i.comments.length, set_aside: i.status === "closed" }))
+        .sort((x, y) => y.created_at.localeCompare(x.created_at));
+    case "idea_create":
+    case "idea_set_aside":
+    case "idea_reopen":
+    case "idea_undo": {
+      const hooks = window as unknown as { __ideaFails?: unknown; __ideaMs?: number };
+      if (hooks.__ideaMs) await new Promise((r) => setTimeout(r, hooks.__ideaMs));
+      if (hooks.__ideaFails) throw hooks.__ideaFails;
+      const ideas = mockIdeas();
+      if (cmd === "idea_create") {
+        const { title, words } = args as { title: string; words: string };
+        const id = `yoke-i${ideas.length + 1}`;
+        saveIdeas([...ideas, { ...ideaSample(id, title, words, "Me", 0), last: "open" }]);
+        return id;
+      }
+      const idea = ideas.find((i) => i.id === (args as { idea: string }).idea);
+      if (!idea) throw { kind: "refused", message: "That isn't one of this project's ideas." };
+      if (cmd === "idea_undo" && !idea.last) throw { kind: "refused", message: "There is nothing to undo on this idea." };
+      const aside = cmd === "idea_undo" ? idea.last === "open" : cmd === "idea_set_aside";
+      idea.status = aside ? "closed" : "open";
+      idea.last = cmd === "idea_undo" ? null : aside ? "aside" : "open";
+      saveIdeas(ideas);
+      return null;
+    }
     case "bead_comments":
     case "bead_show": {
       if ((window as unknown as { __bdFails?: unknown }).__bdFails) throw (window as unknown as { __bdFails: unknown }).__bdFails;
+      const idea = mockIdeas().find((i) => i.id === a.bead);
+      if (idea) {
+        const { comments: said, last: _, ...rest } = idea;
+        return cmd === "bead_comments" ? said : { bead: bead({ ...rest, issue_type: "task" }), comments: said };
+      }
       const b = (remoteSample(a.id) ? remoteTasks : await beads()).find((x) => (x as { id: string }).id === a.bead);
       if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
       const detail = { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: params.has("prs") ? "Review PR #326 and yoke-site#58." : params.has("media") && a.bead === "yoke-7k2.4" ? `Filed from the Yoke chat.\n\n![Comment image](${mockThumb(240)})` : "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };

@@ -351,6 +351,13 @@ it("Open Chat closes an open sketch with its drawing kept", () => {
   openCommandPalette(); search("open chat"); key("Enter");
   expect(app.setView).toHaveBeenCalledWith("chat"); expect(sketches.keep).toHaveBeenCalledWith(app.state.selected);
 });
+it("opens Ideas, for the Mac that hosts the project alone", () => {
+  openCommandPalette(); search("open ideas"); key("Enter");
+  expect(app.setView).toHaveBeenCalledWith("ideas");
+  app.state.role = "guest";
+  openCommandPalette(); search("open ideas");
+  expect([...document.querySelectorAll('[role="option"]')].some((o) => o.textContent!.includes("Open Ideas"))).toBe(false);
+});
 it("the sidebar's Search is a magnifier with its ⌘K hint, and opens the palette", () => {
   const b = commandPaletteButton(); document.body.append(b);
   expect([b.getAttribute("aria-label"), b.getAttribute("aria-keyshortcuts"), b.title, b.querySelector("kbd")!.textContent, b.querySelector("svg") !== null]).toEqual(["Search", "Meta+K", "Search (⌘K)", "⌘K", true]);
