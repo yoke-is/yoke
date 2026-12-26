@@ -2213,13 +2213,18 @@ struct SiteState {
 }
 
 fn preview_project(store: &Store, id: &str) -> R<Project> {
+    Ok(store.get_project(preview_owner(id)?)?)
+}
+
+/// The id of the project preview `id` belongs to.
+fn preview_owner(id: &str) -> R<&str> {
     if !site_deploy::valid_id(id) {
         return Err(UiError {
             kind: "invalid".into(),
             message: "This preview has an invalid ID.".into(),
         });
     }
-    Ok(store.get_project(site_deploy::project_of(id))?)
+    Ok(site_deploy::project_of(id))
 }
 
 #[tauri::command]
@@ -2661,7 +2666,18 @@ fn roll_back_preview(
     logged: impl FnOnce(&site_deploy::Entry),
 ) -> R<site_deploy::Entry> {
     let refused = || stopped_refusal(stop.is_stopped(), "site_roll_back");
-    preview_project(b.store(), id)?;
+    let owner = preview_owner(id)?;
+    let present = || match b.store().get_project(owner) {
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(UiError {
+            kind: "invalid".into(),
+            message: "This project was removed from Yoke, so nothing was rolled back.".into(),
+        }),
+        Err(_) => Err(failed(
+            "Couldn't read this Mac's projects, so nothing was rolled back. Try again.".into(),
+        )),
+    };
+    present()?;
     if let Some(err) = refused() {
         return Err(err);
     }
@@ -2669,15 +2685,16 @@ fn roll_back_preview(
     let settled = account.settle(relay);
     let by = account.by();
     let _changes = preview_cleanup::changing();
-    let project = preview_project(b.store(), id)?;
-    let write = b.preview_write(&project.id);
+    let write = b.preview_write(owner);
     let _write = write.lock().unwrap_or_else(|err| err.into_inner());
     if let Some(err) = refused() {
         return Err(err);
     }
+    present()?;
+    let refusal = || refused().or_else(|| present().err()).map(|err| err.message);
     let outcome = match settled {
-        Ok(()) => site_deploy::roll_back_at(relay, &account.token(), id),
-        Err(e) => site_deploy::not_rolled_back(e),
+        Ok(()) => site_deploy::roll_back_at(relay, &account.token(), id, &refusal),
+        Err(e) => site_deploy::not_settled(e),
     };
     let who = site_deploy::Who {
         by,
@@ -12810,17 +12827,30 @@ mod tests {
     /// Rolls a preview back behind another change to it, with the sign-in answering `press`
     /// before the wait and `later` after it. The answer, and how many requests were sent.
     fn roll_back_after_a_wait(press: Answer, later: Answer) -> (crate::site_deploy::Entry, usize) {
+        let now = std::sync::Arc::new(std::sync::Mutex::new(press));
+        let account = |base: &str| {
+            account_of(&now, base).named(std::sync::Arc::new(|| {
+                Some(("user_a".into(), "Ana".into()))
+            }))
+        };
+        let (answer, sent) = roll_back_while(account, |_, _, _| *now.lock().unwrap() = later);
+        (answer.unwrap(), sent)
+    }
+
+    /// Rolls a preview back behind another change to it, as the account `account` gives for the relay
+    /// it goes to, with `meanwhile` done while it waits. The answer, and how many requests were sent.
+    fn roll_back_while(
+        account: impl FnOnce(&str) -> crate::site_deploy::DeployAccount,
+        meanwhile: impl FnOnce(&crate::store::Store, &std::sync::Arc<crate::stop::Stop>, &str),
+    ) -> (super::R<crate::site_deploy::Entry>, usize) {
         let rig = crate::bridge::tests::Rig::new();
         let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
         let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
         let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
-        let now = std::sync::Arc::new(std::sync::Mutex::new(press));
-        let account = account_of(&now, &base).named(std::sync::Arc::new(|| {
-            Some(("user_a".into(), "Ana".into()))
-        }));
+        let account = account(&base);
         let write = rig.bridge.preview_write(&project.id);
-        let entry = std::thread::scope(|scope| {
+        let answer = std::thread::scope(|scope| {
             let changing = write.lock().unwrap();
             let roll_back = scope.spawn(|| {
                 super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
@@ -12828,12 +12858,12 @@ mod tests {
             eventually("the roll back waits", || {
                 std::sync::Arc::strong_count(&write) == 3
             });
-            *now.lock().unwrap() = later;
+            meanwhile(rig.bridge.store(), &stop, &project.id);
             drop(changing);
-            roll_back.join().unwrap().unwrap()
+            roll_back.join().unwrap()
         });
         let sent = seen.lock().unwrap().len();
-        (entry, sent)
+        (answer, sent)
     }
 
     #[test]
@@ -12852,18 +12882,150 @@ mod tests {
             ))
         };
         let out = || failed(crate::auth::AuthError::SignedOut);
+        let server = "https://not-yoke.invalid".to_string();
+        let not_covered = crate::auth::AuthError::NotCovered(server).to_string();
+        let elsewhere = || Err(not_covered.clone());
         let b = || Ok(token_for("user_b", 1));
         for (press, later, why) in [
             (a(1), b(), "Someone else signed in to Yoke after you pressed Roll back, so nothing was rolled back. Log in with the account that deployed this preview to roll it back."),
             (offline(), b(), "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again."),
             (a(1), offline(), "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again."),
-            (out(), b(), "Log in to Yoke to roll the preview back."),
+            (out(), b(), "You weren't logged in to Yoke when you pressed Roll back, so nothing was rolled back. Once you're logged in, roll back again."),
             (a(1), out(), "Log in to Yoke to roll the preview back."),
+            (elsewhere(), b(), not_covered.as_str()),
+            (a(1), elsewhere(), not_covered.as_str()),
         ] {
             let (entry, sent) = roll_back_after_a_wait(press, later);
             assert!(!entry.ok, "{entry:?}");
             assert_eq!(entry.reason.as_deref(), Some(why));
             assert_eq!(sent, 0, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_roll_back_stopped_while_it_waits_asks_for_no_token() {
+        let unasked =
+            std::sync::Arc::new(|_: &str| -> Answer { panic!("the sign-in was asked for") });
+        let account = crate::site_deploy::DeployAccount::asking(unasked, || Some("user_a".into()));
+        let (answer, sent) = roll_back_while(
+            |_| account,
+            |_, stop, _| {
+                stop.stop("Ada");
+            },
+        );
+        assert_eq!(answer.unwrap_err().kind, "stopped");
+        assert_eq!(sent, 0);
+    }
+
+    #[test]
+    fn a_roll_back_stopped_while_its_token_is_renewed_sends_nothing() {
+        for renewed in [
+            Ok(crate::site_deploy::tests::token_for("user_a", 2)),
+            Err("sign-in failed: couldn't reach Clerk (Dns)".to_string()),
+        ] {
+            let rig = crate::bridge::tests::Rig::new();
+            let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+            let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+            let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+            let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
+            let pressed = std::sync::Arc::clone(&stop);
+            let renewing = std::sync::Arc::new(move |_: &str| {
+                pressed.stop("Ada");
+                renewed.clone()
+            });
+            let account =
+                crate::site_deploy::DeployAccount::asking(renewing, || Some("user_a".into()));
+            let entry =
+                super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
+                    .unwrap();
+            assert_eq!(
+                entry.reason.as_deref(),
+                Some("Everything is stopped. Resume to roll a preview back.")
+            );
+            assert_eq!(seen.lock().unwrap().len(), 0);
+        }
+    }
+
+    #[test]
+    fn a_roll_back_of_a_removed_project_says_it_was_removed() {
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = crate::store::Store::new(rig.bridge.store().dir().to_path_buf());
+        let id = project.id.clone();
+        // Removed once the press is under way, then again before it.
+        let source = std::sync::Arc::new(move |_: &str| {
+            store.remove_project(&id).unwrap();
+            Ok(crate::site_deploy::tests::token_for("user_a", 1))
+        });
+        let account = crate::site_deploy::DeployAccount::asking(source, || None);
+        for when in ["while it waits", "before the press"] {
+            let answer = super::roll_back_preview(
+                &rig.bridge,
+                &stop,
+                "http://127.0.0.1:9",
+                &account,
+                &project.id,
+                |_| {},
+            );
+            let said = answer.unwrap_err();
+            assert_eq!(
+                (said.kind.as_str(), said.message.as_str()),
+                (
+                    "invalid",
+                    "This project was removed from Yoke, so nothing was rolled back."
+                ),
+                "{when}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_gone_or_unreadable_by_the_time_it_is_sent_isnt_rolled_back() {
+        const REMOVED: &str = "This project was removed from Yoke, so nothing was rolled back.";
+        let known: fn() -> Option<String> = || Some("user_a".into());
+        let token = |_: &str| Ok(crate::site_deploy::tests::token_for("user_a", 1));
+        let account = crate::site_deploy::DeployAccount::asking(std::sync::Arc::new(token), known);
+        let (answer, sent) = roll_back_while(
+            |_| account,
+            |store, _, id| {
+                store.remove_project(id).unwrap();
+            },
+        );
+        assert_eq!(answer.unwrap_err().message, REMOVED);
+        assert_eq!(sent, 0);
+
+        type Change = fn(&crate::store::Store, &str);
+        let cases: [(Change, &str); 2] = [
+            (|store, id| store.remove_project(id).unwrap(), REMOVED),
+            (
+                |store, _| std::fs::write(store.dir().join("projects.json"), "{").unwrap(),
+                "Couldn't read this Mac's projects, so nothing was rolled back. Try again.",
+            ),
+        ];
+        let signed_out = || Err(crate::auth::AuthError::SignedOut.to_string());
+        let answers: [fn() -> Answer; 2] = [
+            || Ok(crate::site_deploy::tests::token_for("user_a", 2)),
+            signed_out,
+        ];
+        for ((change, why), renewed) in cases.into_iter().flat_map(|c| answers.map(|a| (c, a))) {
+            let rig = crate::bridge::tests::Rig::new();
+            let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+            let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+            let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+            let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
+            let store = crate::store::Store::new(rig.bridge.store().dir().to_path_buf());
+            let product = format!("{}.menu", project.id);
+            let renewing = std::sync::Arc::new(move |_: &str| {
+                change(&store, &project.id);
+                renewed()
+            });
+            let account = crate::site_deploy::DeployAccount::asking(renewing, known);
+            let entry =
+                super::roll_back_preview(&rig.bridge, &stop, &base, &account, &product, |_| {})
+                    .unwrap();
+            assert_eq!(entry.reason.as_deref(), Some(why));
+            assert_eq!(seen.lock().unwrap().len(), 0);
         }
     }
 
