@@ -205,7 +205,7 @@ it('returns shared UI command shapes and hides rooms after an account switch', a
   const socket = { close: () => {} } as WebSocket;
   const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
   await bridge.invoke('guest_open', { room: 'r' });
-  expect(await bridge.invoke('app_mode')).toMatchObject({ mode: 'guest', room: { room: 'r' } });
+  expect(await bridge.invoke('app_mode')).toMatchObject({ mode: 'guest', rooms: [{ room: 'r' }] });
   expect(await bridge.invoke('chat_poll')).toMatchObject({ events: [{ text: 'A private' }], full: true, errors: [], cursor: null });
   expect(await bridge.invoke('stop_state')).toMatchObject({ stopped: false, running: [] });
   sub = 'B';
@@ -559,7 +559,7 @@ describe('projects on the server', () => {
     const mine = { project: 'o'.repeat(32), name: 'Orchard', role: 'owner', admitted: true, host: 'Alice' };
     f.net.list = async () => ({ projects: [mine], invites: [garden] });
     try {
-      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ room: { room: mine.project } });
+      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ rooms: [{ room: mine.project }] });
       expect(await f.bridge.invoke('web_invites', {})).toMatchObject({ invites: [garden] });
     } finally { f.end(); }
   });
@@ -632,10 +632,20 @@ describe('projects on the server', () => {
     } finally { f.end(); }
   });
 
-  it('makes no project for someone signed out, or without a name', async () => {
+  it('makes a project named helper, which is not the name of Help', async () => {
+    const f = await serverBridge();
+    f.net.list = async () => ({ projects: [], invites: [] });
+    try {
+      expect(await f.bridge.invoke('web_create_project', { name: 'helper' })).toMatchObject({ room: 'n'.repeat(32) });
+    } finally { f.end(); }
+  });
+
+  it('makes no project for someone signed out, without a name, or named help', async () => {
     const f = await serverBridge();
     try {
       await expect(f.bridge.invoke('web_create_project', { name: ' ' })).rejects.toMatchObject({ message: 'Give the project a name.' });
+      await expect(f.bridge.invoke('web_create_project', { name: 'help' })).rejects.toMatchObject({ message: "help is used by Yoke's Help: choose another name." });
+      await expect(f.bridge.invoke('web_create_project', { name: 'Help' })).rejects.toMatchObject({ message: "Help is used by Yoke's Help: choose another name." });
       f.as('');
       await expect(f.bridge.invoke('web_create_project', { name: 'Garden' })).rejects.toMatchObject({ message: 'Sign in to make a project on yoke.is.' });
       expect(f.net.calls.filter(c => c.startsWith('POST'))).toEqual([]);
@@ -686,7 +696,7 @@ describe('projects on the server', () => {
     f.net.list = async () => ({ projects: [kept], invites: [] });
     try {
       // Arriving opens no project: the only one listed can't open here yet.
-      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ room: null });
+      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ rooms: [] });
       expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: kept.project, name: "Project on Alice's Mac", on_mac: true, subtitle: "Opens fully here once it moves to Yoke's server" }]);
       await expect(f.bridge.invoke('guest_open', { room: kept.project })).rejects.toMatchObject({ message: "This project is still on Alice's Mac. It opens fully here once it moves to Yoke's server." });
       expect(await f.bridge.invoke('guest_view', {})).toBeNull();

@@ -975,7 +975,7 @@ fn a_whole_tracker_moves_to_a_live_server() {
     let server = Project::new(
         &var("YOKE_LIVE_RELAY"),
         &var("YOKE_LIVE_ROOM"),
-        std::sync::Arc::new(move || Ok(token.clone())),
+        std::sync::Arc::new(move |_| Ok(token.clone())),
     );
     let bd = Bd {
         folder: var("YOKE_LIVE_TRACKER").into(),
@@ -1395,7 +1395,9 @@ fn over_http(
         }
     });
     let left = AtomicUsize::new(tokens);
-    let token: crate::relay::Token = std::sync::Arc::new(move || {
+    let server = at.clone();
+    let token: crate::relay::Token = std::sync::Arc::new(move |asked: &str| {
+        assert_eq!(asked, server, "asked for another server's token");
         if left.load(SeqCst) == 0 {
             return Err("Signed out.".to_string());
         }
@@ -1437,7 +1439,7 @@ fn a_write_the_server_may_have_taken_says_so() {
         let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         gone.local_addr().unwrap().port()
     };
-    let token: crate::relay::Token = std::sync::Arc::new(|| Ok("token".to_string()));
+    let token: crate::relay::Token = std::sync::Arc::new(|_: &str| Ok("token".to_string()));
     let unsent = super::Project::new(&format!("http://127.0.0.1:{port}"), "room", token)
         .ask("POST", "/tasks", Some(json!({ "title": "Water" })))
         .unwrap_err();
