@@ -1108,6 +1108,8 @@ pub enum Ignored {
 struct Trusted {
     public: DevicePublic,
     admission: String,
+    /// The number of the countersignature that says so: an earlier one changes nothing.
+    number: u64,
 }
 
 /// A member device's view of its own member's chain: only what the pinned host countersigned.
@@ -1181,10 +1183,12 @@ impl MemberView {
                 device, admission, ..
             } => {
                 let id = device.id();
-                if !self.revoked.contains(&id) {
+                let newer = self.trusted.get(&id).is_none_or(|t| t.number <= b.number);
+                if newer && !self.revoked.contains(&id) {
                     let trusted = Trusted {
                         public: device.clone(),
                         admission: admission.clone(),
+                        number: b.number,
                     };
                     self.trusted.insert(id, trusted);
                 }

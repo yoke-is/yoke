@@ -942,13 +942,15 @@ fn admissions_outlast_a_restart_and_a_new_host_key() {
 #[test]
 fn a_member_device_signs_under_its_latest_admission_and_heeds_no_revocation_from_before() {
     let mut w = world();
-    let (b, _) = w.added_a();
+    let (b, first) = w.added_a();
     let old = w.revoke_stmt(&b, &w.a, &[], &[]);
     w.h.host_revoke(&w.host, ANN, &b.id(), vec![], 20).unwrap();
     let back = w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", 30);
     // b starts over from the hand-over that let it back in.
     let mut v = w.view();
     v.apply(&back.unwrap()).unwrap();
+    // Its first addition, delivered again, doesn't bring that admission back.
+    v.apply(&first).unwrap();
     assert!(!v.note_revocation(&old));
     assert!(v.accepts_from(&w.a.id()));
 
