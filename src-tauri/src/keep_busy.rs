@@ -106,10 +106,13 @@ id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$
     )
 }
 
-/// The script that writes `pull-next.sh`, the two checks and `keep.sh` to `DIR`, each through a
-/// temporary file, so a schedule running meanwhile reads the old file or the new one whole.
-/// `pull-next.sh` goes first, since the idle check names it, and has no prelude: it runs in the
-/// agent's own environment, with the `kitchen` on that agent's PATH. `keep.sh FOLDER LEAD
+/// What `pull-next.sh` runs beside it when the tracker won't pull.
+pub(crate) const SETTLE: &str = include_str!("settle_claims.sh");
+
+/// The script that writes `settle-claims.sh`, `pull-next.sh`, the two checks and `keep.sh` to
+/// `DIR`, each through a temporary file, so a schedule running meanwhile reads the old file or the
+/// new one whole. `settle-claims.sh` goes first, since `pull-next.sh` runs it, then `pull-next.sh`,
+/// since the idle check names it. Neither has a prelude: they run in the agent's own environment, with the `kitchen` on that agent's PATH. `keep.sh FOLDER LEAD
 /// [SWARM ID]` then keeps both schedules, each running `sh` on its file: the run stays a short
 /// line a re-run compares exactly, and a newer check reaches a schedule with the file. With
 /// `YOKE_KITCHEN` set, its path goes to `DIR/kitchen`, which every script calls `kitchen` through.
@@ -123,6 +126,7 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
     );
     let mut out = format!("d=\"{DIR}\"; mkdir -p \"$d\" || exit 1\n[ -z \"${{YOKE_KITCHEN-}}\" ] || {{ printf '%s' \"$YOKE_KITCHEN\" > \"$d/kitchen.tmp\" && mv -f \"$d/kitchen.tmp\" \"$d/kitchen\"; }} || exit 1\n");
     for (file, body) in [
+        ("settle-claims.sh", SETTLE.to_string()),
         ("pull-next.sh", format!("{}\n", pull_next())),
         (
             "idle-check.sh",

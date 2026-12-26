@@ -563,14 +563,24 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// A claim that two tries can't undo is named, with whoever else holds the task, and not queued,
 /// unless a pull works after all: then this copy still syncs and the cook goes on. The revert is an
 /// SQL call because `dolt revert` refuses where Dolt has no user name set, and bd doesn't need one.
-/// A pull that works or is cut off, or a tracker no other Mac shares, queues the task and says the
-/// claim isn't sent yet.
+/// When the pull shows no conflict, the claim is sent up to twice more, five seconds apart, unless 4
+/// minutes have gone. It also counts as sent when the shared tracker names this agent and this
+/// copy has no claim left to send, as when only the push's answer was lost. Otherwise it is
+/// undone, or released where it can't be reverted, no ticket is queued and it exits 2: another Mac
+/// would still see the task as free. Only a tracker no other Mac shares queues the task unsent.
+/// A claim that was sent is read once more after a pull, unless 7 minutes have gone: when the task
+/// was handed to someone else or closed meanwhile, the cook takes the next one. A pull or a read that
+/// fails there doesn't hold the ticket back, since the claim is on the shared tracker.
+/// A conflict that was here before the command began, such as two claims made by hand, is settled by
+/// `settle-claims.sh` where the app installed it, with none of this command's own claims in the way,
+/// and the pull is tried again. What that script has no rule for stops the command as any failed
+/// pull does, with nothing changed.
 /// Pushing before queuing means a command cut off between the two leaves a task claimed with no
 /// ticket until someone releases it; queuing first left two cooks on one task, which nothing
 /// noticed.
 /// Each sync gets 150 seconds (`YOKE_SYNC_S`): on a large tracker one takes 5 to 90. The preamble
-/// tells agents to give the command 10 minutes, which covers the room checks and both syncs. A push
-/// that fails can take eight more syncs and two fetches, which on a slow tracker may not fit; cut off
+/// tells agents to give the command 10 minutes, which covers the room checks and the usual syncs. A push
+/// that fails can take many more syncs and fetches, which on a slow tracker may not fit; cut off
 /// there, the claim stays on this Mac with no ticket, as when the command is cut off anywhere
 /// between the two.
 /// The limit comes from a watchdog in the shell itself: stock macOS has no `timeout`, and a
@@ -582,8 +592,7 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// or another Mac pushed first) is tried once more, a push after a fresh pull; one that can't
 /// work (no remote) costs a moment more. A failed pull claims nothing and exits 2: this Mac's copy
 /// may show a task another Mac holds as free. Only a tracker `bd dolt remote list` shows has no
-/// `origin` claims anyway, as no other Mac shares it. A failed push keeps the claim and leaves it to
-/// the tracker's own sync. Both say why: the last line that isn't one of bd's `hint:` lines,
+/// `origin` claims anyway, as no other Mac shares it. A failed pull or push says why: the last line that isn't one of bd's `hint:` lines,
 /// which follow the error and name a cause it only guesses at.
 pub fn pull_next() -> String {
     let order = pull_order();
@@ -605,16 +614,24 @@ sync_or_why() {{ tracker_sync \"$1\" >\"$f\" 2>&1; r=$?; \
 case $r in 0|137|143) ;; *) sleep 2; [ \"$1\" = pull ] || tracker_sync pull >/dev/null 2>&1; tracker_sync \"$1\" >\"$f\" 2>&1; r=$?;; esac; \
 [ $r -ne 0 ] || return 0; \
 case $r in 137|143) why=\"no answer in ${{t}}s\";; *) why=$(awk 'NF && !/^hint:/ {{ l = $0 }} END {{ print l }}' \"$f\");; esac; why=${{why:-exit $r}}; return 1; }}; \
-undo() {{ undone=no; [ -d \"$db\" ] || return 1; c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $as [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
-for n in 1 2; do [ -n \"$c\" ] || return 1; (cd \"$db\" && dolt sql -q \"CALL DOLT_REVERT('$c')\" >/dev/null 2>&1) && undone=yes && return 0; [ $n = 2 ] || sleep 2; done; return 1; }}; \
+pulled() {{ sync_or_why pull && return 0; was=$why; st=~/.yoke/keep-busy/settle-claims.sh; \
+case $r in 137|143) return 1;; esac; [ -f \"$st\" ] && limited sh \"$st\" \"$as\" && sync_or_why pull || {{ why=$was; return 1; }}; tracker_sync push >/dev/null 2>&1; return 0; }}; \
+spent() {{ [ $(($(date +%s) - began)) -gt $1 ]; }}; \
+unsent() {{ [ -d \"$db\" ] && c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $as [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}') && [ -n \"$c\" ]; }}; \
+undo() {{ undone=no; unsent \"$1\" || return 1; for n in 1 2; do (cd \"$db\" && dolt sql -q \"CALL DOLT_REVERT('$c')\" >/dev/null 2>&1) && undone=yes && return 0; [ $n = 2 ] || sleep 2; done; return 1; }}; \
+shared() {{ owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r csv -q \"SELECT assignee FROM issues AS OF 'origin/main' WHERE id = '$1'\" 2>/dev/null | sed -n 2p | tr -d '\"\\r'); }}; \
+landed() {{ [ -d \"$db\" ] && shared \"$1\" && [ \"$owner\" = \"$as\" ] && ! unsent \"$1\"; }}; \
+resent() {{ for n in 1 2; do ! spent 240 || break; sleep 5; sync_or_why push && return 0; done; landed \"$1\"; }}; \
+kept() {{ ! spent 420 && sync_or_why pull || return 0; j=$(bd show \"$1\" --json 2>/dev/null) && now=$(printf '%s' \"$j\" | jq -er '[.] | flatten[0] | if .status == \"closed\" then \"no one, as it is closed,\" else .assignee // \"\" end' 2>/dev/null) || return 0; \
+[ \"$now\" != \"$as\" ] || return 0; echo \"On the shared tracker ${{now:-no one}} has $1 now, not $as, so this takes the next task.\" >&2; return 1; }}; \
 gave_up() {{ undone=''; synced=''; owner=''; db=''; command -v dolt >/dev/null 2>&1 || return 1; b=$(bd where 2>/dev/null | head -n 1); \
 db=\"$b/embeddeddolt/$(jq -r '.dolt_database // empty' \"$b/metadata.json\" 2>/dev/null)\"; [ -d \"$db\" ] || return 1; \
-owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r csv -q \"SELECT assignee FROM issues AS OF 'origin/main' WHERE id = '$1'\" 2>/dev/null | sed -n 2p | tr -d '\"\\r'); \
+shared \"$1\"; \
 [ -n \"$owner\" ] && [ \"$owner\" != \"$as\" ] || return 1; \
-undo \"$1\" && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
+undo \"$1\" && pulled && sync_or_why push && synced=1; return 0; }}; \
 conflict() {{ tracker_sync pull >/dev/null 2>&1; case $? in 0|137|143) return 1;; esac; }}; \
 again=''; alone=''; while :; do \
-if ! sync_or_why pull; then \
+if ! pulled; then \
 if ! o=$(limited bd dolt remote list 2>/dev/null) || printf '%s\\n' \"$o\" | grep -q '^origin '; then \
 printf 'No task was claimed: could not pull the tracker (%s), so a task another Mac has could look free here. Run this again later; if it still fails, tell the lead.\\n' \"$why\" >&2; exit 2; fi; alone=1; fi; \
 order=$({order}) || exit 2; \
@@ -625,15 +642,20 @@ who=$(printf '%s' \"$j\" | jq -r '[.] | flatten[0].assignee // empty') || exit 2
 [ -n \"$who\" ] && [ \"$who\" != \"$as\" ] && continue; \
 printf '%s\\n' \"$out\" >&2; exit 2; fi; \
 line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
-if ! sync_or_why push; then \
-gave_up \"$id\"; lost=$?; \
-[ $lost -eq 0 ] || {{ owner=''; [ -n \"$alone\" ] || ! conflict || undo \"$id\"; }}; \
+if ! sync_or_why push; then if [ -n \"$alone\" ]; then \
+printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; \
+else gave_up \"$id\"; lost=$?; \
+[ $lost -eq 0 ] || {{ owner=''; ! conflict || undo \"$id\"; }}; \
 if [ \"$undone\" = no ] && ! sync_or_why pull; then echo \"No ticket was queued: $id is still claimed by $as here, but the claim could be neither sent nor undone, so this Mac's copy of the tracker may not sync.${{owner:+ $owner holds it on the shared tracker, so leave the task to them.}} Tell the lead.\" >&2; exit 2; fi; \
 if [ $lost -eq 0 ]; then echo \"$id went to $owner first, so this takes the next task.\" >&2; [ -n \"$synced\" ] || echo \"This Mac's copy of the tracker may still name $as on $id. Leave it: $owner holds it on the shared tracker.\" >&2; continue; fi; \
 if [ \"$undone\" = yes ]; then \
 if [ -n \"$again\" ] || [ $(($(date +%s) - began)) -gt 240 ]; then echo \"No task was claimed: the claim on $id could not be sent, so it was undone. Run this again.\" >&2; exit 2; fi; \
 again=1; continue 2; fi; \
-printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; fi; \
+if ! resent \"$id\"; then \
+if undo \"$id\" || bd --actor \"$as\" update \"$id\" --assignee '' --status open >&2; \
+then printf 'No task was claimed: the claim on %s could not be sent (%s), so it was undone. Run this again; if it still fails, tell the lead.\\n' \"$id\" \"$why\" >&2; \
+else echo \"No ticket was queued: $id is still claimed by $as here, but the claim could be neither sent nor undone. Tell the lead.\" >&2; fi; exit 2; fi; fi; fi; \
+[ -n \"$alone\" ] || kept \"$id\" || continue; \
 if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
 if bd --actor \"$as\" update \"$id\" --assignee '' --status open >&2; \
 then if sync_or_why push; then echo \"Couldn't queue $id, so it is released.\" >&2; else printf 'Couldn\\047t queue %s, so it is released here but not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$id\" \"$why\" \"$id\" \"$as\" >&2; fi; \
@@ -2349,12 +2371,12 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
             std::fs::write(set.join("poolhouse"), claims).unwrap();
         }
         let stubs = format!(
-            "sysctl() {{ echo 80; }}; \
+            "sleep() {{ [ \"$1\" = 5 ] || command sleep \"$@\"; }}; sysctl() {{ echo 80; }}; \
 top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt {busy_checks} ] && idle=5.0%; \
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
 bd() {{ here=; [ \"${{PWD##*/}}\" != 'my tasks' ] || here='in tasks: '; case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"${{here}}ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
-'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
+'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) a=$(sed -n \"s/.*bd --actor \\([^ ]*\\) update $2 --claim.*/\\1/p\" \"$BD_LOG\" | tail -n 1); [ '{broken}' != \"moved $2\" ] || a=wren; echo \"[{{\\\"assignee\\\":\\\"$a\\\"}}]\";; esac; return;; esac; \
 echo \"${{here}}bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
 [ \"$1\" = dolt ] && case '{broken}' in hint|\"hint $2\") true;; *) false;; esac && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|alone|unlisted|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
@@ -2419,7 +2441,7 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         assert!(
             out.ends_with(
                 "in tasks: bd dolt pull --remote origin\nin tasks: bd --actor imac-nova update x-1 --claim\n\
-in tasks: bd dolt push --remote origin\nkitchen-ticket\n"
+in tasks: bd dolt push --remote origin\nin tasks: bd dolt pull --remote origin\nkitchen-ticket\n"
             ),
             "{out}"
         );
@@ -2466,7 +2488,7 @@ in tasks: bd dolt push --remote origin\nkitchen-ticket\n"
         assert_eq!(code, 0, "{out}");
         assert!(
             out.contains(
-                "bd dolt pull --remote origin\nbd --actor nova update x-1 --claim\nbd dolt push --remote origin\nkitchen-ticket\n"
+                "bd dolt pull --remote origin\nbd --actor nova update x-1 --claim\nbd dolt push --remote origin\nbd dolt pull --remote origin\nkitchen-ticket\n"
             ),
             "{out}"
         );
@@ -2485,7 +2507,7 @@ in tasks: bd dolt push --remote origin\nkitchen-ticket\n"
         assert_eq!(code, 2, "{out}");
         assert!(
             out.ends_with(
-                "bd --actor nova update x-1 --claim\nbd dolt push --remote origin\nkitchen-ticket\n\
+                "bd --actor nova update x-1 --claim\nbd dolt push --remote origin\nbd dolt pull --remote origin\nkitchen-ticket\n\
 bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote origin\n"
             ),
             "{out}"
@@ -2532,13 +2554,39 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         );
     }
 
+    /// Another Mac still sees the task as free, so nobody works it: the claim is sent again, then
+    /// taken back, and no ticket is queued.
     #[test]
-    fn a_failed_push_alone_still_claims_and_says_so() {
+    fn a_claim_that_cant_be_sent_is_taken_back_and_not_queued() {
         let (code, out) = pull(READY, "", "dolt push", false, false);
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains("Claimed x-1"), "{out}");
+        assert_eq!(code, 2, "{out}");
+        assert!(!out.contains("kitchen-ticket"), "{out}");
         assert!(!out.contains("could not pull the tracker"), "{out}");
-        assert!(out.contains("Could not send the claim on yet"), "{out}");
+        assert!(
+            out.contains("No task was claimed: the claim on x-1 could not be sent (merge conflicts in issues require operator resolution), so it was undone. Run this again"),
+            "{out}"
+        );
+        // Two tries each time, three times over; then the release.
+        assert_eq!(out.matches("bd dolt push").count(), 6, "{out}");
+        assert!(
+            out.ends_with("bd --actor nova update x-1 --assignee  --status open\n"),
+            "{out}"
+        );
+    }
+
+    /// The pull after the push shows a task that changed hands the moment it was claimed.
+    #[test]
+    fn a_task_that_moved_right_after_the_claim_is_passed_over() {
+        let (code, out) = pull(READY, "", "moved x-1", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("On the shared tracker wren has x-1 now, not nova"),
+            "{out}"
+        );
+        assert!(
+            out.contains("<ticket><nova><x-2: Second one") && !out.contains("<x-1:"),
+            "{out}"
+        );
     }
 
     /// bd follows an error with `hint:` lines that only guess at a cause: the reason given is the
@@ -2554,13 +2602,11 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         );
         assert!(!out.contains("GCM"), "{out}");
         let (code, out) = pull(READY, "", "hint push", false, false);
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains("Claimed x-1"), "{out}");
+        assert_eq!(code, 2, "{out}");
         assert!(
-            out.contains(&format!("Could not send the claim on yet {why}")),
+            out.contains(&format!("the claim on x-1 could not be sent {why}")),
             "{out}"
         );
-        assert!(out.contains("run bd show x-1 again before you open a pull request"));
         assert!(!out.contains("GCM"), "{out}");
     }
 
@@ -2576,12 +2622,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             ),
             "{out}"
         );
-        let sent = "bd dolt push --remote origin\nbd dolt pull --remote origin\nbd dolt push --remote origin\nkitchen-ticket\n";
-        let (_, out) = pull(READY, "", "dolt push", false, false);
-        // Then one pull, to see whether the claim is in conflict.
-        let gave_up = sent.replace("kitchen", "bd dolt pull --remote origin\nkitchen");
-        assert!(out.ends_with(&gave_up), "once more, not for ever: {out}");
-        assert!(out.contains("Could not send the claim on yet"), "{out}");
+        let sent = "bd dolt push --remote origin\nbd dolt pull --remote origin\nbd dolt push --remote origin\nbd dolt pull --remote origin\nkitchen-ticket\n";
         let (_, out) = pull(READY, "", "once push", false, false);
         assert!(
             out.ends_with(sent),
@@ -2614,6 +2655,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("Claimed x-1"), "{out}");
         assert!(!out.contains("No task was claimed"), "{out}");
+        assert!(out.contains("Could not send the claim on yet"), "{out}");
     }
 
     /// The Board puts a task labelled blocked or stalled in Blocked, so the pull leaves it
@@ -2659,110 +2701,344 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert!(!out.contains("update x-1"), "{out}");
     }
 
-    /// Two Macs racing for one task, with real bd and Dolt: two copies of one tracker share a
-    /// file remote. The other Mac runs `other` (`$ID` is the first task) and pushes while this
-    /// one, which pulled before that push and has no name set for Dolt, claims the task. Checks
-    /// that this Mac's agent got the task numbered `got` (0 or 1), that the owners are `owners`
-    /// in both copies, and that this copy still syncs. Skipped where bd or dolt isn't installed.
-    fn race(other: &str, got: usize, owners: [&str; 2]) {
-        let have = |p: &str| {
-            std::process::Command::new("/bin/sh")
-                .args(["-c", &format!("command -v {p}")])
-                .output()
-                .is_ok_and(|o| o.status.success())
-        };
-        if !(have("bd") && have("dolt") && have("jq")) {
-            eprintln!("skipped: needs bd, dolt and jq");
-            return;
+    /// Two Macs' copies of one tracker, with real bd and Dolt, which share a file remote. It holds
+    /// two tasks, Contested and Spare.
+    struct Macs {
+        _root: tempfile::TempDir,
+        /// The pair this one is a copy of, kept while a copy is in use so others can share it.
+        _made: Option<std::sync::Arc<Macs>>,
+        at: std::path::PathBuf,
+        ids: [String; 2],
+    }
+
+    impl Macs {
+        /// Runs each step, a copy (`a` is this Mac's, `b` the other's) and a script, a second after
+        /// the one before, then pushes `b`. `$ID` is the first task, `$SPARE` the second. Dolt has no
+        /// name set here afterwards. None where bd, dolt or jq isn't installed.
+        fn new(steps: &[(&str, &str)]) -> Option<Self> {
+            let have = |p: &str| {
+                std::process::Command::new("/bin/sh")
+                    .args(["-c", &format!("command -v {p}")])
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            };
+            if !(have("bd") && have("dolt") && have("jq")) {
+                eprintln!("skipped: needs bd, dolt and jq");
+                return None;
+            }
+            // Making two trackers takes seconds, so the tests running at once share one pair and each
+            // works on a copy of it, pointed at a remote of its own.
+            static MADE: std::sync::Mutex<std::sync::Weak<Macs>> =
+                std::sync::Mutex::new(std::sync::Weak::new());
+            let made = {
+                let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+                made.upgrade().unwrap_or_else(|| {
+                    let new = std::sync::Arc::new(Self::make());
+                    *made = std::sync::Arc::downgrade(&new);
+                    new
+                })
+            };
+            let macs = Self::empty(made.ids.clone(), Some(made.clone()));
+            let from = made.at.display();
+            macs.sh(".", &format!("cp -Rp '{from}/.' ."));
+            for dir in ["a", "b"] {
+                macs.sh(
+                    dir,
+                    &format!(
+                        "sed -i.old \"s#{from}#$ROOT#g\" .beads/config.yaml && rm .beads/config.yaml.old && \
+                         bd dolt remote remove origin >/dev/null && bd dolt remote add origin \"$REMOTE\" >/dev/null"
+                    ),
+                );
+            }
+            for (n, (dir, step)) in steps.iter().enumerate() {
+                if n > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(1100));
+                }
+                macs.sh(dir, step);
+            }
+            macs.sh("b", "bd dolt push --remote origin >/dev/null 2>&1");
+            macs.sh(
+                "home",
+                "dolt config --global --unset user.name >/dev/null && \
+                 dolt config --global --unset user.email >/dev/null",
+            );
+            Some(macs)
         }
-        let root = tempfile::tempdir().unwrap();
-        let r = root.path().canonicalize().unwrap();
-        let sh = |dir: &str, script: &str| {
+
+        fn empty(ids: [String; 2], made: Option<std::sync::Arc<Macs>>) -> Self {
+            // Not the user's temp folder: bd is several times slower below one with many files.
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let at = root.path().canonicalize().unwrap();
+            Macs {
+                _root: root,
+                _made: made,
+                at,
+                ids,
+            }
+        }
+
+        fn make() -> Self {
+            let mut macs = Self::empty(Default::default(), None);
+            for d in ["home", "remote", "a", "b"] {
+                std::fs::create_dir_all(macs.at.join(d)).unwrap();
+            }
+            macs.sh("home", &crate::keep_busy::install());
+            macs.sh(
+                "home",
+                "dolt config --global --add user.name t >/dev/null && \
+                 dolt config --global --add user.email t@example.invalid >/dev/null",
+            );
+            let made = macs.sh(
+                "a",
+                "git init -q && bd init --prefix rx --quiet >/dev/null 2>&1 && \
+                 bd dolt remote add origin \"$REMOTE\" >/dev/null && \
+                 bd create --title Contested --type task --priority 1 --json | jq -r .id && \
+                 bd create --title Spare --type task --priority 2 --json | jq -r .id && \
+                 bd dolt push --remote origin >/dev/null 2>&1",
+            );
+            let ids: Vec<String> = made
+                .lines()
+                .filter(|l| l.starts_with("rx-"))
+                .map(String::from)
+                .collect();
+            macs.ids = ids.try_into().unwrap_or_else(|_| panic!("{made}"));
+            macs.sh(
+                "b",
+                "git init -q && bd init --prefix rx --quiet --remote \"$REMOTE\" >/dev/null 2>&1",
+            );
+            macs
+        }
+
+        fn run(&self, dir: &str, script: &str) -> (i32, String) {
             let out = std::process::Command::new("/bin/sh")
                 .args(["-c", script])
-                .current_dir(r.join(dir))
-                .env("HOME", r.join("home"))
-                .env("REMOTE", format!("file://{}", r.join("remote").display()))
+                .current_dir(self.at.join(dir))
+                .env("HOME", self.at.join("home"))
+                .env(
+                    "REMOTE",
+                    format!("file://{}", self.at.join("remote").display()),
+                )
+                .env("ROOT", &self.at)
+                .env("ID", &self.ids[0])
+                .env("SPARE", &self.ids[1])
                 .env_remove("BEADS_ACTOR")
                 .env_remove("BEADS_DIR")
                 .output()
                 .unwrap();
             let text = String::from_utf8_lossy(&out.stdout).to_string()
                 + &String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.success(), "{script}\n{text}");
-            text
-        };
-        for d in ["home", "remote", "a", "b"] {
-            std::fs::create_dir_all(r.join(d)).unwrap();
+            (out.status.code().unwrap_or(-1), text)
         }
-        sh(
-            "home",
-            "dolt config --global --add user.name t >/dev/null && \
-             dolt config --global --add user.email t@example.invalid >/dev/null",
-        );
-        let made = sh(
-            "a",
-            "git init -q && bd init --prefix rx --quiet >/dev/null 2>&1 && \
-             bd dolt remote add origin \"$REMOTE\" >/dev/null && \
-             bd create --title Contested --type task --priority 1 --json | jq -r .id && \
-             bd create --title Spare --type task --priority 2 --json | jq -r .id && \
-             bd dolt push --remote origin >/dev/null 2>&1",
-        );
-        let ids: Vec<&str> = made.lines().filter(|l| l.starts_with("rx-")).collect();
-        let [first, second] = ids[..] else {
-            panic!("{made}")
-        };
-        sh(
-            "b",
-            &format!(
-                "git init -q && bd init --prefix rx --quiet --remote \"$REMOTE\" >/dev/null 2>&1 && \
-                 ID={first} && {other} && \
-                 bd dolt push --remote origin >/dev/null 2>&1"
-            ),
-        );
-        sh(
-            "home",
-            "dolt config --global --unset user.name >/dev/null && \
-             dolt config --global --unset user.email >/dev/null",
-        );
-        // This Mac's first pull comes before the other Mac's push reaches the remote.
-        let stubs = "sysctl() { echo 80; }; \
-top() { for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, 90.0% idle'; done; }; \
-df() { echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'; }; \
-bd() { if [ \"$1 $2\" = 'dolt pull' ] && [ ! -e \"$HOME/pulled\" ]; then : > \"$HOME/pulled\"; return 0; fi; command bd \"$@\"; }; \
-kitchen() { printf '<%s>' \"$@\"; echo; }";
-        let out = sh(
-            "a",
-            &format!(
-                "KITCHEN_AGENT=nova YOKE_ROOM_WAIT_S=0 YOKE_SYNC_S=60; export KITCHEN_AGENT YOKE_ROOM_WAIT_S YOKE_SYNC_S; {stubs}\n{}",
-                pull_next()
-            ),
-        );
-        let ids = [first, second];
-        assert!(out.contains(&format!("Claimed {}", ids[got])), "{out}");
-        assert_eq!(out.matches("<ticket>").count(), 1, "{out}");
-        assert!(!out.contains("Could not send the claim"), "{out}");
-        let owner = |dir: &str, id: &str| {
-            sh(
-                dir,
+
+        fn sh(&self, dir: &str, script: &str) -> String {
+            let (code, text) = self.run(dir, script);
+            assert_eq!(code, 0, "{script}\n{text}");
+            text
+        }
+
+        /// The command, run for `nova` on this Mac. `dolt` is what a `bd dolt $2` does first there;
+        /// it returns to stand in for the real one. In a background job macOS's sh runs `command bd` in
+        /// place of the shell, so what has more to do after the real one calls it in `$(...)`.
+        fn take_next(&self, dolt: &str) -> (i32, String) {
+            self.run(
+                "a",
                 &format!(
-                    "bd dolt pull --remote origin >/dev/null 2>&1; bd show {id} --json 2>/dev/null | \
-                     jq -r 'if type == \"array\" then .[0] else . end | .assignee // \"\"'"
+                    "KITCHEN_AGENT=nova YOKE_ROOM_WAIT_S=0 YOKE_SYNC_S=60; export KITCHEN_AGENT YOKE_ROOM_WAIT_S YOKE_SYNC_S; \
+sleep() {{ [ \"$1\" = 5 ] || command sleep \"$@\"; }}; sysctl() {{ echo 80; }}; \
+top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, 90.0% idle'; done; }}; \
+df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'; }}; \
+bd() {{ if [ \"$1\" = dolt ]; then :; {dolt} fi; command bd \"$@\"; }}; \
+kitchen() {{ printf '<%s>' \"$@\"; echo; }}\n{}",
+                    pull_next()
                 ),
             )
-            .trim()
-            .to_string()
-        };
-        // Both copies agree, so this Mac's copy syncs again.
-        for dir in ["a", "b"] {
-            for (id, name) in ids.iter().zip(owners) {
-                assert_eq!(owner(dir, id), name, "{dir} {id}: {out}");
-            }
         }
-        sh(
-            "a",
-            "bd dolt pull --remote origin && bd dolt push --remote origin",
+
+        /// Who has each task and its status, in both copies once they synced, which they must.
+        fn tasks(&self) -> [String; 2] {
+            let [a, b] = ["a", "b"].map(|dir| {
+                self.sh(dir, "bd dolt pull --remote origin >/dev/null && bd dolt push --remote origin >/dev/null");
+                [0, 1].map(|n| {
+                    let row = self.sh(
+                        dir,
+                        &format!(
+                            "bd show {} --json 2>/dev/null | jq -r 'if type == \"array\" then .[0] else . end | \"\\(.assignee // \"\")/\\(.status // \"gone\")\"'",
+                            self.ids[n]
+                        ),
+                    );
+                    row.trim().to_string()
+                })
+            });
+            assert_eq!(a, b, "both copies agree");
+            a
+        }
+    }
+
+    /// The other Mac runs `other` and pushes while this one, which pulled before that push, claims
+    /// the task. Checks that this Mac's agent got the task numbered `got` (0 or 1) and that the
+    /// owners are `owners` in both copies.
+    fn race(other: &str, got: usize, owners: [&str; 2]) {
+        let Some(macs) = Macs::new(&[("b", other)]) else {
+            return;
+        };
+        // This Mac's first pull comes before the other Mac's push reaches the remote.
+        let (code, out) = macs.take_next(
+            "if [ \"$2\" = pull ] && [ ! -e \"$HOME/pulled\" ]; then : > \"$HOME/pulled\"; return 0; fi;",
         );
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains(&format!("Claimed {}", macs.ids[got])), "{out}");
+        assert_eq!(out.matches("<ticket>").count(), 1, "{out}");
+        assert!(!out.contains("Could not send the claim"), "{out}");
+        let owner = macs
+            .tasks()
+            .map(|t| t.split('/').next().unwrap().to_string());
+        assert_eq!(owner, owners, "{out}");
+    }
+
+    const FERN: &str = "bd --actor fern update $ID --claim >/dev/null";
+    const WREN: &str = "bd --actor wren update $ID --claim >/dev/null";
+
+    /// Another agent here claimed a task by hand and another Mac took it too, so this copy won't
+    /// pull. The claim made first is kept, whichever Mac made it, and a close beats a claim.
+    #[test]
+    fn two_claims_from_before_are_settled_and_the_next_task_is_claimed() {
+        let close = "bd --actor wren close $ID --reason done >/dev/null";
+        // A task claimed and given back keeps its first started_at, which says nothing of the claim.
+        let given_back = "bd --actor ash update $ID --claim >/dev/null && \
+bd --actor ash update $ID --assignee '' --status open >/dev/null && bd dolt push --remote origin >/dev/null 2>&1 && \
+cd ../b && bd dolt pull --remote origin >/dev/null 2>&1";
+        for (steps, contested, told) in [
+            (
+                &[("a", FERN), ("b", WREN)][..],
+                "fern/in_progress",
+                "wren: stop work on it.",
+            ),
+            (
+                &[("b", WREN), ("a", FERN)],
+                "wren/in_progress",
+                "fern: stop work on it.",
+            ),
+            (
+                &[("a", FERN), ("b", close)],
+                "/closed",
+                "fern: stop work on it.",
+            ),
+            (
+                &[("a", given_back), ("a", FERN), ("b", WREN)],
+                "fern/in_progress",
+                "wren: stop work on it.",
+            ),
+            (
+                &[("a", given_back), ("b", WREN), ("a", FERN)],
+                "wren/in_progress",
+                "fern: stop work on it.",
+            ),
+        ] {
+            let Some(macs) = Macs::new(steps) else { return };
+            macs.sh("a", "bd --actor fern comment $ID mine >/dev/null");
+            let (code, out) = macs.take_next("");
+            assert_eq!(code, 0, "{steps:?}: {out}");
+            assert!(out.contains(&format!("Claimed {}", macs.ids[1])), "{out}");
+            assert_eq!(out.matches("<ticket>").count(), 1, "{out}");
+            assert_eq!(
+                macs.tasks(),
+                [contested, "nova/in_progress"],
+                "{steps:?}: {out}"
+            );
+            let said = macs.sh("b", "bd comments $ID");
+            assert!(said.contains("mine") && said.contains(told), "{said}");
+        }
+    }
+
+    /// Only two claims, or a claim and a close, have a rule. With anything else in conflict nothing
+    /// is settled, not even a claim beside it.
+    #[test]
+    fn a_conflict_of_another_kind_changes_nothing_and_stops() {
+        let edit = "bd --actor wren update $ID --priority 0 >/dev/null";
+        let edit_too = format!("{WREN} && bd --actor wren update $ID --title Renamed >/dev/null");
+        let both = format!("{FERN} && bd update $SPARE --title Mine >/dev/null");
+        let both_there = format!("{WREN} && bd update $SPARE --title Theirs >/dev/null");
+        let close = "bd close $ID --reason one >/dev/null";
+        let close_there = "bd close $ID --reason two >/dev/null";
+        for (mine, theirs) in [
+            (FERN, edit),
+            (FERN, &edit_too),
+            (&both, &both_there),
+            (close, close_there),
+        ] {
+            let Some(macs) = Macs::new(&[("a", mine), ("b", theirs)]) else {
+                return;
+            };
+            let state = "cd .beads/embeddeddolt/rx && dolt log --oneline -n 1 && dolt status && dolt sql -r csv -q 'SELECT * FROM issues'";
+            let before = macs.sh("a", state);
+            let (code, out) = macs.take_next("");
+            assert_eq!(code, 2, "{mine} / {theirs}: {out}");
+            assert!(
+                out.contains("No task was claimed: could not pull the tracker (")
+                    && out.contains("merge conflicts in issues"),
+                "{out}"
+            );
+            assert!(!out.contains("<ticket>"), "{out}");
+            assert_eq!(macs.sh("a", state), before, "{mine} / {theirs}");
+        }
+    }
+
+    #[test]
+    fn a_claim_whose_push_is_always_refused_is_undone_with_no_ticket() {
+        let Some(macs) = Macs::new(&[]) else { return };
+        let (code, out) = macs
+            .take_next("if [ \"$2\" = push ]; then echo 'remote unreachable' >&2; return 1; fi;");
+        assert_eq!(code, 2, "{out}");
+        assert!(
+            out.contains(
+                "could not be sent (remote unreachable), so it was undone. Run this again"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("<ticket>"), "{out}");
+        assert_eq!(macs.tasks(), ["/open", "/open"], "{out}");
+    }
+
+    /// The first try fails with the push made again after a pull, so the third push is the next try.
+    /// A push that lands with its answer lost counts as sent too.
+    #[test]
+    fn a_claim_that_lands_on_a_later_try_is_queued_once() {
+        for dolt in [
+            "if [ \"$2\" = push ]; then echo x >> \"$HOME/pushes\"; [ $(grep -c x \"$HOME/pushes\") -gt 2 ] || return 1; fi;",
+            "if [ \"$2\" = push ]; then o=$(command bd \"$@\"); return 1; fi;",
+        ] {
+            let Some(macs) = Macs::new(&[]) else { return };
+            let (code, out) = macs.take_next(dolt);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(out.matches("<ticket>").count(), 1, "{out}");
+            assert!(out.contains(&format!("Claimed {}", macs.ids[0])), "{out}");
+            // Before anything else here syncs, the other Mac sees whose it is.
+            let there = macs.sh(
+                "b",
+                "bd dolt pull --remote origin >/dev/null && bd show $ID --json | jq -r '.[0].assignee'",
+            );
+            assert_eq!(there.trim(), "nova", "{out}");
+            assert_eq!(macs.tasks(), ["nova/in_progress", "/open"], "{out}");
+        }
+    }
+
+    /// Someone on the other Mac moves or closes the task between this claim's push and its ticket.
+    #[test]
+    fn a_task_that_changed_hands_right_after_the_push_is_passed_over() {
+        for (change, now) in [
+            ("update $ID --assignee wren", "wren/in_progress"),
+            ("close $ID", "nova/closed"),
+        ] {
+            let Some(macs) = Macs::new(&[]) else { return };
+            let (code, out) = macs.take_next(&format!(
+                "if [ \"$2\" = push ] && [ ! -e \"$HOME/moved\" ]; then : > \"$HOME/moved\"; o=$(command bd \"$@\") || return 1; \
+(cd ../b && command bd dolt pull --remote origin && command bd --actor wren {change} && command bd dolt push --remote origin) >/dev/null 2>&1 || echo 'the move failed' >&2; return 0; fi;"
+            ));
+            assert_eq!(code, 0, "{out}");
+            assert!(out.contains(&format!("Claimed {}", macs.ids[1])), "{out}");
+            assert_eq!(out.matches("<ticket>").count(), 1, "{out}");
+            assert_eq!(macs.tasks(), [now, "nova/in_progress"], "{out}");
+        }
     }
 
     #[test]
@@ -2905,11 +3181,11 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
             assert!(out.contains("Claimed x-1"), "{row}: {out}");
             assert!(!out.contains("went to"), "{row}: {out}");
             assert!(!out.contains(unsent), "{row}: {out}");
-            // No conflict: nothing needs undoing, and the next sync can send the claim.
+            // No conflict, but the claim never lands: undone, and nothing queued.
             let (code, out) = refused(row, 0, Push::Refused, 0, 0);
-            assert_eq!(code, 0, "{row}: {out}");
-            assert!(out.contains("Claimed x-1"), "{row}: {out}");
-            assert!(out.contains(unsent), "{row}: {out}");
+            assert_eq!(code, 2, "{row}: {out}");
+            assert!(out.contains("so it was undone"), "{row}: {out}");
+            assert!(!out.contains("<ticket>"), "{row}: {out}");
         }
         let (_, out) = refused("wren\\n", 1, Push::Works, 0, 0);
         assert!(out.contains("x-1 went to wren first"), "{out}");
@@ -2930,10 +3206,11 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
             assert!(out.contains("x-1 is still claimed by nova here"), "{out}");
             assert!(!out.contains("holds it"), "{row}: {out}");
             assert!(!out.contains("<ticket>"), "{row}: {out}");
-            // No conflict, as when the claim did land and only the answer was lost: it is kept.
+            // No conflict, and an agent of this name there: this copy still has the claim to send,
+            // so it isn't this one's.
             let (code, out) = refused(row, 0, Push::Refused, 0, 0);
-            assert_eq!(code, 0, "{row}: {out}");
-            assert!(out.contains("Claimed x-1"), "{row}: {out}");
+            assert_eq!(code, 2, "{row}: {out}");
+            assert!(!out.contains("<ticket>"), "{row}: {out}");
         }
     }
 
@@ -2981,16 +3258,17 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         assert_eq!(code, 2, "{out}");
         assert!(out.contains("so it was undone"), "{out}");
         assert!(!out.contains("<ticket>"), "{out}");
-        // No conflict: the task is queued, and its claim goes with a later sync.
-        let (code, out) = refused("\\n", 0, Push::CutOff, 0, 0);
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains("Claimed x-1"), "{out}");
-        assert!(out.contains("Could not send the claim on yet"), "{out}");
-        // The pull is cut off too: no sign of a conflict, so the claim isn't undone.
-        let (code, out) = refused("\\n", 9, Push::AllCutOff, 0, 0);
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains("Claimed x-1"), "{out}");
-        assert!(out.contains("Could not send the claim on yet"), "{out}");
+        // No conflict, or a pull that is cut off too and can't show one: the claim never lands, so
+        // it is undone and nothing is queued.
+        for (conflicts, push) in [(0, Push::CutOff), (9, Push::AllCutOff)] {
+            let (code, out) = refused("\\n", conflicts, push, 0, 0);
+            assert_eq!(code, 2, "{out}");
+            assert!(
+                out.contains("(no answer in 50s), so it was undone"),
+                "{out}"
+            );
+            assert!(!out.contains("<ticket>"), "{out}");
+        }
     }
 
     /// What was fetched last still says nobody has the task, so the conflict is undone all the same.
