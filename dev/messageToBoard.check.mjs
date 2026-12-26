@@ -23,6 +23,8 @@ async function run(type) {
       await app.setView('chat');
       await app.call('chat_record', { id, event: { type: 'sent', id: msg, at: Date.now() - 60_000, to: id, label: 'AP', text: 'Plan the launch post\n\nLead with the demo video.' } });
       await app.call('chat_record', { id, event: { type: 'reply', id: msg, at: Date.now() - 50_000, file: 'r.md', seq: null, is_final: true, text: 'On it.' } });
+      // Yoke's own notice is for the project's owner alone.
+      await app.call('chat_record', { id, event: { type: 'sent', id: 'notice1', at: Date.now() - 40_000, to: id, label: 'AP', text: 'An agent stopped.', author: { id: '', name: 'Yoke', role: 'notice' } } });
     }, [ID, MSG]);
     const row = page.locator(`.thread [data-msg="${MSG}"]`);
     const grip = row.locator('.message-grip');
@@ -39,6 +41,10 @@ async function run(type) {
     };
     const shot = (name) => type === chromium ? page.screenshot({ path: `${out}/${name}.png` }) : null;
 
+    await row.locator('.message-grip').waitFor({ state: 'attached' });
+    const notice = page.locator('.thread [data-msg="notice1"]');
+    await notice.waitFor();
+    assert.equal(await notice.locator('.message-grip').count(), 0);
     await row.hover();
     await shot('1-grip');
     // Let go over the tab, and Escape: no task, and nothing left on screen.
