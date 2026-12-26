@@ -291,7 +291,14 @@ impl Threads {
             Err(failed) => {
                 step("failed");
                 self.take_back(thread, &id);
-                return Err(failed.error);
+                return Err(match failed.error {
+                    refused @ BridgeError::Refused(_) => refused,
+                    // Their sender is told whether it may have gone, and it hasn't.
+                    e if !failed.asked && author.role == Role::Guest => {
+                        BridgeError::NotDelivered(e.to_string())
+                    }
+                    e => e,
+                });
             }
         };
         self.time_sent(bridge, thread, &e, began, confirmed);

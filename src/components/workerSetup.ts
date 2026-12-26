@@ -275,7 +275,7 @@ export function workerSetup(addOnMac?: AddOnMac): HTMLElement {
     const step = c.phase === "signin" ? signinStep(c, mac, { exchanging: awaitingExchange, timedOut }) : null;
     if (!(c.phase === "signin" && c.url && supervisor)) authCode.value = "";
     const typing = document.activeElement === authCode;
-    const [start, end] = [authCode.selectionStart, authCode.selectionEnd];
+    const { selectionStart: start, selectionEnd: end, selectionDirection: direction } = authCode;
     result.replaceChildren(h("div", {},
       c.demo ? h("p", { class: "note" }, "Browser preview — no Mac is contacted.") : null,
       c.tools.length ? h("p", {}, `${c.free_gb.toFixed(1)} GB available`) : null,
@@ -306,7 +306,7 @@ export function workerSetup(addOnMac?: AddOnMac): HTMLElement {
     ));
     // Copying and reopening the sign-in page change nothing on the worker, so they never wait on it.
     result.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy || (checking && b !== reopen && b !== codeCopy && b !== macCopy));
-    if (typing && authCode.isConnected) { authCode.focus(); authCode.setSelectionRange(start, end); }
+    if (typing && authCode.isConnected) { authCode.focus(); authCode.setSelectionRange(start, end, direction ?? undefined); }
   };
   async function run(command: string, signinCode?: string) {
     if ((busy || checking) && command !== "worker_cancel") return;

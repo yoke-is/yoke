@@ -6041,6 +6041,17 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             Rig { dir, bridge }
         }
 
+        /// Yoke already knows where `host` keeps its tools: where `box` does, with its kitchen at
+        /// `kitchen` when given.
+        pub(crate) fn tools_known_on(&self, host: &str, kitchen: Option<&str>) {
+            let mut config = self.bridge.config.lock().unwrap();
+            let mut tools = config.remote_tools["box"].clone();
+            if let Some(kitchen) = kitchen {
+                tools.kitchen = Some(kitchen.into());
+            }
+            config.remote_tools.insert(host.into(), tools);
+        }
+
         pub(crate) fn review_replies(&self) {
             self.bridge.config.lock().unwrap().no_reply_review = false;
         }
