@@ -20,9 +20,9 @@ const open = async (query) => {
 };
 const role = { owner: 'Admin', collaborator: 'Collaborator', viewer: 'Viewer' };
 const kept = {
-  owner: "Kept on DROdio's Mac. What you add is saved there under your name; as an Admin you can also edit and remove items.",
-  collaborator: "Kept on DROdio's Mac. What you add is saved there under your name.",
-  viewer: "Kept on DROdio's Mac.",
+  owner: "Kept on Marlow's Mac. What you add is saved there under your name; as an Admin you can also edit and remove items.",
+  collaborator: "Kept on Marlow's Mac. What you add is saved there under your name.",
+  viewer: "Kept on Marlow's Mac.",
 };
 try {
   for (const access of ['owner', 'collaborator', 'viewer']) {
@@ -62,8 +62,8 @@ try {
     await page.locator('.drawer').screenshot({ path: `${out}/drawer-${tag}.png` });
     if (check) {
       const text = await page.locator('.drawer').textContent();
-      assert.match(text, /Only DROdio can start this task\./);
-      assert.match(text, /Comments stay on DROdio's Mac\./);
+      assert.match(text, /Only Marlow can start this task\./);
+      assert.match(text, /Comments stay on Marlow's Mac\./);
       assert.doesNotMatch(text, /\bthe (?:host|(?:project )?owner)\b/);
       assert.deepEqual(errors, []);
     }
@@ -75,7 +75,7 @@ try {
     await page.getByRole('button', { name: 'Admit Kim Lee' }).waitFor();
     const facts = page.locator('.facts');
     await facts.screenshot({ path: `${out}/people-owner-${tag}.png` });
-    if (check) assert.match(await facts.locator('.room > div:has(.member-avatar)').first().textContent(), /DROdio · Owner · runs this project$/);
+    if (check) assert.match(await facts.locator('.room > div:has(.member-avatar)').first().textContent(), /Marlow · Owner · runs this project$/);
     await page.close();
   }
   console.log(check ? 'owner wording: OK' : 'owner wording: pictures taken');

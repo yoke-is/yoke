@@ -40,7 +40,7 @@ try {
       else if (m.type() === 'error') errors.push(m.text());
     });
     await page.route('**/join/**',route=>route.fulfill(pages.get(ready)));
-    const room='0123456789abcdef0123456789abcdef', raw=`${secret}&i=MOCK&n=Arcanist&r=${role}${relay ? '&relay='+relay : ''}`;
+    const room='0123456789abcdef0123456789abcdef', raw=`${secret}&i=MOCK&n=Lantern&r=${role}${relay ? '&relay='+relay : ''}`;
     const fragment = raw + (relay ? '' : '&relay='+source);
     await page.goto(`${source}/join/${room}#${raw}`);
     await page.locator('#invite').waitFor({state:'visible'});

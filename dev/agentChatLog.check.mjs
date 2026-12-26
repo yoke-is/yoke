@@ -181,7 +181,7 @@ for (const [name, engine] of [['webkit', webkit], ['chromium', chromium]]) {
       await panel.waitFor({ state: 'detached' });
       assert.ok(await page.evaluate(() => document.activeElement?.matches('nav.side .project-switch')), `closing gives the sidebar's project the keyboard, not ${await focused(page)}`);
     }
-    await openAgentLog(page, 'Pool House iMac');
+    await openAgentLog(page, 'Sunroom iMac');
     await panel.locator('details').first().waitFor();
     assert.equal(await panel.locator('details').count(), 3, 'the other Mac\'s row in Search opens that Mac\'s own log');
     assert.deepEqual(page.errors, []);

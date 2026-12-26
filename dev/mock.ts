@@ -26,7 +26,7 @@
 //   apps=missing        Add agents: neither the Codex nor the Grok desktop app is installed
 //   arci                a reply addressing people with all four ARCI letters
 //   asked               task-7k2.6 was filed from a chat message: Accountable defaults to the host
-//   asks                a Concierge question needing an answer (DROdio's project with shared)
+//   asks                a Concierge question needing an answer (the Orchard project's with shared)
 //   attach              the next message has a file and a screenshot attached
 //   attach=fail-once    the first drawing's attach fails, to show the retry
 //   audit=broken        the Audit log says its chain breaks at entry 4
@@ -58,11 +58,10 @@
 //                       haven't read; a message you send with OFFLINE in it stays not delivered.
 //                       With mode=guest, the host wrote Sam one instead
 //   donestages          three more done tasks whose pull requests are open, merged and in production
-//   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
 //   dup                 a second sign-in to the work account's login, flagged as a duplicate
 //   epics               more epics to rank, short and long titles
 //   filed               a task filed from a chat message names that message
-//   firstsignin         the person is DROdio in a 'Yoke project' organization
+//   firstsignin         the person is Marlow in a 'Yoke project' organization
 //   folder              a Claude login in its own folder, not yet asked about your projects
 //   grok                a Plow alias for Grok is configured: the only flag that adds a Plow chat
 //                       (Settings, the agents panel). It is saved in localStorage (yoke-mock-bots), as is
@@ -84,10 +83,10 @@
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
-//   invite[=2]          the Join form starts with an invite link (2: to Arcanist's room)
+//   invite[=2]          the Join form starts with an invite link (2: to Lantern's room)
 //   itemsapart          secret links go to a room apart from the members (first shared on the test server)
 //   joinchannel         with demochannels, a public channel, engineering, that the guest Sam hasn't joined
-//   joined[=2]          this Mac has already joined Sam's room (2: and Arcanist's)
+//   joined[=2]          this Mac has already joined Sam's room (2: and Lantern's)
 //   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
 //   knightwatch=unreadable  Knightwatch's settings can't be read
 //   erases              with signedin: Delete account lists three projects on the server that go with the account
@@ -149,6 +148,7 @@
 //   onereading          two people's asks for task-7k2.6 wait for one reading (red), and a card whose
 //                       second ask isn't in the chat
 //   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
+//   orchard=needs|working  the Orchard project's tasks: one working, plus one needs-you with needs
 //   notletin            the relay isn't letting the guest (mode=guest or joined) in, and doesn't say
 //                       the host removed them
 //   orphans             Settings: a removed project left a preview up
@@ -190,9 +190,9 @@
 //                       local-key, login, refused, dns or swarm-down; otherwise no route to host
 //   remote-recovery     a remote permission recovery, with no network calls
 //   remotecooks         the remote project shows AP and four agents
-//   macs                with signedin: the first project's agents are DROdio's, recorded under his sign-in and
-//                       under this Mac's account, plus two of Mark's; the remote project shows AP and four agents
-//   namesake            with macs: one more agent, of another account with DROdio's shown name
+//   macs                with signedin: the first project's agents are Marlow's, recorded under their sign-in and
+//                       under this Mac's account, plus two of Noor's; the remote project shows AP and four agents
+//   namesake            with macs: one more agent, of another account with Marlow's shown name
 //   researchers         the lead's two researchers: researcher 1 working on a question, researcher 2 idle
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
@@ -203,7 +203,7 @@
 //                       mac-off|mac-exited: the other Mac's
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
-//   shared              a second local project, DROdio's
+//   shared              a second local project, Orchard
 //   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
@@ -333,7 +333,8 @@ function supportAsked(a: Record<string, unknown> | undefined) {
   if (!a?.expectedUser) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
 }
 
-/** Messages with the Yoke team (support_dm_*): DROdio is the first member. */
+/** Messages with the Yoke team (support_dm_*): DROdio is the first member, since Help's Send DM looks
+ *  for that name (src/supportDmLogic.ts). Every other name here is made up. */
 const mockSupport: {
   ids: number;
   members: { handle: string; name: string }[];
@@ -545,7 +546,7 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
         : []),
       ...(params.has("signedout")
         ? [
-            mockAccount("01jamforge", "claude", "DROdio AmForge", { email: "amforge@example.com", keychain: false, trust_projects: true, logged_in: false, sign_in: "out", meter: { ...meterOf(3, 3), as_of: nowSec() - (2 * 86400 + 21 * 3600), source: "status line" } }),
+            mockAccount("01jstudio", "claude", "Marlow Studio", { email: "studio@example.com", keychain: false, trust_projects: true, logged_in: false, sign_in: "out", meter: { ...meterOf(3, 3), as_of: nowSec() - (2 * 86400 + 21 * 3600), source: "status line" } }),
             mockAccount("01jlab", "claude", "Lab", { email: "lab@example.com", keychain: false, trust_projects: true, logged_in: false, sign_in: "unchecked", meter: meterOf(20, 40) }),
           ]
         : []),
@@ -862,7 +863,7 @@ const bead = (b: Record<string, unknown>) => ({
 });
 
 // `?noname`: the person never set a name, so their email's first part stands in for it.
-const MOCK_PERSON = { user_id: "user_mock", name: params.has("noname") ? "" : params.has("firstsignin") ? "DROdio" : "Ana Lee", email: params.has("noname") ? "drodio@example.com" : "ana@example.com", org: params.has("noteam") ? null : "org_mock", org_name: params.has("noteam") ? null : params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
+const MOCK_PERSON = { user_id: "user_mock", name: params.has("noname") ? "" : params.has("firstsignin") ? "Marlow" : "Ana Lee", email: params.has("noname") ? "marlow@example.com" : "ana@example.com", org: params.has("noteam") ? null : "org_mock", org_name: params.has("noteam") ? null : params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
 let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : null;
 /** The signed-in person's photo: `?ownphoto` starts with one. */
 let ownPhoto = params.has("ownphoto") ? mockFace(5) : null;
@@ -872,7 +873,7 @@ const YOKE_SESSION = "/Applications/Yoke.app/Contents/MacOS/yoke-session";
 // The app opens on the first of these, which marks its chat read (see the header on unread Inbox items).
 const seed: Project[] = [
   { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" }, chief: "AD" },
-  { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
+  { id: "01SEEDREMOTE", name: "Sunroom iMac", folder: "/Users/me/Plow/agents/sunroom-imac", kitchen: { host: "imac", name: "sunroom-imac" }, chief: "AP" },
   { id: "01SEEDREMOTEREPO", name: "Site", folder: "/Users/me/code/site", kitchen: { host: "imac", name: "site" } },
 ];
 // `?tasknews`: the host is Accountable for yoke-7k2.7, which waits on them (needs-you, with an
@@ -898,7 +899,7 @@ for (const [name, count] of (params.get("waiting") ?? "").split(",").filter(Bool
 }
 // `?shared`: a second project run by the same kitchen as Yoke, as projects added before each
 // got its own kitchen are, with nothing blocked on its board. Its own beads: none (its square
-// is gray), `&drodio=working` (a task in progress: green) or `&drodio=needs` (also a task
+// is gray), `&orchard=working` (a task in progress: green) or `&orchard=needs` (also a task
 // labelled needs-you: amber).
 /** Parts the mock host sent the guest, until it takes them. */
 const hostSent: Part[] = [];
@@ -976,7 +977,7 @@ let ownerGuests = [
 ];
 /** Set once the Join form's link is redeemed: from then on a first run answers as Sam's room, and a Mac
  *  with projects of its own has Sam's room, `INVITED`, next to them. `?joined` starts that way. A
- *  Mac can join another too: `SECOND`, Arcanist's room. */
+ *  Mac can join another too: `SECOND`, Lantern's room. */
 const INVITED = "a".repeat(32);
 const SECOND = "b".repeat(32);
 let joined: string[] = params.has("joined") ? (params.get("joined") === "2" ? [INVITED, SECOND] : [INVITED]) : [];
@@ -1022,18 +1023,18 @@ let guestAgentAsks: { id: string; agent: string; text: string; name: string; at:
 /** The last Stop, message to an Owner's agent and answer, for a check to read. */
 const ownerAgentCalls: unknown[] = [];
 (window as unknown as { mockOwnerAgentCalls: unknown[] }).mockOwnerAgentCalls = ownerAgentCalls;
-const guestView = (room = roomsIn()[0]) => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), agent_asks: room === roomsIn()[0] ? guestAgentAsks.map((x) => ({ ...x })) : [], registry: mockRegistry("01MOCKHOSTPROJECT"), room, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(room) });
+const guestView = (room = roomsIn()[0]) => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), agent_asks: room === roomsIn()[0] ? guestAgentAsks.map((x) => ({ ...x })) : [], registry: mockRegistry("01MOCKHOSTPROJECT"), room, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "Marlow", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(room) });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.filter((e) => !(mockChannels(id).placed[e.id] && !params.has("oldhost") && !channelsForGuest(id).placed[e.id])).map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
-  const mode = params.get("drodio");
+  const mode = params.get("orchard");
   const working = { id: "dro-1", title: "Rewrite the About page", status: "in_progress", issue_type: "task", assignee: "eng1" };
   const needs = { id: "dro-2", title: "Mint a deploy token for the site", status: "open", issue_type: "task", labels: ["needs-you"] };
   return mode === "needs" ? [working, needs] : mode === "working" ? [working] : [];
 };
-if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "DROdio", folder: "/Users/me/code/drodio-website", kitchen: { host: "local", name: "yoke" }, chief: "AD" });
+if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "Orchard", folder: "/Users/me/code/orchard-website", kitchen: { host: "local", name: "yoke" }, chief: "AD" });
 
 type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team" | "claude_pointer"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; file?: string; undone: boolean; dismissed?: boolean };
 const actions: MockAction[] = [];
@@ -1041,15 +1042,15 @@ const actions: MockAction[] = [];
 const claudeMd = new Set<string>();
 const folderName = (f: string) => f.split("/").filter(Boolean).pop() ?? "project";
 /** Whose agents these are: the person signed in to Yoke. Off this Mac the app records an owner by
- *  their account, so DROdio carries the account id a joined guest's view names as the host (`host_id`). */
-const DROdio = { name: "DROdio", user_id: "host-me", this_mac: false };
+ *  their account, so Marlow carries the account id a joined guest's view names as the host (`host_id`). */
+const marlow = { name: "Marlow", user_id: "host-me", this_mac: false };
 
 const status: KitchenStatus = {
   kitchen_id: "0000000000000000",
   agents: [
-    { name: "sous", role: "sous", state: "idle", active: null, backend: "claude", owner: DROdio },
-    { name: "app", role: "eng", state: "busy", active: "424d9c61", active_seconds: 250, queued: 2, backend: "claude", model: "opus", effort: "high", owner: DROdio },
-    { name: "mock", role: "eng", state: "busy", active: "a0ec9e61", active_seconds: 1900, backend: "codex", owner: DROdio },
+    { name: "sous", role: "sous", state: "idle", active: null, backend: "claude", owner: marlow },
+    { name: "app", role: "eng", state: "busy", active: "424d9c61", active_seconds: 250, queued: 2, backend: "claude", model: "opus", effort: "high", owner: marlow },
+    { name: "mock", role: "eng", state: "busy", active: "a0ec9e61", active_seconds: 1900, backend: "codex", owner: marlow },
     // Owners of every length, and one named from the Mac's account (nobody signed in).
     { name: "reviewer", role: "reviewer", state: "idle", active: null, backend: "claude", owner: { name: "Bo", this_mac: true } },
     { name: "ops", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", blocked: { reason: "permission prompt" }, owner: { name: "Maximiliana Featherstonehaugh-Abernathy", this_mac: false } },
@@ -1066,31 +1067,31 @@ const peopleAgents: KitchenStatus["agents"] = [
 // `?remotecooks`: AP plus four cooks; the hook changes the next polled snapshot.
 const remoteSample = (id: string) => (params.has("remotecooks") || params.has("macs")) && id === "01SEEDREMOTE";
 /** `?macs`: one person's agents on two Macs, recorded under two names, and a guest's. */
-const macsMe = { name: "DROdio", this_mac: true };
+const macsMe = { name: "Marlow", this_mac: true };
 const macsSignedIn = { name: "ana@example.com", user_id: "user_mock", this_mac: false };
 /** An earlier account of the same person's, as the core marks it, and someone else with their shown name. */
 const macsEarlier = { name: "ana@example.com", user_id: "user_before", this_mac: false, same_as: "user_mock" };
-const macsNamesake = { name: "DROdio", user_id: "user_namesake", this_mac: false };
-const macsGuest = { name: "Mark Ku", user_id: "user_mark", this_mac: false };
+const macsNamesake = { name: "Marlow", user_id: "user_namesake", this_mac: false };
+const macsGuest = { name: "Noor Aziz", user_id: "user_noor", this_mac: false };
 const macsAgents: KitchenStatus["agents"] = [
   { name: "sous", role: "sous", state: "idle", active: null, backend: "claude", owner: macsMe },
   { name: "hazel", role: "eng", state: "busy", active: "424d9c61", backend: "claude", owner: macsSignedIn },
   { name: "maple", role: "eng", state: "busy", active: "a0ec9e61", backend: "codex", owner: macsEarlier },
   { name: "otter", role: "reviewer", state: "idle", active: null, backend: "claude", owner: macsMe },
   ...(params.has("namesake") ? [{ name: "twin", role: "eng", state: "idle", active: null, backend: "claude", owner: macsNamesake }] : []),
-  { name: "mark-1", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", owner: macsGuest },
-  { name: "mark-2", role: "eng", state: "idle", active: null, backend: "codex", owner: macsGuest },
+  { name: "noor-1", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", owner: macsGuest },
+  { name: "noor-2", role: "eng", state: "idle", active: null, backend: "codex", owner: macsGuest },
 ];
 /** `?ownerask`: agents only a matching name links to the person, until `agent_owner_claim` answers. */
 let ownerClaim: boolean | null = null;
 const askedOwner = () => ({ name: "Ana Lee", user_id: "user_before", this_mac: false, ...(ownerClaim === null ? { ask: "user_mock" } : ownerClaim ? { same_as: "user_mock" } : {}) });
 const askedAgents = (): KitchenStatus["agents"] => ["hazel", "maple", "otter", "willow"].map((name) => ({ name, role: "eng", state: "idle", active: null, backend: "claude", owner: askedOwner() }));
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
-  { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: DROdio },
-  { name: "ph-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: DROdio },
-  { name: "ph-2", role: "eng", state: "busy", active: "remote-2", backend: "claude", queued: 2, owner: DROdio },
-  { name: "ph-3", role: "eng", state: "idle", active: null, backend: "codex", owner: DROdio },
-  { name: "ph-4", role: "eng", state: "blocked", active: "remote-4", backend: "claude", blocked: { reason: "permission prompt" }, owner: DROdio },
+  { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: marlow },
+  { name: "ph-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: marlow },
+  { name: "ph-2", role: "eng", state: "busy", active: "remote-2", backend: "claude", queued: 2, owner: marlow },
+  { name: "ph-3", role: "eng", state: "idle", active: null, backend: "codex", owner: marlow },
+  { name: "ph-4", role: "eng", state: "blocked", active: "remote-4", backend: "claude", blocked: { reason: "permission prompt" }, owner: marlow },
 ] };
 const remoteTasks = remoteStatus.agents.filter((a) => a.role !== "sous").map((a, i) => bead({ id: `yoke-ph${i + 1}`, title: `Remote work for ${a.name}`, status: "in_progress", issue_type: "task", assignee: a.name }));
 const remoteBrief = { tickets: { "remote-1": "yoke-ph1: Build the remote feature", "remote-2": "yoke-ph2: Review the changes", "remote-4": "yoke-ph4: Check permissions" }, last_reports: {} };
@@ -1122,7 +1123,7 @@ let ownedRooms = [
     room: "00112233445566778899aabbccddeeff",
     created: Date.UTC(2026, 7, 3),
     project: "p2",
-    name: "Arcanist",
+    name: "Lantern",
     relay: "https://relay-staging.yoke.is",
     test_server: true,
   },
@@ -1295,7 +1296,7 @@ const agentReceipt = (id: string) => `yoke-mock-agent-receipt-${id}`;
 if (params.has("agentcontrols") && !thread(seed[0].id).some(e=>e.id==="01AGENTCONTROLUNCERTAIN")) {
   const project=seed[0].id;
   for(const [id,text] of [["01AGENTCONTROLUNCERTAIN","@AP check the mobile layout before merging"],["01AGENTCONTROLOPEN","@AP review the navigation changes"]]) {
-    record(project,{type:"agent_chat",id,at:Date.now()-60000,from:{name:"AD",project},to:{name:"AP",project:seed[1].id,mac:"Pool House iMac"},text,file:`${id}.md`,request_hash:"mock-request"});
+    record(project,{type:"agent_chat",id,at:Date.now()-60000,from:{name:"AD",project},to:{name:"AP",project:seed[1].id,mac:"Sunroom iMac"},text,file:`${id}.md`,request_hash:"mock-request"});
   }
   localStorage.setItem(agentReceipt("01AGENTCONTROLOPEN"),"true");
 }
@@ -1333,7 +1334,7 @@ if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01A
   const at = Date.now() - 8 * 60_000;
   const ad = { name: "AD", project };
   const cook = { name: "cx-v", project };
-  const ap = { name: "AP", project: seed[1].id, mac: "Pool House iMac" };
+  const ap = { name: "AP", project: seed[1].id, mac: "Sunroom iMac" };
   const events: ChatEvent[] = [
     { type: "sent", id: "01ACTIVITYHUMAN", at, to: project, label: "AD", text: "Keep me in the loop while the agents coordinate." },
     { type: "reply", id: "01ACTIVITYHUMAN", at: at + 30_000, file: "activity-ack.md", seq: null, is_final: true, text: "I’ll keep agent activity here. Anything that needs you will stay visible." },
@@ -1342,7 +1343,7 @@ if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01A
     { type: "agent_chat", id: "01ACTIVITYHIRE", at: at + 3 * 60_000, from: ad, to: { name: "cx-z", project }, activity: "hired", text: "Codex · project Yoke\n\nAdded to the project’s agent team with Codex." },
     { type: "agent_chat", id: "01ACTIVITYOUT", at: at + 4 * 60_000, from: ad, to: { name: "cx-old", project }, activity: "clocked_out", text: "Work complete\n\nThe agent finished its ticket and stopped." },
     { type: "agent_chat", id: "01ACTIVITYREMOTE", at: at + 5 * 60_000, from: ad, to: ap, text: "Verify relay delivery across both Macs\n\nKeep your replies in this project chat." },
-    { type: "agent_chat", id: "01ACTIVITYNEEDS", at: at + 6 * 60_000, from: ap, to: ad, text: "<!-- yoke:needs-answer -->\nAP is waiting on a permission prompt on Pool House iMac. Review the request on that Mac to let it continue." },
+    { type: "agent_chat", id: "01ACTIVITYNEEDS", at: at + 6 * 60_000, from: ap, to: ad, text: "<!-- yoke:needs-answer -->\nAP is waiting on a permission prompt on Sunroom iMac. Review the request on that Mac to let it continue." },
   ];
   for (const e of events) record(project, e);
 }
@@ -1380,7 +1381,7 @@ if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agen
   const events: ChatEvent[] = [
     { type: "sent", id: "01AGENTHUMAN", at, to: project, label: "AD", text: "Please coordinate the relay work with AP." },
     { type: "reply", id: "01AGENTHUMAN", at: at + 60_000, file: "agent-chat-ack.md", seq: null, is_final: true, text: "I’ll coordinate here so you can follow along." },
-    { type: "agent_chat", id: "01AGENTOUT", at: at + 2 * 60_000, from: ad, to: ap, text: "Can you verify the relay on the Pool House iMac? Keep replies in this project chat." },
+    { type: "agent_chat", id: "01AGENTOUT", at: at + 2 * 60_000, from: ad, to: ap, text: "Can you verify the relay on the Sunroom iMac? Keep replies in this project chat." },
     { type: "agent_chat", id: "01AGENTBACK", at: at + 3 * 60_000, from: ap, to: ad, text: "On it. I’ll check delivery across both Macs and report the result here." },
     { type: "posted", id: "01AGENTUPDATE", at: at + 4 * 60_000, file: "agent-chat-update.md", text: "AP is checking delivery. I’ll bring you the result." },
   ];
@@ -1449,7 +1450,7 @@ if (params.has("posted") && !thread(seed[0].id).some((e) => e.type === "posted")
 }
 
 // `?asks`: a Concierge posts a question marked as needing an answer, so its project's square is
-// amber until you write in its thread: DROdio's with `?shared` (Yoke's board is red), else Yoke's.
+// amber until you write in its thread: Orchard's with `?shared` (Yoke's board is red), else Yoke's.
 const asker = params.has("shared") ? SHARED : seed[0].id;
 if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
   const text = "<!-- yoke:needs-answer -->\nShould the relay keep frames for 24 h or 7 days? I recommend 24 h: less to store, and guests rarely stay away longer.";
@@ -1514,7 +1515,7 @@ if (params.has("prs") && !thread(seed[0].id).some(e => e.id === "01PRS")) {
 // `?bareprs`: an agent's reply that names pull requests by number alone, as agents write them.
 if (params.has("bareprs") && !thread(seed[0].id).some(e => e.id === "01BAREPRS")) {
   const at = Date.now() - 60_000;
-  record(seed[0].id, { type: "sent", id: "01BAREPRS", at, text: "What's left on Mark's two PRs?", to: seed[0].id, label: "AD" });
+  record(seed[0].id, { type: "sent", id: "01BAREPRS", at, text: "What's left on Noor's two PRs?", to: seed[0].id, label: "AD" });
   record(seed[0].id, { type: "reply", id: "01BAREPRS", at: at + 1000, file: "bareprs.md", seq: null, is_final: true, text: "Both need a merge with main:\n\n- **#1062** Someone who stopped waiting to join no longer shows as waiting\n- **#1247** waits on review\n\nStep #12 of the plan stays text." });
 }
 
@@ -1792,7 +1793,7 @@ mockIPC(async (cmd, args) => {
       const limitPaused = params.has("limitpause") && !limitMoved && x.role !== "sous";
       const how = x.role === "sous" ? "concierge"
         : backend !== "claude" ? "codex"
-        : x.owner !== DROdio ? "not_yours"
+        : x.owner !== marlow ? "not_yours"
         : !limitPaused && !["idle", "busy"].includes(x.state) ? "not_running"
         : keptPaused().some((k) => k.project === project && k.cook === x.name) ? "kept"
         : movedBack ? "held"
@@ -1991,7 +1992,7 @@ mockIPC(async (cmd, args) => {
       save(p);
       // A guest's window lists only the room, shaped as guest.rs GuestRoom::project draws it.
       // ?project=NAME names it. Other commands still find the first seeded project by this id.
-      const shared = (id: string) => ({ id, name: id === SECOND ? "Arcanist" : params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the owner's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false });
+      const shared = (id: string) => ({ id, name: id === SECOND ? "Lantern" : params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the owner's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false });
       if (params.get("mode") === "guest") return [...roomsIn().map(shared), ...(hostsToo ? p.filter((q) => added(q.id)) : [])];
       if (joined.length && firstRun) return roomsIn().map(shared);
       return [...p, ...joined.map(shared)];
@@ -2199,7 +2200,7 @@ mockIPC(async (cmd, args) => {
       }
       const joined = hiredCooks.filter((c) => c.swarm === swarmOf(p)).map((c) => {
         registerMockAgent(a.id, c.name, c.backend);
-        return { name: c.name, role: "eng", state: "idle", active: null, backend: c.backend, model: c.model, effort: c.effort, owner: DROdio };
+        return { name: c.name, role: "eng", state: "idle", active: null, backend: c.backend, model: c.model, effort: c.effort, owner: marlow };
       });
       // `?calm`: no agent is blocked, so a project's light shows its board and its working agents.
       const calm = (x: object) => !params.has("calm") || !("blocked" in x && x.blocked);
@@ -2215,8 +2216,8 @@ mockIPC(async (cmd, args) => {
       const busyLead = (x: KitchenStatus["agents"][number]) => (params.has("busylead") && x.role === "sous" ? { ...x, state: "busy", queued: tickets.filter((t) => t.to === a.id && !t.cook).length } : x);
       // `?researchers`: the lead's researchers, one on a person's question and one waiting.
       const researchers = params.has("researchers") && !added(a.id) ? [
-        { name: "researcher-1", role: "researcher", state: "busy", active: "424d9c61", backend: "claude", owner: DROdio },
-        { name: "researcher-2", role: "researcher", state: "idle", active: null, backend: "codex", owner: DROdio },
+        { name: "researcher-1", role: "researcher", state: "busy", active: "424d9c61", backend: "claude", owner: marlow },
+        { name: "researcher-2", role: "researcher", state: "idle", active: null, backend: "codex", owner: marlow },
       ] : [];
       const own = added(a.id) ? status.agents.filter((x) => x.role === "sous") : [...status.agents, ...researchers];
       const listed = remoteSample(a.id) ? remoteStatus.agents : params.has("macs") && a.id === "01SEEDLOCAL" ? macsAgents : [...own, ...joined, ...(params.has("ownerask") && a.id === "01SEEDLOCAL" ? askedAgents() : [])];
@@ -2241,14 +2242,14 @@ mockIPC(async (cmd, args) => {
       if (noPassword) return { step: "own_key", no_password: noPassword, address: a.host, fingerprint: null, key_type: null, undo: workerContactUndo };
       return { step: params.has("worker-revoked-key") && workerContact === "trust" ? "revoked" : workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", known_key: params.has("worker-known-key"), known_as: params.has("worker-known-key") ? "100.101.7.12" : null, undo: workerContactUndo };
     }
-    case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
+    case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Sunroom iMac",host:"Sunroom-iMac.local"}] : [{name:"Sunroom iMac",host:"Sunroom-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
     // Addresses that turn ssh away, for seeing worker setup's words: off.local has Remote Login off,
     // denied.local turns down the sign-in.
     case "worker_default_folder": case "worker_folders": {
       if (/(^|@)off\.local$/.test(a.host)) throw { kind: "refused", message: "Remote Login is off on that Mac. Turn it on in System Settings → General → Sharing → Remote Login. Remote Management and Screen Sharing don't let Yoke in." };
       if (/(^|@)denied\.local$/.test(a.host)) throw { kind: "refused", message: "That Mac turned down the sign-in. Yoke signs in with your account name on this Mac: if yours is different there, type the address as name@address. If it's the same, that Mac doesn't accept this Mac's key yet." };
-      if (cmd === "worker_default_folder") { await new Promise((r) => setTimeout(r, 200)); return {path: "/Users/drodio/Projects", made: true}; }
-      const tree: Record<string,string[]> = {"/Users/drodio":["Desktop","Documents","Downloads","Projects"],"/Users/drodio/Projects":["shop-app","yoke","notes-site"],"/Users":["drodio","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/drodio"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
+      if (cmd === "worker_default_folder") { await new Promise((r) => setTimeout(r, 200)); return {path: "/Users/marlow/Projects", made: true}; }
+      const tree: Record<string,string[]> = {"/Users/marlow":["Desktop","Documents","Downloads","Projects"],"/Users/marlow/Projects":["shop-app","yoke","notes-site"],"/Users":["marlow","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/marlow"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
     case "worker_repair_history": return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Set aside setup history Yoke couldn't read (pending cleanups), keeping copies of the originals in Yoke's data folder. The supervisor may still be running. Retry setup or disconnect this worker to confirm it stopped.",demo:true};
     case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
     case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false},{id:"Task tracker",ready:false}], demo: true };
@@ -2712,14 +2713,14 @@ mockIPC(async (cmd, args) => {
       // entries as src-tauri/src/room.rs writes them (its test reads the same file): a request and
       // its approval, a request and its denial, and an automatic YOLO approval; ?audit=broken also breaks its chain.
       const now = Date.now();
-      const base = { project: a.id, credential: "unknown", retention: "keep", prev: "", accountable: "DROdio" };
+      const base = { project: a.id, credential: "unknown", retention: "keep", prev: "", accountable: "Marlow" };
       const minutesAgo = [40, 35, 25, 20, 5];
       const long = params.get("audit") === "long";
       return {
         broken_at: params.get("audit") === "broken" ? 3 : null,
         entries: [
           ...Array.from({ length: long ? 250 : 0 }, (_, i) => ({ ...base, id: `old${i}`, at: now - (400 - i) * 60_000, kind: "agent_message", action: "dragon wrote to Concierge", actor: { name: "dragon", kind: "agent" }, agent: "dragon", requester: "dragon", link: `agent:c${i}`, output: "sha256:0" })),
-          { ...base, id: "a1", at: now - 50 * 60_000, kind: "message", action: "DROdio asked Concierge in Yoke", actor: { name: "DROdio", kind: "person" }, agent: "Concierge", agent_owner: { name: "DROdio" }, requester: "DROdio", approval: { mode: "not_required" }, link: `message:${auditedMessage(a.id)}` },
+          { ...base, id: "a1", at: now - 50 * 60_000, kind: "message", action: "Marlow asked Concierge in Yoke", actor: { name: "Marlow", kind: "person" }, agent: "Concierge", agent_owner: { name: "Marlow" }, requester: "Marlow", approval: { mode: "not_required" }, link: `message:${auditedMessage(a.id)}` },
           ...gateEntries.map((e, i) => ({ ...base, ...e, id: `a${i + 2}`, at: now - minutesAgo[i] * 60_000 })),
         ],
       };
@@ -3629,7 +3630,7 @@ mockIPC(async (cmd, args) => {
         low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.",
         medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
         high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
-        very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
+        very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as the owner with third parties.",
       }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true", backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", lead_audit: localStorage.getItem(LEAD_AUDIT_KEY) === "true", agent_sessions: localStorage.getItem(AGENT_SESSIONS_KEY) !== "off", ...builderIndexView(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);

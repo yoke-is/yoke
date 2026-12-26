@@ -23,8 +23,8 @@ try {
   await setup.scrollIntoViewIfNeeded();
   await setup.screenshot({ path: `${out}/worker-folder-1-empty.png` });
   await page.getByRole('button', { name: 'Check this Mac' }).click();
-  await setup.locator('.worker-made-folder', { hasText: 'Yoke made /Users/drodio/Projects on' }).waitFor();
-  assert.equal(await folder.inputValue(), '/Users/drodio/Projects');
+  await setup.locator('.worker-made-folder', { hasText: 'Yoke made /Users/marlow/Projects on' }).waitFor();
+  assert.equal(await folder.inputValue(), '/Users/marlow/Projects');
   await setup.locator('.worker-result li').first().waitFor();
   console.log('note:', await setup.locator('.worker-made-folder').textContent());
   await setup.screenshot({ path: `${out}/worker-folder-2-made.png` });

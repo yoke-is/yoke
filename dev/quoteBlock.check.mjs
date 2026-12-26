@@ -46,7 +46,7 @@ try {
   await quoteAndSend('selection', 'Hello world.', "I can't approve held messages for you: only your own click counts.\nOnce you install 0.1.28, new ones won't be held.", 'Assuming this is fixed now that I’m on 1.28. Confirm.');
   await quoteAndSend('whole-message', 'About your last message:', 'Done: the release is out.\n\n- 0.1.28 is on the download page\n- the update reaches running apps within the hour\n\nNothing else is waiting on you.', 'Thanks, checking now.');
 
-  // DROdio's own message, typed straight into the box with no blank lines around its quote line.
+  // Marlow's own message, typed straight into the box with no blank lines around its quote line.
   const typed = "Hello world.\n> F. I can't approve held messages for you: only your own click counts. In Yoke, open the Inbox and press Approve on each message from Mark or Alex. Once you install 0.1.28, new ones won't be held.\nAssuming this is fixed now that I’m on 1.28. Confirm.";
   await page.evaluate((words) => {
     const box = document.querySelector('.composer-wrap .vc-text');

@@ -47,23 +47,23 @@ try {
   await link.waitFor();
   assert.match(await link.inputValue(), /b{32}/);
   await page.locator('main').getByRole('button', { name: 'Join', exact: true }).click();
-  await title('Arcanist');
-  assert.deepEqual(await shared(), ['Shared project', 'Arcanist']);
+  await title('Lantern');
+  assert.deepEqual(await shared(), ['Shared project', 'Lantern']);
   await shot('2-both-listed');
 
-  await open('Arcanist');
+  await open('Lantern');
   await say('Only for the second project');
   await open('Shared project');
   assert.equal(await page.locator('main').getByText('Only for the second project').count(), 0);
   await say('Only for the first project');
   await shot('3-first-still-works');
-  await open('Arcanist');
+  await open('Lantern');
   assert.equal(await page.locator('main').getByText('Only for the first project').count(), 0);
   await page.locator('main').getByText('Only for the second project').first().waitFor();
 
   await page.getByRole('button', { name: 'Leave project…' }).click();
   await page.getByRole('button', { name: 'Leave project', exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.app-bar h1')?.textContent !== 'Arcanist');
+  await page.waitForFunction(() => document.querySelector('.app-bar h1')?.textContent !== 'Lantern');
   assert.deepEqual(await shared(), ['Shared project']);
   await shot('4-left-one');
   await open('Shared project');
@@ -80,7 +80,7 @@ try {
   await owed.goto(url.href);
   await owed.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await owed.locator('main').getByRole('button', { name: 'Join', exact: true }).click();
-  await owed.locator('.app-bar h1', { hasText: 'Arcanist' }).waitFor();
+  await owed.locator('.app-bar h1', { hasText: 'Lantern' }).waitFor();
   await owed.locator('.project-switch .need-mark').waitFor();
   await owed.screenshot({ path: join(out, `${kind}-${tag}5-approve-owed-elsewhere.png`) });
   await openProjectMenu(owed);
