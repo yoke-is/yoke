@@ -269,8 +269,10 @@ pub(super) enum Holding {
     /// The swarm says a pause cut off its turn, and its agent is there and neither blocked nor
     /// paused now. The agent had it, and may have done some of it; the swarm won't hand it out again.
     CutOff,
-    /// Anything else: interrupted, held, gone, its agent paused or left, or the swarm can't be read
-    /// or doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
+    /// Anything else: a ticket interrupted or gone; one that failed, was cut off by a pause or was
+    /// being delivered, or the lead's once its turn started, while its agent is paused or held; its
+    /// agent left; or the swarm can't be read or doesn't say. It may have arrived, or its agent may
+    /// not be free to take it, so nothing goes on its own.
     Unknown,
 }
 

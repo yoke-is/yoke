@@ -4,6 +4,7 @@ import { pause, rollBack, takeDown, type DeployEnv } from "./deploy";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS } from "./deployPrice";
 import { accessHash, GRANT_MS, LINK_MS, PREVIEW_SESSION_MS, type DeployAccess } from "./deployAccess";
 import { randomHex, type Room } from "./room";
+import { pacificDay, pacificDayEnd, type VisitorDay } from "./visitorDay";
 
 export { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS };
 /** How soon a renewal that couldn't reach the ledger or Cloudflare tries again. */
@@ -24,6 +25,9 @@ export interface MeterEnv extends CreditEnv, DeployEnv {
   DEPLOY_METERS: DurableObjectNamespace<DeployMeter>;
   ROOMS: DurableObjectNamespace<Room>;
 }
+
+/** Counting must not keep anyone out, and an error leaving `blockConcurrencyWhile` resets the object. */
+const uncounted = (e: unknown): undefined => { console.error("visitor secret not made:", e instanceof Error ? e.name : "error"); };
 
 /** One object per hosted preview (its ydp- Worker name), with its own alarm for the monthly
  * renewal. Each period is a separate ledger receipt, `deploy:<name>:<period>`, so a retried
@@ -108,12 +112,35 @@ export class DeployMeter extends DurableObject<MeterEnv> {
   async markGuarded(url: string): Promise<void> { await this.ctx.storage.put({ guarded: true, preview_url: url }); }
   async previewUrl(): Promise<string | null> { return await this.ctx.storage.get<string>("preview_url") ?? null; }
   /** Resolve authorization and its build under one gate, so an ACL change cannot be paired
-   * with a different upload between two RPCs. Identity fetches have a bounded deadline. */
-  async resolveAccess(token: string): Promise<{ status: number; script?: string; tenant?: string }> {
+   * with a different upload between two RPCs. Identity fetches have a bounded deadline.
+   * `counting` adds the day's visitor secret, for the dispatcher to count this view with. */
+  async resolveAccess(token: string, counting = false): Promise<{ status: number; script?: string; tenant?: string; visitors?: VisitorDay }> {
     return this.ctx.blockConcurrencyWhile(async () => {
-      if (await this.checkAccess(token)) return { status: 200, ...await this.namespaceTarget() };
+      if (await this.checkAccess(token)) return { status: 200, ...await this.namespaceTarget(), ...(counting ? { visitors: await this.visitorDay().catch(uncounted) } : {}) };
       return { status: await this.refusal() };
     });
+  }
+  /** A random secret for this preview and this Pacific day. Without it, that day's
+   * visitor ids can't be tied to an address, or to the ids of another day or preview. */
+  private async visitorDay(): Promise<VisitorDay> {
+    const day = pacificDay(Date.now());
+    const kept = await this.ctx.storage.get<VisitorDay>("visitor_day");
+    if (kept?.day === day) return kept;
+    const made = { day, secret: randomHex(32) };
+    // The alarm first, so no secret is kept without one to delete it. Never later than what it is
+    // already set for: a renewal, or its retry, which can then run early, at the day's end.
+    const due = await this.ctx.storage.getAlarm(), end = pacificDayEnd(Date.now());
+    await this.ctx.storage.setAlarm(due === null ? end : Math.min(due, end));
+    await this.ctx.storage.put("visitor_day", made);
+    return made;
+  }
+  /** Sets the one alarm for the renewal, or for the end of the day while there is a visitor secret to
+   * delete. It replaces an alarm that may be due, so a secret whose day is over goes now. */
+  private async wakeFor(renewal: number): Promise<void> {
+    const now = Date.now(), visitors = await this.ctx.storage.get<VisitorDay>("visitor_day");
+    const today = visitors?.day === pacificDay(now);
+    if (visitors && !today) await this.ctx.storage.delete("visitor_day");
+    await this.ctx.storage.setAlarm(today ? Math.min(renewal, pacificDayEnd(now)) : renewal);
   }
   /** Why someone was refused: the preview is paused (402) or nobody can open it (404), else it isn't open to them (403). */
   async refusal(): Promise<402 | 403 | 404> {
@@ -311,7 +338,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       if (was === "none" || was === "down") { await this.ctx.storage.delete("access"); await this.clearAccess(); }
       meter.state = "live";
       await this.ctx.storage.put("meter", meter);
-      await this.ctx.storage.setAlarm(meter.paid_until);
+      await this.wakeFor(meter.paid_until);
       return { ok: true as const, was };
     });
   }
@@ -336,6 +363,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       if (!meter || was === "live") return;
       await this.ctx.storage.put("meter", { ...meter, state: was });
       if (was !== "paused") await this.clearAccess();
+      await this.ctx.storage.delete("visitor_day");
       await this.ctx.storage.deleteAlarm();
     });
   }
@@ -346,6 +374,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       const meter = await this.meter();
       if (meter) await this.ctx.storage.put("meter", { ...meter, state: "down" });
       await this.clearAccess();
+      await this.ctx.storage.delete("visitor_day");
       await this.ctx.storage.deleteAlarm();
     });
   }
@@ -374,24 +403,28 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     return { state: meter?.state ?? "none", paid_until: meter?.paid_until || null, price_credits: DEPLOY_CREDITS_PER_MONTH };
   }
 
-  /** At the end of a paid period: charge the next one, or put up the paused page. A preview taken
-   * down some other way (a takedown that didn't reach this object) is left down and never charged. */
+  /** At the end of a Pacific day: delete its visitor secret. At the end of a paid period: charge the
+   * next one, or put up the paused page. A preview taken down some other way (a
+   * takedown that didn't reach this object) is left down and never charged. */
   override async alarm(): Promise<void> {
     await this.ctx.blockConcurrencyWhile(async () => {
-      const meter = await this.meter();
-      if (!meter || meter.state !== "live") return;
       const now = Date.now();
-      if (meter.paid_until > now) { await this.ctx.storage.setAlarm(meter.paid_until); return; }
+      const meter = await this.meter();
+      const visitors = await this.ctx.storage.get<VisitorDay>("visitor_day");
+      if (visitors && (visitors.day !== pacificDay(now) || meter?.state !== "live")) await this.ctx.storage.delete("visitor_day");
+      if (!meter || meter.state !== "live") return;
+      if (meter.paid_until > now) { await this.wakeFor(meter.paid_until); return; }
       try {
         const account = this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user));
         if (!(await account.isDeployLive(meter.project))) {
           await this.ctx.storage.put("meter", { ...meter, state: "down" });
           await this.clearAccess();
+          await this.ctx.storage.delete("visitor_day");
           return;
         }
         if (await this.charge(meter, now)) {
           await this.ctx.storage.put("meter", meter);
-          await this.ctx.storage.setAlarm(meter.paid_until);
+          await this.wakeFor(meter.paid_until);
           return;
         }
         const namespace = await this.namespaceConfig();
@@ -400,9 +433,10 @@ export class DeployMeter extends DurableObject<MeterEnv> {
           await this.clearNamespace({ keepPlane: true });
         } else await pause(this.env, meter.name);
         await this.ctx.storage.put("meter", { ...meter, state: "paused" });
+        await this.ctx.storage.delete("visitor_day");
       } catch (e) {
         console.error("deploy renewal failed", e instanceof Error ? e.message : e);
-        await this.ctx.storage.setAlarm(now + RENEW_RETRY_MS);
+        await this.wakeFor(now + RENEW_RETRY_MS);
       }
     });
   }
