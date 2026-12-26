@@ -31,14 +31,14 @@ struct Request {
     channel: Option<String>,
 }
 
-/// An agent-chat request that names a channel, as the plain post it is, and the agent it is from
-/// (None for the project's lead). None for any other request, and for one `agent_outbox` refuses
-/// with the reason.
+/// An agent-chat request that names a channel: that channel, the text as a post, and the agent it
+/// is from (None for the project's lead). None for any other request, and for one `agent_outbox`
+/// refuses with the reason.
 pub(super) fn channel_post(
     bridge: &KitchenBridge,
     source: &Project,
     text: &str,
-) -> Option<(String, Option<String>)> {
+) -> Option<(String, String, Option<String>)> {
     let request = serde_json::from_str::<Request>(text.strip_prefix(MARKER)?.trim()).ok()?;
     let channel = request.channel.as_deref()?;
     if request.thread || channel.trim().is_empty() || request.text.trim().is_empty() {
@@ -46,8 +46,8 @@ pub(super) fn channel_post(
     }
     let from = sender(bridge, source, &request.from).ok()?.name;
     let from = (from != chief(source) && from != "sous").then_some(from);
-    let text = channel_post::plain(channel, from.as_deref(), &request.text);
-    Some((text, from))
+    let text = channel_post::signed(from.as_deref(), &request.text);
+    Some((channel.trim().to_string(), text, from))
 }
 
 pub(super) fn chief(project: &Project) -> &str {
@@ -599,7 +599,11 @@ impl Threads {
             .collect::<String>()
             .trim_end()
             .to_string();
-        let name = if name.is_empty() { "Host".into() } else { name };
+        let name = if name.is_empty() {
+            "Owner".into()
+        } else {
+            name
+        };
         let from = AgentPeer {
             name: name.clone(),
             project: source.id.clone(),
@@ -1016,8 +1020,16 @@ impl Threads {
 
     fn uncertain_note(&self, thread: &str, id: &str) -> Result<()> {
         let text = format!("{}Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.", crate::reply_review::URGENT_MARKER);
-        self.agent_note(thread, &format!("agent-uncertain-{id}.md"), &text)
+        self.agent_note(thread, &format!("{UNCERTAIN_NOTE}{id}.md"), &text)
     }
+}
+
+/// What the file name of a note that request `id` may not have arrived starts with; `id` follows.
+const UNCERTAIN_NOTE: &str = "agent-uncertain-";
+
+/// The agent request a post in `file` says may not have been delivered, when it is such a note.
+pub(crate) fn uncertain_request(file: &str) -> Option<&str> {
+    file.strip_prefix(UNCERTAIN_NOTE)?.strip_suffix(".md")
 }
 
 /// How many one-shot agent requests still wait for an answer. Thread posts don't count.
@@ -1057,7 +1069,9 @@ fn person_spoke(event: &Event) -> Option<&str> {
         } if from.person => Some(id),
         Event::Bot {
             id, role, author, ..
-        } if role == "me" && host(author) && !id.starts_with("plow-outbox-") => Some(id),
+        } if role == "me" && host(author) && !id.starts_with(crate::audit::PLOW_HANDOFF) => {
+            Some(id)
+        }
         _ => None,
     }
 }

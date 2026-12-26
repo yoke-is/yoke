@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { answerFailed, promptCandidates, waitingWhy } from "./promptLogic";
-import { statusLight } from "./agentLogic";
+import { agentColor, colorWhy, heldLine, statusLight } from "./agentLogic";
 
 const a = (name: string, role: string, state: string, blocked: unknown = null) => ({ name, role, state, blocked });
 
@@ -45,6 +45,15 @@ describe("agent prompts", () => {
     expect(statusLight(held, null, { waiting: ["Bea"], waitingAgents: ["eng1"] })).toEqual({ color: "red", why: "Bea is waiting on you" });
     const other = [...held, a("eng2", "eng", "busy", "waiting on a login")];
     expect(statusLight(other, null, { waiting: ["Bea"], waitingAgents: ["eng1"] })).toEqual({ color: "red", why: "1 agent is blocked; Bea is waiting on you" });
+  });
+
+  it("counts an agent whose prompt the lead has as neither blocked on you nor fine", () => {
+    const held = [a("sous", "sous", "busy"), a("eng1", "eng", "busy", { reason: "Claude blocked, needs approval: Bash" })];
+    expect(statusLight(held, null, { leadAgents: ["eng1"], inProgress: 2 })).toEqual({ color: "amber", why: "2 tasks are in progress; 1 agent is working; 1 agent waits on the lead's answer" });
+    expect(heldLine(held[1], false, true)).toBe("Waits on the lead's answer to its permission prompt");
+    expect(agentColor(held[1], { lead: true })).toBe("amber");
+    expect(colorWhy({ ...held[1], active: null }, { lead: true })).toBe("waiting on the lead's answer");
+    expect(agentColor(held[1])).toBe("red");
   });
 
   it("doesn't count an agent whose only prompt is an optional tip as blocked", () => {

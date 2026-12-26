@@ -30,6 +30,8 @@ export interface Tile {
   actions?: HTMLElement | null;
   /** The viewer for a sent screenshot. */
   view?: OpenImage;
+  /** For a sketch: opens its drawing in the sketch editor. */
+  edit?: () => void;
 }
 
 export function attachmentTile(t: Tile): HTMLElement {
@@ -61,7 +63,7 @@ export function attachmentTile(t: Tile): HTMLElement {
     const msg = tile.closest("[data-msg]")?.getAttribute("data-msg");
     const scope = msg ? `[data-msg="${CSS.escape(msg)}"]` : ".vc-box";
     const opener = () => (open.isConnected || !t.path ? open : [...document.querySelectorAll<HTMLElement>(`${scope} .attach-tile`)].find((x) => x.dataset.path === t.path)?.querySelector<HTMLElement>(".attach-open") ?? null);
-    (t.view ?? openViewer)({ name: t.name, picture, ...(t.pdf ? { pdf: { path: t.path } } : {}) }, opener);
+    (t.view ?? openViewer)({ name: t.name, picture, ...(t.pdf ? { pdf: { path: t.path } } : {}), ...(t.edit ? { edit: t.edit } : {}) }, opener);
   });
   return tile;
 }
@@ -99,8 +101,9 @@ function caption(f: SentFile, host: boolean, msg?: string, i = 0): HTMLElement {
  *  under it, and a named chip for any other file. `project`: whose thread the message is in. `host`: this window is the host's, whose Mac
  *  the files are on; `msg`: the message's id, so a redraw keeps focus on a file name. Never a
  *  file's path: only its name shows. `keep`: the button that keeps a file in the Library.
- *  `viewScreenshot` receives the kept image, independent of the source file. */
-export function sentAttachmentStrip(files: SentFile[], project: string, host = false, msg?: string, keep?: (f: SentFile) => HTMLElement | null, viewScreenshot?: OpenImage): HTMLElement {
+ *  `viewScreenshot` receives the kept image, independent of the source file. `edit`: what opens a
+ *  file's drawing in the sketch editor, when it is a sketch. */
+export function sentAttachmentStrip(files: SentFile[], project: string, host = false, msg?: string, keep?: (f: SentFile) => HTMLElement | null, viewScreenshot?: OpenImage, edit?: (f: SentFile) => (() => void) | undefined): HTMLElement {
   return h(
     "div",
     { class: "attach-strip sent" },
@@ -108,7 +111,7 @@ export function sentAttachmentStrip(files: SentFile[], project: string, host = f
       f.picture
         ? h("div", { class: "attach-sent" }, attachmentTile({
           project, name: f.name, picture: f.picture, pdf: f.pdf, path: f.path, actions: keep?.(f),
-          view: isCapturedScreenshot(f) ? viewScreenshot : undefined,
+          view: isCapturedScreenshot(f) ? viewScreenshot : undefined, edit: edit?.(f),
         }), caption(f, host, msg, i))
         : h("span", { class: "attach-chip", title: f.name }, icon(f.pdf ? FileText : File, 14), h("span", { class: "attach-name" }, f.name), keep?.(f) ?? null),
     ),
