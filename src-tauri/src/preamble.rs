@@ -642,7 +642,7 @@ owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r c
 undo \"$1\" && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
 conflict() {{ tracker_sync pull >/dev/null 2>&1; case $? in 0|137|143) return 1;; esac; }}; \
 release() {{ for k in 1 2 3 4; do j=$(bd show \"$id\" --json) && st=$(printf '%s' \"$j\" | jq -r '[.] | flatten[0] | \"\\(.status) \\(.assignee // \"\")\"') || return 2; \
-case $st in \"in_progress $as\") o='--status open';; \"closed $as\") return 0;; *\" $as\") o='';; *) return 0;; esac; [ $k -lt 4 ] || return 2; \
+case $st in \"in_progress $as\") o=--status=open;; \"closed $as\") return 0;; *\" $as\") o=;; *) return 0;; esac; [ $k -lt 4 ] || return 2; \
 bd --actor \"$as\" update \"$id\" --assignee '' $o >&2 || return 2; \
 sync_or_why push && return 0; [ -z \"$alone\" ] && conflict || return 1; undo \"$id\" && sync_or_why pull || return 3; done; }}; \
 held() {{ now=$({still} 2>/dev/null) && [ -z \"$now\" ] || return 1; gone=\"$id can't be taken any more (held, blocked, split up, closed or given to someone else just now)\"; \
@@ -2914,7 +2914,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         race_with(
             "bd --actor wren update $ID --add-label needs-you >/dev/null",
             (
-                "--status open",
+                "--status=open",
                 "cd ../b && command bd dolt pull --remote origin && \
                  command bd --actor wren update $ID --priority 0 && \
                  command bd dolt push --remote origin",
@@ -2929,7 +2929,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         race_with(
             "bd --actor wren update $ID --add-label needs-you >/dev/null",
             (
-                "--status open",
+                "--status=open",
                 "cd ../b && command bd dolt pull --remote origin && \
                  command bd --actor wren update $ID --assignee wren && \
                  command bd dolt push --remote origin",
@@ -2968,12 +2968,22 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         status(
             "bd --actor wren update $ID --add-label needs-you >/dev/null",
             (
-                "--status open",
+                "--status=open",
                 "cd ../b && command bd dolt pull --remote origin && \
                  command bd --actor wren close $ID --reason done && \
                  command bd dolt push --remote origin",
             ),
             "closed",
+        );
+        status(
+            "bd --actor wren update $ID --add-label needs-you >/dev/null",
+            (
+                "--status=open",
+                "cd ../b && command bd dolt pull --remote origin && \
+                 command bd --actor wren defer $ID --until 2099-01-01 && \
+                 command bd dolt push --remote origin",
+            ),
+            "deferred",
         );
     }
 
@@ -3030,6 +3040,18 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         clock: u32,
         failed_undos: u32,
     ) -> (i32, String) {
+        refused_in("/bin/sh", row, conflicts, push, clock, failed_undos)
+    }
+
+    /// The same in a shell of choice.
+    fn refused_in(
+        shell: &str,
+        row: &str,
+        conflicts: u32,
+        push: Push,
+        clock: u32,
+        failed_undos: u32,
+    ) -> (i32, String) {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("embeddeddolt/x")).unwrap();
         std::fs::write(
@@ -3049,7 +3071,7 @@ date() {{ n=$(($(cat \"$HOME/now\") + {clock})); echo $n | tee \"$HOME/now\"; }}
 more() {{ echo $(($(cat \"$HOME/undone\") + 1)) > \"$HOME/undone\"; rm -f \"$HOME/claim\"; }}; \
 fits() {{ [ ! -e \"$HOME/claim\" ] || [ $(cat \"$HOME/undone\") -ge {conflicts} ]; }}; \
 bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) printf '%s' '{READY}';; 'where '*) [ -z \"$nowhere\" ] && echo \"$HOME\";; \
-'show '*) l=; [ $2 != x-1 ] || [ ! -e \"$HOME/refused\" ] || l='\"needs-you\"'; echo \"[{{\\\"id\\\":\\\"$2\\\",\\\"assignee\\\":\\\"nova\\\",\\\"status\\\":\\\"in_progress\\\",\\\"labels\\\":[$l]}}]\";; 'blocked '*) echo '[]';; *' --assignee') {given};; \
+'show '*) l=; [ $2 != x-1 ] || [ ! -e \"$HOME/refused\" ] || l='\"needs-you\"'; echo \"[{{\\\"id\\\":\\\"$2\\\",\\\"assignee\\\":\\\"nova\\\",\\\"status\\\":\\\"in_progress\\\",\\\"labels\\\":[$l]}}]\";; 'blocked '*) echo '[]';; *' --assignee') case $7 in *' '*) return 1;; esac; {given};; \
 'dolt pull '*) {pulled};; 'dolt push '*) {pushed};; *--claim) : > \"$HOME/claim\";; esac; }}; \
 dolt() {{ case \"$*\" in fetch*) {fetched};; *CALL*) c=$(($(cat \"$HOME/tried\") + 1)); echo $c > \"$HOME/tried\"; [ $c -gt {failed_undos} ] && more;; sql*) printf 'assignee\\n{row}';; log*) echo 'abc123 bd: update (auto-commit) by nova [x-1]';; esac; }}; \
 kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
@@ -3078,7 +3100,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
                 _ => "",
             },
         );
-        let out = std::process::Command::new("/bin/sh")
+        let out = std::process::Command::new(shell)
             .arg("-c")
             .arg(format!("{stubs}\n{} 2>&1", pull_next()))
             .env("KITCHEN_AGENT", "nova")
@@ -3180,6 +3202,20 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
             "{out}"
         );
         assert!(!out.contains("Claimed x-1"), "{out}");
+    }
+
+    /// A ticket spells the command out until Yoke has written its script to the Mac, and an agent's
+    /// shell there is zsh, which doesn't split a variable into words. Linux may have no zsh.
+    #[test]
+    fn a_held_task_is_released_in_zsh_too() {
+        if !std::path::Path::new("/bin/zsh").exists() {
+            assert!(!cfg!(target_os = "macos"));
+            return;
+        }
+        let (code, out) = refused_in("/bin/zsh", "\\n", 0, Push::Held, 0, 0);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("x-1 can't be taken any more"), "{out}");
+        assert!(out.contains("Claimed x-2"), "{out}");
     }
 
     /// This Mac's copy then says the task is free while the shared one names the agent, so it must
@@ -3730,7 +3766,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         const PLAIN: usize = 32 * 1024;
         const LOADED: usize = 39 * 1024;
         // Measured with the next-task script in place. Until Yoke has written it to a Mac,
-        // tickets there are about 9 KB longer.
+        // tickets there are about 10 KB longer.
         let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
         let mut s = scope("P");
         let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));
