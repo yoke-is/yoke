@@ -530,8 +530,12 @@ describe("a project waiting to let this person in", () => {
   it("says the chat is loading once they are let in, until the project's first word", async () => {
     expect(await said({ admitted: true })).toBe("Loading the chat…");
     expect(await said({ admitted: true, host_online: false })).toBeNull();
-    app.state.status.set("r", { kitchen_id: "k", agents: [] } as never);
-    expect(await said({ admitted: true })).toBeNull();
+    for (const word of [{ kitchen_id: "k", agents: [] }, { kind: "agents_closed", message: "This project's agents aren't running right now.", owner_agents: [] }]) {
+      app.state.status.set("r", word as never);
+      expect(await said({ admitted: true })).toBeNull();
+    }
+    app.state.status.set("r", { kind: "not_ready", message: "Not yet." } as never);
+    expect(await said({ admitted: true })).toBe("Loading the chat…");
   });
 });
 

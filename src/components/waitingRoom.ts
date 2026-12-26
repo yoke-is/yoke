@@ -30,9 +30,10 @@ export function waitingRoom(p: Project, where: "chat" | "board" | "library"): HT
         ? "You can write a message now: it goes once they let you in."
         : "There's nothing more for you to do."}`));
   }
-  // The agents come with the project's first word, even when nobody has written in its chat.
+  // The agents, or that none are running, come with the project's first word, even when nobody has
+  // written in its chat.
   const status = state.status.get(p.id);
-  const heard = !!status && typeof status === "object" && "agents" in status;
+  const heard = !!status && typeof status === "object" && ("agents" in status || status.kind === "agents_closed");
   return where === "chat" && onItsWay(p) && !heard
     ? h("p", { class: "muted", role: "status" }, "Loading the chat…")
     : null;

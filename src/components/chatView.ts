@@ -115,7 +115,7 @@ import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
 import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
-import { admittedOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
+import { admittedOwner, callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
 import { withSettingsLinks } from "../settingsLink";
 import { readableTurns } from "./channelsPanel";
@@ -490,7 +490,7 @@ export function chatView(p: Project): HTMLElement {
   const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...(answersInThread(t) ? [] : t.replies.map((r) => r.key))])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
-    mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
+    mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), start ? null : historyStart(p), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
     placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
@@ -2166,6 +2166,14 @@ export function memoryChip(key: string, project: string): HTMLElement {
     setView("memory");
   }, { project, text: m?.text, trail: m ? `From ${savedTrail(m) ?? "someone not on record"}.` : null });
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
+}
+
+/** Where an invited person's chat begins. The relay hands a new device the last day at most, and what
+ *  was said before the project was shared never leaves the host's Mac (`Rooms::create`), so without
+ *  this an old project's chat reads as empty or broken. */
+function historyStart(p: Project): HTMLElement | null {
+  if (!isGuestIn(p.id) || onServer(p.id) || !joinedIn(p.id)?.admitted) return null;
+  return h("p", { class: "muted history-start" }, callOwner("Chat here starts at most a day before this device first connected. Anything earlier stays with the owner.", p.id));
 }
 
 /** A new project's empty chat: what to ask, and the host's way to invite people. In someone else's

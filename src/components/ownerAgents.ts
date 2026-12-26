@@ -18,7 +18,7 @@ import { kindIcon } from "./kindIcon";
 export function listedOwnerAgents(p: Project): SharedOwnerAgent[] {
   if (!isGuestIn(p.id)) return hostOwnerAgents(p);
   const st = state.status.get(p.id);
-  return st && typeof st === "object" && "agents" in st ? (st.owner_agents ?? []) : [];
+  return st && typeof st === "object" && st.owner_agents ? st.owner_agents : [];
 }
 
 /** This Mac's own agents offered to joined project `p`, and who this person is there; null
