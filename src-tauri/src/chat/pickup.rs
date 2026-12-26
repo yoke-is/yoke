@@ -848,8 +848,9 @@ impl Threads {
     }
 
     /// Records that message `id` went again from the waiting list as `ticket`, which its delivery
-    /// line says too. This line is what still tells a later copy, after a restart, to say the
-    /// message may have reached its agent before, and what the audit log reads.
+    /// line says too. This line also starts the wait for Yoke's next retry over, tells a later copy,
+    /// after a restart, to say the message may have reached its agent before, and is what the audit
+    /// log calls sent again.
     fn sent_from_list(&self, thread: &str, id: &str, ticket: &str, now: u64) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         self.append(
