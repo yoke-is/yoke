@@ -122,7 +122,7 @@ import { chat } from "./chat";
 import { parseMarkdown, type Block, type Inline } from "./markdown";
 import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences, messagePill } from "./components/messageReference";
-import { taskMedia, type TaskMedia } from "./taskMediaLogic";
+import { distinctMedia, taskMedia, type TaskMedia } from "./taskMediaLogic";
 import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
 import type { PageAccess } from "./components/pagePreview";
@@ -3226,7 +3226,8 @@ class Board {
     const images = this.links.media?.(data.bead.id, sources)
       ?? taskMedia([], data.bead.id, [...sources, ...this.links.mentions(data.bead.id).map((m) => m.text)]);
     const publications = this.links.pageAccess?.().publications ?? [];
-    return images.map(image => image.kind === "page" ? publishedPage(image, publications) : image);
+    // Copies of one page can differ until each has its published address.
+    return distinctMedia(images.map(image => image.kind === "page" ? publishedPage(image, publications) : image));
   }
 
   private mediaSection(data: BeadDetail): HTMLElement | null {

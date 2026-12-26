@@ -199,10 +199,11 @@
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
 //   restart=starting|failed  the local project's kitchen went down on its own (a Mac restart) and
-//                       Yoke is starting its agents again, or couldn't; Try again then brings them back;
+//                       Yoke is starting its agents again, or couldn't;
 //                       mac-starting|mac-failed: the same for the other Mac's agents
 //   restart=off|exited  the local project's kitchen isn't running, or only its Concierge has exited;
 //                       mac-off|mac-exited: the other Mac's
+//   restart=closed|refused  the local project's kitchen was closed, or Kitchen refuses to say how it is
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
@@ -253,8 +254,8 @@
 //   worker-no-macs      Worker setup finds no other Macs
 //   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
 //   worker-known-key    With worker-new-mac: the key it offers is already trusted here as 100.101.7.12
-//   worker-revoked-key  With worker-new-mac: a key it offers is marked revoked here, so there is no Trust
-//   worker-no-password=proxied|not_own_key  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
+//   worker-revoked-key[=login]  With worker-new-mac: a key it offers is marked revoked here, so there is no Trust (or, with =login, no password)
+//   worker-no-password=proxied|not_own_key|lists_apart|known_hosts_command|cant_check  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
@@ -1943,10 +1944,6 @@ mockIPC(async (cmd, args) => {
         // A failure saved by yesterday's run.
         not_reopened_at: params.has("reopenfails") ? Date.now() - 86_400_000 : undefined,
       });
-    case "retry_kitchen_restart":
-      if (!mockRestart?.endsWith("failed")) return "These agents are already starting again.";
-      mockRestart = null;
-      return null;
     case "stop_retry_reopen":
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
@@ -2215,6 +2212,8 @@ mockIPC(async (cmd, args) => {
       if (p && p.kitchen.host === "local" && mockRestart === "starting") throw { kind: "restarting", message: "This project's agents are starting again." };
       if (p && p.kitchen.host === "local" && mockRestart === "failed") throw { kind: "restart_failed", message: "command failed: kitchen open on local: Claude is not logged in. Run claude in Terminal to sign in." };
       if (p && (p.kitchen.host === "local" ? mockRestart === "off" : p.id === "01SEEDREMOTE" && mockRestart === "mac-off")) throw { kind: "not_running", message: "command failed: kitchen status: ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" };
+      if (p?.kitchen.host === "local" && mockRestart === "closed") throw { kind: "kitchen_closed", message: "command failed: kitchen status: ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open in /work/chef" };
+      if (p?.kitchen.host === "local" && mockRestart === "refused") throw { kind: "failed", message: "command failed: kitchen status on local: ERR_KITCHEN supervisor unavailable: os error 35" };
       if (p?.id === "01SEEDREMOTE" && mockRestart === "mac-starting") throw { kind: "restarting", message: "This project's agents are starting again." };
       if (p?.id === "01SEEDREMOTE" && mockRestart === "mac-failed") throw { kind: "restart_failed", message: "command failed: kitchen open on imac: Claude is not logged in. Run claude in Terminal to sign in." };
       if (p && p.kitchen.host !== "local" && unreachable) {
@@ -2260,9 +2259,10 @@ mockIPC(async (cmd, args) => {
       if (cmd === "worker_trust" && workerContact === "trust") { workerContact = "login"; workerContactUndo = ["trust"]; }
       if (cmd === "worker_authorize" && workerContact === "login") { workerContact = "ready"; workerContactUndo = [...workerContactUndo, "authorize"]; }
       if (cmd === "worker_contact_undo") { workerContactUndo = workerContactUndo.filter((w) => w !== a.what); workerContact = a.what === "trust" ? "trust" : "login"; }
-      const noPassword = workerContact === "login" ? params.get("worker-no-password") : null;
-      if (noPassword) return { step: "own_key", no_password: noPassword, address: a.host, fingerprint: null, key_type: null, undo: workerContactUndo };
-      return { step: params.has("worker-revoked-key") && workerContact === "trust" ? "revoked" : workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", known_key: params.has("worker-known-key"), known_as: params.has("worker-known-key") ? "100.101.7.12" : null, undo: workerContactUndo };
+      const revoked = params.has("worker-revoked-key") && workerContact === (params.get("worker-revoked-key") || "trust");
+      const noPassword = workerContact === "login" && !revoked ? params.get("worker-no-password") : null;
+      const trust = workerContact === "trust" && !revoked, known = trust && params.has("worker-known-key");
+      return { step: revoked ? "revoked" : noPassword ? "own_key" : workerContact, no_password: noPassword === "cant_check" ? { cant_check: "/etc/ssh/ssh_known_hosts" } : noPassword, address: a.host, fingerprint: trust ? "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc" : null, key_type: trust ? "ssh-ed25519" : null, known_key: known, known_as: known ? "100.101.7.12" : null, undo: workerContactUndo };
     }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
     // Addresses that turn ssh away, for seeing worker setup's words: off.local has Remote Login off,
@@ -3063,8 +3063,10 @@ mockIPC(async (cmd, args) => {
         const now = Date.now();
         link = { id, role: a.role, url: `https://yoke.is/join#mock-link-${a.role}-${id.slice(0, 6)}`, created: now, joined: 0, expires: a.lasts ? now + Number(a.lasts) : null };
         mockLinks.set(a.id, [...list, link]);
+        return link;
       }
-      return link;
+      // Already there: like the real one, handed out without its count.
+      return { ...link, joined: null };
     }
     case "room_link_lasts": {
       const link = (mockLinks.get(a.id) ?? []).find((l) => l.id === a.link);

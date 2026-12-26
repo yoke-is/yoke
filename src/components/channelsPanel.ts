@@ -660,6 +660,8 @@ function threadsRow(project: string, listed: boolean, unread: number): HTMLEleme
     [icon(ThreadIcon, 14), h("span", { class: "threads-name" }, "Threads"), unread ? h("span", { class: "threads-unread", role: "img", title: said, "aria-label": said }, unread > 99 ? "99+" : String(unread)) : null],
     () => {
       listThreads(project);
+      // None of this project's channels is on screen now, so neither are its settings.
+      if (settings?.project === project) shutSettings();
       render();
     },
     listed ? "threads-row current" : "threads-row",
