@@ -11,6 +11,7 @@ import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
 import { topLayer } from "./modal";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
 import { createViewerAnnotation } from "./viewerAnnotation";
+import { zoomable } from "./viewerZoom";
 
 export interface Viewed {
   name: string;
@@ -77,6 +78,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   note.hidden = !bar;
   const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
+  const zoom = v.pdf ? null : zoomable(first, dialog, scrim);
   let watcher: IntersectionObserver | null = null;
   let annotation: ReturnType<typeof createViewerAnnotation> | null = null;
   const say = (message: string) => { note.textContent = message; };
@@ -84,6 +86,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   function startAnnotation() {
     if (!tools || annotation) return;
     share?.dismiss(false);
+    zoom?.reset();
     first.hidden = tools.bar.hidden = true;
     annotation = createViewerAnnotation(first, finishAnnotation, say);
     dialog.insertBefore(annotation.el, note);
@@ -131,7 +134,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     if (e.target === scrim) shut();
   });
   // Focus stays in the viewer, including the active editor, Share options or PDF pages.
-  const buttons = tools?.buttons ?? (share ? [share.trigger] : []);
+  const buttons = [...(tools?.buttons ?? (share ? [share.trigger] : [])), ...(zoom?.buttons ?? [])];
   dialog.addEventListener("keydown", (e) => {
     if (e.key !== "Tab" || e.defaultPrevented) return;
     e.preventDefault();
