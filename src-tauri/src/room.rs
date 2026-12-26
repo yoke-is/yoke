@@ -152,7 +152,7 @@ fn held_moved(h: &Held, sous: &dyn Sous) -> bool {
 }
 
 /// Why a message couldn't be delivered.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum Undelivered {
     /// Stopped before anything was sent, so nobody got it.
     NotSent(String),
@@ -1132,8 +1132,10 @@ pub trait Sous {
         _text: &str,
         _author: &Author,
         _message: Option<String>,
-    ) -> Result<Event, String> {
-        Err("The owner's Yoke can't steer agents".into())
+    ) -> Result<Event, Undelivered> {
+        Err(Undelivered::NotSent(
+            "The owner's Yoke can't steer agents".into(),
+        ))
     }
     /// Cancel unanswered `message` if room member `member` sent it, as the host's own cancel does.
     fn cancel(&self, _message: &str, _member: &str) -> Result<(), String> {
@@ -3224,11 +3226,14 @@ impl HostRoom {
                                 f.input = Some(crate::audit::hash(text));
                                 let placed = (self.log_gate(&[f]))
                                     .map_err(|()| NOT_LOGGED.to_string())
-                                    .and_then(|()| self.place(&asked));
-                                if placed.is_err() {
+                                    .and_then(|()| self.place(&asked))
+                                    .map_err(Undelivered::NotSent);
+                                let sent = placed.and_then(|m| sous.steer(cook, text, &author, m));
+                                // Nothing went, so the day keeps its place.
+                                if matches!(sent, Err(Undelivered::NotSent(_))) {
                                     self.refund(spent);
                                 }
-                                placed.and_then(|m| sous.steer(cook, text, &author, m))
+                                sent.map_err(|e| e.why().to_string())
                             }
                         },
                     };
@@ -7407,19 +7412,25 @@ impl Sous for AppSous<'_> {
         text: &str,
         author: &Author,
         message: Option<String>,
-    ) -> Result<Event, String> {
-        let p = self.project()?;
-        use crate::bridge::BridgeError::{Invalid, Refused};
+    ) -> Result<Event, Undelivered> {
+        let p = self.project().map_err(Undelivered::NotSent)?;
+        use crate::bridge::BridgeError::{Invalid, NotDelivered, Refused};
         self.threads
             .steer_cook_as(self.bridge, &p.id, &p, cook, text, author, message)
             .map_err(|e| match e {
                 // Written for a person: the guest reads it as is, so steer_cook_as's Invalid and
                 // Refused texts name only the project's agents, never the host's machines.
-                Invalid(d) | Refused(d) => d,
+                // They come only before a key is typed.
+                Invalid(d) | Refused(d) => Undelivered::NotSent(d),
                 // The rest can name the host's machines and commands.
                 other => {
                     eprintln!("yoke: an Owner's steer to {cook} failed: {other}");
-                    format!("The owner's Yoke couldn't reach {cook} right now; try again")
+                    let why =
+                        format!("The owner's Yoke couldn't reach {cook} right now; try again");
+                    match other {
+                        NotDelivered(_) => Undelivered::NotSent(why),
+                        _ => Undelivered::Unsure(why),
+                    }
                 }
             })
     }
@@ -8178,13 +8189,19 @@ pub(crate) mod tests {
             }
             .map_err(|e| e.to_string())
         }
+        /// `rev` has left the project; `dragon` can't be reached.
         fn steer(
             &self,
             cook: &str,
             text: &str,
             author: &Author,
             message: Option<String>,
-        ) -> Result<Event, String> {
+        ) -> Result<Event, Undelivered> {
+            match cook {
+                "rev" => return Err(Undelivered::NotSent("rev left".into())),
+                "dragon" => return Err(Undelivered::Unsure("no answer".into())),
+                _ => {}
+            }
             self.steered
                 .borrow_mut()
                 .push((cook.into(), text.into(), author.clone()));
@@ -9644,6 +9661,29 @@ pub(crate) mod tests {
             }]
         );
         assert_eq!(sous.steered.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_steer_that_never_went_gives_back_its_place_in_the_day() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.members[0].role = RoomRole::Owner;
+        limit_of(d.path(), 1, 0);
+        let refused = |why: &str| [Ack::Refused { error: why.into() }];
+        for (seq, id) in [(1, "s1"), (2, "s2")] {
+            assert_eq!(steer(&mut h, seq, id, "rev", &sous), refused("rev left"));
+        }
+        // One that may have gone stays counted.
+        assert_eq!(
+            steer(&mut h, 3, "s3", "dragon", &sous),
+            refused("no answer")
+        );
+        let told = steer(&mut h, 4, "s4", "dragon", &sous);
+        assert!(
+            matches!(&told[..], [Ack::Refused { error }] if error.starts_with("dragon has taken 1 request")),
+            "{told:?}"
+        );
     }
 
     #[test]
@@ -11554,7 +11594,7 @@ pub(crate) mod tests {
     #[test]
     fn an_owners_steer_is_typed_as_theirs_and_hides_the_hosts_machine_in_errors() {
         let rig = crate::bridge::tests::Rig::with_status(
-            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#,
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"},{"name":"blank","role":"eng","state":"busy"}]}"#,
         );
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
@@ -11577,7 +11617,7 @@ pub(crate) mod tests {
         let gone = sous.steer("ghost", "hi", &sam, None).unwrap_err();
         assert_eq!(
             gone,
-            format!("ghost isn't an agent in {} any more.", p.name)
+            Undelivered::NotSent(format!("ghost isn't an agent in {} any more.", p.name))
         );
         // The Concierge and lines a steer can't be are refused on the host, whatever the guest sent.
         let typed = |rig: &crate::bridge::tests::Rig| {
@@ -11603,7 +11643,7 @@ pub(crate) mod tests {
         ] {
             assert_eq!(
                 sous.steer(cook, text, &sam, None),
-                Err(why),
+                Err(Undelivered::NotSent(why)),
                 "{cook:?} {text:?}"
             );
         }
@@ -11611,10 +11651,15 @@ pub(crate) mod tests {
         assert_eq!(threads.load(&p.id).unwrap().len(), 1);
         // ...a failure from the swarm runtime doesn't.
         let failed = sous.steer("eng1", "FAILTYPE now", &sam, None).unwrap_err();
-        assert_eq!(
-            failed,
-            "The owner's Yoke couldn't reach eng1 right now; try again"
-        );
+        let why = "The owner's Yoke couldn't reach eng1 right now; try again";
+        assert_eq!(failed, Undelivered::Unsure(why.into()));
+        // Nothing was typed on a blank screen, or when the swarm's agents couldn't be read.
+        let blank = sous.steer("blank", "use v2", &sam, None).unwrap_err();
+        let why_blank = "The owner's Yoke couldn't reach blank right now; try again";
+        assert_eq!(blank, Undelivered::NotSent(why_blank.into()));
+        rig.kitchen_cases("  status) exit 1 ;;");
+        let unread = sous.steer("eng1", "use v2", &sam, None).unwrap_err();
+        assert_eq!(unread, Undelivered::NotSent(why.into()));
     }
 
     #[test]
