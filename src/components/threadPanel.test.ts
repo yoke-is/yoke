@@ -447,13 +447,13 @@ describe("the thread panel", () => {
   });
 
   it("isn't offered in a project on the server, where a reply is in the channel already", async () => {
-    Object.assign(app.state, { role: "guest", joined: { room: "p", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, outbox: [], problem: null, removed: false, omitted_beads: 0, server: { requests: {}, mine: false, people: [] } } });
+    Object.assign(app.state, { role: "guest", joined: [{ room: "p", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, outbox: [], problem: null, removed: false, omitted_beads: 0, server: { requests: {}, mine: false, people: [] } }] });
     try {
       const { to } = await start();
       await to("a");
       expect(document.querySelector<HTMLElement>(".also-channel")!.hidden).toBe(true);
     } finally {
-      Object.assign(app.state, { role: "host", joined: undefined });
+      Object.assign(app.state, { role: "host", joined: [] });
     }
   });
 
