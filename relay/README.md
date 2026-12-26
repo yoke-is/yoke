@@ -171,8 +171,10 @@ about it, and nothing is refused, slowed or charged (`src/fairUse.ts`).
   most once an hour. So the last part of an hour before a room goes quiet can be missed. Storage is the
   rooms' databases and the owner's video links; a deleted room's hours stay counted until the month ends.
 - **The note:** past `FAIR_USE_HOURS` (1,000 on yoke.is) or `FAIR_USE_BYTES` (1 GB), the room that told
-  emails its owner through Resend, at the address the room has from Clerk, once a month for each limit.
-  If it can't be sent, the next hour's report tries again. It names no project.
+  emails its owner through Resend, at the address the room has from Clerk: one note a month per limit,
+  so up to two a month. If Resend refuses it, the next hour's report tries again. If Resend may have
+  taken it (no answer, or a 5xx), it counts as sent, so a note can be missed but never sent twice. It
+  names no project.
 - **Off unless both are set** to positive integers in `wrangler.toml`. A server you run yourself takes
   neither, so it counts nothing and sends nothing.
 

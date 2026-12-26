@@ -1,5 +1,5 @@
 // Fair use of yoke.is: sharing projects is free, and someone who hosts far more than most gets a
-// note by email. Nothing is ever refused or slowed for it. Each project room counts the time it was
+// note by email, one note a month per limit. Nothing is ever refused or slowed for it. Each project room counts the time it was
 // awake and tells its owner's Directory, which adds up their rooms. A relay without both limits set
 // counts nothing and sends nothing.
 

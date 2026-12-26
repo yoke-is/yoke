@@ -534,8 +534,10 @@ export class Room extends DurableObject<RoomEnv> {
     const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner));
     const { over, ...used } = await directory.roomUse(room, awake.month, awake.ms, this.sql.databaseSize, limits);
     if (!over.length) return;
-    const sent = !!to && isEmail(to) && (await sendInviteEmail(this.env, { to, ...fairUseMail(over, used, limits) })).ok;
-    if (!sent) await directory.fairUseUnsent(over);
+    const sent = to && isEmail(to) ? await sendInviteEmail(this.env, { to, ...fairUseMail(over, used, limits) }) : null;
+    // One that may have arrived counts as sent: better no note this month than the same one twice. An
+    // idempotency key wouldn't do: Resend keeps one a day, and the next try's figures differ.
+    if (!sent?.ok && !sent?.unsure) await directory.fairUseUnsent(over);
   }
 
   /** Called once by the Worker when it creates the room for `owner`, a member of `org`. False if the room already exists. */

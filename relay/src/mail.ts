@@ -231,8 +231,8 @@ export class Directory extends DurableObject<MailEnv> {
   }
 
   /** Takes one room's awake time in `month` so far and the bytes it holds, and answers what all of
-   *  this person's rooms come to, with each limit they are now past that this month has no note for.
-   *  Those count as noted from here, so two rooms asking at once can't both send one. */
+   *  this person's rooms come to, with each limit they are now past that this month has no note for:
+   *  one note a month per limit. Those count as noted from here, so two rooms asking at once can't both send one. */
   async roomUse(room: string, month: string, ms: number, bytes: number, limits: FairUseLimits): Promise<{ over: FairUseLimit[]; ms: number; bytes: number }> {
     if (await this.accountDeleted() || !this.sql.exec("SELECT 1 FROM rooms WHERE id = ?", room).toArray().length) return { over: [], ms: 0, bytes: 0 };
     this.sql.exec("DELETE FROM room_use WHERE month < ? AND bytes = 0", month);
@@ -249,7 +249,7 @@ export class Directory extends DurableObject<MailEnv> {
     return { over, ...used };
   }
 
-  /** The note about `over` couldn't be sent, so a later report tries again. */
+  /** The note about `over` certainly wasn't sent, so a later report tries again. */
   async fairUseUnsent(over: FairUseLimit[]): Promise<void> {
     for (const l of over) this.sql.exec("DELETE FROM fair_use_notes WHERE over = ?", l);
   }

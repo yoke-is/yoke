@@ -52,7 +52,7 @@ describe("one person's rooms added up", () => {
     return d;
   };
 
-  it("notes each limit once a month, across rooms, and again the next month", async () => {
+  it("gives one note a month per limit, across rooms, and again the next month", async () => {
     const d = await directory("a", "b");
     expect(await d.roomUse("a", "2027-03", 600 * HOUR, 10, LIMITS)).toEqual({ over: [], ms: 600 * HOUR, bytes: 10 });
     expect(await d.roomUse("b", "2027-03", 400 * HOUR, 10, LIMITS)).toMatchObject({ over: [], ms: 1000 * HOUR });
@@ -95,15 +95,17 @@ describe("one person's rooms added up", () => {
 
 describe("a project in use", () => {
   /** What Resend was sent, and the status it answers with. */
-  const mail = { sent: [] as { to: string[]; subject: string; text: string }[], status: 200 };
+  const mail = { sent: [] as { to: string[]; subject: string; text: string }[], status: 200, lost: false };
   beforeEach(() => {
     mail.sent = [];
     mail.status = 200;
+    mail.lost = false;
     mockClerk();
     const before = vi.mocked(globalThis.fetch).getMockImplementation()!;
     vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
       if (String(input) !== "https://api.resend.com/emails") return before(input, init);
       mail.sent.push(JSON.parse(String(init?.body)));
+      if (mail.lost) throw new Error("the connection closed");
       return new Response("{}", { status: mail.status });
     });
   });
@@ -133,7 +135,7 @@ describe("a project in use", () => {
   it("tries again an hour later when the email is refused", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const p = await project();
-    mail.status = 500;
+    mail.status = 429;
     await wasAwake(p.stub, 1001 * HOUR);
     expect((await p.api(p.host, "GET", "/tasks")).status).toBe(200);
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(p.host.user));
@@ -145,6 +147,37 @@ describe("a project in use", () => {
     await wasAwake(p.stub, 1001 * HOUR);
     await p.api(p.host, "GET", "/tasks");
     await vi.waitFor(() => expect(mail.sent).toHaveLength(2));
+  });
+
+  it.each([["whose answer was lost", true, 200], ["answered with a server error", false, 500]])("doesn't send again a note %s, as it may have arrived", async (_, lost, status) => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const p = await project();
+    Object.assign(mail, { lost, status });
+    await wasAwake(p.stub, 1001 * HOUR);
+    expect((await p.api(p.host, "GET", "/tasks")).status).toBe(200);
+    await vi.waitFor(() => expect(warned).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 100));
+    Object.assign(mail, { lost: false, status: 200 });
+    await wasAwake(p.stub, 1002 * HOUR);
+    await p.api(p.host, "GET", "/tasks");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(mail.sent).toHaveLength(1);
+  });
+
+  it("sends one note a month per limit: hours, then storage, then neither again", async () => {
+    const p = await project();
+    await wasAwake(p.stub, 1001 * HOUR);
+    await p.api(p.host, "GET", "/tasks");
+    await vi.waitFor(() => expect(mail.sent).toHaveLength(1));
+    await runInDurableObject(env.DIRECTORY.get(env.DIRECTORY.idFromName(p.host.user)), (_: Directory, state) =>
+      void state.storage.sql.exec("INSERT INTO videos (room, id, bytes) VALUES ('r', 'v', 2000000000)"));
+    for (const hours of [1002, 1003]) {
+      await wasAwake(p.stub, hours * HOUR);
+      await p.api(p.host, "GET", "/tasks");
+      await vi.waitFor(() => expect(mail.sent).toHaveLength(2));
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    expect(mail.sent.map((m) => [m.text.includes("hours this month"), m.text.includes("GB. Fair use")])).toEqual([[true, false], [false, true]]);
   });
 
   it("counts a socket's messages, writes at most once in ten seconds and says nothing under the limits", async () => {
