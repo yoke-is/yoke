@@ -54,6 +54,9 @@ export const readyHelpOffers = (): (HelpOfferText & { open: HelpOfferAction })[]
 /** Just "@help", which Help answers itself. */
 export const isBareHelp = (text: string) => LEADING.test(text) && !text.replace(LEADING, "").trim();
 
+/** Whether a name's handle is "help", which `refuse_help` in src-tauri/src/preamble.rs refuses too. */
+export const namesHelp = (name: string) => /^[^a-z0-9]*help[^a-z0-9]*$/i.test(name);
+
 /** A turn Help answers: the greeting exchange, or a message to the Concierge that starts with "@help". */
 export const isHelpTurn = (t: Turn) => t.bot === "help" || (!t.bot && LEADING.test(t.text));
 
