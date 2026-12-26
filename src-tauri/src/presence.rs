@@ -1161,7 +1161,9 @@ fn feedback<'a>(
         }
         _ => (false, false, true),
     };
-    if quiet || !to_person || agents_delivery_error(events, e) {
+    let unconfirmed =
+        matches!(e, Event::Posted { file, .. } if crate::chat::is_unconfirmed_file(file));
+    if quiet || !to_person || unconfirmed || agents_delivery_error(events, e) {
         return None;
     }
     let host_request = |id: &str| {
@@ -1804,6 +1806,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             file: format!("{id}.md"),
             text: text.into(),
             by_concierge: false,
+            answers: None,
         };
         add(s, &e);
     }
@@ -1992,6 +1995,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
                 file: "p1.md".into(),
                 text: case.text,
                 by_concierge: true,
+                answers: None,
             };
             let copied = feedback("p", &[], &post, &Names::default()).is_some();
             assert_eq!(copied, case.notifies, "{}", case.name);
@@ -2030,6 +2034,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
                 file: "p1.md".into(),
                 text: case.text.clone(),
                 by_concierge: true,
+                answers: None,
             };
             let reply = Event::Reply {
                 id: "m1".into(),
@@ -2431,6 +2436,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             file: format!("agent-uncertain-{id}.md"),
             text: "<!-- yoke:urgent -->\nYoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.".into(),
             by_concierge: false,
+            answers: None,
         };
         add(s, &e);
     }
@@ -2818,6 +2824,14 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         }))
         .unwrap();
         add(&s, &note);
+        // Nor is its note that it couldn't confirm the lead got it.
+        let unsure = serde_json::from_value(serde_json::json!({
+            "type":"posted", "id":"u", "at": 2_000 + 11 * 60_000 + 2,
+            "file":"send-unconfirmed-i.md",
+            "text":"<!-- yoke:urgent -->\nYoke couldn't confirm that AP got this message."
+        }))
+        .unwrap();
+        add(&s, &unsure);
         let snap = tick(&s, 2_000 + 12 * 60_000, true);
         assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
         assert_eq!(sends(&s.plow).len(), copies);
@@ -3238,6 +3252,7 @@ mod hands_feedback_tests {
             file: "quiet.md".into(),
             text: "<!-- yoke:quiet -->\nAdded to your Hands list.".into(),
             by_concierge: false,
+            answers: None,
         };
         assert!(feedback("p", &[], &quiet, &Names::default()).is_none());
         let urgent = Event::Posted {
@@ -3246,8 +3261,25 @@ mod hands_feedback_tests {
             file: "urgent.md".into(),
             text: "<!-- yoke:needs-answer -->\nA decision cannot wait.".into(),
             by_concierge: false,
+            answers: None,
         };
         assert!(feedback("p", &[], &urgent, &Names::default()).is_some());
+    }
+
+    #[test]
+    fn a_note_that_a_message_may_not_have_arrived_stays_in_yoke_urgent_or_not() {
+        let note = crate::chat::unconfirmed_note("AD");
+        for text in [format!("<!-- yoke:urgent -->\n{note}"), note] {
+            let post = Event::Posted {
+                id: "n1".into(),
+                at: 1,
+                file: crate::chat::unconfirmed_file("m1"),
+                text,
+                by_concierge: false,
+                answers: None,
+            };
+            assert!(feedback("p", &[], &post, &Names::default()).is_none());
+        }
     }
 }
 

@@ -4047,8 +4047,8 @@ mod tests {
             _: Option<&str>,
             _: &crate::chat::Author,
             _: Option<String>,
-        ) -> Result<crate::chat::Event, String> {
-            Err("not sent here".into())
+        ) -> Result<crate::chat::Event, crate::room::Undelivered> {
+            Err(crate::room::Undelivered::NotSent("not sent here".into()))
         }
         fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
             Ok(Vec::new())
@@ -4153,8 +4153,8 @@ mod tests {
             _: Option<&str>,
             _: &crate::chat::Author,
             _: Option<String>,
-        ) -> Result<crate::chat::Event, String> {
-            Err("not sent here".into())
+        ) -> Result<crate::chat::Event, crate::room::Undelivered> {
+            Err(crate::room::Undelivered::NotSent("not sent here".into()))
         }
         fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
             self.0.store(true, Ordering::Relaxed);
@@ -4164,6 +4164,7 @@ mod tests {
                 file: "P0.md".into(),
                 text: "after the stop".into(),
                 by_concierge: false,
+                answers: None,
             }])
         }
         fn beads(&self) -> Result<serde_json::Value, String> {
@@ -4229,8 +4230,8 @@ mod tests {
             _: Option<&str>,
             _: &crate::chat::Author,
             _: Option<String>,
-        ) -> Result<crate::chat::Event, String> {
-            Err("not sent here".into())
+        ) -> Result<crate::chat::Event, crate::room::Undelivered> {
+            Err(crate::room::Undelivered::NotSent("not sent here".into()))
         }
         fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
             Ok(self.said.lock().unwrap().clone())

@@ -136,6 +136,9 @@ input, select { font: inherit; color: inherit; }
 .side.collapsed .side-head { justify-content: center; margin: 10px 0 6px; }
 .side.collapsed .projects li > :not(.proj) { display: none; }
 .side.collapsed .projects li > .proj { position: relative; display: flex; justify-content: center; padding: 6px 0; }
+/* The open project: a border that contrasts with its icon (white round the light theme's dark ones, near-black round
+   the dark theme's light ones), then a thin line of ink, so it also stands out from the sidebar. */
+.side.collapsed .proj[aria-current="true"] .mono { box-shadow: 0 0 0 2px var(--white), 0 0 0 3.5px var(--ink); }
 .side.collapsed .proj .rail-dot { display: block; position: absolute; top: 3px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 2px var(--side); }
 .side.collapsed .proj .rail-dot.mentioned { background: var(--mention); }
 .side.collapsed :is(.add, .account-row) { position: relative; justify-content: center; padding: 6px 0; gap: 0; }
@@ -533,8 +536,10 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .threads-row:hover { background: var(--side-hover); }
 .threads-row.current { background: var(--side-sel); font-weight: 600; }
 .threads-row .icon { flex: none; color: var(--muted); }
-/* In the one line the channels run in while sketching in a small window. */
-main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threads-row { width: auto; padding-block: 1px; }
+/* As wide as its words in the one line the channels run in, so they show beside it: in a small window
+   while sketching, and in the host's with the terminal open. */
+main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threads-row,
+.window:not(.compact-guest) > main.chat.narrow:has(> .term-drawer) .threads-row { width: auto; padding-block: 1px; }
 .compact-guest .threads-row { margin-bottom: 4px; }
 @media (pointer: coarse) { .compact-guest .threads-row { min-height: 44px; } }
 .threads-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
@@ -579,6 +584,10 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .channel-row-line ~ .channel-gone { flex: 1 1 100%; padding: 0 4px 2px 22px; }
 .channel-row-line ~ .channel-old { flex: 1 1 100%; padding: 0 4px 2px 22px; }
 .channel-people { flex: 0 0 auto; color: var(--faint); font-size: 11px; font-weight: 400; white-space: nowrap; }
+/* Beside a count there is less room: who the channel is for gives way first (the row's tooltip says it whole), then the name. */
+.channel-row:has(> :is(.channel-mentions, .channel-waiting)) > .channel-name { flex-basis: auto; }
+.channel-row:has(> :is(.channel-mentions, .channel-waiting)) > :is(.channel-people, .channel-agents) { flex-shrink: 1000; overflow: hidden; text-overflow: ellipsis; }
+.channel-row > :is(.channel-hash, .channel-mentions, .channel-waiting) { flex-shrink: 0; }
 .channel-pick { display: flex; align-items: center; gap: 6px; }
 .channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
 .channel-row-line { position: relative; flex: 1 1 100%; min-width: 0; display: flex; align-items: center; gap: 2px; }
@@ -589,6 +598,10 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .channel-row > .channel-name::after { content: attr(data-name); display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 .channel-settings { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); cursor: pointer; }
 .channel-settings:hover, .channel-settings[aria-expanded="true"] { background: rgb(var(--tint) / 0.1); color: var(--ink); }
+/* Shown while its row is pointed at or has keyboard focus, or its settings are open; always where nothing can hover. */
+@media (hover: hover) {
+  .channel-row-line:not(:hover, :has(:focus-visible)) > .channel-settings:not([aria-expanded="true"]) { opacity: 0; }
+}
 .channel-join { flex: none; padding: 1px 8px; border: 1px solid var(--amber); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: 600 11px/1.5 var(--text); cursor: pointer; }
 .channel-join:hover { background: var(--side-hover); }
 .channel-join:disabled, .channel-leave:disabled { opacity: 0.55; cursor: default; }
@@ -731,6 +744,11 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .msg .who span { color: var(--faint); font-size: 11.5px; }
 .msg p { margin: 0 0 6px; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg ul, .msg ol { margin: 0 0 6px; padding-left: 22px; font-size: 14px; line-height: 1.55; }
+/* A heading inside a message, a document or notes: larger than the 14 to 15 px words around it, and never the size of a page's title. */
+.md-heading { margin: 10px 0 4px; font: 650 15.5px/1.35 var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+h3.md-heading { font-size: 19px; }
+h4.md-heading { font-size: 17px; }
+.md-heading:first-child { margin-top: 0; }
 .msg li { margin: 0 0 2px; overflow-wrap: anywhere; }
 /* Quoted words: an amber bar down their side sets them apart from the person's own (DESIGN.md, No left-edge accent bars). */
 .md-quote { margin: 0 0 6px; padding: 1px 0 1px 10px; border-left: 3px solid var(--amber); color: var(--ink-2); }
@@ -1101,9 +1119,12 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 }
 /* The agent-to-agent chat log takes the right-hand column at its own, draggable width. */
 .window.side-open { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) auto; }
-/* A saved width can't squeeze the main view in a smaller window: it keeps VIEW_MIN (sidePanel.ts),
+/* A saved width can't cover the main view in a smaller window: VIEW_MIN of it shows (sidePanel.ts),
    or half the space beside the sidebar when that's too narrow for both. */
-.window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - 320px)); }
+.window > .side-panel, .window:not(.compact-guest) > .side-panel.thread-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - 64px)); }
+.window > .side-panel { z-index: 7; }
+/* A wide panel lies over the view's right side instead of squeezing it to a strip. */
+.window.side-open:not(.compact-guest) > main { min-width: min(320px, calc((100vw - var(--side-w, 232px)) / 2)); }
 /* A thread is laid over the chat where a task's details go (board.css), at the same width. */
 .window > .side-panel.thread-panel { position: absolute; top: var(--bar-h); right: 0; bottom: 0; z-index: 20; width: var(--side-panel-w, max(420px, 50vw)); max-width: calc(100vw - var(--side-w, 232px)); box-shadow: -8px 0 24px rgb(var(--shade) / 0.08); }
 .thread-panel::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: calc(100vw - var(--side-w, 232px) - 100%); background: rgb(var(--shade) / 0.10); pointer-events: none; }
@@ -1463,14 +1484,22 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-head { display: flex; align-items: center; gap: 10px; color: #f4f3ef; font-size: 13px; }
 .viewer-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .viewer-detail { flex: 1; color: #c9c6bd; white-space: nowrap; }
+.viewer-count { flex: none; color: #c9c6bd; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* At the window's sides, so they hold still while pictures of other sizes come and go. */
+.viewer-step { position: fixed; z-index: 1; top: calc(50vh - 20px); display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: #15140fd9; color: #f4f3ef; box-shadow: inset 0 0 0 1px #cfccc4; cursor: pointer; }
+.viewer-step:hover { background: #3a382f; }
+.viewer-step.previous { left: 14px; }
+.viewer-step.next { right: 14px; }
+.viewer-step[hidden], .image-dialog:has(> .viewer-annotation) > .viewer-step { display: none; }
 /* Outlined, so a black button has an edge on the dark backdrop. */
 .viewer-edit, .viewer-close, .viewer-annotation-actions .btn:not(.primary) { flex: none; box-shadow: inset 0 0 0 1px #cfccc4; }
 .image-dialog:has(> .viewer-actions) > img { max-height: calc(100vh - 168px); }
-.viewer-actions { display: flex; flex-wrap: nowrap; align-self: center; gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
-.viewer-action { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 4px; color: var(--ink); cursor: pointer; }
-.viewer-action:hover:not([aria-disabled="true"]) { background: var(--side-hover); }
-.viewer-action:focus-visible { outline-offset: -2px; }
-.viewer-action[aria-disabled="true"] { opacity: .5; cursor: default; }
+.viewer-actions { display: flex; flex-wrap: nowrap; align-self: center; }
+.viewer-actions, .viewer-zoom { gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
+.viewer-action, .viewer-zoom-step { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 4px; color: var(--ink); cursor: pointer; }
+.viewer-action:hover:not([aria-disabled="true"]), .viewer-zoom-step:hover:not([aria-disabled="true"]) { background: var(--side-hover); }
+.viewer-action:focus-visible, .viewer-zoom-step:focus-visible { outline-offset: -2px; }
+.viewer-action[aria-disabled="true"], .viewer-zoom-step[aria-disabled="true"] { opacity: .5; cursor: default; }
 .viewer-action[aria-expanded="true"] { background: var(--side-hover); }
 .image-dialog:has(> .viewer-share-options:not([hidden])) > img { min-height: 0; }
 .viewer-share-options:not([hidden]) { display: grid; }
@@ -1546,6 +1575,11 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 /* A project row's pill sits on its subtitle line, under the trash button. */
 .side .proj[data-shortcut]::after { right: 8px; bottom: 7px; }
 .side .add-proj[data-shortcut]::after { right: calc(100% + 6px); top: 50%; transform: translateY(-50%); }
+/* Folded, a pill is right of the rail, clear of its icon. Fixed, so the scrolling list can't cut it off, at its
+   control's height, which `levelPills` (src/components/sidebar.ts) keeps; half its width and half the rail move it out. */
+.side.collapsed [data-shortcut]::after { position: fixed; inset: auto; transform: translate(calc(50% + var(--side-w) / 2 + 4px), -50%); z-index: 20; }
+.side.collapsed [data-shortcut]:focus-visible::after { top: var(--pill-focus-visible-y); }
+.side.collapsed [data-shortcut]:hover::after { top: var(--pill-hover-y); }
 .app-bar [data-shortcut]::after, .sub-bar [data-shortcut]::after { left: 50%; top: calc(100% + 6px); transform: translateX(-50%); z-index: 20; }
 .view-toggle button:not([aria-pressed="true"]):hover { background: rgb(var(--tint) / 0.06); color: var(--ink); }
 .shortcut-sheet section { display: grid; gap: 6px; margin-top: 12px; }
@@ -1644,7 +1678,11 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 
 /* Shipped: a project's products as tiles, the open one's details in a side panel. */
 .window > main.shipped { display: flex; min-height: 0; overflow: hidden; }
-.shipped-list { flex: 1; min-width: 0; overflow: auto; padding: 20px 24px; }
+.shipped-list { flex: 1; min-width: min(320px, 50%); overflow: auto; padding: 20px 24px; }
+main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
+/* Beside a view of their own, these lie over its right side too: the view keeps its width and sticky
+   holds the panel at the right edge. */
+:is(main.shipped, .mem-plex) > .side-panel { position: sticky; right: 0; z-index: 7; }
 .shipped-note { color: var(--muted); }
 .shipped-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
 .shipped-tile { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); min-width: 0; }
