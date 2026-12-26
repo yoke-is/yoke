@@ -2750,8 +2750,11 @@ impl HostRoom {
             .any(|h| h.member == member && h.id == id)
         {
             let settled = self.settle_canvases(sous);
-            if let (true, Some(n)) = (settled.is_empty(), &self.on_canvas) {
-                n();
+            let mut waiting = self.room.asking.iter();
+            if waiting.any(|h| h.member == member && h.id == id) {
+                if let Some(n) = &self.on_canvas {
+                    n();
+                }
             }
             return settled;
         }
@@ -15630,6 +15633,26 @@ pub(crate) mod tests {
             let saved = HostRoom::load(d.path(), "P").unwrap().unwrap().room;
             assert!(saved.asking.is_empty() && saved.going.is_empty(), "{case}");
         }
+    }
+
+    #[test]
+    fn a_canvas_send_sent_again_wakes_the_window_though_another_is_settled() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = canvas_quit_sending(d.path(), &sous, true);
+        h.room.asking.push(Held {
+            id: "a2".into(),
+            ..h.room.asking[0].clone()
+        });
+        let wakes = std::sync::Arc::new(AtomicUsize::new(0));
+        let n = std::sync::Arc::clone(&wakes);
+        h.on_canvas = Some(std::sync::Arc::new(move || {
+            n.fetch_add(1, Ordering::Relaxed);
+        }));
+        let out = h.on_frame(ask(&h, 2, "a2", "b-1"), &sous, &sam());
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
     }
 
     #[test]
