@@ -397,6 +397,15 @@ impl KitchenBridge {
         b
     }
 
+    /// `open` for a tool that only reads: nothing it looks up is saved, and a config it can't read
+    /// is an error, left where it is.
+    pub(crate) fn open_read_only(store: Store) -> Result<Self> {
+        let config = store.load_config()?;
+        let b = Self::build(store, config, store::home().join(".yoke/ssh"), false);
+        b.resolve_tools();
+        Ok(b)
+    }
+
     /// Load config only; call `resolve_tools` next (e.g. on another thread).
     /// Until it finishes, calls needing a local tool wait for it.
     pub fn open_unresolved(store: Store) -> Self {

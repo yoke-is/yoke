@@ -12,18 +12,25 @@
 //! It goes to the Owner instead when that person is a Viewer, isn't let in, can't read the
 //! question's channel, or can't be told apart from someone else.
 //!
-//! Picks, labels, roles and channels are read as they are now, not as they were when a question
-//! was asked.
+//! Picks, labels, roles, channels and agents are read as they are now, not as they were when a
+//! question was asked.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::accountable::{self, MemberNames, PersonKey};
 use crate::arci_lists::Entry;
 use crate::beads::Bead;
+use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::channels::{message_of, private_of, View};
 use crate::chat::{Author, Event, Role};
-use crate::presence::{has_marker, NEEDS_ANSWER_MARKER};
+use crate::presence::{has_marker, NEEDS_ANSWER_MARKER, ROOM_MARKER};
 use crate::room::{Member, RoomRole};
+use crate::storage::Tasks;
+use crate::store::{Project, Store};
 
 const HOUR: u64 = 3_600_000;
 const DAY: u64 = 24 * HOUR;
@@ -37,6 +44,49 @@ pub struct Look<'a> {
     pub members: &'a [Member],
     pub member_names: &'a MemberNames,
     pub view: &'a View,
+    /// The agents a person can write to now (`writableAgents` in src/chat.ts).
+    pub reachable: &'a HashSet<String>,
+}
+
+/// What `count` needs that only this Mac's own tools know.
+pub struct Local {
+    pub beads: Vec<Bead>,
+    pub host: String,
+    /// None when the project's agents couldn't be read.
+    pub reachable: Option<HashSet<String>>,
+}
+
+/// Reads the project's tasks and agents without saving anything or leaving this Mac: a project on
+/// another Mac, or whose tasks aren't in a store in its own folder, is refused before any tool runs.
+pub fn read_local(store: Store, project: &Project) -> Result<Local> {
+    let refused = |why: &str| Err(BridgeError::Refused(why.into()));
+    if !project.is_local() {
+        return refused("that project runs on another Mac: run this there");
+    }
+    if store.storage(&project.id)?.tasks != Tasks::Beads {
+        return refused("that project's tasks aren't kept on this Mac, which this doesn't read");
+    }
+    if crate::beads::embedded_stores(Path::new(&project.folder)).is_none() {
+        return refused(
+            "that project's folder has no task store of its own (bd's embedded one), and this reads no other",
+        );
+    }
+    let bridge = KitchenBridge::open_read_only(store)?;
+    let beads = crate::beads::list(&bridge, project)?;
+    // Finding the swarm of a project that has none recorded would record it.
+    let reachable = (!project.kitchen.name.is_empty())
+        .then(|| bridge.status(project).ok())
+        .flatten()
+        .map(|s| {
+            (s.agents.into_iter().filter(|a| a.role != "sous"))
+                .map(|a| a.name)
+                .collect()
+        });
+    Ok(Local {
+        beads,
+        host: bridge.host_author().name,
+        reachable,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,9 +135,13 @@ pub struct Counts {
     pub unanswered: usize,
 }
 
-/// One question: the event that first asked it, and its words as a reviewer last left them.
+/// One question, as the chat draws it (`waitingAsks` in src/thread.ts).
 struct Question<'a> {
+    /// The message it stands at.
     at: usize,
+    /// A reviewer's edit drawn in its place.
+    edit: Option<usize>,
+    /// Its words, after that edit.
     text: &'a str,
 }
 
@@ -104,9 +158,11 @@ pub fn count(look: &Look, now: u64, days: u32) -> Counts {
     };
     let by_id: HashMap<&str, &Bead> = look.beads.iter().map(|b| (b.id.as_str(), b)).collect();
     let private = crate::chat::private_ids(look.events);
+    let recipients = recipients(look.events);
     for q in questions(look.events) {
         let e = &look.events[q.at];
-        if e.at() < since {
+        let (asked, answered) = q.waited(look.events, look.reachable, &recipients);
+        if asked < since {
             continue;
         }
         c.questions += 1;
@@ -140,7 +196,7 @@ pub fn count(look: &Look, now: u64, days: u32) -> Counts {
             None => split.owner += 1,
         }
         c.barred += usize::from(route.barred);
-        match answered_at(look.events, q.at).map(|at| at.saturating_sub(e.at())) {
+        match answered.map(|at| at.saturating_sub(asked)) {
             None => c.unanswered += 1,
             Some(w) => {
                 let slot = [HOUR, 4 * HOUR, DAY].iter().position(|most| w <= *most);
@@ -151,8 +207,8 @@ pub fn count(look: &Look, now: u64, days: u32) -> Counts {
     c
 }
 
-/// The marked questions agents asked, oldest first. A reviewer's later edit stands for the words
-/// it corrects, so the two are one question, and none when the edit no longer asks.
+/// The marked questions agents asked, oldest first. A reviewer's edit stands for the words it
+/// corrects, so the two are one question, and none when the edit no longer asks.
 fn questions(events: &[Event]) -> Vec<Question<'_>> {
     // Yoke's own notes are posts too, told from the lead's only since posts say who wrote them.
     let signed_from = (events.iter())
@@ -166,15 +222,9 @@ fn questions(events: &[Event]) -> Vec<Question<'_>> {
             )
         })
         .unwrap_or(events.len());
-    let deleted: HashSet<&str> = (events.iter())
-        .filter_map(|e| match e {
-            Event::Cancelled {
-                id, deleted: true, ..
-            } => Some(id.as_str()),
-            _ => None,
-        })
-        .collect();
-    let mut said: Vec<Question> = Vec::new();
+    let deleted = deleted(events);
+    // Each message with whether it was deleted. A file delivered again is drawn once, as the first.
+    let mut said: Vec<(Question, bool)> = Vec::new();
     let mut place: HashMap<String, usize> = HashMap::new();
     for (at, e) in events.iter().enumerate() {
         let (key, text) = match e {
@@ -184,15 +234,16 @@ fn questions(events: &[Event]) -> Vec<Question<'_>> {
                 text,
                 is_final: true,
                 ..
-            } if !deleted.contains(format!("{id}/{file}").as_str()) => {
-                (format!("reply-{id}-{file}"), text)
-            }
+            } => (format!("reply-{id}-{file}"), text),
             Event::Posted {
                 id,
+                file,
                 text,
                 by_concierge,
                 ..
-            } if *by_concierge || at < signed_from => (format!("posted-{id}"), text),
+            } if (*by_concierge || at < signed_from) && !is_pause_note(file) => {
+                (format!("posted-{id}"), text)
+            }
             Event::Bot { id, text, role, .. } if role == "bot" => (format!("bot-{id}-{at}"), text),
             // One with no file that answers something is Yoke's note about it.
             Event::AgentChat {
@@ -203,63 +254,239 @@ fn questions(events: &[Event]) -> Vec<Question<'_>> {
                 activity: None,
                 text,
                 ..
-            } if !from.person && (file.is_some() || reply_to.is_none()) => {
+            } if !from.person && from.name != YOKE && (file.is_some() || reply_to.is_none()) => {
                 (format!("agent-{id}"), text)
             }
             _ => continue,
         };
-        if message_of(e).is_some_and(|id| deleted.contains(id)) {
+        if place.contains_key(&key) {
             continue;
         }
-        let edited = crate::sparkle::superseded(e).and_then(|of| place.get(&of).copied());
-        let i = edited.unwrap_or(said.len());
-        match said.get_mut(i) {
-            Some(q) => q.text = text,
-            None => said.push(Question { at, text }),
-        }
-        place.insert(key, i);
+        let gone = message_of(e).is_some_and(|id| deleted.contains(id))
+            || matches!(e, Event::Reply { id, file, .. } if deleted.contains(format!("{id}/{file}").as_str()));
+        place.insert(key, said.len());
+        let edit = None;
+        said.push((Question { at, edit, text }, gone));
     }
-    said.retain(|q| has_marker(q.text, NEEDS_ANSWER_MARKER));
-    said
+    // An edit can be recorded ahead of the message it corrects, so each is placed once all are known.
+    let mut folded = HashSet::new();
+    for i in 0..said.len() {
+        let (at, text) = (said[i].0.at, said[i].0.text);
+        let of = crate::sparkle::superseded(&events[at]).and_then(|of| place.get(&of).copied());
+        let Some(of) = of.filter(|of| *of != i) else {
+            continue;
+        };
+        let (target, gone) = &mut said[of];
+        if *gone {
+            folded.insert(i);
+        } else if target.edit.is_none() && shown_before_review(target.text) {
+            (target.edit, target.text) = (Some(at), text);
+            folded.insert(i);
+        }
+    }
+    (said.into_iter().enumerate())
+        .filter(|(i, (q, gone))| !folded.contains(i) && !gone && asks(q.text))
+        .map(|(_, (q, _))| q)
+        .collect()
 }
 
-/// When the question at `at` stopped waiting, as the chat has it today: a person's next message (to
-/// that agent, for one asked in the agents' chat), or an agent's later word that it is settled.
-fn answered_at(events: &[Event], at: usize) -> Option<u64> {
-    let of = match &events[at] {
-        Event::AgentChat { from, .. } => Some(from.name.as_str()),
-        _ => None,
+/// The messages the chat no longer shows. One to several agents goes only once every send of it is
+/// deleted.
+fn deleted(events: &[Event]) -> HashSet<&str> {
+    let mut deleted: HashSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let sends = || {
+        events.iter().filter_map(|e| match e {
+            Event::Sent {
+                id,
+                group_id: Some(group),
+                ..
+            } => Some((id.as_str(), group.as_str())),
+            _ => None,
+        })
     };
-    let settled = format!(
-        "<!-- yoke:resolved msg-{} -->",
-        message_of(&events[at]).unwrap_or_default()
-    );
+    let shown: HashSet<&str> = (sends().filter(|(id, _)| !deleted.contains(id)))
+        .map(|(_, group)| group)
+        .collect();
+    for (id, _) in sends().filter(|(_, group)| shown.contains(group)) {
+        deleted.remove(id);
+    }
+    deleted
+}
+
+/// The name Yoke's own notes in the agents' chat go by.
+const YOKE: &str = "Yoke";
+
+/// Whether a post's file is Yoke's own note that it holds the agents' thread, by the name only Yoke
+/// gives one (`isPauseNote` in src/thread.ts).
+fn is_pause_note(file: &str) -> bool {
+    (file.strip_prefix("agent-thread-paused-"))
+        .and_then(|f| f.strip_suffix(".md"))
+        .is_some_and(|f| f.len() == 16 && f.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// Whether a reviewer's later edit takes the place of `text`: only of words shown before review.
+fn shown_before_review(text: &str) -> bool {
+    static SHOWN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A(?:\s|<!--\s*yoke:(?s:.*?)-->)*_Shown before review\._(?:\r?\n|\z)")
+            .expect("valid")
+    });
+    SHOWN.is_match(text)
+}
+
+/// Whether `text` asks a person something. The original kept under an edit made before the message
+/// was shown isn't part of it.
+fn asks(text: &str) -> bool {
+    static ORIGINAL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\n\n_Reviewer edit: [^\n]*_\n\n\*\*Original reply\*\*\n\n").expect("valid")
+    });
+    let words = ORIGINAL.find(text).map_or(text, |m| &text[..m.start()]);
+    has_marker(words, NEEDS_ANSWER_MARKER)
+}
+
+/// Whose word a message is, so that only the one who asked a question can mark it settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Voice<'a> {
+    /// The agent a message went to; none for the lead.
+    Agent(Option<&'a str>),
+    Bot(&'a str),
+    /// An agent's line to another in the agents' chat.
+    Line(&'a str, &'a str),
+}
+
+/// Which agent each message went to; none for the lead.
+type Recipients<'a> = HashMap<&'a str, Option<&'a str>>;
+
+fn recipients(events: &[Event]) -> Recipients<'_> {
+    let mut to = Recipients::new();
+    for e in events {
+        match e {
+            Event::Sent { id, cook, .. } => to.entry(id).or_insert(cook.as_deref()),
+            Event::AgentChat { id, to: peer, .. } => to.entry(id).or_insert(Some(&peer.name)),
+            _ => continue,
+        };
+    }
+    to
+}
+
+/// Who said `e`, when it is an agent's or a bot's final word, as `finalWordBy` in src/thread.ts
+/// decides: Yoke's notes, progress and room conversation are no one's.
+fn final_word_by<'a>(e: &'a Event, recipients: &Recipients<'a>) -> Option<Voice<'a>> {
+    let (voice, text) = match e {
+        Event::Reply {
+            id,
+            text,
+            is_final: true,
+            ..
+        } => (Voice::Agent(*recipients.get(id.as_str())?), text),
+        Event::Posted { file, text, .. } if !is_pause_note(file) => (Voice::Agent(None), text),
+        Event::Bot {
+            alias, role, text, ..
+        } if role == "bot" => (Voice::Bot(alias), text),
+        Event::AgentChat {
+            from,
+            to,
+            text,
+            file,
+            reply_to,
+            is_final: true,
+            activity: None,
+            ..
+        } if file.is_some() || (reply_to.is_none() && from.name != YOKE) => {
+            (Voice::Line(&from.name, &to.name), text)
+        }
+        _ => return None,
+    };
+    (!has_marker(text, ROOM_MARKER)).then_some(voice)
+}
+
+impl Question<'_> {
+    /// When it began to wait, and when it stopped: at a person's next message, or its own agent's
+    /// later word that it is settled, whichever came first. It begins at the reviewer's edit when
+    /// that is what made it a question, or asked it again after a person had answered.
+    fn waited(
+        &self,
+        events: &[Event],
+        reachable: &HashSet<String>,
+        recipients: &Recipients,
+    ) -> (u64, Option<u64>) {
+        let e = &events[self.at];
+        let last = self.edit.map_or(self.at, |edit| edit.max(self.at));
+        let answers = |later: &Event| answers(e, later, reachable);
+        let first = match e {
+            Event::Reply { text, .. } | Event::Posted { text, .. } => asks(text),
+            _ => true,
+        };
+        let asked = if first && !events[self.at..last].iter().any(answers) {
+            self.at
+        } else {
+            last
+        };
+
+        let marks: Vec<String> = [Some(self.at), self.edit]
+            .into_iter()
+            .flatten()
+            .filter_map(|i| message_of(&events[i]))
+            .map(|id| format!("<!-- yoke:resolved msg-{id} -->"))
+            .collect();
+        let asker = final_word_by(e, recipients);
+        let settles = |later: &Event| {
+            let (Event::Reply { text, .. }
+            | Event::Posted { text, .. }
+            | Event::Bot { text, .. }
+            | Event::AgentChat { text, .. }) = later
+            else {
+                return false;
+            };
+            (marks.iter()).any(|mark| text.contains(mark.as_str()) && has_marker(text, mark))
+                && asker.is_some()
+                && final_word_by(later, recipients) == asker
+        };
+        let ended = (events.iter().enumerate().skip(self.at + 1))
+            .find(|(i, later)| (*i > last && answers(later)) || settles(later))
+            .map(|(i, later)| (i, later.at()));
+        let asked_at = events[asked].at();
+        // A mark from before the edit that asked settles it from the start.
+        (
+            asked_at,
+            ended.map(|(i, at)| if i <= asked { asked_at } else { at }),
+        )
+    }
+}
+
+/// Whether `later` is a person's message that answers question `e`: any of theirs, or for one asked
+/// in the agents' chat, one to that agent. An agent they can no longer write to, one since retired,
+/// is answered by a message to no agent.
+fn answers(e: &Event, later: &Event, reachable: &HashSet<String>) -> bool {
     let person = |a: &Author| matches!(a.role, Role::Host | Role::Guest);
-    let answers = |e: &Event| match e {
+    let to = |cook: Option<&str>| match e {
+        Event::AgentChat { from, .. } => match cook {
+            Some(cook) => cook == from.name,
+            None => !reachable.contains(&from.name),
+        },
+        _ => true,
+    };
+    match later {
         Event::Sent {
             author,
             cook,
             unwatched: false,
             ..
-        } => person(author) && (of.is_none() || cook.as_deref() == of),
-        Event::Steered { author, cook, .. } => {
-            person(author) && of.is_none_or(|agent| cook == agent)
-        }
+        } => person(author) && to(cook.as_deref()),
+        Event::Steered { author, cook, .. } => person(author) && to(Some(cook)),
         // The lead's handoff to a Plow chat goes under the Owner's name.
         Event::Bot {
             id, role, author, ..
-        } => role == "me" && !id.starts_with("plow-outbox-") && person(author) && of.is_none(),
-        Event::AgentChat { from, to, .. } if from.person => of.is_none_or(|agent| to.name == agent),
-        Event::Reply {
-            text,
-            is_final: true,
-            ..
-        }
-        | Event::Posted { text, .. }
-        | Event::AgentChat { text, .. } => text.contains(&settled) && has_marker(text, &settled),
+        } => role == "me" && !id.starts_with("plow-outbox-") && person(author) && to(None),
+        Event::AgentChat { from, to: peer, .. } if from.person => to(Some(&peer.name)),
         _ => false,
-    };
-    events[at + 1..].iter().find(|e| answers(e)).map(Event::at)
+    }
 }
 
 impl<'a> Look<'a> {
@@ -286,7 +513,12 @@ impl<'a> Look<'a> {
                 self.member_names,
                 author,
             );
-            return self.checked(e, Rule::Default, &found.key);
+            // A pick for the whole project is found by its name when it has no id.
+            let who = match (found.from, self.chosen.get(accountable::PROJECT)) {
+                (accountable::Source::Project, Some(pick)) => self.key(pick.name(), pick.id()),
+                _ => found.key,
+            };
+            return self.checked(e, Rule::Default, &who);
         }
         let asked = match e {
             _ if accountable::names_a_bead(text) => None,
@@ -316,8 +548,12 @@ impl<'a> Look<'a> {
         }
     }
 
+    /// Who `name` is, a member only by their id: a name alone never says which member.
     fn key(&self, name: &str, id: Option<&str>) -> PersonKey {
-        accountable::person_key(self.host, self.members, self.member_names, name, id)
+        match accountable::person_key(self.host, self.members, self.member_names, name, id) {
+            PersonKey::Member(_) if id.is_none_or(str::is_empty) => PersonKey::Name(name.into()),
+            who => who,
+        }
     }
 
     /// The pick on `bead`, or on the nearest epic above it that has one.
@@ -413,7 +649,7 @@ impl Counts {
             "\nHow long each waited\n  up to 1 hour: {hour}\n  1 to 4 hours: {four}\n  4 to 24 hours: {day}\n  over 24 hours: {later}\n  not answered yet: {}\n",
             self.unanswered
         );
-        out += "\nPicks, labels, roles and channels are read as they are now.\n";
+        out += "\nPicks, labels, roles, channels and agents are read as they are now.\n";
         out
     }
 }
@@ -424,6 +660,7 @@ mod tests {
     use serde_json::{json, Value};
 
     const ASK: &str = "<!-- yoke:needs-answer -->\n";
+    const SHOWN: &str = "_Shown before review._\n\n";
     const NOW: u64 = 100 * DAY;
 
     fn member(id: &str, name: &str, role: RoomRole) -> Member {
@@ -442,6 +679,7 @@ mod tests {
         chosen: BTreeMap<String, Entry>,
         members: Vec<Member>,
         view: View,
+        reachable: HashSet<String>,
     }
 
     impl Case {
@@ -476,6 +714,7 @@ mod tests {
                     member("m9", "Vic", RoomRole::Viewer),
                 ],
                 view: crate::channels::view_from(&[], BTreeMap::new()),
+                reachable: HashSet::from(["finch".into()]),
             }
         }
 
@@ -493,6 +732,7 @@ mod tests {
                 members: &self.members,
                 member_names: &NONE,
                 view: &self.view,
+                reachable: &self.reachable,
             }
         }
 
@@ -590,14 +830,15 @@ mod tests {
         case.members.remove(0);
         assert_eq!(case.last(), owner);
 
-        // Two people called Priya, and a pick from before picks kept an id.
+        // A pick from before picks kept an id names no member, even when only one has the name.
         let mut case = Case::new(vec![asks("task-t1: which?")]);
         case.chosen
             .insert("p-r".into(), Entry::Name("Priya".into()));
-        assert_eq!(case.last(), (Rule::Picked, "m7", false));
+        assert_eq!(case.last(), owner);
+        case.chosen.insert("p-r".into(), Entry::Name("Dana".into()));
+        assert_eq!(case.last(), (Rule::Picked, "owner", false));
         case.members
             .push(member("m10", "Priya", RoomRole::Collaborator));
-        assert_eq!(case.last(), owner);
         case.chosen.insert(
             "p-r".into(),
             Entry::Person {
@@ -606,6 +847,19 @@ mod tests {
             },
         );
         assert_eq!(case.last(), (Rule::Picked, "m10", false));
+
+        // The same for the whole project's pick, which a task no one made falls back to.
+        let mut case = Case::new(vec![asks("task-t5: which?")]);
+        case.beads
+            .push(serde_json::from_value(json!({"id": "p-t5"})).unwrap());
+        let project = |pick| (accountable::PROJECT.to_string(), pick);
+        case.chosen.extend([project(Entry::Person {
+            id: "m7".into(),
+            name: "Priya".into(),
+        })]);
+        assert_eq!(case.last(), (Rule::Default, "m7", false));
+        case.chosen.extend([project(Entry::Name("Priya".into()))]);
+        assert_eq!(case.last(), (Rule::Default, "owner", true));
     }
 
     #[test]
@@ -649,7 +903,7 @@ mod tests {
             );
             Case::new(vec![
                 sent("a", NOW - DAY, "host", "Dana"),
-                reply("a", "1.md", NOW - DAY + 1, &format!("{ASK}Which?")),
+                reply("a", "1.md", NOW - DAY + 1, &format!("{ASK}{SHOWN}Which?")),
                 reply("a", "review-1.md", NOW - DAY + 2, &text),
             ])
             .count()
@@ -661,6 +915,310 @@ mod tests {
 
         let deleted = json!({"type": "cancelled", "id": "q", "at": NOW, "deleted": true});
         assert_eq!(of(vec![asks("Which?"), deleted]), (0, 0));
+
+        // The same file delivered again, and Yoke's note that it holds the agents' thread.
+        assert_eq!(of(vec![asks("Which?"), asks("Which?")]), (1, 0));
+        let paused = |file: &str| json!({"type": "posted", "id": "y", "at": NOW - DAY, "file": file, "text": format!("{ASK}Agents paused.")});
+        assert_eq!(
+            of(vec![paused("agent-thread-paused-0a1b2c3d4e5f6071.md")]),
+            (0, 0)
+        );
+        assert_eq!(of(vec![paused("agent-thread-paused-question.md")]), (1, 1));
+        // An edit made before the message was shown keeps the original's words under its own.
+        let kept = |edit: &str, original: &str| {
+            posted("k", NOW - DAY, &format!("{edit}Done.\n\n_Reviewer edit: shorter_\n\n**Original reply**\n\n{original}Which?"))
+        };
+        assert_eq!(of(vec![kept("", ASK)]), (0, 0));
+        assert_eq!(of(vec![kept(ASK, "")]), (1, 0));
+    }
+
+    /// How many whole hours each question waited, or none while it still does.
+    fn hours(events: Vec<Value>, reachable: &[&str]) -> Vec<Option<u64>> {
+        let events: Vec<Event> = (events.into_iter())
+            .map(|e| serde_json::from_value(e).unwrap())
+            .collect();
+        let reachable = reachable.iter().map(|a| a.to_string()).collect();
+        let to = recipients(&events);
+        let all = questions(&events);
+        all.iter()
+            .map(|q| {
+                let (asked, ended) = q.waited(&events, &reachable, &to);
+                ended.map(|at| (at - asked) / HOUR)
+            })
+            .collect()
+    }
+    /// `events`, an hour apart in their order.
+    fn hourly(events: Vec<Value>) -> Vec<Value> {
+        let mut events = events;
+        for (i, e) in events.iter_mut().enumerate() {
+            e["at"] = json!(NOW - DAY + i as u64 * HOUR);
+        }
+        events
+    }
+    fn resolved(id: &str) -> String {
+        format!("<!-- yoke:resolved msg-{id} -->\nSorted it myself.")
+    }
+
+    #[test]
+    fn a_reviewers_edit_that_asks_is_when_the_question_began() {
+        let hours = |events| hours(hourly(events), &[]);
+        let shown = |text: &str| posted("t", 0, &format!("{SHOWN}{text}"));
+        let asking = || {
+            let text = format!(
+                "{ASK}_Reviewer edit: asks first_\n\nProd or staging?\n\nReply check for msg-t."
+            );
+            posted("e", 0, &text)
+        };
+        let plain = || posted("n", 0, "Merged it.");
+        let person = || sent("s", 0, "host", "Dana");
+        let done = |id: &str| posted("r", 0, &resolved(id));
+
+        // The edit made it a question, so what came before it answers nothing.
+        assert_eq!(
+            hours(vec![shown("Deploying."), plain(), asking(), person()]),
+            [Some(1)]
+        );
+        assert_eq!(hours(vec![shown("Deploying."), person(), asking()]), [None]);
+        // One that only rewords a question leaves it waiting since it was first asked.
+        let asked = || posted("t", 0, &format!("{ASK}{SHOWN}Which?"));
+        assert_eq!(hours(vec![asked(), plain(), asking(), person()]), [Some(3)]);
+        // Asked again after an answer, it waits from then.
+        assert_eq!(
+            hours(vec![asked(), person(), plain(), asking(), person()]),
+            [Some(1)]
+        );
+        // A mark may name either one, or come before the edit.
+        for id in ["t", "e"] {
+            assert_eq!(
+                hours(vec![shown("Deploying."), asking(), done(id)]),
+                [Some(1)]
+            );
+        }
+        assert_eq!(
+            hours(vec![shown("Deploying."), done("t"), asking()]),
+            [Some(0)]
+        );
+        // Recorded ahead of the message it corrects, it is still that message's.
+        assert_eq!(
+            hours(vec![asking(), plain(), shown("Deploying."), person()]),
+            [Some(1)]
+        );
+        // Only words shown before review are replaced: this is two questions.
+        let unmarked = posted("t", 0, &format!("{ASK}Which?"));
+        assert_eq!(hours(vec![unmarked, asking()]), [None, None]);
+    }
+
+    #[test]
+    fn only_the_one_who_asked_settles_a_question() {
+        let hours = |events| hours(hourly(events), &["finch"]);
+        let ask = format!("{ASK}Which account?");
+        let to_app = || {
+            let mut e = sent("c", 0, "host", "Dana");
+            e["cook"] = json!("app");
+            e
+        };
+        let to_lead = |id: &str| sent(id, 0, "host", "Dana");
+        let says = |id: &str, text: &str| reply(id, "1.md", 0, text);
+
+        // Another agent's mark doesn't answer for the one that asked; its own does.
+        assert_eq!(
+            hours(vec![
+                to_app(),
+                to_lead("m"),
+                says("c", &ask),
+                says("m", &resolved("c"))
+            ]),
+            [None]
+        );
+        assert_eq!(
+            hours(vec![
+                to_lead("m"),
+                to_lead("n"),
+                says("m", &ask),
+                says("n", &resolved("m"))
+            ]),
+            [Some(1)]
+        );
+        // The lead's posts and its answers are one voice, and not an agent's.
+        let post = |text: &str| posted("o", 0, text);
+        assert_eq!(
+            hours(vec![to_lead("m"), says("m", &ask), post(&resolved("m"))]),
+            [Some(1)]
+        );
+        assert_eq!(
+            hours(vec![to_app(), says("c", &ask), post(&resolved("c"))]),
+            [None]
+        );
+        // Not in room conversation, nor quoted in code.
+        let room = format!("<!-- yoke:room-conversation -->\n{}", resolved("m"));
+        assert_eq!(
+            hours(vec![to_lead("m"), says("m", &ask), post(&room)]),
+            [None]
+        );
+        assert_eq!(
+            hours(vec![
+                to_lead("m"),
+                says("m", &ask),
+                post("`<!-- yoke:resolved msg-m -->`")
+            ]),
+            [None]
+        );
+
+        // A bot marks its own.
+        let bot = |id: &str, alias: &str, text: &str| json!({"type": "bot", "id": id, "at": 0, "alias": alias, "role": "bot", "from": alias, "text": text});
+        assert_eq!(
+            hours(vec![
+                bot("b1", "grok", &ask),
+                bot("b2", "grok", &resolved("b1"))
+            ]),
+            [Some(1)]
+        );
+        assert_eq!(
+            hours(vec![
+                bot("b1", "grok", &ask),
+                bot("b2", "ops", &resolved("b1"))
+            ]),
+            [None]
+        );
+
+        // In the agents' chat, the same agent to the same one, in a final line.
+        let line = |id: &str, from: &str, to: &str, last: bool, text: &str| json!({"type": "agent_chat", "id": id, "at": 0, "from": {"name": from, "project": "p"}, "to": {"name": to, "project": "p"}, "text": text, "is_final": last});
+        let settled_by = |from: &str, to: &str, last: bool| {
+            hours(vec![
+                line("a1", "finch", "you", true, &ask),
+                line("a2", from, to, last, &resolved("a1")),
+            ])
+        };
+        assert_eq!(settled_by("finch", "you", true), [Some(1)]);
+        assert_eq!(settled_by("finch", "AP", true), [None]);
+        assert_eq!(settled_by("wren", "you", true), [None]);
+        assert_eq!(settled_by("finch", "you", false), [None]);
+    }
+
+    #[test]
+    fn a_retired_agents_question_is_answered_by_a_message_to_no_agent() {
+        let ask = json!({"type": "agent_chat", "id": "g", "at": 0, "from": {"name": "finch", "project": "p"}, "to": {"name": "AP", "project": "p"}, "text": format!("{ASK}Which?"), "is_final": true});
+        let to_lead = sent("s", 0, "host", "Dana");
+        let mut to_wren = to_lead.clone();
+        to_wren["cook"] = json!("wren");
+        let bot = json!({"type": "bot", "id": "b", "at": 0, "alias": "ops", "role": "me", "from": "me", "text": "hi"});
+        let after = |answer: &Value, reachable: &[&str]| {
+            hours(hourly(vec![ask.clone(), answer.clone()]), reachable)
+        };
+        assert_eq!(after(&to_lead, &["finch"]), [None]);
+        assert_eq!(after(&to_lead, &["wren"]), [Some(1)]);
+        assert_eq!(after(&bot, &["wren"]), [Some(1)]);
+        assert_eq!(after(&to_wren, &["wren"]), [None]);
+    }
+
+    /// A Mac's saved projects and settings, with a stand-in `bd` and `kitchen` that note each run.
+    struct Mac {
+        dir: tempfile::TempDir,
+        project: Project,
+    }
+
+    impl Mac {
+        fn new(host: &str, tasks: Tasks) -> Mac {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let folder = dir.path().join("proj");
+            let noms = folder.join(".beads/embeddeddolt/p/.dolt/noms");
+            std::fs::create_dir_all(&noms).unwrap();
+            std::fs::write(noms.join("manifest"), "root").unwrap();
+            std::fs::write(
+                folder.join(".beads/metadata.json"),
+                r#"{"dolt_mode":"embedded"}"#,
+            )
+            .unwrap();
+            let ran = dir.path().join("ran");
+            let tool = |name: &str, says: &str| {
+                let path = dir.path().join(name);
+                let script = format!(
+                    "#!/bin/sh\necho {name} >> '{}'\necho '{says}'\n",
+                    ran.display()
+                );
+                std::fs::write(&path, script).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                path
+            };
+            let store = Store::new(dir.path().join("support"));
+            let kitchen = crate::store::KitchenRef {
+                host: host.into(),
+                name: "chef".into(),
+            };
+            let plan = crate::storage::Plan {
+                tasks,
+                ..Default::default()
+            };
+            let project = store
+                .add_with_storage("p1".into(), "p", folder.to_str().unwrap(), kitchen, plan)
+                .unwrap();
+            // No user name yet, which the app looks up and saves.
+            let config = json!({"tools": {
+                "bd": tool("bd", r#"[{"id":"p-t1"}]"#),
+                "kitchen": tool("kitchen", r#"{"agents":[{"name":"sous","role":"sous"},{"name":"finch","role":"cook"}]}"#),
+                "plow": tool("plow", ""),
+                "ssh": tool("ssh", ""),
+            }});
+            std::fs::write(store.dir().join("config.json"), config.to_string()).unwrap();
+            Mac { dir, project }
+        }
+
+        fn read(&self) -> Result<Local> {
+            read_local(Store::new(self.dir.path().join("support")), &self.project)
+        }
+
+        fn ran(&self) -> String {
+            std::fs::read_to_string(self.dir.path().join("ran")).unwrap_or_default()
+        }
+
+        /// Every file Yoke keeps, with its bytes.
+        fn kept(&self) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+            (std::fs::read_dir(self.dir.path().join("support")).unwrap())
+                .map(|f| f.unwrap().path())
+                .map(|f| (f.clone(), std::fs::read(&f).unwrap()))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn reading_a_project_here_saves_nothing() {
+        let mac = Mac::new("local", Tasks::Beads);
+        let before = mac.kept();
+        let local = mac.read().unwrap();
+        assert_eq!(local.beads[0].id, "p-t1");
+        assert_eq!(local.reachable, Some(HashSet::from(["finch".to_string()])));
+        assert_eq!(mac.ran(), "bd\nkitchen\n");
+        assert!(mac.kept() == before);
+
+        // Settings it can't read are left where they are.
+        std::fs::write(mac.dir.path().join("support/config.json"), "{").unwrap();
+        let before = mac.kept();
+        assert!(mac.read().is_err());
+        assert!(mac.kept() == before);
+    }
+
+    #[test]
+    fn a_project_or_tracker_elsewhere_is_refused_before_anything_runs() {
+        let refused = |mac: &Mac, why: &str| {
+            let said = mac.read().err().expect("refused").to_string();
+            assert!(said.contains(why), "{said}");
+            assert_eq!(mac.ran(), "");
+        };
+        refused(&Mac::new("box", Tasks::Beads), "runs on another Mac");
+        refused(
+            &Mac::new("local", Tasks::Linear),
+            "tasks aren't kept on this Mac",
+        );
+        refused(
+            &Mac::new("local", Tasks::Postgres),
+            "tasks aren't kept on this Mac",
+        );
+        // bd itself can keep its store on a server.
+        let served = Mac::new("local", Tasks::Beads);
+        let metadata = served.dir.path().join("proj/.beads/metadata.json");
+        std::fs::write(metadata, r#"{"dolt_mode":"server"}"#).unwrap();
+        refused(&served, "no task store of its own");
     }
 
     #[test]
@@ -733,7 +1291,7 @@ How long each waited
   over 24 hours: 0
   not answered yet: 4
 
-Picks, labels, roles and channels are read as they are now.
+Picks, labels, roles, channels and agents are read as they are now.
 "
         );
         let share = |other, questions| {

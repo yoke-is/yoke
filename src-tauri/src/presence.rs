@@ -992,7 +992,7 @@ fn host_response(e: &Event) -> Option<u64> {
     }
 }
 /// A reply holding this says the message it answers was room conversation, not for the agent.
-const ROOM_MARKER: &str = "<!-- yoke:room-conversation -->";
+pub(crate) const ROOM_MARKER: &str = "<!-- yoke:room-conversation -->";
 /// A message holding this asks the person something, wherever it stands, as `needsAnswer` in
 /// src/thread.ts decides.
 pub(crate) const NEEDS_ANSWER_MARKER: &str = "<!-- yoke:needs-answer -->";

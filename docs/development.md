@@ -92,7 +92,8 @@ folder for a look.
 
 `target/debug/yoke-questions --project NAME [--days N]` counts, for a shared project you own, the questions
 agents asked in its chat (the last 30 days by default), whom each would go to if it went to one person, and
-how long each waited. It changes nothing, sends nothing to anyone and prints counts only.
+how long each waited. It changes nothing, sends nothing to anyone and prints counts only. It refuses a project
+that runs on another Mac, or whose tasks aren't in bd's embedded store in the project's own folder.
 
 ## Changelog
 
