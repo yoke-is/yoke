@@ -182,9 +182,9 @@ impl Config {
     }
 }
 
-/// Whether `cfg` is the sign-in this build was compiled with: Yoke's own.
-fn yokes_own(cfg: &Config) -> bool {
-    built_in().is_some_and(|b| same_issuer(&b.issuer, &cfg.issuer) && b.client_id == cfg.client_id)
+/// Whether `cfg` is the sign-in this build was compiled with (`built`): Yoke's own.
+fn yokes_own(cfg: &Config, built: Option<Config>) -> bool {
+    built.is_some_and(|b| same_issuer(&b.issuer, &cfg.issuer) && b.client_id == cfg.client_id)
 }
 
 /// An address as its scheme, host and port only, the port only when it isn't the scheme's
@@ -245,7 +245,7 @@ fn server_name(s: &str) -> String {
 impl Servers {
     /// What `cfg`'s sign-in covers when this app is pointed at `relay` (`relay::base`).
     pub(crate) fn for_config(cfg: &Config, relay: &str) -> Servers {
-        Servers::of(yokes_own(cfg), Some(relay))
+        Servers::of(yokes_own(cfg, built_in()), Some(relay))
     }
 
     pub(crate) fn of(own: bool, relay: Option<&str>) -> Servers {
@@ -387,6 +387,9 @@ pub struct Auth {
     relay: Option<String>,
     /// Whether this is the sign-in the build was made with (`yokes_own`).
     own: bool,
+    /// The fingerprint of a saved token taken on `own` alone that Clerk refused: left saved, as it
+    /// may be another sign-in's, and not sent again until the next launch.
+    refused: Option<String>,
     /// The servers this sign-in's tokens may go to.
     servers: Servers,
     /// The time now; a test moves it.
@@ -397,6 +400,11 @@ pub struct Auth {
 
 impl Auth {
     pub fn new(cfg: Config, vault: Box<dyn Vault>) -> Auth {
+        Auth::built_with(cfg, vault, built_in())
+    }
+
+    /// `new`, in a build compiled with the sign-in `built`.
+    fn built_with(cfg: Config, vault: Box<dyn Vault>, built: Option<Config>) -> Auth {
         let http = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(15))
             .redirects(0)
@@ -408,7 +416,8 @@ impl Auth {
             person: None,
             // Tests never reach the real relay; one that wants a relay sets its own.
             relay: (!cfg!(test)).then(crate::relay::base),
-            own: yokes_own(&cfg),
+            own: yokes_own(&cfg, built),
+            refused: None,
             // Tests decide servers from Yoke's own relay, whatever YOKE_RELAY the shell sets.
             servers: Servers::for_config(
                 &cfg,
@@ -510,6 +519,11 @@ impl Auth {
     /// what every version before labels saved, which would otherwise sign the person out on an
     /// update. Any other is left saved and unused, so nothing of it goes to a sign-in it isn't for.
     fn saved(&self) -> Result<Option<String>, AuthError> {
+        Ok(self.saved_and_named()?.map(|(rt, _)| rt))
+    }
+
+    /// `saved`, and whether its label or the token itself names this sign-in.
+    fn saved_and_named(&self) -> Result<Option<(String, bool)>, AuthError> {
         let Some(rt) = self.vault.get().map_err(AuthError::Failed)? else {
             return Ok(None);
         };
@@ -518,8 +532,9 @@ impl Auth {
         let label = (self.vault.label().map_err(AuthError::Failed)?)
             .and_then(|l| serde_json::from_str::<Bound>(&l).ok());
         let labelled = |b: &Bound| issued_here(&b.issuer) && this_client(&b.client_id);
-        let mine = match &label {
-            Some(b) if b.token == fingerprint(&rt) => labelled(b),
+        let print = fingerprint(&rt);
+        let (mine, named) = match &label {
+            Some(b) if b.token == print => (labelled(b), true),
             // No label, or one for a token an older version has replaced since.
             _ => {
                 let c = claims(&rt).unwrap_or_default();
@@ -528,13 +543,17 @@ impl Auth {
                     .and_then(|v| v.as_str())
                     .map(this_client);
                 match (issuer, client) {
-                    (Some(false), _) | (_, Some(false)) => false,
-                    (Some(true), Some(true)) => true,
-                    _ => self.own && label.as_ref().is_none_or(labelled),
+                    (Some(false), _) | (_, Some(false)) => (false, true),
+                    (Some(true), Some(true)) => (true, true),
+                    _ => {
+                        let free = label.as_ref().is_none_or(labelled);
+                        let tried = self.refused.as_ref() == Some(&print);
+                        (self.own && free && !tried, false)
+                    }
                 }
             }
         };
-        Ok(mine.then_some(rt))
+        Ok(mine.then_some((rt, named)))
     }
 
     /// A current access token, refreshed when it is within five minutes of expiring. Only for
@@ -545,7 +564,7 @@ impl Auth {
                 return Ok(a.token.clone());
             }
         }
-        let refresh = self.saved()?.ok_or(AuthError::SignedOut)?;
+        let (refresh, named) = self.saved_and_named()?.ok_or(AuthError::SignedOut)?;
         let form = [
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh.as_str()),
@@ -556,7 +575,11 @@ impl Auth {
             Err(AuthError::Refused(e)) if e == "invalid_grant" => {
                 // Clerk ended the session, so it is gone here too. A saved sign-in the Keychain
                 // keeps is refused the same way at the next launch.
-                let _ = self.forget();
+                if named {
+                    let _ = self.forget();
+                } else {
+                    self.refused = Some(fingerprint(&refresh));
+                }
                 self.access = None;
                 self.person = None;
                 Err(AuthError::SignedOut)
@@ -2462,9 +2485,42 @@ pub(crate) mod tests {
 
     /// `cfg`'s sign-in as the one this build was made with, over `vault`.
     fn yokes(cfg: &Config, vault: &Mem) -> Auth {
-        let mut auth = Auth::new(cfg.clone(), Box::new(vault.clone()));
-        auth.own = true;
-        auth
+        Auth::built_with(cfg.clone(), Box::new(vault.clone()), Some(cfg.clone()))
+    }
+
+    #[test]
+    fn a_build_made_with_another_sign_in_takes_no_token_that_names_none() {
+        let (cfg, seen) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let other_client = Config {
+            client_id: "client_other".into(),
+            ..cfg.clone()
+        };
+        for built in [None, Some(other_client)] {
+            let mut auth = Auth::built_with(cfg.clone(), Box::new(vault.clone()), built);
+            assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        }
+        assert!(seen.lock().unwrap().is_empty(), "sends nothing");
+        assert_eq!(vault.get().unwrap().as_deref(), Some("rt-1"));
+    }
+
+    #[test]
+    fn a_refused_sign_in_that_names_none_stays_saved_and_is_asked_about_once() {
+        let (cfg, seen) = fake_clerk(|_, _| (400, r#"{"error":"invalid_grant"}"#.into()));
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = yokes(&cfg, &vault);
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(auth.local_user(), Ok(LocalUser::SignedOut));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(vault.get().unwrap().as_deref(), Some("rt-1"), "kept");
+
+        // One this sign-in saved itself is gone once Clerk ends its session.
+        signed_in(&vault, &cfg, "rt-2");
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(vault.get().unwrap(), None);
     }
 
     #[test]
