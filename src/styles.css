@@ -866,7 +866,7 @@ main.chat.narrow .msg.spoken .who-tools .reaction-picker { right: -8px; }
   /* Beside the time, which is short, so a long name keeps its row. A thread's panel has its own
      width, so it does this at any. */
   :is(main.chat.narrow, .thread-panel) .msg.spoken .who-tools { position: absolute; top: 15px; right: 0; padding: 0; }
-  :is(main.chat.narrow, .thread-panel) .msg.spoken > .who > .who-at { max-width: calc(100% - 156px); }
+  :is(main.chat.narrow, .thread-panel) .msg.spoken > .who > .who-at { max-width: calc(100% - 130px); }
 }
 /* Just under the 52px toolbar; text only, so clicks pass through to what it covers. Above the
    expanded sketch (60) and the drag popovers (61), so what those do still shows; below the
