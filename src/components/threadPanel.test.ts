@@ -227,6 +227,51 @@ describe("the thread panel", () => {
     expect(sends().map((s) => (s as { cook?: string }).cook)).toEqual(["birch"]);
   });
 
+  it("sends a reply that mentions another Owner's agent where it goes without the name, and none that starts with it", async () => {
+    const view = { channels: [{ id: "general", name: "General", at: 0 }, { id: "bugs", name: "Bugs", at: 1, agents: ["hazel", "birch"] }], placed: { c: "bugs" } };
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => cmd === "channels_list" ? view : usual(cmd, a));
+    const { chat, to } = await start();
+    await flush();
+    call.mockImplementation(usual);
+    const { ownerAgentsFrom } = await import("../chat");
+    const { choose } = await import("./channelsPanel");
+    ownerAgentsFrom(() => [{ handle: "finch", project: "", label: "finch (Dana Ruiz's agent)", owned: { member: "m-dana", owner: "Dana Ruiz", name: "finch", runtime: "codex" } }] as never);
+    app.state.status.set("p", { agents: ["birch", "hazel"].map((name) => ({ name, role: "eng", state: "idle", backend: "claude" })) });
+    const now = Date.now();
+    const own = (name: string) => ({ cook: name, label: name });
+    // Hazel's question is the newest thing in the project, so a message in the channel would answer it.
+    const elsewhere = [sent("h", now - 7000, "Fix it", own("hazel")), answer("h", now - 5000, "Which branch?")];
+    const both = ["birch", "hazel"].map((name) => sent(name === "birch" ? "a" : "a2", now - 9000, "@birch @hazel Which logo?", { ...own(name), group_id: "g" }));
+    const goes = async (root: string, words: string, thread: object[]) => {
+      call.mockClear();
+      chat.threads.set("p", [...thread, ...elsewhere] as never);
+      await to(null);
+      await to(root);
+      write(words);
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+      expect(call.mock.calls.filter(([cmd]) => cmd === "owner_agent_ask"), words).toEqual([]);
+      return sends().map((x) => [(x as { cook?: string }).cook ?? null, decodeReply(x.context)?.source]);
+    };
+    for (const [name, root, thread, cook, source] of [
+      ["the Concierge", "a", [sent("a", now - 9000, "Which logo?"), answer("a", now - 8000, "This one.")], null, "reply|a|a.md"],
+      ["an agent that has answered", "a", [sent("a", now - 9000, "Which logo?", own("birch")), answer("a", now - 8000, "This one.")], "birch", "reply|a|a.md"],
+      ["an agent that hasn't", "a", [sent("a", now - 9000, "Which logo?", own("birch"))], "birch", "message|a"],
+      ["several agents", "a", both, null, "message|a"],
+      ["a channel for chosen agents", "c", [sent("c", now - 9000, "Which logo?", own("birch")), answer("c", now - 8000, "This one.")], "birch", "reply|c|c.md"],
+    ] as const) {
+      choose("p", root === "c" ? "bugs" : "general");
+      expect(await goes(root, "That matches what we found.", [...thread]), name).toEqual([[cook, source]]);
+      expect(await goes(root, "That matches what @finch found.", [...thread]), name).toEqual([[cook, source]]);
+      expect(await goes(root, "@finch check the page", [...thread]), name).toEqual([]);
+      expect(document.querySelector(".thread-panel")!.textContent, name).toContain(root === "c" ? "this channel holds only some of the project's own agents" : "@finch can't be asked in a thread. Write to it in the channel instead.");
+    }
+    choose("p", "general");
+    ownerAgentsFrom(() => []);
+    app.state.status.clear();
+  });
+
   it("lists a thread by the post that asks in it, with who posted it and that it waits", async () => {
     await start();
     const { replaceThread } = await import("../chat");

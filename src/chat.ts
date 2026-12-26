@@ -409,12 +409,13 @@ export function ownerAgentsFrom(f: (p: Project) => readonly OwnerAgentMention[])
 }
 
 /** The Owner's own agent a message goes to, alone: the one it starts by naming or, from the host,
- *  the only one it @-mentions anywhere. Beside another agent's name it is only spoken of. */
-function ownerAgentFor(p: Project, recipientText: string): OwnerAgentMention | undefined {
+ *  the only one it @-mentions anywhere. Beside another agent's name, or further on in a message
+ *  written `inThread`, it is only spoken of. */
+function ownerAgentFor(p: Project, recipientText: string, inThread: boolean): OwnerAgentMention | undefined {
   const owned = new Map(ownerAgents(p).map((m) => [mentionKey(m.handle), m]));
   if (!owned.size) return undefined;
   const lead = owned.get(mentionKey(leadingMention(recipientText)?.[1] ?? ""));
-  if (lead || isGuestIn(p.id)) return lead;
+  if (lead || inThread || isGuestIn(p.id)) return lead;
   const others = new Set([...recipientMentions(p, ownProjects(), projectCooks).map((m) => m.handle), ...agentGroups(p), ...Object.keys(chat.bots.aliases), "help"].map(mentionKey));
   const named = authoredMentions(recipientText, (k) => owned.has(k) || others.has(k));
   if (named.some((k) => others.has(k))) return undefined;
@@ -426,10 +427,12 @@ function ownerAgentFor(p: Project, recipientText: string): OwnerAgentMention | u
 const MAX_OWNER_ASK = 20_000;
 
 /** Why the message can't go to Owner's agent `to`, which gets words alone on another Mac. */
-function ownerAgentRefusal(p: Project, to: OwnerAgentMention, text: string, recipientText: string, context: string | undefined, sketches: string[], inChannel: SaidIn): string | null {
+function ownerAgentRefusal(p: Project, to: OwnerAgentMention, text: string, recipientText: string, context: string | undefined, sketches: string[], inChannel: SaidIn, inThread: boolean): string | null {
   const at = `@${to.handle}`;
   if (!saysSomething(recipientText.replace(leadingMention(recipientText)?.[0] ?? "", ""))) return `Say something after ${at}.`;
   if (limitedChannel(p.id, saidIn(p, inChannel))) return `${at} runs on ${to.owned.owner.trim() || "its person"}'s Mac, and this channel holds only some of the project's own agents. Write to it in another channel.`;
+  // Quote or none: what it is sent starts in the channel, not in the thread.
+  if (inThread) return `${at} can't be asked in a thread. Write to it in the channel instead.`;
   if (context) return `${at} takes a message of its own, not a reply or a quote. Write to it in the channel without the quote.`;
   if (sketches.length || sentAttachments(text) || /!\[[^\]]*\]\(data:/.test(text)) return `${at} runs on another Mac and takes words only. Remove what's attached.`;
   // Characters as the host's app counts them, which refuses it only after a guest's box has let it go.
@@ -532,9 +535,9 @@ function bodyFor(text: string, cook: string): string {
  */
 export function draftRecipients(p: Project, text: string, context?: string, recipientText = text, inThread = false): string[] {
   if (!saysSomething(text) || isBareHelp(text)) return [];
-  const owned = ownerAgentFor(p, recipientText);
+  const owned = ownerAgentFor(p, recipientText, inThread);
   // A bare @name, or one said where it can't go, is refused on send, so it reaches no one.
-  if (owned) return ownerAgentRefusal(p, owned, text, recipientText, context, [], true) ? [] : [owned.label];
+  if (owned) return ownerAgentRefusal(p, owned, text, recipientText, context, [], true, inThread) ? [] : [owned.label];
   if (isGuestIn(p.id)) {
     const { target: g } = guestTarget(p, text, recipientText, context, true, true, inThread);
     // A bare @name is refused on send, so it reaches no one.
@@ -579,9 +582,9 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   inChannel = saidIn(p, inChannel);
   // `messageId` names a send to one recipient, so a retry of the same press reuses it.
   const send = (to: string, words: string, cook?: string, attached: string[] = []) => sendTo(p, to, words, context, cook, false, attached, false, inChannel, messageId);
-  const owned = ownerAgentFor(p, recipientText);
+  const owned = ownerAgentFor(p, recipientText, inThread);
   if (owned) {
-    const why = ownerAgentRefusal(p, owned, text, recipientText, context, sketches, inChannel);
+    const why = ownerAgentRefusal(p, owned, text, recipientText, context, sketches, inChannel, inThread);
     if (!why) return sendToOwnerAgent(p, owned, text, inChannel);
     chat.sendError.set(p.id, why);
     render();

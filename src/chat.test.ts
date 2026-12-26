@@ -915,6 +915,40 @@ describe("a message to an Owner's own agent", () => {
     await done();
   });
 
+  it("in a thread, goes on to whoever the thread is with when it only mentions that agent, and is refused when it starts with it", async () => {
+    const { encodeReply } = await import("./replyLogic");
+    const answers = (id: string) => encodeReply({ id, source: `reply|${id}|${id}.md`, from: "x", text: "Done." });
+    for (const role of ["host", "guest"] as const) {
+      const { sendMessage, draftRecipients, chat, sent } = await setUp(role);
+      const now = Date.now();
+      chat.threads.set("op", [
+        { type: "sent", id: "q1", at: now - 4, text: "Look into it", to: "op", label: "app", cook: "app" },
+        { type: "reply", id: "q1", at: now - 3, file: "q1.md", is_final: true, text: "Done." },
+        { type: "sent", id: "q2", at: now - 2, text: "And you?", to: "op", label: "AD" },
+        { type: "reply", id: "q2", at: now - 1, file: "q2.md", is_final: true, text: "Done." },
+      ] as never);
+      const reply = (text: string, context?: string) => sendMessage(p as never, text, context, true, text, [], true, undefined, true);
+      const spoken = "that matches what @finch found";
+      expect(await reply(spoken, answers("q2"))).toBe(true);
+      expect(sent, role).toEqual([["project", null, spoken]]);
+      if (role === "host") {
+        expect(draftRecipients(p as never, spoken, answers("q1"), spoken, true)).toEqual(["app"]);
+        expect(await reply(spoken, answers("q1"))).toBe(true);
+        expect(sent[1]).toEqual(["project", "app", spoken]);
+      }
+      sent.length = 0;
+      // With nothing there to answer too: it would land in the channel, outside the thread.
+      for (const context of [answers("q1"), answers("q2"), undefined]) {
+        expect(draftRecipients(p as never, "@finch check the page", context, "@finch check the page", true)).toEqual([]);
+        expect(await reply("@finch check the page", context)).toBe(false);
+        expect(chat.sendError.get("op")).toBe("@finch can't be asked in a thread. Write to it in the channel instead.");
+      }
+      expect(sent).toEqual([]);
+      chat.threads.delete("op");
+      await done();
+    }
+  });
+
   it("is refused before it goes when it is over the 20,000 characters an agent's Mac takes, from the host and from a guest", async () => {
     for (const role of ["host", "guest"] as const) {
       const { sendMessage, chat, sent } = await setUp(role);
