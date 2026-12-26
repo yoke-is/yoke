@@ -250,6 +250,10 @@ pub fn run(
     }
 }
 
+/// Held while the node saves or forgets a pairing, so an unpair's check of whose pairing it is
+/// and its change can't have another account's pairing saved in between.
+static PAIRING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// `node.pair`, `node.paired` and `node.unpaired`, with the server unlocked while the person
 /// answers the confirm.
 fn node_pairing(
@@ -257,6 +261,7 @@ fn node_pairing(
     method: &str,
     params: &Map<String, Value>,
 ) -> Result<String, String> {
+    let _one = (method != "node.pair").then(|| PAIRING.lock().unwrap_or_else(|e| e.into_inner()));
     let (key, dir) = {
         let s = shared.lock();
         (s.signer(), s.dir().to_path_buf())
@@ -284,6 +289,23 @@ fn node_pairing(
             Ok(p.node)
         }
         _ => {
+            // Only the account the app unpaired: one that paired this node since keeps it. The
+            // pairing read is the one this key signed, which the node alone can write.
+            let mine = |p: &pairing::Paired| {
+                params
+                    .get("user")
+                    .and_then(Value::as_str)
+                    .is_none_or(|u| u == p.user)
+            };
+            if let Some(saved) = key
+                .as_ref()
+                .ok()
+                .and_then(|k| pairing::Paired::read(&dir, k))
+            {
+                if !mine(&saved) {
+                    return Err(pairing::PAIRED_TO_ANOTHER.into());
+                }
+            }
             // The server revoked the old key, and never takes it again: pairing again needs a
             // new one. It is made first, outside the lock, as the Keychain can be slow: if that
             // fails, the pairing stays, so Unpair can be pressed again. A signature made with the
