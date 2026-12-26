@@ -304,7 +304,7 @@ fn ask_lead_to_follow_up(
 /// The route file stays in place for the life of the message. Lock it across
 /// processes when publishing a reply, handing off, or cancelling.
 ///
-/// Lock order: `agent_enter` for the message (when the caller takes it), then this route lock,
+/// Lock order: `take_turn` or `agent_enter` for the message (when the caller takes it), then this route lock,
 /// then `Threads::write`. Take them in that order everywhere, or two polls can deadlock. The
 /// lock blocks until it is free; every holder only reads and appends local files, so the wait
 /// is short.
@@ -2043,7 +2043,7 @@ mod tests {
         let request = handoff.text.strip_prefix(HANDOFF).unwrap();
         t.desk_handoff(&r.bridge, &p, &p.id, &id, request, &handoff)
             .unwrap();
-        assert_eq!(t.load(&p.id).unwrap().len(), 1);
+        assert_eq!(crate::chat::shown(&t.load(&p.id).unwrap()).len(), 1);
         crate::agents::set_alias(r.bridge.store(), &p.id, "fern", "New alias").unwrap();
 
         let calls = r.calls();
@@ -2071,10 +2071,10 @@ mod tests {
         )
         .unwrap();
         let restarted = Threads::new(r.bridge.store().dir());
-        let got = restarted.poll(&r.bridge, &p.id).unwrap();
-        assert_eq!(got.events.len(), 2);
+        let got = crate::chat::shown(&restarted.poll(&r.bridge, &p.id).unwrap().events);
+        assert_eq!(got.len(), 2);
         assert!(
-            matches!(&got.events[1], Event::Reply { id: original, text, is_final: false, .. }
+            matches!(&got[1], Event::Reply { id: original, text, is_final: false, .. }
             if original == &id && text.ends_with("Queued with @Fern Helper."))
         );
 
@@ -2084,7 +2084,7 @@ mod tests {
             restarted.poll(&r.bridge, &p.id).unwrap();
             other.join().unwrap();
         });
-        let events = restarted.load(&p.id).unwrap();
+        let events = crate::chat::shown(&restarted.load(&p.id).unwrap());
         assert_eq!(events.len(), 3);
         let answer = serde_json::to_value(&events[2]).unwrap();
         assert_eq!(answer["id"], id);
@@ -2099,7 +2099,8 @@ mod tests {
         );
 
         fs::write(replies.join(&file), &text).unwrap();
-        assert_eq!(t.poll(&r.bridge, &p.id).unwrap().events.len(), 3);
+        let polled = t.poll(&r.bridge, &p.id).unwrap().events;
+        assert_eq!(crate::chat::shown(&polled).len(), 3);
         assert_eq!(
             r.calls().iter().filter(|args| args[0] == "ticket").count(),
             2

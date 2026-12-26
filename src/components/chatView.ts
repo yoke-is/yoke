@@ -330,17 +330,18 @@ function agentMentionPill(p: Project, written: string): HTMLElement | null {
 
 /** Whether what was said inside an Inbox card stays there: all but the viewer's own message whose
  *  arrival Yoke couldn't confirm and that has no answer past the wait, which only the chat offers to
- *  ask again; it stays once asked again, until answered. One already taken to the chat is there in
- *  the message that took it. A card writes to its own project's lead, so `t.to` is the thread it is in. */
+ *  ask again, or that Yoke couldn't send; it stays once asked again, until answered. One already
+ *  taken to the chat is there in the message that took it. A card writes to its own project's lead,
+ *  so `t.to` is the thread it is in. */
 const inCardOnly = (t: Turn) => saidInCard(t)
-  && !(isMine(t, viewerIn(t.to)) && Date.now() - t.at >= SLOW_MS && t.unconfirmed !== undefined && !t.answered && !t.cancelled
+  && !(isMine(t, viewerIn(t.to)) && (t.onceNotSent || Date.now() - t.at >= SLOW_MS && t.unconfirmed !== undefined) && !t.answered && !t.cancelled
     && !movedKeys(threadTurns(t.to).filter((x) => !x.cancelled), decodeCardChat(t.context)!.card)?.has(t.id));
 
 /** Questions asked about a selection, which stay in their Ask window: all but one the person may
- *  need to act on once the Ask window is closed (an answer waiting on them, or no answer past the
- *  wait, which the chat offers to ask again). */
+ *  need to act on once the Ask window is closed (an answer waiting on them, one that couldn't be sent
+ *  or no answer past the wait, which the chat offers to ask again). */
 function askWindowOnly(p: Project, now = Date.now()): Set<string> {
-  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && (t.answered || t.cancelled || now - t.at < SLOW_MS)).map((t) => t.id);
+  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && (t.answered || t.cancelled || !t.onceNotSent && now - t.at < SLOW_MS)).map((t) => t.id);
   if (!asked.length) return new Set();
   const waiting = new Set(waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).map((e) => e.id));
   return new Set(asked.filter((id) => !waiting.has(id)));
@@ -1847,6 +1848,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   } else if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
   } else if (wait === "cancelled") f.append(h("div", { class: "working note cancelled" }, grouped ? `Cancelled for ${name}` : "Cancelled"));
+  else if (t.sending && !t.answered) f.append(...again, working(p, t, target, mine, name, grouped));
+  else if (t.notSent && !t.answered) f.append(...again, h("div", { class: "working slow" }, `Not sent to ${name}.`, mine ? askAgainButton(p, t, name, grouped) : null));
   else if (t.handedOff && (wait === "working" || wait === "slow")) {
     if (mine && roleIn(p.id) === "host") {
       const cancel = withContext(iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext("Cancel this message", p));
@@ -2040,6 +2043,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   // Only this person's own messages; in a joined project the project owner's app drops it for them.
   const cancel = mine && mayCancel(roleIn(p.id), isGuestIn(p.id) ? joinedIn(p.id) ?? null : null, browserGuest) ? withContext(iconButton(Trash2, grouped ? `Cancel message to ${name}` : "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
   if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
+  if (t.sending) return waitingLine(`Sending to ${name}`, waitingSince(t), null, cancel);
   // After this long, none of "to pick it up", "has it" and "working on it" is still known: an agent can take a
   // message and end its turn with no word, or be busy with another by now.
   const long = waitState(t, Date.now()) === "slow";
