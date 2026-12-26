@@ -2173,6 +2173,29 @@ fn try_again_sends_nothing_of_someone_removed_whose_chain_hasnt_ended() {
 }
 
 #[test]
+fn a_device_released_with_no_key_change_under_way_is_missed_until_the_next() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, ann, bo) = two_waiting(d.path(), &relay, &dev, &kc);
+    assert!(h.key_state().missed.is_empty());
+    kc.1.store(false, SeqCst);
+    h.try_again().unwrap();
+    h.retry_key_change(&relay).unwrap();
+    let new = [(ANN.to_string(), ann.id()), (BO.to_string(), bo.id())];
+    assert_eq!(sent_to(&relay).len(), 2);
+    assert_eq!(epoch_read(&h, &relay, &dev, &ann), None);
+    assert_eq!(h.key_state().missed, new);
+    // Kept in the file as well.
+    let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+    assert_eq!(saved.room.key_missed, new);
+
+    h.revoke(CY, &relay).unwrap();
+    assert_eq!(epoch_read(&h, &relay, &dev, &ann), Some(2));
+    assert!(h.key_state().missed.is_empty());
+}
+
+#[test]
 fn try_again_in_a_room_that_ended_writes_nothing() {
     for moved in [true, false] {
         let d = tempfile::tempdir().unwrap();
@@ -2214,6 +2237,30 @@ fn a_room_whose_devices_have_their_own_keys_cant_be_moved() {
         let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
         h.use_device_keys(keys(&dev, &kc), 9);
         h.on_frame(hello(), &FakeSous::default(), &relay);
+        assert_eq!(may_move(&h), stays, "{stop}");
+    }
+
+    // Nor one whose first key change stopped partway, loaded again without the host's keys.
+    for stop in STOPS {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        let mut h = room(d.path(), &relay);
+        h.room.relay = crate::relay::STAGING_RELAY.into();
+        stopped(&mut h, &relay, stop, true);
+        // Ann has a device, so there is a row to stop at.
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let mut chains = crate::device::HostChains::new("r1");
+        let host = DeviceKey::load_or_make(&dev).unwrap();
+        chains
+            .admit_device(&host, ANN, DeviceKey::random().public(), "A Mac", 1)
+            .unwrap();
+        h.room.chains = Some(chains);
+        h.use_device_keys(keys(&dev, &kc), 1);
+        h.on_frame(hello(), &FakeSous::default(), &relay);
+        assert!(h.room.key_change.is_some() && h.migrating(), "{stop}");
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(h.host_keys.is_none());
+        h.me = Some(HOST_ID.into());
         assert_eq!(may_move(&h), stays, "{stop}");
     }
 

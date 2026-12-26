@@ -4068,7 +4068,7 @@ mod tests {
         let (h, _, _) = r.live("p").unwrap();
         h.lock().unwrap().room.relay = relay::STAGING_RELAY.into();
         assert!(r.view("p").unwrap().movable);
-        h.lock().unwrap().room.migrated = true;
+        h.lock().unwrap().room.chains = Some(crate::device::HostChains::new(ROOM));
         assert!(!r.view("p").unwrap().movable);
     }
 

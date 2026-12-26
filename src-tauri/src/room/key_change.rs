@@ -122,9 +122,9 @@ impl HostRoom {
     }
 
     /// Each device in this room gets the key for itself, or is about to: the host's device keys
-    /// are here, or a key change was made with them.
+    /// are here, or a key change began with them, which saves the chains first.
     pub fn has_device_keys(&self) -> bool {
-        self.host_keys.is_some() || self.room.migrated
+        self.host_keys.is_some() || self.room.chains.is_some()
     }
 
     /// At migration, the room waits for its key change.
@@ -327,7 +327,8 @@ impl HostRoom {
 
     /// The host's Try again, once the Keychain can be written: what waited for it counts from here
     /// on. The devices' countersignatures go to the relay with the next `retry_key_change`, which
-    /// leaves out whoever was removed or may have been taken out meanwhile.
+    /// leaves out whoever was removed or may have been taken out meanwhile. A key change under way
+    /// makes them a row (`add_missing_rows`); with none, they are missed until the next.
     pub fn try_again(&mut self) -> Result<(), Halt> {
         // The file at a closed room's path may be another room's by now.
         let Some(keys) = self.host_keys.clone().filter(|_| !self.closed) else {
@@ -339,6 +340,10 @@ impl HostRoom {
             return Ok(());
         };
         let mut waited = chains.waiting_devices();
+        if room.key_change.is_none() {
+            let new = waited.iter().filter(|d| !self.room.key_missed.contains(d));
+            room.key_missed.extend(new.cloned());
+        }
         waited.retain(|d| !room.unsent_additions.contains(d));
         room.unsent_additions.extend(waited);
         chains.try_again(&keys.numbers, |c| {

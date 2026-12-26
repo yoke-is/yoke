@@ -599,11 +599,11 @@ pub struct Room {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub migrated: bool,
     /// Devices the last key change couldn't wrap its key to, or held it back from while their
-    /// member might have been out, by member and device id.
+    /// member might have been out, and those Try again released after it, by member and device id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     key_missed: Vec<(String, String)>,
     /// Devices, by member and device id, whose addition waited for the Keychain until a key
-    /// change released it, and whose countersignature the relay doesn't have yet.
+    /// change or Try again released it, and whose countersignature the relay doesn't have yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unsent_additions: Vec<(String, String)>,
     /// The host removed someone, or a domain took them out, since the last key change began:
