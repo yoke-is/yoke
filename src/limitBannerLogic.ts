@@ -85,6 +85,23 @@ export function signedOutBanner(accounts: AccountView[], nowSec: number): LimitB
   return { level: out.length ? "danger" : "warn", text: lines.join(" "), key };
 }
 
+/** How far apart two readings of one window's reset time can be, in seconds: Codex has given the same
+ * window a time a second later. The next window resets hours later. */
+const SAME_RESET_SEC = 60;
+
+/** Whether a usage warning closed at key `closed` stays closed at `now`: the same level and accounts,
+ * in the same window. */
+export function usageStillClosed(closed: string, now: string): boolean {
+  if (closed === now) return true;
+  try {
+    const [was, is] = [JSON.parse(closed), JSON.parse(now)] as [LimitLevel, string[], number | string][];
+    return was[0] === is[0] && String(was[1]) === String(is[1])
+      && typeof was[2] === "number" && typeof is[2] === "number" && Math.abs(is[2] - was[2]) <= SAME_RESET_SEC;
+  } catch {
+    return false;
+  }
+}
+
 /** Start with the closest limit and include the Claude warning when it needs hand-off advice.
  * Already-paused agents have their own banner with a visible move action. */
 export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: number | null = 90, stopped = false): UsageLimitBanner | null {

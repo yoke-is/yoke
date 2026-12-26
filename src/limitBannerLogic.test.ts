@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
 import limitPauseCases from "./limitPauseCases.json";
-import { announcement, handoffLines, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, signedOutBanner, worstWindow, withPlanStep } from "./limitBannerLogic";
+import { announcement, handoffLines, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, signedOutBanner, worstWindow, withPlanStep, usageStillClosed } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -541,6 +541,22 @@ describe("pausedStillClosed", () => {
     expect(pausedStillClosed(at("a"), at("a", "c")), "another account paused since").toBe(false);
     expect(pausedStillClosed(undefined, at("a"))).toBe(false);
     expect(pausedStillClosed("not json", at("a"))).toBe(false);
+  });
+});
+
+describe("usageStillClosed", () => {
+  const at = (episode: number | string, level = "danger", ids = ["a", "b"]) => JSON.stringify([level, ids, episode]);
+  it("allows a reset time read a little differently, and nothing else", () => {
+    expect(usageStillClosed(at(1798327855), at(1798327856))).toBe(true);
+    expect(usageStillClosed(at(1798327855), at(1798327854))).toBe(true);
+    expect(usageStillClosed(at(1798327855), at(1798327855 + 5 * 3600)), "the next 5-hour window").toBe(false);
+    expect(usageStillClosed(at(1798327855), at(1798327856, "warn")), "another level").toBe(false);
+    expect(usageStillClosed(at(1798327855), at(1798327856, "danger", ["a", "c"])), "another account").toBe(false);
+    expect(usageStillClosed(at("2027-01"), at("2027-01"))).toBe(true);
+    expect(usageStillClosed(at("2027-01"), at("2027-02")), "the next month's spend").toBe(false);
+    expect(usageStillClosed(at("2027-01"), at(1798327855)), "spend, then a window").toBe(false);
+    expect(usageStillClosed("not json", at(1798327855))).toBe(false);
+    expect(usageStillClosed("null", at(1798327855))).toBe(false);
   });
 });
 
