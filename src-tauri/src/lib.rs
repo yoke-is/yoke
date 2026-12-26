@@ -10369,11 +10369,19 @@ pub fn run() {
                 (Ok(snap), Ok(projects)) => (snap, projects.unwrap_or_default()),
                 _ => return,
             };
-            let json = presence::for_agents(&snap);
+            // A joined project's log here doesn't show what its host does there.
+            let resting = activity::resting(
+                b.store().dir(),
+                projects.iter().filter(|p| g.hosts(&p.id)),
+                chat::now_ms(),
+            );
+            let json = |host: &str| {
+                presence::for_agents(&snap, resting.get(host).into_iter().flatten().copied())
+            };
             let hosts: Vec<&str> = projects.iter().map(|p| p.kitchen.host.as_str()).collect();
             let go = || !host_work_paused(&s, &g);
             let outcomes = copies.publish(
-                &json,
+                json,
                 hosts.iter().copied(),
                 std::time::Instant::now,
                 go,

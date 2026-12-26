@@ -531,7 +531,7 @@ fn pass_over(state: &mut State, h: &Host, chosen: &str) {
 /// How many of a project's `ready` tasks staffing works on: none where the person has been quiet
 /// for a week, unless Keep improving is on there. A message from them there ends the quiet.
 fn staffable(ready: usize, quiet: bool, improving: bool) -> usize {
-    if quiet && !improving {
+    if crate::activity::rests(quiet, improving) {
         0
     } else {
         ready
