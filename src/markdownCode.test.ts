@@ -9,6 +9,7 @@ describe("codeRanges: where a draft's code will show once sent", () => {
     const code = (s: string) => show(s).filter(([kind]) => kind === "code").map(([, words]) => words);
     expect(code("1. press ` here\n2. run `a`")).toEqual(["a"]);
     expect(code("so ` is\n## The ` key\nrun `a`")).toEqual(["a"]);
+    expect(code("- press ` here\nrun `a`")).toEqual(["a"]);
     // An item's own next line is still part of it.
     expect(code("- run `a\n  b` now")).toEqual(["a\n  b"]);
   });

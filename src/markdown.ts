@@ -255,7 +255,7 @@ export function codeRanges(text: string, depth = 0): CodeRange[] {
     if (end > start) out.push({ start, end, kind });
   };
   let fence: string | undefined;
-  let para = null as { start: number; end: number } | null;
+  let para = null as { start: number; end: number; item: boolean } | null;
   const flush = () => {
     if (!para) return;
     const s = text.slice(para.start, para.end);
@@ -328,10 +328,12 @@ export function codeRanges(text: string, depth = 0): CodeRange[] {
     } else if (!line.trim()) {
       flush();
     } else {
-      // The message draws each heading and list item by itself, so no code runs from one into another.
+      // The message draws each heading and list item by itself, so no code runs into or out of one.
+      // Only an indented line continues an item.
       const heading = HEADING.test(line);
-      if (heading || listItem(line)) flush();
-      para = { start: para?.start ?? start, end };
+      const item = !!listItem(line);
+      if (heading || item || (para?.item && !/^\s/.test(line))) flush();
+      para = { start: para?.start ?? start, end, item: item || !!para?.item };
       if (heading) flush();
     }
     start = end + 1;
