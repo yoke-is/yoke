@@ -654,6 +654,79 @@ describe("a sent message's attachments", () => {
     other.remove();
   });
 
+  it("give focus back to the picture last shown large, though the message was drawn anew meanwhile or right after", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { keepingFocus } = await import("../dom");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const path = "/private/var/folders/x/Shot-1.png";
+    const sent = (words: string) => `${words}\n\nAttached:\n- ${path}\n- ${path}\n\n![Shot-1.png](${pic})\n\n![Shot-1.png](${pic})`;
+    const inWords = (words: string) => `${words}\n\n![Pier](${pic})\n\n![Boat](${pic})`;
+    const root = document.body.appendChild(document.createElement("main"));
+    const key = (name: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+    for (const [text, buttons] of [[sent, ".attach-open"], [inWords, ".message-image"]] as const) {
+      const draw = (words: string) => {
+        chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: text(words), to: "p", label: "Concierge" }]);
+        keepingFocus(() => root.replaceChildren(chatView(p as never)));
+      };
+      const pictures = () => [...root.querySelectorAll<HTMLButtonElement>(buttons)];
+      draw("Look");
+      expect(pictures()).toHaveLength(2);
+      const was = pictures()[1];
+      pictures()[0].click();
+      key("ArrowRight");
+      draw("Look here");
+      expect(pictures()[1]).not.toBe(was);
+      key("Escape");
+      expect(document.querySelector(".image-scrim")).toBeNull();
+      expect(document.activeElement).toBe(pictures()[1]);
+      draw("Look here again");
+      expect(document.activeElement).toBe(pictures()[1]);
+    }
+    root.remove();
+  });
+
+  it("give focus back in the copy of the message the picture was opened from: the channel, its thread, or the agents' log", async () => {
+    const { chat } = await import("../chat");
+    const { chatView, threadMessages } = await import("./chatView");
+    const { agentChatLogPanel, openAgentChatLog } = await import("./agentChatLogPanel");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const pictures = (words: string) => `${words}\n\n![Pier](${pic})\n\n![Boat](${pic})`;
+    const who = (name: string) => ({ name, project: "p" });
+    const ask = "<!-- yoke:needs-answer -->\n";
+    const set = (words: string) => chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: pictures(words), to: "p", label: "Concierge" },
+      { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: words },
+      { type: "agent_chat", id: "line", at: 3, from: who("gull"), to: who("tern"), text: pictures(words) },
+      { type: "agent_chat", id: "asks", at: 4, from: who("gull"), to: who("you"), text: ask + pictures(words) },
+    ]);
+    const [channel, thread, log] = [0, 1, 2].map(() => document.body.appendChild(document.createElement("main")));
+    openAgentChatLog("p");
+    const draw = (words: string) => {
+      set(words);
+      channel.replaceChildren(chatView(p as never));
+      thread.replaceChildren(...threadMessages(p as never, "m1")!.top);
+      log.replaceChildren(agentChatLogPanel(p as never)!);
+    };
+    draw("Look");
+    const line = log.querySelector<HTMLDetailsElement>('details[data-msg="line"]')!;
+    line.open = true;
+    line.ontoggle!(new Event("toggle") as never);
+    let n = 0;
+    for (const [at, id] of [[channel, "m1"], [thread, "m1"], [log, "line"], [log, "asks"], [channel, "asks"]] as const) {
+      const boat = () => at.querySelectorAll<HTMLElement>(`[data-msg="${id}"] .message-image`)[1];
+      const was = boat();
+      was.click();
+      draw(`Look again ${++n}`);
+      expect(boat()).not.toBe(was);
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(document.activeElement, id).toBe(boat());
+    }
+    for (const el of [channel, thread, log]) el.remove();
+  });
+
   it("keep focus on the second of two pictures of the same file, not the first", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");

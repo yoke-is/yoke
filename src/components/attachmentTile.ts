@@ -63,10 +63,11 @@ export function attachmentTile(t: Tile): HTMLElement {
   const show = (step: Step | null) => {
     const picture = t.large ?? shown;
     if (!picture) return;
-    // A redraw while the viewer is open replaces this tile: focus goes back to the one in its place.
+    // A redraw while the viewer is open replaces this tile: focus goes back to the one in its place,
+    // by its key (`focusAgain`) or, in the message box, by its file.
     const msg = tile.closest("[data-msg]")?.getAttribute("data-msg");
     const scope = msg ? `[data-msg="${CSS.escape(msg)}"]` : ".vc-box";
-    const opener = () => (open.isConnected || !t.path ? open : [...document.querySelectorAll<HTMLElement>(`${scope} .attach-tile`)].find((x) => x.dataset.path === t.path)?.querySelector<HTMLElement>(".attach-open") ?? null);
+    const opener = () => (open.isConnected || open.dataset.focusKey || !t.path ? open : [...document.querySelectorAll<HTMLElement>(`${scope} .attach-tile`)].find((x) => x.dataset.path === t.path)?.querySelector<HTMLElement>(".attach-open") ?? null);
     const viewed = { name: t.name, picture, ...(t.pdf ? { pdf: { path: t.path } } : {}), ...(t.edit ? { edit: t.edit } : {}) };
     if (t.view) t.view(viewed, opener, step);
     else openViewer(viewed, opener, undefined, step);

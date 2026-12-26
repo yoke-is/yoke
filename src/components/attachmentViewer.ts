@@ -1,7 +1,7 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
 import { Copy, Download, MessageSquare, Video } from "lucide";
-import { button, h } from "../dom";
+import { button, focusAgain, h } from "../dom";
 import { browserGuest } from "../platform";
 import { callOwner } from "../role";
 import { cameraToggle } from "./cameraBubble";
@@ -139,7 +139,8 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     annotation?.dispose();
     annotation = null;
     scrim.remove();
-    (typeof opener === "function" ? opener() : opener)?.focus();
+    const from = typeof opener === "function" ? opener() : opener;
+    if (from) focusAgain(from, true);
   };
   const key = (e: KeyboardEvent) => {
     // Removed some other way (the window redrawn under it): Escape is no longer the viewer's.
