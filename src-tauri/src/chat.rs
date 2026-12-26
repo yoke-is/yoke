@@ -3011,7 +3011,8 @@ impl Threads {
     }
 }
 
-/// The name `project`'s lead goes by in the chat.
+/// The label on a message sent to `project`'s lead: its name, else the project's. Words that name
+/// the lead itself use [`desk_label`].
 fn lead_label(project: &Project) -> String {
     if project.chief.trim().is_empty() {
         project.name.clone()
@@ -3609,6 +3610,7 @@ fn blocked(agent: &crate::bridge::AgentState) -> bool {
     agent.state == "blocked" || agent.blocked.is_some()
 }
 
+/// What the chat calls `project`'s lead: its name, else "Concierge".
 fn desk_label(project: &Project) -> String {
     if project.chief.trim().is_empty() {
         "Concierge".into()
