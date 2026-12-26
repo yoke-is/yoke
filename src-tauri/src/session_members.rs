@@ -79,6 +79,7 @@ fn check_name(name: &str) -> Result<()> {
 pub fn connect(b: &KitchenBridge, project: &Project, name: &str, by: &str) -> Result<Session> {
     let name = name.trim();
     check_name(name)?;
+    crate::preamble::refuse_help(name)?;
     // Read before the store is locked: the swarm may be on another Mac.
     let roster = b.status(project)?.agents;
     let store = b.store();
@@ -457,6 +458,21 @@ mod tests {
         }
         assert_eq!(names(&rig, &p.id), ["Dragon"]);
         assert_eq!(logged(&rig), [line("connected", "Dragon")]);
+    }
+
+    #[test]
+    fn a_session_cant_be_named_help() {
+        let rig = Rig::new();
+        let p = rig.project("box", "ad", "/");
+        for name in ["help", "Help"] {
+            let e = connect(&rig.bridge, &p, name, "Ana").unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!("{name} is used by Yoke's Help: choose another name.")
+            );
+        }
+        connect(&rig.bridge, &p, "helper", "Ana").unwrap();
+        assert_eq!(names(&rig, &p.id), ["helper"]);
     }
 
     #[test]
