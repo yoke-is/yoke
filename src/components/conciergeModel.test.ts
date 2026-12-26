@@ -91,6 +91,10 @@ it("shows no pick as in force when nobody can say whether the change was made", 
   pick(select, "fable");
   await vi.waitFor(() => expect(status.textContent).toContain("can't tell which model"));
   expect(select.selectedIndex).toBe(-1);
+  call.mockRejectedValueOnce({ kind: "refused", message: "The Concierge is already restarting. Try again in a minute." });
+  pick(select, "fable");
+  await vi.waitFor(() => expect(status.textContent).toContain("already restarting"));
+  expect(select.selectedIndex).toBe(-1);
 });
 
 it("names the projects a change also reaches", async () => {

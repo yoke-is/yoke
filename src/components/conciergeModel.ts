@@ -70,8 +70,8 @@ export function conciergeModelSection(call: Call): HTMLElement | null {
     } catch (e) {
       // Nothing is shown as in force when nobody can say what is.
       const unsure = isUnconfirmed(e);
-      if (unsure) select.selectedIndex = -1;
-      else select.value = chosen;
+      if (unsure) chosen = "";
+      select.value = chosen;
       note.textContent = unsure
         ? "Yoke lost touch with the project's Mac and can't tell which model the Concierge is on. Pick one again to be sure."
         : plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't change the Concierge's model." });

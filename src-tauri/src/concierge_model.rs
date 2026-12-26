@@ -1,7 +1,7 @@
 //! What each project's Concierge runs on, picked in Settings and kept in Yoke's
 //! `concierge-models.json`. A project with no entry leaves it to Claude Code's own default model.
 
-use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::bridge::{AgentState, BridgeError, KitchenBridge, Result};
 use crate::stop::Stop;
 use crate::store::{read_json, write_json, KitchenRef, Project, Store};
 use crate::yoked::log::now_secs;
@@ -198,6 +198,8 @@ enum End {
     /// It was asked back on its old model and hasn't been seen to come up.
     AskedBack,
     Down,
+    /// It is down, and wasn't asked back since everything was stopped.
+    Stopped,
     /// Kitchen's answer was lost, and nothing has said since what the Concierge runs on.
     Unknown,
 }
@@ -235,6 +237,7 @@ fn switch_within(
         End::Kept => BridgeError::Refused(format!("{kept}so it's still on the one it had.")),
         End::AskedBack => BridgeError::Refused(format!("{kept}so Yoke asked for it to start again on the one it had. It hasn't come back yet.")),
         End::Down => BridgeError::Refused(format!("{kept}and Yoke couldn't start it again on the one it had. Its conversation and waiting messages are kept.")),
+        End::Stopped => BridgeError::Refused(format!("{kept}and everything was stopped before Yoke could start it again on the one it had. Its conversation and waiting messages are kept.")),
         End::Unknown => BridgeError::Unconfirmed("whether the Concierge changed its model".into()),
     })
 }
@@ -248,6 +251,9 @@ fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
         End::Kept => "it couldn't start on that, so it stayed on the model it had",
         End::AskedBack => "it couldn't start on that, so it was asked back on the model it had",
         End::Down => "it couldn't start on that, nor again on the model it had",
+        End::Stopped => {
+            "it couldn't start on that, and everything was stopped before it was asked back"
+        }
         End::Unknown => "no answer, so it may have changed",
     };
     let dir = b.store().dir();
@@ -265,32 +271,6 @@ fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
             crate::applog::write(&format!("audit log for {} not written: {e}", p.id));
         }
     }
-}
-
-/// The Concierge as `kitchen status` has it now.
-struct Lead {
-    kitchen: String,
-    model: Option<String>,
-    moving: bool,
-    blocked: bool,
-    ready: bool,
-}
-
-fn lead(b: &KitchenBridge, k: &KitchenRef) -> Result<Lead> {
-    let said = b.kitchen_call(&k.host, &k.name, &["status"])?;
-    let status: serde_json::Value =
-        serde_json::from_str(&said).map_err(|e| BridgeError::Parse(e.to_string()))?;
-    let agents = status["agents"].as_array();
-    let sous = agents
-        .and_then(|all| all.iter().find(|a| a["role"] == "sous"))
-        .ok_or_else(|| BridgeError::Parse("status names no Concierge".into()))?;
-    Ok(Lead {
-        kitchen: status["kitchen_id"].as_str().unwrap_or_default().into(),
-        model: sous["model"].as_str().map(Into::into),
-        moving: sous["lead_cutover"]["moving"] == true,
-        blocked: !sous["blocked"].is_null(),
-        ready: sous["ready"] == true,
-    })
 }
 
 fn restart(
@@ -313,19 +293,30 @@ fn restart(
         Err(e) => return Err(e),
     };
     let until = Instant::now() + wait;
-    let mut seen = false;
+    let mut taken = lost.is_none();
     let mut unchanged = 0;
     loop {
-        match lead(b, &k) {
-            Ok(l) => {
-                seen = true;
-                if !l.moving && l.model.as_deref() == Some(model) {
+        match b.status(project) {
+            Ok(status) => {
+                let sous = status.sous();
+                let moving = sous.is_some_and(is_moving);
+                taken |= moving;
+                if !moving && sous.is_some_and(|a| a.model.as_deref() == Some(model)) {
                     return Ok(End::Switched);
                 }
-                if !l.moving && l.blocked {
-                    return Ok(put_back(b, stop, &k, &l.kitchen, model, wait, look));
+                if !moving && sous.is_some_and(|a| a.blocked.is_some()) {
+                    return Ok(put_back(
+                        b,
+                        stop,
+                        project,
+                        &k,
+                        &status.kitchen_id,
+                        model,
+                        wait,
+                        look,
+                    ));
                 }
-                if !l.moving {
+                if !moving {
                     match &lost {
                         None => return Ok(End::Kept),
                         // A command whose answer was lost may still be on its way in.
@@ -340,19 +331,22 @@ fn restart(
             ),
         }
         if Instant::now() >= until {
-            return Ok(match lost {
-                Some(_) if !seen => End::Unknown,
-                _ => End::Restarting,
-            });
+            return Ok(if taken { End::Restarting } else { End::Unknown });
         }
         std::thread::sleep(look);
     }
 }
 
+fn is_moving(a: &AgentState) -> bool {
+    a.lead_cutover().is_some_and(|c| c.moving)
+}
+
 /// Start a Concierge that is down after a failed change again, on the model it had.
+#[allow(clippy::too_many_arguments)]
 fn put_back(
     b: &KitchenBridge,
     stop: &Stop,
+    project: &Project,
     k: &KitchenRef,
     id: &str,
     failed: &str,
@@ -363,12 +357,16 @@ fn put_back(
     for _ in 0..REOPENS {
         match stop.unless_stopped_in_turn(k, || b.reopen_kitchen(k, Some(id))) {
             // Everything was stopped meanwhile: Resume brings it back.
-            None => return End::Down,
+            None => return End::Stopped,
             Some(Ok(())) => {
                 asked = true;
                 break;
             }
-            Some(Err(e)) => eprintln!("yoke: starting the Concierge of {id} again: {e}"),
+            Some(Err(e)) => {
+                eprintln!("yoke: starting the Concierge of {id} again: {e}");
+                // It may have started all the same: the status says.
+                asked |= matches!(e, BridgeError::Timeout(_) | BridgeError::Unreachable(_));
+            }
         }
         std::thread::sleep(look);
     }
@@ -377,8 +375,10 @@ fn put_back(
     }
     let until = Instant::now() + wait;
     loop {
-        let up = |l: Lead| l.ready && !l.blocked && !l.moving && l.model.as_deref() != Some(failed);
-        if lead(b, k).is_ok_and(up) {
+        let up = |a: &AgentState| {
+            a.ready && a.blocked.is_none() && !is_moving(a) && a.model.as_deref() != Some(failed)
+        };
+        if b.status(project).is_ok_and(|s| s.sous().is_some_and(up)) {
             return End::Kept;
         }
         if Instant::now() >= until {
@@ -442,6 +442,18 @@ mod tests {
         rig.kitchen_cases(&format!(
             "  lead-model) {lead_model} ;;\n  open) {open} ;;\n  status) cat \"$(dirname \"$0\")/lead.json\" ;;"
         ));
+    }
+
+    /// Makes the rig's ssh lose the connection after a command that leaves a `drop` file.
+    fn lossy(rig: &Rig) {
+        let (ssh, real) = (rig.dir.path().join("ssh"), rig.dir.path().join("ssh.real"));
+        std::fs::rename(&ssh, &real).unwrap();
+        std::fs::copy(&real, &ssh).unwrap();
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\nd=$(dirname \"$0\")\n\"$d/ssh.real\" \"$@\"\nrc=$?\n[ -e \"$d/drop\" ] || exit $rc\nrm \"$d/drop\"\nexit 255\n",
+        )
+        .unwrap();
     }
 
     fn try_switch(rig: &Rig, p: &Project, id: &str) -> Result<Switch> {
@@ -579,6 +591,19 @@ mod tests {
     }
 
     #[test]
+    fn a_reopen_whose_answer_is_lost_is_settled_by_the_status() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        lossy(&rig);
+        says(&rig, "null", false, r#"{"reason":"it did not check in"}"#);
+        // It starts, the answer is lost, and kitchen refuses a second open.
+        let open = r#"d="$(dirname "$0")"; [ ! -e "$d/tried" ] || exit 1; : > "$d/tried"; : > "$d/drop"; sed -e 's/"ready":false,"blocked":{[^}]*}/"ready":true,"blocked":null/' "$d/lead.json" > "$d/next.json"; mv "$d/next.json" "$d/lead.json""#;
+        answers(&rig, "echo '{}'", open);
+        let e = try_switch(&rig, &p, "opus").unwrap_err();
+        assert!(e.to_string().contains("still on the one it had"), "{e}");
+    }
+
+    #[test]
     fn a_concierge_isnt_started_again_once_everything_is_stopped() {
         let rig = Rig::new();
         let p = rig.project("local", "chef", "/work/chef");
@@ -588,7 +613,8 @@ mod tests {
         stop.stop("Dan");
         let (wait, look) = (Duration::from_millis(100), Duration::from_millis(20));
         let e = switch_within(&rig.bridge, &stop, &p, "opus", wait, look).unwrap_err();
-        assert!(e.to_string().contains("couldn't start it again"), "{e}");
+        assert!(e.to_string().contains("everything was stopped"), "{e}");
+        assert!(logged(&rig, &p)[0].contains("everything was stopped"));
         assert!(ran(&rig, "open").is_empty());
     }
 
@@ -596,15 +622,7 @@ mod tests {
     fn a_lost_answer_is_settled_by_what_the_concierge_runs_on() {
         let rig = Rig::new();
         let p = rig.project("box", "chef", "/work/chef");
-        // The connection drops as `lead-model` answers.
-        let (ssh, real) = (rig.dir.path().join("ssh"), rig.dir.path().join("ssh.real"));
-        std::fs::rename(&ssh, &real).unwrap();
-        std::fs::copy(&real, &ssh).unwrap();
-        std::fs::write(
-            &ssh,
-            "#!/bin/sh\nd=$(dirname \"$0\")\n\"$d/ssh.real\" \"$@\"\nrc=$?\n[ -e \"$d/drop\" ] || exit $rc\nrm \"$d/drop\"\nexit 255\n",
-        )
-        .unwrap();
+        lossy(&rig);
         answers(&rig, ": > \"$(dirname \"$0\")/drop\"", "exit 1");
         let dropped = r#": > "$(dirname "$0")/drop""#;
         rig.kitchen_cases(&format!(
@@ -620,6 +638,17 @@ mod tests {
             on("claude", Some("opus"))
         );
         assert!(ran(&rig, "open").is_empty());
+        // One look finds it unchanged, then nothing answers: that says nothing either.
+        std::fs::remove_file(rig.dir.path().join("read")).unwrap();
+        rig.kitchen_cases(&format!(
+            "  lead-model) {dropped} ;;\n  status) d=\"$(dirname \"$0\")\"; [ ! -e \"$d/read\" ] || {dropped}; : > \"$d/read\"; cat \"$d/lead.json\" ;;"
+        ));
+        let e = try_switch(&rig, &p, "fable").unwrap_err();
+        assert!(matches!(e, BridgeError::Unconfirmed(_)), "{e:?}");
+        assert_eq!(
+            chosen(rig.bridge.store(), &p).unwrap(),
+            on("claude", Some("opus"))
+        );
         // Nothing answers any more, so nobody can say.
         rig.kitchen_cases(&format!("  lead-model|status) {dropped} ;;"));
         let e = try_switch(&rig, &p, "fable").unwrap_err();
