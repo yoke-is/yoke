@@ -59,10 +59,11 @@ it("puts what people asked for first within a priority, the task's own message o
     bead("names-none", { created_at: "2026-01-01T00:00:00Z", description: "Link msg-<id>; each msg received in 01M9HVYV5NYG2WAZ2W2D2HCSFV." }),
     // bd's list leaves closed beads out, so the claim command can't read this one's parent.
     bead("under-done", { parent: "done", created_at: "2026-02-01T00:00:00Z" }),
+    bead("asked-later", { labels: ["asked"], created_at: "2026-06-01T00:00:00Z" }),
     bead("agents-bug", { priority: 1 }),
     bead("asked-low", { priority: 3, description: "msg-01MAKC57A40TRDXKHTHB3QDMQY" }),
   ]);
-  expect([...order.keys()]).toEqual(["agents-bug", "asked-top", "under-ask", "asked", "agents-top", "names-none", "under-done", "asked-low"]);
+  expect([...order.keys()]).toEqual(["agents-bug", "asked-top", "under-ask", "asked-later", "asked", "agents-top", "names-none", "under-done", "asked-low"]);
 });
 
 it("leaves out a task whose epic waits on an open epic, as bd's ready list does", () => {

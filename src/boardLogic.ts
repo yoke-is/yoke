@@ -142,11 +142,13 @@ function ancestorWaits(b: Bead, byId: Map<string, Bead>): boolean {
 export const CITES_A_MESSAGE = /\bmsg[-_: ]+[\w-]{20}/;
 
 /** Whether a person asked for `b`, as far as the tracker shows: it, or a bead above it, cites a
- *  message. A closed parent isn't read, as the claim command's list has only the open ones. */
+ *  message or carries the label the lead adds when someone asks for work already filed. Who wrote
+ *  the message isn't read, so one an agent sent counts too. A closed parent isn't read, as the
+ *  claim command's list has only the open ones. */
 function asked(b: Bead, byId: Map<string, Bead>): boolean {
   const seen = new Set<string>();
   for (let at: Bead | undefined = b; at && at.status !== "closed" && !seen.has(at.id); at = byId.get(at.parent ?? "")) {
-    if (CITES_A_MESSAGE.test(at.description)) return true;
+    if (CITES_A_MESSAGE.test(at.description) || at.labels.includes("asked")) return true;
     seen.add(at.id);
   }
   return false;
