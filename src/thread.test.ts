@@ -1152,6 +1152,14 @@ describe("how far sending a message has got", () => {
     expect(t.label).toBe("AD");
     expect(t.cook).toBeUndefined();
   });
+  it("waits on nobody once it couldn't be sent, until its words go again", () => {
+    const refused: ChatEvent = { type: "delivery", id: "m1", at: 2, attempt: 1, state: "refused" };
+    const lead: ChatEvent = { type: "sent", id: "m1", at: 1, text: "Hi", to: "p", label: "AD" };
+    const waits = (events: ChatEvent[]) => oldestWaiting(turns(events), "p", 11);
+    expect(waits([lead, step("saved")])).toBe(10);
+    expect(waits([lead, step("saved"), refused])).toBeNull();
+    expect(waits([lead, step("saved"), refused, step("queued", { attempt: 2, ticket: "t1" })])).toBe(10);
+  });
   it("tells steps saved in the same millisecond apart", () => {
     expect(eventKey(step("saved"))).not.toBe(eventKey(step("sending")));
   });

@@ -9,7 +9,7 @@
 use crate::arci_lists::Entry;
 use crate::audit::Approval;
 use crate::canvas_room::{Cursor, Incoming, Part, Seen};
-use crate::chat::{Author, Event};
+use crate::chat::{Author, Event, Fate};
 use crate::front_facts::{note_heard, Agents, Heard, RoomFacts, Sent, Tasks};
 use crate::instant::scope::{Act, Ask, Counted, Hold, Refusal, Verdict};
 use crate::seal::{valid_id, RoomKey, Sender};
@@ -150,6 +150,9 @@ fn moved(id: &str, sous: &dyn Sous) -> bool {
 fn held_moved(h: &Held, sous: &dyn Sous) -> bool {
     h.hire.is_none() && h.offer.is_none() && moved(&h.id, sous)
 }
+
+/// What a guest is told of a message in the thread that Yoke couldn't send after it quit.
+const NOT_SENT_SINCE: &str = "The owner's Yoke couldn't send this message. Try again.";
 
 /// The ack of a message that couldn't be delivered. One the chat's move stopped never went, so its
 /// sender isn't told it may have.
@@ -1019,10 +1022,9 @@ pub trait Sous {
     ) -> Result<Event, String> {
         self.send(text, None, author, message)
     }
-    /// Whether message `id` is in the thread, sent or still to go: saved there, it isn't sent
-    /// again under another id.
-    fn has_sent(&self, _id: &str) -> bool {
-        false
+    /// How message `id` stands when it is in the thread: there, it isn't sent again under another id.
+    fn fate(&self, _id: &str) -> Option<Fate> {
+        None
     }
     /// The agent `send` goes to in place of the Concierge, when the host chose one as Front desk.
     fn front_desk(&self) -> Option<String> {
@@ -2539,8 +2541,8 @@ impl HostRoom {
             name: sous.host_name(),
             ..Author::default()
         };
-        if let Some(message) = self.went_as(reply, sous) {
-            self.finish(&reply.member, &reply.id, Ack::Sent { message });
+        if let Some(ack) = self.went_as(reply, sous) {
+            self.finish(&reply.member, &reply.id, ack);
             return true;
         }
         let message = crate::store::new_id();
@@ -5298,8 +5300,8 @@ impl HostRoom {
         operations: bool,
     ) -> Result<Option<Frame>, String> {
         // Yoke quit after the thread had it and before its sender was told.
-        if let Some(message) = self.went_as(h, sous) {
-            return Ok(Some(self.finish(&m.id, &h.id, Ack::Sent { message })));
+        if let Some(ack) = self.went_as(h, sous) {
+            return Ok(Some(self.finish(&m.id, &h.id, ack)));
         }
         // Held before the host made them a Viewer.
         if m.role == RoomRole::Viewer {
@@ -5360,12 +5362,17 @@ impl HostRoom {
         (self.room.going).retain(|g| !(g.member == member && g.id == id));
     }
 
-    /// The thread message `h` already is, when Yoke quit while it was being sent.
-    fn went_as(&mut self, h: &Held, sous: &dyn Sous) -> Option<String> {
+    /// What to answer `h` when Yoke quit while it was being sent and it is in the thread already.
+    fn went_as(&mut self, h: &Held, sous: &dyn Sous) -> Option<Ack> {
         let going = (self.room.going.iter()).find(|g| g.member == h.member && g.id == h.id)?;
         let message = going.message.clone();
         self.forget_going(&h.member, &h.id);
-        sous.has_sent(&message).then_some(message)
+        Some(match sous.fate(&message)? {
+            Fate::Sent => Ack::Sent { message },
+            Fate::NotSent => Ack::Failed {
+                error: NOT_SENT_SINCE.into(),
+            },
+        })
     }
 
     fn finish(&mut self, member: &str, id: &str, ack: Ack) -> Frame {
@@ -6128,16 +6135,13 @@ impl HostRoom {
     }
 
     /// The held requests that are in the thread already, since Yoke quit while an approved one was
-    /// being sent: they wait for nothing more, and their senders hear they went.
+    /// being sent: they wait for nothing more, and their senders hear how they stand.
     fn settle_going(&mut self, sous: &dyn Sous) -> Vec<Frame> {
         let mut frames = Vec::new();
-        for g in self.room.going.clone() {
-            let this = |h: &Held| h.member == g.member && h.id == g.id;
-            if self.room.held.iter().any(this) && sous.has_sent(&g.message) {
-                self.room.held.retain(|h| !this(h));
-                self.forget_going(&g.member, &g.id);
-                let message = g.message.clone();
-                frames.push(self.finish(&g.member, &g.id, Ack::Sent { message }));
+        for h in self.room.held.clone() {
+            if let Some(ack) = self.went_as(&h, sous) {
+                (self.room.held).retain(|x| !(x.member == h.member && x.id == h.id));
+                frames.push(self.finish(&h.member, &h.id, ack));
             }
         }
         if !frames.is_empty() {
@@ -7203,8 +7207,8 @@ impl Sous for AppSous<'_> {
     ) -> Result<Event, String> {
         self.send_in_room(None, text, context, author, message)
     }
-    fn has_sent(&self, id: &str) -> bool {
-        self.threads.has_sent(&self.project, id)
+    fn fate(&self, id: &str) -> Option<Fate> {
+        self.threads.fate(&self.project, id)
     }
     fn send_operations(
         &self,
@@ -8055,6 +8059,8 @@ pub(crate) mod tests {
         pub fail: RefCell<Option<String>>,
         /// Set: Yoke quits inside `send`, with the message in the thread (true) or before it is.
         pub quits: std::cell::Cell<Option<bool>>,
+        /// What is in the thread couldn't be sent after a restart.
+        pub refused: std::cell::Cell<bool>,
         /// The id each `send` was given, in the thread by now.
         pub ids: RefCell<Vec<String>>,
         /// Each steer: its cook, text and author.
@@ -8103,8 +8109,12 @@ pub(crate) mod tests {
             self.events.borrow_mut().push(line.clone());
             Ok(())
         }
-        fn has_sent(&self, id: &str) -> bool {
-            self.ids.borrow().iter().any(|i| i == id)
+        fn fate(&self, id: &str) -> Option<Fate> {
+            let there = self.ids.borrow().iter().any(|i| i == id);
+            there.then(|| match self.refused.get() {
+                true => Fate::NotSent,
+                false => Fate::Sent,
+            })
         }
         fn on_server(&self) -> bool {
             if let Some(n) = self.moved_for.get() {
@@ -9988,6 +9998,22 @@ pub(crate) mod tests {
             assert!(h.room.held.is_empty(), "{act}");
             assert_eq!(sous.sent.borrow().len(), 1, "{act}");
         }
+    }
+
+    #[test]
+    fn a_request_that_couldn_t_go_after_yoke_quit_is_said_to_have_failed() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let f = send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"}));
+        sous.quits.set(Some(true));
+        quits_in(|| h.on_frame(f.clone(), &sous, &sam()));
+        sous.refused.set(true);
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        let out = h.on_frame(f, &sous, &sam());
+        let error = "The owner's Yoke couldn't send this message. Try again.".into();
+        assert_eq!(acks(&h, &out), [Ack::Failed { error }]);
+        assert_eq!(sous.sent.borrow().len(), 1);
     }
 
     #[test]

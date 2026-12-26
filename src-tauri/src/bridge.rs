@@ -284,6 +284,23 @@ fn refused_before_queueing(detail: &str) -> bool {
         || detail.contains("ERR_KITCHEN unknown cook ")
 }
 
+/// Whether ssh says it never got in, so the command it was given didn't run. Anything else it says,
+/// such as a connection that closed, can come after the command ran.
+fn never_connected(said: &str) -> bool {
+    [
+        "connect to host",
+        "Could not resolve hostname",
+        "Permission denied",
+        "Too many authentication failures",
+        "Host key",
+        HOST_KEY_UNCONFIRMED,
+        "kex_exchange_identification",
+        "banner exchange",
+    ]
+    .iter()
+    .any(|words| said.contains(words))
+}
+
 /// What the chief of staff is told when the human cancels message `id`: the
 /// message quoted (its start, if long) so it can tell which ticket that was.
 pub(crate) fn cancel_notice(
@@ -2303,6 +2320,7 @@ impl KitchenBridge {
             .map_err(|e| match e {
                 BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
                 BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
+                BridgeError::Unreachable(d) if !never_connected(&d) => BridgeError::Unconfirmed(d),
                 e => e,
             })?;
         Ok(Sent {

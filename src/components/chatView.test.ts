@@ -406,6 +406,33 @@ describe("what stays out of the chat when a message may not have arrived", () =>
   });
 });
 
+describe("a message that is saved before it is sent", () => {
+  afterEach(() => {
+    app.state.status = new Map();
+  });
+
+  it("isn't said to be with its agent until it went, and says when it couldn't be sent", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "busy", active: null }] }]]);
+    const at = Date.now() - 1_000;
+    const step = (state: string, attempt = 1) => ({ type: "delivery", id: "m1", at, attempt, state });
+    const line = (...steps: object[]) => {
+      chat.threads.set("p", [{ type: "sent", id: "m1", at, text: "Is the relay up?", to: "p", label: "Concierge" }, ...steps] as never);
+      return [...chatView(p as never).querySelectorAll(".working")].map((w) => w.textContent!.replace(/, \d+ s$/, "")).at(-1);
+    };
+    expect(line(step("saved"))).toBe("Sending to Concierge");
+    expect(line(step("saved"), step("sending"))).toBe("Sending to Concierge");
+    expect(line(step("saved"), step("sending"), step("queued"))).toBe("Concierge has it and is busy");
+    expect(line(step("saved"), step("refused"))).toBe("Not sent to Concierge.Ask again");
+    expect(line(step("saved"), step("refused"), step("queued", 2))).toBe("Concierge has it and is busy");
+    // One sent before steps were kept.
+    expect(line()).toBe("Concierge has it and is busy");
+  });
+});
+
 describe("an invited person's message the lead has picked up", () => {
   it("isn't said to be queued behind someone else's, even once the lead goes idle", async () => {
     const { chat } = await import("../chat");

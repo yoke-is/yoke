@@ -1247,6 +1247,9 @@ pub fn qr_svg(link: &str) -> Result<String, String> {
         .build())
 }
 
+/// What the phone is told of a command whose message, already in the thread, didn't go.
+const NOT_SENT: &str = "That message didn't go. Send it again.";
+
 /// The real Mac: kitchen, bd and the project threads.
 pub struct AppHost {
     pub bridge: Arc<KitchenBridge>,
@@ -1371,14 +1374,16 @@ impl Host for AppHost {
     fn send(&self, project: &str, text: &str, id: &str) -> Result<(), String> {
         // Yoke quit after the thread had it and before the phone was told.
         let id = Some(id).filter(|id| crate::bridge::check_id(id).is_ok());
-        if id.is_some_and(|id| self.threads.has_sent(project, id)) {
-            return Ok(());
+        match id.and_then(|id| self.threads.fate(project, id)) {
+            Some(crate::chat::Fate::Sent) => return Ok(()),
+            Some(crate::chat::Fate::NotSent) => return Err(NOT_SENT.into()),
+            None => {}
         }
         // Or after it failed: under this id its answer would stay hidden with it.
         if let Some(id) = id {
             let gone = self.threads.taken_back(project, id);
             if gone.map_err(|e| e.to_string())? {
-                return Err("That message didn't go. Send it again.".into());
+                return Err(NOT_SENT.into());
             }
         }
         self.threads

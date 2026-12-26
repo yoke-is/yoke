@@ -178,6 +178,10 @@ export interface Turn {
   askedByHand?: number;
   /** The id of Yoke's note that this send may not have arrived. */
   unconfirmed?: string;
+  /** It is saved, and Yoke is still sending it: no agent is known to have it. */
+  sending?: boolean;
+  /** Yoke quit before it sent this and couldn't send it since: no agent has it. */
+  notSent?: boolean;
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -293,6 +297,10 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     }
     if (e.type === "delivery") {
       const sent = byId.get(e.id);
+      if (sent) {
+        sent.sending = e.state === "saved" || e.state === "sending";
+        sent.notSent = e.state === "refused";
+      }
       if (sent && e.lead !== undefined) {
         sent.label = e.lead;
         delete sent.cook;
@@ -401,7 +409,7 @@ export const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at)
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
  *  in its queue. */
 export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
-  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && lookedFor(t, now));
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && !t.notSent && lookedFor(t, now));
   return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
 }
 

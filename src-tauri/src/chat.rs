@@ -32,6 +32,7 @@ mod channel_post;
 mod deliver;
 #[cfg(test)]
 pub(crate) use deliver::shown;
+pub use deliver::Fate;
 mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;

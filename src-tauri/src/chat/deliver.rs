@@ -102,6 +102,15 @@ impl Drop for Turn<'_> {
     }
 }
 
+/// How a message that is in the thread stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    /// Sent, or saved and about to be.
+    Sent,
+    /// It couldn't be sent after a restart, and the thread says so.
+    NotSent,
+}
+
 /// Why a message didn't go.
 struct Undelivered {
     error: BridgeError,
@@ -187,14 +196,19 @@ impl Threads {
         )
     }
 
-    /// Whether message `id` is in `thread`, sent or still to go. A thread that can't be read counts
-    /// as having it, so nothing is sent twice.
-    pub(crate) fn has_sent(&self, thread: &str, id: &str) -> bool {
-        let there = || {
-            let sent = sent_with_id(&self.load(thread)?, id).is_some();
-            Ok::<_, io::Error>(sent && !self.taken_back(thread, id)?)
+    /// How message `id` of `thread` stands, for one that asks to send it again; none when it isn't
+    /// there or was taken back out. A thread that can't be read counts as having sent it, so nothing
+    /// is sent twice.
+    pub(crate) fn fate(&self, thread: &str, id: &str) -> Option<Fate> {
+        let Ok(events) = self.load(thread) else {
+            return Some(Fate::Sent);
         };
-        there().unwrap_or(true)
+        sent_with_id(&events, id)?;
+        if !handoff_of(&events, id).is_some_and(|h| h.state == Delivered::Refused) {
+            return Some(Fate::Sent);
+        }
+        let over = (events.iter()).any(|e| matches!(e, Event::Cancelled { id: i, .. } if i == id));
+        (!over).then_some(Fate::NotSent)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -523,7 +537,7 @@ impl Threads {
                 let all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
                 behind.contains(&to) || all.get(&key).is_some_and(|held| held.waits(now))
             };
-            match self.resume(bridge, thread, &id, waits) {
+            match self.resume(bridge, thread, &id, waits, now) {
                 Ok(true) => {}
                 Ok(false) => {
                     behind.insert(to);
@@ -548,7 +562,14 @@ impl Threads {
     }
 
     /// `resume_deliveries` for one message; false when it still waits. `waits`: it isn't sent now.
-    fn resume(&self, bridge: &KitchenBridge, thread: &str, id: &str, waits: bool) -> Result<bool> {
+    fn resume(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        id: &str,
+        waits: bool,
+        now: u64,
+    ) -> Result<bool> {
         let Some(_turn) = self.take_turn(thread, id)? else {
             return Ok(false);
         };
@@ -581,6 +602,11 @@ impl Threads {
             }) => attempt,
             _ => return Ok(true),
         };
+        // A day on, what it asks for may be done or no longer wanted: the person says.
+        if now.saturating_sub(e.at()) >= POLL_FOR_MS {
+            self.not_sent(thread, id, &label, attempt, &author)?;
+            return Ok(true);
+        }
         if waits || crate::remote_recovery::running(bridge).is_err() {
             return Ok(false);
         }
@@ -593,7 +619,7 @@ impl Threads {
         if author.role == Role::Guest {
             let room = crate::room::HostRoom::load(bridge.store().dir(), thread)?;
             if !room.is_some_and(|r| r.may_send(&author.id, id, cook.as_deref())) {
-                self.not_sent(thread, id, &label, attempt)?;
+                self.not_sent(thread, id, &label, attempt, &author)?;
                 return Ok(true);
             }
         }
@@ -647,7 +673,7 @@ impl Threads {
                 if asked || matches!(error, BridgeError::Refused(_)) =>
             {
                 eprintln!("yoke: message {id} in {thread} couldn't be sent: {error}");
-                self.not_sent(thread, id, &label, attempt)?;
+                self.not_sent(thread, id, &label, attempt, &author)?;
                 Ok(true)
             }
             Err(Undelivered { error, .. }) => Err(error),
@@ -675,7 +701,19 @@ impl Threads {
 
     /// Record that message `id`, whose sender is gone, couldn't be sent, and tell the person. The
     /// room reads the note, so it holds neither the words nor why, which can name the host's Macs.
-    fn not_sent(&self, thread: &str, id: &str, label: &str, attempt: u32) -> io::Result<()> {
+    fn not_sent(
+        &self,
+        thread: &str,
+        id: &str,
+        label: &str,
+        attempt: u32,
+        author: &Author,
+    ) -> io::Result<()> {
+        // Only the host's own can be asked again.
+        let (what, next) = match author.role {
+            Role::Guest => ("an invited person's message", "They can send it again."),
+            _ => ("a message", "Ask again on that message, or send it again."),
+        };
         self.note(
             thread,
             &[
@@ -685,7 +723,7 @@ impl Threads {
                     at: now_ms(),
                     file: format!("send-refused-{id}.md"),
                     text: format!(
-                        "{}Yoke stopped before it sent a message to {label}, and couldn't send it since. Ask again on that message, or send it again.",
+                        "{}Yoke stopped before it sent {what} to {label}, and couldn't send it since. {next}",
                         crate::reply_review::URGENT_MARKER,
                     ),
                     by_concierge: false,
@@ -881,7 +919,7 @@ mod tests {
         );
         assert!(sent.is_err());
         assert!(t.taken_back(&p.id, &id).unwrap());
-        assert!(!t.has_sent(&p.id, &id));
+        assert_eq!(t.fate(&p.id, &id), None);
         assert!(t.open_messages(&p.id).unwrap().is_empty());
         let events = t.load(&p.id).unwrap();
         assert!(matches!(
@@ -1072,7 +1110,7 @@ mod tests {
         );
     }
 
-    /// Sam (m1) let in to `rig`'s project, as `role`, with the message they sent the lead saved in
+    /// Sam (m1) let in to `rig`'s project, with the message they sent the lead saved in
     /// `channel` when Yoke quit.
     fn saved_from_sam(rig: &Rig, p: &Project, channel: Option<&str>) -> String {
         let dir = rig.bridge.store().dir();
@@ -1122,6 +1160,74 @@ mod tests {
             assert_eq!(tickets(&rig), tickets_sent, "{private} {taken_out}");
             let ends = [Delivered::Refused, Delivered::Queued][tickets_sent];
             assert_eq!(state(&t.load(&p.id).unwrap(), &id), Some(ends));
+        }
+    }
+
+    #[test]
+    fn a_message_saved_a_day_ago_is_said_not_to_have_gone_rather_than_sent() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let sam = saved_from_sam(&rig, &p, None);
+        let first = Threads::new(rig.bridge.store().dir());
+        quits_at("saved", || first.send(&rig.bridge, &p.id, &p, "Ship it"));
+        let t = restarted(&rig);
+        // Even while its Mac doesn't answer.
+        let away = HashSet::from([p.id.clone()]);
+        let hours = |n: u64| now_ms() + n * 3_600_000;
+        t.resume_deliveries(&rig.bridge, &p.id, &away, hours(23));
+        assert_eq!(notes(&t.load(&p.id).unwrap(), "send-refused-"), 0);
+        t.resume_deliveries(&rig.bridge, &p.id, &away, hours(25));
+        let events = t.load(&p.id).unwrap();
+        assert_eq!(state(&events, &sam), Some(Delivered::Refused));
+        assert_eq!(t.fate(&p.id, &sam), Some(Fate::NotSent));
+        let said: Vec<_> = (events.iter())
+            .filter_map(|e| match e {
+                Event::Posted { text, .. } => text.lines().last(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "Yoke stopped before it sent an invited person's message to P, and couldn't send it since. They can send it again.",
+                "Yoke stopped before it sent a message to P, and couldn't send it since. Ask again on that message, or send it again.",
+            ]
+        );
+        assert_eq!(tickets(&rig), 0);
+    }
+
+    #[test]
+    fn a_connection_lost_once_the_ticket_ran_may_have_sent_it_and_one_never_made_did_not() {
+        for author in [Author::default(), Author::guest("m1", "Sam")] {
+            let rig = Rig::new();
+            let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+            let ssh = rig.dir.path().join("ssh");
+            let run = r#"exec /bin/sh -c "$1""#;
+            let script = fs::read_to_string(&ssh).unwrap();
+            assert!(script.contains(run));
+            // The log parts its calls with \x1e, which no line starts after.
+            let log = rig.dir.path().join("kitchen.log");
+            let lost = format!(
+                r#"/bin/sh -c "$1"; rc=$?
+if tr '\036' '\n' < '{}' | grep -aq '^ticket'; then
+  echo 'Connection to box closed by remote host.' >&2; exit 255
+fi
+exit $rc"#,
+                log.display()
+            );
+            fs::write(&ssh, script.replace(run, &lost)).unwrap();
+            let t = Threads::new(rig.bridge.store().dir());
+            t.send_with(&rig.bridge, &p.id, &p, "Ship it", None, &author)
+                .unwrap();
+            let events = t.load(&p.id).unwrap();
+            let (id, _) = only_sent(&events);
+            assert_eq!(state(&events, &id), Some(Delivered::Unconfirmed));
+            assert_eq!(tickets(&rig), 1);
+
+            let down = rig.project("down", "chef", "/work/chef");
+            let sent = t.send_with(&rig.bridge, &down.id, &down, "Ship it", None, &author);
+            assert!(sent.is_err());
+            assert!(shown(&t.load(&down.id).unwrap()).is_empty());
         }
     }
 
