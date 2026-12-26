@@ -183,7 +183,7 @@ export const SSH_LOGIN_REFUSED = /permission denied\s*\([a-z][a-z0-9@._-]*(?:,[a
 
 /** Yoke's own sentence inside `e`, or null when its text is a tool's. */
 function ownWords(e: UiError): string | null {
-  if (!RAW_KINDS.includes(e.kind)) return /\(os error \d+\)/.test(e.message) ? null : e.message;
+  if (!RAW_KINDS.includes(e.kind)) return /\((os error \d+|-\d+)\)/.test(e.message) ? null : e.message;
   // Adding a project words why its folder or swarm couldn't be made, then sends it as a failed command.
   // The folder's words can name the project, whose name can hold a tool's ("gh-tools").
   const folder = /^command failed: ((?:Couldn't make a folder for it|Every folder name for .+) in ~\/Projects.* Use an existing folder instead\.)$/.exec(e.message)?.[1];

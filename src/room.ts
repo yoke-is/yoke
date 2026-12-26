@@ -21,6 +21,7 @@ import { icon, iconButton } from "./components/icons";
 import { placeArrivals } from "./components/channelsPanel";
 import { beadLabel } from "./boardLogic";
 import { threadLinked } from "./threadLogic";
+import { heldWords } from "./components/heldWords";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare } from "./components/domainShare";
 import { ROLE_NAMES, roleName } from "./roleNames";
@@ -1048,7 +1049,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         "div",
         { class: "room-held" },
         h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}${x.hire || x.offer ? "" : ": "}` : `${nameOf(x.member)}: `),
-        x.hire || x.offer ? null : x.text,
+        ...(x.hire || x.offer ? [] : heldWords(x.text, p.id, `share ${p.id} ${x.member} ${x.id}`)),
         // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
