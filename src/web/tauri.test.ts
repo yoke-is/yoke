@@ -571,9 +571,10 @@ it('closes a background recovery socket once hello completes its membership, kee
 
 describe('projects on the server', () => {
   const garden = { project: 'g'.repeat(32), name: 'Garden', role: 'viewer', host: 'Hana' };
-  async function serverBridge(channel?: BroadcastChannel) {
+  /** `shared` is another tab's store: tabs of one browser have one between them. */
+  async function serverBridge(channel?: BroadcastChannel, shared?: BrowserStore) {
     let person = 'A';
-    const store = await BrowserStore.open(new IDBFactory());
+    const store = shared ?? await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
     const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[], finish: 200, org: 200, leave: 200, socket: null as WebSocket | null, calls: [] as string[] };
     const bridge = createGuestBridge(store, {
@@ -802,22 +803,6 @@ describe('projects on the server', () => {
       } finally { end(); }
     });
 
-    it('leaves alone the copy a tab has open from when the project was on a Mac', async () => {
-      const { first, second, told, end } = await tabs();
-      try {
-        await second.store.write('A', { room: garden.project, relay: 'https://yoke.is', key: 'key', name: 'Alice', member: 'mem-a', admitted: true });
-        second.net.list = async () => ({ projects: [], invites: [] });
-        await second.bridge.invoke('guest_open', { room: garden.project });
-        await first.bridge.invoke('guest_leave', { id: garden.project });
-        // A second leave, which this tab does hear of, shows the first was read and passed over.
-        await first.bridge.invoke('guest_open', { room: shed.project });
-        await first.bridge.invoke('guest_leave', { id: shed.project });
-        await vi.waitFor(() => expect(told).toHaveBeenCalled());
-        expect(told.mock.calls).toEqual([[{ payload: { room: shed.project } }]]);
-        expect(await second.bridge.invoke('guest_view', {})).toMatchObject({ room: garden.project });
-      } finally { end(); }
-    });
-
     it('is not taken from a tab where someone else is signed in', async () => {
       const { first, second, told, end } = await tabs();
       try {
@@ -890,7 +875,41 @@ describe('projects on the server', () => {
       await vi.waitFor(() => expect(forgotten).toHaveBeenCalledWith({ payload: { room: garden.project } }));
       expect(closed).toHaveBeenCalledOnce();
       expect(await other.invoke('guest_view')).toBeNull();
+      expect(forgotten).toHaveBeenCalledOnce();
     } finally { other.dispose(); f.end(); }
+  });
+
+  it('leaves another tab to find out for itself that the person was taken out, though the saved copy goes', async () => {
+    const name = crypto.randomUUID(), told = vi.fn();
+    const shed = { ...garden, project: 's'.repeat(32), name: 'Shed' };
+    const first = await movedProject(new BroadcastChannel(name)), second = await serverBridge(new BroadcastChannel(name), first.store);
+    first.net.list = second.net.list = async () => ({ projects: [garden, shed].map(p => ({ ...p, admitted: true, onServer: true })), invites: [] });
+    try {
+      await first.store.write('A', { room: shed.project, relay: 'https://yoke.is', key: 'key', name: 'Alice', member: 'mem-s', admitted: true, projectName: 'Shed' });
+      // The saved copy is a join this other tab is still recovering in the background.
+      await first.store.write('A', { room: garden.project, relay: 'https://yoke.is', key: 'key', name: 'Alice', secret: 'invite', join_id: 'j1' });
+      await second.bridge.recoverPending();
+      await second.bridge.invoke('list_projects', {});
+      expect(await second.bridge.invoke('guest_open', { room: garden.project })).toMatchObject({ server: expect.anything() });
+      await second.bridge.listen('guest-forgotten', told);
+      await vi.waitFor(() => expect(first.net.socket?.onclose).toBeTruthy());
+      first.net.socket!.onclose!({ code: 4003 } as CloseEvent);
+      await first.bridge.invoke('guest_leave', { id: garden.project });
+      // Leaving Shed sends the same two messages, so hearing both shows Garden's were read and passed over.
+      await first.bridge.invoke('list_projects', {});
+      await first.bridge.invoke('guest_open', { room: shed.project });
+      await first.bridge.invoke('guest_leave', { id: shed.project });
+      expect(await kept(first)).toEqual([]);
+      await vi.waitFor(() => expect(told).toHaveBeenCalledTimes(2));
+      // Nothing is left for this command to find missing either.
+      expect(await second.bridge.invoke('guest_view', {})).toMatchObject({ room: garden.project, removed: false });
+      expect(told.mock.calls).toEqual([[{ payload: { room: shed.project } }], [{ payload: { room: shed.project } }]]);
+      // A copy left from its own view, with nobody taken out, is still told here.
+      const channel = new BroadcastChannel(name);
+      channel.postMessage({ room: garden.project, join_id: 'j1' });
+      await vi.waitFor(() => expect(told).toHaveBeenLastCalledWith({ payload: { room: garden.project } }));
+      channel.close();
+    } finally { second.end(); first.end(); }
   });
 
   it("keeps the saved copy, and the project open, when the server doesn't take the leave", async () => {

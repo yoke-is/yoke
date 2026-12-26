@@ -122,7 +122,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         channel?.postMessage({ project: p.id, person: p.sub, revoked });
         if (server === p) server = null;
         p.stop(); mine = null;
-        await dropSaved(p.sub, p.id);
+        await dropSaved(p.sub, p.id, revoked);
         return undefined;
       }
       default: throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
@@ -147,13 +147,13 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   };
   /** Removes the copy kept here from when a project was on a Mac, or it would be listed again once
    *  the server stops listing it. */
-  async function dropSaved(person: string, id: string) {
+  async function dropSaved(person: string, id: string, revoked = false) {
     const saved = (await store.rooms(person)).find(r => r.room === id);
     if (!saved) return;
     recoveries.get(id)?.stop(); recoveries.delete(id);
     try {
       const { room, join_id } = await store.removeRoom(person, saved);
-      channel?.postMessage({ room, join_id });
+      channel?.postMessage({ room, join_id, revoked });
     } catch (error) {
       // Another tab removed it first, or joined again since: that one stays.
       if (!(error instanceof RoomChangedError)) throw error;
@@ -175,7 +175,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   const leftElsewhere = (id: string, revoked: boolean) => {
     // With it open, this tab finds out for itself and says why it's gone.
     if (revoked && server?.id === id) return;
-    // A copy this tab has open from when the project was on a Mac isn't the one left.
+    // A copy this tab has open from when the project was on a Mac closes with the message about that copy.
     if (room?.record.room === id) return;
     if (server?.id === id) { server.stop(); server = null; }
     // The list held, or on its way, can be from before the leave.
@@ -262,7 +262,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       const open = room?.record.room === data.room ? room : recoveries.get(data.room);
       const saved = records.find(record => record.room === data.room);
       if (saved && saved.join_id === data.join_id) return;
-      if (!saved || (open && open.record.join_id === data.join_id)) forgotten(data.room, data.join_id);
+      if (saved && !(open && open.record.join_id === data.join_id)) return;
+      // Taken out of a project this tab has open on the server: it finds out for itself, as in `leftElsewhere`.
+      if (data.revoked === true && server?.id === data.room) { recoveries.get(data.room)?.stop(); recoveries.delete(data.room); return; }
+      forgotten(data.room, data.join_id);
     }).catch(() => {});
   };
   const lifecycle = () => void check();
