@@ -120,6 +120,7 @@ try {
   await visibility.selectOption('anyone');
   await share.getByText('Made a new link for this.').waitFor();
   assert.equal(await share.getByRole('checkbox').isChecked(), true, 'an entry hides sensitive data');
+  await share.getByText('Project members who sign in on its page also see the hidden names, emails and other details, but not keys or invite links.').waitFor();
   await links.page.screenshot({ path: `${out}/audit-share-entry.png` });
   await share.getByRole('button', { name: 'Close' }).click();
   await links.page.locator('.dialog .audit-log').waitFor();

@@ -366,7 +366,10 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
             ? "Viewers watch the whole project as it happens and can't change anything. Sensitive data is always hidden."
             : wholeLog
               ? "Anyone with the link sees who did what, when and who approved it, with people's names. Only keys, invite links and the like are hidden."
-              : "Viewers see only this item.";
+              // Members aren't shown the audit log in the app, so what its page gives them is said here.
+              : item.audit && hide && !item.membersApart
+                ? "Viewers see only this item. Project members who sign in on its page also see the hidden names, emails and other details, but not keys or invite links."
+                : "Viewers see only this item.";
     // A stream ends by itself 7 days after it starts, so a forgotten link can't show the project for good.
     if (item.stream) {
       const ends = link && pending !== "revoke" && link.ends_at !== undefined ? `. ${streamEnds(link.ends_at)}.` : "";
