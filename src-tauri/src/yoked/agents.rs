@@ -325,6 +325,9 @@ impl Start {
             resume,
             access: access(self.autonomy),
             tools: tools_for(self.role),
+            bare: false,
+            system: None,
+            partial: false,
         }
     }
 }

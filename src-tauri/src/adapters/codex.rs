@@ -56,7 +56,21 @@ impl Adapter for Codex {
         }
     }
 
-    fn launch(&self, _: &Path, _: &Want) -> Result<Launch, String> {
+    fn launch(&self, _: &Path, want: &Want) -> Result<Launch, String> {
+        let cant: Vec<&str> = [
+            (want.bare, "a bare session"),
+            (want.system.is_some(), "a system prompt"),
+            (want.partial, "partial text"),
+        ]
+        .into_iter()
+        .filter_map(|(asked, what)| asked.then_some(what))
+        .collect();
+        if !cant.is_empty() {
+            return Err(format!(
+                "Yoke's Codex adapter can't do this yet: {}.",
+                cant.join(", ")
+            ));
+        }
         Ok(Launch {
             program: "codex".into(),
             args: vec!["app-server".into()],

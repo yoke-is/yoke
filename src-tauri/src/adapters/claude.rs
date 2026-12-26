@@ -16,7 +16,8 @@
 // Teammate and Senior an agent can't push, open a PR, fetch packages, write caches under `~`, or
 // commit in a worktree whose git folder is outside it, as with Codex's writable folder. The
 // folder's CLAUDE.md still loads, through `--add-dir`, but not a parent folder's or the
-// person's own. A sign-in kept in a settings file (an `apiKeyHelper`, a provider's `env`)
+// person's own; a bare agent isn't given the folder, so no CLAUDE.md loads at all. A sign-in kept
+// in a settings file (an `apiKeyHelper`, a provider's `env`)
 // doesn't carry over: the agent uses Claude Code's own sign-in.
 
 //! Claude Code, as `claude -p` with a JSON message per line each way.
@@ -101,13 +102,19 @@ impl Adapter for Claude {
         // folder's allow rules, hooks, skills or subagents can let a tool run unasked, and no MCP
         // server from the person's config or the folder's `.mcp.json` starts. Claude Code still
         // reads `--settings` and the sign-in (OAuth in the Keychain). With no project source it
-        // skips the folder's CLAUDE.md, so the folder is added for it to be read from there.
+        // skips the folder's CLAUDE.md, so the folder is added for it to be read from there, but
+        // for a bare agent, which gets no built-in tool either.
         args.extend([
             "--setting-sources".into(),
             String::new(),
             "--strict-mcp-config".into(),
-            "--add-dir".into(),
-            want.folder.display().to_string(),
+        ]);
+        args.extend(if want.bare {
+            ["--tools".into(), String::new()]
+        } else {
+            ["--add-dir".into(), want.folder.display().to_string()]
+        });
+        args.extend([
             "--name".into(),
             want.name.into(),
             "--settings".into(),
@@ -118,14 +125,42 @@ impl Adapter for Claude {
                 args.extend([flag.into(), value.into()]);
             }
         }
-        let env = [
+        if let Some(system) = want.system {
+            // In a file, as every process on the Mac can read a command line.
+            let file = dir.join("system-prompt.txt");
+            std::fs::write(&file, system)
+                .map_err(|e| format!("couldn't write the agent's system prompt: {e}"))?;
+            args.extend([
+                "--system-prompt-file".into(),
+                file.display().to_string(),
+                // On, the default, a resumed conversation keeps the prompt it began with and
+                // drops this one without a word.
+                "--system-prompt-snapshot".into(),
+                "off".into(),
+            ]);
+        }
+        if want.partial {
+            args.push("--include-partial-messages".into());
+        }
+        let mut env = vec![
             ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
-            ("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1"),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
+        ];
+        env.extend(if want.bare {
+            // With no tool at all, Claude Code itself still puts the file a message names as
+            // `@path` into it, from anywhere on the Mac, and the folder's branch and latest
+            // commits into its own system prompt.
+            vec![
+                ("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1"),
+                ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1"),
+            ]
+        } else {
+            vec![("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1")]
+        });
+        let env = env
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         Ok(Launch {
             program: "claude".into(),
             args,
@@ -373,6 +408,15 @@ impl Protocol for Talk {
                     .map(|t| Event::Text(t.into()))
                     .collect()
             }
+            // Sent only when asked for; its thinking and a tool's arguments come this way too.
+            Some("stream_event") if v["parent_tool_use_id"].is_null() => {
+                let delta = &v["event"]["delta"];
+                let text = delta["text"].as_str();
+                text.filter(|_| delta["type"] == "text_delta")
+                    .map(|t| Event::Delta(t.into()))
+                    .into_iter()
+                    .collect()
+            }
             Some("result") => self.ended(&v),
             _ => Vec::new(),
         };
@@ -463,6 +507,9 @@ mod tests {
             resume: None,
             access,
             tools: &[],
+            bare: false,
+            system: None,
+            partial: false,
         };
         let l = Claude.launch(d.path(), &want).unwrap();
         let at = l
@@ -504,6 +551,9 @@ mod tests {
                 resume: None,
                 access,
                 tools: &[],
+                bare: false,
+                system: None,
+                partial: false,
             };
             let l = Claude.launch(d.path(), &want).unwrap();
             assert!(
@@ -556,6 +606,9 @@ mod tests {
             resume: None,
             access,
             tools: &[],
+            bare: false,
+            system: None,
+            partial: false,
         };
         Claude.launch(d.path(), &want).unwrap();
         serde_json::from_slice(&std::fs::read(d.path().join("settings.json")).unwrap()).unwrap()
@@ -592,6 +645,9 @@ mod tests {
             resume: None,
             access: Access::Ask,
             tools: &[],
+            bare: false,
+            system: None,
+            partial: false,
         };
         let l = Claude.launch(d.path(), &want).unwrap();
         assert_eq!(l.program, "claude");
@@ -703,6 +759,9 @@ mod tests {
             resume: None,
             access,
             tools: &[],
+            bare: false,
+            system: None,
+            partial: false,
         };
         let l = Claude.launch(&home.path().join("agent"), &want).unwrap();
         let mut child = Command::new(&l.program)
@@ -773,6 +832,9 @@ mod tests {
             resume: None,
             access: Access::Ask,
             tools: &tools,
+            bare: false,
+            system: None,
+            partial: false,
         };
         // No one is there to approve each call, so the launch allows exactly these.
         let l = Claude.launch(d.path(), &want).unwrap();
@@ -915,6 +977,9 @@ mod tests {
             resume: None,
             access: Access::Ask,
             tools: &[],
+            bare: false,
+            system: None,
+            partial: false,
         };
         assert_eq!(
             parsed(&Claude.protocol(&want).open()),
