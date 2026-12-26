@@ -8,8 +8,12 @@
 # still runs an action's setup step and any step marked `if: always()` (actions/runner#2811). The
 # runner itself stays up, and GitHub shows the job as failed.
 #
+# A job can't reach this script through its workflow's `env:` (BASH_ENV, say): the runner gives a hook
+# its own environment and the GITHUB_* and RUNNER_* values, and adds `env:` only to a job's steps
+# (JobHookProvider.cs and ActionRunner.cs in actions/runner 2.339.1).
+#
 # Anything unexpected refuses too. The file name has to end in .sh, or the runner won't run it.
-trap '' HUP INT TERM
+trap '' HUP INT TERM # A job cancelled meanwhile is refused all the same.
 PATH=/usr/bin:/bin
 allowed=
 finish() {

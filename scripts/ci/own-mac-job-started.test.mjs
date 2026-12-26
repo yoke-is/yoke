@@ -15,17 +15,23 @@ const pull = (repo) => ({ repository: ours, pull_request: { head: { repo } } });
 let n = 0;
 /**
  * Runs the hook as the runner does (`bash -e FILE`, a child of the job's process), then a step marked
- * `if: always()`. `body` is the event file: an object, raw text, or null for no file.
+ * `if: always()`. `body` is the event file: an object, raw text, or null for no file. `cancel` sends
+ * the hook those signals once it has started to refuse.
  */
-function job(event, body, { repo = "yoke-is/yoke", env = {} } = {}) {
+function job(event, body, { repo = "yoke-is/yoke", env = {}, cancel = [] } = {}) {
   const file = join(dir, `event-${n++}.json`);
   if (body !== null) writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body));
-  const child = spawn("/bin/sh", ["-c", `/bin/bash -e ${HOOK}; echo "hook $?"; echo always-step`], {
-    stdio: ["ignore", "pipe", "inherit"],
+  const child = spawn("/bin/sh", ["-c", `/bin/bash -e ${HOOK} & echo $! >&3; wait $!; echo "hook $?"; echo always-step`], {
+    stdio: ["ignore", "pipe", "inherit", "pipe"],
     env: { PATH: "/usr/bin:/bin", GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: file, ...env },
   });
   let out = "";
-  child.stdout.on("data", (chunk) => (out += chunk));
+  let pid = "";
+  child.stdio[3].on("data", (chunk) => (pid += chunk));
+  child.stdout.on("data", (chunk) => {
+    out += chunk;
+    if (out.includes("Refused: ")) for (const signal of cancel.splice(0)) process.kill(Number(pid), signal);
+  });
   return new Promise((done) => child.on("close", (_code, signal) => done({ out, signal })));
 }
 
@@ -66,6 +72,14 @@ describe.concurrent("the own Mac's guard", { timeout: 20_000 }, () => {
     await refused(job("push", null), "no event file");
     await Promise.all(["", "{", "[]", "{}"].map((body) => refused(job("push", body))));
     await refused(job("pull_request", { repository: ours }));
+  });
+
+  it("still ends a refused job that is cancelled meanwhile", async () => {
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+      const cancel = [signal];
+      await refused(job("pull_request", pull(fork), { cancel }), "a fork");
+      expect(cancel).toEqual([]);
+    }
   });
 
   it("isn't swayed by Perl settings in the environment", async () => {
