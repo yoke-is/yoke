@@ -268,6 +268,7 @@ impl GuestRoom {
     /// the relay's keys are read; one under an epoch this device never got is passed for good.
     pub(super) fn unread(&mut self, f: &Frame) -> bool {
         let body = f.body.as_deref().unwrap_or_default();
+        let from_host = self.is_host(f.from.as_deref());
         let Some(seat) = &mut self.j.device else {
             let newer = crate::seal::epoch_of(body).is_ok_and(|e| e > self.key.epoch());
             // Any other frame is held where it is taken in.
@@ -301,7 +302,14 @@ impl GuestRoom {
                     self.persist();
                 }
             }
-            Ok(_) => return false,
+            Ok(_) => {
+                if let Some(seq) = f.seq.filter(|_| from_host) {
+                    if seat.keys.begins(epoch, seq) {
+                        self.persist();
+                    }
+                }
+                return false;
+            }
         }
         true
     }

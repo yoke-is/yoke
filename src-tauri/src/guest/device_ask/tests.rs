@@ -464,3 +464,82 @@ fn a_device_answer_from_anyone_but_the_host_is_passed_over() {
     p.reach_guest(answer);
     assert_eq!(step(&p.g), Some(DeviceStep::Code));
 }
+
+#[test]
+fn what_was_sent_up_to_a_key_change_reaches_a_mac_that_was_asleep() {
+    let mut p = Pair::enrolled();
+    let old = p.h.sealing_with();
+    let beads = |key: &RoomKey, id: &str, n: u32| Frame {
+        v: 1,
+        kind: "beads".into(),
+        body: Some(key.seal(
+            Sender::Host,
+            "beads",
+            ROOM,
+            id,
+            format!("{{\"n\":{n}}}").as_bytes(),
+        )),
+        ..Frame::default()
+    };
+    // Sam's Mac sleeps. The host's app receives nothing more before the change.
+    let cutoff = p.h.room.last_seq;
+    let missed = [
+        (beads(&old, "b2", 2), HOST_ID),
+        (p.dm(&old, "dm-host", HOST_ID), HOST_ID),
+        (p.dm(&old, "dm-bo", "m2"), "m2"),
+    ];
+    for (f, from) in missed {
+        let f = p.stamped(f, from);
+        assert!(f.seq > Some(cutoff));
+        p.kept.push(f);
+    }
+    p.h.revoke("m2", &p.relay).unwrap();
+    let new = p.h.sealing_with();
+    assert_eq!(new.epoch(), 2);
+    let announced = p.relay.epochs.borrow().last().unwrap().1.clone();
+    assert_eq!(announced.body.last_seq, cutoff);
+
+    // It wakes, and has the new key before the relay sends what it missed.
+    let from = since(&mut p.g);
+    p.g.hello(true, Some(HOST_ID), None);
+    let kept = p.kept();
+    p.g.take_keys(kept);
+    assert_eq!(p.g.key.epoch(), 2);
+    for f in p.kept.clone() {
+        if f.seq > Some(from) {
+            p.g.on_frame(f, Instant::now());
+        }
+    }
+    assert_eq!(p.g.j.beads, Some(serde_json::json!({"n": 2})));
+    assert_eq!(p.dms(HOST_ID), ["dm-host"]);
+    assert_eq!(p.dms("m2"), ["dm-bo"]);
+
+    // The host's first frame under the new key ends the old one, for anyone's frames.
+    let f = p.dm(&new, "dm-new", HOST_ID);
+    p.reach_guest(f);
+    p.g = reopened(&p.g.dir);
+    p.g.hello(true, Some(HOST_ID), None);
+    p.reach_guest(beads(&old, "b3", 9));
+    let f = p.dm(&old, "dm-late", HOST_ID);
+    p.reach_guest(f);
+    let f = p.dm(&old, "dm-bo-late", "m2");
+    p.reach_from(f, "m2");
+    assert_eq!(p.g.j.beads, Some(serde_json::json!({"n": 2})));
+    assert_eq!(p.dms(HOST_ID), ["dm-host", "dm-new"]);
+    assert_eq!(p.dms("m2"), ["dm-bo"]);
+}
+
+#[test]
+fn a_members_frame_under_the_new_key_doesnt_end_what_the_host_sent_under_the_old() {
+    let mut p = Pair::enrolled();
+    let old = p.h.sealing_with();
+    p.h.revoke("m2", &p.relay).unwrap();
+    let kept = p.kept();
+    p.g.take_keys(kept);
+    let f = p.dm(&p.h.sealing_with(), "dm-m3", "m3");
+    p.reach_from(f, "m3");
+    let f = p.dm(&old, "dm-host", HOST_ID);
+    p.reach_guest(f);
+    assert_eq!(p.dms("m3"), ["dm-m3"]);
+    assert_eq!(p.dms(HOST_ID), ["dm-host"]);
+}
