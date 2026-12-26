@@ -80,6 +80,6 @@ export function conciergeModelSection(call: Call): HTMLElement | null {
     note,
     again,
     shared,
-    settingsHelp(`The model you want for ${p.name}'s Concierge. Yoke only saves the choice for now: the Concierge keeps running as it is. Each project keeps its own choice. What can't run on the project's Mac is greyed out, with the reason.`),
+    settingsHelp(`The model you want for ${p.name}'s Concierge. Yoke only saves the choice for now: the Concierge keeps running as it is. Each project keeps its own choice, except that projects with the same Concierge share one. What can't run on the project's Mac is greyed out, with the reason.`),
   );
 }
