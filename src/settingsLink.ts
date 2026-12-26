@@ -19,7 +19,7 @@ export const SETTINGS_SECTIONS = [
  *  already written still name them. Each is the part's heading now. */
 export const MOVED_SECTIONS: Record<string, string> = {
   "Paired Macs": "Macs paired with your account",
-  "Your Macs": "Agents and room on each Mac",
+  "Your Macs": "Agents and room on your Macs",
 };
 
 // Longest first, so "Tool paths on this Mac" wins over a shorter heading it starts with.
