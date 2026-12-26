@@ -259,6 +259,27 @@ struct Saved {
     lost: bool,
 }
 
+impl Saved {
+    /// What was saved in `dir`. A file that doesn't read is kept under another name too, and itself
+    /// stays until the next save replaces it: with none, nobody would seem to have answered anything.
+    fn read(dir: &Path) -> io::Result<Saved> {
+        let b = match std::fs::read(dir.join(BACKUP_FILE)) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Saved::default()),
+            Err(e) => return Err(e),
+        };
+        serde_json::from_slice(&b).or_else(|e| {
+            let aside = format!("{BACKUP_FILE}.bad-{}", ulid::Ulid::new());
+            write_atomic(dir, &aside, &b)?;
+            eprintln!("yoked: {BACKUP_FILE} didn't read ({e}); kept as {aside}");
+            Ok(Saved {
+                lost: true,
+                ..Saved::default()
+            })
+        })
+    }
+}
+
 /// A take whose agent may have work to send.
 pub(super) struct Working {
     pub id: String,
@@ -289,22 +310,7 @@ pub struct Backup {
 
 impl Backup {
     pub fn open(dir: &Path) -> io::Result<Backup> {
-        let file = dir.join(BACKUP_FILE);
-        let saved = match std::fs::read(&file) {
-            Ok(b) => serde_json::from_slice(&b).or_else(|e| {
-                // The file itself stays until the new one replaces it: with neither, it would look as if
-                // nobody had answered anything.
-                let aside = format!("{BACKUP_FILE}.bad-{}", ulid::Ulid::new());
-                write_atomic(dir, &aside, &b)?;
-                eprintln!("yoked: {BACKUP_FILE} didn't read ({e}); kept as {aside}");
-                Ok::<_, io::Error>(Saved {
-                    lost: true,
-                    ..Saved::default()
-                })
-            })?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Saved::default(),
-            Err(e) => return Err(e),
-        };
+        let saved = Saved::read(dir)?;
         let backup = Backup {
             dir: dir.to_path_buf(),
             saved,
@@ -1142,6 +1148,19 @@ impl Drop for Free {
     }
 }
 
+/// Note the remote `project`'s work goes to now, read by `until`. Whether it could be read.
+fn goes_now(shared: &Arc<Shared>, project: &str, until: Instant) -> bool {
+    let folder = shared.lock().backup.saved.folders.get(project).cloned();
+    let read = folder.and_then(|f| {
+        let wip = wip(shared, move || Instant::now() >= until).ok()?;
+        wip.project(Path::new(&f)).ok()?.1
+    });
+    if let Some(remote) = &read {
+        shared.lock().backup.goes_to(project, remote);
+    }
+    read.is_some()
+}
+
 /// Settle the takes this Mac no longer has: one with nothing left to save is forgotten, and one
 /// whose last commit didn't go says so.
 /// A row of commits a remote may have since is looked at again when it was last before `since`.
@@ -1158,6 +1177,8 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
     let old = now_secs().saturating_sub(IDS_KEPT_DAYS * 86_400);
     for (id, t, finished) in over {
         let until = Instant::now() + shared.lock().backup.call;
+        // An owner's no is to the remote the project has now, which no look may have read yet.
+        let there = t.over.is_none() && goes_now(shared, &t.project, until);
         // What was finished had its last push before the server heard, and its agent may since have
         // gone on to another task in the same folder.
         let now = (t.over.is_none() && !finished).then(|| {
@@ -1198,7 +1219,7 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
             t.unsaved = all;
         }
         // They said no before it was settled, whatever its row said by then.
-        let declined = t.over.is_none() && (left || gave_up) && s.backup.declined(&t.project);
+        let declined = there && (left || gave_up) && s.backup.declined(&t.project);
         if (left || gave_up) && !declined {
             let why = ended(&s, &id);
             if let Some(said) = s.backup.because(&id, Some(why), false) {
@@ -1391,6 +1412,25 @@ pub(super) fn shown(s: &super::server::Server, project: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_that_doesnt_read_stays_until_a_new_one_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(BACKUP_FILE);
+        std::fs::write(&file, "{").unwrap();
+        // As when the new one can't be saved, and the node starts again.
+        for _ in 0..2 {
+            assert!(Saved::read(dir.path()).unwrap().lost);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
+        }
+        assert!(Backup::open(dir.path()).unwrap().saved.lost);
+        assert!(
+            !Saved::read(tempfile::tempdir().unwrap().path())
+                .unwrap()
+                .lost
+        );
+        assert_ne!(std::fs::read_to_string(&file).unwrap(), "{");
+    }
 
     #[test]
     fn how_often_a_commit_is_tried_again_is_a_setting() {

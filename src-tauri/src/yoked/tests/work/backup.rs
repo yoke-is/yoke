@@ -2527,3 +2527,25 @@ fn a_no_to_another_remote_hides_no_row_of_a_task_that_ends() {
     looks(&mut s);
     assert!(r.why().contains("Another agent works"), "{}", r.shown());
 }
+
+#[test]
+fn a_no_to_the_remote_before_says_nothing_of_a_task_that_never_got_to_the_new_one() {
+    let mut r = project(private, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    wait_for("the push to be noted", &|| r.log_count("work.saved") == 1);
+    assert_eq!(r.may_go("n", false)["ok"], true);
+    looks(&mut s);
+    finishes(&mut s, &mut a, "t-1");
+    let other = r.at("other.git").to_string_lossy().into_owned();
+    git(&a.folder, &["remote", "set-url", "origin", &other]);
+    takes(&mut s, &mut a, "t-2", 2);
+    only_the_finish_looks(&r);
+    commit(&a.folder, "two");
+    lost(&r, &mut s, &a, "t-2", 2);
+    looks(&mut s);
+    assert!(r.why().contains("hold on the task ended"), "{}", r.shown());
+}
