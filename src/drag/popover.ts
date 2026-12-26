@@ -240,13 +240,14 @@ function turnEl(p: Project, t: Turn, unsure: string | null): HTMLElement {
     );
   }
   if (t.cancelled && !t.answered) parts.push(h("div", { class: "working note cancelled" }, "Cancelled"));
+  else if (t.notSent && !t.answered) parts.push(h("div", { class: "working slow" }, `Not sent to ${t.label}. Ask again in the chat.`));
   else if (!t.answered) {
     parts.push(
       h(
         "div",
         { class: "working", ...(unsure ? { title: unsure } : {}) },
         h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {})),
-        h("span", {}, `Waiting for ${t.label}, `, h("span", { "data-since": String(t.at) }, elapsed(Date.now() - t.at))),
+        h("span", {}, `${t.sending ? "Sending to" : "Waiting for"} ${t.label}, `, h("span", { "data-since": String(t.at) }, elapsed(Date.now() - t.at))),
       ),
     );
   }
