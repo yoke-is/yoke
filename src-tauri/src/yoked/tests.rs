@@ -4230,7 +4230,8 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
             );
             post(
                 &mut ws,
-                json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 5000}),
+                // The node leaves a server silent this long, which a slow Stop must not reach.
+                json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 60_000}),
             );
             control = Some(ws);
         } else {
