@@ -221,15 +221,6 @@ pub(crate) fn in_card_discussion(text: &str) -> bool {
     t.starts_with("re: epic-") || t.starts_with("re: task-")
 }
 
-/// The brief for a message posted in a card's Discussion, or nothing.
-pub(crate) fn card_brief(card_discussion: bool) -> &'static str {
-    if card_discussion {
-        CARD_DISCUSSION
-    } else {
-        ""
-    }
-}
-
 /// The retro line for a project with Keep improving on.
 const IMPROVING: &str = "- Keep improving is on for this project. End every ticket you give a cook
   (except the improver's) by asking for a short retro: what would have made the
@@ -1081,7 +1072,14 @@ pub fn render_with_risks(
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
             ("waiting", project.waiting.as_deref().unwrap_or_default()),
             ("asked", &asked_brief(&project.asked)),
-            ("card_discussion", card_brief(project.card_discussion)),
+            (
+                "card_discussion",
+                if project.card_discussion {
+                    CARD_DISCUSSION
+                } else {
+                    ""
+                },
+            ),
             ("agent_names", &agent_names),
             ("presence_read", &crate::presence::agent_read()),
         ],
