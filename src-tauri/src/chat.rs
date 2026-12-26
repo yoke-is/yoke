@@ -1489,7 +1489,7 @@ impl Threads {
         )
     }
 
-    /// Person-to-project chat. The owner may give intake its own existing cook.
+    /// Person-to-project chat. It goes to the lead, which may hand it on to a researcher.
     pub(crate) fn send_intake_with(
         &self,
         bridge: &KitchenBridge,
