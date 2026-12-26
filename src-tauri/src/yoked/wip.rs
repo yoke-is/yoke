@@ -342,8 +342,12 @@ mod tests {
 
     const PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
 
+    /// It leaves no git running behind it: a person's own commit hook, or git's upkeep after a
+    /// commit, would go on in the repository and run what a test plants there later.
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(["-c", "maintenance.auto=false"])
             .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
             .args([
                 "-c",
@@ -478,7 +482,11 @@ mod tests {
         fs::create_dir(r.at("elsewhere.git")).unwrap();
         git(&r.at("elsewhere.git"), &["init", "-q", "--bare"]);
         let ran = r.at("ran");
-        let script = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
+        // Each run says what started it.
+        let script = format!(
+            "#!/bin/sh\n{{ echo \"$0 $*\"; p=$PPID; while [ \"${{p:-1}}\" -gt 1 ]; do ps -o command= -p $p; p=$(ps -o ppid= -p $p | tr -d ' '); done; }} >> '{}'\n",
+            ran.display()
+        );
         let hooks = r.at("project/.git/hooks");
         fs::create_dir_all(&hooks).unwrap();
         for h in ["pre-push", "reference-transaction", "post-checkout", "evil"] {
@@ -503,7 +511,11 @@ mod tests {
         }
         let _ = fs::remove_file(&ran);
         assert_eq!(r.push(), Ok(Pushed::Commit(c.clone())));
-        assert!(!ran.exists());
+        let by = fs::read_to_string(&ran).unwrap_or_default();
+        assert!(
+            !ran.exists(),
+            "a planted program ran during the push:\n{by}"
+        );
         assert_eq!(r.branches(), format!("refs/heads/yoke/t-1 {c}"));
         assert_eq!(git(&r.at("elsewhere.git"), &["for-each-ref"]), "");
         // A push from the agent's folder would have done both.
