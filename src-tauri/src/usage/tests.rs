@@ -80,7 +80,7 @@ fn a_whole_request_holds_only_what_the_list_says() {
     );
 }
 
-/// Every word `T` can go as, read from serde's own list of them, so one added or renamed is here too.
+/// Every word `T` is read from, by serde's own list of them, so one added or renamed is here too.
 fn words<T: serde::de::DeserializeOwned>(unknown: Value) -> Vec<String> {
     let Err(e) = serde_json::from_value::<T>(unknown) else {
         panic!("a word that isn't one was taken");
@@ -95,6 +95,14 @@ fn words<T: serde::de::DeserializeOwned>(unknown: Value) -> Vec<String> {
         .collect()
 }
 
+/// The same words as `T` writes them, which is how they go.
+fn written<T: serde::de::DeserializeOwned + Serialize>() -> Vec<String> {
+    (words::<T>(json!("?")).into_iter())
+        .map(|w| serde_json::from_value::<T>(json!(w)).unwrap())
+        .map(|w| json!(w).as_str().unwrap().to_string())
+        .collect()
+}
+
 /// Written out from the Mac's lists in yoke.is's src/app-events.js (yoke-is/yoke-website), which
 /// refuses a whole batch for one word that isn't on them. It has some the app doesn't send yet.
 #[test]
@@ -105,21 +113,67 @@ fn every_word_the_app_can_send_is_one_yoke_is_takes() {
             assert!(taken.contains(&word.as_str()), "yoke.is refuses {word}");
         }
     };
-    on(
+    // One of each event, with every field it can have.
+    let events = json!([
+        What::Installed,
+        What::FirstCounted { why: Why::Reset },
+        What::Launched,
+        What::Updated {
+            from: Version(0, 1, 36)
+        },
+        What::Day {
+            setup: Setup::default()
+        },
+        What::FeatureUsed {
+            feature: Feature::Chat,
+            count: 1
+        },
+    ]);
+    let events: Vec<_> = (events.as_array().unwrap().iter())
+        .map(|e| e.as_object().unwrap())
+        .collect();
+    let names: Vec<_> = (events.iter())
+        .map(|e| e["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
         words::<What>(json!({"event": "?"})),
-        &[
-            "app_installed",
-            "app_first_counted",
-            "app_launched",
-            "app_updated",
-            "app_day",
-            "app_feature_used",
-            "app_problem",
-        ],
-        6,
+        "an event is missing above"
     );
+    for event in events {
+        let name = event["event"].as_str().unwrap();
+        let taken: &[&str] = match name {
+            "app_installed" | "app_launched" => &[],
+            "app_first_counted" => &["why"],
+            "app_updated" => &["from"],
+            // The one event yoke.is takes with fields left out.
+            "app_day" => &[
+                "hours",
+                "projects",
+                "agents",
+                "people",
+                "agent_kinds",
+                "signed_in",
+                "voice",
+                "ai",
+            ],
+            "app_feature_used" => &["feature", "count"],
+            "app_problem" => &["kind"],
+            _ => panic!("yoke.is refuses {name}"),
+        };
+        for field in event.keys().filter(|f| *f != "event") {
+            assert!(
+                taken.contains(&field.as_str()),
+                "yoke.is refuses {field} in {name}"
+            );
+        }
+        assert!(
+            name == "app_day" || event.len() == taken.len() + 1,
+            "{name} goes without a field yoke.is needs"
+        );
+    }
     on(
-        words::<Feature>(json!("?")),
+        written::<Feature>(),
         &[
             "chat",
             "board",
@@ -159,17 +213,13 @@ fn every_word_the_app_can_send_is_one_yoke_is_takes() {
         29,
     );
     on(
-        words::<AgentKind>(json!("?")),
+        written::<AgentKind>(),
         &["claude", "codex", "gemini", "antigravity", "grok"],
         5,
     );
-    on(
-        words::<Range>(json!("?")),
-        &["0", "1", "2-5", "6-20", "21+"],
-        5,
-    );
-    on(words::<Why>(json!("?")), &["updated", "reset"], 2);
-    // The fields beside those words: a_whole_request_holds_only_what_the_list_says has the others.
+    on(written::<Range>(), &["0", "1", "2-5", "6-20", "21+"], 5);
+    on(written::<Why>(), &["updated", "reset"], 2);
+    // What those fields hold: a_whole_request_holds_only_what_the_list_says has the others.
     assert_eq!(
         json!([
             What::FirstCounted { why: Why::Reset },
