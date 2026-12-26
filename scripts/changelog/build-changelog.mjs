@@ -16,8 +16,8 @@
 // --only curates just the named commits (full shas), however far back, instead of the newest 600: for
 // rewriting entries deleted from yoke.is. Commits yoke.is still has are left alone, as on any run.
 
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -155,17 +155,36 @@ export function partition(text, batch) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Runs a command in an empty folder of its own, which goes when the command ends or this process exits.
+// `error` is only for a command that didn't run to its end; one that did has its exit status.
+function runInEmptyFolder(bin, args, { input, env, timeout = 300_000 }) {
+  const cwd = mkdtempSync(join(tmpdir(), "changelog-curator-"));
+  return new Promise((resolve) => {
+    let child;
+    const clear = () => { child?.kill(); rmSync(cwd, { recursive: true, force: true }); };
+    process.once("exit", clear);
+    child = execFile(bin, args, { cwd, env, encoding: "utf8", timeout, maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
+      process.off("exit", clear);
+      clear();
+      const ran = !err || typeof err.code === "number";
+      const error = ran ? null : typeof err.code === "string" ? err : new Error(err.killed ? `no answer after ${timeout / 1000} s` : `ended by ${err.signal}`);
+      resolve({ status: ran ? err?.code ?? 0 : null, error, stdout, stderr });
+    });
+    // A command that ends before it has read its input breaks the pipe; its own exit says why.
+    child.stdin.on("error", () => {});
+    child.stdin.end(input);
+  });
+}
+
 // Headless Claude Code with no tools, settings or MCP, in an empty folder so no CLAUDE.md shapes the copy.
 // API-key variables are removed so the subscription (CLAUDE_CODE_OAUTH_TOKEN, or the CLI's own login) is
 // what's billed, and yoke.is's token never reaches the model's process.
-let cliDir;
-function runCli(batch) {
-  cliDir ??= mkdtempSync(join(tmpdir(), "changelog-curator-"));
+async function runCli(batch) {
   const env = { ...process.env };
   for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN"]) delete env[k];
-  const res = spawnSync(process.env.CLAUDE_BIN || "claude", ["-p", "--model", MODEL, "--output-format", "json", "--system-prompt", SYSTEM,
+  const res = await runInEmptyFolder(process.env.CLAUDE_BIN || "claude", ["-p", "--model", MODEL, "--output-format", "json", "--system-prompt", SYSTEM,
     "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config", "--tools", ""],
-  { input: prompt(batch), cwd: cliDir, env, encoding: "utf8", timeout: 300_000, maxBuffer: 16 << 20 });
+  { input: prompt(batch), env });
   // With --output-format json the CLI reports most failures (an expired token, a usage limit) as the JSON's
   // result, so that is quoted when there is one, else whatever it printed.
   let out = null;
@@ -185,7 +204,7 @@ const LASTING = /\b401\b|authenticat|oauth|usage limit|hit your ((weekly|daily|s
 export async function callCli(batch, { wait = sleep } = {}) {
   for (let attempt = 1; ; attempt++) {
     try {
-      return runCli(batch);
+      return await runCli(batch);
     } catch (err) {
       if (attempt >= 3 || LASTING.test(err.message)) throw err;
       await wait(15_000 * attempt);
@@ -268,6 +287,8 @@ export async function sync({ fresh, llm, post, limit, backfill = false, now = Da
 }
 
 async function main() {
+  // Without a listener a signal ends node with no "exit" event, and the folder of the call under way stays.
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.once(signal, () => process.exit(code));
   const i = process.argv.indexOf("--limit");
   const raw = i > 0 ? process.argv[i + 1] : "40";
   const limit = Number(raw);

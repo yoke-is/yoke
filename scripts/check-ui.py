@@ -8,6 +8,7 @@ import contextlib
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -305,7 +306,8 @@ def main():
     parser.add_argument("--base", metavar="REF",
                         help="also run the check against REF's files (e.g. origin/main), for before shots")
     parser.add_argument("--log-dir", type=Path, metavar="DIR",
-                        help="keep each run's full output here (default: a new folder under the temp dir); "
+                        help="keep each run's full output here (default: a new folder under the temp dir, "
+                             "removed unless the check fails); "
                              "the check's stdout and stderr go to one file, in order, and show on stdout")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- followed by a headless check command")
     args = parser.parse_args()
@@ -324,19 +326,36 @@ def main():
         raise SystemExit(128 + signum)
     previous = {item: signal.signal(item, interrupted) for item in signals
                 if signal.getsignal(item) != signal.SIG_IGN}
-    log_dir = args.log_dir or Path(tempfile.mkdtemp(prefix="check-ui-logs-"))
-    log_dir.mkdir(parents=True, exist_ok=True)
-    hint = browser_hint(chromium_path(args.repo.resolve()), os.environ)
-    if hint:
-        print(hint, file=sys.stderr, flush=True)
+    own_logs = failed = None
     try:
+        log_dir = args.log_dir or Path(tempfile.mkdtemp(prefix="check-ui-logs-"))
+        own_logs = None if args.log_dir else log_dir
+        log_dir.mkdir(parents=True, exist_ok=True)
+        hint = browser_hint(chromium_path(args.repo.resolve()), os.environ)
+        if hint:
+            print(hint, file=sys.stderr, flush=True)
         # Taken before any deadline starts, so waiting for a slot can't time a check out.
         with slot(f"check-ui {args.repo.resolve()}"):
             if args.base:
-                return compare(args.repo.resolve(), command, args.base, timeout=args.timeout,
-                               startup_timeout=args.startup_timeout, log_dir=log_dir)
-            return check(args.repo.resolve(), command, args.timeout, args.startup_timeout, log_dir=log_dir)
+                result = compare(args.repo.resolve(), command, args.base, timeout=args.timeout,
+                                 startup_timeout=args.startup_timeout, log_dir=log_dir)
+            else:
+                result = check(args.repo.resolve(), command, args.timeout, args.startup_timeout, log_dir=log_dir)
+        failed = result != 0
+        return result
+    except Exception:
+        failed = True
+        raise
     finally:
+        # The logs are there to read a failure after it scrolled by, so only a failed run's stay.
+        for signum in previous:
+            signal.signal(signum, signal.SIG_IGN)
+        wrote = own_logs is not None and own_logs.is_dir() and any(own_logs.iterdir())
+        if own_logs and not (failed and wrote):
+            if wrote:
+                why = "it was stopped" if failed is None else "the check passed"
+                print(f"Removed this run's logs, as {why}; --log-dir DIR keeps them.", flush=True)
+            shutil.rmtree(own_logs, ignore_errors=True)
         for signum, handler in previous.items():
             signal.signal(signum, handler)
 

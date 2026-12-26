@@ -11,6 +11,7 @@ sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
 # Only the download is cut short, never dpkg, so no package is left half installed.
 mirrors=${YOKE_APT_MIRRORS:-/etc/apt/apt-mirrors.txt}
 config=$(mktemp)
+trap 'rm -f "$config"' EXIT
 echo 'APT::Get::Download-Only "true";' > "$config"
 if ! sudo env "PATH=$PATH" "APT_CONFIG=$config" timeout -s KILL 90 npx playwright-core install-deps chromium "$@"; then
   echo "::warning::The Ubuntu packages didn't download within 90 seconds, or failed to; trying again"
