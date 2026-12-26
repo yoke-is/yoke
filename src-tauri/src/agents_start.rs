@@ -168,7 +168,7 @@ fn run(b: &KitchenBridge, stop: &Arc<Stop>, project: &Project, key: &Key) -> Sta
                 return Started::Busy { attempt: None }
             }
             Ok(Progress::Up { attempt }) => {
-                return ended(stop, k, key, Started::Up { attempt });
+                return ended(stop, k, &target.kitchen.id, key, Started::Up { attempt });
             }
             Ok(Progress::Starting | Progress::Ended) => set_lost(key, false),
         }
@@ -178,19 +178,19 @@ fn run(b: &KitchenBridge, stop: &Arc<Stop>, project: &Project, key: &Key) -> Sta
         return Started::Stopped;
     }
     let started = resume_only(b, &k.host, &target.kitchen.id);
-    ended(stop, k, key, started)
+    ended(stop, k, &target.kitchen.id, key, started)
 }
 
 /// How a press ends once its attempt has: a Stop pressed during the start found these agents down
 /// and left them, so they are suspended now. Holding Stop's turn through the start would have made
 /// Stop wait that long.
-fn ended(stop: &Stop, k: &KitchenRef, key: &Key, started: Started) -> Started {
+fn ended(stop: &Stop, k: &KitchenRef, id: &str, key: &Key, started: Started) -> Started {
     let unknown = matches!(started, Started::Unknown { .. });
     set_lost(key, unknown);
     if !unknown && !matches!(started, Started::Up { .. }) {
         return started;
     }
-    match stop.suspend_started(k) {
+    match stop.suspend_started(k, id) {
         None => started,
         Some(Outcome::Suspended) => Started::Stopped,
         // Stop shows it as not stopped, and its Retry asks again.
@@ -257,21 +257,20 @@ fn find(b: &KitchenBridge, project: &Project) -> Result<Target, Started> {
     })
 }
 
-/// The one listed kitchen with the project's recorded id (or, when Yoke never saved one, its
-/// recorded name) and its folder. Anything else is an answer in words.
+/// The one listed kitchen with the project's recorded id and its folder. With no id saved, only a
+/// project that names its kitchen by the id has one: another kitchen can take a name and a folder.
+/// Anything else is an answer in words.
 fn choose(
     listed: Vec<KitchenInfo>,
     project: &Project,
     id: Option<&str>,
 ) -> Result<KitchenInfo, String> {
     let name = &project.kitchen.name;
-    let named: Vec<_> = listed
-        .into_iter()
-        .filter(|k| match id {
-            Some(id) => k.id == id,
-            None => k.id == *name || k.name == *name,
-        })
-        .collect();
+    if id.is_none() && !listed.iter().any(|k| k.id == *name) {
+        return Err("Yoke hasn't saved which agents are this project's, so it can't tell whether the ones on that Mac are.".into());
+    }
+    let id = id.unwrap_or(name);
+    let named: Vec<_> = listed.into_iter().filter(|k| k.id == id).collect();
     if named.is_empty() {
         return Err("The agents Yoke recorded for this project aren't on that Mac.".into());
     }
@@ -384,13 +383,15 @@ mod tests {
     /// A fake Kitchen with one stopped kitchen, `chef` (id i1). As the real one does, it lets one
     /// `resume-only` at a time start a lead, and tells the others which attempt is under way. Files
     /// in its folder steer it: `block` keeps a start from ending, `fails` makes it roll back,
-    /// `old-kitchen` takes `resume-only` away, and `up` is a lead that is up.
+    /// `old-kitchen` takes `resume-only` away, `namesake` lists another running `chef` (id i2, in
+    /// /work/other) first, and `up` is a lead that is up.
     const KITCHEN: &str = r#"  ls)
     root=$(dirname "$0"); running=false
     if [ -e "$root/slow-ls" ] && [ ! -e "$root/listing" ]; then : > "$root/listing"; while [ -e "$root/slow-ls" ]; do sleep 0.05; done; fi
     { [ -e "$root/up" ] || [ -d "$root/lock" ]; } && running=true
     ops='"open","resume-only"'; [ -e "$root/old-kitchen" ] && ops='"open"'
-    echo "{\"kitchens\":[{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$running}],\"operations\":[$ops]}"; exit 0 ;;
+    other=; [ -e "$root/namesake" ] && other='{"id":"i2","name":"chef","cwd":"/work/other","running":true},'
+    echo "{\"kitchens\":[$other{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$running}],\"operations\":[$ops]}"; exit 0 ;;
   status)
     root=$(dirname "$0"); alive=false; waits=null
     if [ -e "$root/up" ]; then alive=true; waits='"a1"'
@@ -405,7 +406,9 @@ mod tests {
     if [ -e "$root/fails" ]; then rmdir "$root/lock"; echo '{"code":"start_timed_out","text":"No check-in."}'; exit 0; fi
     : > "$root/up"; rmdir "$root/lock"
     echo '{"code":"resumed","text":"t","attempt":"a1"}'; exit 0 ;;
-  suspend) rm -f "$(dirname "$0")/up"; exit 0 ;;"#;
+  suspend)
+    root=$(dirname "$0"); echo "$*" >> "$root/suspends"
+    case "$*" in *i1*) rm -f "$root/up" ;; esac; exit 0 ;;"#;
     // `slow-ls` keeps the first listing from ending; `listing` says it has begun.
 
     /// ssh that loses the connection once a start sent while `cut` exists is under way there (the
@@ -433,7 +436,14 @@ echo "Connection to box closed by remote host." >&2; exit 255
     }
 
     impl Fake {
+        /// A project Yoke has seen running as kitchen i1.
         fn on(host: &str) -> Fake {
+            let f = Fake::never_seen(host);
+            let k = f.b.store().get_project(&f.id).unwrap().kitchen;
+            crate::kitchen_revive::seen_running(&f.b, &k, "i1");
+            f
+        }
+        fn never_seen(host: &str) -> Fake {
             let rig = Rig::new();
             rig.kitchen_cases(KITCHEN);
             let d = rig.dir.path();
@@ -532,6 +542,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
                         },
                     )
                     .unwrap();
+                crate::kitchen_revive::seen_running(&f.other, &project.kitchen, "i1");
                 assert_eq!(
                     start(&f.other, &f.stop, &project.id),
                     Started::Busy {
@@ -622,7 +633,60 @@ echo "Connection to box closed by remote host." >&2; exit 255
     }
 
     #[test]
-    fn a_name_two_kitchens_share_goes_by_folder() {
+    fn without_a_recorded_id_a_matching_name_and_folder_start_nothing() {
+        for unreadable in [false, true] {
+            let f = Fake::never_seen("local");
+            let store = f.b.store();
+            if unreadable {
+                fs::create_dir_all(store.dir()).unwrap();
+                fs::write(store.dir().join("kitchen-ids.json"), "{").unwrap();
+            }
+            assert!(matches!(f.press(), Started::Mismatch { .. }));
+            assert_eq!(f.asked("resume-only"), 0);
+            // A project can name its kitchen by the id itself.
+            store
+                .modify_project(&f.id, |p| p.kitchen.name = "i1".into())
+                .unwrap();
+            assert_eq!(f.press(), up());
+        }
+    }
+
+    #[test]
+    fn an_id_seen_before_ids_were_kept_apart_counts() {
+        for (id, starts) in [("i1", true), ("i9", false)] {
+            let f = Fake::never_seen("local");
+            let dir = f.b.store().dir();
+            fs::create_dir_all(dir).unwrap();
+            let seen = format!(
+                r#"[{{"host":"local","name":"chef","id":"{id}","boot":null,"phase":"running"}}]"#
+            );
+            fs::write(dir.join("kitchens-seen.json"), seen).unwrap();
+            assert_eq!(f.press() == up(), starts, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_late_stop_suspends_the_kitchen_that_was_started_not_its_namesake() {
+        let f = Fake::on("box");
+        f.set("block");
+        std::thread::scope(|s| {
+            let press = s.spawn(|| f.press());
+            until("a lead starts", || f.leads() > 0);
+            f.set("offline");
+            f.stop.stop("button");
+            until("Stop's pass ends", || f.stop.state().settled);
+            f.unset("offline");
+            f.set("namesake");
+            f.unset("block");
+            assert_eq!(press.join().unwrap(), Started::Stopped);
+        });
+        assert!(!f.has("up"));
+        let suspends = fs::read_to_string(f.dir.path().join("suspends")).unwrap();
+        assert!(!suspends.contains("i2"), "{suspends}");
+    }
+
+    #[test]
+    fn a_name_two_kitchens_share_goes_by_the_recorded_id() {
         let f = Fake::on("local");
         let project = f.b.store().get_project(&f.id).unwrap();
         let kitchen = |id: &str, cwd: &str| KitchenInfo {
@@ -632,9 +696,9 @@ echo "Connection to box closed by remote host." >&2; exit 255
             running: false,
         };
         let (here, there) = (kitchen("i1", "/work/chef"), kitchen("i2", "/work/other"));
-        let chosen = choose(vec![there.clone(), here.clone()], &project, None);
+        let chosen = choose(vec![there.clone(), here.clone()], &project, Some("i1"));
         assert_eq!(chosen.unwrap().id, "i1");
-        assert!(choose(vec![here.clone(), here.clone()], &project, None).is_err());
+        assert!(choose(vec![here.clone()], &project, None).is_err());
         assert!(choose(vec![here], &project, Some("i2")).is_err());
         assert!(choose(vec![there], &project, Some("i2")).is_err());
     }
@@ -720,12 +784,12 @@ echo "Connection to box closed by remote host." >&2; exit 255
     fn resume_brings_back_agents_that_came_up_after_stop_found_them_down() {
         let f = Fake::on("local");
         let k = f.b.store().get_project(&f.id).unwrap().kitchen;
-        assert_eq!(f.stop.suspend_started(&k), None, "nothing is stopped");
+        assert_eq!(f.stop.suspend_started(&k, "i1"), None, "nothing is stopped");
         f.stop.stop("button");
         until("Stop settles", || f.stop.state().settled);
         assert!(!f.stop.state().kitchens[0].reopens(), "it was down");
         f.set("up");
-        assert_eq!(f.stop.suspend_started(&k), Some(Outcome::Suspended));
+        assert_eq!(f.stop.suspend_started(&k, "i1"), Some(Outcome::Suspended));
         assert!(!f.has("up"));
         assert!(f.stop.state().kitchens[0].reopens());
     }

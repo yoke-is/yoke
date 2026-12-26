@@ -322,9 +322,11 @@ fn keep_id(dir: &Path, k: &KitchenRef, id: &str) {
     });
 }
 
-/// The id `k` had when Yoke last saw it running, whether or not it runs now.
+/// The id `k` had when Yoke last saw it running, whether or not it runs now. One seen before
+/// `IDS_FILE` was kept is only in `FILE`.
 pub fn last_id(dir: &Path, k: &KitchenRef) -> Option<String> {
     with_ids(dir, |ids| ids.get(&k.host)?.get(&k.name).cloned())
+        .or_else(|| load(dir).into_iter().find(|s| s.is(k))?.id)
 }
 
 /// Yoke is suspending kitchen `id` on `host` (Stop does): it goes down on purpose, so it stays
