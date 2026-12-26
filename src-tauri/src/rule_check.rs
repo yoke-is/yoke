@@ -595,14 +595,7 @@ mod tests {
             use crate::room::Sous;
             let (rig, p) = rig(false, "oak");
             let threads = crate::chat::Threads::new(rig.bridge.store().dir());
-            let sous = crate::room::AppSous {
-                bridge: &rig.bridge,
-                threads: &threads,
-                project: p.id.clone(),
-                tickets: Default::default(),
-                read: Default::default(),
-                shared: None,
-            };
+            let sous = crate::room::AppSous::for_test(&rig.bridge, &threads, &p.id);
             // As the room gathers them: the tasks, then the agents, which use the tasks just read.
             sous.beads().unwrap();
             let v = sous.agents(&Default::default()).unwrap();

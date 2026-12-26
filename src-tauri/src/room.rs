@@ -7087,6 +7087,26 @@ impl AppSous<'_> {
     }
 }
 
+#[cfg(test)]
+impl<'a> AppSous<'a> {
+    /// The one place tests build an `AppSous`: each optional field is empty, so a new one is added
+    /// here alone.
+    pub fn for_test(
+        bridge: &'a crate::bridge::KitchenBridge,
+        threads: &'a crate::chat::Threads,
+        project: &str,
+    ) -> Self {
+        Self {
+            bridge,
+            threads,
+            project: project.into(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        }
+    }
+}
+
 impl Sous for AppSous<'_> {
     fn send(
         &self,
@@ -8721,14 +8741,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(folder.join(".beads")).unwrap();
         let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
-        let sous = AppSous {
-            bridge: &rig.bridge,
-            threads: &threads,
-            project: p.id.clone(),
-            tickets: Default::default(),
-            read: Default::default(),
-            shared: None,
-        };
+        let sous = AppSous::for_test(&rig.bridge, &threads, &p.id);
         assert!(!sous.on_server());
         // bd is read-only from the start of a move, which can still fail.
         let config = folder.join(".beads/config.yaml");
@@ -11176,14 +11189,7 @@ pub(crate) mod tests {
         );
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
-        let sous = AppSous {
-            bridge: &rig.bridge,
-            threads: &threads,
-            project: p.id.clone(),
-            tickets: Default::default(),
-            read: Default::default(),
-            shared: None,
-        };
+        let sous = AppSous::for_test(&rig.bridge, &threads, &p.id);
         let sam = Author::guest("m1", "Sam");
         let e = sous.steer("eng1", "use v2", &sam, None).unwrap();
         assert!(
@@ -11336,14 +11342,7 @@ pub(crate) mod tests {
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let other = rig.project(crate::store::LOCAL, "baker", "/work/baker");
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
-        let of = |project: &str| AppSous {
-            bridge: &rig.bridge,
-            threads: &threads,
-            project: project.into(),
-            tickets: Default::default(),
-            read: Default::default(),
-            shared: None,
-        };
+        let of = |project: &str| AppSous::for_test(&rig.bridge, &threads, project);
         assert_eq!(of(&p.id).has_agent("sous"), Some(true));
         assert_eq!(of(&p.id).has_agent("Dragon"), Some(false));
         crate::session_members::connect(&rig.bridge, &p, "Dragon", "Ana").unwrap();
@@ -11358,14 +11357,7 @@ pub(crate) mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
-        let sous = AppSous {
-            bridge: &rig.bridge,
-            threads: &threads,
-            project: p.id.clone(),
-            tickets: Default::default(),
-            read: Default::default(),
-            shared: None,
-        };
+        let sous = AppSous::for_test(&rig.bridge, &threads, &p.id);
         let id = |e: Event| match e {
             Event::Sent { id, .. } => id,
             other => panic!("{other:?}"),
@@ -11410,14 +11402,7 @@ pub(crate) mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
-        let sous = AppSous {
-            bridge: &rig.bridge,
-            threads: &threads,
-            project: p.id.clone(),
-            tickets: Default::default(),
-            read: Default::default(),
-            shared: None,
-        };
+        let sous = AppSous::for_test(&rig.bridge, &threads, &p.id);
         let mut h = HostRoom::new(
             rig.bridge.store().dir(),
             new_room(&p.id, "https://relay.test", "r1", "t", 0),
@@ -11537,14 +11522,7 @@ pub(crate) mod tests {
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let dir = rig.bridge.store().dir();
         let threads = crate::chat::Threads::new(dir);
-        let sous = AppSous {
-            bridge: &rig.bridge,
-            threads: &threads,
-            project: p.id.clone(),
-            tickets: Default::default(),
-            read: Default::default(),
-            shared: None,
-        };
+        let sous = AppSous::for_test(&rig.bridge, &threads, &p.id);
         let mut h =
             HostRoom::new(dir, new_room(&p.id, "https://relay.test", "r1", "t", 0)).unwrap();
         h.admit("m1", &sous, &sam()).1.unwrap();
@@ -11593,14 +11571,7 @@ pub(crate) mod tests {
         );
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
-        let sous = AppSous {
-            bridge: &rig.bridge,
-            threads: &threads,
-            project: p.id.clone(),
-            tickets: Default::default(),
-            read: Default::default(),
-            shared: None,
-        };
+        let sous = AppSous::for_test(&rig.bridge, &threads, &p.id);
         let mut h = HostRoom::new(
             rig.bridge.store().dir(),
             new_room(&p.id, "https://relay.test", "r1", "t", 0),
@@ -11646,14 +11617,7 @@ pub(crate) mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
-        let sous = AppSous {
-            bridge: &rig.bridge,
-            threads: &threads,
-            project: p.id.clone(),
-            tickets: Default::default(),
-            read: Default::default(),
-            shared: None,
-        };
+        let sous = AppSous::for_test(&rig.bridge, &threads, &p.id);
         let error = sous
             .send_to(
                 "app",
@@ -11673,14 +11637,7 @@ pub(crate) mod tests {
         let p = rig.project("box", "chef", "/work/chef");
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
         std::fs::write(rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
-        let sous = AppSous {
-            bridge: &rig.bridge,
-            threads: &threads,
-            project: p.id.clone(),
-            tickets: Default::default(),
-            read: Default::default(),
-            shared: None,
-        };
+        let sous = AppSous::for_test(&rig.bridge, &threads, &p.id);
         let error = sous
             .send(
                 "Please check the chart.",
@@ -11699,14 +11656,7 @@ pub(crate) mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project("down", "chef", "/work/chef");
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
-        let sous = AppSous {
-            bridge: &rig.bridge,
-            threads: &threads,
-            project: p.id.clone(),
-            tickets: Default::default(),
-            read: Default::default(),
-            shared: None,
-        };
+        let sous = AppSous::for_test(&rig.bridge, &threads, &p.id);
         let error = sous
             .send_to(
                 "app",
