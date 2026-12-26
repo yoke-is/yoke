@@ -116,7 +116,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'guest_leave':
         if (!p.view().removed) await p.write('POST', '/leave', {});
         if (server === p) server = null;
-        p.stop(); mine = null;
+        p.stop();
+        // A list on its way may still name this project. Until the next one, the held list serves without it.
+        asking = null;
+        if (mine) mine = { ...mine, at: -Infinity, list: { ...mine.list, projects: mine.list.projects.filter(x => x.project !== p.id) } };
         return undefined;
       default: throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
     }

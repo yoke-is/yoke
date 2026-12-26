@@ -1404,6 +1404,82 @@ describe("a guest the host shut out leaves on their own", () => {
     expect(toasts()).toEqual(["DROdio stopped sharing Hooli."]);
   });
 
+  describe("in the web app, with another project picked since", () => {
+    const flowers = { id: "mac", name: "Flower shop", on_mac: true, kitchen: { host: "Dana's Mac" } };
+    const out = { removed: true, revoked: true, server: { mine: false, people: [] } };
+    let now: ReturnType<typeof view>;
+    /** Hooli, on Yoke's server, is open; then a project still on a Mac is picked. */
+    const openThenPick = async () => {
+      const { showLater } = await import("./guest");
+      platform.browser = true;
+      now = view({ admitted: true, host_online: true, server: { mine: false, people: [] } });
+      Object.assign(app.state, { role: "guest", joined: [now], projects: [hooli, flowers], selected: "r" });
+      app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? now : cmd === "chat_history" ? [] : null));
+      watchGuest();
+      showLater("mac");
+    };
+
+    it("drops the project they were taken out of, says why, and stays on the one they picked", async () => {
+      await openThenPick();
+      now = view(out);
+      changed();
+      await vi.waitFor(() => expect(toasts()).toEqual(["You're no longer in Hooli."]));
+      expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" });
+      expect(app.state.projects).toEqual([flowers]);
+      expect(app.state).toMatchObject({ joined: [], selected: "mac", role: "fresh" });
+      expect(reload).not.toHaveBeenCalled();
+    });
+
+    it("names the project though the list no longer has it", async () => {
+      await openThenPick();
+      app.state.projects = [flowers];
+      now = view({ ...out, server: { ...out.server, project: "Hooli" } });
+      changed();
+      await vi.waitFor(() => expect(toasts()).toEqual(["You're no longer in Hooli."]));
+      expect(app.state).toMatchObject({ projects: [flowers], joined: [], selected: "mac" });
+    });
+
+    it("starts over when reading the list, not the person, moved them to a project that isn't open", async () => {
+      await openThenPick();
+      const orchard = { ...hooli, id: "o", name: "Orchard" };
+      // Hooli was on screen, and the list dropped it before its own connection said why.
+      Object.assign(app.state, { projects: [orchard, flowers], selected: "r" });
+      app.loadProjects.mockImplementationOnce(async () => void (app.state.selected = "o"));
+      now = view({ ...out, server: { ...out.server, project: "Hooli" } });
+      changed();
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      expect(app.state.selected, "moved by the list").toBe("o");
+      expect(stored.get("yoke.guest.shutOutNote")).toContain("You're no longer in Hooli.");
+    });
+
+    it.each(["settings", "add"])("leaves the %s screen they opened since as it is", async (kind) => {
+      await openThenPick();
+      app.state.mode = { kind };
+      now = view(out);
+      changed();
+      await vi.waitFor(() => expect(toasts()).toEqual(["You're no longer in Hooli."]));
+      expect(app.state).toMatchObject({ joined: [], selected: "mac", mode: { kind } });
+    });
+
+    it("still reads nothing of the open project while they are in it", async () => {
+      await openThenPick();
+      changed();
+      await flush();
+      expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["guest_view"]);
+      expect(app.state).toMatchObject({ joined: [now], selected: "mac", projects: [hooli, flowers] });
+    });
+
+    it("starts over when the project they were taken out of is the one on screen", async () => {
+      await openThenPick();
+      app.state.selected = "r";
+      now = view(out);
+      changed();
+      await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+      expect(toasts()).toEqual([]);
+      expect(stored.get("yoke.guest.shutOutNote")).toContain("You're no longer in Hooli.");
+    });
+  });
+
   it("leaves when the removal arrives while Yoke is open", async () => {
     app.state.role = "host";
     app.state.joined = [view({ admitted: true, host_online: true })];
