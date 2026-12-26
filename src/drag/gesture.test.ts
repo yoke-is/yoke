@@ -10,11 +10,11 @@ const ask = vi.fn((..._args: unknown[]) => ({ el: document.createElement("div"),
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));
 const view = vi.fn((..._args: unknown[]) => document.createElement("div"));
 vi.mock("../components/attachmentViewer", () => ({ openViewer: (...args: unknown[]) => view(...args) }));
-const quote = vi.fn((..._args: unknown[]) => {});
-vi.mock("../components/composer", () => ({ replyQuoting: (...args: unknown[]) => quote(...args) }));
 vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element) => Boolean(target.closest(".plain")) }));
 
 const picture = "data:image/png;base64,cGljdHVyZQ==";
+const quote = vi.fn((..._args: unknown[]) => {});
+vi.mock("../components/composer", () => ({ replyQuoting: (...args: unknown[]) => quote(...args) }));
 beforeEach(() => {
   ask.mockClear();
   view.mockClear();

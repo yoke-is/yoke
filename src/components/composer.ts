@@ -573,7 +573,7 @@ function showTo(b: Built) {
   const p = current;
   noteBox();
   showWhere(b);
-  const reply = p ? answeringWhom(p) : null;
+  const reply = p ? answering(p) : null;
   const text = b.text.value;
   const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text, !!placeOf(p.id)) : [];
   const said = names.length ? `Goes to ${andList(names)}` : "";
@@ -599,13 +599,15 @@ function answeringWhom(p: Project): ReplyReference | null {
 
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
 function label(b: Built, p: Project) {
+  // Here, what the message answers goes by who gets it.
+  const answering = answeringWhom;
   const guest = isGuestIn(p.id);
   // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
   const canSteer = roleIn(p.id) === "host";
   const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
   // With no agent named, a message in a project on the server is to its people: it has no Concierge.
   const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
-  const answered = placeOf(p.id) ? answeringWhom(p) : null;
+  const answered = placeOf(p.id) ? answering(p) : null;
   const whom = answered?.source.startsWith("reply|") ? ` to ${answered.from}` : "";
   b.text.placeholder = placeOf(p.id) ? `Reply${whom}… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
