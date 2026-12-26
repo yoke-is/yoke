@@ -88,4 +88,9 @@ it("says a reply can't be checked without Kitchen's own error", async () => {
   startPolling();
   await vi.advanceTimersByTimeAsync(4000);
   expect(chat.pollError.get("m")).toBe("This project's agents aren't running");
+  expect(app.call).toHaveBeenCalledWith("log_ui", { line: expect.stringContaining("ERR_KITCHEN supervisor unavailable") });
+  // The same answer again changes nothing on screen, so nothing is drawn.
+  app.render.mockClear();
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(app.render).not.toHaveBeenCalled();
 });

@@ -15,10 +15,12 @@ const AFTER_COLON = new RegExp(String.raw`^(?!${TOOL_STARTS})(.+?): ${TOOL_START
  *  neither that something was refused nor that it is safe to send again. */
 export function kitchenPlain(text: string, kind = "failed"): string {
   if (!isKitchenText(text)) return text;
-  const around = IN_PARENS.exec(text);
+  // A sentence of Yoke's sent as a failed command: Kitchen's own text starts in lowercase or with its code.
+  const said = text.replace(/^command failed: (?=[A-Z])(?!ERR_)/, "");
+  const around = IN_PARENS.exec(said);
   if (around) return around[1] + around[2];
-  const before = AFTER_COLON.exec(text);
-  if (before) return `${before[1]}: ${kitchenPlain(text.slice(before[1].length + 2), kind)}`;
+  const before = AFTER_COLON.exec(said);
+  if (before) return `${before[1]}: ${kitchenPlain(said.slice(before[1].length + 2), kind)}`;
   if (/supervisor unavailable\b.* is not open\b/s.test(text)) return "This project's agents aren't running.";
   // It may have been queued, so nothing here says it wasn't.
   if (kind === "unconfirmed" || text.startsWith("not confirmed:")) return "Yoke couldn't confirm that the agent got it. Check before sending it again.";
@@ -27,6 +29,9 @@ export function kitchenPlain(text: string, kind = "failed"): string {
   if (/\bexpected\b/i.test(text) && !/argument/i.test(text)) return "The agent's screen no longer shows what was expected.";
   return "Yoke couldn't get an answer from this project's agents.";
 }
+
+/** `detail` as it goes inside brackets: a sentence loses its full stop, since the one around it has its own. */
+export const inBrackets = (detail: string): string => detail.replace(/\.$/, "");
 
 /** `e` with Kitchen's text moved out of its message into `details`. */
 export function kitchenWorded(e: UiError): UiError {

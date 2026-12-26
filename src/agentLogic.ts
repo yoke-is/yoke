@@ -2,7 +2,7 @@
 // No DOM, no Tauri.
 
 import type { Bead, Column } from "./boardLogic";
-import { kitchenPlain } from "./kitchenWords";
+import { inBrackets, kitchenPlain } from "./kitchenWords";
 import type { AgentState, Project } from "./logic";
 import { waitingWhy } from "./promptLogic";
 
@@ -299,14 +299,14 @@ export interface EnterOutcome {
  * connect failure, so a retry may send a second Enter.
  */
 export function enterFailed(kind: string | null, detail: string): EnterOutcome {
-  if (kind === "timeout") return { text: `Enter may have gone through (${detail}). Check the screen.`, retry: false };
-  if (kind === "unreachable") return { text: `Enter didn't go through (${detail}). Try again when it's back.`, retry: true };
+  if (kind === "timeout") return { text: `Enter may have gone through (${inBrackets(detail)}). Check the screen.`, retry: false };
+  if (kind === "unreachable") return { text: `Enter didn't go through (${inBrackets(detail)}). Try again when it's back.`, retry: true };
   // Kitchen refusing --expect. Its exact wording is unverified: a whole-word
   // "expected", not "unexpected …" (a parse error) or an argument error (old kitchen).
   if (kind === "failed" && /\bexpected\b/i.test(detail) && !/argument/i.test(detail)) {
     return { text: "Enter wasn't pressed: the typed line isn't on the screen any more, so pressing Enter could hit something else. Check the screen.", retry: false };
   }
-  return { text: `Enter didn't go through (${detail}).`, retry: false };
+  return { text: `Enter didn't go through (${inBrackets(detail)}).`, retry: false };
 }
 
 /** After the live view typed a line: nothing when sent, else `enterFailed`'s rule. */

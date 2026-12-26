@@ -150,7 +150,7 @@ describe("kitchenWorded", () => {
   });
   it("keeps the words Yoke put around Kitchen's error", () => {
     const said = (message: string) => kitchenWorded({ kind: "refused", message }).message;
-    expect(said("Escape may not have reached Fern (command failed: kitchen press on local: ERR_KITCHEN expected (text) not found). Open its live view to see whether it stopped."))
+    expect(said("command failed: Escape may not have reached Fern (command failed: kitchen press on local: ERR_KITCHEN expected (text) not found). Open its live view to see whether it stopped."))
       .toBe("Escape may not have reached Fern. Open its live view to see whether it stopped.");
     expect(said("Couldn't read the projects: command failed: kitchen ls on local: ERR_KITCHEN supervisor unavailable")).toBe("Couldn't read the projects: Yoke couldn't get an answer from this project's agents.");
   });
@@ -169,7 +169,7 @@ describe("kitchenWorded", () => {
     expect(answerFailed(e.kind, e.message, "Fern")).toBe(pressedTooLate("Fern"));
     expect(enterFailed(e.kind, e.message).text).toMatch(/^Enter wasn't pressed/);
     const other = kitchenWorded({ kind: "failed", message: "ERR_KITCHEN busy" });
-    expect(enterFailed(other.kind, other.message).text).toBe("Enter didn't go through (Yoke couldn't get an answer from this project's agents.).");
-    expect(answerFailed(other.kind, other.message, "Fern")).toBe("Couldn't answer Fern (Yoke couldn't get an answer from this project's agents.).");
+    expect(enterFailed(other.kind, other.message).text).toBe("Enter didn't go through (Yoke couldn't get an answer from this project's agents).");
+    expect(answerFailed(other.kind, other.message, "Fern")).toBe("Couldn't answer Fern (Yoke couldn't get an answer from this project's agents).");
   });
 });
