@@ -293,7 +293,6 @@ const HOST_ONLY: &[&str] = &[
     "worker_setup",
     "worker_trust",
     // The host's own project kitchens.
-    "retry_kitchen_restart",
     "stop_retry_reopen",
     "stop_suspended_kitchens",
     // The host's window keeps the room's canvases and their files.
@@ -3054,10 +3053,14 @@ async fn kitchen_status(
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
 /// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
-/// aren't running (`not_running`), both with kitchen's words as the message, which the
-/// window keeps out of its own.
+/// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), each of these
+/// with kitchen's words as the message, which the window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
+        kitchen_revive::Down::Error(e) if kitchen_revive::not_open(&e).is_some() => UiError {
+            kind: "kitchen_closed".into(),
+            message: e.to_string(),
+        },
         kitchen_revive::Down::Error(e) => e.into(),
         kitchen_revive::Down::Starting => UiError {
             kind: "restarting".into(),
@@ -3072,21 +3075,6 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
             message: problem,
         },
     }
-}
-
-/// Try again on a kitchen Yoke couldn't start again by itself: why it didn't, or nothing.
-#[tauri::command]
-async fn retry_kitchen_restart(
-    b: State<'_, Bridge>,
-    s: State<'_, Arc<stop::Stop>>,
-    id: String,
-) -> R<Option<String>> {
-    let (stop, bridge) = (Arc::clone(s.inner()), Arc::clone(b.inner()));
-    blocking(&b, move |b| {
-        let kitchen = b.store().get_project(&id)?.kitchen;
-        Ok(kitchen_revive::retry(&bridge, &stop, &kitchen).err())
-    })
-    .await
 }
 
 #[tauri::command]
@@ -7586,7 +7574,7 @@ async fn room_link_lasts(
     on_rooms(r, move |r| r.link_lasts(&id, &link, lasts)).await
 }
 
-/// The project room's secret links, for the role cards, and its invite history: every invite
+/// The project room's live secret links, to copy, and its invite history: every invite
 /// made, newest first, with who made it, its role, expiry, whether it was used or revoked, and
 /// who joined through it. One read of the relay's invites, so the two agree. Each link names
 /// the project `name` for the join page.
@@ -8088,6 +8076,134 @@ async fn item_share_create(
         )
     })
     .await
+}
+
+/// Makes the secret links agents ask for through the outbox as the Share dialog makes the host's:
+/// same room, same sealing, same record on this Mac, so the dialog shows and revokes them.
+struct AgentLinks {
+    rooms: Arc<rooms::Rooms>,
+    shares: Arc<item_shares::Shares>,
+    bridge: Arc<KitchenBridge>,
+    stop: Arc<stop::Stop>,
+    guest: Arc<guest::Guest>,
+}
+
+/// Said to an agent whose item has a link that isn't the one asked for: changing the host's own
+/// link is the host's to do.
+const OTHER_LINK: &str = "it already has a link with other settings, or one still being changed. The owner can see and change it from its Secret link button";
+
+impl AgentLinks {
+    /// What the window would send for the item: who the project's names are now.
+    fn words(&self, ask: &chat::LinkAsk) -> ItemShareWords {
+        let host = share_host_name(&self.bridge);
+        let store = self.bridge.store();
+        let project = store.get_project(&ask.project).ok();
+        let roster = (project.as_ref())
+            .and_then(|p| self.bridge.status(p).ok())
+            .map_or(Vec::new(), |s| s.agents);
+        let renamed = (agents::load_aliases(store).ok())
+            .and_then(|mut a| a.projects.remove(&ask.project))
+            .unwrap_or_default();
+        let agents = (roster.into_iter())
+            .map(|a| {
+                let shown = match &project {
+                    Some(p) if a.role == "sous" => Some(chat::lead_name(p).to_string()),
+                    _ => renamed.get(&a.name).cloned(),
+                };
+                let names = [Some(a.name), shown].into_iter().flatten().collect();
+                (names, a.backend)
+            })
+            .collect();
+        let members: Vec<_> = (self.rooms.members(&ask.project).into_iter())
+            .filter(|m| !m.name.trim().is_empty())
+            .collect();
+        let own = self.bridge.host_author().name;
+        let mut handled: Vec<_> = (!own.is_empty())
+            .then_some((own, None))
+            .into_iter()
+            .collect();
+        let admitted = members.iter().filter(|m| m.admitted);
+        handled.extend(admitted.map(|m| (m.name.clone(), m.photo.clone())));
+        ItemShareWords {
+            title: format!("Message from {}", ask.author),
+            text: ask.text.clone(),
+            who: Some(item_share_mentions::table(agents, &handled)),
+            author: Some(ask.author.clone()),
+            // Everyone the room lists, let in yet or not: Hide sensitive data hides them all.
+            people: Some(
+                (members.into_iter())
+                    .map(|m| m.name)
+                    .filter(|n| *n != host)
+                    .collect(),
+            ),
+        }
+    }
+
+    fn made(&self, ask: &chat::LinkAsk) -> Result<chat::LinkMade, String> {
+        let (id, target) = (ask.project.as_str(), &ask.target);
+        let may_send = || !self.stop.is_stopped() && self.guest.hosts(id);
+        let as_asked = |link: &item_shares::LinkView| link.is_as_asked(ask.visibility, ask.hide);
+        let (mut existing, mut hide) = (false, ask.hide);
+        if let Some((room, _)) = self.rooms.item_share_room(id, false, &may_send)? {
+            if let Some(link) = self.shares.get(id, target, &room)? {
+                if !as_asked(&link) {
+                    return Err(OTHER_LINK.into());
+                }
+                existing = true;
+                // It changes nothing for members, but another one would replace an address the
+                // host copied whose item is still to go.
+                hide = link.hide;
+            }
+        }
+        let snapshot = item_share_snapshot(&self.bridge, id, target, self.words(ask))?;
+        let (room, api) = (self.rooms.item_share_room(id, true, &may_send)?)
+            .ok_or("this project’s sharing is unavailable")?;
+        let link = self.shares.create(
+            id,
+            target,
+            &snapshot,
+            ask.visibility,
+            hide,
+            &room,
+            &api,
+            &may_send,
+        )?;
+        // The host may have made or changed it since it was read above.
+        if !as_asked(&link) {
+            return Err(OTHER_LINK.into());
+        }
+        Ok(chat::LinkMade {
+            url: link.url,
+            existing,
+            owner_only: self.rooms.item_links_apart(id)?,
+        })
+    }
+}
+
+impl chat::Links for AgentLinks {
+    fn find(
+        &self,
+        project: &str,
+        kind: item_shares::Kind,
+        named: &str,
+    ) -> Result<item_shares::Target, String> {
+        item_share_snapshots::find_item(&self.bridge, project, kind, named)
+    }
+
+    fn make(&self, ask: &chat::LinkAsk) -> Result<chat::LinkMade, chat::LinkRefusal> {
+        if !self.guest.hosts(&ask.project) {
+            return Err(chat::LinkRefusal::No(
+                "only the project's owner's Mac makes its links".into(),
+            ));
+        }
+        self.made(ask).map_err(|why| {
+            if self.stop.is_stopped() {
+                chat::LinkRefusal::Stopped
+            } else {
+                chat::LinkRefusal::No(why)
+            }
+        })
+    }
 }
 
 /// The card preview a message's link is made with: its sender and opening words, redacted and cut
@@ -9986,6 +10102,13 @@ pub fn run() {
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
+    threads.make_links_with(Arc::new(AgentLinks {
+        rooms: Arc::clone(&rooms),
+        shares: Arc::clone(&item_shares),
+        bridge: Arc::clone(&bridge),
+        stop: Arc::clone(&stop),
+        guest: Arc::clone(&guest),
+    }));
     let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
     let link_store = Arc::new(log_link::LogLinks::new(store_dir.clone()));
     // A stop the server never confirmed before Yoke quit, or a start a crash left half made, ends
@@ -10698,7 +10821,6 @@ pub fn run() {
             remove_project,
             list_kitchens,
             kitchen_status,
-            retry_kitchen_restart,
             has_beads,
             bd_init,
             kitchens_overview,
@@ -11095,6 +11217,21 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_kitchen_that_is_down_reaches_the_window_by_kind() {
+        use super::{kitchen_revive::Down, BridgeError};
+        let kind = |down| super::revive_error(down).kind;
+        let hint = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open";
+        assert_eq!(
+            [
+                kind(Down::NotRunning(format!("{hint} --resume in /x"))),
+                kind(Down::Error(BridgeError::Failed(format!("{hint} in /x")))),
+                kind(Down::Error(BridgeError::Failed("ERR_KITCHEN busy".into()))),
+            ],
+            ["not_running", "kitchen_closed", "failed"]
+        );
+    }
+
+    #[test]
     fn a_sign_in_refused_for_its_server_reaches_the_window_in_its_own_words() {
         let e = super::UiError::from(super::auth::AuthError::NotCovered(
             "https://my.server".into(),
@@ -11246,6 +11383,384 @@ mod tests {
     }
 
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
+
+    /// A hosted project with a room on a stand-in relay, whose agents' links the app makes.
+    struct LinkDesk {
+        home: tempfile::TempDir,
+        bridge: std::sync::Arc<crate::bridge::KitchenBridge>,
+        threads: crate::chat::Threads,
+        shares: std::sync::Arc<crate::item_shares::Shares>,
+        p: crate::store::Project,
+        room: crate::room::Room,
+        relay: String,
+        requests: std::sync::mpsc::Receiver<String>,
+    }
+
+    impl LinkDesk {
+        const ROOM: &'static str = "0123456789abcdef0123456789abcdef";
+
+        /// `members` are who the room lists, let in.
+        fn new(members: &[&str]) -> LinkDesk {
+            use std::io::Write as _;
+            use std::sync::{mpsc, Arc};
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let relay = format!("http://{}", l.local_addr().unwrap());
+            let (seen, requests) = mpsc::channel();
+            std::thread::spawn(move || {
+                for socket in l.incoming() {
+                    let mut socket = socket.unwrap();
+                    let request = crate::relay::read_whole(&mut socket);
+                    let reply = crate::relay::json_reply("201 Created", "");
+                    let _ = socket.write_all(reply.as_bytes());
+                    if seen.send(request).is_err() {
+                        return;
+                    }
+                }
+            });
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[
+                    {"name":"sous","role":"sous","state":"idle","backend":"claude"},
+                    {"name":"eng1","role":"eng","state":"idle","backend":"codex"}]}"#,
+            );
+            // Its tasks are what `list.json` beside it says.
+            let folder = rig.dir.path().join("project");
+            std::fs::create_dir_all(folder.join(".beads")).unwrap();
+            std::fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
+            let folder = folder.to_str().unwrap();
+            let p = rig.project(crate::store::LOCAL, "ad", folder);
+            let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+            let crate::bridge::tests::Rig { dir: home, bridge } = rig;
+            let bridge = Arc::new(bridge);
+            let dir = bridge.store().dir().to_path_buf();
+            let mut room = crate::room::new_room(&p.id, &relay, Self::ROOM, "org_1", 0);
+            room.members = (members.iter())
+                .map(|name| crate::room::Member {
+                    id: format!("user_{}", name.len()),
+                    name: name.to_string(),
+                    admitted: true,
+                    ..Default::default()
+                })
+                .collect();
+            crate::room::HostRoom::new(&dir, room.clone()).unwrap();
+            let shares = Arc::new(crate::item_shares::Shares::new(dir.clone()));
+            let threads = crate::chat::Threads::new(&dir);
+            threads.make_links_with(Arc::new(super::AgentLinks {
+                rooms: Arc::new(crate::rooms::Rooms::at(&dir, Arc::clone(&bridge), &relay)),
+                shares: Arc::clone(&shares),
+                bridge: Arc::clone(&bridge),
+                stop: Arc::new(crate::stop::Stop::load(&dir)),
+                guest: Arc::new(crate::guest::Guest::new(dir)),
+            }));
+            LinkDesk {
+                home,
+                bridge,
+                threads,
+                shares,
+                p,
+                room,
+                relay,
+                requests,
+            }
+        }
+
+        /// The owner, Pat, writes `text` as message `id`.
+        fn say(&self, id: &str, text: &str) {
+            let event = serde_json::json!({
+                "type": "sent", "id": id, "at": crate::chat::now_ms(), "text": text,
+                "to": self.p.id, "label": "AD",
+                "author": crate::chat::Author { name: "Pat".into(), ..Default::default() },
+            });
+            let event = serde_json::from_value(event).unwrap();
+            self.threads.append(&self.p.id, &[event]).unwrap();
+        }
+
+        /// What an agent finds beside its request `file` for `what`, asked for in message `m2`: the
+        /// link's note, and why there is none.
+        fn ask(&self, file: &str, what: &str) -> (Option<String>, Option<String>) {
+            let outbox = self.home.path().join(".yoke/outbox").join(&self.p.id);
+            std::fs::create_dir_all(&outbox).unwrap();
+            let body = format!(r#"{{"from":"AD","asked":"msg-m2",{what}}}"#);
+            let text = format!("<!-- yoke:secret-link -->\n{body}");
+            std::fs::write(outbox.join(file), text).unwrap();
+            self.threads.outbox(&self.bridge, &self.p.id).unwrap();
+            let beside = |kind: &str| {
+                std::fs::read_to_string(outbox.join("sent").join(format!("{file}.{kind}"))).ok()
+            };
+            (beside("link"), beside("why"))
+        }
+
+        fn request(&self) -> String {
+            let soon = std::time::Duration::from_secs(4);
+            self.requests.recv_timeout(soon).unwrap()
+        }
+    }
+
+    /// The JSON the relay was sent in `request`.
+    fn sent_to_relay(request: &str) -> serde_json::Value {
+        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
+    /// The snapshot in what the relay was sent, opened with the key of `url`.
+    fn opened_with(url: &str, sent: &serde_json::Value) -> serde_json::Value {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
+        use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+        let key = B64.decode(url.split_once("#k=").unwrap().1).unwrap();
+        let mut sealed = B64.decode(sent["sealed"].as_str().unwrap()).unwrap();
+        let nonce = Nonce::try_assume_unique_for_key(&sealed[..12]).unwrap();
+        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).unwrap());
+        let plain = key.open_in_place(nonce, Aad::empty(), &mut sealed[12..]);
+        serde_json::from_slice(plain.unwrap()).unwrap()
+    }
+
+    /// An agent's outbox file, read by the app's own code, puts one sealed message on the relay for
+    /// members only and gives the agent the link that opens it: the one the Share dialog then shows.
+    #[test]
+    fn an_agents_outbox_file_makes_the_link_the_share_dialog_shows() {
+        use crate::item_shares::{Kind, Target, Visibility};
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "Ship it on Friday");
+        d.say("m2", "Make me a link to that anyone can open");
+        let (link, why) = d.ask("a.md", r#""message":"msg-m1""#);
+        assert_eq!(why, None);
+        let url = link.unwrap().lines().next().unwrap().to_string();
+        let room = LinkDesk::ROOM;
+        assert!(url.starts_with(&format!("{}/s/{room}/", d.relay)));
+        let request = d.request();
+        assert!(request.starts_with(&format!("POST /api/rooms/{room}/shares/")));
+        let key = url.split_once("#k=").unwrap().1;
+        assert!(!request.contains(key), "the key stays here");
+        let sent = sent_to_relay(&request);
+        assert_eq!(sent["visibility"], "members");
+        let plain = opened_with(&url, &sent);
+        assert_eq!(plain["text"], "Ship it on Friday");
+        assert_eq!(plain["title"], "Message from Pat");
+
+        // What the Share dialog reads for that message.
+        let target = Target {
+            kind: Kind::Message,
+            id: "m1".into(),
+        };
+        let shown = || d.shares.get(&d.p.id, &target, &d.room).unwrap().unwrap();
+        assert!(shown().url == url && shown().visibility == Visibility::Members);
+
+        // Asked again, the same link; asked wider, the host's link is left as it is.
+        let (again, _) = d.ask("b.md", r#""message":"msg-m1""#);
+        assert_eq!(again.unwrap().lines().next(), Some(url.as_str()));
+        let (wider, why) = d.ask("c.md", r#""message":"msg-m1","visibility":"anyone""#);
+        assert_eq!(wider, None);
+        assert!(why
+            .unwrap()
+            .contains("already has a link with other settings"));
+        assert!(shown().url == url && shown().visibility == Visibility::Members);
+        assert!(
+            d.requests.try_recv().is_err(),
+            "nothing more went to the relay"
+        );
+        let log = d
+            .bridge
+            .store()
+            .dir()
+            .join(format!("audit/{}.jsonl", d.p.id));
+        let log = std::fs::read_to_string(log).unwrap();
+        assert_eq!(log.matches("made a secret link to msg-m1").count(), 1);
+        assert_eq!(
+            log.matches("was given the secret link to msg-m1").count(),
+            1
+        );
+        assert!(!log.contains("#k="));
+    }
+
+    /// An address the owner has copied, whose item hasn't gone yet, is the one the agent is given,
+    /// though the owner had Hide off: it changes nothing for members.
+    #[test]
+    fn an_agent_is_given_the_address_the_owner_already_copied() {
+        use crate::item_shares::{Kind, Target, Visibility};
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "Ship it on Friday");
+        d.say("m2", "Make me a link to that");
+        let target = Target {
+            kind: Kind::Message,
+            id: "m1".into(),
+        };
+        let snapshot = crate::item_share_snapshots::message_snapshot(
+            &target,
+            "Message from Pat".into(),
+            "Ship it on Friday".into(),
+        )
+        .unwrap();
+        let api = crate::relay::Api::with_token(
+            &d.room,
+            std::sync::Arc::new(|_| Ok("host-token".into())),
+        );
+        let copied = (d.shares)
+            .address(
+                &d.p.id,
+                &target,
+                &snapshot,
+                Visibility::Members,
+                false,
+                &d.room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        assert!(copied.sending);
+        let (link, why) = d.ask("a.md", r#""message":"msg-m1""#);
+        assert_eq!(why, None);
+        assert_eq!(link.unwrap().lines().next(), Some(copied.url.as_str()));
+        let request = d.request();
+        assert!(request.starts_with("POST "), "sent, not revoked: {request}");
+    }
+
+    /// A link anyone can open, made by the app for an agent, hides the project's people however the
+    /// message names them, in the sealed item and in the card chat apps show, and not its agents.
+    #[test]
+    fn an_agents_link_for_anyone_hides_the_projects_people() {
+        let d = LinkDesk::new(&["Dana Whitfield"]);
+        crate::agents::set_alias(d.bridge.store(), &d.p.id, "eng1", "Rowan").unwrap();
+        // Someone the owner hasn't let in yet is hidden too.
+        let mut room = d.room.clone();
+        room.members.push(crate::room::Member {
+            id: "user_w".into(),
+            name: "Marcus Oyelaran".into(),
+            ..Default::default()
+        });
+        crate::room::HostRoom::new(d.bridge.store().dir(), room).unwrap();
+        d.say(
+            "m1",
+            "Dana Whitfield said yes, Marcus Oyelaran too. Ask Dana, @dana-whitfield, @AD or @Rowan",
+        );
+        d.say("m2", "Make me a link to that anyone can open");
+        let (link, why) = d.ask("a.md", r#""message":"msg-m1","visibility":"anyone""#);
+        assert_eq!(why, None);
+        let link = link.unwrap();
+        assert!(link.contains("anyone with it can open, with sensitive data hidden"));
+        let sent = sent_to_relay(&d.request());
+        assert_eq!(sent["visibility"], "anyone");
+        let plain = opened_with(link.lines().next().unwrap(), &sent);
+        for (what, shown) in [
+            ("the item", plain.to_string()),
+            ("the card", sent.to_string()),
+        ] {
+            let low = shown.to_lowercase();
+            for name in ["dana", "whitfield", "marcus", "oyelaran"] {
+                assert!(!low.contains(name), "{name} in {what}: {shown}");
+            }
+        }
+        let text = plain["text"].as_str().unwrap();
+        assert!(text.contains("@AD or @Rowan"), "{plain}");
+        let drawn = serde_json::json!([
+            { "name": "AD", "agent": "claude" }, { "name": "Rowan", "agent": "codex" }
+        ]);
+        assert_eq!(
+            plain["mentions"], drawn,
+            "the lead and a renamed agent, as shown"
+        );
+        assert!(
+            sent.to_string().contains("said yes"),
+            "the card has its words: {sent}"
+        );
+    }
+
+    /// Tasks and epics are found in the project's own tracker by the ids people see, each as what
+    /// it is.
+    #[test]
+    fn an_agents_link_finds_a_task_or_an_epic_by_the_id_people_see() {
+        let d = LinkDesk::new(&[]);
+        let beads = r#"[{"id":"yoke-7k2","title":"Paint it","status":"open","issue_type":"task"},
+            {"id":"yoke-e01","title":"The house","status":"open","issue_type":"epic"}]"#;
+        std::fs::write(d.home.path().join("list.json"), beads).unwrap();
+        d.say("m2", "Send me secret links to those");
+        for (n, (what, title)) in [
+            (r#""task":"task-7k2""#, "Paint it"),
+            (r#""epic":"epic-e01""#, "The house"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (link, why) = d.ask(&format!("ok{n}.md"), what);
+            assert_eq!(why, None, "{what}");
+            let link = link.unwrap();
+            let plain = opened_with(link.lines().next().unwrap(), &sent_to_relay(&d.request()));
+            assert_eq!(plain["title"], title);
+        }
+        for (n, (what, said)) in [
+            (
+                r#""task":"epic-e01""#,
+                r#"there is no task "epic-e01" in this project"#,
+            ),
+            (
+                r#""task":"task-e01""#,
+                r#"there is no task "task-e01" in this project"#,
+            ),
+            (
+                r#""task":"yoke-e01""#,
+                r#"there is no task "yoke-e01" in this project"#,
+            ),
+            (
+                r#""epic":"task-7k2""#,
+                r#"there is no epic "task-7k2" in this project"#,
+            ),
+            (
+                r#""task":"task-nope""#,
+                r#"there is no task "task-nope" in this project"#,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (link, why) = d.ask(&format!("no{n}.md"), what);
+            assert_eq!(link, None, "{what}");
+            assert_eq!(
+                why.unwrap(),
+                format!("No link was made: {said}.\n"),
+                "{what}"
+            );
+        }
+    }
+
+    /// On a Mac that joined someone's project, an agent gets no link to anything in it.
+    #[test]
+    fn an_agent_gets_no_link_in_a_project_someone_else_hosts() {
+        use crate::chat::{LinkAsk, LinkRefusal, Links};
+        use crate::item_shares::{Kind, Shares, Target, Visibility};
+        use std::sync::Arc;
+        let d = tempfile::tempdir().unwrap();
+        let (guest, dir) = crate::guest::tests::host_that_joined(d.path());
+        let joined = crate::guest::tests::ROOM;
+        assert!(
+            guest.hosts("01JF0000000000000000000000"),
+            "it hosts its own"
+        );
+        let store = crate::store::Store::new(dir.clone());
+        let bridge = Arc::new(crate::bridge::KitchenBridge::open_unresolved(store));
+        let links = super::AgentLinks {
+            rooms: Arc::new(crate::rooms::Rooms::at(
+                &dir,
+                Arc::clone(&bridge),
+                "http://127.0.0.1:9",
+            )),
+            shares: Arc::new(Shares::new(dir.clone())),
+            bridge,
+            stop: Arc::new(crate::stop::Stop::load(&dir)),
+            guest: Arc::new(guest),
+        };
+        let ask = LinkAsk {
+            project: joined.into(),
+            target: Target {
+                kind: Kind::Message,
+                id: "m1".into(),
+            },
+            visibility: Visibility::Members,
+            hide: true,
+            author: "Pat".into(),
+            text: "Ship it".into(),
+        };
+        let said = links.make(&ask).err();
+        let want = "only the project's owner's Mac makes its links";
+        assert_eq!(said, Some(LinkRefusal::No(want.into())));
+        assert!(!dir.join("item-shares.json").exists());
+    }
 
     #[test]
     fn undoing_an_add_closes_what_the_project_shared_and_undoing_a_move_doesnt() {
