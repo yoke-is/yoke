@@ -556,11 +556,10 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
 }
 
 /** Exactly who of the swarm the host's message to `targets` is delivered to, in mention order:
- *  every Concierge and agent it names, less a front-desk agent whose Concierge is also asked.
+ *  every Concierge and agent it names.
  *  A bare @agent (`bare`, that agent) is refused, so it reaches no one. `sendMessage` sends to
  *  this list and the composer's line names it, so a send-side rule added here holds for both. */
-function hostRecipients(text: string, targets: SwarmTarget[]): { to: SwarmTarget[] } | { bare: string } {
-  const to = withoutFrontDesks(targets);
+function hostRecipients(text: string, to: SwarmTarget[]): { to: SwarmTarget[] } | { bare: string } {
   const [only] = to;
   return to.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook)) ? { bare: only.cook } : { to };
 }
@@ -627,7 +626,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     return false;
   }
   if (sent.to.length > 1) return sendGroup(p, sent.to, text, context, sketches, inChannel);
-  // Never empty: routes() names someone, and withoutFrontDesks drops a desk agent only beside its Concierge.
+  // Never empty: routes() names someone.
   const [r] = sent.to;
   return send(r.project, text, r.kind === "cook" ? r.cook : undefined, sketches);
 }
@@ -938,13 +937,6 @@ async function withSavedKeys(p: Project, text: string): Promise<string> {
   } catch {
     return text;
   }
-}
-
-/** Without a project's front-desk agent when its Concierge is also asked: the message reaches the
- *  desk once, through the Concierge. */
-function withoutFrontDesks<T extends Target>(targets: T[]): T[] {
-  const kitchens = new Set(targets.flatMap(t => (t.kind === "kitchen" ? [t.project] : [])));
-  return targets.filter(t => t.kind !== "cook" || !kitchens.has(t.project) || agents.frontDesks[t.project] !== t.cook);
 }
 
 /** Shows the host's message in the chat now: handing it to an agent's swarm can take many seconds.

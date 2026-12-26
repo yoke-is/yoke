@@ -1,4 +1,5 @@
-//! A human message can be routed to a dedicated intake cook and handed off once.
+//! The project lead can hand the host's message on, once, to a researcher. A message an earlier Yoke
+//! gave to a front desk, an agent chosen to take a project's chat first, is still answered here.
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -7,15 +8,14 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::{display_name, new_replies, now_ms, private_to_host, Author, Event, Role, Threads};
+use super::{new_replies, now_ms, private_to_host, Author, Event, Role, Threads};
 use crate::agents::cook_label;
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Reply, Result, CHIEF_OF_STAFF};
-use crate::preamble::{self, Scope, GUEST};
+use crate::preamble::{self, Scope};
 use crate::store::{read_json, write_json, Project};
 
 pub(crate) const HANDOFF: &str = "<!-- yoke:front-desk-handoff -->";
 pub(super) const RECEIPT: &str = "<!-- yoke:front-desk-receipt -->";
-const AWAY: &str = "front-desk-away-";
 
 #[derive(Serialize, Deserialize)]
 struct Route {
@@ -301,12 +301,6 @@ fn ask_lead_to_follow_up(
     Ok(())
 }
 
-pub(super) fn forget_route(b: &KitchenBridge, id: &str) {
-    if let Ok(path) = record_path(b, id, "route") {
-        let _ = fs::remove_file(path);
-    }
-}
-
 /// The route file stays in place for the life of the message. Lock it across
 /// processes when publishing a reply, handing off, or cancelling.
 ///
@@ -326,36 +320,6 @@ pub(super) fn lock_route(b: &KitchenBridge, id: &str) -> Result<Option<File>> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
-}
-
-/// The note saying `desk` has left the swarm and the lead takes its messages, or None when the
-/// thread already says so and `desk` hasn't taken a message since.
-pub(super) fn away_note(events: &[Event], desk: &str, shown: &str) -> Option<Event> {
-    // The file is `front-desk-away-<desk>-<id>.md`; an id has no '-', so the last one ends the name.
-    let names = |file: &str| {
-        file.strip_prefix(AWAY)
-            .and_then(|rest| rest.strip_suffix(".md"))
-            .and_then(|rest| rest.rsplit_once('-'))
-            .is_some_and(|(name, _)| name == desk)
-    };
-    let told = events.iter().rev().find_map(|e| match e {
-        Event::Sent {
-            id, cook: Some(c), ..
-        } if c == desk && super::deliver::went(events, id) => Some(false),
-        Event::Posted { file, .. } if names(file) => Some(true),
-        _ => None,
-    });
-    if told == Some(true) {
-        return None;
-    }
-    let id = crate::store::new_id();
-    Some(Event::Posted {
-        file: format!("{AWAY}{desk}-{id}.md"),
-        id,
-        at: now_ms(),
-        text: format!(
-            "{shown}, the front desk, has left this project's swarm. Messages go to the project lead until {shown} is back or another front desk is chosen in Agents."
-        ), by_concierge: false, answers: None, })
 }
 
 pub(super) fn ended(events: &[Event], id: &str) -> bool {
@@ -401,43 +365,6 @@ pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String
     }))
 }
 
-pub(super) fn desk_prompt(
-    b: &KitchenBridge,
-    thread: &str,
-    project: &Project,
-    message: &Event,
-) -> Result<String> {
-    let Event::Sent {
-        id,
-        author,
-        text,
-        context,
-        ..
-    } = message
-    else {
-        unreachable!("a desk prompt comes from a sent message")
-    };
-    let name = display_name(&author.name);
-    let scope = display_name(&project.name);
-    let guest = if author.role == Role::Guest {
-        GUEST
-    } else {
-        ""
-    };
-    let help = if preamble::is_help(text) {
-        preamble::HELP
-    } else {
-        ""
-    };
-    let text = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
-    let text = b.guest_images_for(project, author, &text)?;
-    // As a rendered ticket does: the bytes stay out of the shell argument, the files are listed.
-    let text = crate::chat::text_only(&preamble::with_context(context.as_deref(), &text));
-    Ok(format!(
-        "[Yoke front desk · message {id}]\n        {name} wrote about {scope}. {guest}{help}\n        Triage this message only. Answer quick questions yourself in Markdown. For a direct         answer, write ~/.yoke/replies/{id}.md using a temporary file and atomic rename.\n        For work or deeper research, select one existing helper in this project's roster using         its swarm handle. Write the following two lines to ~/.yoke/replies/{id}.1.md using a         temporary file and atomic rename. Replace example-helper with that handle.\n\n        {HANDOFF}\n        {{\"helper\":\"example-helper\"}}\n\n        Yoke tickets the helper with the person's original message and publishes the dispatch         status. End your turn after leaving the handoff. Keep reports, timers, staffing,         reviews, and merges with the project lead.\n\n        [End Yoke front desk]\n{text}"
-    ))
-}
-
 impl Dispatch {
     /// What the person reads in the chat. `project` names the lead as its host does.
     fn receipt(&self, project: &Project) -> String {
@@ -460,7 +387,7 @@ impl Dispatch {
         }
         match self.outcome {
             Outcome::Queued { .. } => format!("Queued with @{}.", self.label),
-            Outcome::Refused => format!("Couldn't hand this off to @{}. Ask the front desk to choose another helper.", self.label),
+            Outcome::Refused => format!("Couldn't hand this off to @{}. Ask for another helper.", self.label),
             Outcome::InFlight | Outcome::Unconfirmed => format!(
                 "Couldn't confirm the handoff to @{}. Check the agent's queue before sending again.",
                 self.label
@@ -593,7 +520,6 @@ impl Threads {
             if helper == route.cook
                 || helper == "sous"
                 || crate::agents::check_cook(&helper).is_err()
-                || b.front_desk(project).as_deref() == Some(helper.as_str())
                 || !roster
                     .agents
                     .iter()
@@ -1058,7 +984,6 @@ mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
     use crate::chat::Author;
-    use crate::store::LOCAL;
     use std::time::{Duration, Instant};
 
     fn rig() -> Rig {
@@ -1071,18 +996,46 @@ mod tests {
         )
     }
 
+    /// Asks "desk" as an earlier Yoke asked a project's front desk: sent to it, with its route saved.
+    fn ask_desk(
+        t: &Threads,
+        r: &Rig,
+        p: &Project,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> String {
+        let sent = t.send_from_room(
+            &r.bridge,
+            &p.id,
+            p,
+            Some("desk"),
+            text,
+            context,
+            author,
+            true,
+            None,
+        );
+        let Event::Sent { id, .. } = sent.unwrap() else {
+            panic!("expected a recorded human ask");
+        };
+        record_route(&r.bridge, &p.id, p, "desk", &id).unwrap();
+        id
+    }
+
     #[test]
     fn a_helper_answer_without_its_reply_line_is_shown_with_a_note_and_archived() {
         let r = rig();
         let p = r.project("box", "chef", "/work/chef");
         let t = Threads::new(r.bridge.store().dir());
-        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
-        let Event::Sent { id, .. } = t
-            .send(&r.bridge, &p.id, &p, "Check the release status.")
-            .unwrap()
-        else {
-            panic!("expected a recorded human ask");
-        };
+        let id = ask_desk(
+            &t,
+            &r,
+            &p,
+            "Check the release status.",
+            None,
+            &Author::default(),
+        );
         let handoff = progress(&id);
         let request = handoff.text.strip_prefix(HANDOFF).unwrap();
         t.desk_handoff(&r.bridge, &p, &p.id, &id, request, &handoff)
@@ -1124,13 +1077,7 @@ mod tests {
         let r = rig();
         let p = r.project("box", "chef", "/work/chef");
         let t = Threads::new(r.bridge.store().dir());
-        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
-        let send = |text: &str| {
-            let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, text).unwrap() else {
-                panic!("expected a recorded human ask");
-            };
-            id
-        };
+        let send = |text: &str| ask_desk(&t, &r, &p, text, None, &Author::default());
         let id = send("Check the release status.");
         let handoff = progress(&id);
         let request = handoff.text.strip_prefix(HANDOFF).unwrap();
@@ -1282,61 +1229,6 @@ mod tests {
             helper_body("<!-- yoke:helper-reply R1 --> \t\nDone.", marker),
             Some("Done.")
         );
-    }
-
-    #[test]
-    fn simulated_pickup_is_under_ten_seconds_with_forty_lead_reports_pending() {
-        let r = rig();
-        let p = r.project(LOCAL, "chef", "/work/chef");
-        let t = Threads::new(r.bridge.store().dir());
-        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
-        let reports = r.dir.path().join("lead-reports");
-        let queued: String = (0..40).map(|n| format!("report {n}\n")).collect();
-        fs::write(&reports, &queued).unwrap();
-        let picked_up = r.dir.path().join("desk-pickup");
-        r.kitchen_cases(&format!(
-            "  ticket) if [ \"$5\" = desk ] && [ \"$(wc -l < '{}')\" -eq 40 ]; then touch '{}'; fi; exit 99 ;;",
-            reports.display(),
-            picked_up.display()
-        ));
-
-        let started = Instant::now();
-        let sent = t
-            .send(&r.bridge, &p.id, &p, "What is the release status?")
-            .unwrap();
-        assert!(
-            picked_up.exists(),
-            "the simulated front desk did not accept the ticket"
-        );
-        let pickup = started.elapsed();
-        println!("Simulated front desk pickup with 40 lead reports: {pickup:?}");
-        assert!(pickup < Duration::from_secs(10));
-        assert_eq!(fs::read_to_string(reports).unwrap(), queued);
-        assert!(
-            matches!(sent, Event::Sent { cook: Some(c), ticket: Some(ref tid), .. } if c == "desk" && tid == "t1")
-        );
-        t.send_with(
-            &r.bridge,
-            &p.id,
-            &p,
-            "Run the timer action",
-            None,
-            &Author::default(),
-        )
-        .unwrap();
-        r.bridge
-            .send_background_review(&p, &crate::store::new_id(), "Review a change", &t)
-            .unwrap();
-        let calls = r.calls();
-        let tickets: Vec<_> = calls.iter().filter(|args| args[0] == "ticket").collect();
-        assert_eq!(
-            tickets.iter().map(|a| a[4].as_str()).collect::<Vec<_>>(),
-            ["desk", "sous", "sous"]
-        );
-        let body = tickets[0].last().unwrap();
-        assert!(body.contains("[Yoke front desk"));
-        assert!(body.contains(HANDOFF));
-        assert!(!body.contains("{{work_order}}") && !body.contains("Work order:"));
     }
 
     fn researcher_rig(lead: &str) -> Rig {
@@ -1955,15 +1847,9 @@ mod tests {
         let p = r.project("box", "chef", "/work/chef");
         r.review_replies();
         let t = Threads::new(r.bridge.store().dir());
-        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
         let guest = Author::guest("member-a", "Fran");
         let text = "The mockup\n\n![Inbox](data:image/png;base64,aGVsbG8=)";
-        let Event::Sent { id, .. } = t
-            .send_intake_with(&r.bridge, &p.id, &p, text, None, &guest)
-            .unwrap()
-        else {
-            panic!("expected a recorded human ask")
-        };
+        let id = ask_desk(&t, &r, &p, text, None, &guest);
         let replies = r.dir.path().join(".yoke/replies");
         fs::create_dir_all(&replies).unwrap();
         let reply = progress(&id);
@@ -1997,24 +1883,17 @@ mod tests {
         let p = r.project("box", "chef", "/work/chef");
         r.review_replies();
         let t = Threads::new(r.bridge.store().dir());
-        assert!(r.bridge.set_front_desk(&p, Some("sous")).is_err());
-        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
         r.bridge.publish_keep_busy(&p.kitchen.host).unwrap();
         let guest = Author::guest("member-a", "Fran");
         let started = Instant::now();
-        let Event::Sent { id, .. } = t
-            .send_intake_with(
-                &r.bridge,
-                &p.id,
-                &p,
-                "Find the open release tasks.",
-                Some("Only include this project."),
-                &guest,
-            )
-            .unwrap()
-        else {
-            panic!("expected a recorded human ask")
-        };
+        let id = ask_desk(
+            &t,
+            &r,
+            &p,
+            "Find the open release tasks.",
+            Some("Only include this project."),
+            &guest,
+        );
         let reply = progress(&id);
         let replies = r.dir.path().join(".yoke/replies");
         fs::create_dir_all(&replies).unwrap();
@@ -2098,15 +1977,9 @@ mod tests {
             let relay = crate::room::tests::FakeMembers(room.room.members.clone());
             room.refresh(&relay).unwrap();
             let t = Threads::new(dir);
-            r.bridge.set_front_desk(&p, Some("desk")).unwrap();
             let fran = Author::guest("member-a", "Fran");
             let text = "Fix the typo and merge it.";
-            let Event::Sent { id, .. } = t
-                .send_intake_with(&r.bridge, &p.id, &p, text, None, &fran)
-                .unwrap()
-            else {
-                panic!("expected a recorded human ask")
-            };
+            let id = ask_desk(&t, &r, &p, text, None, &fran);
             if then == "removed, unsaved" {
                 // Removed while the desk has their message, and the save fails: the file still
                 // says they are a let-in Owner.
@@ -2136,8 +2009,6 @@ mod tests {
             write_reply(&r, &reply.file, &reply.text);
             t.poll(&r.bridge, &p.id).unwrap();
             let never = "never authorizes queueing or merging a PR";
-            // The desk only passes work on and has no merge policy to follow.
-            assert!(tickets_to(&r, "desk")[0].contains(never), "{role:?} {then}");
             let handed = &tickets_to(&r, "fern")[0];
             assert_eq!(handed.contains("They are an Admin"), merges, "{handed}");
             assert_eq!(handed.contains(never), !merges, "{handed}");
@@ -2155,15 +2026,16 @@ mod tests {
         );
         let p = r.project("box", "chef", "/work/chef");
         let t = Threads::new(r.bridge.store().dir());
-        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
         r.review_replies();
         crate::agents::set_alias(r.bridge.store(), &p.id, "fern", "Fern Helper").unwrap();
-        let Event::Sent { id, .. } = t
-            .send(&r.bridge, &p.id, &p, "Check the release status.")
-            .unwrap()
-        else {
-            panic!("expected a recorded human ask");
-        };
+        let id = ask_desk(
+            &t,
+            &r,
+            &p,
+            "Check the release status.",
+            None,
+            &Author::default(),
+        );
         let replies = r.dir.path().join(".yoke/replies");
         fs::create_dir_all(&replies).unwrap();
         let handoff = progress(&id);
@@ -2240,13 +2112,14 @@ mod tests {
         let r = rig();
         let p = r.project("box", "chef", "/work/chef");
         let t = Threads::new(r.bridge.store().dir());
-        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
-        let Event::Sent { id, .. } = t
-            .send(&r.bridge, &p.id, &p, "Check the release status")
-            .unwrap()
-        else {
-            panic!("expected a recorded human ask")
-        };
+        let id = ask_desk(
+            &t,
+            &r,
+            &p,
+            "Check the release status",
+            None,
+            &Author::default(),
+        );
         let replies = r.dir.path().join(".yoke/replies");
         fs::create_dir_all(&replies).unwrap();
         let request = progress(&id);
@@ -2265,39 +2138,11 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_remote_receipt_keeps_the_original_message_in_chat() {
-        let r = rig();
-        let p = r.project("box", "chef", "/work/chef");
-        let t = Threads::new(r.bridge.store().dir());
-        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
-        fs::write(r.dir.path().join("ticket-disconnect"), "").unwrap();
-        let Event::Sent { id, ticket, .. } = t
-            .send(&r.bridge, &p.id, &p, "Check the release status")
-            .unwrap()
-        else {
-            panic!("expected a recorded human ask")
-        };
-        assert!(ticket.is_none());
-        assert!(record_path(&r.bridge, &id, "route").unwrap().exists());
-        assert!(t.load(&p.id).unwrap().iter().any(|event| matches!(
-            event,
-            Event::Posted { text, .. } if text.contains("couldn't confirm")
-        )));
-        assert_eq!(
-            r.calls().iter().filter(|args| args[0] == "ticket").count(),
-            1
-        );
-    }
-
-    #[test]
     fn an_uncertain_handoff_is_not_reported_as_queued_or_retried() {
         let r = rig();
         let p = r.project("box", "chef", "/work/chef");
         let t = Threads::new(r.bridge.store().dir());
-        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
-        let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, "Investigate").unwrap() else {
-            panic!("expected a recorded human ask")
-        };
+        let id = ask_desk(&t, &r, &p, "Investigate", None, &Author::default());
         let reply = progress(&id);
         let request = reply.text.strip_prefix(HANDOFF).unwrap();
         fs::write(r.dir.path().join("ticket-reply-unreadable"), "").unwrap();
@@ -2336,133 +2181,37 @@ mod tests {
     }
 
     #[test]
-    fn a_front_desk_clocked_out_of_the_swarm_hands_the_message_to_the_lead() {
-        let r = rig();
-        let p = r.project(LOCAL, "chef", "/work/chef");
-        let t = Threads::new(r.bridge.store().dir());
-        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
-        r.kitchen_cases(
-            "  ticket) if [ \"$5\" = desk ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous, fern.' >&2; exit 1; fi; exit 99 ;;",
+    fn a_front_desk_saved_in_config_before_is_ignored_and_the_lead_takes_the_message() {
+        let r = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"idle"},
+            {"name":"desk","role":"eng","state":"idle"}
+        ]}"#,
         );
-
-        let sent = t
-            .send(&r.bridge, &p.id, &p, "What is the release status?")
-            .unwrap();
-        let Event::Sent {
-            id, cook, ticket, ..
-        } = &sent
-        else {
-            panic!("expected a recorded human ask, got {sent:?}")
+        let p = r.project("box", "chef", "/work/chef");
+        let mut saved = serde_json::to_value(r.bridge.config()).unwrap();
+        saved["front_desks"] = serde_json::json!({ p.id.clone(): "desk" });
+        let dir = r.bridge.store().dir().to_path_buf();
+        fs::write(dir.join("config.json"), saved.to_string()).unwrap();
+        // A config.json written by an earlier version still loads.
+        let config = r.bridge.store().load_config().unwrap();
+        let b = KitchenBridge::with_config(
+            crate::store::Store::new(dir.clone()),
+            config,
+            r.dir.path().join("control"),
+        );
+        let t = Threads::new(&dir);
+        let Event::Sent { cook, label, .. } = t.send(&b, &p.id, &p, "Status?").unwrap() else {
+            panic!("expected a recorded human ask");
         };
-        assert_eq!(cook.as_deref(), None);
-        assert_eq!(ticket.as_deref(), Some("t1"));
-        assert!(!record_path(&r.bridge, id, "route").unwrap().exists());
-        let calls = r.calls();
-        let tickets: Vec<_> = calls.iter().filter(|args| args[0] == "ticket").collect();
-        assert_eq!(
-            tickets.iter().map(|a| a[4].as_str()).collect::<Vec<_>>(),
-            ["desk", "sous"]
-        );
-        assert_eq!(
-            t.load(&p.id)
-                .unwrap()
-                .iter()
-                .filter(|e| matches!(e, Event::Sent { .. }))
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn a_message_handed_from_a_departed_desk_to_the_lead_keeps_its_chosen_id() {
-        let r = rig();
-        let p = r.project(LOCAL, "chef", "/work/chef");
-        let t = Threads::new(r.bridge.store().dir());
-        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
-        r.kitchen_cases(
-            "  ticket) if [ \"$5\" = desk ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous, fern.' >&2; exit 1; fi; exit 99 ;;",
-        );
-        // Its channel is recorded under this id before it goes (`channels::send_placed`).
-        let chosen = crate::store::new_id();
-        let sent = t
-            .send_from_host(
-                &r.bridge,
-                &p.id,
-                &p,
-                None,
-                "What is the release status?",
-                None,
-                None,
-                &[],
-                true,
-                Some(chosen.clone()),
-            )
-            .unwrap();
-        assert!(
-            matches!(&sent, Event::Sent { id, .. } if *id == chosen),
-            "{sent:?}"
-        );
-        let tickets = r.calls().into_iter().filter(|a| a[0] == "ticket").count();
-        assert_eq!(tickets, 2, "the desk, then the lead");
-    }
-
-    #[test]
-    fn a_note_about_one_desk_doesn_t_stand_for_a_desk_whose_name_it_begins() {
-        let told = away_note(&[], "sage-2", "sage-2").unwrap();
-        assert!(away_note(std::slice::from_ref(&told), "sage", "sage").is_some());
-        assert!(away_note(&[told], "sage-2", "sage-2").is_none());
-        let told = away_note(&[], "sage", "sage").unwrap();
-        assert!(away_note(std::slice::from_ref(&told), "sage-2", "sage-2").is_some());
-        assert!(away_note(&[told], "sage", "sage").is_none());
-    }
-
-    #[test]
-    fn the_thread_says_once_that_a_departed_front_desk_s_messages_go_to_the_lead() {
-        let r = rig();
-        let p = r.project(LOCAL, "chef", "/work/chef");
-        let t = Threads::new(r.bridge.store().dir());
-        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
-        let away = r.dir.path().join("desk-away");
-        // While `desk-away` exists, kitchen has no cook called desk.
-        r.kitchen_cases(&format!(
-            "  ticket) if [ \"$5\" = desk ] && [ -e '{0}' ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous.' >&2; exit 1; fi; exit 99 ;;",
-            away.display()
-        ));
-        let notes = || {
-            t.load(&p.id)
-                .unwrap()
-                .into_iter()
-                .filter_map(|e| match e {
-                    Event::Posted { file, text, .. } if file.starts_with("front-desk-away-") => {
-                        Some(text)
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-
-        fs::write(&away, "").unwrap();
-        t.send(&r.bridge, &p.id, &p, "First question").unwrap();
-        assert_eq!(
-            notes(),
-            ["desk, the front desk, has left this project's swarm. Messages go to the project lead until desk is back or another front desk is chosen in Agents."]
-        );
-        let last = crate::chat::shown(&t.load(&p.id).unwrap());
-        assert!(
-            matches!(&last[last.len() - 2], Event::Sent { text, .. } if text == "First question"),
-            "the note follows the message it explains"
-        );
-        t.send(&r.bridge, &p.id, &p, "Second question").unwrap();
-        assert_eq!(notes().len(), 1, "said once, not on every message");
-
-        fs::remove_file(&away).unwrap();
-        t.send(&r.bridge, &p.id, &p, "Desk is back").unwrap();
-        fs::write(&away, "").unwrap();
-        t.send(&r.bridge, &p.id, &p, "Gone again").unwrap();
-        assert_eq!(
-            notes().len(),
-            2,
-            "a desk that came back and left again is reported again"
-        );
+        assert_eq!(cook, None);
+        assert_eq!(label, "P");
+        let tickets: Vec<String> = r
+            .calls()
+            .into_iter()
+            .filter(|args| args[0] == "ticket")
+            .map(|args| args[4].clone())
+            .collect();
+        assert_eq!(tickets, ["sous"]);
     }
 }

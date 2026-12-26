@@ -277,60 +277,9 @@ describe("sendMessage", () => {
     ]),
   });
 
-  it("queues a single ticket when the Concierge and the same desk agent are mentioned", async () => {
-    const { agents } = await import("./agents");
-    const { sendMessage } = await import("./chat");
-    setupFanout();
-    const before = agents.frontDesks;
-    agents.frontDesks = { [fanHome.id]: "dragon" };
-    const calls: { to: string; cook?: string; groupId?: string }[] = [];
-    app.call.mockImplementation(async (cmd: string, args) => {
-      if (cmd === "chat_send") calls.push(args);
-      return null;
-    });
-    try {
-      expect(await sendMessage(fanHome as never, "@AP and @Dragon, ask @ph-1 about the release.")).toBe(true);
-      expect(calls.map(({ to, cook }) => [to, cook ?? null])).toEqual([
-        [fanHome.id, null], [fanRemote.id, "ph-1"],
-      ]);
-    } finally {
-      agents.frontDesks = before;
-      app.call.mockReset();
-    }
-  });
-
-  it("names in the composer only who the group send reaches: not a desk agent its Concierge passes it to", async () => {
-    const { agents } = await import("./agents");
-    const { draftRecipients, sendMessage } = await import("./chat");
-    setupFanout();
-    const before = agents.frontDesks;
-    agents.frontDesks = { [fanHome.id]: "dragon" };
-    const calls: { to: string; cook?: string }[] = [];
-    app.call.mockImplementation(async (cmd: string, args) => {
-      if (cmd === "chat_send") calls.push(args);
-      return null;
-    });
-    try {
-      const text = "@AP and @Dragon, ask @ph-1 about the release.";
-      const named = draftRecipients(fanHome as never, text);
-      expect(await sendMessage(fanHome as never, text)).toBe(true);
-      const labels = new Map([[fanHome.id, "AP"], [fanRemote.id, "Mira"]]);
-      expect(named).toEqual(calls.map(({ to, cook }) => (cook ? "ph-1" : labels.get(to))));
-      expect(named).toEqual(["AP", "ph-1"]);
-      // Only the Concierge goes out, so the line says nothing, as for any message to it alone.
-      expect(draftRecipients(fanHome as never, "@AP and @Dragon, look at the release.")).toEqual([]);
-    } finally {
-      agents.frontDesks = before;
-      app.call.mockReset();
-    }
-  });
-
   it("names in the composer exactly who each draft is sent to", async () => {
-    const { agents } = await import("./agents");
     const { draftRecipients, sendMessage } = await import("./chat");
     setupFanout();
-    const before = agents.frontDesks;
-    agents.frontDesks = { [fanHome.id]: "dragon" };
     let calls: [string, string | null][] = [];
     app.call.mockImplementation(async (cmd: string, args) => {
       if (cmd === "chat_send") calls.push([args.to, args.cook ?? null]);
@@ -338,9 +287,9 @@ describe("sendMessage", () => {
     });
     // Each draft, the composer's line for it, and the sends it makes.
     const table: [string, string[], [string, string | null][]][] = [
-      ["@AP and @Dragon, ask @ph-1 about the release.", ["AP", "ph-1"], [["fan-home", null], ["fan-remote", "ph-1"]]],
-      ["@Dragon and @AP, ask @ph-1 about the release.", ["AP", "ph-1"], [["fan-home", null], ["fan-remote", "ph-1"]]],
-      ["@Dragon and @AP, look at the release.", [], [["fan-home", null]]],
+      ["@AP and @Dragon, ask @ph-1 about the release.", ["AP", "dragon", "ph-1"], [["fan-home", null], ["fan-home", "dragon"], ["fan-remote", "ph-1"]]],
+      ["@Dragon and @AP, ask @ph-1 about the release.", ["dragon", "AP", "ph-1"], [["fan-home", "dragon"], ["fan-home", null], ["fan-remote", "ph-1"]]],
+      ["@Dragon and @AP, look at the release.", ["dragon", "AP"], [["fan-home", "dragon"], ["fan-home", null]]],
       ["@Dragon look at the release.", ["dragon"], [["fan-home", "dragon"]]],
       ["@ph-1 and @Mira, look at the release.", ["ph-1", "Mira"], [["fan-remote", "ph-1"], ["fan-remote", null]]],
       ["@Mira look at the release.", ["Mira"], [["fan-remote", null]]],
@@ -355,17 +304,14 @@ describe("sendMessage", () => {
         expect([text, named, calls]).toEqual([text, line, sends]);
       }
     } finally {
-      agents.frontDesks = before;
       app.call.mockReset();
     }
   });
 
   it("sends a button's request in General while a channel of chosen agents is on screen, and typed words in that channel", async () => {
-    const { agents } = await import("./agents");
     const { sendMessage, tellConcierge } = await import("./chat");
     const { channelsOf, choose } = await import("./components/channelsPanel");
     setupFanout();
-    agents.frontDesks = {};
     const calls: { to?: string; cook?: string; channel?: string }[] = [];
     app.call.mockImplementation(async (cmd: string, args) => {
       if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {} };
@@ -399,11 +345,9 @@ describe("sendMessage", () => {
   });
 
   it("lets a researcher be spoken to by plain name only in a channel the Concierge isn't in", async () => {
-    const { agents } = await import("./agents");
     const { sendMessage } = await import("./chat");
     const { channelsOf } = await import("./components/channelsPanel");
     setupFanout();
-    agents.frontDesks = {};
     Object.assign(app.state, { status: new Map([[fanHome.id, { agents: [{ name: "dragon", role: "eng" }, { name: "researcher-1", role: "researcher" }] }]]) });
     const cooks: (string | undefined)[] = [];
     app.call.mockImplementation(async (cmd: string, args) => {

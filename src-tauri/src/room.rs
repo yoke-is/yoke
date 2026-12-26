@@ -1057,10 +1057,6 @@ pub trait Sous {
     fn fate(&self, _id: &str) -> Option<Fate> {
         None
     }
-    /// The agent `send` goes to in place of the Concierge, when the host chose one as Front desk.
-    fn front_desk(&self) -> Option<String> {
-        None
-    }
     /// The project's name as the host sees it; None when it can't be read.
     fn project_name(&self) -> Option<String> {
         None
@@ -5677,9 +5673,8 @@ impl HostRoom {
         (frames, result)
     }
 
-    /// Why an admitted member's message to `cook` (when None, whoever `send` goes to: the Front
-    /// desk agent, or the Concierge when there is none) goes to it without
-    /// the host's Approve, or None when it waits: every message goes while the room lets them all
+    /// Why an admitted member's message to `cook` (when None, the Concierge, which `send` gives
+    /// it to) goes to it without the host's Approve, or None when it waits: every message goes while the room lets them all
     /// through, and otherwise one to an agent at YOLO, its own or the host's, or whose owner let
     /// this member's requests through. The Concierge (`sous`) has no level of its own, so it
     /// goes by the host's.
@@ -5691,10 +5686,7 @@ impl HostRoom {
                 rule: "everyone's requests in this project".into(),
             });
         }
-        let cook = (cook.map(str::to_string))
-            .or_else(|| sous.front_desk())
-            .unwrap_or_else(|| "sous".into());
-        let cook = cook.as_str();
+        let cook = cook.unwrap_or("sous");
         let defs = match crate::risk::load(&self.store_dir) {
             Ok(d) => d,
             Err(e) => {
@@ -5729,7 +5721,7 @@ impl HostRoom {
         use crate::request_cap::{
             full_note, limit, on_subscription, take, take_for, unread_note, Take,
         };
-        let cook = cap_cook(h, sous);
+        let cook = cap_cook(h);
         let agent = cap_agent(&cook);
         let unread = |e: std::io::Error| {
             eprintln!("yoke: counting requests from other people to {cook}: {e}");
@@ -5778,7 +5770,7 @@ impl HostRoom {
     /// has none left today: nothing to try again until the day turns or the limit is raised.
     fn still_capped(&self, h: &Held, sous: &dyn Sous) -> bool {
         h.capped.is_some() && {
-            let cook = cap_cook(h, sous);
+            let cook = cap_cook(h);
             let role = self.role_of(&h.member);
             let (dir, project) = (&self.store_dir, &self.room.project);
             crate::request_cap::full(dir, project, &cook, role, &sous.today())
@@ -5790,7 +5782,7 @@ impl HostRoom {
     fn new_reason(&self, h: &Held, sous: &dyn Sous) -> Option<String> {
         use crate::request_cap::{full_at, full_note, Take};
         let said = h.capped.as_deref()?;
-        let cook = cap_cook(h, sous);
+        let cook = cap_cook(h);
         let role = self.role_of(&h.member);
         let (dir, project) = (&self.store_dir, &self.room.project);
         let Take::Full { limit, from } = full_at(dir, project, &cook, role, &sous.today())? else {
@@ -7284,7 +7276,7 @@ impl AppSous<'_> {
             "The owner's Yoke couldn't send this message. Try again.".to_string()
         };
         let p = (self.project()).map_err(|e| Undelivered::NotSent(report_failure(e)))?;
-        // Naming the Concierge skips the front desk and goes to the lead.
+        // Naming the Concierge goes to the lead.
         let intake = cook != Some("sous");
         let cook = cook.filter(|c| *c != "sous");
         let sent = self.threads.send_from_room(
@@ -7336,9 +7328,6 @@ impl Sous for AppSous<'_> {
     }
     fn project_name(&self) -> Option<String> {
         self.project().ok().map(|p| p.name)
-    }
-    fn front_desk(&self) -> Option<String> {
-        self.bridge.front_desk(&self.project().ok()?)
     }
     fn backend_of(&self, cook: &str) -> Option<String> {
         let p = self.project().ok()?;
@@ -7767,14 +7756,12 @@ pub struct SharedHost {
 /// What guests are told for a person whose only name is an email address.
 const NO_NAME: &str = "Someone with no name";
 
-/// The agent a request from someone else is counted against: the one it names, else whoever
-/// `send` goes to (the Front desk agent, or the Concierge). A Send to agents goes to the
-/// Concierge.
-fn cap_cook(h: &Held, sous: &dyn Sous) -> String {
+/// The agent a request from someone else is counted against: the one it names, else the
+/// Concierge, which `send` gives it to. A Send to agents goes to the Concierge.
+fn cap_cook(h: &Held) -> String {
     match (&h.canvas, &h.cook) {
         (None, Some(c)) => c.clone(),
-        (None, None) => sous.front_desk().unwrap_or_else(|| "sous".into()),
-        (Some(_), _) => "sous".into(),
+        _ => "sous".into(),
     }
 }
 
@@ -12243,7 +12230,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_message_naming_no_agent_goes_by_the_level_of_the_front_desk_that_gets_it() {
+    fn a_message_naming_no_agent_goes_by_the_hosts_level_to_the_concierge() {
         use crate::risk::{save, Autonomy, Definitions};
         let rig = crate::bridge::tests::Rig::with_status(
             r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"desk","role":"eng","state":"idle"}]}"#,
@@ -12267,7 +12254,6 @@ pub(crate) mod tests {
             ..Default::default()
         };
         save(dir, &defs).unwrap();
-        rig.bridge.set_front_desk(&p, Some("desk")).unwrap();
         let desk_at = |level, changes| {
             let setting = crate::agent_autonomy::Setting {
                 level,
@@ -12287,17 +12273,10 @@ pub(crate) mod tests {
             let calls = rig.calls().into_iter().filter(|c| c[0] == "ticket");
             calls.map(|c| c[4].clone()).collect::<Vec<_>>()
         };
+        // Another agent's stricter level doesn't hold it: the Concierge gets it, at the host's.
         desk_at(Some(Autonomy::Teammate), 0);
-        assert_eq!(ask(&mut h), Ack::Held { error: None });
-        assert!(tickets().is_empty(), "{:?}", tickets());
-        // With no level of its own it follows the host's, like any agent.
-        desk_at(None, 1);
         assert!(matches!(ask(&mut h), Ack::Sent { .. }));
-        assert_eq!(tickets(), ["desk"]);
-        // No Front desk: the Concierge gets it.
-        rig.bridge.set_front_desk(&p, None).unwrap();
-        assert!(matches!(ask(&mut h), Ack::Sent { .. }));
-        assert_eq!(tickets(), ["desk", "sous"]);
+        assert_eq!(tickets(), ["sous"]);
     }
 
     #[test]

@@ -25,4 +25,8 @@ An agent called `wren` in that swarm then claims as `imac-wren`. Leave a line em
 
 ## Concierge
 
-A person's chat in a project goes to its project lead, the Concierge, whose row in the Agents panel is labelled concierge. The host can rename it from that row. A Front desk agent chosen in an earlier version still takes chat that names no agent first; the Agents panel says so, and Send them to the Concierge sends it to the lead again. Reports, work-order sweeps and lead timers keep their operations route.
+A person's chat in a project goes to its project lead, the Concierge, whose row in the Agents panel is labelled concierge. The host can rename it from that row. A Front desk agent chosen in an earlier version no longer takes any chat. Reports, work-order sweeps and lead timers keep their operations route.
+
+The Concierge can hand a message of yours to a researcher, an agent with that role in the project. What the researcher finds shows under your message, and the Concierge then answers from it. An invited person's message isn't handed on.
+
+Earlier threads keep their Front desk handoff receipts, and a helper's answer to one still appears under the original message with the helper's name.

@@ -383,7 +383,6 @@ const HOST_ONLY: &[&str] = &[
     "ensure_project_swarms",
     "epic_deploy_target_set",
     "epic_deploy_targets",
-    "front_desks",
     "give_own_team",
     "host_name",
     "instruction_scan_status",
@@ -452,7 +451,6 @@ const HOST_ONLY: &[&str] = &[
     "set_chief",
     "set_default_instructions",
     "set_environment",
-    "set_front_desk",
     "set_improving",
     "set_plow_home",
     "set_tool_path",
@@ -1982,20 +1980,6 @@ async fn set_chief(b: State<'_, Bridge>, id: String, chief: String) -> R<Project
     blocking(&b, move |b| {
         let p = b.store().get_project(&id)?;
         Ok(agents::rename_concierge(b, &p, &chief)?)
-    })
-    .await
-}
-
-#[tauri::command]
-fn front_desks(b: State<'_, Bridge>) -> std::collections::BTreeMap<String, String> {
-    b.config().front_desks
-}
-
-#[tauri::command]
-async fn set_front_desk(b: State<'_, Bridge>, id: String, cook: Option<String>) -> R<()> {
-    blocking(&b, move |b| {
-        let project = b.store().get_project(&id)?;
-        Ok(b.set_front_desk(&project, cook.as_deref())?)
     })
     .await
 }
@@ -3606,7 +3590,7 @@ async fn chat_send(
             if unwatched {
                 return t.send_setup_from_host(b, &id, &to, &text, message);
             }
-            // Naming the Concierge ("sous") skips the front desk and goes to the lead.
+            // Naming the Concierge ("sous") goes to the lead, which isn't offered a researcher for it.
             let intake = cook.as_deref() != Some("sous");
             let cook = cook.as_deref().filter(|c| *c != "sous");
             t.send_from_host(
@@ -10836,8 +10820,6 @@ pub fn run() {
             project_registry,
             rename_project,
             set_chief,
-            front_desks,
-            set_front_desk,
             set_improving,
             remove_project,
             list_kitchens,

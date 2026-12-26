@@ -1534,7 +1534,7 @@ impl Threads {
         )
     }
 
-    /// Person-to-project chat. The owner may give intake its own existing cook.
+    /// Person-to-project chat. It goes to the lead, which may hand it on to a researcher.
     pub(crate) fn send_intake_with(
         &self,
         bridge: &KitchenBridge,
@@ -1614,7 +1614,7 @@ impl Threads {
     /// The host's message from the composer, to `cook` or the Concierge: one recipient's ticket
     /// of a message to several agents when `group_id` is given. Once it is sent, the Library keeps
     /// the sketches `sketches` names, the composer's own list of what it attached. With `intake`,
-    /// a project with a front desk routes it there unless it names another agent. `id`: the
+    /// the lead may hand a message that names no agent on to a researcher. `id`: the
     /// message's id, chosen beforehand (a new one when `None`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_from_host(
