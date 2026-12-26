@@ -2013,10 +2013,8 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             agents: Vec<String>,
             cases: Vec<Case>,
         }
-        let f: Fixture = serde_json::from_str(include_str!(
-            "../../test-fixtures/agent-addressed-posts.json"
-        ))
-        .unwrap();
+        let cases = include_str!("../../test-fixtures/agent-addressed-posts.json");
+        let f: Fixture = serde_json::from_str(cases).unwrap();
         let names = Names::new(
             [f.host.as_str()],
             f.leads.iter().map(String::as_str),
