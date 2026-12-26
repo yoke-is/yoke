@@ -304,6 +304,108 @@ describe("a message to a cook", () => {
   });
 });
 
+describe("a message Yoke couldn't confirm was delivered", () => {
+  it("says so only as a detail of its own waiting line, which claims nothing about its agent having it", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const words = "Yoke couldn't confirm that Concierge got this message. It may have arrived: check before sending it again.";
+    const at = Date.now();
+    const agents = (state: string) => new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state, active: null }, { name: "build", role: "cook", state, active: null }] }]]);
+    const line = () => chatView(p as never).querySelector<HTMLElement>('.working[data-for="m1"]')!;
+    try {
+      for (const cook of [undefined, "build"]) for (const state of ["idle", "busy"]) {
+        const sent = { type: "sent", id: "m1", at, text: "Fix the login page", to: "p", label: "Concierge", ...(cook ? { cook } : {}) } as const;
+        const note = { type: "posted", id: "n1", at, file: "send-unconfirmed-m1.md", text: `<!-- yoke:urgent -->\n${words}` } as const;
+        app.state.status = agents(state);
+        chat.threads.set("p", [sent, note]);
+        const view = chatView(p as never);
+        expect([...view.querySelectorAll(".msg[data-msg]")].map((m) => m.getAttribute("data-msg"))).toEqual(["m1"]);
+        expect(view.textContent).not.toContain("couldn't confirm");
+        const name = line().textContent!.match(/^Waiting for (\w+)(, who is busy)?, \d/)?.[1];
+        expect(line().title).toBe(words.replace("Concierge", name!));
+        // Its agent wrote something on it, so it did get it.
+        chat.threads.set("p", [sent, note, { type: "reply", id: "m1", at, file: "m1.1.md", seq: 1, is_final: false, text: "Looking at it now" }]);
+        expect(line().title).toBe("");
+      }
+      // So does a handoff's receipt, Yoke's line that it was picked up, asking again and cancelling.
+      const sent = { type: "sent", id: "m1", at, text: "Fix the login page", to: "p", label: "Concierge" } as const;
+      const note = { type: "posted", id: "n1", at, file: "send-unconfirmed-m1.md", text: words } as const;
+      const hints = () => [...chatView(p as never).querySelectorAll<HTMLElement>("[title]")].filter((el) => el.title.includes("couldn't confirm")).length;
+      chat.threads.set("p", [sent, note]);
+      expect(hints()).toBe(1);
+      for (const since of [
+        { type: "reply", id: "m1", at, file: "m1.1.md", seq: 1, is_final: false, text: "<!-- yoke:front-desk-receipt -->Queued with @fern" },
+        { type: "agent_chat", id: "picked-up-m1", at, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text: "Concierge has now picked up your message." },
+        { type: "asked_again", id: "m1", at, resent: true, ticket: "t2" },
+        { type: "cancelled", id: "m1", at },
+      ]) {
+        chat.threads.set("p", [sent, note, since] as never);
+        expect(hints(), since.type).toBe(0);
+      }
+      // Of several agents, only the one it may not have reached.
+      chat.threads.set("p", [{ ...sent, group_id: "g", cook: "build", label: "build" }, { ...sent, id: "m2", group_id: "g", cook: "ops", label: "ops" }, note]);
+      expect([...chatView(p as never).querySelectorAll<HTMLElement>(".working")].map((w) => [w.dataset.for, w.title !== ""])).toEqual([["m1", true], ["m2", false]]);
+      // With no answer after a while, the person is told, and can ask again.
+      chat.threads.set("p", [{ type: "sent", id: "m1", at: at - 11 * 60_000, text: "Fix the login page", to: "p", label: "Concierge" }, { type: "posted", id: "n1", at, file: "send-unconfirmed-m1.md", text: words }]);
+      expect(line().textContent).toBe("No answer from Concierge after 10 minutes.Ask again");
+      expect(line().title).toBe(words);
+      // Also while Yoke still means to ask by itself: it can't, as long as the agent's Mac doesn't answer.
+      chat.stillAsking.set("p", new Set(["m1"]));
+      expect(line().textContent).toBe("No answer from Concierge after 10 minutes.Ask again");
+      expect(line().title).toBe(words);
+      // Once it has asked again, however long ago, it is still trying.
+      chat.threads.set("p", [
+        { type: "sent", id: "m1", at: at - 30 * 60_000, text: "Fix the login page", to: "p", label: "Concierge" },
+        { type: "posted", id: "n1", at: at - 30 * 60_000, file: "send-unconfirmed-m1.md", text: words },
+        { type: "asked_again", id: "m1", at: at - 11 * 60_000, resent: true, ticket: "t2", retry: 1 },
+      ]);
+      const asked = chatView(p as never).textContent;
+      expect(asked).toContain("Still trying: retry 1 of 13");
+      expect(asked).not.toMatch(/No answer|Ask again/);
+    } finally {
+      chat.stillAsking.set("p", new Set());
+      app.state.status = new Map();
+    }
+  });
+});
+
+describe("what stays out of the chat when a message may not have arrived", () => {
+  const words = "Yoke couldn't confirm that Concierge got this message. It may have arrived: check before sending it again.";
+  const note = { type: "posted", id: "n1", at: 2, file: "send-unconfirmed-m1.md", text: words } as const;
+
+  it("brings an Inbox card's own message to the chat only once it is long unanswered, to ask again", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { encodeCardChat } = await import("../cardChatLogic");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const said = (ago: number) => ({ type: "sent", id: "m1", at: Date.now() - ago, text: "Why now?", to: "p", label: "Concierge", context: encodeCardChat({ card: "ask:p:q", about: "A question" }) }) as const;
+    const text = (...events: unknown[]) => { chat.threads.set("p", events as never); return chatView(p as never).textContent; };
+    expect(text(said(60_000), note)).not.toContain("Why now?");
+    expect(text(said(11 * 60_000))).not.toContain("Why now?");
+    expect(text(said(11 * 60_000), note)).toContain("No answer from Concierge after 10 minutes.Ask again");
+    expect(text(said(11 * 60_000), note, { type: "asked_again", id: "m1", at: Date.now(), resent: true, ticket: "t2" })).toContain("Why now?");
+    // Taken to the chat already: the message that took it says it, once.
+    const moved = { type: "sent", id: "mv", at: Date.now(), text: "Taking it here. Dana: Why now?", to: "p", label: "Concierge", context: encodeCardChat({ card: "ask:p:q", about: "A question", moved: ["m1"] }) };
+    expect(text(said(11 * 60_000), note, moved)!.split("Why now?")).toHaveLength(2);
+    expect(text(said(11 * 60_000), note, moved, { type: "cancelled", id: "mv", at: Date.now() })).toContain("No answer from Concierge after 10 minutes.Ask again");
+    expect(text(said(11 * 60_000), note, { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: null, is_final: true, text: "Because." })).not.toContain("Why now?");
+  });
+
+  it("doesn't quote the note above a reply whose message isn't there", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { encodeReply } = await import("../replyLogic");
+    app.state.projects = [p];
+    chat.threads.set("p", [note, { type: "sent", id: "r1", at: 3, text: "Did it get there?", to: "p", label: "Concierge", context: encodeReply({ id: "n1", source: "posted|n1", from: "Concierge", text: words }) }] as never);
+    const text = chatView(p as never).textContent;
+    expect(text).toContain("Did it get there?");
+    expect(text).not.toContain("couldn't confirm");
+  });
+});
+
 describe("an invited person's message the lead has picked up", () => {
   it("isn't said to be queued behind someone else's, even once the lead goes idle", async () => {
     const { chat } = await import("../chat");

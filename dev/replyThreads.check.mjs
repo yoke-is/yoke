@@ -23,6 +23,8 @@ const events = [
   ask('b', 4, 'I can write the FAQ today.', { author: sam, context: quote('a', 'reply|a|a-2.md', 'Concierge', 'Yes. Two things are left.') }),
   ask('c', 6, 'Great, and make the discount 20%.', { context: quote('b', 'message|b', 'Sam Lee', 'I can write the FAQ today.') }),
   answer('c', 7, 'Done: the yearly plan shows 20% off.'),
+  // Later, unasked, in the thread of the message it names.
+  { type: 'posted', id: 'f', at: now + 8 * 60_000, file: 'f.md', text: 'The new pricing page is live.', answers: 'c' },
   { type: 'posted', id: 'p', at: now + 10 * 60_000, file: 'p.md', text: 'The nightly backup finished.' },
   ask('e', 11, 'Thanks everyone.'),
   ask('d', 12, 'What broke the build last night?'),
@@ -49,7 +51,7 @@ async function run(engine) {
 
     assert.deepEqual(await keys(channel), ['a', 'p#0', 'e', 'd'], 'only messages that answer none are in the channel');
     const bar = (root) => channel.locator(`.thread-bar[data-thread="${root}"]`);
-    assert.match(await bar('a').innerText(), /4 replies/);
+    assert.match(await bar('a').innerText(), /5 replies/);
     assert.equal(await bar('a').locator('.thread-faces > *').count(), 3, 'the agent, Sam and the host');
     // Your own picture, and an agent's name: hovering takes the innermost tooltip under the pointer.
     await bar('a').locator('.thread-faces .member-avatar[title="Ana Lee"] img').waitFor();
@@ -66,7 +68,7 @@ async function run(engine) {
     await box(page.locator('main')).fill('Words for the channel');
     await bar('a').click();
     await panel.locator('[data-msg="c#0"]').waitFor();
-    assert.deepEqual((await keys(panel)).filter((k) => k !== 'a#0'), ['a', 'a#1', 'b', 'c', 'c#0'], 'the whole thread, oldest first');
+    assert.deepEqual((await keys(panel)).filter((k) => k !== 'a#0'), ['a', 'a#1', 'b', 'c', 'c#0', 'f#0'], 'the whole thread, oldest first');
     const [p, m] = [await panel.boundingBox(), await page.locator('main').boundingBox()];
     assert.ok(Math.abs(p.x + p.width - 1280) <= 1 && Math.abs(p.x - (m.x + m.width)) <= 1, `beside the chat (${JSON.stringify({ p, m })})`);
     assert.equal(await panel.locator('.reply-quote').count(), 0, 'no quote of what is right above');
@@ -80,9 +82,9 @@ async function run(engine) {
     await box(panel).press('Enter');
     await panel.locator('.bubble', { hasText: 'And on the monthly plan?' }).waitFor();
     assert.equal(await channel.locator('.bubble', { hasText: 'monthly plan' }).count(), 0, 'not in the channel');
-    await page.waitForFunction(() => /[56] replies/.test(document.querySelector('.thread .thread-bar[data-thread="a"]').textContent));
+    await page.waitForFunction(() => /[67] replies/.test(document.querySelector('.thread .thread-bar[data-thread="a"]').textContent));
     const sent = await page.evaluate(async (id) => (await import('/src/chat.ts')).chat.threads.get(id).find((e) => e.text === 'And on the monthly plan?'), ID);
-    assert.match(sent.context, /"id":"c","source":"reply\|c\|/, 'it answers the newest answer');
+    assert.match(sent.context, /"id":"f","source":"posted\|f"/, 'it answers the newest answer');
     await box(panel).fill('Half written');
     await page.keyboard.press('Escape');
     await panel.waitFor({ state: 'detached' });
@@ -119,7 +121,7 @@ async function run(engine) {
     await page.waitForFunction(() => window.shared);
     const shared = await page.evaluate(() => window.shared);
     assert.equal(shared.target.id, 'thread-a');
-    for (const words of ['new pricing page', 'Two things are left', '**Sam Lee** · ', 'yearly plan shows 20% off', 'monthly plan']) assert.ok(shared.text.includes(words), `${words} is in the link`);
+    for (const words of ['new pricing page', 'Two things are left', '**Sam Lee** · ', 'yearly plan shows 20% off', 'pricing page is live', 'monthly plan']) assert.ok(shared.text.includes(words), `${words} is in the link`);
     assert.ok(!/nightly backup|broke the build/.test(shared.text), 'nothing from outside the thread is');
     if (out) writeFileSync(`${out}/thread-link-${name}.json`, JSON.stringify(shared));
     await shot('thread-secret-link');
@@ -128,6 +130,10 @@ async function run(engine) {
     // A link to a reply opens its thread there.
     await inApp(page, '/src/components/chatView.ts', (chat, id) => { chat.showInChat(id, 'd#0'); }, ID);
     await panel.locator('[data-msg="d#0"].shown').waitFor();
+    // So does one to a post there, which names it without the reply's number.
+    await inApp(page, '/src/components/chatView.ts', (chat, id) => { chat.showInChat(id, 'f'); }, ID);
+    await panel.locator('[data-msg="f#0"].shown').waitFor();
+    await shot('post-in-thread');
     assert.deepEqual(errors, []);
     console.log(`${name}: ok`);
   } finally {

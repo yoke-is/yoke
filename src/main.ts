@@ -152,10 +152,17 @@ function settled<T extends HTMLElement | null>(parts: Map<string, HTMLElement>, 
   return part as T;
 }
 
+/** When the last draw had the window's parts ready and began putting them on the page. */
+let builtAt = 0;
+
 function render(came?: ReadonlySet<string>) {
   const began = performance.now();
+  let building = 0;
   keepingScroll(root, () => {
+    const start = performance.now();
+    builtAt = 0;
     renderWindow(came);
+    building = (builtAt || performance.now()) - start;
     const p = state.selected ?? "none";
     const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : inSetup() ? "setup" : ["settings", "add", "inbox", "people"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
     const main = root.querySelector<HTMLElement>("main");
@@ -170,7 +177,7 @@ function render(came?: ReadonlySet<string>) {
     }
   });
   announceRestarts(root);
-  noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0);
+  noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0, building, document.hidden);
 }
 
 /** The setup checklist fills the window, but for Settings and Add project: an invite link opens the second. */
@@ -363,6 +370,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   frame.className = className;
   // Folded away, the panel draws no note of a failed restart, so `announceRestarts` reads these.
   const unseen = folded && p ? foldedRestarts(p) : [];
+  builtAt = performance.now();
   mount(frame, [...beforeDialog, dialog, ...afterDialog, ...unseen]);
   mount(root, [...top, frame]);
   drawn = { showing: showing(), main, parts };

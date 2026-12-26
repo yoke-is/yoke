@@ -18,7 +18,8 @@ the image line. Fenced examples stay code.
 
 The person's image attachments keep their original agent-readable paths and add
 a PNG preview, up to 1600 pixels on the longest side and 4 MiB, to the message.
-Click a chat picture to enlarge it; Escape or Close dismisses it.
+Click a chat picture to enlarge it; Escape or Close dismisses it. Zoom with a trackpad pinch, ⌘-scroll,
+a double-click or the + and − buttons, and drag to move around a zoomed picture.
 
 Memory receives an image placeholder, never image bytes. Shared room messages
 still have their existing 190 kB frame limit: a larger message shares an image
