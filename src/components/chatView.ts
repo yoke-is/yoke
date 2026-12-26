@@ -5,6 +5,8 @@ import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
 import { readingAnswers, readingCard as readingCardView } from "./readingCard";
 import { answersIn, readingsVersion } from "../readings";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
+import { AGENT_LINE } from "../epicDiscussionLogic";
+import { openAgentChatLog } from "./agentChatLogPanel";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agentReference";
 import { mentionedAgent, seenAgents, type MentionWorld } from "../agentMentionLogic";
@@ -187,6 +189,12 @@ export const SHOWN_MS = 2000;
 
 /** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too. */
 export function showInChat(project: string, key: string, onMissing?: () => void, thread = false) {
+  // The chat drops an agent's own line once it is answered; the agents' log keeps every one.
+  if (key.startsWith(AGENT_LINE)) {
+    setView("chat");
+    openAgentChatLog(project);
+    return;
+  }
   closeThreadList();
   const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread };
   jump = requested;
@@ -374,7 +382,7 @@ export function openThreadOf(p: Project, id: string, show?: string): boolean {
 }
 
 /** What a message written in the thread under `root` answers: the newest answer there, so it goes to
- *  whoever gave it, else the message the thread hangs from. */
+ *  whoever gave it, else the message the thread hangs from. Marked as the thread's own choice. */
 export function threadReply(p: Project, root: string): ReplyReference | null {
   const { groups, threads } = channelThreads(p);
   const top = groups.find(([first]) => first.id === root);
@@ -384,7 +392,8 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
     if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}` }; });
   }
   const events = chat.threads.get(p.id) ?? [];
-  return sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
+  const ref = sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
+  return ref && { ...ref, thread: true };
 }
 
 /** The chat's one column: the thread, then the composer. */
@@ -1624,7 +1633,12 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepRow(p.id, t.id, sentText, "Message"),
-      remove: mine ? {
+      // No wait line carries Cancel for a message to people, and Delete is the host's alone, until a reply.
+      remove: mine && t.toPeople && (isGuestIn(p.id) || t.replies.some((r) => !r.note)) ? {
+        cancels: { label: "Cancel this message", title: "Tells the agent that got it too to drop it. People can still read it." },
+        allowed: () => { const now = sends()[0]; return !!now && !now.answered && !now.cancelled && inWindow(now) && !isCancelling(now.id) && (!isGuestIn(p.id) || mayCancel("guest", joinedIn(p.id) ?? null, browserGuest)); },
+        run: () => void cancelMessage(p, t),
+      } : mine ? {
         allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
         run: () => void deleteMessage(p, sends()),
       } : null,

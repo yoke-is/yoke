@@ -472,6 +472,10 @@ function goesToHelp(p: Project, text: string, recipientText: string, groups: rea
   return !authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k));
 }
 
+/** The chosen Reply in `context` as it bears on who gets the message: none for one to an agent's own
+ *  line, which goes where any message would. */
+const routing = (context: string | undefined) => (decodeReply(context)?.source.startsWith("agent_chat|") ? undefined : context);
+
 /** Who the host's message goes to, past Help: whoever it @-mentions, else the agent it speaks to by
  *  name or answers, else the Concierge. `context` carries a chosen Reply. Said in a channel that
  *  holds only some agents (`inChannel`), one of them takes the Concierge's place. */
@@ -535,13 +539,13 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   // A bare @name, or one said where it can't go, is refused on send, so it reaches no one.
   if (owned) return ownerAgentRefusal(p, owned, text, recipientText, context, [], true) ? [] : [owned.label];
   if (isGuestIn(p.id)) {
-    const { target: g } = guestTarget(p, text, recipientText, context, true, true);
+    const { target: g } = guestTarget(p, text, recipientText, routing(context), true, true);
     // A bare @name is refused on send, so it reaches no one.
     return g.kind === "cook" && saysSomething(g.body) ? [g.label] : [];
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups, true)) return [];
-  const targets = hostTargets(p, text, recipientText, context, groups, true);
+  const targets = hostTargets(p, text, recipientText, routing(context), groups, true);
   if (isBotRoute(targets)) return [];
   const sent = hostRecipients(text, targets);
   if ("bare" in sent) return [];
@@ -586,7 +590,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     return false;
   }
   if (isGuestIn(p.id)) {
-    const { target: g, text: words } = guestTarget(p, text, recipientText, context, help, inChannel);
+    const { target: g, text: words } = guestTarget(p, text, recipientText, routing(context), help, inChannel);
     if (g.kind !== "cook") return send(p.id, words);
     if (saysSomething(g.body)) return send(p.id, words, g.cook);
     chat.sendError.set(p.id, `Say something after @${g.cook}.`);
@@ -596,7 +600,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   const helpText = help ? continueHelp(text, threadTurns(p.id)) : text;
   const groups = agentGroups(p);
   if (help && goesToHelp(p, text, recipientText, groups, inChannel)) return send(p.id, helpText, undefined, sketches);
-  const select = () => hostTargets(p, text, recipientText, context, groups, inChannel);
+  const select = () => hostTargets(p, text, recipientText, routing(context), groups, inChannel);
   let targets = select();
   if (isBotRoute(targets) && targets[0].kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.

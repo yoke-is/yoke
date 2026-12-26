@@ -6,6 +6,9 @@ export interface ReplyReference {
   id: string;
   /** Stable event identity, independent of the reply's current position in the thread. */
   source: string;
+  /** The quote a thread gives every message written in it, not a message the person chose to answer:
+   *  `free_of_agents` in src-tauri/src/chat/people.rs reads it. */
+  thread?: true;
   from: string;
   text: string;
   /** Which image of the message (from 1) the reply is about, when it is about one. */
@@ -35,6 +38,7 @@ export function decodeReply(context: string | undefined): ReplyReference | null 
       || (meta.image !== undefined && !(Number.isInteger(meta.image) && meta.image >= 1 && meta.image <= 999))
       || (meta.option !== undefined && (meta.image === undefined || typeof meta.option !== "string" || !/^[A-H]$/.test(meta.option)))) return null;
     const ref: ReplyReference = { id: meta.id, source: meta.source, from: meta.from, text: meta.text };
+    if (meta.thread === true) ref.thread = true;
     if (meta.image !== undefined) ref.image = meta.image;
     if (meta.option !== undefined) ref.option = meta.option;
     return ref;

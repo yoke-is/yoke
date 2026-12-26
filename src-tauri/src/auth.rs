@@ -1219,6 +1219,9 @@ impl Drop for Answered {
 
 static AUTH: Mutex<Option<Auth>> = Mutex::new(None);
 
+/// `AUTH`'s person after its last call, on a lock no request is made under.
+static KNOWN: Mutex<Option<Person>> = Mutex::new(None);
+
 /// A dev build keeps its own refresh token, so signing in or out there never
 /// replaces or deletes the installed app's.
 fn keychain_service(dev: bool) -> &'static str {
@@ -1239,7 +1242,14 @@ fn with<T>(f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthE
             }),
         ));
     }
-    f(guard.as_mut().expect("set above"))
+    noting(guard.as_mut().expect("set above"), &KNOWN, f)
+}
+
+/// `f(auth)`, with whoever it leaves signed in kept in `known`.
+fn noting<T>(auth: &mut Auth, known: &Mutex<Option<Person>>, f: impl FnOnce(&mut Auth) -> T) -> T {
+    let done = f(auth);
+    *known.lock().unwrap_or_else(|e| e.into_inner()) = auth.person.clone();
+    done
 }
 
 /// The cancel flag of the sign-in waiting on a browser tab, if one is.
@@ -1356,6 +1366,12 @@ pub fn sign_out_as(expected: &str) -> Result<(), AuthError> {
 
 pub fn person() -> Result<Option<Person>, AuthError> {
     with(|a| a.person())
+}
+
+/// Who is signed in, if this launch has read it already: never the Keychain or a request, nor a
+/// wait for a sign-in call under way.
+pub fn last_known_person() -> Option<Person> {
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 pub fn sign_out() -> Result<(), AuthError> {
@@ -3363,5 +3379,32 @@ pub(crate) mod tests {
         k.clear().unwrap();
         assert_eq!(k.get().unwrap(), None);
         k.clear().unwrap();
+    }
+
+    #[test]
+    fn who_is_known_to_be_signed_in_never_waits_for_a_sign_in_under_way() {
+        let (held, holding) = std::sync::mpsc::channel();
+        let sign_in = std::thread::spawn(move || {
+            let _auth = AUTH.lock().unwrap_or_else(|e| e.into_inner());
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        holding.recv().unwrap();
+        let asked = Instant::now();
+        last_known_person();
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        sign_in.join().unwrap();
+    }
+
+    #[test]
+    fn who_is_signed_in_is_kept_after_each_call_and_dropped_on_sign_out() {
+        let (mut auth, _) = one_org((200, "{}"));
+        let known = Mutex::new(None);
+        let person = noting(&mut auth, &known, |a| a.person()).unwrap();
+        assert_eq!(person.as_ref().unwrap().name, "Jane Doe");
+        assert_eq!(*known.lock().unwrap(), person);
+        // Signed out here even when Clerk, as this fake does, refuses the revoke.
+        let _ = noting(&mut auth, &known, |a| a.sign_out());
+        assert_eq!(*known.lock().unwrap(), None);
     }
 }

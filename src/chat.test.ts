@@ -485,7 +485,9 @@ describe("sendMessage", () => {
       const quote = (source: string) => encodeReply({ id: "q1", source, from: "AP", text: "The plan." });
       await sendMessage(fanHome as never, "Go on.", quote("reply|q1|q1.md"), true, "Go on.", [], true);
       await sendMessage(fanHome as never, "Go on.", quote("message|q1"), true, "Go on.", [], true);
-      expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon"]);
+      // An agent's own line changes nothing: it goes where a message with no Reply goes.
+      await sendMessage(fanHome as never, "Go on.", quote("agent_chat|n1"), true, "Go on.", [], true);
+      expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon", "dragon"]);
     } finally {
       choose(fanHome.id, "general");
       chat.threads.delete(fanHome.id);
@@ -531,7 +533,8 @@ describe("sendMessage", () => {
       const quote = (source: string) => encodeReply({ id: "q1", source, from: "AP", text: "The plan." });
       await typed("Go on.", quote("reply|q1|q1.md"));
       await typed("Go on.", quote("message|q1"));
-      expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon"]);
+      await typed("Go on.", quote("agent_chat|n1"));
+      expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon", "dragon"]);
     } finally {
       choose(fanHome.id, "general");
       chat.threads.delete(fanHome.id);
