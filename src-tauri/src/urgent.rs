@@ -33,7 +33,7 @@ pub struct Row {
     pub id: String,
     /// Who had it; nobody when none.
     pub assignee: Option<String>,
-    /// When it was last edited or commented on, or the last task blocking it closed.
+    /// When it was last edited or commented on.
     pub quiet_since: u64,
     /// Its labels and what blocks it, which bd changes without a new update time.
     #[serde(default)]
@@ -50,6 +50,8 @@ pub enum Outcome {
     Unsure,
     /// It wasn't lowered: it changed after it was listed.
     Left,
+    /// It was deleted before what became of it could be read.
+    Gone,
     /// Saved before an Undo asks for it to be Urgent again, until it is read again.
     Restoring,
     /// An Undo made it Urgent again.
@@ -80,6 +82,10 @@ pub struct Answer {
 struct Saved {
     listed_at: Option<u64>,
     rows: Vec<Row>,
+    /// Task id → since when every look has found the Board holding it for no reason. What held a
+    /// task (a label, a blocker, a date, a child) often ends without a change to the task itself,
+    /// and one just freed isn't forgotten, however old its last edit.
+    free: BTreeMap<String, u64>,
     /// Task id → when it was kept.
     kept: BTreeMap<String, u64>,
     /// When the last list was answered to its end.
@@ -176,15 +182,10 @@ fn blockers(b: &Bead) -> impl Iterator<Item = &String> {
     blocks.map(|d| &d.depends_on_id)
 }
 
-/// When something last happened on `b`; none when that can't be told. The last of its blockers to
-/// close counts, though bd leaves `b`'s update time as it was: nobody could have taken it before.
-fn touched(b: &Bead, all: &[Bead], comments: &LastTimes) -> Option<u64> {
+/// When `b` was last edited or commented on; none when that can't be told.
+fn touched(b: &Bead, comments: &LastTimes) -> Option<u64> {
     let read = |at: &str| crate::front_facts::epoch_ms(at);
-    let freed = blockers(b)
-        .filter_map(|id| all.iter().find(|x| x.id == *id)?.closed_at.as_deref())
-        .filter_map(read)
-        .max();
-    let changed = read(b.updated_at.as_deref()?)?.max(freed.unwrap_or(0));
+    let changed = read(b.updated_at.as_deref()?)?;
     if b.comment_count? == 0 {
         return Some(changed);
     }
@@ -210,7 +211,7 @@ fn rows_now(t: &Tracker, all: &[Bead], ids: &[String]) -> Vec<Row> {
             Some(Row {
                 id: b.id.clone(),
                 assignee: assignee(b),
-                quiet_since: touched(b, all, &comments)?,
+                quiet_since: touched(b, &comments)?,
                 labels: b.labels.iter().cloned().collect(),
                 blocked_by: blockers(b).cloned().collect(),
             })
@@ -248,11 +249,21 @@ fn view(t: &Tracker, all: &[Bead], saved: &Saved) -> View {
 }
 
 /// The project's list. A new one is made when the last is a day old, from `ids`, tasks the Board
-/// holds for no other reason: those that have been quiet long enough and weren't kept lately.
+/// holds for no other reason: those that have been so for a day, have been quiet long enough and
+/// weren't kept lately.
 pub fn look(dir: &Path, project: &str, ids: &[String], t: &Tracker) -> Result<View> {
     alone(dir, project, || {
         let (mut saved, all) = open(dir, project, t)?;
         let now = (t.now)();
+        let seen = saved.free.len();
+        saved.free.retain(|id, _| ids.contains(id));
+        let still = saved.free.len();
+        for id in ids {
+            saved.free.entry(id.clone()).or_insert(now);
+        }
+        if still != seen || still != saved.free.len() {
+            save(dir, project, &saved)?;
+        }
         let urgent = all.iter().filter(|b| is_urgent(b, now)).count();
         if urgent > MANY && saved.listed_at.is_none_or(|at| past(at, DAY, now)) {
             saved.kept.retain(|_, at| !past(*at, KEEP, now));
@@ -264,6 +275,7 @@ pub fn look(dir: &Path, project: &str, ids: &[String], t: &Tracker) -> Result<Vi
                     UNCLAIMED_QUIET
                 };
                 !saved.kept.contains_key(&r.id)
+                    && saved.free.get(&r.id).is_some_and(|at| past(*at, DAY, now))
                     && now
                         .checked_sub(r.quiet_since)
                         .is_some_and(|gone| gone >= long)
@@ -317,8 +329,8 @@ fn settle(saved: &mut Saved, all: &[Bead], t: &Tracker) -> bool {
             if !restoring && *outcome != Outcome::Unsure {
                 return true;
             }
-            // None for a task deleted since, which there is nothing more to find out about.
-            let priority = all.iter().find(|b| b.id == *id).and_then(|b| b.priority);
+            let task = all.iter().find(|b| b.id == *id);
+            let priority = task.and_then(|b| b.priority);
             settled = true;
             *outcome = match (priority, restoring) {
                 (Some(0), false) => {
@@ -333,9 +345,12 @@ fn settle(saved: &mut Saved, all: &[Bead], t: &Tracker) -> bool {
                     lowered_at = Some(at);
                     Outcome::Lowered
                 }
+                _ if task.is_none() => Outcome::Gone,
                 _ => Outcome::Left,
             };
-            if *outcome == Outcome::Restored || (*outcome == Outcome::Lowered && !restoring) {
+            if matches!(outcome, Outcome::Restored | Outcome::Gone)
+                || (*outcome == Outcome::Lowered && !restoring)
+            {
                 (t.log)(id, *outcome);
             }
             true
@@ -527,10 +542,10 @@ pub fn at<T>(
         set: &|ids, priority| crate::beads::set_priorities(b, project, ids, priority),
         now: &crate::chat::now_ms,
         log: &|task, outcome| {
-            let what = if outcome == Outcome::Lowered {
-                "lowered a task from Urgent to High"
-            } else {
-                "made a task Urgent again, undoing its change to High"
+            let what = match outcome {
+                Outcome::Lowered => "lowered a task from Urgent to High",
+                Outcome::Restored => "made a task Urgent again, undoing its change to High",
+                _ => "changed a task's priority, but it was deleted before Yoke could check it",
             };
             let (dir, at) = (b.store().dir(), crate::chat::now_ms());
             crate::audit::host_did_to_task(dir, &project.id, task, what, at);
@@ -644,12 +659,24 @@ mod tests {
         fn later(&self, ms: u64) {
             self.now.set(self.now.get() + ms);
         }
+        /// A look at `ids` as tasks nothing has held for days.
         fn offer(&self, ids: &[&str]) -> Vec<String> {
             let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
-            super::ids(&self.with(|d, t| look(d, "p", &ids, t)).unwrap().rows)
+            super::ids(
+                &self
+                    .with(|d, t| {
+                        let mut saved = load(d, "p").unwrap();
+                        saved.free = ids.iter().map(|id| (id.clone(), 0)).collect();
+                        save(d, "p", &saved).unwrap();
+                        look(d, "p", &ids, t)
+                    })
+                    .unwrap()
+                    .rows,
+            )
         }
         fn read(&self) -> View {
-            self.with(|d, t| look(d, "p", &[], t)).unwrap()
+            self.with(|d, t| open(d, "p", t).map(|(saved, all)| view(t, &all, &saved)))
+                .unwrap()
         }
         fn lower(&self, ids: &[&str]) -> Result<View> {
             let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
@@ -733,17 +760,6 @@ mod tests {
         f.comments.borrow_mut().insert("t-2".into(), ago(0));
         f.edit("t-4", |b| b.assignee = Some("finch".into()));
         assert_eq!(super::ids(&f.read().rows), ["t-6"]);
-        // A task freed an hour ago is no more quiet than one filed then.
-        let f = Fake::new(12);
-        f.edit("t-1", |b| {
-            let on = r#"[{"depends_on_id":"t-9","type":"blocks"}]"#;
-            b.dependencies = serde_json::from_str(on).unwrap();
-        });
-        f.edit("t-9", |b| {
-            b.status = "closed".into();
-            b.closed_at = Some(stamp(NOW - HOUR));
-        });
-        assert_eq!(f.offer(&["t-1", "t-2"]), ["t-2"]);
         // A label or a blocker counts too, though bd keeps the update time it had.
         for change in [
             (|b: &mut Bead| b.labels = vec!["needs-you".into()]) as fn(&mut Bead),
@@ -862,6 +878,29 @@ mod tests {
     }
 
     #[test]
+    fn a_task_is_listed_only_once_nothing_has_held_it_for_a_day() {
+        let f = Fake::new(12);
+        let looked = |named: &[&str]| {
+            let named: Vec<String> = named.iter().map(|s| s.to_string()).collect();
+            super::ids(&f.with(|d, t| look(d, "p", &named, t)).unwrap().rows)
+        };
+        assert_eq!(
+            looked(&["t-1", "t-2"]),
+            [""; 0],
+            "edited long ago, but first seen now"
+        );
+        // Something holds t-2 for a while, which its own last edit doesn't show.
+        f.later(12 * HOUR);
+        looked(&["t-1"]);
+        f.later(HOUR);
+        looked(&["t-1", "t-2"]);
+        f.later(11 * HOUR);
+        assert_eq!(looked(&["t-1", "t-2"]), ["t-1"]);
+        f.later(DAY);
+        assert_eq!(looked(&["t-1", "t-2"]), ["t-1", "t-2"]);
+    }
+
+    #[test]
     fn a_task_deleted_while_in_doubt_is_no_longer_in_doubt() {
         let f = Fake::new(13);
         f.offer(&["t-1"]);
@@ -869,7 +908,8 @@ mod tests {
         f.lower(&["t-1"]).unwrap();
         f.blind.set(false);
         f.beads.borrow_mut().retain(|b| b.id != "t-1");
-        assert_eq!(f.read().answers[0].tasks["t-1"], Outcome::Left);
+        assert_eq!(f.read().answers[0].tasks["t-1"], Outcome::Gone);
+        assert_eq!(f.logged(Outcome::Gone), ["t-1"]);
     }
 
     #[test]
@@ -1028,15 +1068,21 @@ mod tests {
                     "priority": 0, "comment_count": 0, "updated_at": old})
             })
             .collect();
+        let named = ["p-1".to_string(), "p-2".into()];
+        let seen = |p: &Project| {
+            let mut saved = Saved::default();
+            saved.free = named.iter().map(|id| (id.clone(), 0)).collect();
+            save(rig.bridge.store().dir(), &p.id, &saved).unwrap();
+        };
         std::fs::write(
             root.join("list.json"),
             serde_json::to_string(&list).unwrap(),
         )
         .unwrap();
-        let named = ["p-1".to_string(), "p-2".into()];
         let look = |p: &Project| at(&rig.bridge, p, false, |d, t| look(d, &p.id, &named, t));
 
         let here = rig.project(crate::store::LOCAL, "chef", folder);
+        seen(&here);
         assert_eq!(super::ids(&look(&here).unwrap().unwrap().rows), named);
         at(&rig.bridge, &here, true, |d, t| {
             lower(d, &here.id, &named, t)

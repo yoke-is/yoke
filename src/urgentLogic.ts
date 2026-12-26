@@ -6,7 +6,7 @@ import { claimableNow, isEpic, type Bead } from "./boardLogic";
 export const MANY_URGENT = 10;
 
 export interface UrgentRow { id: string; assignee: string | null; quiet_since: number }
-export type UrgentOutcome = "lowered" | "unsure" | "left" | "restoring" | "restored";
+export type UrgentOutcome = "lowered" | "unsure" | "left" | "gone" | "restoring" | "restored";
 export interface UrgentAnswer {
   id: number;
   kind: "lowered" | "kept";
@@ -54,12 +54,13 @@ export function rowWhy(row: UrgentRow, now = Date.now()): string {
 export function answerWords(a: UrgentAnswer): { words: string; unsure: string[]; undo: boolean } {
   if (a.kind === "kept") return { words: `You kept ${tasksWord(a.rows.length)} Urgent. This Mac won't list ${a.rows.length === 1 ? "it" : "them"} again for 7 days.`, unsure: [], undo: true };
   const of = (o: UrgentOutcome) => Object.keys(a.tasks).filter((id) => a.tasks[id] === o);
-  const [lowered, left, restored] = [of("lowered"), of("left"), of("restored")];
+  const [lowered, left, gone, restored] = [of("lowered"), of("left"), of("gone"), of("restored")];
   const unsure = [...of("unsure"), ...of("restoring")];
   const words = [
     lowered.length ? `You lowered ${tasksWord(lowered.length)} from Urgent to High.` : "",
     restored.length ? `${tasksWord(restored.length)} ${restored.length === 1 ? "is" : "are"} Urgent again${lowered.length ? "; press Undo for the rest" : ""}.` : "",
     left.length ? `${tasksWord(left.length)} ${left.length === 1 ? "was" : "were"} left as ${left.length === 1 ? "it is" : "they are"}, having changed since.` : "",
+    gone.length ? `${tasksWord(gone.length)} ${gone.length === 1 ? "was" : "were"} deleted before Yoke could check ${gone.length === 1 ? "it" : "them"}.` : "",
     unsure.length ? "Yoke couldn't check whether the last change to these went through, and will look again:" : "",
   ].filter(Boolean).join(" ");
   return { words, unsure, undo: lowered.length + unsure.length > 0 };
