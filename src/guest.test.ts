@@ -1115,6 +1115,28 @@ describe("a room forgotten in another browser tab", () => {
       chat.threads.delete("next");
     }
   });
+
+  it("takes the unsent words on that room's cards, and leaves another room's", async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    const { watchJoinLinks } = await import("./guest");
+    const { cardDraft, keepCardDraft } = await import("./cardDrafts");
+    let forgotten!: (e: { payload: { room: string } }) => void;
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "guest-forgotten") forgotten = handler as typeof forgotten;
+      return () => {};
+    });
+    platform.browser = true;
+    Object.assign(app.state, { selected: "next", joined: [view({ room: "r" }), view({ room: "next" })], projects: [{ id: "r", folder: "" }, { id: "next", folder: "" }] });
+    app.call.mockResolvedValue(null);
+    keepCardDraft("r", "yoke-1", "Ship it on Friday");
+    keepCardDraft("next", "yoke-1", "Wait for the tests");
+
+    await watchJoinLinks();
+    forgotten({ payload: { room: "r" } });
+
+    expect(cardDraft("r", "yoke-1")).toBe("");
+    expect(cardDraft("next", "yoke-1")).toBe("Wait for the tests");
+  });
 });
 
 describe("tasks that concern the guest", () => {
