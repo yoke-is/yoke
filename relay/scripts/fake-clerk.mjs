@@ -4,12 +4,12 @@
 //   node scripts/fake-clerk.mjs <dir> [port] [browser-origin]
 //
 // It makes an RSA keypair, serves the Backend API routes the relay asks
-// (GET /v1/organizations/<org>/memberships?user_id= and GET /v1/users/<id>), and writes:
+// (GET /v1/organizations/<org>/memberships?user_id=, and GET and PATCH /v1/users/<id>, for a name), and writes:
 //   <dir>/relay.env  the relay's Clerk settings, for `npx wrangler dev --env-file <dir>/relay.env`
 //   <dir>/app.env    YOKE_TEST_ORG and an access token for a host and a guest in that org
 //   <dir>/host.json, <dir>/visitor.json  {token, org, exp} for the host and for a person on
 //                    another team (org_fake_other), for checks that need two teams
-//   <dir>/browser.json  optional local browser-session tokens for the guest and visitor,
+//   <dir>/browser.json  optional local browser-session tokens for the guest, the visitor and a person with no name,
 //                      with azp set to browser-origin
 // Then it keeps serving until stopped. Nothing it makes is a real secret.
 import { generateKeyPairSync } from "node:crypto";
@@ -33,6 +33,8 @@ const PEOPLE = {
   user_host: { first_name: "Hana", last_name: "Host", identifier: "hana@example.com", role: "org:admin" },
   user_guest: { first_name: "Gus", last_name: "Guest", identifier: "gus@example.com", role: "org:member" },
   user_visitor: { first_name: "Vera", last_name: "Visitor", identifier: "vera@example.com", role: "org:admin", org: OTHER_ORG },
+  // No name until a check gives them one.
+  user_nameless: { first_name: null, last_name: null, identifier: "nora@example.com", role: "org:admin", org: OTHER_ORG },
 };
 // Own keys only: an id such as "constructor" is nobody.
 const person = (user) => (Object.hasOwn(PEOPLE, user) ? PEOPLE[user] : undefined);
@@ -59,7 +61,7 @@ const session = (user) =>
     .setExpirationTime("10m")
     .sign(key);
 
-const server = createServer((req, res) => {
+const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
   const m = url.pathname.match(/^\/v1\/organizations\/([^/]+)\/memberships$/);
   const send = (status, body) => {
@@ -73,6 +75,12 @@ const server = createServer((req, res) => {
     const p = person(id);
     console.log(`profile ${id}: ${p ? "found" : "not found"}`);
     if (!p) return send(404, { errors: [{ code: "resource_not_found" }] });
+    if (req.method === "PATCH") {
+      let sent = "";
+      for await (const part of req) sent += part;
+      const { first_name, last_name } = JSON.parse(sent);
+      Object.assign(p, { first_name, last_name });
+    }
     const email = { id: `idn_${id}`, email_address: p.identifier, verification: { status: "verified", strategy: "email_code" } };
     return send(200, { id, first_name: p.first_name, last_name: p.last_name, primary_email_address_id: email.id, email_addresses: [email] });
   }
@@ -101,7 +109,7 @@ server.listen(Number(port), "127.0.0.1", async () => {
   if (browserOrigin) {
     relayEnv.push(`DEPLOY_LOGIN_ORIGIN=${browserOrigin}`);
     relayEnv.push(`CLERK_PUBLISHABLE_KEY=pk_test_${Buffer.from(new URL(ISSUER).hostname + "$").toString("base64url")}`);
-    const browser = { guest: await session("user_guest"), visitor: await session("user_visitor") };
+    const browser = { guest: await session("user_guest"), visitor: await session("user_visitor"), nameless: await session("user_nameless") };
     writeFileSync(join(dir, "browser.json"), JSON.stringify(browser), { mode: 0o600 });
   }
   writeFileSync(join(dir, "relay.env"), relayEnv.join("\n") + "\n", { mode: 0o600 });

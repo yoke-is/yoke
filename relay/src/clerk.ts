@@ -132,7 +132,8 @@ export class ClerkUnavailable extends Error {}
 export class NotItsWord extends ClerkUnavailable {}
 
 /** Preview grants and shared-item reads can use a primary Clerk browser session with its
- * authorized party pinned to the relay. Mutations use desktop OAuth credentials. */
+ * authorized party pinned to the relay. So can what the shared item page sends for its reader: a
+ * reply, a request to join, and a name for an account that has none. Other mutations use OAuth credentials. */
 export async function verifyPreviewSession(token: unknown, env: ClerkEnv, origin: string): Promise<Verified | null> {
   if (typeof token !== "string" || !env.CLERK_ISSUER) return null;
   try {

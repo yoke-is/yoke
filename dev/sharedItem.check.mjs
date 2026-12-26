@@ -12,9 +12,12 @@ assert.equal(base.protocol, "http:");
 assert.equal(base.hostname, "127.0.0.1");
 const read = (file) => readFile(join(fixture, file), "utf8");
 const { token: host, org } = JSON.parse(await read("host.json"));
-const { guest: browserGuest, visitor: browserVisitor } = JSON.parse(await read("browser.json"));
+const { guest: browserGuest, visitor: browserVisitor, nameless: browserNameless } = JSON.parse(await read("browser.json"));
 const guest = /^export YOKE_TEST_GUEST_TOKEN=(.+)$/m.exec(await read("app.env"))?.[1];
 assert.ok(guest, "fake Clerk issued a desktop guest token");
+const relayEnv = await read("relay.env");
+const [clerkApi, clerkSecret] = ["CLERK_API_URL", "CLERK_SECRET_KEY"].map((name) => new RegExp(`^${name}=(.+)$`, "m").exec(relayEnv)[1]);
+assert.equal(new URL(clerkApi).hostname, "127.0.0.1");
 
 async function request(path, status, { method = "GET", token, body } = {}) {
   const headers = new Headers();
@@ -378,6 +381,51 @@ try {
   await request(hiding.path + "/full", 404, { token: browserGuest });
   await anonymous.goto(publicShare.url.href);
 
+  // Someone whose account has no name is asked for one first: closing the question sends nothing.
+  const nora = await (await browserAs(browser, browserNameless)).newPage();
+  // The relay sends Clerk a name only over https, which the fake one doesn't speak, so a name the relay
+  // would save is carried there from here (relay/test/profile.test.ts covers the relay's own save).
+  await nora.route("**/api/account", async (route) => {
+    const sent = route.request();
+    assert.equal(sent.method(), "PATCH");
+    assert.equal(sent.headers().authorization, "Bearer " + browserNameless);
+    const relayed = await route.fetch();
+    if (relayed.status() !== 503) return route.fulfill({ response: relayed });
+    const { name } = sent.postDataJSON();
+    const [first_name, ...rest] = name.split(" ");
+    const kept = await fetch(new URL("/v1/users/user_nameless", clerkApi), {
+      method: "PATCH", headers: { authorization: "Bearer " + clerkSecret }, body: JSON.stringify({ first_name, last_name: rest.join(" ") || null }),
+    });
+    assert.equal(kept.status, 200);
+    await route.fulfill({ json: { name, photo: null } });
+  });
+  await nora.goto(privateShare.url.href);
+  await signIn(nora);
+  const wants = nora.getByRole("button", { name: "Request to join" });
+  await wants.click();
+  const question = nora.getByRole("dialog", { name: "Add your name to ask to join", exact: true });
+  await question.getByRole("textbox", { name: "Name" }).waitFor();
+  assert.equal(await question.getByRole("textbox", { name: "Name" }).evaluate((e) => e === document.activeElement), true, "typing goes to the name");
+  await nora.screenshot({ path: join(directory, "name-question.png") });
+  const asking = async () => (await (await request(root + "/join-requests", 200, { token: host })).json()).requests.map((r) => r.name);
+  await nora.keyboard.press("Escape");
+  await question.waitFor({ state: "hidden" });
+  assert.deepEqual(await asking(), ["Vera Visitor"], "closing the question sends nothing");
+  await wants.click();
+  await question.getByRole("textbox", { name: "Name" }).fill("nora@example.com");
+  await nora.keyboard.press("Enter");
+  await question.getByText("Type a name people can see, up to 40 characters and not an email address.", { exact: true }).waitFor();
+  await nora.emulateMedia({ colorScheme: "dark" });
+  await nora.screenshot({ path: join(directory, "name-refused-dark.png") });
+  await question.getByRole("textbox", { name: "Name" }).fill("Nora Quill");
+  await nora.keyboard.press("Enter");
+  await nora.getByRole("dialog").getByText("Requested: the owner and Admins will see it in Yoke.", { exact: false }).waitFor();
+  await nora.screenshot({ path: join(directory, "name-requested-dark.png") });
+  assert.deepEqual((await asking()).sort(), ["Nora Quill", "Vera Visitor"], "the owner sees who is asking");
+  await nora.keyboard.press("Escape");
+  assert.equal(await wants.count(), 0, "one request, then no button");
+  await nora.getByTitle("Signed in as Nora Quill").waitFor();
+
   const older = { kind: "epic", title: "Older shared item", text: "Saved before item destinations." };
   await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(older) } });
   await anonymous.reload();
@@ -395,7 +443,7 @@ try {
   await request(privateShare.path, 404, { token: browserGuest });
   await memberPage.reload();
   await memberPage.getByText("This shared item is unavailable.", { exact: false }).waitFor();
-  console.log("PASS local relay in Chromium: exact member destinations, non-member guidance, join prompt on Post (signed out and signed-in non-member), Request to join recorded for the host and shown as already asked, public fallback, older snapshot, both links revoked, and a hidden link's full text for members alone.");
+  console.log("PASS local relay in Chromium: exact member destinations, non-member guidance, join prompt on Post (signed out and signed-in non-member), Request to join recorded for the host and shown as already asked, a missing name asked for before the request goes, public fallback, older snapshot, both links revoked, and a hidden link's full text for members alone.");
   console.log("Screenshots in " + directory);
 } finally {
   await browser?.close();

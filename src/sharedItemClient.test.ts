@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // The shared item page's own script, run on the page the relay serves: where its Open in app button
 // sits, and where it goes for each kind of reader.
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatMarkdownCases, chatMarkdownShape } from "./chatMarkdownShape";
 
 // The relay inlines the script as text; here the page is built without it and the script run apart.
@@ -327,6 +327,416 @@ it("sends nothing after a later sign-in once the reader closed the prompt with i
   signIn(through);
   await vi.waitFor(() => expect(calls.filter((c) => c.url === JOIN && c.method === "GET")).toHaveLength(2));
   expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+});
+
+const nameless = json({ error: "name_needed" }, 409);
+const accountCalls = () => requests.filter((r) => r.url === "/api/account");
+const joinPosts = () => requests.filter((r) => r.url === JOIN && r.method === "POST");
+const nameBox = () => dialog().querySelector<HTMLInputElement>('input[name="name"]');
+const nameError = () => dialog().querySelector('[role="alert"]')!.textContent;
+const NAME_FIRST = "Add your name on the shared item page to send the request.";
+const REQUESTED = "Requested: the owner and Admins will see it in Yoke.";
+
+/** A reader with no name has pressed Request to join, and the prompt now asks for one. */
+async function askedForName(...after: typeof answers) {
+  await signedInNonMember("none", nameless, ...after);
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(nameBox()).not.toBeNull());
+}
+function saveAs(name: string) {
+  nameBox()!.value = name;
+  button("Save and request")!.click();
+}
+
+it("asks a reader whose account has no name for one, saves it, then sends the same request", async () => {
+  await askedForName(json({ name: "Nora Quill", photo: null }), json({ status: "requested" }, 201));
+  expect(dialog().querySelector("h2")!.textContent).toBe("Add your name to ask to join");
+  expect(status()).toBe(NAME_FIRST);
+  saveAs("  ");
+  expect(nameError()).toBe("Enter a name.");
+  expect(accountCalls()).toEqual([]);
+  saveAs(" Nora Quill ");
+  await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+  expect(accountCalls()).toEqual([{ url: "/api/account", method: "PATCH", body: '{"name":"Nora Quill"}' }]);
+  expect(joinPosts().map((r) => r.body)).toEqual(['{"asks_name":true}', '{"asks_name":true}']);
+  expect(calls.slice(-2).map((c) => c.token)).toEqual(["member-session", "member-session"]);
+  expect(nameBox()).toBeNull();
+  expect(button("Request to join")).toBeUndefined();
+  expect(document.querySelector(".account")!.textContent).toContain("Nora Quill");
+  expect(document.querySelector<HTMLTextAreaElement>(".reply textarea")!.value).toBe("Can I help?");
+});
+
+it("asks for a name from the members-only page's Request to join too, and takes the button away once sent", async () => {
+  answers = [membersOnly, notMemberOf, json({ status: "none" }), nameless, json({ name: "Nora" }), json({ status: "requested" }, 201)];
+  await open();
+  await vi.waitFor(() => expect(link("Sign up or log in")).toBeDefined());
+  signIn(link("Sign up or log in")!);
+  await vi.waitFor(() => expect(button("Request to join")).toBeDefined());
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(dialog().open).toBe(true));
+  saveAs("Nora");
+  await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+  expect(button("Request to join")).toBeUndefined();
+});
+
+it.each([
+  ["its X", () => closeButton()!.click()],
+  ["Esc", () => { dialog().dispatchEvent(new Event("cancel")); dialog().close(); }],
+])("sends nothing once the reader closes the question for a name with %s", async (_how, close) => {
+  await askedForName();
+  nameBox()!.value = "Nora";
+  close();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(dialog().open).toBe(false);
+  expect(accountCalls()).toEqual([]);
+  expect(joinPosts()).toHaveLength(1);
+});
+
+it("doesn't send the request, or ask again, when the reader closes the prompt while something is on its way", async () => {
+  let answer!: (r: Response) => void;
+  const held = () => new Promise<Response>((r) => { answer = r; });
+  // While the name is being saved.
+  await askedForName(held);
+  saveAs("Nora");
+  await vi.waitFor(() => expect(accountCalls()).toHaveLength(1));
+  closeButton()!.click();
+  answer(json({ name: "Nora" })());
+  await vi.waitFor(() => expect(status()).toBe("Your name is saved, but the request wasn't sent."));
+  expect(joinPosts()).toHaveLength(1);
+  // While the relay is working out that there is no name.
+  answers = [held];
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(joinPosts()).toHaveLength(2));
+  closeButton()!.click();
+  answer(nameless());
+  await new Promise((r) => setTimeout(r, 20));
+  expect(dialog().open).toBe(false);
+});
+
+it.each([
+  ["says the old sign-in expired", json({ error: "unauthorized" }, 401)],
+  ["says that account has no name", nameless],
+  ["never arrives", () => { throw new TypeError("offline"); }],
+] as const)("an earlier request's answer changes nothing once a new sign-in has sent its own: it %s", async (_what, late) => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  await signedInNonMember("none", json({ error: "unauthorized" }, 401));
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(again()).toHaveLength(1));
+  const link = again()[0];
+  answers = [() => gate.then(late)];
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(joinPosts()).toHaveLength(2));
+  answers = [notMember, json({ status: "none" }), json({ status: "requested" }, 201)];
+  const tab = new BroadcastChannel("yoke-item-share:" + link.getAttribute("href")!.split("/").at(-1));
+  tab.postMessage({ token: "newer-session" });
+  await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+  tab.close();
+  release();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(status()).toBe(REQUESTED);
+  expect(again()).toHaveLength(0);
+  expect(dialog().open).toBe(false);
+  expect(joinPosts()).toHaveLength(3);
+});
+
+/** The first request found the sign-in expired; a second is held until `release`, with a new sign-in open in `tab`. */
+async function askedAgainWhileSigningIn(late: () => Response) {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  await signedInNonMember("none", json({ error: "unauthorized" }, 401));
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(again()).toHaveLength(1));
+  const tab = new BroadcastChannel("yoke-item-share:" + again()[0].getAttribute("href")!.split("/").at(-1));
+  const done = new Promise((r) => tab.addEventListener("message", (event) => event.data?.done && r(null)));
+  answers = [() => gate.then(late)];
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(joinPosts()).toHaveLength(2));
+  return { tab, done, release };
+}
+const settled = () => new Promise((r) => setTimeout(r, 20));
+
+it.each([
+  ["has no name", nameless],
+  ["has an expired sign-in", json({ error: "unauthorized" }, 401)],
+])("a member's new sign-in isn't asked anything when the earlier account %s", async (_what, late) => {
+  const { tab, done, release } = await askedAgainWhileSigningIn(late);
+  answers = [member];
+  tab.postMessage({ token: "member-now" });
+  await done;
+  release();
+  await settled();
+  expect(dialog().open).toBe(false);
+  expect(again()).toHaveLength(0);
+  expect(status()).toBe("");
+  tab.close();
+});
+
+it("an earlier account's missing name asks nothing while the new sign-in's item is still being read", async () => {
+  const { tab, done, release } = await askedAgainWhileSigningIn(nameless);
+  let read!: (r: Response) => void;
+  answers = [() => new Promise<Response>((r) => { read = r; }), json({ status: "none" }), json({ status: "requested" }, 201)];
+  tab.postMessage({ token: "newer-session" });
+  await vi.waitFor(() => expect(fetched.at(-1)).toBe("newer-session"));
+  release();
+  await settled();
+  expect(dialog().open).toBe(false);
+  read(notMember());
+  await done;
+  expect(status()).toBe(REQUESTED);
+  expect(dialog().open).toBe(false);
+  expect(joinPosts()).toHaveLength(3);
+  tab.close();
+});
+
+it("an earlier account's place in the project isn't told to the account that signed in since", async () => {
+  answers = [membersOnly, notMemberOf, json({ status: "none" }), json({ error: "unauthorized" }, 401)];
+  await open();
+  await vi.waitFor(() => expect(link("Sign up or log in")).toBeDefined());
+  signIn(link("Sign up or log in")!);
+  await vi.waitFor(() => expect(button("Request to join")).toBeDefined());
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(again()).toHaveLength(1));
+  const tab = new BroadcastChannel("yoke-item-share:" + again()[0].getAttribute("href")!.split("/").at(-1));
+  const done = new Promise((r) => tab.addEventListener("message", (event) => event.data?.done && r(null)));
+  let standing!: (r: Response) => void;
+  answers = [json({ error: "already_member" }, 409), () => new Promise<Response>((r) => { standing = r; })];
+  await vi.waitFor(() => expect(button("Request to join")!.disabled).toBe(false));
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(standing).toBeDefined());
+  answers = [member];
+  tab.postMessage({ token: "member-now" });
+  await done;
+  standing(json({ status: "none" })());
+  await settled();
+  expect(status()).toBe("");
+  tab.close();
+});
+
+it("a member's sign-in ends a request waiting on one, so no later account sends it unasked", async () => {
+  await signedInNonMember("none", json({ error: "unauthorized" }, 401));
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(again()).toHaveLength(1));
+  const memberTab = new BroadcastChannel("yoke-item-share:" + again()[0].getAttribute("href")!.split("/").at(-1));
+  const memberDone = new Promise((r) => memberTab.addEventListener("message", (event) => event.data?.done && r(null)));
+  answers = [member];
+  memberTab.postMessage({ token: sessionToken(60) });
+  await memberDone;
+  answers = [membersOnly];
+  document.querySelector<HTMLTextAreaElement>(".reply textarea")!.value = "Mine";
+  button("Post")!.click();
+  await vi.waitFor(() => expect(link("Sign up or log in to post")).toBeDefined());
+  const before = joinPosts().length;
+  answers = [notMember, json({ status: "none" }), json({ status: "requested" }, 201)];
+  const tab = new BroadcastChannel("yoke-item-share:" + link("Sign up or log in to post")!.getAttribute("href")!.split("/").at(-1));
+  const done = new Promise((r) => tab.addEventListener("message", (event) => event.data?.done && r(null)));
+  tab.postMessage({ token: "someone-else" });
+  await done;
+  await settled();
+  expect(joinPosts()).toHaveLength(before);
+  memberTab.close();
+  tab.close();
+});
+
+it("a name given up on while a fresh token was awaited says nothing over the sign-in made since", async () => {
+  await askedForName(json({ error: "unauthorized" }, 401));
+  saveAs("Nora");
+  await vi.waitFor(() => expect(again()).toHaveLength(1));
+  const listen = (href: string) => new BroadcastChannel("yoke-item-share:" + href.split("/").at(-1));
+  // A sign-in about to run out, whose tab is slow to give a fresh one.
+  const first = listen(again()[0].getAttribute("href")!);
+  let ask: string | undefined;
+  const firstDone = new Promise((r) => first.addEventListener("message", (event) => {
+    if (event.data?.done) r(null);
+    if (event.data?.ask) ask = event.data.ask;
+  }));
+  answers = [notMember, json({ status: "none" }), json({ error: "unauthorized" }, 401)];
+  first.postMessage({ token: sessionToken(5) });
+  await firstDone;
+  // Its waiting request found that expired too: ask again, now with no name, and leave a sign-in link open.
+  pressPost();
+  answers = [json({ error: "unauthorized" }, 401)];
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(again()).toHaveLength(1));
+  const second = listen(again()[0].getAttribute("href")!);
+  const secondDone = new Promise((r) => second.addEventListener("message", (event) => event.data?.done && r(null)));
+  await vi.waitFor(() => expect(button("Request to join")!.disabled).toBe(false));
+  answers = [nameless];
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(nameBox()).not.toBeNull());
+  // The new sign-in replaces the tab that was asked, so the wait for it ends only at its limit.
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    saveAs("Nora");
+    await vi.waitFor(() => expect(ask).toBeDefined());
+    closeButton()!.click();
+    answers = [member];
+    second.postMessage({ token: "member-now" });
+    await secondDone;
+    expect(button("Saving…")!.disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(button("Save and request")).toBeDefined();
+    expect(status()).toBe("");
+    expect(accountCalls()).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+    first.close();
+    second.close();
+  }
+});
+
+it("a save that never arrives says nothing over a sign-in made since the prompt was closed", async () => {
+  await askedForName(json({ error: "unauthorized" }, 401));
+  saveAs("Nora");
+  await vi.waitFor(() => expect(again()).toHaveLength(1));
+  const tab = new BroadcastChannel("yoke-item-share:" + again()[0].getAttribute("href")!.split("/").at(-1));
+  const done = new Promise((r) => tab.addEventListener("message", (event) => event.data?.done && r(null)));
+  let fail!: (e: Error) => void;
+  answers = [() => new Promise<Response>((_, reject) => { fail = reject; })];
+  saveAs("Nora");
+  await vi.waitFor(() => expect(accountCalls()).toHaveLength(2));
+  closeButton()!.click();
+  answers = [member];
+  tab.postMessage({ token: "member-now" });
+  await done;
+  fail(new TypeError("offline"));
+  await settled();
+  expect(status()).toBe("");
+  tab.close();
+});
+
+describe("while a name is being saved", () => {
+  const saved = json({ name: "Nora" });
+  const failed = json({ error: "identity_unavailable" }, 503);
+  let answer!: (r: Response) => void;
+  const held = () => new Promise<Response>((r) => { answer = r; });
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+
+  it("closing the prompt sends no request when the save then fails, and says the name wasn't saved", async () => {
+    await askedForName(held);
+    saveAs("Nora");
+    await vi.waitFor(() => expect(accountCalls()).toHaveLength(1));
+    dialog().dispatchEvent(new Event("cancel"));
+    dialog().close();
+    answer(failed());
+    await vi.waitFor(() => expect(status()).toBe("Couldn't save your name. Try again."));
+    expect(joinPosts()).toHaveLength(1);
+    expect(dialog().open).toBe(false);
+  });
+
+  it.each([["saves", saved, 2], ["fails", failed, 1]] as const)("a second Enter saves nothing more when it %s", async (_how, end, posts) => {
+    await askedForName(held, json({ status: "requested" }, 201));
+    saveAs("Nora");
+    await vi.waitFor(() => expect(accountCalls()).toHaveLength(1));
+    dialog().querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await settle();
+    expect(accountCalls()).toHaveLength(1);
+    answer(end());
+    await settle();
+    expect(accountCalls()).toHaveLength(1);
+    expect(joinPosts()).toHaveLength(posts);
+  });
+
+  it.each([["saves", saved], ["fails", failed], ["finds the old sign-in expired", json({ error: "unauthorized" }, 401)]] as const)("a new sign-in sends the one request itself, whether the earlier save then %s", async (_how, end) => {
+    await askedForName(json({ error: "unauthorized" }, 401));
+    saveAs("Nora");
+    await vi.waitFor(() => expect(again()).toHaveLength(1));
+    const link = again()[0];
+    answers = [held];
+    saveAs("Nora");
+    await vi.waitFor(() => expect(accountCalls()).toHaveLength(2));
+    answers = [notMember, json({ status: "none" }), json({ status: "requested" }, 201)];
+    const tab = new BroadcastChannel("yoke-item-share:" + link.getAttribute("href")!.split("/").at(-1));
+    tab.postMessage({ token: "newer-session" });
+    await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+    tab.close();
+    expect(calls.at(-1)!.token).toBe("newer-session");
+    answer(end());
+    await settle();
+    expect(joinPosts()).toHaveLength(2);
+    expect(status()).toBe(REQUESTED);
+    expect(dialog().open).toBe(false);
+    expect(again()).toHaveLength(0);
+  });
+});
+
+it("says why a name wasn't saved, keeps what was typed, and lets the reader try again", async () => {
+  const bad = "Type a name people can see, up to 40 characters and not an email address.";
+  await askedForName(
+    json({ error: "bad_name" }, 400), json({ error: "name_refused" }, 422), json({ error: "rate_limited" }, 429),
+    json({ error: "identity_unavailable" }, 503), () => { throw new TypeError("offline"); },
+    json({ name: "" }), nameless, json({ name: "Nora" }), json({ error: "requests_full" }, 429),
+  );
+  for (const said of [
+    bad, bad, "Too many tries just now. Wait a minute, then try again.", "Couldn't save your name. Try again.",
+    "Couldn't save your name. Check your connection and try again.",
+    // Saved, but still nothing others can see: the question stays, without starting over.
+    bad,
+    "This project has too many requests waiting. Ask the person who sent you this link to add you.",
+  ]) {
+    saveAs("nora@example.com");
+    expect(nameError()).toBe("");
+    await vi.waitFor(() => expect(nameError()).toBe(said));
+    expect(nameBox()!.value).toBe("nora@example.com");
+    expect(button("Save and request")!.disabled).toBe(false);
+  }
+});
+
+it("asks for a sign-in again when it ran out before the name was saved, then for the name at the next press, with what was typed", async () => {
+  await askedForName(json({ error: "unauthorized" }, 401), notMember, json({ status: "none" }), nameless);
+  saveAs("Nora");
+  await vi.waitFor(() => expect(nameError()).toBe("Your sign-in here expired, so your name wasn't saved. Log in again in the new tab."));
+  expect(again()).toHaveLength(1);
+  expect(again()[0].closest("dialog")).toBe(dialog());
+  signIn(again()[0]);
+  // Sent by itself, so it opens nothing over what the reader may be typing by then.
+  const note = "The request wasn't sent: this account has no name yet. Request to join again to add one.";
+  await vi.waitFor(() => expect(status()).toBe(note));
+  expect(joinPosts()).toHaveLength(2);
+  expect(dialog().open).toBe(false);
+  answers = [nameless];
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(nameBox()?.value).toBe("Nora"));
+  expect(accountCalls()).toHaveLength(1);
+});
+
+it("leaves no request waiting on a sign-in when the prompt was closed before the save found the old one expired", async () => {
+  let answer!: (r: Response) => void;
+  await askedForName(() => new Promise<Response>((r) => { answer = r; }));
+  saveAs("Nora");
+  await vi.waitFor(() => expect(accountCalls()).toHaveLength(1));
+  closeButton()!.click();
+  answer(json({ error: "unauthorized" }, 401)());
+  await vi.waitFor(() => expect(status()).toBe("Couldn't save your name. Try again."));
+  expect(again()).toHaveLength(0);
+  expect(joinPosts()).toHaveLength(1);
+});
+
+it("keeps the keyboard in the name while it saves, says so, and ties what went wrong to it", async () => {
+  let answer!: (r: Response) => void;
+  await askedForName(() => new Promise<Response>((r) => { answer = r; }), json({ name: "Nora" }), json({ status: "requested" }, 201));
+  nameBox()!.value = "nora@example.com";
+  button("Save and request")!.focus();
+  button("Save and request")!.click();
+  expect(button("Saving…")!.disabled).toBe(true);
+  expect(document.activeElement).toBe(nameBox());
+  await vi.waitFor(() => expect(accountCalls()).toHaveLength(1));
+  answer(json({ error: "bad_name" }, 400)());
+  await vi.waitFor(() => expect(button("Save and request")).toBeDefined());
+  expect(document.activeElement).toBe(nameBox());
+  expect(nameBox()!.getAttribute("aria-invalid")).toBe("true");
+  expect(document.getElementById(nameBox()!.getAttribute("aria-describedby")!)!.textContent).toBe(nameError());
+  saveAs("Nora");
+  expect(nameBox()!.hasAttribute("aria-invalid")).toBe(false);
+  await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+  expect(document.activeElement).toBe(closeButton());
+  expect(document.getElementById(closeButton()!.getAttribute("aria-describedby")!)!.textContent).toContain(REQUESTED);
 });
 
 it("tells a reader who is waiting to be let in so, when their request finds them already listed", async () => {
@@ -751,6 +1161,33 @@ it("a reply written after the sign-in's token ran out posts with a fresh one fro
   tab.close();
 });
 
+it.each([
+  ["the same account's fresh token saves it and sends the request", "user_1"],
+  ["another account's fresh token isn't used", "user_2"],
+])("a name typed after the sign-in's token ran out: %s", async (_what, account) => {
+  const first = sessionToken(5);
+  const fresh = sessionToken(60, account);
+  answers = [() => new Response(JSON.stringify({ sealed: (globalThis as { __seal?: string }).__seal }), { status: 200 }), notMember, json({ status: "none" })];
+  await open();
+  await vi.waitFor(() => expect(link("Open in browser")).toBeDefined());
+  const tab = new BroadcastChannel("yoke-item-share:" + link("Open in browser")!.getAttribute("href")!.split("/").at(-1));
+  const done = new Promise((r) => tab.addEventListener("message", (event) => {
+    if (event.data?.done) r(null);
+    if (event.data?.ask) tab.postMessage({ ask: event.data.ask, fresh });
+  }));
+  tab.postMessage({ token: first });
+  await done;
+  answers = [nameless, json({ name: "Nora" }), json({ status: "requested" }, 201)];
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(nameBox()).not.toBeNull());
+  saveAs("Nora");
+  await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+  const used = account === "user_1" ? fresh : first;
+  expect(calls.slice(-2).map((c) => c.token)).toEqual([used, used]);
+  tab.close();
+});
+
 it("a token for another account signed in since in the sign-in tab doesn't post: it asks for a sign-in here", async () => {
   const { tab, asks } = await memberWithSignInTab(() => sessionToken(60, "user_2"));
   replyBox().value = "Mine";
@@ -796,6 +1233,78 @@ it("a sign-in tab that closes while asked for a token doesn't keep the reply wai
   postButton().click();
   await vi.waitFor(() => expect(link("Sign up or log in to post")).toBeDefined(), { timeout: 1000 });
   tab.close();
+});
+
+it("closing the prompt while the sign-in tab is asked for a fresh token saves no name", async () => {
+  answers = [() => new Response(JSON.stringify({ sealed: (globalThis as { __seal?: string }).__seal }), { status: 200 }), notMember, json({ status: "none" })];
+  await open();
+  await vi.waitFor(() => expect(link("Open in browser")).toBeDefined());
+  const tab = new BroadcastChannel("yoke-item-share:" + link("Open in browser")!.getAttribute("href")!.split("/").at(-1));
+  let ask: string | undefined;
+  const done = new Promise((r) => tab.addEventListener("message", (event) => {
+    if (event.data?.done) r(null);
+    if (event.data?.ask) ask = event.data.ask;
+  }));
+  tab.postMessage({ token: sessionToken(5) });
+  await done;
+  answers = [nameless];
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(nameBox()).not.toBeNull());
+  saveAs("Nora");
+  await vi.waitFor(() => expect(ask).toBeDefined());
+  closeButton()!.click();
+  tab.postMessage({ ask, fresh: sessionToken(60) });
+  // The button works again once the save has given up.
+  await vi.waitFor(() => expect(button("Save and request")!.disabled).toBe(false));
+  expect(accountCalls()).toEqual([]);
+  expect(joinPosts()).toHaveLength(1);
+  tab.close();
+});
+
+it.each([
+  ["is the one the reply goes with", true],
+  ["sends nothing when it isn't a member's", false],
+])("a sign-in finished while an old, silent sign-in tab is waited for %s", async (_what, isMember) => {
+  let old: string | null | undefined = null;
+  const { tab, asks } = await memberWithSignInTab(() => old);
+  replyBox().value = "Mine";
+  answers = [membersOnly];
+  postButton().click();
+  await vi.waitFor(() => expect(link("Sign up or log in to post")).toBeDefined());
+  const newTab = new BroadcastChannel("yoke-item-share:" + link("Sign up or log in to post")!.getAttribute("href")!.split("/").at(-1));
+  await vi.waitFor(() => expect(postButton().disabled).toBe(false));
+  // Post again: the old tab doesn't answer, and the new sign-in comes back meanwhile.
+  old = undefined;
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    postButton().click();
+    await vi.waitFor(() => expect(asks).toHaveLength(2));
+    const newer = sessionToken(60);
+    answers = isMember ? [member] : [notMember, json({ status: "none" })];
+    const handedBack = new Promise((r) => newTab.addEventListener("message", (event) => event.data?.done && r(null)));
+    newTab.postMessage({ token: newer });
+    await handedBack;
+    expect(fetched.at(-1)).toBe(newer);
+    answers = [accepted];
+    const posts = () => requests.filter((r) => r.method === "POST").length;
+    const before = posts();
+    await vi.advanceTimersByTimeAsync(5000);
+    if (!isMember) {
+      await vi.waitFor(() => expect(postButton().disabled).toBe(false));
+      expect(posts()).toBe(before);
+      expect(document.querySelector(".reply-status")!.textContent).toBe("");
+      expect(link("Sign up or log in to post")).toBeUndefined();
+      expect(replyBox().value).toBe("Mine");
+      return;
+    }
+    await vi.waitFor(() => expect(sent()).toEqual(["Mine"]));
+    expect(fetched.at(-1)).toBe(newer);
+  } finally {
+    vi.useRealTimers();
+    tab.close();
+    newTab.close();
+  }
 });
 
 it("a sign-in tab that went without a word costs one wait, after which Post asks for a sign-in again", async () => {
