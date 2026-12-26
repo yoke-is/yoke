@@ -460,14 +460,7 @@ mod tests {
         let Some(t) = real() else { return };
         let b = &t.rig.bridge;
         let threads = crate::chat::Threads::new(b.store().dir());
-        let room = crate::room::AppSous {
-            bridge: b,
-            threads: &threads,
-            project: t.project.id.clone(),
-            tickets: Default::default(),
-            read: Default::default(),
-            shared: None,
-        };
+        let room = crate::room::AppSous::for_test(b, &threads, &t.project.id);
         let lists = || {
             [
                 board_list(b, &t.project, None).unwrap(),
