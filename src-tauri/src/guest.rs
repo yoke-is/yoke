@@ -4645,7 +4645,7 @@ pub(crate) mod tests {
             "Sam",
             "https://relay.test",
             &FakeRelay,
-            &tokens_for("https://relay.test"),
+            &tokens(),
         )
         .unwrap();
         (h, g)
@@ -8562,6 +8562,23 @@ pub(crate) mod tests {
         .unwrap();
         assert!(err.contains("evil.example"), "{err}");
         assert!(!asked.load(Ordering::SeqCst), "no token was fetched");
+    }
+
+    #[test]
+    fn joining_asks_for_the_links_own_servers_sign_in_not_the_usual_ones() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(&d.path().join("host"));
+        h.room.room = ROOM.into();
+        h.room.relay = "https://relay-staging.yoke.is".into();
+        join_first(
+            &d.path().join("guest"),
+            &secret_link(&h.room, "inv-secret"),
+            "Sam",
+            "https://yoke.is",
+            &FakeRelay,
+            &tokens_for("https://relay-staging.yoke.is"),
+        )
+        .unwrap();
     }
 
     #[test]

@@ -2767,7 +2767,7 @@ pub(crate) mod tests {
             _ => (404, "{}".into()),
         });
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let p = Auth::new(cfg, Box::new(vault)).person().unwrap().unwrap();
         assert_eq!((p.name.as_str(), p.username.as_deref()), ("", Some("sam")));
     }
