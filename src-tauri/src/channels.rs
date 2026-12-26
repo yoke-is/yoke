@@ -1190,7 +1190,8 @@ pub fn added_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Channe
     (view.channels.iter()).find(|c| &c.id == placed)
 }
 
-/// The message thread event `e` belongs to; something posted unasked is its own.
+/// The message thread event `e` belongs to; something posted unasked is its own, and Yoke's note
+/// about a message is that message's.
 pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
     use crate::chat::Event;
     match e {
@@ -1203,8 +1204,8 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::Reaction { id, .. }
         | Event::AskedAgain { id, .. }
         | Event::Delivery { id, .. }
-        | Event::AgentChat { id, .. }
-        | Event::Posted { id, .. } => Some(id),
+        | Event::AgentChat { id, .. } => Some(id),
+        Event::Posted { id, .. } => crate::chat::about_message(e).or(Some(id)),
     }
 }
 
@@ -1789,6 +1790,20 @@ mod tests {
             Some(&private.id)
         );
         assert_eq!(private_of(&v, &post("p1")), None, "names none: General");
+        let note = |about: &str| Event::Posted {
+            id: "n1".into(),
+            at: 0,
+            file: crate::chat::unconfirmed_file(about),
+            text: crate::chat::unconfirmed_note("Concierge"),
+            by_concierge: false,
+        };
+        assert_eq!(
+            private_of(&v, &note("m1")).map(|c| &c.id),
+            Some(&private.id),
+            "with the message it is about"
+        );
+        assert_eq!(added_of(&v, &note("m2")).map(|c| &c.id), Some(&open.id));
+        assert_eq!(added_of(&v, &note("m3")), None, "its message is in General");
         assert_eq!(private_of(&v, &reply("m2")), None, "a channel for everyone");
         assert_eq!(private_of(&v, &reply("m3")), None, "not placed: General");
     }

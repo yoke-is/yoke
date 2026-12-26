@@ -13622,6 +13622,30 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_delivery_note_goes_only_where_its_message_does() {
+        for (people, read) in [(["m2"], 0), (["m1"], 1)] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &people);
+            crate::channels::place(&d.path().join("host"), "P", "s1", &plans).unwrap();
+            let out = h.broadcast(&[Event::Posted {
+                id: "n1".into(),
+                at: 1,
+                file: crate::chat::unconfirmed_file("s1"),
+                text: crate::chat::unconfirmed_note("Concierge"),
+                by_concierge: false,
+            }]);
+            assert!(
+                !out.iter().any(|f| f.kind == "event"),
+                "never as everyone's"
+            );
+            for f in delivered_to(out, "m1", &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            assert_eq!(g.thread().len(), read, "{people:?}");
+        }
+    }
+
     /// The names of the channels `g`'s window lists.
     fn channel_names(g: &GuestRoom) -> Vec<String> {
         let shared = g.view(Instant::now()).channels.unwrap();
