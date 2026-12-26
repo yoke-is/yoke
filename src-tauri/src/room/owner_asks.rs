@@ -172,6 +172,7 @@ impl HostRoom {
 
     /// The host's own member id, when direct messages can go.
     fn dm_ready(&self) -> Result<String, String> {
+        self.not_halted()?;
         match (&self.me, self.dm_relay, self.closed || self.cut_off) {
             (Some(me), true, false) => Ok(me.clone()),
             _ => Err(dm::NO_RELAY.into()),
