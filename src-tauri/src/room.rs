@@ -705,7 +705,7 @@ pub struct ChannelKeys {
 
 /// A time a channel was private whose keys are needed.
 #[derive(Default)]
-struct Going {
+struct SpellReaders {
     /// Who it is for, or was for last.
     people: Vec<String>,
     /// The sets of people its lines still to go are for.
@@ -6546,11 +6546,14 @@ impl HostRoom {
         // to go belongs to.
         let mut again = self.missed_now(events, &view, &written);
         again.retain(|at| ready.is_none_or(|r| r.contains(at)));
-        let mut spells: BTreeMap<(String, usize), Going> = BTreeMap::new();
+        let mut spells: BTreeMap<(String, usize), SpellReaders> = BTreeMap::new();
         for s in view.channels.iter().filter_map(|c| written.now(c)) {
             let people = s.people.to_vec();
             let readers = BTreeSet::new();
-            spells.insert((s.channel.id.clone(), s.nth), Going { people, readers });
+            spells.insert(
+                (s.channel.id.clone(), s.nth),
+                SpellReaders { people, readers },
+            );
         }
         let lines = (events.iter().enumerate())
             .filter(|(at, e)| {
@@ -6763,14 +6766,14 @@ impl HostRoom {
     fn channel_keys(
         &mut self,
         view: &crate::channels::View,
-        spells: BTreeMap<(String, usize), Going>,
+        spells: BTreeMap<(String, usize), SpellReaders>,
     ) -> Vec<Frame> {
         (self.room.channel_keys).retain(|id, _| {
             view.channels
                 .iter()
                 .any(|c| Some(&*c.id) == id.split('@').next())
         });
-        let private: Vec<(String, String, Going)> = (spells.into_iter())
+        let private: Vec<(String, String, SpellReaders)> = (spells.into_iter())
             .map(|((channel, nth), mut going)| {
                 going.people.retain(|p| self.let_in(p));
                 (spell_id(&channel, nth), channel, going)
@@ -6781,7 +6784,7 @@ impl HostRoom {
                 k.wider.clear();
             }
         }
-        for (id, _, Going { people, readers }) in &private {
+        for (id, _, SpellReaders { people, readers }) in &private {
             let k = self.room.channel_keys.entry(id.clone()).or_default();
             for readers in readers {
                 let last = readers.iter().all(|r| people.contains(r));
