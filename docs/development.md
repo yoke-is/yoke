@@ -90,6 +90,11 @@ home, and runs them for a ticket and its reply, an agent request and its answer,
 connected session and its answer. It exits non-zero naming the step that failed; `--keep` leaves the
 folder for a look.
 
+`target/debug/yoke-questions --project NAME [--days N]` counts, for a shared project you own, the questions
+agents asked in its chat (the last 30 days by default), whom each would go to if it went to one person, and
+how long each waited. It changes nothing, sends nothing to anyone and prints counts only. It refuses a project
+that runs on another Mac, or whose tasks aren't in bd's embedded store in the project's own folder.
+
 ## Changelog
 
 [yoke.is/changelog](https://yoke.is/changelog) has one plain-language entry per user-facing change on `main`. The `Changelog sync` workflow (`.github/workflows/changelog-sync.yml`) runs on every push to `main`: `scripts/changelog/build-changelog.mjs` leaves out commits yoke.is already has, records chores, CI, docs, version bumps and commits that change no product file as skips, and sends the rest to Claude Haiku (`claude-haiku-5-5`) in batches of 8, through headless Claude Code (`claude -p`) on a Claude subscription rather than an API key. The model writes a title, a summary, up to four bullets, a type (feature, enhancement, bug fix) and one to three areas, or judges the commit not user-facing. The script posts both to yoke.is, which emails subscribers about new entries: at most 10 from one run, and none for a commit more than 3 days old. An entry that contains an email address, key, file path, PR number or bead id is held back and written again on the next run. `Changelog health` runs daily and fails if a commit older than 2 hours is in neither list.

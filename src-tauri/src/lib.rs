@@ -118,6 +118,7 @@ mod project_forget;
 pub mod project_tasks;
 mod prompt_route;
 pub mod pull_requests;
+pub mod question_count;
 pub mod quote;
 mod readings;
 pub mod redact;

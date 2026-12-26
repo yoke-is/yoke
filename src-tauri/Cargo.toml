@@ -54,6 +54,11 @@ name = "yoke-fleet"
 path = "src/bin/yoke-fleet.rs"
 required-features = ["dev-tools"]
 
+[[bin]]
+name = "yoke-questions"
+path = "src/bin/yoke-questions.rs"
+required-features = ["dev-tools"]
+
 # Renders speech silently with AVSpeechSynthesizer, whose callbacks arrive on the main queue:
 # this test's own main() pumps the main run loop, which libtest's runner never does.
 [[test]]

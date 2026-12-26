@@ -487,6 +487,18 @@ pub fn written(dir: &Path, project: &str) -> Result<Written> {
     Ok(Written(saved.private))
 }
 
+/// `written`, for code that must save nothing: where a channel was opened, when that isn't noted
+/// yet, is taken to be where the thread is now, and is left for the app to note.
+pub fn written_unsaved(dir: &Path, project: &str) -> Result<Written> {
+    let mut saved = load(dir, project)?;
+    let opened = saved.opened();
+    if !opened.is_empty() {
+        let placed = saved.placed.clone();
+        end(dir, project, &mut saved, &opened, &placed)?;
+    }
+    Ok(Written(saved.private))
+}
+
 /// A name as it is kept: its words, single-spaced, without a leading `#`.
 fn clean(name: &str) -> String {
     name.trim()
@@ -1582,7 +1594,16 @@ mod tests {
         crate::chat::Threads::new(d.path())
             .add_from_server("p1", &[answer("m1")])
             .unwrap();
+        // One that saves nothing says the same, and leaves it to be noted.
+        let kept = || std::fs::read(file(d.path(), "p1").unwrap()).unwrap();
+        let before = kept();
+        let v = view(d.path(), "p1").unwrap();
+        let w = written_unsaved(d.path(), "p1").unwrap();
+        let people = private_at(&v, &w, 0, &answer("m1")).map(|s| s.people.to_vec());
+        assert_eq!(people, Some(vec!["m1".to_string()]));
+        assert!(kept() == before);
         assert!(private(0, &answer("m1")).is_some());
+        assert!(kept() != before);
         place(d.path(), "p1", "m2", &c.id).unwrap();
         assert!(private(1, &answer("m1")).is_some());
         assert_eq!(private(2, &answer("m2")), None);
