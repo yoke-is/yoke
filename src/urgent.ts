@@ -33,7 +33,8 @@ export async function lookUrgent(project: string): Promise<void> {
   try {
     view = await call<UrgentView | null>("urgent_look", { id: project, beads: mayBeListed(beads, now) });
   } catch {
-    // The list stays as it was; the next read asks again.
+    // The list stays as it was until the next look, which waits only when nothing is in doubt.
+    if (inDoubt(views.get(project))) lookedAt.delete(project);
     return;
   }
   if (pressed.get(project) !== before) return;

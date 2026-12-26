@@ -2,8 +2,8 @@
 //! those nothing has happened on lately, and lowers them to High only when the host presses the
 //! button. The host can keep any of them, or all, and undo either.
 //!
-//! The window offers the tasks the Board's own rules hold for no other reason (`fits` in
-//! `src/urgentLogic.ts`); this decides which of them have been quiet, and keeps the list, what was
+//! The window offers the tasks the Board's own rules hold for no other reason (`mayBeListed`
+//! in `src/urgentLogic.ts`); this decides which of them have been quiet, and keeps the list, what was
 //! kept and the last day's answers in `urgent/<project>.json` on this Mac. Only a project whose tasks are
 //! in Beads on this Mac's own tracker gets a list: others don't say enough to call a task quiet.
 
@@ -33,7 +33,7 @@ pub struct Row {
     pub id: String,
     /// Who had it; nobody when none.
     pub assignee: Option<String>,
-    /// When it was last edited or commented on.
+    /// When it was last edited or commented on, or the last task blocking it closed.
     pub quiet_since: u64,
     /// Its labels and what blocks it, which bd changes without a new update time.
     #[serde(default)]
@@ -171,10 +171,20 @@ fn is_urgent(b: &Bead, now: u64) -> bool {
         && deferred.is_none_or(|until| until <= now)
 }
 
-/// When something last happened on `b`; none when that can't be told.
-fn touched(b: &Bead, comments: &LastTimes) -> Option<u64> {
+fn blockers(b: &Bead) -> impl Iterator<Item = &String> {
+    let blocks = b.dependencies.iter().filter(|d| d.dep_type == "blocks");
+    blocks.map(|d| &d.depends_on_id)
+}
+
+/// When something last happened on `b`; none when that can't be told. The last of its blockers to
+/// close counts, though bd leaves `b`'s update time as it was: nobody could have taken it before.
+fn touched(b: &Bead, all: &[Bead], comments: &LastTimes) -> Option<u64> {
     let read = |at: &str| crate::front_facts::epoch_ms(at);
-    let changed = read(b.updated_at.as_deref()?)?;
+    let freed = blockers(b)
+        .filter_map(|id| all.iter().find(|x| x.id == *id)?.closed_at.as_deref())
+        .filter_map(read)
+        .max();
+    let changed = read(b.updated_at.as_deref()?)?.max(freed.unwrap_or(0));
     if b.comment_count? == 0 {
         return Some(changed);
     }
@@ -200,12 +210,9 @@ fn rows_now(t: &Tracker, all: &[Bead], ids: &[String]) -> Vec<Row> {
             Some(Row {
                 id: b.id.clone(),
                 assignee: assignee(b),
-                quiet_since: touched(b, &comments)?,
+                quiet_since: touched(b, all, &comments)?,
                 labels: b.labels.iter().cloned().collect(),
-                blocked_by: (b.dependencies.iter())
-                    .filter(|d| d.dep_type == "blocks")
-                    .map(|d| d.depends_on_id.clone())
-                    .collect(),
+                blocked_by: blockers(b).cloned().collect(),
             })
         })
         .collect()
@@ -310,20 +317,19 @@ fn settle(saved: &mut Saved, all: &[Bead], t: &Tracker) -> bool {
             if !restoring && *outcome != Outcome::Unsure {
                 return true;
             }
-            let Some(priority) = all.iter().find(|b| b.id == *id).and_then(|b| b.priority) else {
-                return true;
-            };
+            // None for a task deleted since, which there is nothing more to find out about.
+            let priority = all.iter().find(|b| b.id == *id).and_then(|b| b.priority);
             settled = true;
             *outcome = match (priority, restoring) {
-                (0, false) => {
+                (Some(0), false) => {
                     back.extend(rows.iter().find(|r| r.id == *id).cloned());
                     return false;
                 }
-                (0, true) => {
+                (Some(0), true) => {
                     saved.kept.insert(id.clone(), (t.now)());
                     Outcome::Restored
                 }
-                (1, _) => {
+                (Some(1), _) => {
                     lowered_at = Some(at);
                     Outcome::Lowered
                 }
@@ -727,6 +733,17 @@ mod tests {
         f.comments.borrow_mut().insert("t-2".into(), ago(0));
         f.edit("t-4", |b| b.assignee = Some("finch".into()));
         assert_eq!(super::ids(&f.read().rows), ["t-6"]);
+        // A task freed an hour ago is no more quiet than one filed then.
+        let f = Fake::new(12);
+        f.edit("t-1", |b| {
+            let on = r#"[{"depends_on_id":"t-9","type":"blocks"}]"#;
+            b.dependencies = serde_json::from_str(on).unwrap();
+        });
+        f.edit("t-9", |b| {
+            b.status = "closed".into();
+            b.closed_at = Some(stamp(NOW - HOUR));
+        });
+        assert_eq!(f.offer(&["t-1", "t-2"]), ["t-2"]);
         // A label or a blocker counts too, though bd keeps the update time it had.
         for change in [
             (|b: &mut Bead| b.labels = vec!["needs-you".into()]) as fn(&mut Bead),
@@ -845,6 +862,17 @@ mod tests {
     }
 
     #[test]
+    fn a_task_deleted_while_in_doubt_is_no_longer_in_doubt() {
+        let f = Fake::new(13);
+        f.offer(&["t-1"]);
+        f.go_blind();
+        f.lower(&["t-1"]).unwrap();
+        f.blind.set(false);
+        f.beads.borrow_mut().retain(|b| b.id != "t-1");
+        assert_eq!(f.read().answers[0].tasks["t-1"], Outcome::Left);
+    }
+
+    #[test]
     fn an_undo_that_stops_partway_can_be_pressed_again() {
         let f = Fake::new(12);
         f.offer(&["t-1", "t-2"]);
@@ -874,18 +902,24 @@ mod tests {
     }
 
     #[test]
-    fn a_press_is_saved_before_the_tracker_is_asked() {
-        let f = Fake::new(12);
+    fn a_press_cut_short_by_a_crash_is_settled_by_the_next_look() {
+        let f = Fake::new(13);
         f.offer(&["t-1"]);
-        let seen = RefCell::new(None);
+        let at_the_write = RefCell::new(None);
         f.with(|dir, t| {
             let set = |ids: &[String], p: u8| {
-                *seen.borrow_mut() = load(dir, "p").unwrap().answers.pop();
+                *at_the_write.borrow_mut() = Some(load(dir, "p").unwrap());
                 (t.set)(ids, p)
             };
             lower(dir, "p", &["t-1".to_string()], &Tracker { set: &set, ..*t }).unwrap();
         });
-        assert_eq!(seen.into_inner().unwrap().tasks["t-1"], Outcome::Unsure);
+        let saved = at_the_write.into_inner().unwrap();
+        assert_eq!(saved.answers[0].tasks["t-1"], Outcome::Unsure);
+        f.with(|dir, _| save(dir, "p", &saved)).unwrap();
+        assert_eq!(f.read().answers[0].tasks["t-1"], Outcome::Lowered);
+        // The list was answered, so a short new one waits its week.
+        f.later(DAY);
+        assert_eq!(f.offer(&["t-2"]), [""; 0]);
     }
 
     #[test]

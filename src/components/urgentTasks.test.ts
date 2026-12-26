@@ -92,9 +92,12 @@ it("looks again at a change that couldn't be checked, without calling it failed"
   world.call.mockResolvedValueOnce(said("unsure"));
   press(section()!, "Lower it to High");
   await settled();
-  world.call.mockResolvedValueOnce(said("lowered"));
+  // A look that fails too doesn't hold up the next.
+  world.call.mockRejectedValueOnce({ kind: "timeout", message: "bd" }).mockResolvedValueOnce(said("lowered"));
   expect(section()!.textContent).toContain("Yoke couldn't check whether the last change to these went through, and will look again: t-1");
   expect(section()!.querySelector("[role=alert]")).toBeNull();
+  await settled();
+  (await import("../urgent")).urgentTasksRead("p");
   await settled();
   expect(section()!.textContent).toContain("You lowered 1 task from Urgent to High.");
 });
