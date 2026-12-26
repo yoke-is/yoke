@@ -794,12 +794,12 @@ fn scope(id: &str) -> Scope {
 
 /// The line that keeps `cook`'s later follow-up to message `id` in the thread it was said in,
 /// each in the one form Yoke posts for it (`channel_post::answered` refuses the others). Empty
-/// for a message said in no thread. `here`: it is in the chat of `cook`'s own project, the only
-/// one its outbox reaches.
+/// for a message said in no thread. `reaches`: a post by `cook` can go there, which takes a message
+/// in the chat of its own project, in a channel that holds it.
 pub(crate) fn follow_up(
     id: &str,
     cook: &str,
-    here: bool,
+    reaches: bool,
     context: Option<&str>,
     text: &str,
 ) -> String {
@@ -809,8 +809,8 @@ pub(crate) fn follow_up(
     if text.contains(crate::chat::IMESSAGE_MARK) {
         return "- This message was said in a thread and is private: answer it only in its reply\n  file, and post no follow-up to it.\n".into();
     }
-    if !here {
-        return "- This message was said in a thread of another project's chat, which your outbox\n  doesn't reach: put all they need in the reply file, since no later post can go there.\n".into();
+    if !reaches {
+        return "- This message was said in a thread your outbox can't post in: put\n  all they need in the reply file, since no later post can go there.\n".into();
     }
     let must = "- This message was said in a thread. Every later follow-up to it must go in that\n  thread, never General:";
     if cook == crate::bridge::CHIEF_OF_STAFF {

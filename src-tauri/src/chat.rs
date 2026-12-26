@@ -6154,6 +6154,15 @@ exit 5
             let channel = if cook.is_some() { "Bugs" } else { "General" };
             assert_eq!(posted(&rig, &p, &t).pop().unwrap().0, channel, "{post}");
         }
+        // Asked from another project's chat, its agent's outbox can't reach the thread.
+        let other = rig.project("box", "other", "/other");
+        t.send_with(&rig.bridge, &p.id, &other, "And yours?", Some(quote), &host)
+            .unwrap();
+        let calls = rig.calls();
+        let ticket = calls.iter().rev().find(|c| c[0] == "ticket").unwrap();
+        let ticket = ticket.last().unwrap();
+        assert!(ticket.contains("no later post can go there"), "{ticket}");
+        assert!(!ticket.contains("Every later follow-up"), "{ticket}");
     }
 
     #[test]
