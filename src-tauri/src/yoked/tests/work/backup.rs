@@ -2392,14 +2392,14 @@ fn a_row_stays_for_14_days_after_the_work_on_it_ended() {
     assert_eq!(r.shown()["not_saved"], json!([]));
 }
 
-/// A path whose git runs `first`, a shell command, before anything it does in the folder of `a1`.
-fn slow_in_a1(r: &Rig, first: &str) -> String {
+/// A path whose git runs `first`, a shell command, before anything it does in the folder `at`.
+fn slow_in(r: &Rig, at: &str, first: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
     let slow = r.at("slow");
     fs::create_dir(&slow).unwrap();
     let real = Command::new("which").arg("git").output().unwrap().stdout;
     let script = format!(
-        "#!/bin/sh\ncase \"$PWD\" in */a1) {first};; esac\nexec '{}' \"$@\"\n",
+        "#!/bin/sh\ncase \"$PWD\" in */{at}) {first};; esac\nexec '{}' \"$@\"\n",
         String::from_utf8(real).unwrap().trim()
     );
     fs::write(slow.join("git"), script).unwrap();
@@ -2423,7 +2423,7 @@ fn a_no_given_while_an_ended_task_is_settled_stands() {
         reading.display(),
         go.display()
     );
-    SLOW.set(slow_in_a1(&r, &wait)).unwrap();
+    SLOW.set(slow_in(&r, "a1", &wait)).unwrap();
     r.n.shared.lock().backup.open = |dir, _| {
         let mut w = Wip::open(dir, SLOW.get().unwrap())?;
         w.protocols = "file";
@@ -2449,7 +2449,7 @@ fn an_ended_task_whose_folder_cant_be_read_holds_up_no_other_for_long_and_keeps_
     let reading = r.at("reading");
     static SLOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let hang = format!("touch '{}'; exec sleep 50", reading.display());
-    SLOW.set(slow_in_a1(&r, &hang)).unwrap();
+    SLOW.set(slow_in(&r, "a1", &hang)).unwrap();
     {
         let mut n = r.n.shared.lock();
         let id = n.work.holding("a1", "t-1").unwrap();
@@ -2530,22 +2530,59 @@ fn a_no_to_another_remote_hides_no_row_of_a_task_that_ends() {
 
 #[test]
 fn a_no_to_the_remote_before_says_nothing_of_a_task_that_never_got_to_the_new_one() {
+    for (refused, gone) in [(false, false), (false, true), (true, false)] {
+        let mut r = project(private, NEVER_AGAIN);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        let one = commit(&a.folder, "one");
+        s.sees(&r, "t-1", &one);
+        wait_for("the push to be noted", &|| r.log_count("work.saved") == 1);
+        assert_eq!(r.may_go("n", false)["ok"], true);
+        looks(&mut s);
+        if refused {
+            commit(&a.folder, "two");
+            s.sees_why(&mut r, "You chose not to");
+        }
+        only_the_finish_looks(&r);
+        if gone {
+            git(&a.folder, &["remote", "remove", "origin"]);
+        } else {
+            let other = r.at("other.git").to_string_lossy().into_owned();
+            git(&a.folder, &["remote", "set-url", "origin", &other]);
+        }
+        if !refused {
+            commit(&a.folder, "two");
+        }
+        lost(&r, &mut s, &a, "t-1", 1);
+        looks(&mut s);
+        assert!(
+            r.why().contains("hold on the task ended"),
+            "refused {refused}, gone {gone}: {}",
+            r.shown()
+        );
+    }
+}
+
+#[test]
+fn a_project_that_cant_be_read_takes_no_time_from_the_agents_folder() {
     let mut r = project(private, NEVER_AGAIN);
     let mut a = r.worker("a1");
     let mut s = r.server(LEASE, json!([]));
     takes(&mut s, &mut a, "t-1", 1);
-    let one = commit(&a.folder, "one");
-    s.sees(&r, "t-1", &one);
-    wait_for("the push to be noted", &|| r.log_count("work.saved") == 1);
-    assert_eq!(r.may_go("n", false)["ok"], true);
-    looks(&mut s);
-    finishes(&mut s, &mut a, "t-1");
-    let other = r.at("other.git").to_string_lossy().into_owned();
-    git(&a.folder, &["remote", "set-url", "origin", &other]);
-    takes(&mut s, &mut a, "t-2", 2);
     only_the_finish_looks(&r);
-    commit(&a.folder, "two");
-    lost(&r, &mut s, &a, "t-2", 2);
-    looks(&mut s);
-    assert!(r.why().contains("hold on the task ended"), "{}", r.shown());
+    commit(&a.folder, "one");
+    static SLOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SLOW.set(slow_in(&r, "project", "exec sleep 50")).unwrap();
+    {
+        let mut n = r.n.shared.lock();
+        n.backup.call = Duration::from_secs(4);
+        n.backup.open = |dir, _| {
+            let mut w = Wip::open(dir, SLOW.get().unwrap())?;
+            w.protocols = "file";
+            Ok(w)
+        };
+    }
+    lost(&r, &mut s, &a, "t-1", 1);
+    s.sees_why(&mut r, "hold on the task ended");
 }

@@ -1148,9 +1148,13 @@ impl Drop for Free {
     }
 }
 
-/// Note the remote `project`'s work goes to now, read by `until`. Whether it could be read.
-fn goes_now(shared: &Arc<Shared>, project: &str, until: Instant) -> bool {
-    let folder = shared.lock().backup.saved.folders.get(project).cloned();
+/// Note the remote `project`'s work goes to now. Whether it could be read.
+fn goes_now(shared: &Arc<Shared>, project: &str) -> bool {
+    let (folder, until) = {
+        let b = &shared.lock().backup;
+        let folder = b.saved.folders.get(project).cloned();
+        (folder, Instant::now() + b.call)
+    };
     let read = folder.and_then(|f| {
         let wip = wip(shared, move || Instant::now() >= until).ok()?;
         wip.project(Path::new(&f)).ok()?.1
@@ -1176,9 +1180,9 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
     };
     let old = now_secs().saturating_sub(IDS_KEPT_DAYS * 86_400);
     for (id, t, finished) in over {
-        let until = Instant::now() + shared.lock().backup.call;
         // An owner's no is to the remote the project has now, which no look may have read yet.
-        let there = t.over.is_none() && goes_now(shared, &t.project, until);
+        let there = t.over.is_none() && goes_now(shared, &t.project);
+        let until = Instant::now() + shared.lock().backup.call;
         // What was finished had its last push before the server heard, and its agent may since have
         // gone on to another task in the same folder.
         let now = (t.over.is_none() && !finished).then(|| {
@@ -1218,9 +1222,11 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
         if let (Some(Some((_, all))), Some(t)) = (now, s.backup.saved.takes.get_mut(&id)) {
             t.unsaved = all;
         }
-        // They said no before it was settled, whatever its row said by then.
-        let declined = there && (left || gave_up) && s.backup.declined(&t.project);
-        if (left || gave_up) && !declined {
+        // What the owner chose not to save is no news to them, so long as that is where it would go.
+        let no = (there || t.over.is_some()) && s.backup.declined(&t.project);
+        let refused = t.why.as_deref() == Some(REFUSED);
+        let left = left || gave_up || refused && !no && !t.moved;
+        if left && !no {
             let why = ended(&s, &id);
             if let Some(said) = s.backup.because(&id, Some(why), false) {
                 let _ = s.record(said);
@@ -1230,11 +1236,10 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
             let _ = std::fs::remove_dir_all(dir);
         }
         let b = &mut s.backup;
-        // What the owner chose not to save is no news to them.
-        let chosen = t.moved
-            || (t.why.as_deref())
-                .is_none_or(|w| w == REFUSED || w == ELSEWHERE && b.declined(&t.project));
-        if t.over.is_some_and(|at| at < old) || nothing || declined || !left && chosen {
+        let elsewhere = t.why.as_deref() == Some(ELSEWHERE);
+        let chosen = no && (left || refused || elsewhere);
+        let saved = !left && (t.moved || t.why.is_none());
+        if t.over.is_some_and(|at| at < old) || nothing || chosen || saved {
             b.saved.takes.remove(&id);
             b.tried.remove(&id);
             b.keep();
