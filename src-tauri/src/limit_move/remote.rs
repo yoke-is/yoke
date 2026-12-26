@@ -865,6 +865,27 @@ mod tests {
         assert_eq!(sent, "Only docs.\n");
     }
 
+    #[test]
+    fn a_reviewer_or_researcher_with_its_own_instructions_stays_as_it_would_lose_one_of_them() {
+        for role in ["reviewer", "researcher"] {
+            let (rig, _) = remote_rig(true);
+            ready_after_hire_of(&rig, role);
+            let own = r#"{"name":"eng1","instructions":"Only docs.\n"}"#;
+            fs::write(rig.dir.path().join("instructions.json"), own).unwrap();
+            let stop = stop(&rig);
+            let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+            let now = super::super::now_secs();
+            let e = super::super::move_next(&remote, now, "button").unwrap_err();
+            let why = format!("it is a {role} with its own instructions");
+            assert!(e.to_string().contains(&why), "{e}");
+            assert!(hires(&rig).is_empty(), "{role}");
+            // On its role's own text it moves, and keeps the role.
+            fs::remove_file(rig.dir.path().join("instructions.json")).unwrap();
+            moved(super::super::move_next(&remote, now, "button").unwrap());
+            assert_eq!(after(&hires(&rig)[0], "--role"), role);
+        }
+    }
+
     /// Presses Stop while that Mac is still answering the call `arm` handles, and returns the
     /// hires it was sent and what [`hire_there`] said.
     fn stopped_during(arm: &str, role: Option<&str>) -> (Vec<Vec<String>>, String) {

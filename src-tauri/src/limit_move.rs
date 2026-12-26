@@ -2642,8 +2642,14 @@ fn replace(
     if own.is_err() && !p.is_local() {
         return Err(failed("its own instructions couldn't be read"));
     }
-    // Its own text wins over its kitchen role's; the hire is sent one or the other.
+    // `kitchen hire` takes a role or own instructions, not both. Its own text wins, except where
+    // Yoke picks agents by their role: a replacement without it would get none of that work.
     if let Some(own) = own.ok().filter(|i| i.own) {
+        if let Some(role @ ("reviewer" | crate::autoscale::RESEARCHER)) = profile.role.as_deref() {
+            return Err(failed(&format!(
+                "it is a {role} with its own instructions, and a new agent can't be given both"
+            )));
+        }
         profile.instructions = Some(own.text);
         profile.role = None;
     }
