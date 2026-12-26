@@ -191,7 +191,8 @@ describe("an older team's room", () => {
       const p = await team();
       const nora = await onTeam();
       const use = await make(p);
-      clerk.answers = 1;
+      // The team list and the colour, then no more.
+      clerk.answers = 2;
       expect(await use(nora)).toEqual({ status: 503, body: { error: "identity_unavailable" } });
       clerk.answers = Infinity;
       expect(await kept(p, nora)).toBe(0);
@@ -203,7 +204,7 @@ describe("an older team's room", () => {
       joinTeam("org_t", p.host);
       const use = await make(p);
       await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET name = '', checked = 0 WHERE id = ?", p.host.user));
-      clerk.answers = 1;
+      clerk.answers = 2;
       // Refused as the creator, whether or not their username is looked up first.
       expect([409, 503]).toContain((await use(p.host)).status);
       clerk.answers = Infinity;
@@ -211,13 +212,14 @@ describe("an older team's room", () => {
     });
   });
 
-  /** Holds Clerk's next answer about one account, which is the username lookup: the team list goes on answering. */
+  /** Holds Clerk's second answer about one account, which is the username lookup: the first, for the colour
+   *  they chose, comes with the team list. */
   const holdUsername = () => {
     const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
-    let release = () => {}, arrived = false;
+    let release = () => {}, arrived = false, asked = 0;
     const held = new Promise<void>((done) => { release = done; });
     vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
-      if (!arrived && new URL(input instanceof Request ? input.url : String(input)).pathname.startsWith("/v1/users/")) {
+      if (new URL(input instanceof Request ? input.url : String(input)).pathname.startsWith("/v1/users/") && ++asked === 2) {
         arrived = true;
         await held;
       }

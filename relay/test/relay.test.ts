@@ -15,7 +15,7 @@ const BASE = "https://relay.test";
 type Msg = Record<string, any>;
 
 // A mocked Clerk Backend API: org id -> user id -> membership.
-interface Seat { role: string; first: string; last: string; email: string; photo?: string; banned?: boolean; locked?: boolean }
+interface Seat { role: string; first: string; last: string; email: string; photo?: string; ring?: string; banned?: boolean; locked?: boolean }
 /** A person's picture fields, as Clerk gives them: without a photo of theirs there is still the address of one it drew. */
 const picture = (s: Seat) => ({ has_image: !!s.photo, image_url: s.photo ?? "https://img.clerk.com/drawn" });
 const clerk = {
@@ -40,6 +40,8 @@ const clerk = {
   /** When set, every other list of a person's orgs comes back in reverse. */
   flip: false,
   flips: 0,
+  /** When set, no one's own record can be read. */
+  noUsers: false,
 };
 // A mocked APNs: every request it got, and what it answers per device token (default 200).
 const apns = {
@@ -56,7 +58,7 @@ beforeEach(() => {
   clerk.gate = clerk.gateFor = clerk.onLookup = null;
   clerk.enrollments = 0;
   clerk.refuseCreate = 0;
-  clerk.flip = false;
+  clerk.flip = clerk.noUsers = false;
   clerk.deleted = [];
   apns.sent = [];
   apns.answer.clear();
@@ -105,8 +107,9 @@ beforeEach(() => {
     }
     const userPath = url.pathname.match(/^\/v1\/users\/(user_\w+)$/);
     if (userPath) {
+      if (clerk.noUsers) return Response.json({}, { status: 500 });
       const person = [...clerk.orgs.values()].map(rows => rows.get(userPath[1])).find(Boolean);
-      return person ? Response.json({ id: userPath[1], first_name: person.first, last_name: person.last, ...picture(person), banned: person.banned ?? false, locked: person.locked ?? false, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: person.email }] }) : Response.json({}, { status: 404 });
+      return person ? Response.json({ id: userPath[1], first_name: person.first, last_name: person.last, ...picture(person), public_metadata: { ring: person.ring }, banned: person.banned ?? false, locked: person.locked ?? false, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: person.email }] }) : Response.json({}, { status: 404 });
     }
     const m = url.pathname.match(/^\/v1\/organizations\/(org_\w+)\/memberships$/);
     const org = m && clerk.orgs.get(m[1]);
@@ -580,7 +583,9 @@ describe("org names", () => {
   it("tells a member their org's name, which Clerk's token leaves out with one org", async () => {
     const org = newOrg();
     clerk.names.set(org, "  Hooli hackathon ");
+    const before = clerk.calls;
     const res = await ask(org, await token(seat(org)));
+    expect(clerk.calls, "only the membership").toBe(before + 1);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ org, name: "Hooli hackathon" });
   });
@@ -1426,7 +1431,8 @@ describe("membership", () => {
     expect(clerk.calls).toBe(before);
     await ageCache(r.room);
     (await authed(r.room, g.token)).ws.close();
-    expect(clerk.calls).toBe(before + 1);
+    // Their membership and their own record.
+    expect(clerk.calls).toBe(before + 2);
   });
 
   it("a room from before people were kept by Clerk instance asks again once, then uses the cache", async () => {
@@ -1439,7 +1445,8 @@ describe("membership", () => {
     });
     const before = clerk.calls;
     for (let i = 0; i < 2; i++) (await authed(r.room, g.token)).ws.close();
-    expect(clerk.calls).toBe(before + 1);
+    // Their membership and their own record.
+    expect(clerk.calls).toBe(before + 2);
   });
 
   it("closes an open socket once its cached membership expires and the person has left the org", async () => {
@@ -2796,6 +2803,69 @@ describe("idle storage", () => {
     expect(await (await redeem(r.room, secret, await token(bo))).json()).toMatchObject({ role: "collaborator" });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.map((m: Msg) => [m.id, m.role])).toEqual([[g.member, "collaborator"], [bo, "collaborator"]]);
+  });
+
+  it("knows the colour the host and a member had already chosen, and tells the host of a new one", async () => {
+    const org = newOrg();
+    const hal = seat(org, "Hal", "org:admin");
+    clerk.orgs.get(org)!.get(hal)!.ring = "#0284c7";
+    const r = await createRoom(org, hal);
+    const kept = (user: string) => runInDurableObject(stub(r.room), (_: Room, state) => state.storage.sql.exec("SELECT ring FROM people WHERE id = ?", user).toArray()[0]?.ring);
+    expect(await kept(hal)).toBe("#0284c7");
+    const early = seat(org, "Eve", "org:member");
+    clerk.orgs.get(org)!.get(early)!.ring = "#be185d";
+    expect((await redeem(r.room, await invite(r), await token(early))).status).toBe(201);
+    expect(await kept(early)).toBe("#be185d");
+
+    const ada = await guest(r);
+    const host = await authed(r.room, r.hostToken, 1);
+    await authed(r.room, ada.token, 1);
+    const seen = clerk.orgs.get(org)!.get(ada.member)!;
+    const next = async () => {
+      for (;;) {
+        const m = await host.next();
+        if (m.type === "member" && m.member === ada.member && !("by" in m)) return m;
+      }
+    };
+    const changed = () => call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token });
+    seen.ring = "#7c3aed";
+    expect((await changed()).status).toBe(204);
+    expect(await next()).toMatchObject({ ring: "#7c3aed" });
+    const listed = async () => ((await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg).members.find((m: Msg) => m.id === ada.member).ring;
+    expect(await listed()).toBe("#7c3aed");
+
+    // Their own record can't be read: a new name still arrives, the colour stays, and the caller is told.
+    clerk.noUsers = true;
+    seen.first = "ADA";
+    expect((await changed()).status).toBe(503);
+    expect(await next()).toMatchObject({ name: "ADA Lovelace", ring: "#7c3aed" });
+    clerk.noUsers = false;
+    // Nor does a locked account say they chose none.
+    seen.locked = true;
+    expect((await changed()).status).toBe(503);
+    expect(await listed()).toBe("#7c3aed");
+    seen.locked = false;
+
+    // Nobody said it changed: the next check finds out.
+    delete seen.ring;
+    await ageCache(r.room);
+    await runInDurableObject(stub(r.room), (relay: Room) => relay.alarm());
+    expect(await next()).not.toHaveProperty("ring");
+    expect(await listed()).toBeNull();
+  });
+
+  it("gives a room made before colours its column", async () => {
+    const r = await createRoom();
+    const g = await guest(r);
+    await runInDurableObject(stub(r.room), (relay: Room, state) => {
+      state.storage.sql.exec("ALTER TABLE people DROP COLUMN ring");
+      (relay as unknown as { upgrade(): void }).upgrade();
+      (relay as unknown as { upgrade(): void }).upgrade();
+    });
+    clerk.orgs.get(r.org)!.get(g.member)!.ring = "#0284c7";
+    const host = await authed(r.room, r.hostToken, 1);
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: g.token })).status).toBe(204);
+    expect(await host.next()).toMatchObject({ member: g.member, ring: "#0284c7" });
   });
 
   it("gives a room made before photos its column, and learns the photos of who is already there", async () => {

@@ -148,7 +148,7 @@ export const DEVICES_MAX = 10;
 export const CLOSE_DELETED = 4005;
 
 /** Whose frame it counts as when a full backlog gives one up: its `from`, except that one the relay
- *  writes about a member (a join, a leave, a new name or photo) is that member's. */
+ *  writes about a member (a join, a leave, a new name, photo or colour) is that member's. */
 function senderOf(frame: Frame): string {
   return frame.from === RELAY && frame.member ? frame.member : frame.from ?? "";
 }
@@ -169,6 +169,8 @@ export interface Frame {
   email?: string;
   /** Where their photo is; absent when they have none. */
   photo?: string;
+  /** The colour they chose; absent when they haven't. */
+  ring?: string;
   role?: RoomRole;
   /** On a `member` frame for someone who just redeemed one: the invite they came through. */
   invite?: string;
@@ -349,7 +351,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
    *  invites' and members' `role` columns, the invites' `reusable` and `created` columns, the
-   *  members' `invite`, `domain` and `came` columns and the invite index, the people's `photo`, `issuer` and
+   *  members' `invite`, `domain` and `came` columns and the invite index, the people's `photo`, `ring`, `issuer` and
    *  `addresses` columns, the `removed` and `domains` tables, the frame backlog, and the key rows and epoch announcements.
    *  Drops the details an older relay kept of people who never joined. */
   private upgrade() {
@@ -364,6 +366,7 @@ export class Room extends DurableObject<RoomEnv> {
       ["invites", "created", "INTEGER NOT NULL DEFAULT 0"],
       ["members", "invite", "TEXT"],
       ["people", "photo", "TEXT"],
+      ["people", "ring", "TEXT"],
       ["people", "issuer", "TEXT NOT NULL DEFAULT ''"],
       ["people", "addresses", "TEXT NOT NULL DEFAULT '[]'"],
       ["members", "domain", "TEXT"],
@@ -507,7 +510,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT, domain TEXT, came TEXT);
       CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite);
       CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, photo TEXT, issuer TEXT NOT NULL DEFAULT '', addresses TEXT NOT NULL DEFAULT '[]');
+      CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, photo TEXT, ring TEXT, issuer TEXT NOT NULL DEFAULT '', addresses TEXT NOT NULL DEFAULT '[]');
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0, sender TEXT NOT NULL DEFAULT '');
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
@@ -533,37 +536,39 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Keeps what Clerk says of `user`, and which instance said it (`asked`, for a refusal). True when
-   *  the room knew them by another name or photo. */
+   *  the room knew them by another name, photo or colour. */
   private remember(user: string, p: Person | null, asked?: string): boolean {
-    const had = this.sql.exec<{ name: string; photo: string | null }>("SELECT name, photo FROM people WHERE id = ?", user).toArray()[0];
+    const had = this.sql.exec<{ name: string; photo: string | null; ring: string | null }>("SELECT name, photo, ring FROM people WHERE id = ?", user).toArray()[0];
+    // An answer without it, and a refusal, leave it as it was.
+    const ring = p?.ring === undefined ? had?.ring ?? null : p.ring;
     this.sql.exec(
-      `INSERT INTO people (id, role, name, email, checked, photo, issuer, addresses) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, coalesce(?8, '[]'))
+      `INSERT INTO people (id, role, name, email, checked, photo, issuer, addresses, ring) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, coalesce(?8, '[]'), ?10)
        ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), ?9), email = coalesce(nullif(?4, ''), email), checked = ?5,
-         photo = CASE WHEN ?2 = '' THEN photo ELSE ?6 END, issuer = ?7, addresses = coalesce(?8, addresses)`,
+         photo = CASE WHEN ?2 = '' THEN photo ELSE ?6 END, issuer = ?7, addresses = coalesce(?8, addresses), ring = ?10`,
       user, p?.role ?? "", personName(p?.name ?? ""), p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? asked ?? "",
       // Only a project on the server invites addresses, so only it needs them.
       p?.addresses && this.meta("tasks_on_server") ? JSON.stringify(p.addresses) : null,
-      personName(had?.name ?? ""),
+      personName(had?.name ?? ""), ring,
     );
     const name = personName(p?.name ?? "") || personName(had?.name ?? "");
     // A name stored before addresses were kept out of it differs from its cleaned self, so the host
     // is told once that it changed, as it has.
-    return !!p && !!had && (had.name !== name || had.photo !== (p.photo ?? null));
+    return !!p && !!had && (had.name !== name || had.photo !== (p.photo ?? null) || had.ring !== ring);
   }
 
-  /** Tells the host a member's name and photo as they are now, at the role they have. */
+  /** Tells the host a member's name, photo and colour as they are now, at the role they have. */
   private async announce(user: string) {
     const m = this.sql
-      .exec<{ name: string; email: string; photo: string | null; role: RoomRole }>(
-        "SELECT p.name, p.email, p.photo, m.role FROM members m JOIN people p USING (id) WHERE m.id = ?", user,
+      .exec<{ name: string; email: string; photo: string | null; ring: string | null; role: RoomRole }>(
+        "SELECT p.name, p.email, p.photo, p.ring, m.role FROM members m JOIN people p USING (id) WHERE m.id = ?", user,
       )
       .toArray()[0];
     // No member: the host itself, or someone removed while Clerk was being asked.
     if (!m) return;
     Object.assign(m, this.joinedNameless(user, m.name));
-    const { photo, ...rest } = m;
+    const { photo, ring, ...rest } = m;
     this.logName(user);
-    this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, name: hostsName(m.name), ...(photo && { photo }), ...(this.isRemoved(user) && { returning: true }) });
+    this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, name: hostsName(m.name), ...(photo && { photo }), ...(ring && { ring }), ...(this.isRemoved(user) && { returning: true }) });
     await this.schedule();
   }
 
@@ -720,7 +725,7 @@ export class Room extends DurableObject<RoomEnv> {
     const gone = () => guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length;
     if (gone()) return null;
     const row = this.sql
-      .exec<{ role: string; name: string; email: string; photo: string | null; checked: number; issuer: string }>("SELECT role, name, email, photo, checked, issuer FROM people WHERE id = ?", user)
+      .exec<{ role: string; name: string; email: string; photo: string | null; ring: string | null; checked: number; issuer: string }>("SELECT role, name, email, photo, ring, checked, issuer FROM people WHERE id = ?", user)
       .toArray()[0];
     const asked = askedOf(this.env, issuer);
     if (!fresh && row?.role && row.issuer === asked && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
@@ -1357,8 +1362,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/members" && method === "GET") {
       const members = this.sql
-        .exec<{ id: string; name: string; email: string; photo: string | null; admitted: number; created: number; role: RoomRole; back: number }>(
-          "SELECT m.id, p.name, p.email, p.photo, m.admitted, m.created, m.role, EXISTS (SELECT 1 FROM removed r WHERE r.id = m.id) AS back FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
+        .exec<{ id: string; name: string; email: string; photo: string | null; ring: string | null; admitted: number; created: number; role: RoomRole; back: number }>(
+          "SELECT m.id, p.name, p.email, p.photo, p.ring, m.admitted, m.created, m.role, EXISTS (SELECT 1 FROM removed r WHERE r.id = m.id) AS back FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
         )
         .toArray()
         .map(({ back, ...r }) => ({ ...r, name: hostsName(r.name ?? ""), ...this.joinedNameless(r.id, r.name ?? ""), admitted: r.admitted === 1, returning: back === 1, online: this.sockets(r.id).length > 0 }));
@@ -1529,13 +1534,13 @@ export class Room extends DurableObject<RoomEnv> {
     const host = this.meta("owner")!;
     const owner = role === "owner";
     return this.sql
-      .exec<{ id: string; name: string; email: string; photo: string | null; role: RoomRole | null; admitted: number | null }>(
-        `SELECT p.id, p.name, p.email, p.photo, m.role, m.admitted FROM people p LEFT JOIN members m USING (id)
+      .exec<{ id: string; name: string; email: string; photo: string | null; ring: string | null; role: RoomRole | null; admitted: number | null }>(
+        `SELECT p.id, p.name, p.email, p.photo, p.ring, m.role, m.admitted FROM people p LEFT JOIN members m USING (id)
          WHERE p.id = ?1 OR m.admitted = 1 OR (?2 AND m.id IS NOT NULL) ORDER BY p.id != ?1, m.created`, host, owner ? 1 : 0,
       )
       .toArray()
       .map((p) => ({
-        id: p.id, name: personName(p.name), photo: p.photo, role: p.role ?? "owner", admitted: p.id === host || p.admitted === 1,
+        id: p.id, name: personName(p.name), photo: p.photo, ring: p.ring, role: p.role ?? "owner", admitted: p.id === host || p.admitted === 1,
         online: this.sockets(p.id).length > 0, ...(owner && { email: p.email }), ...(user === host && this.joinedNameless(p.id, p.name)),
       }));
   }
@@ -1792,7 +1797,7 @@ export class Room extends DurableObject<RoomEnv> {
       every = person?.addresses ?? [];
       domains = person?.domains ?? [];
       const name = person?.name;
-      if (person && this.meta("guest_scope") !== "project") person = await membership(this.env, this.meta("org")!, token.user, token.issuer);
+      if (person && this.meta("guest_scope") !== "project") person = await membership(this.env, this.meta("org")!, token.user, token.issuer, person);
       // A team's list leaves out the username, which may be the only name they have.
       if (person) person = { ...person, name: person.name || name || "", verified: addresses, addresses: every, domains };
     } catch (e) {
@@ -2401,6 +2406,8 @@ export class Room extends DurableObject<RoomEnv> {
     // which can still let them in, and a member already in keeps one that changes their role.
     const arrived = admitted && was?.admitted !== 1;
     const { name, email, photo } = person;
+    // As kept: it may not have been read just now.
+    const ring = this.sql.exec<{ ring: string | null }>("SELECT ring FROM people WHERE id = ?", member).toArray()[0]?.ring;
     const moved = !was || was.role !== role || admitted !== (was.admitted === 1);
     if (moved) {
       // Their open sockets take the new role at once, and are told it.
@@ -2428,7 +2435,7 @@ export class Room extends DurableObject<RoomEnv> {
     // read the invites again on it. Only a move or a changed profile repeats their admission, as
     // before: the host acts on that.
     if (moved || changed || was?.invite !== invite.id) {
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name: hostsName(name), email, role, invite: invite.id, by, ...this.joinedNameless(member, name), ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name: hostsName(name), email, role, invite: invite.id, by, ...this.joinedNameless(member, name), ...(photo && { photo }), ...(ring && { ring }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
       await this.schedule();
     }
     if (!await this.listFor(member)) return error("not_member", 403);
@@ -2465,13 +2472,16 @@ export class Room extends DurableObject<RoomEnv> {
     return new Response(null, { status: 204 });
   }
 
-  /** The caller changed their own name or photo: ask Clerk now instead of when the cache runs out,
+  /** The caller changed their own name, photo or colour: ask Clerk now instead of when the cache runs out,
    *  so the host hears of it before anything the caller sends after this answers. */
   private async profileChanged(request: Request): Promise<Response> {
     const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
     if (!token) return error("unauthorized", 401);
     try {
-      return (await this.person(token.user, token.issuer, true)) ? new Response(null, { status: 204 }) : error("not_member", 403);
+      const p = await this.person(token.user, token.issuer, true);
+      if (!p) return error("not_member", 403);
+      // The change may be the colour, so not having read it isn't done.
+      return p.ring === undefined ? error("identity_unavailable", 503) : new Response(null, { status: 204 });
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;

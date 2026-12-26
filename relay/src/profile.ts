@@ -1,4 +1,5 @@
-import { photoOf, secretFor, verifyToken, type Verified } from "./clerk";
+import { ringChoice } from "../../src/ringChoice";
+import { photoOf, ringOf, secretFor, verifyToken, type Verified } from "./clerk";
 import type { Env } from "./index";
 import { personName } from "./text";
 
@@ -18,6 +19,8 @@ interface Profile {
   /** Empty when the person never set one. */
   name: string;
   photo: string | null;
+  /** The colour they chose, or null. */
+  ring: string | null;
   /** Others see them as someone with no name, so the app should ask them for one. */
   needs_name?: true;
 }
@@ -40,8 +43,8 @@ async function bodyWithin(max: number, request: Request): Promise<Uint8Array | n
 }
 
 /**
- * The signed-in person's own name and photo: `GET` and `PATCH /api/account`, `PUT` and `DELETE
- * /api/account/photo`. Clerk keeps both and the relay keeps neither; it is asked because changing
+ * The signed-in person's own name, photo and colour: `GET` and `PATCH /api/account`, `PUT` and `DELETE
+ * /api/account/photo`. Clerk keeps them and the relay doesn't; it is asked because changing
  * them takes Clerk's secret key, which an app never holds.
  */
 export async function ownProfile(request: Request, env: Env): Promise<Response> {
@@ -58,7 +61,14 @@ export async function ownProfile(request: Request, env: Env): Promise<Response> 
   let kept: Profile | Response;
   if (method === "PATCH") {
     const body = await bodyWithin(NAME_MAX_BYTES, request);
-    const sent = body && (await new Response(body).json<{ name?: unknown } | null>().catch(() => null));
+    const sent = body && (await new Response(body).json<{ name?: unknown; ring?: unknown } | null>().catch(() => null));
+    if (sent && typeof sent === "object" && "ring" in sent) {
+      // Null goes back to the colour they started with.
+      const ring = ringChoice(sent.ring);
+      if ("name" in sent || (sent.ring !== null && !ring)) return refuse("bad_ring", 400);
+      const kept = await ask(env, person, "/metadata", { method, body: JSON.stringify({ public_metadata: { ring } }) }, "ring_refused");
+      return kept instanceof Response ? kept : answer(kept);
+    }
     const name = typeof sent?.name === "string" ? sent.name.trim().replace(/\s+/g, " ") : "";
     const words = name.split(" ");
     if (!words.every((w) => VISIBLE.test(w)) || [...name].length > NAME_MAX || INVISIBLE.test(name) || !personName(name)) return refuse("bad_name", 400);
@@ -78,7 +88,7 @@ export async function ownProfile(request: Request, env: Env): Promise<Response> 
   return kept instanceof Response ? kept : answer(kept);
 }
 
-/** Has Clerk read or change `person`, and gives the name and photo it then holds. `refused` is the
+/** Has Clerk read or change `person`, and gives the name, photo and colour it then holds. `refused` is the
  *  answer when Clerk turns down the value itself, which asking again won't change. */
 async function ask(env: Env, person: Verified, path: string, init: RequestInit, refused?: string): Promise<Profile | Response> {
   const unavailable = refuse("identity_unavailable", 503);
@@ -100,5 +110,5 @@ async function ask(env: Env, person: Verified, path: string, init: RequestInit, 
   if (held?.id !== person.user) return unavailable;
   const name = [held.first_name, held.last_name].filter(Boolean).join(" ");
   const shown = personName(name) || personName(typeof held.username === "string" ? held.username : "");
-  return { name, photo: photoOf(held), ...(!shown && { needs_name: true as const }) };
+  return { name, photo: photoOf(held), ring: ringOf(held), ...(!shown && { needs_name: true as const }) };
 }

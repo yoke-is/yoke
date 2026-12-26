@@ -52,13 +52,17 @@ const kept = (p: Project, who: Someone) => runInDurableObject(p.stub, (_, ctx) =
  *  event and the frame that tells the host they left. */
 const held = async (p: Project, who: Someone) => (await kept(p, who)).filter((t) => !["events", "frames", "sender_counts"].includes(t));
 
+/** What an older team's room asks Clerk about someone: the team list, and their own record for the colour
+ *  they chose, which the list leaves out. */
+const LOOKUP = 2;
+
 /** Runs `request` and, once Clerk has been asked, does `meanwhile` before it answers. */
 async function whileAsking<T>(request: () => Promise<T>, meanwhile: () => Promise<unknown>): Promise<T> {
   let open = () => {};
   clerk.gate = new Promise((done) => { open = done; });
   const before = clerk.asked;
   const waiting = request();
-  await vi.waitFor(() => expect(clerk.asked).toBe(before + 1));
+  await vi.waitFor(() => expect(clerk.asked).toBe(before + LOOKUP));
   clerk.gate = null;
   await meanwhile();
   open();
@@ -249,11 +253,11 @@ it("someone on the team who hasn't joined is asked about once in 5 minutes howev
   const ann = await onTeam("ann");
   const before = clerk.asked;
   for (let i = 0; i < 4; i++) expect((await stands(p, ann)).status).toBe(200);
-  expect(clerk.asked - before).toBe(1);
+  expect(clerk.asked - before).toBe(LOOKUP);
   expect(await kept(p, ann)).toEqual([]);
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5 * 60_000 + 1);
   expect((await stands(p, ann)).status).toBe(200);
-  expect(clerk.asked - before).toBe(2);
+  expect(clerk.asked - before).toBe(2 * LOOKUP);
 });
 
 it("someone who gives a name after opening the shared item asks to join under it", async () => {
@@ -274,7 +278,7 @@ it("a member's previews ask Clerk about them once in 5 minutes", async () => {
   await sql(p, "UPDATE people SET checked = 0");
   const before = clerk.asked;
   for (let i = 0; i < 3; i++) expect(await p.stub.canViewDeploy(p.host.user, ann.user)).toBe(true);
-  expect(clerk.asked - before).toBe(1);
+  expect(clerk.asked - before).toBe(LOOKUP);
 });
 
 describe.each([["joined", (p: Project, who: Someone) => p.join(who, "viewer")], ["asked to join", ask]])("someone who %s a room from before rooms kept their own id", (_, come) => {
@@ -448,7 +452,7 @@ describe("the answers a room holds in memory", () => {
     await answers(p, (m) => { m.get(ann.user)!.asked = "https://another.clerk.test"; });
     const before = clerk.asked;
     expect((await stands(p, ann)).status).toBe(200);
-    expect(clerk.asked - before).toBe(1);
+    expect(clerk.asked - before).toBe(LOOKUP);
   });
 
   it("go with the person's account", async () => {
