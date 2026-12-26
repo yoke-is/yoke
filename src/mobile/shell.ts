@@ -3,7 +3,7 @@
 import { button, h } from "../dom";
 import { accountView, type Account, type Pending } from "./accountLogic";
 import { askLine, projectLine, type Mirror } from "./controlLogic";
-import { emptyState, linkLine, TABS, type Link, type Tab } from "./shellLogic";
+import { emptyState, linkLine, PAIR_HINT, TABS, type Link, type Tab } from "./shellLogic";
 import { stopView, type Stop, type StopAction } from "./stopLogic";
 
 export interface ShellState {
@@ -28,6 +28,8 @@ export interface ShellState {
 
 export interface ShellActions {
   go(tab: Tab): void;
+  /** Open a project's chat. */
+  open(project: string): void;
   scan(): void;
   cancelScan(): void;
   unpair(): void;
@@ -64,7 +66,7 @@ export function shellView(s: ShellState, act: ShellActions): HTMLElement {
 }
 
 /** The header's own Stop button (`ask`), or the question's buttons for the bar under it. */
-function stopButtons(s: ShellState, act: ShellActions, where: "ask" | "bar"): HTMLElement[] {
+export function stopButtons(s: Pick<ShellState, "stop" | "link">, act: Pick<ShellActions, "stop">, where: "ask" | "bar"): HTMLElement[] {
   const v = stopView(s.stop, s.link);
   if (!v) return [];
   return v.actions
@@ -72,7 +74,7 @@ function stopButtons(s: ShellState, act: ShellActions, where: "ask" | "bar"): HT
     .map((a) => button(a.label, () => act.stop(a.does), a.does === "send" || a.does === "ask" ? "stop-button" : "stop-cancel"));
 }
 
-function stopBar(s: ShellState, act: ShellActions): HTMLElement | null {
+export function stopBar(s: Pick<ShellState, "stop" | "link">, act: Pick<ShellActions, "stop">): HTMLElement | null {
   const v = stopView(s.stop, s.link);
   if (!v?.line) return null;
   return h(
@@ -96,14 +98,18 @@ function scanView(act: ShellActions): HTMLElement {
 
 function page(s: ShellState, act: ShellActions): HTMLElement {
   const empty = emptyState(s.tab, s.link, s.control);
-  if (empty) return h("section", { class: "empty" }, h("h2", {}, empty.title), h("p", {}, empty.body));
+  const unpaired = s.link.kind === "unpaired";
+  if (empty) {
+    return h("section", { class: "empty" }, h("h2", {}, empty.title), h("p", {}, empty.body), ...(unpaired ? scanAction(s, act) : []));
+  }
   if (s.tab === "projects") {
     return h(
       "ul",
       { class: "rows", "aria-label": "Projects" },
       ...(s.control?.projects ?? []).map((p) => {
         const l = projectLine(p);
-        return h("li", {}, h("span", { class: "row-title" }, l.name), h("span", { class: "row-detail" }, l.detail));
+        const row = [h("span", { class: "row-title" }, l.name), h("span", { class: "row-detail" }, l.detail)];
+        return h("li", {}, button(row, () => act.open(p.id), "row-open"));
       }),
     );
   }
@@ -118,21 +124,26 @@ function page(s: ShellState, act: ShellActions): HTMLElement {
       }),
     );
   }
-  const unpaired = s.link.kind === "unpaired";
   return h(
     "section",
     { class: "settings" },
     h("h2", {}, "Your Mac"),
     h("p", {}, linkLine(s.link)),
-    unpaired
-      ? h("p", { class: "hint" }, "On your Mac, open Yoke, then Settings, Your phone, Pair iPhone, and scan the code it shows.")
-      : null,
-    s.pairError ? h("p", { class: "error", role: "alert" }, s.pairError) : null,
-    unpaired ? button("Scan the code", act.scan, "action") : button("Unpair", act.unpair, "action"),
+    unpaired ? h("p", { class: "hint" }, PAIR_HINT) : null,
+    ...(unpaired ? scanAction(s, act) : [pairErrorLine(s), button("Unpair", act.unpair, "action danger")]),
     ...accountSection(s, act),
     h("h2", {}, "This phone"),
     s.version ? h("p", { class: "version" }, `Yoke ${s.version}`) : null,
   );
+}
+
+function pairErrorLine(s: ShellState): HTMLElement | null {
+  return s.pairError ? h("p", { class: "error", role: "alert" }, s.pairError) : null;
+}
+
+/** The scanner's button, under why the last scan didn't pair. */
+function scanAction(s: ShellState, act: ShellActions): (HTMLElement | null)[] {
+  return [pairErrorLine(s), button("Scan the code", act.scan, "action")];
 }
 
 function accountSection(s: ShellState, act: ShellActions): (HTMLElement | null)[] {

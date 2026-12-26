@@ -8,6 +8,9 @@ import { encode, open, seal } from './seal';
 import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
 
+/** No test here reaches the real server: opening a project asks it for the project list. */
+const fetch = (async () => { throw new Error('offline'); }) as typeof globalThis.fetch;
+
 const room = 'a'.repeat(32), relay = 'https://yoke.is';
 const key = new Uint8Array(32);
 const bead = 'yoke-7k2.6', doc = `${bead}/c1`;
@@ -155,7 +158,7 @@ it('sends cursors through presence and keeps only the latest cursor for each oth
     await guest.take();
     const cursor = { doc, x: 8, y: 20, sel: ['box'] };
     await guest.bridge.invoke('guest_canvas_cursor', { id: room, cursor });
-    const [presence] = guest.wire.filter(f => f.type === 'presence');
+    const [presence] = guest.wire.filter(f => f.type === 'presence' && f.body.startsWith('cursor.'));
     const sent = open(key, 'guest', 'presence', room, presence.body);
     expect(sent.id).toBe('cursor');
     expect(JSON.parse(new TextDecoder().decode(sent.plain))).toEqual(cursor);

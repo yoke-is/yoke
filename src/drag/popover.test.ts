@@ -15,8 +15,10 @@ vi.mock("../voice/composer", () => ({
   createVoiceComposer: (opts: { send: (text: string) => void | Promise<void> }) => (composerSend = opts.send, {
     el: document.createElement("div"),
     focus: () => {},
+    refresh: () => {},
     destroy: () => {},
-    controller: { noteRoomConversation: noted, release: async () => {} },
+    noteRoomConversation: noted,
+    controller: { release: async () => {}, holdSend: () => {} },
   }),
 }));
 
@@ -27,12 +29,15 @@ describe("selection popover", () => {
   // A failed assertion mustn't leave fake timers for the next test.
   afterEach(() => { vi.useRealTimers(); });
 
-  it("tells the person when the selection contains redactions", async () => {
+  it("says nothing about screening secrets, with or without redactions", async () => {
     const { openPopover } = await import("./popover");
     app.state.projects = [p];
-    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 }, "[Selected in Yoke]\n[REDACTED SECRET]", () => {});
-    expect(pop.el.textContent).toContain("This selection contains [REDACTED SECRET] markers");
-    await pop.close();
+    for (const block of ["[Selected in Yoke]\nhello", "[Selected in Yoke]\n[REDACTED SECRET]"]) {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 }, block, () => {});
+      expect(pop.el.textContent).not.toMatch(/screened|may miss secrets|markers/);
+      expect(pop.el.querySelector('[role="status"]')).toBeNull();
+      await pop.close();
+    }
   });
 
   it("looks up what an answer names as its own project's", async () => {
@@ -46,6 +51,20 @@ describe("selection popover", () => {
     ]);
     const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] pr", () => {});
     await vi.waitFor(() => expect((app.call.mock.calls as unknown[][]).filter((c) => c[0] === "pull_request").map((c) => c[1])).toEqual([expect.objectContaining({ id: "p" })]));
+    await pop.close();
+  });
+
+  it("says as a detail of its wait that a question may not have arrived, also once the note comes later", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const asked = { type: "sent", id: "u1", at: Date.now() + 1000, text: "What is this?", to: "p", label: "Concierge", context: "[Selected] u" } as const;
+    chat.threads.set("p", [asked]);
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] u", () => {});
+    const wait = () => pop.el.querySelector<HTMLElement>(".working")!.title;
+    expect(wait()).toBe("");
+    chat.threads.set("p", [asked, { type: "posted", id: "un", at: asked.at, file: "send-unconfirmed-u1.md", text: "x" }]);
+    await vi.waitFor(() => expect(wait()).toMatch(/^Yoke couldn't confirm that Concierge got this message\./), { timeout: 2000 });
     await pop.close();
   });
 
@@ -71,7 +90,7 @@ describe("selection popover", () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(pop.el.textContent).toContain("Room talk; leaving it.");
     expect(pop.el.innerHTML).not.toContain("yoke:room-conversation");
-    expect(pop.el.querySelector(".review-badge")?.textContent).toBe("Unreviewed");
+    expect(pop.el.textContent).not.toMatch(/review/i);
 
     chat.threads.set("p", [
       { type: "sent", id: "m2", at, text: "@help why is this offline?", to: "p", label: "Concierge", context: "[Selected] x" },
@@ -83,6 +102,25 @@ describe("selection popover", () => {
 
     await pop.close();
     expect(chat.onRoomConversation).toBe(main);
+  });
+
+  it("opens inside a dialog that is up, and closes with it, asking nothing", async () => {
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    const dialog = document.createElement("dialog");
+    document.body.append(dialog);
+    dialog.showModal();
+    vi.useFakeTimers();
+    const closed = vi.fn();
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] over a dialog", closed);
+    expect(pop.el.parentElement).toBe(dialog);
+    dialog.close();
+    await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS + 1);
+    expect(closed).toHaveBeenCalledOnce();
+    expect(pop.el.isConnected).toBe(false);
+    expect(sent).not.toHaveBeenCalled();
+    dialog.remove();
   });
 
   it("asks the opening question with the selection after a short grace, and keeps the box for follow-ups", async () => {
@@ -174,6 +212,57 @@ describe("selection popover", () => {
       choose(p.id, "general");
       Object.assign(app.state, { view: undefined });
       app.call.mockImplementation(async () => null);
+    }
+  });
+
+  it("asks where to send when its channel goes, and sends nothing until the person chooses", async () => {
+    const { openPopover } = await import("./popover");
+    const { choose } = await import("../components/channelsPanel");
+    app.state.projects = [p];
+    const general = { id: "general", name: "General", at: 0 };
+    const joined = (channels: unknown[]) => ({ room: "p", member: "sam", outbox: [], host: { name: "Dan" }, channels: { channels, placed: {}, names: {} } });
+    Object.assign(app.state, { view: "chat", role: "guest", joined: [joined([general, { id: "c1", name: "secret", at: 1 }])] });
+    try {
+      choose(p.id, "c1");
+      sent.mockClear();
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] secret", () => {});
+      await vi.waitFor(() => expect(composerSend).not.toBeNull());
+      Object.assign(app.state, { joined: [joined([general])] });
+      await expect(composerSend!("What is this?")).rejects.toMatchObject({ message: "secret is gone, or you’re not in it any more." });
+      expect(sent).not.toHaveBeenCalled();
+      expect(pop.el.querySelector(".words-for-said")?.textContent).toContain("secret is gone");
+      pop.el.querySelector<HTMLButtonElement>('.words-for [data-to="general"]')!.click();
+      expect(pop.el.querySelector(".words-for")).toBeNull();
+      await composerSend!("What is this?");
+      expect(sent.mock.calls.map((c) => [c[1], c[6]])).toEqual([["What is this?", "general"]]);
+      await pop.close();
+    } finally {
+      choose(p.id, "general");
+      Object.assign(app.state, { view: undefined, role: "host", joined: [] });
+    }
+  });
+
+  it("choosing another channel doesn't send the opening question there", async () => {
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    const { choose } = await import("../components/channelsPanel");
+    app.state.projects = [p];
+    const general = { id: "general", name: "General", at: 0 };
+    const joined = (channels: unknown[]) => ({ room: "p", member: "sam", outbox: [], host: { name: "Dan" }, channels: { channels, placed: {}, names: {} } });
+    Object.assign(app.state, { view: "chat", role: "guest", joined: [joined([general, { id: "c1", name: "secret", at: 1 }])] });
+    choose(p.id, "c1");
+    sent.mockClear();
+    vi.useFakeTimers();
+    try {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] our secret", () => {});
+      Object.assign(app.state, { joined: [joined([general])] });
+      await vi.advanceTimersByTimeAsync(600);
+      pop.el.querySelector<HTMLButtonElement>('.words-for [data-to="general"]')!.click();
+      await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS * 4);
+      expect(sent).not.toHaveBeenCalled();
+      await pop.close();
+    } finally {
+      choose(p.id, "general");
+      Object.assign(app.state, { view: undefined, role: "host", joined: [] });
     }
   });
 

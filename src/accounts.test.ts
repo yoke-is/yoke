@@ -124,6 +124,7 @@ describe("one-year tokens", () => {
       expect(el.querySelector('.account[data-id="w"] .token-cancel')?.textContent).toBe(TOKEN_NOT_CANCELLED);
       // Stop using token is the way back, and says what deleting the token doesn't do.
       saved = false;
+      expect(el.querySelector('.account[data-id="w"] button.stop-token')!.classList.contains("danger")).toBe(true);
       el.querySelector<HTMLButtonElement>('.account[data-id="w"] button.stop-token')!.click();
       await vi.advanceTimersByTimeAsync(10);
       expect(call).toHaveBeenCalledWith("account_stop_token", { id: "w" });
@@ -222,7 +223,7 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
   });
 
-  it("trusts projects with nothing to allow, and offers Stop trusting projects and its way back", async () => {
+  it("lets agents work in projects unless asked to ask first, and says what each button does", async () => {
     let list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w", trust_projects: true }, { ...base, id: "n", label: "New", dir: "/a/n" }, { ...base, id: "k", label: "Token", dir: "/a/k", keychain: true }];
     const call = vi.fn(async (cmd: string, args?: { allow?: boolean }) => {
       if (cmd === "account_trust") list = list.map((a) => (a.id === "w" ? { ...a, trust_projects: args!.allow } : a));
@@ -234,17 +235,22 @@ describe("accountsSection", () => {
     const labels = (id: string) => buttons(id).map((b) => b.textContent);
     for (const a of list) expect(labels(a.id)).not.toContain("Allow");
     for (const a of list) expect(labels(a.id)).not.toContain("Not now");
-    expect(labels(base.id)).not.toContain("Stop trusting projects");
-    expect(labels("k")).not.toContain("Stop trusting projects");
-    // Trust Yoke couldn't save yet isn't claimed.
-    expect(el.querySelector('.account[data-id="n"]')?.textContent).toContain("Yoke hasn't marked your projects as trusted on this account yet.");
-    expect(el.querySelector('.account[data-id="w"]')?.textContent).toContain("Agents on this account can work in your projects.");
-    buttons("w").find((b) => b.textContent === "Stop trusting projects")!.click();
-    await vi.waitFor(() => expect(labels("w")).toContain("Let agents work in your projects"));
+    expect(labels(base.id)).not.toContain("Ask before working in each project");
+    expect(labels("k")).not.toContain("Ask before working in each project");
+    const line = (id: string) => el.querySelector(`.account[data-id="${id}"] .trust p`)?.textContent;
+    // What Yoke couldn't save yet isn't claimed.
+    expect(el.querySelector('.account[data-id="n"]')?.textContent).toContain("Agents on this account may stop and wait for you once in each project. Yoke hasn't saved your projects to it yet.");
+    expect(line("w")).toBe("Agents on this account start work in your projects without asking. Press this and they'll stop and wait for you once in each project where you haven't answered Claude yet.");
+    buttons("w").find((b) => b.textContent === "Ask before working in each project")!.click();
+    await vi.waitFor(() => expect(labels("w")).toContain("Work in projects without asking"));
     expect(call).toHaveBeenCalledWith("account_trust", { id: "w", allow: false });
-    buttons("w").find((b) => b.textContent === "Let agents work in your projects")!.click();
-    await vi.waitFor(() => expect(labels("w")).toContain("Stop trusting projects"));
+    expect(line("w")).toBe("Agents on this account stop and wait for you once in each project. Press this and they'll start work without asking.");
+    expect(el.querySelector(".notice")?.textContent).toBe("Agents on Work will stop and wait for you once in each project where you haven't answered Claude yet.");
+    buttons("w").find((b) => b.textContent === "Work in projects without asking")!.click();
+    await vi.waitFor(() => expect(labels("w")).toContain("Ask before working in each project"));
     expect(call).toHaveBeenCalledWith("account_trust", { id: "w", allow: true });
+    expect(el.querySelector(".notice")?.textContent).toBe("Agents on Work can now work in your projects without asking.");
+    expect(el.textContent).not.toMatch(/trust/i);
   });
 
   it("clears a pending sign-in within a second or so of it finishing, and then stops asking", async () => {
@@ -485,7 +491,7 @@ describe("accountsSection", () => {
     const list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
     let fail = false;
     const call = vi.fn(async (cmd: string, args: { id: string; label: string }) => {
-      if (cmd === "account_rename" && fail) throw { message: "Name the account" };
+      if (cmd === "account_rename" && fail) throw { kind: "store", message: "settings: Name the account" };
       if (cmd === "account_rename") list.find((x) => x.id === args.id)!.label = args.label;
       return cmd === "accounts_list" ? list.map((x) => ({ ...x })) : undefined;
     }) as never;
@@ -555,7 +561,7 @@ describe("accountsSection", () => {
     rename();
     field().value = "Nope";
     key("Enter");
-    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Name the account"));
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Name the account."));
     expect(name()).toBe("Max");
     el.remove();
   });

@@ -1,6 +1,7 @@
 // Settings > Accounts: the Claude and Codex subscriptions on this Mac, each with its plan usage as
 // the CLI last reported it: through kitchen for agents, or an opt-in status line for Claude
 // sessions outside kitchen. Yoke keeps folder paths only; the CLIs own every login.
+import { plainSentence, plainWords } from "./logic";
 import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 import { agentTypeIcon } from "./components/agentTypeIcon";
@@ -42,7 +43,7 @@ export interface AccountView {
   same_login_as?: string | null;
   /** A saved Claude account that this Mac's own Claude login is signed in to too. */
   mac_login?: boolean;
-  /** False once the person pressed Stop trusting projects; absent until Yoke first trusts them. */
+  /** False once the person chose to be asked before each project; absent until Yoke first trusts them. */
   trust_projects?: boolean | null;
   /** Claude folder logins: what `claude auth status` says now, the check the limit mover makes.
    * `logged_in` already follows it; null or absent when it wasn't asked. */
@@ -138,20 +139,21 @@ export function showsTrust(a: AccountView): boolean {
   return a.provider === "claude" && a.dir !== "" && !a.keychain && (a.logged_in || a.trust_projects === true);
 }
 
-/** The project-trust line of an account's card: on unless the person stopped it, and said to be on
- * only once Yoke has saved it. */
+/** The buttons that say whether an account's agents ask before their first work in a project. */
+export const ASK_FIRST = "Ask before working in each project";
+export const DONT_ASK = "Work in projects without asking";
+
+/** Whether agents on this account ask first, on its card: they don't unless the person chose it, and
+ * that is said only once Yoke has saved it. Asking first covers every project Yoke allowed before,
+ * not only new ones. */
 function trustRow(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void): HTMLElement | null {
   if (!showsTrust(a)) return null;
-  if (a.trust_projects == null) return h("p", { class: "muted" }, "Yoke hasn't marked your projects as trusted on this account yet.");
-  const trusts = a.trust_projects;
-  return h(
-    "div",
-    { class: "row trust" },
-    h("span", { class: "muted" }, trusts ? "Agents on this account can work in your projects." : "Agents on this account stop at Claude's folder-trust question in each new project."),
-    trusts
-      ? btn("Stop trusting projects", () => act("account_trust", { id: a.id, allow: false }, `Agents on ${a.label} will stop at Claude's folder-trust question in each new project.`))
-      : btn("Let agents work in your projects", () => act("account_trust", { id: a.id, allow: true }, `Agents on ${a.label} can now work in your projects.`)),
-  );
+  const stop = "stop and wait for you once in each project";
+  if (a.trust_projects == null) return h("p", { class: "muted" }, `Agents on this account may ${stop}. Yoke hasn't saved your projects to it yet.`);
+  const [button, line, done] = a.trust_projects
+    ? [ASK_FIRST, `Agents on this account start work in your projects without asking. Press this and they'll ${stop} where you haven't answered Claude yet.`, `Agents on ${a.label} will ${stop} where you haven't answered Claude yet.`]
+    : [DONT_ASK, `Agents on this account ${stop}. Press this and they'll start work without asking.`, `Agents on ${a.label} can now work in your projects without asking.`];
+  return h("div", { class: "trust" }, btn(button, () => act("account_trust", { id: a.id, allow: !a.trust_projects }, done)), h("p", { class: "muted" }, line));
 }
 
 export const MONTHLY_SPEND = "monthly spend";
@@ -332,7 +334,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       { class: "row" },
       a.sign_in === "out" && !a.pending && !a.keychain ? btn("Sign in again", () => act("account_sign_in_again", { id: a.id }, `Sign in to ${a.label} in the Terminal window that opened, then come back here.`), "sign-in-again") : null,
       offersToken(a) ? btn(a.keychain ? "Renew token" : "Use a one-year token", () => tokens.start(a), "use-token") : null,
-      offersStopToken(a) ? btn("Stop using token", () => act("account_stop_token", { id: a.id }, stoppedTokenText(a)), "stop-token") : null,
+      offersStopToken(a) ? btn("Stop using token", () => act("account_stop_token", { id: a.id }, stoppedTokenText(a)), "stop-token danger") : null,
       tapUseful(tap) ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: tap.id }, `Added a status line to ${settingsPath(tap)}.`)) : null,
       a.duplicate_of ? btn("Keep both", () => act("account_keep_duplicate", { id: a.id }, `Kept ${a.label}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
@@ -394,7 +396,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
         // A refresh sent before the rename may still land with the old name; this one can't.
         void load();
       } catch (e) {
-        status = (e as { message?: string })?.message ?? String(e);
+        status = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't rename that account." });
         stale = true;
       }
       rename.end();
@@ -414,7 +416,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       unpublished = read;
     } catch (e) {
       if (read !== readNumber) return;
-      status = `Can't read accounts: ${(e as { message?: string })?.message ?? e}`;
+      status = `Can't read accounts: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`;
     }
     redraw();
     watchSignIn();
@@ -436,7 +438,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       await call(cmd, args);
       status = done;
     } catch (e) {
-      status = (e as { message?: string })?.message ?? String(e);
+      status = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't change that account." });
     }
     await load();
   };
@@ -474,7 +476,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Accounts"),
       h("p", { class: "help" }, "Each account signs in separately."),
-      settingsHelp("Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time. Claude accounts trust your projects, so each project's own Claude settings, hooks and MCP servers can run; Stop trusting projects takes that back."),
+      settingsHelp(`Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time. Where a Claude account's card offers ${ASK_FIRST}, its agents start work in your projects without asking, so each project's own Claude settings, hooks and MCP servers can run. Press it to be asked first.`),
       status ? h("p", { class: "notice" }, status) : null,
       // This Mac's own login on a saved account is that account's card, not a second one.
       h("ul", { class: "account-list" }, ...list.filter((a) => !shownAsSaved(a, list)).map((a) => card(a, act, nowSec, rename, tokens, (a.mac_login && list.find((x) => shownAsSaved(x, list))) || null))),

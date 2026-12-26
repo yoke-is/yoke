@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import worker, { type Env } from "../src/index";
 import { SIGNUP_UNITS, UNITS_PER_CREDIT } from "../src/credits";
 import { speechCredits } from "../src/speech";
+import { signedUp } from "./signedUp";
 
 let settings: Env;
 let limited: string[];
@@ -26,6 +27,7 @@ beforeEach(async () => {
   allow = true;
   settings = { ...env, ROOMS_RL: { limit: async ({ key }: { key: string }) => { limited.push(key); return { success: allow }; } } } as Env;
   subject = `user_speech${user++}`;
+  await signedUp(subject);
   bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject(subject).setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
@@ -123,6 +125,7 @@ describe("POST /api/speech/charge", () => {
 
   it("refuses when a reply costs more than what is left", async () => {
     const account = env.CREDITS.get(env.CREDITS.idFromName(subject));
+    await account.open(true);
     await account.debit({ operation: "drain", amount_units: SIGNUP_UNITS - UNITS_PER_CREDIT, feature: "test" });
     expect((await charge({ operation: ulid(), chars: 1001 })).status).toBe(402);
     expect((await charge({ operation: ulid(), chars: 1000 })).status).toBe(200);
@@ -138,6 +141,7 @@ describe("POST /api/speech/charge", () => {
   });
 
   it("charges the token's subject, never a user named in the body", async () => {
+    await env.CREDITS.get(env.CREDITS.idFromName("user_victim")).open(true);
     const response = await charge({ operation: ulid(), chars: 10, user: "user_victim", amount_units: 0 });
     expect(response.status).toBe(200);
     expect((await env.CREDITS.get(env.CREDITS.idFromName("user_victim")).account()).balance_units).toBe(SIGNUP_UNITS);

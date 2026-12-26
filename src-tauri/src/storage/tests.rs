@@ -43,9 +43,101 @@ fn a_missing_credential_never_changes_the_selected_backend() {
     let input: Setup =
         serde_json::from_str(r#"{"tasks":"postgres","memories":"beads","chat":"jsonl"}"#).unwrap();
     assert!(input.validate().is_err());
-    let input: Setup =
-        serde_json::from_str(r#"{"tasks":"linear","memories":"beads","chat":"jsonl"}"#).unwrap();
-    assert!(input.validate().is_err());
+}
+
+#[test]
+fn a_new_project_cannot_be_put_on_linear() {
+    let input: Setup = serde_json::from_str(
+        r#"{"tasks":"linear","memories":"beads","chat":"jsonl","credentials":{"linear":"key","team":"ENG"}}"#,
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let err = input.prepare(dir.path(), "new").unwrap_err();
+    assert!(err
+        .to_string()
+        .contains("no longer connects projects to Linear"));
+    assert!(keychain::get(SERVICE, "new").unwrap().is_none());
+}
+
+thread_local! { static LINEAR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) }; }
+/// Where this test's Linear is: a local stand-in, never the real one.
+pub(super) fn linear_api() -> String {
+    LINEAR.with_borrow(Clone::clone)
+}
+
+#[test]
+fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
+    use crate::{
+        beads::{self, Write},
+        bridge::KitchenBridge,
+    };
+    const ISSUE: &str = r#"{"id":"u1","identifier":"ENG-2","title":"Plan","priority":1,"team":{"id":"t"},"project":{"id":"p"},"state":{"type":"started","name":"Doing"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false}}}"#;
+    fn reply(data: String) -> (&'static str, &'static str) {
+        (
+            "200 OK",
+            Box::leak(format!(r#"{{"data":{data}}}"#).into_boxed_str()),
+        )
+    }
+    let list = || {
+        reply(format!(
+            r#"{{"team":{{"issues":{{"nodes":[{ISSUE}],"pageInfo":{{"hasNextPage":false}}}}}}}}"#
+        ))
+    };
+    let (api, rx) = responses(vec![
+        list(),
+        ("500 Internal Server Error", "{}"),
+        reply(format!(r#"{{"issue":{ISSUE}}}"#)),
+        reply(r#"{"issueUpdate":{"success":true}}"#.into()),
+        list(),
+    ]);
+    LINEAR.set(api);
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let kitchen = KitchenRef {
+        host: "local".into(),
+        name: "example".into(),
+    };
+    let id = store.add_project("Old", "/example", kitchen).unwrap().id;
+    // As an earlier version saved it: the plan in the projects file, the key in the Keychain.
+    let file = tmp.path().join("projects.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["storage"][&id] = serde_json::json!({"environment":"local","tasks":"linear","memories":"markdown","chat":"jsonl"});
+    std::fs::write(&file, saved.to_string()).unwrap();
+    keychain::set(SERVICE, &id, br#"{"database":"","linear":"key","team":"ENG","team_id":"t","linear_project":"p","endpoint":"","memorystack":"","memorycloud":"","archive":"","username":"","password":""}"#).unwrap();
+
+    let b = KitchenBridge::open_unresolved(Store::new(tmp.path().into()));
+    let p = b.store().get_project(&id).unwrap();
+    assert!(brief(b.store(), &p)
+        .unwrap()
+        .tasks
+        .unwrap()
+        .contains("Linear team ENG"));
+    let mut listed = beads::list(&b, &p).unwrap();
+    assert_eq!(listed[0].title, "Plan");
+    // As a Postgres list counts them: comments that can't be read are said so.
+    listed[0].comment_count = Some(1);
+    let times = beads::last_comments_in(&b, &p, &listed, &["ENG-2".into()]);
+    assert_eq!(times.get("ENG-2"), Some(&None));
+    let key = keychain::get(SERVICE, &id).unwrap().unwrap();
+    keychain::delete(SERVICE, &id).unwrap();
+    let times = beads::last_comments_in(&b, &p, &listed, &["ENG-2".into()]);
+    assert_eq!(times.get("ENG-2"), Some(&None), "nor without its key");
+    keychain::set(SERVICE, &id, &key).unwrap();
+    let title = Write::Title {
+        title: "New plan".into(),
+    };
+    beads::write(&b, &p, "ENG-2", &title, "Sam").unwrap();
+    let synced = beads::sync_project(&b, &id, Tasks::Linear).unwrap();
+    assert_eq!((synced.issues, synced.github.is_some()), (1, false));
+    let sent: Vec<_> = rx.try_iter().collect();
+    assert_eq!(sent.len(), 5);
+    assert!(sent.iter().all(|r| r.contains("Authorization: key")));
+    assert!(sent[3].contains("issueUpdate") && sent[3].contains("New plan"));
+
+    switch_to_beads(b.store(), &id).unwrap();
+    assert_eq!(b.store().storage(&id).unwrap().tasks, Tasks::Beads);
+    assert!(keychain::get(SERVICE, &id).unwrap().is_none());
 }
 
 // Keep every test (including the opt-in database test) out of the user's Keychain.
@@ -65,7 +157,7 @@ pub(super) mod keychain {
     }
 }
 
-fn project(store: &Store, mut input: Setup) -> crate::store::Project {
+fn project(store: &Store, input: Setup) -> crate::store::Project {
     let id = crate::store::new_id();
     input.prepare(store.dir(), &id).unwrap();
     store
@@ -220,6 +312,31 @@ fn postgres_round_trip() {
     assert_eq!(store.storage(id).unwrap(), Plan::default());
 }
 
+#[test]
+fn forgetting_a_project_unasked_removes_its_own_keychain_entry_only() {
+    let rig = crate::bridge::tests::Rig::new();
+    let b = &rig.bridge;
+    let plan = Plan {
+        chat: Chat::WebDav,
+        ..Plan::default()
+    };
+    // As an add leaves them once `prepare` has saved the credentials.
+    for id in ["NEW", "OTHER"] {
+        let kitchen = KitchenRef {
+            host: "local".into(),
+            name: "example".into(),
+        };
+        b.store()
+            .add_with_storage(id.into(), id, &format!("/{id}"), kitchen, plan)
+            .unwrap();
+        keychain::set(SERVICE, id, b"{}").unwrap();
+    }
+    // What an add that can't be logged runs.
+    crate::project_forget::remove_unasked(b, "NEW").unwrap();
+    assert!(keychain::get(SERVICE, "NEW").unwrap().is_none());
+    assert!(keychain::get(SERVICE, "OTHER").unwrap().is_some());
+}
+
 fn responses(
     replies: Vec<(&'static str, &'static str)>,
 ) -> (String, std::sync::mpsc::Receiver<String>) {
@@ -326,6 +443,365 @@ fn webdav_does_not_checkpoint_an_unconfirmed_write() {
     assert!(sent[2].ends_with("event\n"));
 }
 
+const LINK: &str = "https://yoke.is/support/t/#abc_DEF-123";
+
+/// A line of a chat log, as Yoke writes one of Help's or of a person's in a bot thread.
+fn bot_line(role: &str, text: &str) -> String {
+    let e = serde_json::json!({"type":"bot","id":"m1","at":1,"alias":"help","role":role,"from":"Help","text":text});
+    format!("{e}\n")
+}
+
+/// A line of a chat log holding one of the host's iMessages.
+fn imessage_line(text: &str) -> String {
+    let from = crate::chat::FromImessage {
+        chat: "cht_1".into(),
+        message: "msg_1".into(),
+        sent: None,
+    };
+    let text = crate::chat::imessage_text(&from, text);
+    let e = serde_json::json!({"type":"sent","id":"i","at":1,"to":"T","label":"AP","text":text});
+    format!("{e}\n")
+}
+
+type Files = std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>;
+/// A WebDAV folder that keeps what it is sent, and each request's first line. A PUT with
+/// `If-None-Match` never replaces a file; one with `If-Match` replaces only the version it names.
+fn folder() -> (String, Files, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (files, asked) = (Files::default(), std::sync::Arc::default());
+    let (kept, seen): (Files, std::sync::Arc<std::sync::Mutex<Vec<String>>>) =
+        (files.clone(), std::sync::Arc::clone(&asked));
+    // one-shot: a local stand-in that ends with the test
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let request = crate::relay::read_whole(&mut stream);
+            let (head, body) = request.split_once("\r\n\r\n").unwrap();
+            let line = head.lines().next().unwrap().to_string();
+            let name = line.split(' ').nth(1).unwrap()[1..].to_string();
+            let header = |k: &str| {
+                let mut all = head.lines().filter_map(|l| l.split_once(": "));
+                all.find(|h| h.0.eq_ignore_ascii_case(k)).map(|h| h.1)
+            };
+            let mut kept = kept.lock().unwrap();
+            let tag = kept
+                .get(&name)
+                .map(|f| format!("\"{}\"", f.replace(['"', '\n'], "")));
+            let (status, reply) = if line.starts_with("GET") {
+                match kept.get(&name) {
+                    Some(f) => ("200 OK", f.clone()),
+                    None => ("404 Not Found", String::new()),
+                }
+            } else if header("If-None-Match").is_some() && tag.is_some()
+                || header("If-Match").is_some_and(|m| m != "*" && tag.as_deref() != Some(m))
+            {
+                ("412 Precondition Failed", String::new())
+            } else {
+                kept.insert(name, body.to_string());
+                ("204 No Content", String::new())
+            };
+            seen.lock().unwrap().push(line);
+            let tag = tag.map_or(String::new(), |t| format!("etag: {t}\r\n"));
+            let len = reply.len();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\n{tag}content-length: {len}\r\nconnection: close\r\n\r\n{reply}"
+            );
+        }
+    });
+    (base, files, asked)
+}
+
+/// A project `T` whose chat, `log`, is archived in the folder at `url` up to `checkpoint`.
+fn archived(url: String, log: &str, checkpoint: Option<usize>) -> (tempfile::TempDir, Store) {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let c = Credentials {
+        archive: url,
+        username: "sample".into(),
+        password: "example".into(),
+        ..Credentials::default()
+    };
+    let kitchen = KitchenRef {
+        host: "local".into(),
+        name: "example".into(),
+    };
+    let plan = Plan {
+        chat: Chat::WebDav,
+        ..Plan::default()
+    };
+    store
+        .add_with_storage("T".into(), "Project", "/folder", kitchen, plan)
+        .unwrap();
+    keychain::set(SERVICE, "T", &serde_json::to_vec(&c).unwrap()).unwrap();
+    for dir in ["threads", "chat-archive"] {
+        std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+    }
+    std::fs::write(tmp.path().join("threads/T.jsonl"), log).unwrap();
+    if let Some(n) = checkpoint {
+        std::fs::write(tmp.path().join("chat-archive/T.json"), n.to_string()).unwrap();
+    }
+    (tmp, store)
+}
+
+fn at(offset: usize) -> String {
+    format!("T-{offset:020}.jsonl")
+}
+
+#[test]
+fn ticket_links_archived_earlier_are_taken_out_in_place_once() {
+    let (url, files, asked) = folder();
+    let help = bot_line("bot", &format!("Filed. Open it: {LINK}"));
+    let person = bot_line("user", &format!("Mine is {LINK}"));
+    let first = format!("{}{help}", bot_line("user", "Caf\u{e9} is down"));
+    let second = format!("{person}{help}");
+    let log = format!("{first}{second}");
+    let (_tmp, store) = archived(url, &log, Some(log.len()));
+    let names = [at(0), at(first.len())];
+    for (name, batch) in names.iter().zip([&first, &second]) {
+        files.lock().unwrap().insert(name.clone(), batch.clone());
+    }
+    archive(&store, "T", &|| true).unwrap();
+    assert!(asked.lock().unwrap().is_empty(), "nothing under Stop");
+    archive(&store, "T", &|| false).unwrap();
+    let kept = files.lock().unwrap().clone();
+    assert_eq!(kept.keys().cloned().collect::<Vec<_>>(), names);
+    for (name, was) in names.iter().zip([&first, &second]) {
+        let now = &kept[name];
+        assert_eq!(now.len(), was.len(), "the next batch's offset still holds");
+        for (now, was) in now.lines().zip(was.lines()) {
+            assert_eq!(now.len(), was.len());
+            let said: serde_json::Value = serde_json::from_str(now).unwrap();
+            if said["role"] == "bot" {
+                assert_eq!(said["text"], "Filed. Open it: a private link");
+            } else {
+                assert_eq!(now, was, "a person's words stay");
+            }
+        }
+    }
+    let count = asked.lock().unwrap().len();
+    archive(&store, "T", &|| false).unwrap();
+    assert_eq!(asked.lock().unwrap().len(), count, "read once only");
+}
+
+#[test]
+fn a_new_copy_never_carries_a_ticket_link() {
+    let (url, files, asked) = folder();
+    let help = bot_line("bot", &format!("Open it: {LINK}"));
+    let (_tmp, store) = archived(url, &help, None);
+    archive(&store, "T", &|| false).unwrap();
+    let kept = files.lock().unwrap()[&at(0)].clone();
+    assert!(!kept.contains("yoke.is/support"), "{kept}");
+    assert_eq!(kept.len(), help.len());
+    assert_eq!(asked.lock().unwrap().len(), 1, "nothing older to read");
+}
+
+#[test]
+fn a_new_copy_leaves_out_the_hosts_imessages_and_the_ticket_link_and_counts_the_whole_log() {
+    let (url, files, _) = folder();
+    let private = imessage_line("private words");
+    let help = bot_line("bot", &format!("Open it: {LINK}"));
+    let log = format!("{private}{help}");
+    let (tmp, store) = archived(url, &log, None);
+    archive(&store, "T", &|| false).unwrap();
+    let kept = files.lock().unwrap().clone();
+    assert_eq!(kept.keys().cloned().collect::<Vec<_>>(), [at(0)]);
+    let said: serde_json::Value = serde_json::from_str(&kept[&at(0)]).unwrap();
+    assert_eq!(said["text"], "Open it: a private link");
+    let checkpoint = tmp.path().join("chat-archive/T.json");
+    let copied = crate::store::read_json::<usize>(&checkpoint).unwrap();
+    assert_eq!(copied, Some(log.len()));
+}
+
+#[test]
+fn ticket_links_are_taken_out_of_batches_saved_with_and_without_the_hosts_imessages() {
+    let (url, files, asked) = folder();
+    let private = imessage_line("private words");
+    let help = bot_line("bot", &format!("Open it: {LINK}"));
+    let both = format!("{private}{help}");
+    let log = both.repeat(3);
+    let (_tmp, store) = archived(url, &log, Some(log.len()));
+    // The first was saved whole by an earlier Yoke, the other two without the iMessage.
+    for (n, batch) in [&both, &help, &help].into_iter().enumerate() {
+        let name = at(n * both.len());
+        files.lock().unwrap().insert(name, batch.clone());
+    }
+    archive(&store, "T", &|| false).unwrap();
+    let kept = files.lock().unwrap().clone();
+    assert_eq!(kept.len(), 3);
+    for (name, now) in &kept {
+        assert!(!now.contains("yoke.is/support"), "{name}: {now}");
+        assert!(now.contains("Open it: a private link"), "{name}: {now}");
+    }
+    assert_eq!(kept[&at(0)].len(), both.len());
+    assert_eq!(kept[&at(both.len())].len(), help.len());
+    let count = asked.lock().unwrap().len();
+    archive(&store, "T", &|| false).unwrap();
+    assert_eq!(asked.lock().unwrap().len(), count, "read once only");
+}
+
+#[test]
+fn ticket_links_are_looked_for_past_a_gap_of_only_the_hosts_imessages() {
+    let (url, files, _) = folder();
+    let private = imessage_line("private words");
+    let help = bot_line("bot", &format!("Open it: {LINK}"));
+    // Nothing was saved for the first iMessage after `help`. The second went with the next batch.
+    let log = format!("{help}{private}{private}{help}{private}");
+    let (tmp, store) = archived(url, &log, Some(log.len()));
+    let names = [at(0), at(help.len() + private.len())];
+    for name in &names {
+        files.lock().unwrap().insert(name.clone(), help.clone());
+    }
+    archive(&store, "T", &|| false).unwrap();
+    let kept = files.lock().unwrap().clone();
+    assert_eq!(kept.keys().cloned().collect::<Vec<_>>(), names);
+    for (name, now) in &kept {
+        assert!(!now.contains("yoke.is/support"), "{name}: {now}");
+    }
+    let looked = tmp.path().join("chat-archive/T.ticket-links.json");
+    let looked: serde_json::Value = crate::store::read_json(&looked).unwrap().unwrap();
+    assert_eq!(looked["at"], log.len(), "the last iMessage is passed too");
+}
+
+#[test]
+fn a_copy_saved_just_before_a_crash_is_acknowledged_with_its_link_and_then_cleaned() {
+    let (url, files, _) = folder();
+    let help = bot_line("bot", &format!("Open it: {LINK}"));
+    let (tmp, store) = archived(url, &help, None);
+    files.lock().unwrap().insert(at(0), help.clone());
+    archive(&store, "T", &|| false).unwrap();
+    let checkpoint = tmp.path().join("chat-archive/T.json");
+    let saved = crate::store::read_json::<usize>(&checkpoint).unwrap();
+    assert_eq!(saved, Some(help.len()));
+    assert!(!files.lock().unwrap()[&at(0)].contains("yoke.is/support"));
+}
+
+#[test]
+fn an_archive_that_isnt_this_macs_log_is_never_written_over() {
+    let (url, files, asked) = folder();
+    let help = bot_line("bot", &format!("Open it: {LINK}"));
+    let (_tmp, store) = archived(url, &help, Some(help.len()));
+    for other in ["<html>Sign in</html>".to_string(), help.repeat(2)] {
+        files.lock().unwrap().insert(at(0), other.clone());
+        assert!(archive(&store, "T", &|| false).is_err());
+        assert_eq!(files.lock().unwrap()[&at(0)], other);
+    }
+    assert!(asked.lock().unwrap().iter().all(|r| r.starts_with("GET")));
+}
+
+#[test]
+fn the_hosts_imessages_and_their_answers_stay_out_of_the_chat_archive() {
+    let (archive_url, rx) = responses(vec![("201 Created", ""), ("201 Created", "")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let c = Credentials {
+        archive: archive_url,
+        username: "sample".into(),
+        password: "example".into(),
+        ..Credentials::default()
+    };
+    let id = "I";
+    let plan = Plan {
+        chat: Chat::WebDav,
+        ..Plan::default()
+    };
+    store
+        .add_with_storage(
+            id.into(),
+            "Project",
+            "/folder",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            plan,
+        )
+        .unwrap();
+    keychain::set(SERVICE, id, &serde_json::to_vec(&c).unwrap()).unwrap();
+    std::fs::create_dir_all(tmp.path().join("threads")).unwrap();
+    let from = crate::chat::FromImessage {
+        chat: "cht_1".into(),
+        message: "msg_1".into(),
+        sent: None,
+    };
+    let line = |v: serde_json::Value| format!("{v}\n");
+    let public = line(
+        serde_json::json!({"type":"posted","id":"p","at":1,"file":"p.md","text":"Public update"}),
+    );
+    let private = line(
+        serde_json::json!({"type":"sent","id":"i","at":2,"to":"I","label":"AP",
+        "text": crate::chat::imessage_text(&from, "private words")}),
+    );
+    let answer = line(
+        serde_json::json!({"type":"reply","id":"i","at":3,"file":"i.md","seq":null,
+        "is_final":true,"text":"private answer"}),
+    );
+    // Yoke's note that one didn't reach the lead stays here too.
+    let note = line(
+        serde_json::json!({"type":"sent","id":"n","at":3,"to":"I","label":"",
+        "author":{"name":"Yoke","role":"notice"},
+        "text": crate::chat::imessage_undelivered_text(Some("2026-12-21T02:00:00Z"), None)}),
+    );
+    let later =
+        line(serde_json::json!({"type":"posted","id":"q","at":4,"file":"q.md","text":"Later"}));
+    let all = format!("{public}{private}{answer}{note}{later}");
+    std::fs::write(tmp.path().join("threads/I.jsonl"), &all).unwrap();
+    archive(&store, id, &|| false).unwrap();
+    let path = tmp.path().join("chat-archive/I.json");
+    assert_eq!(
+        crate::store::read_json::<u64>(&path).unwrap(),
+        Some(all.len() as u64),
+        "the whole log counts as copied"
+    );
+    let put = rx.try_iter().collect::<Vec<_>>();
+    assert_eq!(put.len(), 1, "{put:?}");
+    assert!(put[0].ends_with(&format!("{public}{later}")), "{}", put[0]);
+    assert!(!put[0].contains("private"), "{}", put[0]);
+    assert!(!put[0].contains("reach the lead"), "{}", put[0]);
+    // Only host-only lines new since: nothing goes, and the checkpoint still moves on.
+    let more = line(
+        serde_json::json!({"type":"reply","id":"i","at":5,"file":"i.md","seq":1,
+        "is_final":false,"text":"private progress"}),
+    );
+    std::fs::write(tmp.path().join("threads/I.jsonl"), format!("{all}{more}")).unwrap();
+    archive(&store, id, &|| false).unwrap();
+    assert_eq!(
+        crate::store::read_json::<u64>(&path).unwrap(),
+        Some((all.len() + more.len()) as u64)
+    );
+    assert!(rx.try_iter().next().is_none());
+    // Nor does the line that says it was asked again, Yoke's note about it, a reaction to it or what
+    // came of sending it, each alone in its batch.
+    let again =
+        line(serde_json::json!({"type":"asked_again","id":"i","at":6,"resent":false,"ticket":"t"}));
+    let peer = |name: &str| serde_json::json!({"name":name,"project":"I"});
+    let waits = line(
+        serde_json::json!({"type":"agent_chat","id":"w","at":7,"from":peer("Yoke"),
+        "to":peer("you"),"text":"Not picked up: private words","reply_to":"i"}),
+    );
+    let reacted = line(
+        serde_json::json!({"type":"reaction","id":"e","at":8,"target":"reply|i|i.md","emoji":"👍",
+        "on":true}),
+    );
+    let came = line(
+        serde_json::json!({"type":"delivery","id":"i","at":9,"attempt":1,"state":"queued","ticket":"t"}),
+    );
+    let mut log = format!("{all}{more}");
+    for new in [again, waits, reacted, came] {
+        serde_json::from_str::<crate::chat::Event>(&new).unwrap();
+        log.push_str(&new);
+        std::fs::write(tmp.path().join("threads/I.jsonl"), &log).unwrap();
+        archive(&store, id, &|| false).unwrap();
+        assert_eq!(
+            crate::store::read_json::<u64>(&path).unwrap(),
+            Some(log.len() as u64)
+        );
+        assert!(rx.try_iter().next().is_none(), "{new}");
+    }
+}
+
 #[test]
 fn every_environment_round_trips_cloud_providers_without_keys() {
     for env in ["local", "staging", "prod"] {
@@ -404,4 +880,133 @@ fn a_local_beads_project_saves_memories_on_its_server_once_bd_says_it_moved() {
     let moved = brief(&store, &p).unwrap();
     assert!(moved.server_memory);
     assert_eq!(moved.memories, None);
+}
+
+#[test]
+fn claim_text_outside_beads_states_the_rule_beads_projects_follow() {
+    use crate::beads::{clear_to_take, Bead};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let p = store
+        .add_with_storage(
+            crate::store::new_id(),
+            "Project",
+            "/example",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            Plan {
+                tasks: Tasks::Postgres,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let postgres = words(&brief(&store, &p).unwrap().tasks.unwrap());
+    let linear = words(&linear_tasks("ENG"));
+    assert!(
+        postgres.contains(
+            "priority (0 to 4), assignee and parent (the id of the task or epic it is under, if any) in the task JSON object."
+        ),
+        "{postgres}"
+    );
+    assert!(postgres.contains("Claim with a conditional update only if unassigned."));
+    assert!(linear.contains("Claim an issue only if unassigned."));
+    assert!(linear.ends_with("A completed or canceled issue counts as closed."));
+
+    // Each case the rule keeps from an agent, beside the words that say so.
+    let beads = |json: serde_json::Value| -> Vec<Bead> { serde_json::from_value(json).unwrap() };
+    let split = |child: &str| {
+        beads(serde_json::json!([
+            {"id": "t", "status": "open"},
+            {"id": "c", "status": child, "parent": "t"}
+        ]))
+    };
+    let held = beads(serde_json::json!([
+        {"id": "t", "status": "open", "parent": "e"},
+        {"id": "e", "status": "open", "parent": "top"},
+        {"id": "top", "status": "open", "labels": ["one-reading"]}
+    ]));
+    for open in ["open", "in_progress", "blocked"] {
+        assert!(!clear_to_take(&split(open)[0], &split(open)), "{open}");
+    }
+    assert!(clear_to_take(&split("closed")[0], &split("closed")));
+    assert!(!clear_to_take(&held[0], &held));
+    assert!(!clear_to_take(&held[2], &held));
+    for text in [&postgres, &linear] {
+        for rule in [
+            "Never claim a task that has a child task (one whose parent is it) not yet closed: what is left of it is in its children.",
+            "Never claim one labelled one-reading, or one with a task or epic above it, at any level, labelled so.",
+        ] {
+            assert!(text.contains(rule), "{text}");
+        }
+    }
+}
+
+#[test]
+fn memory_stack_cannot_be_connected_and_a_project_on_it_can_go_back() {
+    for provider in ["memorycloud", "memorystack"] {
+        let setup: Setup = serde_json::from_value(serde_json::json!({
+            "tasks": "beads", "memories": provider, "chat": "jsonl",
+            "credentials": {"memorycloud": "k", "memorystack": "k", "endpoint": "https://m.test/api/v1"}
+        }))
+        .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let refusal = setup.prepare(tmp.path(), "P").unwrap_err().to_string();
+        assert!(refusal.contains(NO_STACK), "{refusal}");
+        let store = Store::new(tmp.path().into());
+        store
+            .add_with_storage(
+                "P".into(),
+                "Project",
+                "/folder",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "example".into(),
+                },
+                Plan::default(),
+            )
+            .unwrap();
+        let choice = |to: &str| -> MemoryChoice {
+            serde_json::from_value(serde_json::json!({ "provider": to })).unwrap()
+        };
+        for (to, why) in [
+            (provider, NO_STACK),
+            (
+                "postgres",
+                "Saved memories can only move to Beads or Markdown.",
+            ),
+        ] {
+            let refusal = change_memory(&store, "P", choice(to)).unwrap_err();
+            assert!(refusal.to_string().contains(why), "{refusal}");
+        }
+        assert_eq!(store.storage("P").unwrap().memories, Memories::Beads);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let id = "memory-stack-goes-back";
+    store
+        .add_with_storage(
+            id.into(),
+            "Project",
+            "/folder",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            Plan {
+                memories: Memories::MemoryCloud,
+                ..Plan::default()
+            },
+        )
+        .unwrap();
+    let c = Credentials {
+        memorycloud: "k".into(),
+        ..Credentials::default()
+    };
+    keychain::set(SERVICE, id, &serde_json::to_vec(&c).unwrap()).unwrap();
+    let back = serde_json::from_value(serde_json::json!({ "provider": "beads" })).unwrap();
+    change_memory(&store, id, back).unwrap();
+    assert_eq!(store.storage(id).unwrap().memories, Memories::Beads);
 }

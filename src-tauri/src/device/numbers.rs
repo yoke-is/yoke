@@ -83,7 +83,7 @@ impl<V: Vault> RoomNumbers<V> {
         match self.vault.get()? {
             None => Ok(BTreeMap::new()),
             Some(b) => serde_json::from_slice(&b)
-                .map_err(|_| "the room numbers in the Keychain are unreadable".into()),
+                .map_err(|_| "this Mac's sharing numbers in the Keychain are unreadable".into()),
         }
     }
 
@@ -138,6 +138,10 @@ pub(super) struct Gate {
     /// While a change runs, countersignatures are kept here unsigned.
     pub(super) staging: bool,
     pub(super) staged: Vec<CounterBody>,
+    /// And here those asked for again that wait for nothing. What adds trust stops waiting only
+    /// once the Keychain holds its number, and what takes it away never waits (K2a), so these are
+    /// signed whether or not this change's own number gets there.
+    pub(super) again: Vec<CounterBody>,
     /// The Keychain is behind the file after a removal went ahead; when to try again.
     retry_at: Option<u64>,
 }
@@ -157,7 +161,7 @@ pub struct Changed<T> {
     /// What the change returned. Any countersignature inside it is unsigned: send `released`.
     pub value: T,
     /// Countersignatures signed after the file and the Keychain hold the change, in order,
-    /// with those of earlier changes that were waiting.
+    /// with those of earlier changes that were waiting or were asked for again.
     pub released: Vec<Countersign>,
     /// The Keychain write failed: "Couldn't save this change to the Keychain", with Try again.
     pub keychain_error: Option<String>,
@@ -230,6 +234,7 @@ impl HostChains {
         let value = op(&mut next, host);
         next.gate.staging = false;
         let bodies = std::mem::take(&mut next.gate.staged);
+        let again = std::mem::take(&mut next.gate.again);
         let adds = adds_trust(&bodies);
         next.number += 1;
         if adds {
@@ -242,13 +247,15 @@ impl HostChains {
         *self = next;
         let mut out = Changed {
             value,
-            released: Vec::new(),
+            released: (again.into_iter())
+                .map(|b| sign_countersign(host, b))
+                .collect(),
             keychain_error: None,
         };
         match numbers.raise(&self.room, self.number) {
             Ok(()) => {
                 self.gate.retry_at = None;
-                out.released = self.release(host);
+                out.released.extend(self.release(host));
                 if !adds {
                     out.released
                         .extend(bodies.into_iter().map(|b| sign_countersign(host, b)));
@@ -260,10 +267,8 @@ impl HostChains {
             }
             Err(e) => {
                 if !adds {
-                    out.released = bodies
-                        .into_iter()
-                        .map(|b| sign_countersign(host, b))
-                        .collect();
+                    out.released
+                        .extend(bodies.into_iter().map(|b| sign_countersign(host, b)));
                     self.gate.retry_at = Some(now + RETRY_SECS);
                 }
                 out.keychain_error = Some(e);
@@ -279,6 +284,27 @@ impl HostChains {
             .flat_map(|w| w.bodies)
             .map(|b| sign_countersign(host, b))
             .collect()
+    }
+
+    /// Whether the countersignature numbered `number`, of this generation, waits for the Keychain.
+    pub(super) fn waits(&self, number: u64) -> bool {
+        (self.waiting.iter().flat_map(|w| &w.bodies))
+            .any(|b| (b.generation, b.number) == (self.generation, number))
+    }
+
+    /// The devices, by member and device id, with an addition that waits for the Keychain.
+    pub fn waiting_devices(&self) -> Vec<(String, String)> {
+        (self.waiting.iter().flat_map(|w| &w.bodies))
+            .filter_map(CounterBody::added)
+            .collect()
+    }
+
+    /// A removed member's chain is over, so nothing of it is countersigned any more.
+    pub(super) fn drop_waiting(&mut self, member: &str) {
+        for w in &mut self.waiting {
+            w.bodies.retain(|b| b.member != member);
+        }
+        self.waiting.retain(|w| !w.bodies.is_empty());
     }
 
     /// The changes that add trust waiting for the Keychain, by their numbers.

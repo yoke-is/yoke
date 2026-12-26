@@ -12,7 +12,10 @@
 //! epoch whose key it hasn't opened yet.
 
 use super::numbers::{Halt, RoomNumbers};
-use super::{DeviceKey, DevicePublic, HostChains, MemberView, Signer, Vault, B64};
+use super::{
+    sign_countersign, Counted, Countersign, DeviceKey, DevicePublic, HostChains, Logged,
+    MemberChain, MemberView, Signer, Vault, B64,
+};
 use crate::seal::{RoomKey, SealError, Sender};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -22,7 +25,7 @@ const ROW: &[u8] = b"yoke-key-row-v1\0";
 const ANNOUNCE: &[u8] = b"yoke-epoch-announcement-v1\0";
 
 /// What a device shows while it knows of a newer epoch whose key it hasn't opened.
-pub const WAITING: &str = "Waiting for the new room key";
+pub const WAITING: &str = "Waiting for the project's new key";
 
 /// `HKDF(epoch key, "yoke-epoch-id")`: names a key in an announcement without giving it away.
 pub fn fingerprint(key: &RoomKey) -> String {
@@ -196,17 +199,47 @@ impl KeyRow {
 }
 
 impl HostChains {
-    /// Every device the host trusts now, with its member: countersigned, not held, not revoked.
+    /// Every device the host trusts now, with its member: countersigned, not held, not revoked,
+    /// and not only by an addition that waits for the Keychain, on which nothing may rest yet.
     pub fn trusted_devices(&self) -> Vec<(String, DevicePublic)> {
         self.members
             .iter()
             .flat_map(|(member, mc)| {
                 mc.devices
-                    .values()
-                    .filter(|r| r.countersigned && !r.held && r.revoked.is_none())
-                    .map(move |r| (member.clone(), r.public.clone()))
+                    .iter()
+                    .filter(|(_, r)| r.countersigned && !r.held && r.revoked.is_none())
+                    .filter(|(id, _)| self.released_addition(mc, id).is_some())
+                    .map(move |(_, r)| (member.clone(), r.public.clone()))
             })
             .collect()
+    }
+
+    /// The newest addition of device `id` that waits for nothing, since its last revocation.
+    fn released_addition<'a>(&self, mc: &'a MemberChain, id: &str) -> Option<&'a Logged> {
+        (mc.log.iter().rev())
+            .take_while(|l| !l.revokes(id))
+            .find(|l| {
+                matches!(&l.counted, Counted::Add { device, .. } if device.id() == id)
+                    && !self.waits(l.number)
+            })
+    }
+
+    /// The countersigned addition of each of `devices` (member, device id) the host trusts.
+    pub fn additions<V: Vault>(
+        &self,
+        host: &DeviceKey,
+        numbers: &RoomNumbers<V>,
+        devices: &[(String, String)],
+    ) -> Result<Vec<Countersign>, Halt> {
+        self.may_act(numbers)?;
+        let trusted = self.trusted_devices().into_iter().map(|(m, d)| (m, d.id()));
+        Ok(trusted
+            .filter(|d| devices.contains(d))
+            .filter_map(|d| {
+                let l = self.released_addition(&self.members[&d.0], &d.1)?;
+                Some(sign_countersign(host, self.body_of(host, &d.0, l)))
+            })
+            .collect())
     }
 
     /// The host's signed announcement of `key`'s epoch. `last_seq` is the last seq it accepted
@@ -265,7 +298,12 @@ impl HostChains {
         Ok(self.rows_to(host, current, to))
     }
 
-    fn rows_to(&self, host: &DeviceKey, key: &RoomKey, to: Vec<(String, DevicePublic)>) -> Rows {
+    pub(crate) fn rows_to(
+        &self,
+        host: &DeviceKey,
+        key: &RoomKey,
+        to: Vec<(String, DevicePublic)>,
+    ) -> Rows {
         let mut out = Rows::default();
         for (member, d) in to {
             match KeyRow::make(host, Signer::Host, key, &self.room, &member, &d) {
@@ -419,6 +457,22 @@ impl DeviceKeys {
         }
         self.keys.insert(b.epoch, key.encode());
         Ok(b.epoch)
+    }
+
+    /// Each key this device holds whose epoch the host announced, with that announcement, oldest
+    /// first: what a K3 hand-over passes on. Epoch 0 without an announcement (a room not yet
+    /// migrated) isn't among them, since another device couldn't check it.
+    pub(super) fn announced_keys(&self) -> Vec<(RoomKey, Announcement)> {
+        self.keys
+            .keys()
+            .filter_map(|&e| Some((self.key(e)?, self.announced.get(&e)?.clone())))
+            .collect()
+    }
+
+    /// Every announcement this device kept, oldest first, whether or not it holds that epoch's
+    /// key yet: a device told of a newer epoch stops sealing under the older one (K6a).
+    pub(super) fn announcements(&self) -> Vec<Announcement> {
+        self.announced.values().cloned().collect()
     }
 
     fn key(&self, epoch: u64) -> Option<RoomKey> {

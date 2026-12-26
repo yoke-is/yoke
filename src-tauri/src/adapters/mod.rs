@@ -30,9 +30,13 @@ pub fn adapter(runtime: &str) -> Option<&'static dyn Adapter> {
     ADAPTERS.iter().copied().find(|a| a.name() == runtime)
 }
 
+/// How a [`Event::Broken`] begins when the runtime refused to bring a running agent down: the
+/// node stops the agent rather than let it go on with more than its level allows.
+pub const LOWER_REFUSED: &str = "Its permissions couldn't be lowered";
+
 /// What an agent may do without asking. No one is there to answer a permission prompt, so what
-/// would ask is refused.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// would ask is refused. Ordered by what it allows: `Ask` < `Edit` < `Bypass`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Access {
     /// Read and run what needs no approval: no edits, and no command that would ask.
     #[default]
@@ -57,6 +61,18 @@ pub struct Want<'a> {
     /// The runtime's id of a saved conversation to go on with ([`Event::Session`]).
     pub resume: Option<&'a str>,
     pub access: Access,
+    /// The tools the caller answers for this agent, over the agent's own stdin and stdout
+    /// ([`Event::Call`], [`Live::answer`]). A runtime that can't carry them leaves them out.
+    pub tools: &'a [Tool],
+}
+
+/// A tool the caller offers an agent and answers itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tool {
+    pub name: &'static str,
+    pub description: &'static str,
+    /// The JSON Schema of the object of arguments it takes.
+    pub input: &'static str,
 }
 
 /// How to start a runtime, with its stdin and stdout piped: a program on the caller's PATH, its
@@ -87,12 +103,23 @@ pub trait Adapter: Send + Sync {
 pub trait Protocol: Send {
     /// The lines that open the conversation; [`Event::Ready`] follows.
     fn open(&mut self) -> Vec<String>;
+    /// The answer to the tool call [`Event::Call`] `id`: what the tool said, or why it failed.
+    /// A runtime that carries no tools has none to answer.
+    fn answer(&mut self, _id: &str, _reply: Result<String, String>) -> Vec<String> {
+        Vec::new()
+    }
     /// Start a turn. Called once ready, with no turn running.
     fn turn(&mut self, text: &str) -> Vec<String>;
     /// End the running turn. Called between [`Event::TurnStarted`] and its end.
     fn interrupt(&mut self) -> Vec<String>;
     /// One line of its stdout. A line that means nothing here is an empty step.
     fn read(&mut self, line: &str) -> Step;
+    /// The lines that bring it down to `to` now, its running turn included; None when this runtime
+    /// can't lower a running agent in place, so the caller stops it instead.
+    fn lower(&mut self, to: Access) -> Option<Vec<String>> {
+        let _ = to;
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +147,12 @@ pub enum Event {
     },
     /// It can't take messages at all.
     Broken(String),
+    /// It called one of [`Want::tools`]; the caller answers with [`Live::answer`] and `id`.
+    Call {
+        id: String,
+        tool: String,
+        args: serde_json::Map<String, serde_json::Value>,
+    },
 }
 
 /// What one line from the agent meant, and what to write back.

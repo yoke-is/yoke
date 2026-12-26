@@ -8,7 +8,8 @@
 // 127.0.0.1:8787 unless YOKE_LISTEN says otherwise, and keeps its data in ./data (YOKE_DATA).
 // Only Node's own modules are used here; workerd comes from `npm install` in this folder or WORKERD.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { constants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -38,12 +39,14 @@ const REQUIRED = {
 };
 // What else the server reads. Anything not listed (hosted Yoke's deploys, credits, Memory, speech) stays off.
 const OPTIONAL = [
-  "CLERK_JWT_KEY", "CLERK_MAC_AUDIENCE", "CLERK_API_URL",
+  "CLERK_JWT_KEY", "CLERK_MAC_AUDIENCE", "CLERK_API_URL", "CLERK_DOMAIN_ISSUERS",
   "CLERK_ALT_ISSUER", "CLERK_ALT_AUDIENCE", "CLERK_ALT_JWT_KEY", "CLERK_ALT_MAC_AUDIENCE", "CLERK_ALT_SECRET_KEY", "CLERK_ALT_PUBLISHABLE_KEY",
   "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_TOPIC", "APNS_KEY",
   "RESEND_API_KEY", "INVITE_FROM",
   "PROJECT_REQUEST_DAYS", "PROJECT_ID_DAYS", "NODE_PING_SECONDS", "NODE_OFFLINE_SECONDS", "LEASE_MINUTES", "AUTH_TIMEOUT_MS",
   "WEB_JOIN_RELAY", "NODE_SERVER_ORIGIN",
+  // Made and kept in the data folder when unset (below), so credits work with no setting of yours.
+  "SIGNUP_MAILBOX_KEY",
 ];
 
 const missing = Object.keys(REQUIRED).filter((k) => !env[k]?.trim());
@@ -89,6 +92,20 @@ if (!printOnly) {
   // A folder this makes is private to you; one you made yourself keeps its own permissions.
   if (!existsSync(data)) mkdirSync(data, { recursive: true, mode: 0o700 });
   else if (process.platform !== "win32" && statSync(data).mode & 0o077) say(`warning: others on this machine can read ${data}, which holds every project in plain text: run chmod 700 on it.`);
+  // Keys the names of the records of which mailboxes had their sign-up credits; without it no new
+  // account gets them. Kept with the data it names, so a backup of the folder keeps it too.
+  if (!env.SIGNUP_MAILBOX_KEY?.trim()) {
+    const keyFile = join(data, "signup-mailbox.key");
+    if (!existsSync(keyFile)) {
+      // Written whole beside it, then renamed into place, so the file never exists half written.
+      const draft = `${keyFile}.${process.pid}`;
+      writeFileSync(draft, randomBytes(32).toString("hex"), { mode: 0o600 });
+      renameSync(draft, keyFile);
+    }
+    env.SIGNUP_MAILBOX_KEY = readFileSync(keyFile, "utf8").trim();
+    if (!env.SIGNUP_MAILBOX_KEY) fail(`${keyFile} is empty. Put back the key from a backup of ${data}, or delete the file to start a new one, which forgets which mailboxes already had their sign-up credits.`);
+    if (!settings.includes("SIGNUP_MAILBOX_KEY")) settings.push("SIGNUP_MAILBOX_KEY");
+  }
 }
 // workerd listens only on a socket in a folder private to this run; front.mjs takes the requests on
 // YOKE_LISTEN and passes them on with the client's address and protocol, which workerd can't see itself.

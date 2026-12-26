@@ -1,13 +1,16 @@
 // "Report a problem": a ticket to yoke.is/support. The diagnostics box shows the exact text that will be
 // sent (version, OS, recent log lines with secrets removed), and unticking it sends none of it.
 import { call, render } from "../app";
-import { button, h } from "../dom";
+import { button, focusAgain, h } from "../dom";
 import { closeX } from "./closeX";
+import { controlInUse } from "./controlInUse";
+import { browserGuest } from "../platform";
 
 type Preview = { version: string; os: string; diagnostics: string };
 type State = { el: HTMLElement; preview: Preview | null | "failed"; sending: boolean; url: string | null; error: string };
 
 export const EMAIL_KEY = "yoke.report.email";
+export const SUPPORT_URL = "https://yoke.is/support/";
 const ERRORS: Record<string, string> = {
   invalid_email: "That doesn't look like a complete email address.",
   subject_and_message_required: "Add a subject and say what happened.",
@@ -21,12 +24,21 @@ export const errorText = (e: unknown) => {
 };
 
 let state: State | null = null;
+/** The control that opened the dialog, which gets focus back when it closes. */
+let opener: HTMLElement | null = null;
 
+// The web app can't collect diagnostics or send a report, so there it opens the support form on
+// yoke.is in a new tab. It opens straight from the click (not through the bridge's open_url, which
+// awaits first) so the browser counts it as the person's own and doesn't block it.
 export function openReport() {
+  if (browserGuest) return void window.open(SUPPORT_URL, "_blank", "noopener,noreferrer");
   if (state) return;
   const s: State = { el: build(), preview: null, sending: false, url: null, error: "" };
   state = s;
+  opener = controlInUse();
   render();
+  const [email, subject] = ["email", "subject"].map((name) => s.el.querySelector<HTMLInputElement>(`[name=${name}]`)!);
+  (email.value ? subject : email).focus();
   // Results from a dialog that was closed (and maybe reopened) since are dropped.
   void call<Preview>("report_preview").then(
     (p) => state === s && ((s.preview = p), draw()),
@@ -38,7 +50,11 @@ export function openReport() {
 function close() {
   if (state?.sending) return;
   state = null;
+  const back = opener;
+  opener = null;
   render();
+  // Unless what closed it moved focus on purpose.
+  if (back && (!document.activeElement || document.activeElement === document.body)) focusAgain(back);
 }
 
 const field = (label: string, input: HTMLElement) => h("label", { class: "field" }, label, input);

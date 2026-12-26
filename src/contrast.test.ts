@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { PRIORITIES, STATUS_COLOR } from "./boardLogic";
 
 // WCAG 2.x contrast for the text colours the app actually sets, on the surfaces they sit on.
-const css = ["styles.css", "board.css", "agents.css", "voice/voice.css", "canvas/canvas.css", "web/shell.css"]
+const css = ["styles.css", "board.css", "agents.css", "voice/voice.css", "canvas/canvas.css", "web/shell.css", "theme.css"]
   .map((f) => readFileSync(new URL(f, import.meta.url), "utf8"))
   .join("\n");
 
@@ -14,6 +14,12 @@ function vars(): Map<string, string> {
     if (!out.has(name)) out.set(name, value.trim());
   }
   return out;
+}
+
+/** What `vars` gives in the dark theme. */
+function darkVars(): Map<string, string> {
+  const block = /^:root\[data-theme="dark"\] \{([^}]*)\}/m.exec(css)![1];
+  return new Map([...vars(), ...[...block.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()] as const)]);
 }
 
 function hex(v: string, all = vars()): string {
@@ -31,8 +37,8 @@ function luminance(c: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-function contrast(a: string, b: string): number {
-  const [hi, lo] = [luminance(hex(a)), luminance(hex(b))].sort((x, y) => y - x);
+function contrast(a: string, b: string, all = vars()): number {
+  const [hi, lo] = [luminance(hex(a, all)), luminance(hex(b, all))].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
 }
 
@@ -70,6 +76,37 @@ describe("text contrast", () => {
     }
   }
 
+  // Dark, amber keeps its own ink (--on-light); the light bubble and banner colours have tokens.
+  const dark = darkVars();
+  const DARK: [string, string[]][] = [
+    ...PAIRS.map(([ink, on]): [string, string[]] => [ink, [...on.filter((s) => s.startsWith("--") && s !== "--amber"), "--ground"]]),
+    ["--on-light", ["--amber"]],
+    ["--white", ["--ink", "--danger", "--bad"]],
+    ["--danger", ["--bad-wash"]],
+    ["--warn-ink", ["--warn-wash"]],
+    ["--info-ink", ["--info-wash"]],
+    ["--toast-ink", ["--toast"]],
+    ["--on-colour", ["--alarm"]],
+    ["--ink", ["--epic", "--wash", "--screen"]],
+    ["--muted", ["--epic", "--wash", "--screen"]],
+  ];
+  for (const [ink, surfaces] of DARK) for (const surface of surfaces) {
+    it(`dark: ${ink} on ${surface} is at least 4.5:1`, () => {
+      expect(contrast(`var(${ink})`, `var(${surface})`, dark)).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+  for (const mark of ["--ok", "--bad", "--warn-mark", "--idle"]) {
+    it(`dark: the ${mark} status mark is at least 3:1`, () => {
+      for (const on of ["--white", "--side", "--side-hover", "--side-sel", "--epic"]) expect(contrast(`var(${mark})`, `var(${on})`, dark), on).toBeGreaterThanOrEqual(3);
+    });
+  }
+
+  it("the note on a big black choice of the web app's start page is at least 4.5:1", () => {
+    const color = (rule: string) => new RegExp(`^${rule.replaceAll(".", "\\.")} \\{[^}]*\\bcolor: ([^;]+);`, "m").exec(css)?.[1];
+    const button = /^\.btn \{[^}]*\bbackground: ([^;]+);/m.exec(css)![1];
+    expect(contrast((color(".web-choice .note") ?? color(".note"))!, button)).toBeGreaterThanOrEqual(4.5);
+  });
+
   // ARCI letter squares in chat: each letter on its square, white unless the square sets a colour.
   for (const letter of ["a", "r", "c", "i"]) {
     it(`the ${letter.toUpperCase()} letter square is at least 4.5:1`, () => {
@@ -96,13 +133,14 @@ describe("text contrast", () => {
   it("finds the project square's status colours", () => {
     expect(statuses).toEqual(expect.arrayContaining(["green", "gray", "red", "amber"]));
   });
-  for (const status of statuses) {
-    it(`the project square's letter on ${status} is at least 4.5:1`, () => {
-      const rule = square(`.proj .mono.${status}`);
+  // The switcher's own square, and each one in its menu, in both themes.
+  for (const [theme, colours] of [["light", vars()], ["dark", dark]] as const) for (const where of [".project-switch", ".proj"]) for (const status of statuses) {
+    it(`${theme}: the ${where} square's letter on ${status} is at least 4.5:1`, () => {
+      const rule = square(`${where} .mono.${status}`);
       const bg = prop(rule, "background");
-      const letter = prop(rule, "color") ?? prop(square(".proj .mono"), "color");
+      const letter = prop(rule, "color") ?? prop(square(`${where} .mono`), "color");
       expect(bg && letter).toBeTruthy();
-      expect(contrast(letter!, bg!)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(letter!, bg!, colours)).toBeGreaterThanOrEqual(4.5);
     });
   }
 
@@ -174,11 +212,17 @@ describe("status mark contrast", () => {
     expect(contrast("#ffffff", "var(--warn-mark)")).toBeGreaterThanOrEqual(4.5);
   });
 
-  // The Board's blocked dot and epic strip sit on its white cards and its #fafaf8 page; the same
+  // The Board's blocked dot and epic strip sit on its white task cards and its #fafaf8 page; the same
   // dot is a bead pill's in chat bubbles and sidebar rows.
   const BOARD = ["var(--white)", "#fafaf8", "var(--side)", "var(--side-sel)", BUBBLE];
   it("the Board's blocked colour is at least 3:1 where its dots and strips sit", () => {
     for (const bg of BOARD) expect(contrast(STATUS_COLOR.blocked, bg), bg).toBeGreaterThanOrEqual(3);
+  });
+  // An epic's card is tinted, so its text, dots and strips sit on the tint instead of white.
+  it("everything on an epic's tinted card reads: text at 4.5:1, status marks at 3:1", () => {
+    const tint = "var(--epic-card)";
+    for (const text of ["var(--ink)", "var(--b-muted)", "var(--b-faint)", "#a61b1b"]) expect(contrast(text, tint), text).toBeGreaterThanOrEqual(4.5);
+    for (const mark of [...Object.values(STATUS_COLOR), "var(--warn-mark)"]) expect(contrast(mark, tint), mark).toBeGreaterThanOrEqual(3);
   });
   it("a card's wait dot and the unblock border are at least 3:1 on white", () => {
     const dot = /\.card \.why::before \{[^}]*background: ([^;]+);/.exec(css)?.[1];

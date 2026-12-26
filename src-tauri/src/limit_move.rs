@@ -6,7 +6,7 @@
 //! token), and is undone by moving the agent back the same way.
 //!
 //! Only Claude agents move: a Codex agent's conversation lives in its own
-//! CODEX_HOME, and every Codex agent runs on this Mac's Codex login for now.
+//! CODEX_HOME, and kitchen doesn't move one to another.
 
 use crate::accounts::{self, AccountView, SignIn};
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result, Sent};
@@ -21,10 +21,13 @@ mod remote;
 pub use remote::{remote_accounts, remote_hosts, Remote};
 
 const LOG: &str = "limit-moves.jsonl";
-const TICKET_ROUTES: &str = "limit-move-tickets.json";
+pub(crate) const TICKET_ROUTES: &str = "limit-move-tickets.json";
 /// The agents the person keeps paused on a limit: neither the watcher nor Move paused agents
 /// moves them.
 const KEPT: &str = "limit-keep-paused.json";
+/// Per Mac (`""` is this one), each account an agent was paused on a window's limit of, and when
+/// that window resets (Unix seconds) ([`remember_limits`]).
+const FULL_UNTIL: &str = "limit-full-until.json";
 const HANDOFF_PROBLEM: &str = "Yoke couldn't move the agent: The ticket handover needs attention. ";
 /// Opens the `detail` of a failed handover whose old agent is gone for certain.
 /// [`held_agents`] reads it back from the log.
@@ -46,8 +49,9 @@ const RETRY_AFTER: i64 = 60 * 60;
 static TRIED: std::sync::Mutex<BTreeMap<(String, String), String>> =
     std::sync::Mutex::new(BTreeMap::new());
 /// When each agent the watcher let wait for its limit ([`RESETS_SOON`]) is due to work again, by
-/// project and agent. Forgotten once due, so each wait ends in at most one release.
-static WAITED: std::sync::Mutex<BTreeMap<(String, String), i64>> =
+/// the pass that let it wait ([`Mover::watcher`]), project and agent. Forgotten once due, so each
+/// wait ends in at most one release.
+static WAITED: std::sync::Mutex<BTreeMap<(String, String, String), i64>> =
     std::sync::Mutex::new(BTreeMap::new());
 
 /// An agent's usage on its account must be under this for it to take a moved agent.
@@ -295,10 +299,15 @@ fn shown_label(accts: &[Listed], id: &str) -> String {
 /// whose owner is `me` and that is paused on a limit or, with `switch_at` set, still
 /// running on an account at least that full (paused ones first, then
 /// the fullest account's). It goes to another signed-in Claude account with room (most room
-/// first, an unread one last), never one whose monthly spend cap is as full as a
-/// window without room, nor one whose agents are paused on a limit too, and never
-/// one whose signed-in email changed from the one Yoke first saw there (someone
-/// else's login). With `switch_at` set, room also means under that threshold, so a
+/// first, an unread one counted as empty, and among equals the one with fewest agents, so they
+/// spread over every login; a saved account that is the same login as an earlier
+/// signed-in one isn't counted again), never one whose monthly spend cap is as full as a
+/// window without room, nor one whose agents are paused on a limit too or that refused an agent
+/// on a limit not yet reset ([`remember_limits`]), and never a saved folder login whose
+/// signed-in email changed from the one Yoke first saw there (someone else's login; this Mac's
+/// own login takes a new sign-in as the person's choice). A remembered limit only keeps agents
+/// from moving to a login: whether an agent already working there moves goes by what the login
+/// reports ([`reported_fullness`]). With `switch_at` set, room also means under that threshold, so a
 /// moved agent never lands where it would be moved again. An agent on an account Yoke hasn't
 /// saved stays: Yoke can't tell how full that one is, or move the agent back to it.
 pub fn pick_at(
@@ -320,7 +329,7 @@ pub fn pick_at(
         accts
             .iter()
             .find(|a| a.view.account.id == id)
-            .and_then(|a| fullness(a, now))
+            .and_then(|a| reported_fullness(a, now))
     };
     let mut over: Vec<(&Cook, f64)> = match switch_at {
         Some(at) => cooks
@@ -335,9 +344,24 @@ pub fn pick_at(
     let mut targets: Vec<(&AccountView, f64)> = accts
         .iter()
         .filter(|a| a.view.account.provider == "claude" && no_room(a, &full, room, now).is_none())
-        .map(|a| (&a.view, used(&a.view, now).unwrap_or(f64::INFINITY)))
+        .filter(|a| !counted_before(accts, &a.view))
+        // Only an agent's first reply reads a login, so one never used would otherwise never be.
+        .map(|a| (&a.view, used(&a.view, now).unwrap_or(0.0)))
         .collect();
-    targets.sort_by(|x, y| x.1.total_cmp(&y.1));
+    let agents_on = |id: &str| {
+        let other = twin(accts, id);
+        cooks
+            .iter()
+            .filter(|c| {
+                let on = account_of(c);
+                on == id || Some(&on) == other.as_ref()
+            })
+            .count()
+    };
+    targets.sort_by(|x, y| {
+        x.1.total_cmp(&y.1)
+            .then_with(|| agents_on(&x.0.account.id).cmp(&agents_on(&y.0.account.id)))
+    });
     targets.first()?;
     let movable = |c: &Cook| {
         !c.kept
@@ -370,6 +394,16 @@ pub fn pick_at(
         active: cook.active.clone(),
         renamed: None,
         at_percent,
+    })
+}
+
+/// Whether `v` is a duplicate of an earlier signed-in account ([`AccountView::duplicate_of`]):
+/// one login, which the earlier one already stands for.
+fn counted_before(accts: &[Listed], v: &AccountView) -> bool {
+    v.duplicate_of.as_ref().is_some_and(|label| {
+        accts
+            .iter()
+            .any(|a| &a.view.account.label == label && a.view.logged_in)
     })
 }
 
@@ -524,6 +558,11 @@ fn same_person(a: &Who, b: &Who) -> bool {
 pub trait Mover {
     /// Whether the global Stop is on.
     fn stopped(&self) -> bool;
+    /// Which Mac's agents this pass reads: each tick runs one pass for this Mac and one for each
+    /// other Mac, and a pass keeps and forgets only its own waits ([`RESETS_SOON`]).
+    fn watcher(&self) -> String {
+        String::new()
+    }
     /// Agents (project, name) the watcher leaves where they are ([`held_agents`]).
     fn held(&self) -> Result<BTreeSet<(String, String)>> {
         Ok(BTreeSet::new())
@@ -547,6 +586,14 @@ pub trait Mover {
     fn kept(&self) -> Result<BTreeSet<(String, String)>> {
         Ok(BTreeSet::new())
     }
+    /// The accounts [`remember_limits`] last recorded as full, and until when.
+    fn full_until(&self) -> Result<BTreeMap<String, i64>> {
+        Ok(BTreeMap::new())
+    }
+    /// Record [`Mover::full_until`].
+    fn set_full_until(&self, _until: &BTreeMap<String, i64>) -> Result<()> {
+        Ok(())
+    }
     /// Move one agent through Kitchen, or rehire an ordinary cook when needed.
     fn apply(&self, m: &Move, how: &str) -> Result<Applied>;
     /// Record the move.
@@ -567,8 +614,8 @@ pub trait Mover {
     fn log_stay(&self, _stay: &Stay) -> Result<()> {
         Ok(())
     }
-    /// Why `c` can't move however much room another account has: its swarm runtime can't
-    /// switch its account. Such an agent stays where it is, and its account still counts as full.
+    /// Why `c` can't move however much room another account has: its swarm runtime can't start an
+    /// agent on one. Such an agent stays where it is, and its account still counts as full.
     fn cant_switch(&self, _c: &Cook) -> Option<StayWhy> {
         None
     }
@@ -613,7 +660,8 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     if m.stopped() {
         return Ok(Outcome::Stopped);
     }
-    let (mut cooks, accts, me) = m.read()?;
+    let (mut cooks, mut accts, me) = m.read()?;
+    remember_limits(m, &cooks, &mut accts, now);
     let kept = m.kept()?;
     let leave_paused = how == "auto" && !m.move_paused();
     // The watcher lets an agent whose limit is about to reset wait; a press of Move paused agents
@@ -621,18 +669,20 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     let mut soon = BTreeMap::new();
     let mut reset = Vec::new();
     let mine = |c: &Cook| matches!((&c.owner, &me), (Some(o), Some(me)) if same_person(o, me));
+    let watcher = m.watcher();
     let mut waited = WAITED.lock().unwrap_or_else(|e| e.into_inner());
     // A wait ends with its pause: an agent that runs again, or a new one under its name, starts over.
-    waited.retain(|(p, n), _| {
-        cooks.iter().any(|c| {
-            (&c.project, &c.name) == (p, n) && c.paused.as_deref().is_some_and(is_limit_pause)
-        })
+    waited.retain(|(w, p, n), _| {
+        *w != watcher
+            || cooks.iter().any(|c| {
+                (&c.project, &c.name) == (p, n) && c.paused.as_deref().is_some_and(is_limit_pause)
+            })
     });
     for c in &mut cooks {
         let limit_paused = c.paused.as_deref().is_some_and(is_limit_pause);
-        let key = (c.project.clone(), c.name.clone());
+        let key = (watcher.clone(), c.project.clone(), c.name.clone());
         let due = how == "auto" && waited.get(&key).is_some_and(|at| *at <= now);
-        if kept.contains(&key) || (leave_paused && limit_paused) {
+        if kept.contains(&(c.project.clone(), c.name.clone())) || (leave_paused && limit_paused) {
             c.kept = true;
         } else if due && !c.lead_stays && mine(c) && has_reset(c, &accts, now) {
             // Its own account has room again: resumed there, it keeps its conversation. Its wait
@@ -643,7 +693,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
             waited.remove(&key);
         } else if let Some(secs) = resets_in(c, &accts, now).filter(|_| how == "auto") {
             waited.insert(key.clone(), now + secs);
-            soon.insert(key, secs);
+            soon.insert((key.1, key.2), secs);
             c.kept = true;
         }
     }
@@ -680,7 +730,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         if m.stopped() {
             return Ok(Outcome::Stopped);
         }
-        let key = (c.project.clone(), c.name.clone());
+        let key = (watcher.clone(), c.project.clone(), c.name.clone());
         WAITED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -703,7 +753,6 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     // An account whose sign-in has expired takes no agent: one started there stops at once
     // with 'Login expired'. Nor does one whose check failed (a loaded Mac can time it out).
     // Say so and try the next account.
-    let mut accts = accts;
     let mut checks = BTreeMap::new();
     let mv = loop {
         let Some(mv) = pick_at(&cooks, &accts, me.as_ref(), now, switch_at) else {
@@ -762,6 +811,105 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         Some(mv) => attempt(m, mv, how),
         None => Ok(Outcome::Nothing),
     }
+}
+
+/// Keep each account an agent is paused on a window's limit of full until that window resets,
+/// after the agent has moved off it too: only agents on a login read it, and an unread one counts
+/// as empty, so without this the next pass would send agents straight back. It holds whichever
+/// account the login's folder names by then: a folder can name a new account while the login
+/// still runs on the old one, whose limit refuses the agents. Each account's meter in `accts`
+/// (and its other name's, [`twin`]) gets the remembered window. A pause whose window Yoke didn't
+/// read (a spend cap or credit balance) isn't remembered: those are read per account anyway.
+/// A record that can't be read or written costs only what it remembers, never the pass.
+fn remember_limits(m: &dyn Mover, cooks: &[Cook], accts: &mut [Listed], now: i64) {
+    let before = m.full_until().unwrap_or_else(|e| {
+        eprintln!("yoke: couldn't read which logins are full: {e}");
+        BTreeMap::new()
+    });
+    let mut until: BTreeMap<String, i64> = before
+        .iter()
+        .filter(|(_, end)| **end > now)
+        .map(|(id, end)| (id.clone(), *end))
+        .collect();
+    for c in cooks {
+        let Some(end) = window_paused(c, accts).and_then(|m| {
+            m.windows
+                .iter()
+                .filter(|w| w.used_percent >= 100.0 && w.resets_at > now)
+                .map(|w| w.resets_at)
+                .max()
+        }) else {
+            continue;
+        };
+        let at = until.entry(account_of(c)).or_insert(end);
+        *at = (*at).max(end);
+    }
+    if until != before {
+        if let Err(e) = m.set_full_until(&until) {
+            eprintln!("yoke: couldn't record which logins are full: {e}");
+        }
+    }
+    let twins: Vec<(String, i64)> = until
+        .iter()
+        .filter_map(|(id, end)| Some((twin(accts, id)?, *end)))
+        .collect();
+    for (id, end) in until.into_iter().chain(twins) {
+        let Some(a) = accts.iter_mut().find(|a| a.view.account.id == id) else {
+            continue;
+        };
+        let meter = a.view.meter.get_or_insert_with(|| crate::accounts::Meter {
+            windows: Vec::new(),
+            plan: None,
+            as_of: now,
+            source: "kitchen",
+        });
+        if !meter
+            .windows
+            .iter()
+            .any(|w| w.used_percent >= 100.0 && w.resets_at >= end)
+        {
+            meter.windows.push(crate::accounts::Window {
+                name: REMEMBERED.into(),
+                used_percent: 100.0,
+                resets_at: end,
+            });
+        }
+    }
+}
+
+/// The name of a window [`remember_limits`] adds to a login's meter.
+const REMEMBERED: &str = "remembered limit";
+
+/// [`fullness`] by what the login itself reported, without a limit [`remember_limits`] added.
+fn reported_fullness(a: &Listed, now: i64) -> Option<f64> {
+    let mut a = a.clone();
+    if let Some(m) = a.view.meter.as_mut() {
+        m.windows.retain(|w| w.name != REMEMBERED);
+    }
+    fullness(&a, now)
+}
+
+/// [`Mover::full_until`] of the Mac `host` names (`""` for this one).
+fn full_until(store: &Store, host: &str) -> Result<BTreeMap<String, i64>> {
+    let all: BTreeMap<String, BTreeMap<String, i64>> =
+        read_json(&store.dir().join(FULL_UNTIL))?.unwrap_or_default();
+    Ok(all.get(host).cloned().unwrap_or_default())
+}
+
+/// [`Mover::set_full_until`] of the Mac `host` names (`""` for this one). A file that can't be
+/// read is written over, so a damaged one heals at the next write.
+fn set_full_until(store: &Store, host: &str, until: &BTreeMap<String, i64>) -> Result<()> {
+    let _g = store.lock();
+    let path = store.dir().join(FULL_UNTIL);
+    let mut all: BTreeMap<String, BTreeMap<String, i64>> =
+        read_json(&path).ok().flatten().unwrap_or_default();
+    if until.is_empty() {
+        all.remove(host);
+    } else {
+        all.insert(host.to_string(), until.clone());
+    }
+    write_json(&path, &all)?;
+    Ok(())
 }
 
 /// Apply `mv`; a failure is logged, so the watcher leaves that agent alone for a while
@@ -1295,6 +1443,30 @@ pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
     attempt(m, back, "undo")
 }
 
+/// [`move_back`] of the log's latest move, if it is still `cook`'s in `project`, through the mover
+/// of the Mac that project's swarm runs on.
+pub fn undo_last(
+    b: &KitchenBridge,
+    stop: &crate::stop::Stop,
+    project: &str,
+    cook: &str,
+) -> Result<Outcome> {
+    let last = last_move(b.store())?
+        .filter(|l| l.moved.project == project && l.moved.cook == cook)
+        .ok_or_else(|| failed("that move isn't the latest one any more"))?;
+    let p = b.store().get_project(project)?;
+    if p.is_local() {
+        let live = Live {
+            b,
+            stop,
+            threads: None,
+        };
+        return move_back(&live, &last.moved);
+    }
+    let there = Remote::new(b, stop, &p.kitchen.host, crate::owners::current(b));
+    move_back(&there, &last.moved)
+}
+
 /// Where a move that didn't happen leaves its agent.
 fn stays(m: &Move) -> &'static str {
     if m.at_percent.is_some() {
@@ -1353,6 +1525,24 @@ pub(crate) fn record_ticket_move(
         .or_default()
         .insert(original.into(), route);
     Ok(write_json(&path, &all)?)
+}
+
+/// The tickets that moves have handed to `cook`, including those that reached it by way of others.
+pub(crate) fn tickets_moved_to(
+    store: &Store,
+    project: &str,
+    cook: &str,
+) -> Result<BTreeSet<String>> {
+    let all: TicketRoutes = read_json(&store.dir().join(TICKET_ROUTES))?.unwrap_or_default();
+    let Some(routes) = all.get(project) else {
+        return Ok(BTreeSet::new());
+    };
+    let reaches = |original: &String| {
+        std::iter::successors(routes.get(original), |r| routes.get(&r.ticket))
+            .take(routes.len())
+            .any(|r| r.cook == cook)
+    };
+    Ok(routes.keys().filter(|t| reaches(t)).cloned().collect())
 }
 
 /// Find the agent now responsible for a handed-over ticket, including repeated moves.
@@ -2044,6 +2234,7 @@ pub fn classify(
 /// [`classify`] for this Mac's projects, read now.
 pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
     let store = b.store();
+    let me = crate::owners::current(b);
     let mut agents = Vec::new();
     for p in store
         .load_projects()?
@@ -2055,7 +2246,7 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
             continue;
         };
         crate::hired_on::stamp(store, p, &mut st)?;
-        crate::owners::stamp(store, &p.id, &mut st, || None)?;
+        crate::owners::stamp_mine(store, &p.id, &mut st)?;
         agents.extend(st.agents.into_iter().map(|a| plan_input(&p.id, a)));
     }
     // The spend caps already read: the plan asks nothing of its own.
@@ -2064,7 +2255,7 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
     Ok(classify(
         &agents,
         &saved,
-        crate::owners::current(b).as_ref(),
+        me.as_ref(),
         &held_agents(store, now_secs())?,
         &kept_agents(store)?,
     ))
@@ -2120,11 +2311,20 @@ impl Mover for Live<'_> {
         kept_agents(self.b.store())
     }
 
+    fn full_until(&self) -> Result<BTreeMap<String, i64>> {
+        full_until(self.b.store(), "")
+    }
+
+    fn set_full_until(&self, until: &BTreeMap<String, i64>) -> Result<()> {
+        set_full_until(self.b.store(), "", until)
+    }
+
     /// Agents of this Mac's projects (saved accounts are for agents on this Mac), with the
     /// account each runs on and the owner Yoke recorded for it, and any lead move an earlier Yoke
     /// asked for reconciled from the live status. The lead itself is never moved ([`cooks_of`]).
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
         let store = self.b.store();
+        let me = crate::owners::current(self.b);
         let mut cooks = Vec::new();
         let projects = store.load_projects()?.unwrap_or_default();
         let pending = pending_leads(&move_log(store)?);
@@ -2134,7 +2334,7 @@ impl Mover for Live<'_> {
                 continue;
             };
             crate::hired_on::stamp(store, p, &mut st)?;
-            crate::owners::stamp(store, &p.id, &mut st, || None)?;
+            crate::owners::stamp_mine(store, &p.id, &mut st)?;
             let lead_pending = pending.contains_key(&p.id);
             if lead_pending {
                 observed.insert(
@@ -2166,7 +2366,7 @@ impl Mover for Live<'_> {
         }
         let accts =
             crate::spend::annotate(accounts::list(store, &self.b.cook_usage())?, self.stopped());
-        Ok((cooks, accts, crate::owners::current(self.b)))
+        Ok((cooks, accts, me))
     }
 
     fn apply(&self, m: &Move, _how: &str) -> Result<Applied> {
@@ -2194,9 +2394,9 @@ impl Mover for Live<'_> {
         let k = b.kitchen_of(&p)?;
         let mut status = b.status(&p)?;
         crate::hired_on::stamp(store, &p, &mut status)?;
-        crate::owners::stamp(store, &p.id, &mut status, || None)?;
         let owner = crate::owners::current(b)
             .ok_or_else(|| failed("the current owner couldn't be read"))?;
+        crate::owners::stamp_mine(store, &p.id, &mut status)?;
         let source = status
             .agents
             .iter()
@@ -2238,7 +2438,7 @@ impl Mover for Live<'_> {
         // one login: `pick_at` never picks the source's other name ([`twin`]).
         // A busy agent finishes its turn first, unless that turn could run its account out:
         // replaced mid-turn, its half-done work (tickets sent, a push) could be done twice.
-        replace(b, self.stop, &p, &k, m, source, owner, None)
+        replace(b, self.stop, &p, &k, m, source, owner)
     }
 
     fn log(&self, m: &Move, how: &str) -> Result<()> {
@@ -2315,9 +2515,8 @@ impl Mover for Live<'_> {
 
 /// Replace `source`, the agent `m` moves, with a new agent on `m.to` in the same folder and with
 /// the same role, model and instructions, then hand it the old one's work ([`rehire`]). A busy
-/// agent below [`REPLACE_BUSY_AT`] finishes its turn first. `remote` names the other Mac whose
-/// swarm runs the project, where `m.to` is an account that swarm names itself; `None` is this Mac.
-#[allow(clippy::too_many_arguments)]
+/// agent below [`REPLACE_BUSY_AT`] finishes its turn first. On another Mac's swarm,
+/// `m.to` is an account that swarm names itself.
 fn replace(
     b: &KitchenBridge,
     stop: &crate::stop::Stop,
@@ -2326,7 +2525,6 @@ fn replace(
     m: &Move,
     source: &crate::bridge::AgentState,
     owner: Who,
-    remote: Option<&str>,
 ) -> Result<Applied> {
     let busy = source.state == "busy" || source.active.is_some();
     if busy && source.paused.is_none() && m.at_percent.is_some_and(|p| p < REPLACE_BUSY_AT) {
@@ -2338,10 +2536,12 @@ fn replace(
     let (folder, mut profile) = rehire_profile(&full, &m.cook, &p.folder);
     // An agent on Yoke's own instructions keeps its text; one on a kitchen role has the role's.
     if profile.role.is_none() {
-        profile.instructions = crate::instructions::get(b, p, &m.cook)
-            .ok()
-            .filter(|i| i.own)
-            .map(|i| i.text);
+        let own = crate::instructions::get(b, p, &m.cook);
+        // A dropped connection to another Mac mustn't start the new agent on the default ones.
+        if own.is_err() && !p.is_local() {
+            return Err(failed("its own instructions couldn't be read"));
+        }
+        profile.instructions = own.ok().filter(|i| i.own).map(|i| i.text);
     }
     let hands = LiveHands {
         b,
@@ -2353,7 +2553,6 @@ fn replace(
         to: &m.to,
         owner: Some(owner),
         stop,
-        remote,
     };
     rehire(&hands, m, &before, &pending).map(|name| match name {
         Some(name) => Applied::Moved(Some(name)),
@@ -2410,8 +2609,6 @@ struct LiveHands<'a> {
     to: &'a str,
     owner: Option<Who>,
     stop: &'a crate::stop::Stop,
-    /// The other Mac whose swarm the project runs on, which names `to` itself; `None` is this Mac.
-    remote: Option<&'a str>,
 }
 
 impl Hands for LiveHands<'_> {
@@ -2440,10 +2637,13 @@ impl Hands for LiveHands<'_> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((id.clone(), self.cook.to_string()), name.to_string());
-        if self.remote.is_some() {
-            remote::hire_there(b, self.kitchen, name, &self.folder, self.to, &self.profile)?;
-            crate::owners::hired(store, id, name, self.owner.clone())?;
-            return Ok(None);
+        if !self.project.is_local() {
+            let problem =
+                remote::hire_there(b, self.project, name, &self.folder, self.to, &self.profile)?;
+            if problem.is_none() {
+                crate::owners::hired(store, id, name, self.owner.clone())?;
+            }
+            return Ok(problem);
         }
         match crate::agents::hire_as(b, self.project, name, &self.folder, account, &self.profile)? {
             crate::agents::Hire::Problem { message, .. } => Ok(Some(message)),
@@ -2557,7 +2757,7 @@ impl Hands for LiveHands<'_> {
                 "{HANDOFF_PROBLEM}Ticket {original} was queued to the new agent, but Yoke couldn't save its new Chat reference. Check the new agent's queue before sending any remaining tickets."
             ))
             };
-            let ticket = sent.ticket_id().ok_or_else(&unlinked)?;
+            let ticket = sent.ticket_id().ok_or_else(unlinked)?;
             record_ticket_move(
                 self.b.store(),
                 &self.project.id,
@@ -2807,7 +3007,6 @@ mod tests {
             acct("claude-default", "Main", Some(100.0)),
             acct("w", "Work", Some(60.0)),
             acct("s", "Spare", Some(10.0)),
-            acct("u", "Unread", None),
         ];
         let m = pick(
             &[cook("eng", None, Some(SPEND), Some(me()))],
@@ -3190,9 +3389,14 @@ mod tests {
         kept: BTreeSet<(String, String)>,
         /// Why its two agents are paused.
         reason: &'static str,
+        /// Its own by default, so tests running at once don't share waits.
+        watcher: String,
     }
 
     impl Mover for Fake {
+        fn watcher(&self) -> String {
+            self.watcher.clone()
+        }
         fn move_paused(&self) -> bool {
             self.move_paused
         }
@@ -3272,6 +3476,14 @@ mod tests {
             move_paused: true,
             kept: BTreeSet::new(),
             reason: SPEND,
+            watcher: {
+                static NEXT: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(0);
+                format!(
+                    "fake-{}",
+                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                )
+            },
         }
     }
 
@@ -3341,7 +3553,6 @@ mod tests {
         }
         // Once the limit it waited for has reset, kitchen still holds the pause: the watcher
         // resumes it on its own account rather than moving it, once a wait.
-        WAITED.lock().unwrap().clear();
         let later = NOW + RESETS_SOON;
         let waits = |f: &mut Fake| {
             resets(f, &[(100.0, later)]);
@@ -3364,6 +3575,21 @@ mod tests {
             Outcome::Moved { .. }
         ));
         assert_eq!(*f.released.borrow(), ["eng", "qa"]);
+        // Each tick runs a pass for this Mac and one for each other Mac. Another Mac's pass, whose
+        // agents aren't paused on a limit, leaves this Mac's waits alone.
+        let mut here = Fake {
+            watcher: String::new(),
+            ..paused_on(WINDOW)
+        };
+        waits(&mut here);
+        let studio = Fake {
+            watcher: "studio".into(),
+            ..paused_on("stopped by the person")
+        };
+        assert_eq!(move_next(&studio, NOW, "auto").unwrap(), Outcome::Nothing);
+        assert_eq!(move_next(&here, later, "auto").unwrap(), released("eng"));
+        assert_eq!(move_next(&here, later, "auto").unwrap(), released("qa"));
+        assert!(here.applied.borrow().is_empty());
         // A release that fails, or its own account signed out: the next pass moves it.
         for signed_out in [false, true] {
             let mut f = Fake {
@@ -3559,14 +3785,6 @@ mod tests {
         let r = run("status2", false);
         assert!(sent(&r).is_empty());
         assert!(r.out.unwrap().unwrap().contains("check its queue"));
-    }
-
-    #[test]
-    fn agents_md_names_the_wait_the_watcher_keeps() {
-        // Settings' copy is checked in src/settingsLimitWait.test.ts: embedding it here would
-        // make every Settings change run the macOS legs.
-        let wait = format!("resets within {} minutes", RESETS_SOON / 60);
-        assert!(include_str!("../../AGENTS.md").contains(&wait), "{wait}");
     }
 
     #[test]
@@ -4605,7 +4823,6 @@ mod tests {
                 to: "work",
                 owner: None,
                 stop: &stop,
-                remote: None,
             };
             assert_eq!(hands.checked_in("eng-moved").unwrap(), ready, "{state}");
         }
@@ -5238,6 +5455,77 @@ mod tests {
         assert!(tickets[1].ends_with("Then the logout"));
     }
 
+    #[test]
+    fn an_agent_recorded_under_your_earlier_account_id_is_read_planned_and_moved_as_yours() {
+        use crate::bridge::tests::Rig;
+        let rig = Rig::with_status(
+            r#"{"agents":[{"name":"eng","role":"eng","state":"busy","active":"t1"},{"name":"qa","role":"eng","state":"busy"}]}"#,
+        );
+        let store = rig.bridge.store();
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef").id;
+        let me = crate::owners::tests::sign_in_again(store, &project, "eng", "qa");
+        crate::hired_on::hired(store, &project, "eng", Some("work")).unwrap();
+        let stop = crate::stop::Stop::load(store.dir());
+        let live = Live {
+            b: &rig.bridge,
+            stop: &stop,
+            threads: None,
+        };
+        let (cooks, _, who) = live.read().unwrap();
+        assert_eq!(who.as_ref(), Some(&me));
+        let mine = |name: &str| {
+            let c = cooks.iter().find(|c| c.name == name).unwrap();
+            same_person(c.owner.as_ref().unwrap(), &me)
+        };
+        assert!(mine("eng") && !mine("qa"));
+        let plan = move_plan(&rig.bridge).unwrap();
+        let not_yours = |name: &str| {
+            let p = plan.iter().find(|p| p.cook == name).unwrap();
+            p.how == PlanHow::NotYours
+        };
+        assert!(!not_yours("eng") && not_yours("qa"));
+        let mv = |cook: &str, from: &str| Move {
+            project: project.clone(),
+            cook: cook.into(),
+            from: from.into(),
+            from_label: "Work".into(),
+            to: "claude-default".into(),
+            to_label: "This Mac".into(),
+            active: None,
+            renamed: None,
+            at_percent: Some(90),
+        };
+        // Past the owner check: busy below 98%, it finishes its turn before it is replaced.
+        let waits = live.apply(&mv("eng", "work"), "auto");
+        assert!(matches!(waits.unwrap(), Applied::Waits));
+        // Qa's owner only goes by the person's name: it stays while they haven't said whether it is
+        // theirs and after a no, and is theirs to move after a yes.
+        let qa_moves = || {
+            let plan = move_plan(&rig.bridge).unwrap();
+            let planned = plan
+                .iter()
+                .any(|p| p.cook == "qa" && p.how != PlanHow::NotYours);
+            let (cooks, _, _) = live.read().unwrap();
+            let qa = cooks.iter().find(|c| c.name == "qa").unwrap();
+            let read = same_person(qa.owner.as_ref().unwrap(), &me);
+            let owner_refused = live
+                .apply(&mv("qa", "work"), "auto")
+                .is_err_and(|e| e.to_string().contains("owner or runtime changed"));
+            assert_eq!((planned, read), (!owner_refused, !owner_refused));
+            read
+        };
+        assert!(!qa_moves());
+        let answer = |yours| {
+            crate::owners::claim(store, "user_now", "user_other", yours).unwrap();
+        };
+        answer(Some(false));
+        assert!(!qa_moves());
+        answer(None);
+        assert!(!qa_moves());
+        answer(Some(true));
+        assert!(qa_moves());
+    }
+
     /// The log names agents, and a name is used again: once a replacement took over, a new agent
     /// under the old name starts free.
     #[test]
@@ -5282,6 +5570,7 @@ mod tests {
         let mut f = fake(false, false);
         f.held = held();
         f.expired.insert("w".into());
+        f.accts[1].view.meter = None;
         f.accts.push(acct("s", "Spare", None));
         let out = move_next(&f, NOW, "auto").unwrap();
         assert!(matches!(out, Outcome::Moved { moved } if moved.to == "s"));
@@ -5686,5 +5975,319 @@ mod tests {
         assert_eq!(v["to_label"], "Work");
         assert_eq!(v["undo"], "move eng back to Main");
         assert!(handoff_text(&m).contains("Its open ticket was t1"));
+    }
+
+    #[test]
+    fn an_unread_login_counts_as_empty_and_agents_spread_over_the_logins_once_each() {
+        let mut dup = acct("dup", "Copy", None);
+        dup.view.duplicate_of = Some("Full".into());
+        let mut accts = vec![
+            acct("claude-default", "Main", Some(100.0)),
+            acct("a", "Read", Some(5.0)),
+            acct("f", "Full", Some(95.0)),
+            // The same login as Full, under a second name: no room of its own.
+            dup,
+            // Unread, but an agent already went there.
+            acct("c", "Taken", None),
+            acct("b", "Unused", None),
+        ];
+        let cooks = vec![
+            cook("eng", None, Some(WINDOW), Some(me())),
+            cook("qa", Some("c"), None, Some(me())),
+        ];
+        let to = |accts: &[Listed]| pick(&cooks, accts, Some(&me()), NOW).map(|m| m.to);
+        assert_eq!(to(&accts).as_deref(), Some("b"));
+        accts.retain(|a| a.view.account.id != "b");
+        assert_eq!(to(&accts).as_deref(), Some("c"));
+        accts.retain(|a| a.view.account.id != "c");
+        assert_eq!(to(&accts).as_deref(), Some("a"));
+        // With Full signed out, its copy is the one login of the two that answers.
+        accts.retain(|a| a.view.account.id != "a");
+        assert_eq!(to(&accts), None);
+        accts[1].view.logged_in = false;
+        assert_eq!(to(&accts).as_deref(), Some("dup"));
+    }
+
+    /// Logins as they behave: an agent on one reads its true use, and is paused on its limit when
+    /// that is full; a login no agent is on reads nothing. `truth` is each login's (used, reset).
+    struct Logins {
+        truth: RefCell<BTreeMap<String, (f64, i64)>>,
+        on: RefCell<Vec<(String, String)>>,
+        kept: BTreeSet<(String, String)>,
+        full: RefCell<BTreeMap<String, i64>>,
+        moves: RefCell<Vec<String>>,
+    }
+
+    impl Logins {
+        fn new(truth: &[(&str, f64, i64)], on: &[(&str, &str)]) -> Logins {
+            Logins {
+                truth: RefCell::new(
+                    truth
+                        .iter()
+                        .map(|(id, u, r)| (id.to_string(), (*u, *r)))
+                        .collect(),
+                ),
+                on: RefCell::new(
+                    on.iter()
+                        .map(|(c, a)| (c.to_string(), a.to_string()))
+                        .collect(),
+                ),
+                kept: BTreeSet::new(),
+                full: RefCell::default(),
+                moves: RefCell::default(),
+            }
+        }
+    }
+
+    impl Mover for Logins {
+        fn stopped(&self) -> bool {
+            false
+        }
+        fn kept(&self) -> Result<BTreeSet<(String, String)>> {
+            Ok(self.kept.clone())
+        }
+        fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
+            let truth = self.truth.borrow();
+            let on = self.on.borrow();
+            let cooks = on
+                .iter()
+                .map(|(c, id)| {
+                    let paused = (truth[id].0 >= 100.0).then_some(WINDOW);
+                    let account = (id != "claude-default").then_some(id.as_str());
+                    cook(c, account, paused, Some(me()))
+                })
+                .collect();
+            let accts = truth
+                .iter()
+                .map(|(id, (used, resets))| {
+                    let mut a = acct(id, id, None);
+                    if on.iter().any(|(_, a)| a == id) {
+                        a.view.meter = Some(Meter {
+                            windows: vec![Window {
+                                name: "7d".into(),
+                                used_percent: *used,
+                                resets_at: *resets,
+                            }],
+                            plan: None,
+                            as_of: NOW,
+                            source: "kitchen",
+                        });
+                    }
+                    a
+                })
+                .collect();
+            Ok((cooks, accts, Some(me())))
+        }
+        fn full_until(&self) -> Result<BTreeMap<String, i64>> {
+            Ok(self.full.borrow().clone())
+        }
+        fn set_full_until(&self, until: &BTreeMap<String, i64>) -> Result<()> {
+            *self.full.borrow_mut() = until.clone();
+            Ok(())
+        }
+        fn apply(&self, m: &Move, _: &str) -> Result<Applied> {
+            for (c, id) in self.on.borrow_mut().iter_mut() {
+                if *c == m.cook {
+                    *id = m.to.clone();
+                }
+            }
+            self.moves
+                .borrow_mut()
+                .push(format!("{} {}->{}", m.cook, m.from, m.to));
+            Ok(Applied::Moved(None))
+        }
+        fn log(&self, _: &Move, _: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_login_that_refuses_an_agent_on_its_limit_takes_none_until_that_limit_resets() {
+        let (day, week) = (NOW + 86_400, NOW + 2 * 86_400);
+        // This Mac's login names a new account, but still runs on the old one, whose week is used up.
+        let l = Logins::new(
+            &[
+                ("claude-default", 100.0, week),
+                ("w", 100.0, day),
+                ("s", 30.0, week),
+            ],
+            &[("eng", "w"), ("qa", "s")],
+        );
+        for _ in 0..6 {
+            move_next(&l, NOW, "auto").unwrap();
+        }
+        assert_eq!(
+            *l.moves.borrow(),
+            vec!["eng w->claude-default", "eng claude-default->s"],
+            "each full login is tried once, then left until it resets"
+        );
+        assert_eq!(
+            *l.full.borrow(),
+            BTreeMap::from([("claude-default".to_string(), week), ("w".to_string(), day)])
+        );
+
+        // Past Work's reset, Spare fills: eng goes back to Work, not to this Mac's login.
+        let later = day + 60;
+        l.truth
+            .borrow_mut()
+            .insert("w".into(), (0.0, later + 86_400));
+        l.truth.borrow_mut().insert("s".into(), (100.0, week));
+        move_next(&l, later, "auto").unwrap();
+        assert_eq!(l.moves.borrow().last().unwrap(), "eng s->w");
+        assert_eq!(l.full.borrow().get("w"), None);
+    }
+
+    #[test]
+    fn a_kept_agent_and_the_persons_off_still_win_over_an_unread_login() {
+        let mut l = Logins::new(
+            &[
+                ("claude-default", 100.0, NOW + 86_400),
+                ("b", 0.0, NOW + 86_400),
+            ],
+            &[("eng", "claude-default")],
+        );
+        l.kept = BTreeSet::from([("p".to_string(), "eng".to_string())]);
+        move_next(&l, NOW, "auto").unwrap();
+        move_next(&l, NOW, "button").unwrap();
+        assert!(l.moves.borrow().is_empty());
+
+        struct Off(Logins);
+        impl Mover for Off {
+            fn stopped(&self) -> bool {
+                false
+            }
+            fn move_paused(&self) -> bool {
+                false
+            }
+            fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
+                self.0.read()
+            }
+            fn apply(&self, m: &Move, how: &str) -> Result<Applied> {
+                self.0.apply(m, how)
+            }
+            fn log(&self, m: &Move, how: &str) -> Result<()> {
+                self.0.log(m, how)
+            }
+        }
+        l.kept.clear();
+        let off = Off(l);
+        move_next(&off, NOW, "auto").unwrap();
+        assert!(off.0.moves.borrow().is_empty());
+    }
+
+    #[test]
+    fn each_macs_full_logins_are_kept_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        set_full_until(&store, "", &BTreeMap::from([("a".to_string(), 5)])).unwrap();
+        set_full_until(&store, "mini", &BTreeMap::from([("a".to_string(), 9)])).unwrap();
+        assert_eq!(full_until(&store, "").unwrap()["a"], 5);
+        assert_eq!(full_until(&store, "mini").unwrap()["a"], 9);
+        set_full_until(&store, "", &BTreeMap::new()).unwrap();
+        assert!(full_until(&store, "").unwrap().is_empty());
+        assert_eq!(full_until(&store, "mini").unwrap()["a"], 9);
+
+        // A damaged record can't be read, and the next write replaces it.
+        std::fs::write(dir.path().join(FULL_UNTIL), "{not json").unwrap();
+        assert!(full_until(&store, "").is_err());
+        set_full_until(&store, "", &BTreeMap::from([("a".to_string(), 7)])).unwrap();
+        assert_eq!(full_until(&store, "").unwrap()["a"], 7);
+    }
+
+    #[test]
+    fn a_full_login_stays_full_under_its_other_name() {
+        let l = Logins::new(&[], &[]);
+        l.set_full_until(&BTreeMap::from([("claude-default".to_string(), NOW + 600)]))
+            .unwrap();
+        let mut mac = acct("claude-default", "This Mac's Claude login", None);
+        mac.view.same_login_as = Some("Personal".into());
+        let mut personal = acct("p", "Personal", None);
+        personal.view.mac_login = true;
+        let mut accts = vec![mac, personal, acct("w", "Work", Some(100.0))];
+        let cooks = [cook("eng", Some("w"), Some(WINDOW), Some(me()))];
+        remember_limits(&l, &cooks, &mut accts, NOW);
+        assert_eq!(pick(&cooks, &accts, Some(&me()), NOW), None);
+    }
+
+    #[test]
+    fn a_bad_record_of_full_logins_doesnt_stop_a_move() {
+        struct Broken(Logins);
+        impl Mover for Broken {
+            fn stopped(&self) -> bool {
+                false
+            }
+            fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
+                self.0.read()
+            }
+            fn full_until(&self) -> Result<BTreeMap<String, i64>> {
+                Err(failed("limit-full-until.json isn't JSON"))
+            }
+            fn set_full_until(&self, _: &BTreeMap<String, i64>) -> Result<()> {
+                Err(failed("the disk is full"))
+            }
+            fn apply(&self, m: &Move, how: &str) -> Result<Applied> {
+                self.0.apply(m, how)
+            }
+            fn log(&self, m: &Move, how: &str) -> Result<()> {
+                self.0.log(m, how)
+            }
+        }
+        let l = Broken(Logins::new(
+            &[("w", 100.0, NOW + 86_400), ("s", 10.0, NOW + 86_400)],
+            &[("eng", "w")],
+        ));
+        move_next(&l, NOW, "auto").unwrap();
+        assert_eq!(*l.0.moves.borrow(), vec!["eng w->s"]);
+    }
+
+    #[test]
+    fn an_agent_working_on_a_login_its_old_account_filled_keeps_working() {
+        struct Switching(Logins);
+        impl Mover for Switching {
+            fn stopped(&self) -> bool {
+                false
+            }
+            fn switch_at(&self) -> Option<f64> {
+                Some(90.0)
+            }
+            fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
+                self.0.read()
+            }
+            fn full_until(&self) -> Result<BTreeMap<String, i64>> {
+                self.0.full_until()
+            }
+            fn set_full_until(&self, until: &BTreeMap<String, i64>) -> Result<()> {
+                self.0.set_full_until(until)
+            }
+            fn apply(&self, m: &Move, how: &str) -> Result<Applied> {
+                self.0.apply(m, how)
+            }
+            fn log(&self, m: &Move, how: &str) -> Result<()> {
+                self.0.log(m, how)
+            }
+        }
+        let week = NOW + 7 * 86_400;
+        // This Mac's login refused an agent on its old account's week, then the person signed it
+        // in to another account, where eng now works at 9%.
+        let l = Switching(Logins::new(
+            &[
+                ("claude-default", 9.0, week),
+                ("w", 100.0, week),
+                ("s", 40.0, week),
+            ],
+            &[("eng", "claude-default"), ("qa", "w"), ("ops", "s")],
+        ));
+        l.set_full_until(&BTreeMap::from([("claude-default".to_string(), week)]))
+            .unwrap();
+        for _ in 0..4 {
+            move_next(&l, NOW, "auto").unwrap();
+        }
+        // Eng keeps working; qa, paused on Work, goes to Spare, not to the remembered login.
+        assert_eq!(*l.0.moves.borrow(), vec!["qa w->s"]);
+
+        // With Spare full too, the remembered login still takes nobody.
+        l.0.truth.borrow_mut().insert("s".into(), (100.0, week));
+        move_next(&l, NOW, "auto").unwrap();
+        assert_eq!(*l.0.moves.borrow(), vec!["qa w->s"]);
     }
 }

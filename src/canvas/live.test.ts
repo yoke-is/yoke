@@ -50,24 +50,24 @@ describe("a guest's live canvas tab", () => {
       return els;
     };
     try {
-      guestViewer(true);
+      guestViewer("room", true);
       const viewing = guestPanel("room", call, "yoke-7", "c1");
       expect(viewing.link.viewOnly).toBe(true);
       await viewing.initial();
       viewing.link.edit([box], {});
       expect(scene(viewing)).toEqual([]);
-      guestViewer(false);
+      guestViewer("room", false);
       const editing = guestPanel("room", call, "yoke-8", "c1");
       expect(editing.link.viewOnly).toBe(false);
       await editing.initial();
       const box2: El = { ...box, id: "box2" };
       editing.link.edit([box2], {});
       expect(scene(editing)).toEqual([box2]);
-      guestViewer(true);
+      guestViewer("room", true);
       editing.link.edit([box], {});
       expect(scene(editing)).toEqual([box2]);
     } finally {
-      guestViewer(false);
+      guestViewer("room", false);
     }
   });
 
@@ -92,10 +92,10 @@ describe("a guest's live canvas tab", () => {
       if (cmd === "guest_canvas_send") asked.push(...a.parts!.filter((p) => p.op === "sync1"));
       return null;
     }) as never;
-    live.guestHostOnline(false);
+    live.guestHostOnline("room", false);
     await live.guestPanel("room", call, "yoke-2", "c1").initial();
     expect(asked).toHaveLength(1);
-    live.guestHostOnline(true);
+    live.guestHostOnline("room", true);
     expect(asked).toHaveLength(2);
   });
 
@@ -253,6 +253,31 @@ describe("a guest's live canvas tab", () => {
     expect(pictures[0].png).toBe(saved[0]);
     expect(pictures[0].of).toBe(await sha256(saved[0]));
   }, 15_000);
+
+  it("on the host, a save of a canvas the room changed that fails puts its raw text in the app's log", async () => {
+    vi.resetModules();
+    const live = await import("./live");
+    const logged: string[] = [];
+    const told: string[] = [];
+    const incoming: Incoming[] = [];
+    const call = async (cmd: string, a: { line?: string } = {}) => {
+      if (cmd === "bead_show") return added;
+      if (cmd === "room_canvas_take") return { parts: incoming.splice(0), cursors: [] };
+      if (cmd === "canvas_save") throw { kind: "io", message: "No space left on device (os error 28)" };
+      if (cmd === "log_ui") logged.push(a.line!);
+      return null;
+    };
+    live.hostPanel("p3", call as never, "yoke-1", "c1").problems((m) => told.push(m));
+    const guest = new CanvasRoom({ send: async (parts) => void incoming.push(...parts.map((p) => ({ ...p, from: "m1" }))) }, "guest");
+    const c = await guest.open("yoke-1/c1");
+    c.edit([{ id: "x", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 1, height: 1 }], {});
+    await vi.waitFor(() => expect(incoming.some((p) => p.op === "update")).toBe(true));
+    await live.hostTake("p3", call as never);
+    // Still reported as failed, so the person is told and the save is tried again.
+    await vi.waitFor(() => expect(told).toEqual(["Couldn't save a canvas of yoke-1: something went wrong. Try again, and use Report a problem if it keeps happening."]), { timeout: 3000 });
+    expect(logged).toEqual(["the window left out: io: No space left on device (os error 28)"]);
+    live.hostClosed("p3");
+  }, 15_000);
 });
 
 describe("a guest's Send to agents, on the host", () => {
@@ -299,7 +324,7 @@ describe("a guest's Send to agents, on the host", () => {
       id: "p8",
       member: "m1",
       ask: "a1",
-      error: "the host's Yoke couldn't send it: there's nothing on the canvas to send",
+      error: "the owner's Yoke couldn't send it: there's nothing on the canvas to send",
     });
   });
 });

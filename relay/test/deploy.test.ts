@@ -2,10 +2,12 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
+import { pacificDayEnd } from "../src/visitorDay";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS, RENEW_RETRY_MS } from "../src/deployMeter";
 import { UNITS_PER_CREDIT } from "../src/credits";
 import { previewName } from "../../hosting/src/dispatcher";
 import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, MAX_RETAINED_UPLOADS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, takeDownAll, typeOf, upload } from "../src/deploy";
+import { signedUp } from "./signedUp";
 
 const API = "https://cf.test/client/v4";
 const ACCOUNT = "acct123";
@@ -46,6 +48,7 @@ beforeEach(async () => {
     CLOUDFLARE_API_URL: API,
     ROOMS_RL: { limit: async ({ key }: { key: string }) => { limited.push(key); return { success: allow }; } },
   } as Env;
+  await signedUp(subject);
   bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject(subject).setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
@@ -149,6 +152,7 @@ describe("access routes", () => {
     expect(await (await call("GET", "legacy/access")).json()).toEqual({ access: null });
     settings.DEPLOY_ACCESS_SERVICE = undefined;
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     expect((await call("POST", "missing-config", site())).status).toBe(503);
     expect((await account.account()).balance_units).toBe(before);
@@ -214,6 +218,7 @@ describe("namespace hosting", () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "yoke-user-staging";
     settings.DEPLOY_CONTENT_DOMAIN = "yoke-site.com";
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     expect((await call("POST", "flat-stage", site())).status).toBe(503);
     expect((await account.account()).balance_units).toBe(before); expect(calls).toHaveLength(0);
@@ -329,6 +334,7 @@ describe("namespace hosting", () => {
     }
     expect(await meter.namespaceScripts()).toHaveLength(MAX_RETAINED_UPLOADS + 1);
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     calls = [];
     const refused = await call("POST", "outage", site());
@@ -422,6 +428,7 @@ describe("namespace hosting", () => {
     settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
     settings.DEPLOY_HOSTING_CHECK_KEY = undefined;
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     expect((await call("POST", "no-key", site())).status).toBe(503);
     expect((await account.account()).balance_units).toBe(before);
@@ -522,6 +529,16 @@ describe("namespace hosting", () => {
     expect(await workers()).toBe(false);
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
     expect(await workers()).toBe(false);
+    // Hosting half set up: the deploy route takes no Worker project either, before reading it.
+    const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
+    const before = (await account.account()).balance_units;
+    const seen = calls.length;
+    const half = await call("POST", "w-half", { files: [], worker: workerCode({ assets: {} }) });
+    expect(half.status).toBe(503);
+    expect(await half.json()).toEqual({ error: "hosting_not_configured" });
+    expect(calls).toHaveLength(seen);
+    expect((await account.account()).balance_units).toBe(before);
     settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
     expect(await workers()).toBe(true);
     // The deploy route takes a Worker project exactly when the status says so.
@@ -533,6 +550,7 @@ describe("namespace hosting", () => {
 
   it("refuses a Worker project where previews aren't isolated in a namespace, before charging", async () => {
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     const response = await call("POST", "legacy-worker", { files: [], worker: workerCode({ assets: {} }) });
     expect(response.status).toBe(409);
@@ -545,6 +563,7 @@ describe("namespace hosting", () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
     settings.DEPLOY_CONTENT_DOMAIN = "users.yoke.is";
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    await account.open(true);
     const before = (await account.account()).balance_units;
     expect((await call("POST", "bad-domain", site())).status).toBe(503);
     expect(calls).toHaveLength(0);
@@ -1048,6 +1067,7 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
 
   it("shows the price before the first deploy, charges it once per period, and says until when", async () => {
     expect(await status("p")).toEqual({ state: "none", paid_until: null, price_credits: DEPLOY_CREDITS_PER_MONTH, workers: false });
+    await ledger().open(true);
     const before = await balance();
     expect((await call("POST", "p", site())).status).toBe(200);
     const name = await scriptName(subject, "p");
@@ -1101,6 +1121,7 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
       expect(await (await list()).json()).toEqual({ previews: [] });
       for (const id of [own, docs]) expect((await call("POST", id, site())).status).toBe(200);
       // Someone else's preview of the same project id is theirs alone.
+      await signedUp("user_other");
       const other = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
         .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
         .setSubject("user_other").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
@@ -1156,6 +1177,28 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
     const renewed = await status("p");
     expect(renewed.state).toBe("live");
     expect(renewed.paid_until! - Date.now()).toBeGreaterThan(DEPLOY_PERIOD_MS - 60_000);
+  });
+
+  it("deletes the visitor secret at the day's end after a renewal, and at once when paused or no longer live", async () => {
+    const secret = async () => runInDurableObject(await meter("p"), (_o, state) => state.storage.get("visitor_day"));
+    const visit = async () => { expect((await (await meter("p")).resolveAccess("", true)).visitors).toBeDefined(); expect(await secret()).toBeDefined(); };
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(await (await meter("p")).setAccess(subject, "public")).toBe(true);
+    await visit(); await expire("p");
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("live");
+    expect(await alarmAt("p")).toBe(pacificDayEnd(Date.now()));
+    await visit(); await drain(); await expire("p");
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("paused");
+    expect(await secret()).toBeUndefined();
+    await topUp();
+    expect((await call("POST", "p", site())).status).toBe(200);
+    await visit(); await expire("p");
+    await runInDurableObject(ledger(), (_o, state) => state.storage.put("deploys_live", []));
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("down");
+    expect(await secret()).toBeUndefined();
   });
 
   it("puts up the paused page at zero credits, and a paid redeploy brings the site back", async () => {
@@ -1214,6 +1257,7 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
 
   it("says the ledger couldn't be reached when the charge can't be made, and uploads nothing", async () => {
     // A receipt already holding this period's id with other facts makes the ledger refuse the charge.
+    await ledger().open(true);
     await ledger().debit({ operation: `deploy:${await scriptName(subject, "p")}:1`, amount_units: 1, feature: "deploy_pack" });
     vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await call("POST", "p", site());

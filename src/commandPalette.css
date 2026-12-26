@@ -1,5 +1,5 @@
-.command-scrim { position: fixed; inset: 0; z-index: 100; background: #15140f38; display: flex; justify-content: center; align-items: flex-start; padding: min(14vh, 120px) 20px 20px; }
-.command-palette { width: 600px; max-width: 100%; max-height: 76vh; display: flex; flex-direction: column; background: var(--white); color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; box-shadow: 0 16px 48px #15140f26; overflow: hidden; }
+.command-scrim { position: fixed; inset: 0; z-index: 100; background: rgb(var(--shade) / 0.22); display: flex; justify-content: center; align-items: flex-start; padding: min(14vh, 120px) 20px 20px; }
+.command-palette { width: 600px; max-width: 100%; max-height: 76vh; display: flex; flex-direction: column; background: var(--white); color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; box-shadow: 0 16px 48px rgb(var(--shade) / 0.15); overflow: hidden; }
 .command-search { display: flex; align-items: center; gap: 12px; padding: 16px; border-bottom: 1px solid var(--rule); }
 .command-search input { flex: 1; min-width: 0; border: 0; border-radius: 4px; padding: 2px; box-shadow: none; font: 16px var(--text); outline-offset: 3px; }
 .command-palette kbd, .command-launch kbd { flex: none; border: 1px solid var(--rule); border-radius: 4px; padding: 2px 5px; font-size: 11px; color: var(--muted); }
@@ -20,3 +20,7 @@
 .side .command-launch:hover, .side .command-launch:focus-visible { background: var(--side-hover); color: var(--ink); }
 .side .command-launch kbd { padding: 0 4px; }
 @media (max-height: 600px) { .command-scrim { padding-top: 20px; } .command-palette { max-height: calc(100vh - 40px); } }
+/* At the top of the window: beside the sidebar's magnifier while that is on screen (place() in commandPalette.ts). */
+.command-scrim:not(.beside) { padding-top: 12px; }
+.command-scrim.beside { justify-content: flex-start; padding: var(--at-top) 12px 12px var(--at-left); }
+.command-scrim.beside .command-search { padding-block: 9px; }

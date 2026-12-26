@@ -53,7 +53,7 @@ pub fn start(bridge: Bridge, stop: Arc<stop::Stop>) {
                 // keep the identity steady across a legacy meter read and its DELETE.
                 let account = site_deploy::DeployAccount::default();
                 let token = account.token();
-                let user = auth::sub_claim(&token().ok()?)?;
+                let user = auth::sub_claim(&token(relay).ok()?)?;
                 let active =
                     || !stopped() && auth::local_user() == auth::LocalUser::Known(user.clone());
                 if !active() {
@@ -73,7 +73,7 @@ pub fn start(bridge: Bridge, stop: Arc<stop::Stop>) {
                         .is_some_and(|pack| pack.state != "none")
                 {
                     return Some(Outcome::Refused {
-                        reason: "Couldn't verify the relay that published this older preview."
+                        reason: "Couldn't verify the server that published this older preview."
                             .into(),
                     });
                 }

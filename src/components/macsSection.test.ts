@@ -133,6 +133,7 @@ it("shows each Mac's pairing with its one control, and a paired Mac with no proj
   expect(rowsShown[1].querySelector(".mac-pairing")!.textContent).toBe("Couldn't start Yoke's node: imac.local didn't answer over SSH");
   expect(rowsShown[1].querySelector("button.mac-pair")).not.toBeNull();
   expect(rowsShown[2].querySelector(".mac-pairing")!.textContent).toBe("Agents stay connected");
+  expect(rowsShown[2].querySelector("button.mac-unpair")!.classList.contains("danger")).toBe(true);
   rowsShown[2].querySelector<HTMLButtonElement>("button.mac-unpair")!.click();
   await settle();
   expect(call).toHaveBeenCalledWith("machine_unpair", { host: "old.local" });
@@ -240,7 +241,10 @@ it("Forget this Mac asks first, then forgets only the Mac records on that Mac, n
   row("mini.local").querySelector<HTMLButtonElement>("button.mac-forget")!.click();
   await settle();
   expect(forget).not.toHaveBeenCalled();
-  expect(row("mini.local").querySelector(".mac-forget-ask")!.textContent).toContain("Its agents keep running there.");
+  const asked = row("mini.local").querySelector(".mac-forget-ask")!.textContent;
+  expect(asked).toContain("deletes the Library and past sketches kept here for it.");
+  expect(asked).toContain("Links you shared from it stop working.");
+  expect(asked).toContain("Its agents keep running there.");
   row("mini.local").querySelector<HTMLButtonElement>("button.mac-forget-keep")!.click();
   await settle();
   expect([row("mini.local").querySelector(".mac-forget-ask"), forget.mock.calls.length]).toEqual([null, 0]);
