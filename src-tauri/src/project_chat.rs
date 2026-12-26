@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::channels;
+use crate::chat::deleted::{answer_line, edited_post, edited_reply, QUOTE_END, QUOTE_START};
 use crate::chat::{Author, Event, Role, Threads};
 use crate::project_tasks::{self, Refusal, Server};
 use crate::store::{read_json, write_json, Project};
@@ -269,6 +270,9 @@ impl<'a> Outgoing<'a> {
                     ..
                 } if to == project && author.role == Role::Host => {
                     said.insert(id.as_str());
+                    if i >= start {
+                        ours.push(vec![(i, id.as_str())]);
+                    }
                 }
                 _ => {}
             }
@@ -366,7 +370,9 @@ impl<'a> Outgoing<'a> {
                     json!({ "text": shared(text), "agent": self.concierge }),
                 ))
             }
-            Event::Steered { id, text, cook, .. } if self.said.contains(id.as_str()) => {
+            Event::Steered { id, text, cook, .. }
+                if self.said.contains(id.as_str()) && !self.deleted.contains(id.as_str()) =>
+            {
                 let text = format!("@{cook} {}", shared(text));
                 Some((id.clone(), json!({ "text": text })))
             }
@@ -423,9 +429,9 @@ impl<'a> Outgoing<'a> {
     /// The id `e` goes to the server under, when it is a reviewer's edit.
     fn edit(&self, e: &Event) -> Option<String> {
         match e {
-            Event::Posted { id, text, .. } => (self.said.contains(id.as_str())
-                && corrected_post(text).is_some())
-            .then(|| id.clone()),
+            Event::Posted { id, text, .. } => {
+                (self.said.contains(id.as_str()) && edited_post(text).is_some()).then(|| id.clone())
+            }
             Event::Reply {
                 id,
                 file,
@@ -433,7 +439,7 @@ impl<'a> Outgoing<'a> {
                 text,
                 is_final: true,
                 ..
-            } => (!file.starts_with(FILE) && corrected_reply(text).is_some())
+            } => (!file.starts_with(FILE) && edited_reply(text).is_some())
                 .then(|| reply_id(self.secret, id, file, *seq)),
             _ => None,
         }
@@ -1134,6 +1140,7 @@ fn read_new(
                     names,
                     &place.asked_of,
                     &with,
+                    &place.secret,
                     &events,
                     &new,
                 )
@@ -1230,42 +1237,22 @@ fn deleted_here(
         .collect()
 }
 
-/// What a deleted answer's line names it by: it has no id of its own, so the message it answers and
-/// its file, which `deletedAnswer` in `src/thread.ts` reads too.
-fn answer_line(message: &str, file: &str) -> String {
-    format!("{message}/{file}")
-}
-
 /// Whether the reply to `message` in `file` was deleted on the server: `deleted` holds the ids the
 /// thread's delete lines name.
 pub(crate) fn deleted_answer(message: &str, file: &str, deleted: &HashSet<&str>) -> bool {
     deleted.contains(answer_line(message, file).as_str())
 }
 
-/// The file of the reply that `text`, a reviewer's edit of it, corrects.
-fn corrected_reply(text: &str) -> Option<&str> {
-    let (_, of) = (text.strip_suffix(" -->"))?.rsplit_once("\n\n<!-- yoke:reviews ")?;
-    Some(of)
-}
-
-/// The id of the posted message that `text`, a reviewer's edit of it, corrects.
-fn corrected_post(text: &str) -> Option<&str> {
-    let (_, of) = text
-        .strip_suffix('.')?
-        .rsplit_once("\n\nReply check for msg-")?;
-    Some(of)
-}
-
 /// Whether the chat no longer shows the reply to `message` in `file`, which says `text`: it was
 /// deleted, or is a reviewer's edit of one that was.
 pub(crate) fn reply_gone(message: &str, file: &str, text: &str, deleted: &HashSet<&str>) -> bool {
     deleted_answer(message, file, deleted)
-        || corrected_reply(text).is_some_and(|of| deleted_answer(message, of, deleted))
+        || edited_reply(text).is_some_and(|of| deleted_answer(message, of, deleted))
 }
 
 /// Whether the chat no longer shows posted message `id`, which says `text`, as [`reply_gone`].
 pub(crate) fn post_gone(id: &str, text: &str, deleted: &HashSet<&str>) -> bool {
-    deleted.contains(id) || corrected_post(text).is_some_and(|of| deleted.contains(of))
+    deleted.contains(id) || edited_post(text).is_some_and(|of| deleted.contains(of))
 }
 
 /// A message read from the server as the thread shows it. An agent's answer to the message it was
@@ -1282,12 +1269,13 @@ fn incoming(
     names: &Members,
     asked_of: &BTreeMap<String, String>,
     in_its_channel: &dyn Fn(&str) -> bool,
+    secret: &str,
     thread: &[Event],
     new: &[Event],
 ) -> Event {
     let data = &ev["data"];
     let at = ev["at"].as_u64().unwrap_or_default();
-    let text = data["text"].as_str().unwrap_or_default().to_string();
+    let mut text = data["text"].as_str().unwrap_or_default().to_string();
     let agent = ev["agent"].as_str();
     if let (Some(agent), Some(re)) = (agent, data["re"].as_str()) {
         let asked = thread.iter().chain(new).find_map(|e| match e {
@@ -1316,6 +1304,22 @@ fn incoming(
             };
         }
     }
+    // A person's reply names what it answers; the words quoted are this Mac's own copy of it.
+    let context = (data["re"].as_str().filter(|_| agent.is_none())).and_then(|re| {
+        let said: Vec<&Event> = thread.iter().chain(new).collect();
+        let about = about_image(&text).map(|(image, words)| (image, words.to_string()));
+        let quote = quoting(
+            &said,
+            re,
+            about.as_ref().map(|a| a.0),
+            secret,
+            in_its_channel,
+        )?;
+        if let Some((_, words)) = about {
+            text = words;
+        }
+        Some(quote)
+    });
     let name = names
         .names
         .get(by)
@@ -1354,12 +1358,110 @@ fn incoming(
         to: project.to_string(),
         label,
         cook: to,
-        context: None,
+        context,
         author,
         ticket: None,
         group_id: None,
         unwatched: false,
     }
+}
+
+/// A quote of what the server knows as `re`, when `said` has it in the reply's own channel, as
+/// `encodeReply` in `src/replyLogic.ts` writes one: once its words are deleted here, the quote's go
+/// with them.
+fn quoting(
+    said: &[&Event],
+    re: &str,
+    image: Option<u16>,
+    secret: &str,
+    in_its_channel: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    let asked = |message: &str| {
+        said.iter().find_map(|e| match e {
+            Event::Sent {
+                id, cook, label, ..
+            } if id == message => Some(cook.as_ref().unwrap_or(label).as_str()),
+            _ => None,
+        })
+    };
+    let (id, source, from, text) = said.iter().find_map(|e| match e {
+        Event::Sent {
+            id, author, text, ..
+        }
+        | Event::Steered {
+            id, author, text, ..
+        } if id == re || id.strip_prefix(FROM_SERVER) == Some(re) => {
+            let from = match author.name.trim() {
+                "" => "Owner",
+                name => name,
+            };
+            Some((id, format!("message|{id}"), from, text))
+        }
+        Event::Posted { id, text, .. } if id == re => {
+            Some((id, format!("posted|{id}"), "Concierge", text))
+        }
+        Event::Reply {
+            id,
+            file,
+            seq,
+            text,
+            ..
+        } if file.strip_prefix(FILE).map_or_else(
+            || reply_id(secret, id, file, *seq) == re,
+            |there| there == re,
+        ) =>
+        {
+            let from = asked(id).filter(|who| !who.is_empty());
+            Some((
+                id,
+                format!("reply|{id}|{file}"),
+                from.unwrap_or("Concierge"),
+                text,
+            ))
+        }
+        _ => None,
+    })?;
+    if !in_its_channel(id) {
+        return None;
+    }
+    let mut quote = json!({"id": id, "source": source, "from": from, "text": quoted_words(text)});
+    if let Some(image) = image.filter(|_| !text.is_empty()) {
+        quote["image"] = image.into();
+        quote["text"] = format!("[Image {image}]").into();
+    }
+    Some(format!("{QUOTE_START}{quote}{QUOTE_END}"))
+}
+
+/// Which picture of the message it answers a web reply's `text` is about, and its own words: `ABOUT`
+/// in `src/web/project.ts` says it ahead of them.
+fn about_image(text: &str) -> Option<(u16, &str)> {
+    let (image, words) = (text.strip_prefix("About image ")?).split_once(":\n\n")?;
+    let number: u16 = image.parse().ok()?;
+    ((1..=999).contains(&number) && number.to_string() == image).then_some((number, words))
+}
+
+/// `text` as a quote holds it: no picture's data, and at most the 8,000 UTF-16 units that
+/// `decodeReply` reads.
+fn quoted_words(text: &str) -> String {
+    let lines: Vec<String> = (text.split('\n'))
+        .map(|line| match crate::chat::image_line(line.trim()) {
+            Some((alt, _)) => format!("[Image: {}]", &line.trim()[alt]),
+            None => line.to_string(),
+        })
+        .collect();
+    let words = lines.join("\n");
+    if words.encode_utf16().count() <= 8000 {
+        return words;
+    }
+    let mut left = 8000 - 18;
+    let short: String = (words.chars())
+        .take_while(|c| {
+            let fits = c.len_utf16() <= left;
+            left = left.saturating_sub(c.len_utf16());
+            fits
+        })
+        .collect();
+    format!("{short}\n[Quote shortened]")
 }
 
 /// The project's people as its server names them.

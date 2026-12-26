@@ -1343,7 +1343,7 @@ fn a_message_deleted_after_it_was_posted_doesnt_come_back_when_read_again() {
     place.seq = 0;
     write_json(&path(dir.path(), PROJECT), &place).unwrap();
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
-    assert_eq!(texts(&threads), ["my password is hunter-two", "Noted"]);
+    assert_eq!(texts(&threads), ["", "Noted"]);
 }
 
 #[test]
@@ -1633,6 +1633,12 @@ fn what_the_concierge_posts_and_the_host_types_to_an_agent_go_and_yokes_notes_st
     assert!(posted[2].get("agent").is_none());
     // Read back, none of it is shown twice.
     assert_eq!(texts(&threads), ["Hi"]);
+    // What the host typed goes from the server too when they delete it.
+    delete(&threads, "01STEER0000000000000000001");
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    }
+    assert_eq!(held(&log), ["Hi", "The build is green"]);
 }
 
 fn delete(threads: &Threads, id: &str) {
@@ -1861,6 +1867,7 @@ fn a_message_deleted_on_the_server_goes_from_the_thread_here() {
     let ask = format!("s-{ask}");
     assert!(deleted_answer(&ask, &format!("server:{answer}"), &deleted));
     assert!(!deleted_answer(&ask, "server:another", &deleted));
+    assert_eq!(texts(&threads), ["", ""]);
     assert!(
         log.deletes.borrow().is_empty(),
         "only the host's own are deleted there"
@@ -2133,6 +2140,125 @@ fn deleted_by(dir: &Path, threads: &Threads, log: &Log, by: &str, id: &str) -> V
         .collect()
 }
 
+#[test]
+fn a_persons_reply_from_the_server_quotes_what_it_names_until_that_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let picture = "the secret\n![a plan](data:image/png;base64,QUJD)";
+    let events = [
+        host_message(ASKED, "ask", Some("ada")),
+        reply(ASKED, "r1.md", picture),
+    ];
+    threads.add_from_server(PROJECT, &events).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    let answer = log.posted.borrow()[1]["id"].as_str().unwrap().to_string();
+    let web = "01WEBMESSAGE00000000000001";
+    let say = |id: &str, text: &str, re: &str| {
+        log.say(
+            "user_web",
+            None,
+            "general",
+            json!({"id": id, "text": text, "re": re}),
+        )
+    };
+    say(web, "of the answer", &answer);
+    say("01WEBMESSAGE00000000000002", "of a web message", web);
+    say("01WEBMESSAGE00000000000003", "of nothing here", "01NOWHERE");
+    say("01WEBMESSAGE00000000000004", "of the host's", ASKED);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    let quotes = || -> Vec<Option<(String, String)>> {
+        (threads.load(PROJECT).unwrap().iter())
+            .filter_map(|e| match e {
+                Event::Sent { id, context, .. } if id.starts_with(FROM_SERVER) => Some(context),
+                _ => None,
+            })
+            .map(|context| {
+                let quote = context.as_ref()?.lines().nth(1)?.to_string();
+                let quote: Value = serde_json::from_str(&quote).unwrap();
+                let of = |key: &str| quote[key].as_str().unwrap().to_string();
+                Some((of("source"), of("text")))
+            })
+            .collect()
+    };
+    let is = |source: &str, text: &str| Some((source.to_string(), text.to_string()));
+    let answered = format!("reply|{ASKED}|r1.md");
+    let asked = format!("message|{ASKED}");
+    let there = format!("message|s-{web}");
+    assert_eq!(
+        quotes(),
+        [
+            is(&answered, "the secret\n[Image: a plan]"),
+            is(&there, "of the answer"),
+            None,
+            is(&asked, "ask"),
+        ]
+    );
+    deleted_by(dir.path(), &threads, &log, "user_host", &answer);
+    deleted_by(dir.path(), &threads, &log, "user_web", web);
+    // The deleted reply keeps which message it answered.
+    assert_eq!(
+        quotes(),
+        [is(&answered, ""), is(&there, ""), None, is(&asked, "ask")]
+    );
+}
+
+#[test]
+fn a_thumbs_up_from_the_web_says_which_picture_it_is_about() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let log = Log::new();
+    let events = [host_message(ASKED, "two looks", None)];
+    threads.add_from_server(PROJECT, &events).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    for (id, re) in [
+        ("01WEBMESSAGE00000000000001", ASKED),
+        ("01WEBMESSAGE00000000000002", "01NOWHERE"),
+    ] {
+        let body = json!({"id": id, "text": "About image 2:\n\n👍", "re": re});
+        log.say("user_web", None, "general", body);
+    }
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    // Only one whose quote says which picture loses the words that did.
+    assert_eq!(texts(&threads), ["two looks", "👍", "About image 2:\n\n👍"]);
+    let thread = threads.load(PROJECT).unwrap();
+    let Event::Sent {
+        context: Some(quote),
+        ..
+    } = &thread[1]
+    else {
+        panic!("no quote")
+    };
+    assert!(quote.contains(r#""image":2"#), "{quote}");
+    assert!(quote.contains(r#""text":"[Image 2]""#), "{quote}");
+    assert!(about_image("About image 0:\n\nx").is_none());
+    assert!(about_image("About image 02:\n\nx").is_none());
+}
+
+#[test]
+fn a_reply_quotes_nothing_said_in_another_channel() {
+    let said = host_message(ASKED, "ask", Some("ada"));
+    let quote = |here: bool| quoting(&[&said], ASKED, None, "", &|id| id == ASKED && here);
+    assert!(quote(true).is_some_and(|q| q.contains(r#""text":"ask""#)));
+    assert_eq!(quote(false), None);
+}
+
+#[test]
+fn a_long_quote_is_cut_to_what_the_window_reads() {
+    let cut = quoted_words(&"😀".repeat(5000));
+    assert_eq!(cut.encode_utf16().count(), 8000);
+    assert!(cut.ends_with("😀\n[Quote shortened]"));
+    assert_eq!(quoted_words(&"a".repeat(8000)).len(), 8000);
+    let picture = "![a plan](data:image/png;base64,QUJD)";
+    let words = format!("one\n  {picture}\r\n{picture}");
+    assert_eq!(
+        quoted_words(&words),
+        "one\n[Image: a plan]\n[Image: a plan]"
+    );
+}
+
 fn to_several(ids: &[&str]) -> Vec<Event> {
     (ids.iter().zip(["ada", "bo", "cy"]))
         .map(|(id, cook)| {
@@ -2192,6 +2318,8 @@ fn what_this_mac_posted_for_an_agent_goes_when_the_host_deletes_it_on_the_server
     assert_eq!(gone, [named.as_str()]);
     let gone = deleted_by(dir.path(), &threads, &log, "user_host", "01POST");
     assert_eq!(gone, [named.as_str(), "01POST"]);
+    let kept = texts(&threads).join(" ");
+    assert!(!kept.contains("secret") && !kept.contains("news"), "{kept}");
     let (turns, _) = crate::sparkle::turns(&threads.load(PROJECT).unwrap(), "Hana");
     let remembered: Vec<&str> = turns.iter().map(|t| t.text.as_str()).collect();
     assert_eq!(remembered, ["ask"]);

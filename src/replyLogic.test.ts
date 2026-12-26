@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { quoteText, encodeReply, decodeReply, type ReplyReference } from "./replyLogic";
+import { compactQuote, MAX_QUOTE, quoteText, encodeReply, decodeReply, type ReplyReference } from "./replyLogic";
 const ref: ReplyReference = { id: "01M9MAJBPEPKKS6V7RJBGMYF46", source: "reply|01M9MAJBPEPKKS6V7RJBGMYF46|answer.md", from: "Concierge", text: "The original message\nwith its second line." };
 it("keeps the exact quote and source across a persisted context round trip", () => {
   const context = encodeReply(ref);
@@ -37,6 +37,11 @@ it("bounds long quotes while retaining the original link identity", () => {
   expect(decoded.text.length).toBeLessThanOrEqual(8000);
   expect(decoded.text).toContain("[Quote shortened]");
   expect(decoded.id).toBe(ref.id);
+});
+
+it("shortens a quote without cutting an emoji in half", () => {
+  const long = compactQuote("a".repeat(MAX_QUOTE - 19) + "😀" + "b".repeat(40));
+  expect(long).toBe(`${"a".repeat(MAX_QUOTE - 19)}\n[Quote shortened]`);
 });
 
 it("quotes a link to a local document by its words, never where the file is", () => {

@@ -4,6 +4,7 @@ import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pen
 import { askBody, isKeywrap, unwrap } from './keywrap';
 import { isLibrary, LibraryAsks, LIBRARY_OFFLINE, type LibraryAsk } from './library';
 import { channelRefusal, channelsView, noteJoined, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
+import { blankDeleted } from './blankDeleted';
 import { GENERAL } from '../channelsLogic';
 import { NO_NAME } from '../peopleMentionLogic';
 import type { Member } from '../room';
@@ -284,6 +285,8 @@ export class GuestRoom {
           if (f.type !== 'registry' && f.type !== 'dm') heard = true;
         } catch (error) { unread ??= { error }; }
       }
+      // A dm can bring the key that opens a private channel's earlier messages.
+      if (kept) blankDeleted(record.events);
       if (!kept || !record.outbox) return;
       const shown = new Set(Object.values(record.events ?? {}).map(e => (e as { id?: string }).id));
       record.outbox = record.outbox.filter(p => p.ack?.status !== 'sent' || !shown.has(p.ack.message));

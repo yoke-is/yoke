@@ -5,6 +5,7 @@ import { readOnce } from "./readOnce";
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
 import { conciergeName } from "./agentLogic";
+import { placeOnly } from "./replyLogic";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import type { AgentChat } from "./agentChatLogic";
 import { quotesImessage, withoutImessageMark } from "./imessageLogic";
@@ -102,8 +103,8 @@ export type ChatEvent =
   | { type: "steered"; id: string; at: number; text: string; to: string; label: string; cook: string; entered: boolean; author?: Author }
   /** The host pressed Escape on `cook`, ending the turn it was in the middle of. */
   | { type: "interrupted"; id: string; at: number; to: string; label: string; cook: string; author?: Author }
-  /** The human cancelled message `id` before it was answered; `deleted` when they deleted it before
-   *  any agent replied, so it isn't shown to anyone. */
+  /** The human cancelled message `id` before it was answered; `deleted` when its writer deleted it,
+   *  answered or not, and its words are gone. */
   | { type: "cancelled"; id: string; at: number; deleted?: boolean }
   /** `author` put `emoji` on the message whose reply source is `target`; `on` false takes it back. */
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
@@ -164,8 +165,12 @@ export interface Turn {
   posted?: boolean;
   /** Cancelled by the human before an answer came. */
   cancelled?: boolean;
-  /** Cancelled because the host deleted it; a message to several agents shows until each send is. */
+  /** Its writer deleted it; a message to several agents shows its words until each send is. */
   deleted?: boolean;
+  /** Yoke sent it under the host's name ([`yokeSentAsHost`]). */
+  yokes?: boolean;
+  /** Its words are gone and only "Message deleted" stands above the answers it had. */
+  wordsGone?: boolean;
   /** Typed into the cook's live session mid-task: "entered", or "typed" when Enter didn't go through. */
   steered?: "entered" | "typed";
   /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
@@ -237,6 +242,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
   // Messages their sender deleted, shown to no one here: nor is a deleted edit put in its post.
   const deleted = deletedIds(events);
   const gone = goneFrom(events);
+  const wordless = deletedWords(events);
   const byId = new Map<string, Turn>();
   const posts = new Map<string, Turn>();
   const notes = unconfirmed.get(events);
@@ -256,11 +262,12 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (e.context) t.context = e.context;
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
+      if (yokeSentAsHost(e)) t.yokes = true;
       byId.set(e.id, t);
       out.push(part(e, t));
     } else if (e.type === "bot" && e.role === "me") {
       // Bot exchanges are never polled for, so they count as answered.
-      const t: Turn = { id: e.id, at: e.at, text: e.text, to: "", label: `@${e.alias}`, replies: [], answered: true, bot: e.alias, author: e.author ?? HOST };
+      const t: Turn = { id: e.id, at: e.at, text: e.text, to: "", label: `@${e.alias}`, replies: [], answered: true, bot: e.alias, author: e.author ?? HOST, ...(yokeSentAsHost(e) ? { yokes: true } : {}) };
       byId.set(e.id, t);
       out.push(part(e, t));
     } else if (e.type === "interrupted") {
@@ -344,8 +351,10 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       for (const reply of turn.replies) reply.text = withPages(reply);
     }
   }
+  if (!wordless.size) return out;
+  for (const t of out) if (wordless.has(t.id)) [t.text, t.context, t.wordsGone] = ["", placeOnly(t.context), true];
   const hidden = hiddenIds(events);
-  return hidden.size ? out.filter((t) => !hidden.has(t.id)) : out;
+  return out.filter((t) => !hidden.has(t.id));
 }
 
 /** What a busy lead's waiting line says about a message sent to it that no word yet shows it
@@ -832,6 +841,9 @@ const EDIT = /^_Reviewer edit: ([^\n]*)_\n\n([\s\S]*)$/;
 /** The edit of a posted message comes as its own post, naming the one it checked last. */
 const POSTED_EDIT = /^([\s\S]*)\n\nReply check for msg-(\S+)\.$/;
 /** A follow-up names the reply file it checked last: a message can have several replies waiting. */
+/** What stays of a deleted answer's or post's words: for a reviewer's edit, the line that names what
+ *  it corrects (`edit_mark` in src-tauri/src/chat/deleted.rs). */
+export const editMark = (text: string): string => REVIEWS.exec(text)?.[0] ?? /\n\nReply check for msg-\S+\.$/.exec(text)?.[0] ?? "";
 const REVIEWS = /\n\n<!-- yoke:reviews (\S+) -->$/;
 /** An edit made before the reply was shown arrives in one text with the original after it. */
 const EDITED = /^([\s\S]*?)\n\n_Reviewer edit: ([^\n]*)_\n\n\*\*Original reply\*\*\n\n([\s\S]*?)(\n\n_Your checklist couldn't be updated\._)?$/;
@@ -983,9 +995,43 @@ const deletedIds = (events: readonly ChatEvent[]) => new Set(events.flatMap((e) 
 const deletedAnswer = (e: ChatEvent, deleted: ReadonlySet<string>) =>
   e.type === "reply" && deleted.size > 0 && (deleted.has(`${e.id}/${e.file}`) || deleted.has(`${e.id}/${reviewed(e, e.text)?.file}`));
 
-/** The deleted messages the chat no longer shows. One to several agents goes only once every send of
- *  it is deleted: one whose delete stopped partway still shows, with its other sends open. */
+/** The deleted messages whose words are gone (`deleted_whole` in src-tauri/src/chat.rs). One to
+ *  several agents only once every send of it is deleted: one whose delete stopped partway still
+ *  shows, with its other sends open. */
+export const deletedWords = (events: readonly ChatEvent[]): ReadonlySet<string> => kept(events as ChatEvent[], "deletedWords", () => findDeletedWords(events));
+
+/** What was deleted: messages and posts by id, answers as `message/file`, with every reviewer's edit
+ *  of one (`gone` in src-tauri/src/chat/deleted.rs). */
+export const goneWords = (events: readonly ChatEvent[]): ReadonlySet<string> => kept(events as ChatEvent[], "goneWords", () => {
+  const gone = new Set(deletedWords(events));
+  if (gone.size) for (const e of events) {
+    if (e.type === "reply" && deletedAnswer(e, gone)) gone.add(`${e.id}/${e.file}`);
+    else if (e.type === "posted" && gone.has(postedEdit(e, e.text)?.of ?? "")) gone.add(e.id);
+  }
+  return gone;
+});
+
+/** What a quote's `source` names, as `goneWords` does; nothing for a kind that can't be deleted. */
+export function quotedName(source: string): string {
+  const [kind, id, ...file] = source.split("|");
+  if (kind === "reply") return `${id}/${file.join("|")}`;
+  return kind === "message" || kind === "posted" ? id : "";
+}
+
+/** The deleted messages the chat no longer shows. One an agent had answered when it was deleted
+ *  isn't among them: it keeps its place and its answers (`answered_when_deleted` in chat.rs). */
 function hiddenIds(events: readonly ChatEvent[]): Set<string> {
+  const hidden = new Set(deletedWords(events));
+  if (!hidden.size) return hidden;
+  const answered = new Set<string>();
+  for (const e of events) {
+    if ((e.type === "reply" && !e.text.startsWith(RECEIPT)) || (e.type === "bot" && e.role === "bot")) answered.add(e.id);
+    else if (e.type === "cancelled" && e.deleted && answered.has(e.id)) hidden.delete(e.id);
+  }
+  return hidden;
+}
+
+function findDeletedWords(events: readonly ChatEvent[]): Set<string> {
   const deleted = deletedIds(events);
   if (!deleted.size) return deleted;
   const kept = new Set(events.flatMap((e) => (e.type === "sent" && e.group_id && !deleted.has(e.id) ? [e.group_id] : [])));
@@ -993,11 +1039,14 @@ function hiddenIds(events: readonly ChatEvent[]): Set<string> {
   return deleted;
 }
 
-/** Whether an event of `events` is gone from the chat: a deleted message, what was answered to it, a
- *  deleted answer, or a reviewer's edit of a deleted answer or post. */
+/** Whether the words of an event of `events` are gone from the chat: a deleted message's, what
+ *  answered one that no longer shows, a deleted answer's, or a reviewer's edit of a deleted answer or post. */
 export function goneFrom(events: readonly ChatEvent[]): (e: ChatEvent) => boolean {
+  const wordless = deletedWords(events);
+  if (!wordless.size) return () => false;
   const hidden = hiddenIds(events);
-  return (e) => hidden.size > 0 && (("id" in e && hidden.has(e.id)) || deletedAnswer(e, hidden) || (e.type === "posted" && hidden.has(postedEdit(e, e.text)?.of ?? "")));
+  const said = (e: ChatEvent) => e.type !== "reply" && !(e.type === "bot" && e.role !== "me");
+  return (e) => ("id" in e && (hidden.has(e.id) || (said(e) && wordless.has(e.id)))) || deletedAnswer(e, wordless) || (e.type === "posted" && wordless.has(postedEdit(e, e.text)?.of ?? ""));
 }
 
 /** `waitingAsks`, each with the index in `events` of the event the chat draws it as. */
@@ -1549,12 +1598,24 @@ export function beadMentions(turns: Turn[], id: string): BeadMention[] {
 }
 
 /** Whether `viewer` may delete the message drawn for `group` (one turn, or one per agent it went
- *  to): their own, sent as the project's owner, still waiting on every agent, and no agent has
- *  replied to any send of it yet (`Threads::delete` in src-tauri/src/chat.rs). */
-export function canDelete(group: readonly Turn[], viewer: Author, now: number): boolean {
+ *  to): their own, whenever it was sent and whoever answered (`Threads::delete` in
+ *  src-tauri/src/chat.rs). What was said to Yoke's Help went to the Yoke team, not to a project. */
+export function canDelete(group: readonly Turn[], viewer: Author): boolean {
   // Sends an earlier delete already took are done: the rest may still be deleted.
-  return group.some((t) => !t.deleted) && group.every((t) =>
-    viewer.role === "host" && isMine(t, viewer) && !t.bot && !t.steered && !t.interrupted
-    && (t.deleted || (!t.answered && !t.cancelled)) && now - t.at < 24 * 60 * 60 * 1000
-    && !t.replies.some((r) => !r.note));
+  return group.some((t) => !t.deleted) && group.every((t) => isMine(t, viewer) && !t.yokes && !t.interrupted && t.bot !== "help");
+}
+
+/** What the person is told before the message drawn for `group` is deleted: what goes and what stays. */
+export function deleteWarning(group: readonly Turn[], now: number): string {
+  const answered = group.some((t) => t.replies.some((r) => !r.note));
+  const told = group.some((t) => !t.answered && !t.cancelled && lookedFor(t, now));
+  const kept = group.some((t) => t.bot)
+    ? "The chat or agent it was sent to keeps its copy."
+    : told ? "An agent still on it is told to drop it, but keeps what it was sent." : "An agent that read it keeps what it was sent.";
+  return [
+    `${answered ? "Its words go" : "It goes"} from this project for everyone, as each person's Yoke hears of it.`,
+    ...(answered ? ["“Message deleted” and the answers stay."] : []),
+    kept,
+    "This can't be undone.",
+  ].join(" ");
 }

@@ -82,6 +82,12 @@ describe("the preview of a thread", () => {
     expect(document.getElementById(bar().getAttribute("aria-describedby")!)).toBe(card());
   });
 
+  it("says a reply was deleted, not nothing, and keeps its answers", async () => {
+    await start([...base, { type: "cancelled", id: "b", at: later + 1, deleted: true }]);
+    await rest();
+    expect(rows().slice(1)).toEqual([["Sam Lee", "Message deleted"], ["AD", "Thanks."]]);
+  });
+
   it("doesn't open for a pointer that left, a finger or a press being dragged across", async () => {
     await start();
     pointer("pointerenter", bar());

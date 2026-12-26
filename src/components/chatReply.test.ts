@@ -51,3 +51,22 @@ it("falls back to the quote's words when the quoted image can't be shown", () =>
     expect([shown.querySelector(".reply-quote-media"), shown.querySelector(".reply-quote-text")?.textContent?.startsWith("[Image")]).toEqual([null, true]);
   }
 });
+
+it("says a quoted message was deleted, in place of its words", () => {
+  const sent = { type: "sent" as const, id: "gone", at: 1, text: "the secret", to: "p", label: "AD" };
+  const answer = { type: "reply" as const, id: "gone", at: 2, file: "gone.md", seq: null, is_final: true, text: "Done" };
+  const context = encodeReply({ id: "gone", source: "message|gone", from: "You", text: "the secret" });
+  const words = (events: ChatEvent[], c = context) => quotedContext(c, { project: "p", events: () => events, choose: () => {}, show: () => {} }).querySelector(".reply-quote-text")!.textContent;
+  expect(words([sent, answer])).toBe("the secret");
+  // This window may still hold the quote's words when the delete comes, or read it without them.
+  expect(words([sent, answer, { type: "cancelled", id: "gone", at: 3, deleted: true }])).toBe("Message deleted");
+  expect(words([], encodeReply({ id: "gone", source: "message|gone", from: "You", text: "" }))).toBe("Message deleted");
+  // So may an agent's answer be, or a reviewer's edit of it, or a post.
+  const edit = { ...answer, file: "e.md", text: "Not done\n\n<!-- yoke:reviews gone.md -->" };
+  const said: ChatEvent[] = [sent, answer, edit, { type: "posted", id: "post", at: 2, file: "p.md", text: "news" }];
+  for (const [source, id] of [["reply|gone|gone.md", "gone/gone.md"], ["reply|gone|e.md", "gone/gone.md"], ["posted|post", "post"]]) {
+    const quote = encodeReply({ id: "gone", source, from: "AD", text: "words" });
+    expect(words(said, quote)).toBe("words");
+    expect(words([...said, { type: "cancelled", id, at: 3, deleted: true }], quote)).toBe("Message deleted");
+  }
+});

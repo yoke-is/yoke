@@ -5,7 +5,7 @@ import { decodeReply } from "./replyLogic";
 import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
 import { mentionsAny } from "./peopleMentionLogic";
-import { isMine, type Author, type ChatEvent, type Turn } from "./thread";
+import { deletedWords, isMine, type Author, type ChatEvent, type Turn } from "./thread";
 
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
@@ -93,7 +93,7 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
   const said: { at: number; key: string; by: Participant; own: boolean; text: string }[] = [];
   for (const group of [root, ...replies]) {
     const [first] = group;
-    if (group !== root) said.push({ at: first.at, key: `p|${first.author.role}|${first.author.id ?? first.author.name}`, by: { person: first.author }, own: mine(first), text: first.text });
+    if (group !== root) said.push({ at: first.at, key: `p|${first.author.role}|${first.author.id ?? first.author.name}`, by: { person: first.author }, own: mine(first), text: first.wordsGone ? "Message deleted" : first.text });
     for (const t of group) for (const r of answersInThread(t) ? t.replies : []) {
       if (r.note) continue;
       if (!r.isFinal) {
@@ -159,12 +159,14 @@ export const threadLinkId = (root: string): string => `${THREAD_LINK}${root}`;
 export const threadLinked = (id: string): string | null => (id.startsWith(THREAD_LINK) ? id.slice(THREAD_LINK.length) : null);
 
 const privates = new WeakMap<readonly ChatEvent[], Set<string>>();
-/** The messages only the host may see, by id, which no secret link may hold: their iMessages, and
- *  what quotes one, and the lines about either. Yoke marks the first two in their text; an answer has its message's id. */
+/** The messages no secret link may hold, by id: the host's iMessages, which only the host may see,
+ *  what quotes one, and the lines about either. Yoke marks the first two in their text; an answer
+ *  has its message's id. A deleted message is among them, since the words that said whether it was
+ *  one are gone. */
 export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   let ids = privates.get(events);
   if (ids) return ids;
-  privates.set(events, (ids = new Set()));
+  privates.set(events, (ids = new Set(deletedWords(events))));
   for (const e of events) {
     if (e.type === "sent" ? e.text.includes("<!-- yoke:imessage") || ids.has(decodeReply(e.context)?.id ?? "") : ids.has(lineAbout(e) ?? "")) ids.add(e.id);
   }

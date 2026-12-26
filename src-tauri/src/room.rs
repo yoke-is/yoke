@@ -1109,6 +1109,10 @@ pub trait Sous {
     fn cancel(&self, _message: &str, _member: &str) -> Result<(), String> {
         Err("The project owner's Yoke can't cancel messages".into())
     }
+    /// Delete `message` if room member `member` sent it, as the host's own delete does.
+    fn delete(&self, _message: &str, _member: &str) -> Result<(), String> {
+        Err("The project owner's Yoke can't delete messages".into())
+    }
     /// A new `backend` agent called `name`, started in the project's folder on the host's Mac
     /// under the host's own agent login, as the host's Add agents starts one. Whether the asker
     /// may is the room's check, made before this.
@@ -1299,6 +1303,11 @@ pub enum OwnerAsk {
     /// it, or the id it was sent under while it waits for the host's Approve. An Owner's or a
     /// Collaborator's; cancelling it again changes nothing.
     Cancel {
+        message: String,
+    },
+    /// Delete `message`, which the asker sent, answered or not, or withdraw it while it waits for
+    /// the host's Approve. An Owner's or a Collaborator's; deleting it again changes nothing.
+    Delete {
         message: String,
     },
     /// Make `name` Accountable for `bead` (empty: back to the default). An Owner's or a
@@ -2971,7 +2980,7 @@ impl HostRoom {
             return vec![self.finish(member, id, Ack::Refused { error })];
         }
         let accountable = matches!(a.ask, OwnerAsk::Accountable { .. });
-        let cancel = matches!(a.ask, OwnerAsk::Cancel { .. });
+        let cancel = matches!(a.ask, OwnerAsk::Cancel { .. } | OwnerAsk::Delete { .. });
         let people = matches!(
             a.ask,
             OwnerAsk::Invite { .. }
@@ -3184,6 +3193,9 @@ impl HostRoom {
                     (Vec::new(), done.map(|e| Answer::Steered(Box::new(e))))
                 }
                 OwnerAsk::Cancel { message } => self.cancel_send(member, message, sous),
+                OwnerAsk::Delete { message } => {
+                    self.take_back(member, message, &|id| sous.delete(id, member))
+                }
                 // The host's own record of who is in the room says who may be Accountable, and
                 // the change is made and logged under the asker's name, never a name they sent.
                 // Only a task from the host's own last list: the pick is kept on the host's Mac.
@@ -6041,13 +6053,23 @@ impl HostRoom {
         (out, Ok(()))
     }
 
-    /// Cancel `message` for `member`, who asked to: theirs still waiting for Approve is dropped
-    /// unsent; any other is the thread's, which says who sent it.
+    /// Cancel `message` for `member`, who asked to.
     fn cancel_send(
         &mut self,
         member: &str,
         message: &str,
         sous: &dyn Sous,
+    ) -> (Vec<Frame>, Result<Answer, String>) {
+        self.take_back(member, message, &|id| sous.cancel(id, member))
+    }
+
+    /// Cancel or delete `message` for `member`, who asked to: theirs still waiting for Approve is
+    /// dropped unsent; any other is the thread's, which says who sent it, and `sent` does it there.
+    fn take_back(
+        &mut self,
+        member: &str,
+        message: &str,
+        sent: &dyn Fn(&str) -> Result<(), String>,
     ) -> (Vec<Frame>, Result<Answer, String>) {
         let theirs = |h: &Held| h.member == member && h.id == message;
         if let Some(h) = self.room.held.iter().find(|h| theirs(h)) {
@@ -6078,7 +6100,7 @@ impl HostRoom {
             Some(Ack::Refused { error }) => return (Vec::new(), Err(error.clone())),
             _ => message.to_string(),
         };
-        let done = sous.cancel(&id, member).map(|()| Answer::Cancelled);
+        let done = sent(&id).map(|()| Answer::Cancelled);
         (Vec::new(), done)
     }
 
@@ -6755,6 +6777,7 @@ impl HostRoom {
         // A thread read before a slow look at the tasks can be behind one already broadcast.
         let news = (g.events.as_ref()).filter(|e| !g.looked || e.len() >= self.room.shown);
         let mut out = news.map_or_else(Vec::new, |e| self.broadcast(e));
+        out.extend(news.map_or_else(Vec::new, |e| self.end_deleted_asks(e)));
         out.extend(self.hired());
         for (kind, v) in g.snapshots {
             if kind == "registry"
@@ -7337,6 +7360,20 @@ impl Sous for AppSous<'_> {
                 other => {
                     eprintln!("yoke: a member's cancel failed: {other}");
                     "The project owner's Yoke couldn't cancel it right now; try again".into()
+                }
+            })
+    }
+    fn delete(&self, message: &str, member: &str) -> Result<(), String> {
+        let p = self.project()?;
+        use crate::bridge::BridgeError::Invalid;
+        self.threads
+            .delete(self.bridge, &p.id, message, Some(member))
+            .map_err(|e| match e {
+                // delete's Invalid texts say only what is wrong with the message.
+                Invalid(d) => d,
+                other => {
+                    eprintln!("yoke: a member's delete failed: {other}");
+                    "The project owner's Yoke couldn't delete it right now; try again".into()
                 }
             })
     }
@@ -7947,6 +7984,7 @@ pub(crate) mod tests {
         pub steered: RefCell<Vec<(String, String, Author)>>,
         /// Each cancel: the message and the member who asked.
         pub cancelled: RefCell<Vec<(String, String)>>,
+        pub deleted: RefCell<Vec<(String, String)>>,
         /// Each new agent: its name and runtime.
         pub hired: RefCell<Vec<(String, String)>>,
         /// Set: new agents' starts are held here, unfinished, for the test to finish.
@@ -8055,6 +8093,12 @@ pub(crate) mod tests {
         }
         fn cancel(&self, message: &str, member: &str) -> Result<(), String> {
             self.cancelled
+                .borrow_mut()
+                .push((message.into(), member.into()));
+            Ok(())
+        }
+        fn delete(&self, message: &str, member: &str) -> Result<(), String> {
+            self.deleted
                 .borrow_mut()
                 .push((message.into(), member.into()));
             Ok(())
@@ -11402,7 +11446,25 @@ pub(crate) mod tests {
         assert_eq!(cancelled(), vec![sams.clone()]);
         // An ask that went unanswered can be sent again: the second changes nothing.
         assert_eq!(sous.cancel(&sams, "m1"), Ok(()));
-        assert_eq!(cancelled(), vec![sams]);
+        assert_eq!(cancelled(), vec![sams.clone()]);
+        // They can delete it too, cancelled or not, and only theirs.
+        for other in [&kims, &hosts] {
+            assert_eq!(
+                sous.delete(other, "m1"),
+                Err("you can delete only your own messages".to_string())
+            );
+        }
+        for _ in 0..2 {
+            assert_eq!(sous.delete(&sams, "m1"), Ok(()));
+        }
+        assert_eq!(cancelled(), vec![sams.clone(), sams]);
+        let file = rig
+            .bridge
+            .store()
+            .dir()
+            .join(format!("threads/{}.jsonl", p.id));
+        let kept = std::fs::read_to_string(file).unwrap();
+        assert!(!kept.contains("make it blue") && kept.contains("make it red"));
     }
 
     #[test]

@@ -1051,20 +1051,79 @@ describe("deleting a message from its menu", () => {
     app.call.mockImplementation((async (cmd: string) => (cmd === "chat_cancel" ? gone : null)) as never);
     const del = menuOf(chatView(p as never)).querySelector<HTMLButtonElement>("button.delete-message")!;
     expect(del.hidden).toBe(false);
+    // It asks once, says what stays, and Cancel leaves the message as it is.
+    const answer = (yes: string) => [...document.querySelectorAll<HTMLButtonElement>("dialog.confirm-dialog button")].find((b) => b.textContent === yes)!.click();
     del.click();
+    expect(document.querySelector("#confirm-dialog-detail")!.textContent).toContain("An agent still on it is told to drop it");
+    answer("Cancel");
+    expect((app.call.mock.calls as unknown[][]).filter(([cmd]) => cmd === "chat_cancel")).toEqual([]);
+    del.click();
+    answer("Delete message");
     await new Promise((r) => setTimeout(r, 0));
     expect(app.call).toHaveBeenCalledWith("chat_cancel", { id: "p", message: build.id, delete: true });
     expect(chatView(p as never).querySelector(".msg.me")).toBeNull();
   });
 
-  it("isn't offered once an agent has replied", async () => {
+  it("leaves “Message deleted” above the answers of one an agent had answered", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");
-    const [build, ops] = sent(Date.now());
+    const [build] = sent(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    const reply = { type: "reply" as const, id: build.id, at: Date.now(), file: "b.md", seq: null, is_final: true, text: "The relay is fine." };
+    const { encodeReply } = await import("../replyLogic");
+    const quoting = { type: "sent" as const, id: "quotes", at: Date.now(), text: "And now?", to: "p", label: "Build", context: encodeReply({ id: build.id, source: `message|${build.id}`, from: "You", text: "Check the relay" }) };
     app.state.projects = [p];
     app.state.role = "host";
-    chat.threads.set("p", [build, ops, { type: "reply", id: ops.id, at: Date.now(), file: "o.md", seq: 1, is_final: false, text: "Looking." }]);
-    expect(menuOf(chatView(p as never)).querySelector<HTMLButtonElement>("button.delete-message")!.hidden).toBe(true);
+    chat.threads.set("p", [build, reply, quoting]);
+    const before = chatView(p as never);
+    expect(menuOf(before).querySelector<HTMLButtonElement>("button.delete-message")!.hidden).toBe(false);
+    expect(before.textContent).toContain("Check the relay");
+    chat.threads.set("p", [build, reply, quoting, { type: "cancelled", id: build.id, at: Date.now(), deleted: true }]);
+    const view = chatView(p as never);
+    const mine = view.querySelector<HTMLElement>(`.msg.me[data-msg="${build.id}"]`)!;
+    expect(mine.querySelector(".bubble")!.textContent).toBe("Message deleted");
+    expect(mine.querySelector("details.msg-menu")).toBeNull();
+    expect(view.textContent).toContain("The relay is fine.");
+    expect(view.textContent).not.toContain("Check the relay");
+  });
+
+  it("shows no quote on a deleted message that answered one no longer here", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { encodeReply } = await import("../replyLogic");
+    const [build] = sent(Date.now());
+    const context = encodeReply({ id: "older", source: "reply|older|o.md", from: "AD", text: "Last month's plan" });
+    const reply = { type: "reply" as const, id: build.id, at: Date.now(), file: "b.md", seq: null, is_final: true, text: "Looked." };
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", [{ ...build, context }, reply]);
+    expect(chatView(p as never).querySelector(".msg.me .reply-quote")).not.toBeNull();
+    chat.threads.set("p", [{ ...build, context }, reply, { type: "cancelled", id: build.id, at: Date.now(), deleted: true }]);
+    const mine = chatView(p as never).querySelector(".msg.me")!;
+    expect(mine.textContent).toContain("Message deleted");
+    expect(mine.querySelector(".reply-quote")).toBeNull();
+  });
+
+  it("keeps a message and its words when the delete fails, and sends one delete at a time", async () => {
+    const { chat, deleteMessage, threadTurns } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const [build] = sent(Date.now());
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", [build]);
+    app.call.mockClear();
+    let fail = (_: unknown) => {};
+    app.call.mockImplementation((async (cmd: string) => (cmd === "chat_cancel" ? new Promise((_, no) => { fail = no; }) : null)) as never);
+    const first = deleteMessage(p as never, threadTurns("p"));
+    await deleteMessage(p as never, threadTurns("p"));
+    expect((app.call.mock.calls as unknown[][]).filter(([cmd]) => cmd === "chat_cancel")).toHaveLength(1);
+    // An answer that lands meanwhile stays.
+    chat.threads.set("p", [build, { type: "reply", id: build.id, at: Date.now(), file: "b.md", seq: null, is_final: true, text: "Looked." }]);
+    fail({ kind: "unreachable", message: "that Mac is asleep" });
+    await first;
+    expect(chat.sendError.get("p")).toBe("couldn't delete: that Mac is asleep");
+    expect(chatView(p as never).textContent).toContain("Check the relay");
+    expect(chatView(p as never).textContent).toContain("Looked.");
+    chat.sendError.delete("p");
   });
 });
 

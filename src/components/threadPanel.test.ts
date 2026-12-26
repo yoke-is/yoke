@@ -159,6 +159,29 @@ describe("the thread panel", () => {
       expect(document.querySelector('.thread-panel [data-msg="k"] .message-secret-link')).not.toBeNull();
     });
 
+    it("leaves out a deleted message, which may have been private, with its answers and what quotes it", async () => {
+      const { open } = await shared([
+        ...events,
+        // As the thread's file has them once the words are gone, the private one's mark with them.
+        sent("i", 6, "", quoting("a")), answer("i", 7, "Private answer"), { type: "cancelled", id: "i", at: 8, deleted: true },
+        sent("j", 9, "On the private one", quoting("i")), answer("j", 10, "More of it"),
+        sent("k", 11, "For everyone", quoting("a")),
+      ] as never);
+      link()!.click();
+      const { text } = open.mock.calls[0][0] as { text: string };
+      expect(text).toContain("For everyone");
+      expect(text).not.toMatch(/rivate|More of it/);
+      expect(document.querySelector('.thread-panel [data-msg="i"]')!.textContent, "it keeps its place, and quotes nothing").toMatch(/Message deleted$/);
+      expect(document.querySelector('.thread-panel [data-msg="i"] .reply-quote')).toBeNull();
+      for (const id of ["i#0", "j", "j#0"]) expect(document.querySelector(`.thread-panel [data-msg="${id}"] .message-secret-link`), id).toBeNull();
+    });
+
+    it("isn't there for a thread that hangs from a deleted message", async () => {
+      await shared([sent("a", 1, ""), ...events.slice(1), { type: "cancelled", id: "a", at: 9, deleted: true }] as never);
+      expect(document.querySelector(".thread-panel")!.textContent).toContain("Message deleted");
+      expect(link()).toBeNull();
+    });
+
     it("isn't there for whoever can't share the project's messages", async () => {
       await shared(events, false);
       expect(document.querySelector(".thread-panel")).not.toBeNull();

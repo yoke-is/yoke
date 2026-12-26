@@ -71,6 +71,13 @@ describe("person panel", () => {
     expect(dm.openDm).toHaveBeenCalledWith("p", "g1");
   });
 
+  it("says which message was deleted and which only had files", async () => {
+    const { personDetails } = await import("./personPanel");
+    chat.turns = [sent("m1", 1, mark, ""), { ...sent("m2", 2, mark, ""), wordsGone: true }];
+    const rows = personDetails(p as never, mark).flatMap((el) => [...el.querySelectorAll(".person-row")]);
+    expect(rows.map((r) => r.textContent?.replace(/^.*ago/, ""))).toEqual(["Message deleted", "A message with attachments"]);
+  });
+
   it("marks the messages and questions only the host sees", async () => {
     const { personDetails } = await import("./personPanel");
     const { NEEDS_ANSWER_MARKER } = await import("../thread");

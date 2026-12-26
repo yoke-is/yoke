@@ -288,6 +288,33 @@ impl HostRoom {
         })
     }
 
+    /// Ends each message to an Owner's own agent that was deleted since, in the whole thread
+    /// `events`: its words leave this room's file, and that Owner's app drops it and ends its run.
+    /// The thread's line for it says it was deleted, so it gets no other.
+    pub(super) fn end_deleted_asks(&mut self, events: &[Event]) -> Vec<Frame> {
+        if self.room.asked.is_empty() || !self.running() || self.dm_ready().is_err() {
+            return Vec::new();
+        }
+        let deleted: std::collections::HashSet<&str> = (events.iter())
+            .filter_map(|e| match e {
+                Event::Cancelled {
+                    id, deleted: true, ..
+                } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let (over, asked): (Vec<Asked>, Vec<Asked>) = std::mem::take(&mut self.room.asked)
+            .into_iter()
+            .partition(|a| deleted.contains(a.ask.id.as_str()));
+        self.room.asked = asked;
+        if !over.is_empty() {
+            self.persist();
+        }
+        over.iter()
+            .map(|a| self.halt(&a.ask.to, &a.ask.id))
+            .collect()
+    }
+
     /// Send again, once on each connection, every message no Owner's app has said it has, and end
     /// one that can't be answered any more, there too: its agent left the project, its sender may
     /// not send now, either can't read its channel, the relay has dropped it, or its person's app

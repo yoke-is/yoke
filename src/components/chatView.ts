@@ -33,7 +33,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, deleteWarning, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -117,6 +117,7 @@ import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
 import { admittedOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
+import { confirmDialog } from "./confirmDialog";
 import { withSettingsLinks } from "../settingsLink";
 import { readableTurns } from "./channelsPanel";
 
@@ -661,7 +662,7 @@ function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTM
   const open = openThread(p.id)?.root === root.id;
   const row = focusKeyed(button([
     h("span", { class: "threads-where" }, h("span", { class: "threads-channel" }, `#${name}`), h("span", { class: "threads-when" }, lastReplyAt(sum.last))),
-    h("span", { class: "threads-about" }, words(root.posted ? root.replies[0]?.text ?? "" : root.text) || "Thread"),
+    h("span", { class: "threads-about" }, words(root.posted ? root.replies[0]?.text ?? "" : root.wordsGone ? "Message deleted" : root.text) || "Thread"),
     h("span", { class: "threads-last" }, h("b", {}, `${who}: `), words(sum.newest!.text)),
     h("span", { class: "threads-foot" },
       h("span", { class: "thread-faces" }, ...sum.who.slice(0, 5).map((w) => participantFace(p, w))),
@@ -814,7 +815,7 @@ function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; coun
   const add = (who: string, at: number, words: () => string, progress = false) => rows.push({ who, at, words, progress });
   for (const group of [top, ...replies]) {
     const [first] = group;
-    if (group !== top) add(isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
+    if (group !== top) add(isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => first.wordsGone ? "Message deleted" : quoteText(sentWithFiles(first.text)));
     for (const t of group) {
       const said = answersInThread(t) ? t.replies.filter((r) => !r.note) : [];
       const answered = said.some((r) => r.isFinal);
@@ -1661,24 +1662,29 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       const ids = new Set(group.map((x) => x.id));
       return threadTurns(p.id).filter((x) => ids.has(x.id));
     };
-    const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
+    const deletable = () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id)); };
+    const sentTools = t.wordsGone ? [] : [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepRow(p.id, t.id, sentText, "Message"),
-      remove: mine ? {
-        allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
-        run: () => void deleteMessage(p, sends()),
+      remove: mine && mayCancel(roleIn(p.id), joinedIn(p.id), browserGuest) ? {
+        allowed: deletable,
+        run: (from) => {
+          confirmDialog({
+            title: "Delete this message?", detail: deleteWarning(sends(), Date.now()), yes: "Delete message", from,
+            act: () => { if (deletable()) void deleteMessage(p, sends()); },
+          });
+        },
       } : null,
     })];
     const sent = h(
       "div",
       { class: `msg spoken ${mine ? "me" : "them"}`, "data-msg": t.id, ...only },
       mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
-      t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
+      t.context && !t.wordsGone && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
         { class: "bubble" },
-        imessageNote(t),
-        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id)),
+        ...(t.wordsGone ? [h("p", { class: "message-deleted" }, "Message deleted")] : [imessageNote(t), ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id))]),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
@@ -1688,7 +1694,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       ),
       reactionRow(p, t.id),
     );
-    after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) }));
+    if (!t.wordsGone) after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) }));
     const recipients = group.map((member) => member.label).join(", ");
     f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: recipients, text: t.text }));
   }
@@ -1781,7 +1787,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // hold an empty set, and `filedFor` nothing.
   const ids = chat.beadIds.get(t.to);
   const server = onServer(p.id);
-  if (!help && !server && mine && ids && chat.filedFor.has(t.to) && !chat.beadReadPending.has(t.to) && !chat.beadsUnread.get(t.to)?.has(t.id) && notFiled(t, ids, filed)) {
+  if (!help && !server && mine && !t.wordsGone && ids && chat.filedFor.has(t.to) && !chat.beadReadPending.has(t.to) && !chat.beadsUnread.get(t.to)?.has(t.id) && notFiled(t, ids, filed)) {
     f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, grouped ? `${name}: not filed yet` : "Not filed yet"));
   }
   if (t.bot) {

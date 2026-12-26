@@ -1003,3 +1003,47 @@ fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
         "one that ended before the move stays over"
     );
 }
+
+#[test]
+fn deleting_a_message_ends_it_at_the_owners_agent_and_takes_its_words_from_both_files() {
+    // Waiting for Sam's Approve, then with the agent at work on it.
+    for lets in [false, true] {
+        let mut t = Two::new();
+        let node = FakeNode::new(lets);
+        let id = t.kim_asks("the zebra plan", None).unwrap();
+        t.step(&node);
+        t.trade();
+        let dirs = ["host", "guest"].map(|side| t.d.path().join(side));
+        fn holds(at: &Path) -> bool {
+            match std::fs::read_dir(at) {
+                Ok(in_it) => in_it.into_iter().any(|f| holds(&f.unwrap().path())),
+                Err(_) => std::fs::read_to_string(at).is_ok_and(|text| text.contains("zebra")),
+            }
+        }
+        assert!(dirs.iter().all(|d| holds(d)), "{lets}");
+        let lines = t.thread().len();
+
+        // Deleted by whoever wrote it; the project's next look at its thread finds that.
+        t.sous.events.borrow_mut().push(Event::Cancelled {
+            id,
+            at: now_ms(),
+            deleted: true,
+        });
+        let frames = t.h.tick(&t.sous, false);
+        t.deliver(frames);
+        assert!(!holds(&dirs[0]), "{lets}");
+        t.step(&node);
+        assert_eq!(node.stopped.borrow().len(), usize::from(lets));
+        *node.said.borrow_mut() = Some(Said::Nothing);
+        t.step(&node);
+        t.trade();
+        assert!(!holds(&dirs[1]), "{lets}");
+        assert!(t.waiting().is_empty());
+        assert_eq!(node.words().len(), usize::from(lets));
+        assert_eq!(
+            t.thread().len(),
+            lines,
+            "{lets}: nothing more is said of it"
+        );
+    }
+}

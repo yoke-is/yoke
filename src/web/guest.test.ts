@@ -44,6 +44,22 @@ it('keeps another tab’s queued message when a stale socket receives a host eve
   first.stop(); second.stop();
 });
 
+it('stores none of a message’s words once its writer deletes it, and keeps its answer', async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  await store.write('A', { room, relay, key: encode(key), name: 'A', member: 'm', admitted: true, access: 'collaborator' });
+  const guest = new GuestRoom(store, 'A', (await store.rooms('A'))[0], { fetch, token: async () => 'test', socket: () => { throw Error('unused'); }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
+  await guest.onFrame({ type: 'hello', host: 'host-id', member: 'm', admitted: true, access: 'collaborator' });
+  const said = [
+    { type: 'sent', id: 'M', at: 1, text: 'the secret', to: 'P', label: 'AD' },
+    { type: 'reply', id: 'M', at: 2, file: 'M.md', is_final: true, text: 'Done' },
+    { type: 'cancelled', id: 'M', at: 3, deleted: true },
+  ];
+  for (const [n, e] of said.entries()) await guest.onFrame({ type: 'event', from: 'host-id', body: seal(key, 'host', 'event', room, `e${n}`, new TextEncoder().encode(JSON.stringify(e))), seq: n + 1 });
+  expect((await store.rooms('A'))[0].events).toEqual({ e0: { ...said[0], text: '' }, e1: said[1], e2: said[2] });
+  guest.stop();
+});
+
 it('does not restore a forgotten room when a stale socket receives a host event', async () => {
   const store = await BrowserStore.open(new IDBFactory());
   await store.signIn({ sub: 'A', name: 'A', signedIn: true });

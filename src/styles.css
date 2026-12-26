@@ -757,6 +757,7 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 /* A message's actions: one group at its top right. Its room is kept while it is hidden, so showing it
    moves nothing. Its menus open leftwards from its right edge. */
 .msg .who-tools { position: relative; flex: none; display: flex; align-items: center; gap: 2px; margin-left: auto; padding: 2px; border-radius: var(--radius-control); }
+.msg .who-tools:empty { display: none; }
 .msg .who-tools > details { position: static; }
 .msg .who-tools > details > :is(.items, .reaction-picker) { left: auto; right: 0; }
 .msg:hover > .who > .who-tools, .msg .who-tools:is(:has(:focus-visible), :has(> details[open])) { background: var(--white); box-shadow: 0 0 0 1px var(--rule); }
@@ -961,6 +962,7 @@ button.person-mention[aria-pressed="true"] { background: rgb(var(--tint) / 0.14)
 .working .dots-cancel:hover .cancel:disabled { opacity: 0.4; cursor: default; }
 .working .dots-cancel .cancel:hover { background: rgba(166, 27, 27, 0.08); }
 .working .poll-error { color: var(--faint); }
+.message-deleted { margin: 0; color: var(--faint); font-style: italic; }
 .working.note { color: var(--faint); margin: 0 0 20px; font-size: 12.5px; }
 .msg .chip, .filed .chip, .ref-chip .chip, .working.note .agent-pill { display: inline-block; font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); cursor: pointer; }
 .msg .chip:hover, .filed .chip:hover, .ref-chip .chip:hover, .working.note .agent-pill:hover { background: var(--side-sel); }
