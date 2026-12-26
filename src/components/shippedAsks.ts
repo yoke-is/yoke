@@ -57,18 +57,22 @@ function asksIn(project: string): FinishedAsk[] {
 /** An ask still waiting for its release is looked at again this often: a project that never releases
  *  mustn't keep Yoke asking GitHub about each thing it finished. */
 const LOOK_MS = 60 * 60_000;
-const looks = new Map<string, { at: number; found: Shipping | null }>();
+const looks = new Map<string, { at: number; found: Shipping | null; wait: number }>();
+/** After a read that failed: soon at first, then less often, since one pull request that can never
+ *  be read would otherwise have the rest of its ask read again every few minutes. */
+const FAILED_MS = 60_000;
 
 /** Where `ask` is in production, or null while it isn't or that isn't known. */
 function releasedIn(ask: FinishedAsk, now: number): string | null {
   const key = askKey(ask);
   const last = looks.get(key);
-  if (last && last.found?.key !== "in_production" && now - last.at < LOOK_MS) return null;
+  if (last && last.found?.key !== "in_production" && now - last.at < last.wait) return null;
   const { now: known, next } = taskShipping(call, ask.project, ask.reasons);
   // Nothing is read while everything is stopped or the window is hidden, so that is no look.
-  if (!next && known && connectionsRunning() && !document.hidden) looks.set(key, { at: now, found: known });
+  if (!next && known && connectionsRunning() && !document.hidden) looks.set(key, { at: now, found: known, wait: LOOK_MS });
   void next?.then((found) => {
-    looks.set(key, { at: Date.now(), found });
+    // One cut off by Stop is no look either.
+    if (connectionsRunning()) looks.set(key, { at: Date.now(), found, wait: found ? LOOK_MS : last && !last.found ? Math.min(2 * last.wait, LOOK_MS) : FAILED_MS });
     if (found?.key === "in_production" && known?.key !== "in_production") render(SOON);
   });
   return known?.key === "in_production" ? known.title : null;

@@ -5808,6 +5808,11 @@ case "$1" in
   # A `list-delay` file holds how many seconds `list` takes, like bd on a loaded Mac.
   # A `show.json` file is what `show` prints.
   show) [ -e {dir}/show.json ] && exec cat {dir}/show.json ;;
+  # A `show-after-close.json` file is what `show` prints once `close` has run, and a `close-fails`
+  # file makes that `close` fail after it.
+  close) [ -e {dir}/show-after-close.json ] && mv {dir}/show-after-close.json {dir}/show.json
+    [ -e {dir}/close-fails ] && {{ echo "close failed" >&2; exit 1; }}
+    exit 0 ;;
   # A `comments-<id>.json` file is what `comments <id>` prints. Each read is also a line in
   # comments.log, which reads running at once can't interleave. A `comments-together` file makes
   # each one wait, up to 5 s, until another is reading too, and leave `comments-alone` if none came.

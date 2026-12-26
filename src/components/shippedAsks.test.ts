@@ -492,3 +492,34 @@ it("an ask drawn while the window is hidden hasn't been shown", async () => {
   await out();
   expect(text()).toContain("Did it work?");
 });
+
+it("a failed read is tried again soon, then less often", async () => {
+  const real = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string, a: unknown) => { if (cmd === "pull_request_stage") throw refused; return real(cmd, a); });
+  const reads = () => app.call.mock.calls.filter(([c]) => c === "pull_request_stage").length;
+  await out();
+  expect(reads()).toBe(1);
+  for (let min = 1; min <= 240; min++) { vi.setSystemTime(NOW + min * 60_000); await out(); }
+  expect(reads()).toBeGreaterThan(3);
+  expect(reads()).toBeLessThan(12);
+});
+
+it("an ask whose first read failed is asked about once a later one works", async () => {
+  const real = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string, a: unknown) => { if (cmd === "pull_request_stage") throw refused; return real(cmd, a); });
+  await out();
+  app.call.mockImplementation(real);
+  vi.setSystemTime(NOW + 2 * 60_000);
+  await out();
+  expect(text()).toContain("Did it work?");
+});
+
+it("a read cut off by Stop is made again right after Resume", async () => {
+  const real = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string, a: unknown) => { if (cmd === "pull_request_stage") { observeStop(true); throw { kind: "stopped", message: "" }; } return real(cmd, a); });
+  await out();
+  app.call.mockImplementation(real);
+  observeStop(false);
+  await out();
+  expect(text()).toContain("Did it work?");
+});

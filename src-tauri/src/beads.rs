@@ -1543,10 +1543,7 @@ impl Moved<'_> {
     /// `done`, once the bd copy shows it: also when the server may have made the change without
     /// Yoke knowing, so what is read next says whether it did.
     fn settled(&self, project: &Project, done: Result<()>) -> Result<()> {
-        if matches!(
-            done,
-            Ok(()) | Err(BridgeError::Unconfirmed(_) | BridgeError::Changed(_))
-        ) {
+        if matches!(done, Ok(()) | Err(BridgeError::Unconfirmed(_))) {
             (self.catch_up)(project);
         }
         done
@@ -2062,6 +2059,17 @@ pub enum Write {
     },
 }
 
+/// Why `bead` may not go In progress: a task needs someone Responsible for it (its
+/// assignee) first, and stays in Backlog until it has one. An epic's status comes from its
+/// tasks.
+pub fn start_refusal(bead: &Bead) -> Option<String> {
+    let nobody = bead.assignee.as_deref().is_none_or(|a| a.trim().is_empty());
+    (bead.issue_type != "epic" && nobody).then(|| {
+        "Nobody is Responsible for this task yet. Pick who has it before it goes In progress."
+            .to_string()
+    })
+}
+
 impl Write {
     /// The status this write gives the task, when it gives one.
     pub fn status(&self) -> Option<&str> {
@@ -2095,17 +2103,6 @@ impl Write {
         };
         Err(BridgeError::Changed(why.into()))
     }
-}
-
-/// Why `bead` may not go In progress: a task needs someone Responsible for it (its
-/// assignee) first, and stays in Backlog until it has one. An epic's status comes from its
-/// tasks.
-pub fn start_refusal(bead: &Bead) -> Option<String> {
-    let nobody = bead.assignee.as_deref().is_none_or(|a| a.trim().is_empty());
-    (bead.issue_type != "epic" && nobody).then(|| {
-        "Nobody is Responsible for this task yet. Pick who has it before it goes In progress."
-            .to_string()
-    })
 }
 
 /// Apply `w` to bead `id` as `actor`.
@@ -2153,6 +2150,10 @@ fn write_with(
     }
     if let Some(server) = moved_to(b, project, moved.servers)? {
         let done = project_tasks::board::write(server.as_ref(), id, w);
+        if matches!(done, Err(BridgeError::Changed(_))) {
+            // The bd copy the person was looking at is behind the server.
+            (moved.catch_up)(project);
+        }
         return moved.settled(project, done);
     }
     let run = || {
@@ -3337,6 +3338,54 @@ mod tests {
         show("closed", "Merged in #12");
         write(&rig.bridge, &p, "r-1", &Write::Reopen, "Pat").unwrap();
         assert_eq!(ran("update"), 2);
+    }
+
+    #[test]
+    fn a_bd_close_says_whose_close_the_task_holds() {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let close = Write::Close {
+            reason: "Merged in #12".into(),
+        };
+        let task = |status: &str, reason: &str| {
+            format!(
+                r#"[{{"id":"r-1","title":"T","status":"{status}","issue_type":"task","close_reason":"{reason}"}}]"#
+            )
+        };
+        // What the task holds once `bd close` has run, and whether that says it failed.
+        let closing = |after: &str, fails: bool| {
+            std::fs::write(rig.dir.path().join("show.json"), task("open", "")).unwrap();
+            std::fs::write(rig.dir.path().join("show-after-close.json"), after).unwrap();
+            let marker = rig.dir.path().join("close-fails");
+            if fails {
+                std::fs::write(marker, "").unwrap();
+            } else {
+                let _ = std::fs::remove_file(marker);
+            }
+            write(&rig.bridge, &p, "r-1", &close, "Pat")
+        };
+        let ours = task("closed", "Merged in #12");
+        assert_eq!(closing(&ours, false), Ok(()));
+        assert_eq!(
+            closing(&ours, true),
+            Ok(()),
+            "closed, though bd failed after"
+        );
+        // bd exits 0 for a task someone else had closed.
+        let theirs = closing(&task("closed", "Not needed"), false);
+        assert!(matches!(theirs, Err(BridgeError::Changed(_))), "{theirs:?}");
+        let refused = closing(&task("open", ""), true);
+        assert!(
+            matches!(refused, Err(BridgeError::Failed(_))),
+            "{refused:?}"
+        );
+        let unread = closing("not json", false);
+        assert!(
+            matches!(unread, Err(BridgeError::Unconfirmed(_))),
+            "{unread:?}"
+        );
     }
 
     #[test]
