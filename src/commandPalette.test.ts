@@ -12,15 +12,15 @@ vi.mock("./components/liveView", () => ({ openLive: routes.openLive }));
 vi.mock("./components/dialogs", () => ({ openDialog: routes.openDialog }));
 vi.mock("./components/reportProblem", () => ({ openReport: routes.openReport }));
 vi.mock("./settings", () => ({ focusSettingsSection: routes.focusSettingsSection }));
-const chat = vi.hoisted(() => ({ threads: new Map<string, any[]>() }));
+const chat = vi.hoisted(() => ({ threads: new Map<string, any[]>(), viewer: { name: "", role: "host" } }));
 vi.mock("./chat", () => ({ chat }));
 const channels = vi.hoisted(() => ({ choose: vi.fn(), list: [{ id: "general", name: "General", at: 0 }, { id: "c2", name: "Design review", at: 0 }] }));
 vi.mock("./components/channelsPanel", () => ({ hasChannels: () => true, channelsOf: () => ({ channels: channels.list, placed: {} }), showChannel: channels.choose, onLeaving: () => {} }));
 const people = vi.hoisted(() => ({ known: [] as any[] }));
-vi.mock("./components/chatView", () => ({ showInChat: routes.showInChat, knownMentions: () => people.known }));
+vi.mock("./components/chatView", () => ({ showInChat: routes.showInChat, knownMentions: () => people.known, ownHandles: () => ["Dan"], selfHandles: () => ["Dan"] }));
 const talk = vi.hoisted(() => ({ projects: new Set<string>(), unread: 0, open: vi.fn() }));
-const inbox = vi.hoisted(() => ({ search: vi.fn() }));
-vi.mock("./components/inboxView", () => ({ hasAgentTalk: (id: string) => talk.projects.has(id), unreadCount: () => talk.unread, searchInbox: inbox.search }));
+const inbox = vi.hoisted(() => ({ search: vi.fn(), answer: [] as any[] }));
+vi.mock("./components/inboxView", () => ({ hasAgentTalk: (id: string) => talk.projects.has(id), unreadCount: () => talk.unread, searchInbox: inbox.search, currentInbox: () => ({ answer: inbox.answer, mentions: [], replies: [] }) }));
 const sketches = vi.hoisted(() => ({ keep: vi.fn() }));
 vi.mock("./components/inlineSketch", () => ({ keepInlineSketch: sketches.keep }));
 vi.mock("./components/agentChatLogPanel", () => ({ AGENT_CHAT_LOG_TITLE: "Agent-to-agent chat log", openAgentChatLog: talk.open }));
@@ -48,7 +48,7 @@ it("opens from an editor with Cmd-K, supports arrows, traps Tab, and restores fo
   const editor = document.createElement("textarea"); document.body.append(editor); editor.focus();
   key("k", { metaKey: true }); expect(document.activeElement).toBe(input());
   const first = input().getAttribute("aria-activedescendant"); key("ArrowDown"); expect(input().getAttribute("aria-activedescendant")).not.toBe(first);
-  key("Tab"); expect(document.activeElement?.getAttribute("aria-label")).toBe("Close command palette"); key("Tab", { shiftKey: true }); expect(document.activeElement).toBe(input());
+  key("Tab", { shiftKey: true }); expect(document.activeElement?.getAttribute("aria-label")).toBe("Close command palette"); key("Tab"); expect(document.activeElement).toBe(input());
   key("Escape"); expect(document.querySelector('[role="dialog"]')).toBeNull(); expect(document.activeElement).toBe(editor);
   key("k", { ctrlKey: true }); expect(input()).toBeNull();
 });
@@ -379,6 +379,78 @@ it("names a project's Mac only when it is another Mac, with no word Project", ()
   const projects = [...document.querySelectorAll('[aria-label="Projects"] .command-option')];
   expect(projects.map((r) => [r.querySelector(".command-option-label")!.textContent, r.querySelector(".command-option-detail")!.textContent])).toEqual([["Yoke", ""], ["Pool House iMac", "imac"]]);
 });
+
+const kim = { id: "u2", name: "Kim Lee", role: "guest" };
+const inReplyTo = (id: string) => `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id, source: `message|${id}`, from: "Owner", text: "x" })}\n[End quoted Yoke message]`;
+const talkOf = () => new Map([["local", [
+  { type: "sent", id: "plan", at: 1, text: "Launch plan https://plow.co/plan", to: "local", label: "AD" },
+  { type: "sent", id: "kims", at: 2, text: "Launch looks good", to: "local", label: "AD", author: kim, context: inReplyTo("plan") },
+  { type: "sent", id: "alone", at: 3, text: "Launch lunch", to: "local", label: "AD", author: kim },
+]]]);
+const pill = (name: string) => [...document.querySelectorAll<HTMLElement>(".command-filters button")].find((b) => b.textContent === name)!;
+const shownKeys = () => [...document.querySelectorAll('[aria-label="Messages"] .command-snippet')].map((x) => x.textContent);
+const pressed = () => [...document.querySelectorAll('.command-filters [aria-pressed="true"]')].map((b) => b.textContent);
+it("narrows to messages with the toggles and modifiers together, and Clear removes them all but keeps the words", () => {
+  chat.threads = talkOf(); inbox.answer = [{ project: "local", key: "kims", at: 2 }, { project: "remote", key: "plan", at: 1 }];
+  openCommandPalette(); search("launch");
+  expect(pill("Clear").hidden).toBe(true);
+  expect(shownKeys()).toEqual(["Launch lunch", "Launch looks good", "Launch plan https://plow.co/plan"]);
+  // A modifier still being typed changes nothing yet.
+  search("launch with:@");
+  expect(shownKeys()).toHaveLength(3);
+  expect(document.querySelector('[aria-label="Inbox"]')!.textContent).toContain("Search the Inbox for “launch”");
+  search("launch is:thread");
+  expect(pressed()).toEqual(["Threads only"]);
+  expect(shownKeys()).toEqual(["Launch looks good", "Launch plan https://plow.co/plan"]);
+  expect(document.querySelector('[aria-label="Inbox"]')).toBeNull();
+  pill("From me").click();
+  expect(shownKeys()).toEqual(["Launch plan https://plow.co/plan"]);
+  pill("From me").click(); pill("In Activity").click();
+  expect(shownKeys()).toEqual(["Launch looks good"]);
+  pill("Has a link").click();
+  expect(document.querySelector(".command-status")!.textContent).toBe("No matching messages.");
+  pill("Clear").focus(); pill("Clear").click();
+  expect([input().value, pressed(), pill("Clear").hidden, document.activeElement === input()]).toEqual(["launch", [], true, true]);
+  expect(shownKeys()).toHaveLength(3);
+});
+it("turns off Threads only however it was turned on, and lists every message a filter keeps with no words", () => {
+  chat.threads = talkOf();
+  openCommandPalette(); search("launch is:thread");
+  pill("Threads only").click();
+  expect([input().value, pressed()]).toEqual(["launch", []]);
+  search(""); pill("Has a link").click();
+  expect(shownKeys()).toEqual(["Launch plan https://plow.co/plan"]);
+  search("with:@dan"); pill("Has a link").click();
+  expect(shownKeys()).toEqual(["Launch looks good", "Launch plan https://plow.co/plan"]);
+});
+it("takes a whole name in one project as that person alone in every project", () => {
+  const thread = (project: string, name: string) => [
+    { type: "sent", id: `${project}-a`, at: 1, text: `${name} asks`, to: project, label: "AD", author: { id: name, name, role: "guest" } },
+    { type: "reply", id: `${project}-a`, at: 2, file: "r.md", seq: null, is_final: true, text: `${name} answered` },
+  ];
+  chat.threads = new Map([["local", thread("local", "Kim")], ["remote", thread("remote", "Kimberly")]]);
+  openCommandPalette(); search("with:@ki");
+  expect(shownKeys().sort()).toEqual(["Kim answered", "Kim asks", "Kimberly answered", "Kimberly asks"]);
+  search("with:@kim");
+  expect(shownKeys().sort()).toEqual(["Kim answered", "Kim asks"]);
+});
+it("reaches every toggle and Clear with Tab, and the arrows go back to the results", () => {
+  chat.threads = talkOf();
+  openCommandPalette(); pill("From me").click(); input().focus();
+  const stops: (string | null)[] = [];
+  for (let i = 0; i < 8; i++) { key("Tab"); stops.push(document.activeElement!.getAttribute("aria-label") ?? document.activeElement!.textContent); }
+  expect(stops).toEqual(["From me", "Includes me", "Has a link", "Threads only", "In Activity", "Clear", "Close command palette", "Search commands"]);
+  key("Tab"); key("Tab"); key("Tab", { shiftKey: true });
+  expect(document.activeElement).toBe(pill("From me"));
+  key("ArrowDown");
+  expect(document.activeElement).toBe(input());
+});
+it("offers a guest no In Activity, since their Mac has no Inbox", () => {
+  app.state.role = "guest"; app.state.projects = [local];
+  openCommandPalette();
+  expect([...document.querySelectorAll(".command-filters button")].map((b) => b.textContent)).toEqual(["From me", "Includes me", "Has a link", "Threads only", "Clear"]);
+});
+
 /** The sidebar's magnifier, as laid out at `rect`; jsdom lays nothing out itself. */
 function glassAt(rect: Partial<DOMRect>) {
   const glass = commandPaletteButton(); document.body.append(glass);
