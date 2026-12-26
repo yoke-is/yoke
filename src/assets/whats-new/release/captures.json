@@ -1,123 +1,72 @@
 {
-  "version": "0.1.36",
-  "source": "12e53bb3c3d10449253a053226467a9807fdbb8b",
+  "version": "0.1.38",
+  "source": "1417c8a465de9418345d9743034f1d870cef304d",
   "images": [
     {
-      "id": "threads-list",
-      "file": "threads-list.png",
-      "alt": "The Threads list, with threads from General and #launch, the newest reply first",
+      "id": "choose-option",
+      "file": "choose-option.png",
+      "alt": "A picture offered as Option B in a thread, chosen with its check mark",
       "steps": [
         {
-          "text": "Threads sits above your channels.",
-          "x": 26.3,
-          "y": 18.3
+          "text": "Point at the option you want and press the check mark. Your latest choice stays marked.",
+          "x": 66.8,
+          "y": 40.4
         },
         {
-          "text": "Each row shows its channel, the first message and the newest reply. Click one to open it.",
-          "x": 55.7,
-          "y": 29.8
+          "text": "Or press Annotate to draw on it. Your reply names that option too.",
+          "x": 73.8,
+          "y": 40.4
         }
       ]
     },
     {
-      "id": "emoji-picker",
-      "file": "emoji-picker.png",
-      "alt": "The emoji picker open over the message box",
+      "id": "keep-your-place",
+      "file": "keep-your-place.png",
+      "alt": "The Board after coming back to it, with the same card open and an unsent message in its box",
       "steps": [
         {
-          "text": "Press the smiley to pick an emoji.",
-          "x": 70.1,
-          "y": 87.7
+          "text": "Come back to the Board, and the card you had open is open.",
+          "x": 71.7,
+          "y": 23.8
         },
         {
-          "text": "Search by name. In the message box, a colon and a name does the same.",
-          "x": 57.8,
-          "y": 29.2
+          "text": "The message you hadn’t sent is still in its box.",
+          "x": 68.7,
+          "y": 86.7
         }
       ]
     },
     {
-      "id": "camera-bubble",
-      "file": "camera-bubble.png",
-      "alt": "A screen video recording part of the chat, with a round camera bubble in its corner",
+      "id": "epic-deploy",
+      "file": "epic-deploy.png",
+      "alt": "An epic’s Deploy section, with the project’s previews to choose from and a deploy button",
       "steps": [
         {
-          "text": "Your camera shows in a round bubble in the video.",
-          "x": 43,
-          "y": 68.7
+          "text": "Choose which preview this epic goes to.",
+          "x": 32.6,
+          "y": 35
         },
         {
-          "text": "Turn Camera off or on while you record.",
-          "x": 31.6,
-          "y": 10.2
+          "text": "Read who can open it and what it costs, then deploy.",
+          "x": 14.3,
+          "y": 72.7
         }
       ]
     },
     {
-      "id": "help-sidebar",
-      "file": "help-sidebar.png",
-      "alt": "Help at the foot of the sidebar, with its greeting in the chat",
+      "id": "paired-macs",
+      "file": "paired-macs.png",
+      "alt": "Paired Macs in Settings, with this Mac first and two others",
       "steps": [
         {
-          "text": "Help is now at the foot of the sidebar.",
-          "x": 4,
-          "y": 88.2
+          "text": "Each Mac shows whether it’s online, or when it was last seen.",
+          "x": 10.3,
+          "y": 82.2
         },
         {
-          "text": "Click it and ask your question in the chat.",
-          "x": 53,
-          "y": 59.3
-        }
-      ]
-    },
-    {
-      "id": "own-agent-message",
-      "file": "own-agent-message.png",
-      "alt": "A message to finch, an agent Sam added from their own Mac, waiting for Sam to approve it",
-      "steps": [
-        {
-          "text": "Type @ and the agent’s name. The box says whose agent it goes to.",
-          "x": 44.5,
-          "y": 74.4
-        },
-        {
-          "text": "Under a message you sent, see whether it waits for approval.",
-          "x": 51.5,
-          "y": 39
-        }
-      ]
-    },
-    {
-      "id": "dark-theme",
-      "file": "dark-theme.png",
-      "alt": "Settings in the dark theme, at Appearance, with System, Light and Dark",
-      "steps": [
-        {
-          "text": "Pick Dark or Light here.",
-          "x": 52.3,
-          "y": 53.6
-        },
-        {
-          "text": "System follows your Mac, and changes when it does.",
-          "x": 41.9,
-          "y": 53.6
-        }
-      ]
-    },
-    {
-      "id": "copy-logs",
-      "file": "copy-logs.png",
-      "alt": "The Copy logs dialog, showing the cleaned log",
-      "steps": [
-        {
-          "text": "Read exactly what gets copied. Private details read [hidden].",
-          "x": 50.1,
-          "y": 64.7
-        },
-        {
-          "text": "Copy it, then paste it to your coding agent.",
-          "x": 64.9,
-          "y": 91.4
+          "text": "Unpair the Mac you’re using here.",
+          "x": 7.7,
+          "y": 56.6
         }
       ]
     }

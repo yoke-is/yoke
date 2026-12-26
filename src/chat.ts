@@ -1004,7 +1004,7 @@ async function sendGroup(p: Project, recipients: SwarmTarget[], text: string, co
 export type SendSource =
   | "composer" | "composer-enter" | "composer-return" | "composer-send-button" | "voice-command" | "voice-countdown" | "push-to-talk"
   | "drag-popover" | "inbox-card-approval" | "inbox-card-approved" | "inbox-card-reply" | "inbox-card-moved"
-  | "board" | "board-concierge" | "deploy" | "image-reaction" | "keep-improving";
+  | "board" | "board-concierge" | "deploy" | "image-reaction" | "image-choice" | "keep-improving";
 
 /** Where a send was said: `true` in the channel on screen, a channel's id in that channel, `false`
  *  outside the chat (a Deploy or Board button), which is General. */

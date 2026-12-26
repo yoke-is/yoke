@@ -97,7 +97,7 @@ export interface ControllerOptions {
   /** Rejecting hands the words back to the draft, unless `handOff()` ran meanwhile:
    *  then the draft is another conversation's and the words are the caller's to keep. */
   send: (text: string, how?: SendHow) => void | Promise<void>;
-  /** Whether Send may go with no words, because the message carries something else (an attachment). */
+  /** Whether the next Send can go without words; excludes items already being sent. */
   canSendEmpty?: () => boolean;
   /** Whether Send has to wait for the person to say where the words go: they stay in the draft,
    *  and neither Send, a pause nor a push to talk moves them until this is false. */
@@ -260,8 +260,8 @@ export class VoiceController {
   private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
   /** The words of each segment held as not the owner's voice, oldest first. */
   private heldTexts: { text: string; unchecked?: Unchecked; places: string[] }[] = [];
-  /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
-   *  succeeded), sending the draft as it stands then, as pressing Send would. */
+  /** A send is in flight. A later Send with new words or attachments waits for it to
+   *  succeed, then sends the current draft. */
   private sending = false;
   private sendQueued = false;
   private queuedHow: SendHow | undefined;
@@ -547,12 +547,13 @@ export class VoiceController {
     this.changed();
   }
 
-  /** Words written here before, such as a post that failed, go ahead of the draft and wait for
-   *  Send, as a failed send's do. */
-  handBack(text: string): void {
+  /** Words written here before, such as a post that failed, go ahead of the draft (or, with `last`,
+   *  after it) and wait for Send, as a failed send's do. */
+  handBack(text: string, last = false): void {
     if (!text.trim()) return;
-    if (this.utteranceFrom !== null) this.utteranceFrom += joinTranscript(text, this.s.draft).length - this.s.draft.length;
-    this.s.draft = joinTranscript(text, this.s.draft);
+    const draft = last ? joinTranscript(this.s.draft, text) : joinTranscript(text, this.s.draft);
+    if (this.utteranceFrom !== null) this.utteranceFrom += draft.length - this.s.draft.length;
+    this.s.draft = draft;
     this.command = null;
     this.s.pauseWontSend = true;
     this.timer = noteSpeechResumed(this.timer);
@@ -1028,8 +1029,10 @@ export class VoiceController {
   private async doSend(how?: SendHow): Promise<void> {
     if (this.handingOff) return;
     if (this.sending) {
-      this.sendQueued = true;
-      this.queuedHow = how;
+      if (this.s.draft.trim() || this.o.canSendEmpty?.()) {
+        this.sendQueued = true;
+        this.queuedHow = how;
+      }
       return;
     }
     const text = this.s.draft.trim();

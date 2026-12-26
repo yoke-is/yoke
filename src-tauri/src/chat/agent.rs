@@ -50,7 +50,7 @@ pub(super) fn channel_post(
     Some((channel.trim().to_string(), text, from))
 }
 
-pub(super) fn chief(project: &Project) -> &str {
+pub(crate) fn chief(project: &Project) -> &str {
     if project.chief.trim().is_empty() {
         "Concierge"
     } else {
@@ -1069,7 +1069,9 @@ fn person_spoke(event: &Event) -> Option<&str> {
         } if from.person => Some(id),
         Event::Bot {
             id, role, author, ..
-        } if role == "me" && host(author) && !id.starts_with("plow-outbox-") => Some(id),
+        } if role == "me" && host(author) && !id.starts_with(crate::audit::PLOW_HANDOFF) => {
+            Some(id)
+        }
         _ => None,
     }
 }

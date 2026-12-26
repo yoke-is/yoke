@@ -1171,8 +1171,8 @@ pub mod api {
             .build()
     }
 
-    fn bearer(token: &Token) -> Result<String, String> {
-        Ok(format!("Bearer {}", token()?))
+    fn bearer(token: &Token, base: &str) -> Result<String, String> {
+        Ok(format!("Bearer {}", token(base)?))
     }
 
     fn why(e: ureq::Error) -> String {
@@ -1202,7 +1202,7 @@ pub mod api {
         }
         let made: Made = agent()
             .post(&format!("{base}/api/rooms"))
-            .set("Authorization", &bearer(token)?)
+            .set("Authorization", &bearer(token, base)?)
             .send_json(serde_json::json!({ "org": org, "kind": "control" }))
             .map_err(why)?
             .into_json()
@@ -1226,7 +1226,7 @@ pub mod api {
         }
         let l: List = agent()
             .get(&format!("{base}/api/rooms/{room}/devices"))
-            .set("Authorization", &bearer(token)?)
+            .set("Authorization", &bearer(token, base)?)
             .call()
             .map_err(why)?
             .into_json()
@@ -1801,7 +1801,7 @@ fn session(
     queue: &mut VecDeque<Wire>,
 ) -> (bool, Result<(), String>) {
     let lock = || ctl.lock().unwrap_or_else(|e| e.into_inner());
-    let token = match token() {
+    let token = match token(&crate::relay::socket_server(url)) {
         Ok(t) => t,
         Err(e) => return (false, Err(format!("not signed in: {e}"))),
     };
@@ -2205,7 +2205,7 @@ mod tests {
             halt: Arc::clone(&halt),
             wait: STOP_REPORT_WAIT,
         };
-        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
         let phone = phone_beat(&ctl.lock().unwrap(), OWNER, "remote", 7);
@@ -2265,7 +2265,7 @@ mod tests {
         let asked = Arc::new(AtomicBool::new(false));
         let token: crate::relay::Token = {
             let asked = Arc::clone(&asked);
-            Arc::new(move || {
+            Arc::new(move |_| {
                 asked.store(true, Ordering::SeqCst);
                 Ok("tok".into())
             })
@@ -2312,7 +2312,7 @@ mod tests {
                 .unwrap();
                 asked
             });
-            let token: crate::relay::Token = Arc::new(|| Ok("tok".into()));
+            let token: crate::relay::Token = Arc::new(|_| Ok("tok".into()));
             let got = api::devices(&base, "r1", &token).unwrap_err();
             assert_eq!(relay.join().unwrap(), "GET /api/rooms/r1/devices HTTP/1.1");
             got
@@ -2750,7 +2750,7 @@ mod tests {
             halt: Arc::clone(&halt),
             wait: STOP_REPORT_WAIT,
         };
-        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
         let frame = cmd(
@@ -2907,7 +2907,7 @@ mod tests {
             halt: Arc::clone(&halt),
             wait,
         };
-        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
         let frame = cmd(
@@ -3071,7 +3071,7 @@ mod tests {
             halt: Arc::clone(&halt),
             wait: STOP_REPORT_WAIT,
         };
-        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let token: crate::relay::Token = Arc::new(|_| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
         let frame = cmd(
