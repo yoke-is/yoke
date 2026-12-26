@@ -1,4 +1,4 @@
-// npm run build:web && node dev/webInvite.check.mjs     the app built here, no network
+// npm run build:web && node dev/webInvite.check.mjs     the app built here, no network; CI runs this one
 // node dev/webInvite.check.mjs --live                   after a deploy: the pages on yoke.is and app.yoke.is
 // In Chromium and WebKit: app.yoke.is opens, and an invite followed from its page on yoke.is is
 // still there after a sign-in that finished, one that didn't, and Back from the sign-in page.
@@ -13,7 +13,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { webBuild } from './webBuild.mjs';
+import { noNetwork, webBuild } from './webBuild.mjs';
 
 const args = process.argv.slice(2);
 const live = args.includes('--live');
@@ -26,7 +26,7 @@ const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
 const timeout = live ? 30_000 : 15_000;
 const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
-const refusal = "This invite was already used, or isn't valid. Ask the host for a new link.";
+const refusal = "This invite was already used, or isn't valid. Ask the owner for a new link.";
 
 /** What answers the pages without --live: the built app through its worker, and the relay's copy of the invite page. */
 async function builtHere() {
@@ -50,6 +50,7 @@ async function builtHere() {
     return route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
   };
 }
+const proxy = live ? undefined : await noNetwork();
 const fetchPage = live ? route => route.continue() : await builtHere();
 
 /** A new browser profile that isn't a Mac's, and what its pages did. */
@@ -134,7 +135,7 @@ async function survives({ page, seen, room, key, secret }, press, how) {
     await page.getByText("Sign-in didn't finish.").waitFor();
     return holds("after a sign-in that didn't finish");
   }
-  await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+  await page.locator('.app-bar').waitFor();
   if (press !== 'Join' && !direct) return holds('after signing in');
   // The join carries on by itself after the sign-in. The stand-in turns it down.
   await page.getByText(refusal).waitFor().catch(() => assert.fail("after signing in: the join didn't carry on"));
@@ -148,7 +149,7 @@ for (const press of Object.keys(presses)) for (const how of ['finished', 'unfini
 
 const failed = [];
 await Promise.all([['Chromium', chromium], ['WebKit', webkit]].map(async ([name, engine]) => {
-  const browser = await engine.launch({ headless: true });
+  const browser = await engine.launch({ headless: true, proxy });
   try {
     for (const [what, run] of runs) {
       const visit = await visitor(browser);

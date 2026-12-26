@@ -1,7 +1,7 @@
 // Headless check of the mark New messages leaves on the rail: sending while scrolled up leaves the
 // reader where they are, with a New messages pill; pressing it goes to the end, and a gray dot marks
 // the message that was at the reading position. It stays, then fades out; pressing it puts the
-// reader back exactly where they were; a newer press replaces it.
+// reader back where they were; a newer press replaces it.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/youWereHere.check.mjs [OUT_DIR]
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -9,6 +9,10 @@ import { seedThread } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? null;
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
+/** How far the message being read may end up from where it was. The thread scrolls by whole pixels,
+ *  so each time it puts the reader back can be half a pixel off: once as their message is drawn,
+ *  once as the dot takes them back, and once as older messages are then drawn above them. */
+const ROUNDING_PX = 1.5;
 
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
@@ -26,7 +30,7 @@ try {
     const t = document.querySelector('.thread');
     const box = t.getBoundingClientRect();
     const m = [...t.querySelectorAll('[data-msg]')].find((m) => m.getBoundingClientRect().bottom > box.top);
-    return { fromEnd: Math.round(t.scrollHeight - t.scrollTop - t.clientHeight), msg: m?.dataset.msg, offset: m ? Math.round(m.getBoundingClientRect().top - box.top) : null };
+    return { fromEnd: Math.round(t.scrollHeight - t.scrollTop - t.clientHeight), msg: m?.dataset.msg, offset: m ? m.getBoundingClientRect().top - box.top : null };
   });
   const scrollUp = async (px) => {
     await page.evaluate((px) => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight - t.clientHeight - px; }, px);
@@ -47,7 +51,7 @@ try {
     await send(text);
     const after = await place();
     assert.equal(after.msg, before.msg, `sending leaves the reader where they are (${JSON.stringify(before)} -> ${JSON.stringify(after)})`);
-    assert.ok(Math.abs(after.offset - before.offset) <= 1, 'at the same offset');
+    assert.ok(Math.abs(after.offset - before.offset) <= ROUNDING_PX, `at the same offset (${after.offset} vs ${before.offset})`);
     await pill.click();
     await page.clock.runFor(200);
   };
@@ -99,7 +103,7 @@ try {
   await page.clock.runFor(1_500);
   assert.equal(await dot.count(), 0, 'gone once faded');
 
-  // Pressing it goes back to exactly that spot.
+  // Pressing it goes back to that spot.
   await scrollUp(1800);
   const second = await place();
   await sendAndGo('Another question');
@@ -114,13 +118,18 @@ try {
   const back = await place();
   console.log(`second ${JSON.stringify(second)}; third ${JSON.stringify(third)}; back ${JSON.stringify(back)}`);
   assert.equal(back.msg, third.msg, 'back at the message that was being read at the newest press');
-  assert.ok(Math.abs(back.offset - third.offset) <= 1, `at the same offset (${back.offset} vs ${third.offset})`);
+  assert.ok(Math.abs(back.offset - third.offset) <= ROUNDING_PX, `at the same offset (${back.offset} vs ${third.offset})`);
   assert.equal(await dot.count(), 0, 'the mark has done its job');
-  // The reader stays there as the thread polls.
+  // The reader stays there as older messages are drawn above them, then doesn't move at all as the
+  // thread polls.
+  await page.clock.runFor(1_000);
+  const filled = await place();
   await page.clock.runFor(3_000);
   const stays = await place();
+  console.log(`older messages drawn ${JSON.stringify(filled)}; three seconds on ${JSON.stringify(stays)}`);
   assert.equal(stays.msg, third.msg);
-  assert.ok(Math.abs(stays.offset - third.offset) <= 1, 'kept there');
+  assert.ok(Math.abs(stays.offset - third.offset) <= ROUNDING_PX, `kept there (${stays.offset} vs ${third.offset})`);
+  assert.equal(stays.offset, filled.offset, 'not moved by the polls');
 
   // Sending from the end follows the end, with no pill and no mark.
   await scrollUp(0);

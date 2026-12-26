@@ -534,7 +534,7 @@ fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, Str
     let made = there(&place.bundle)?;
     if made && !open {
         // A close cut short can leave it out of its folder and unlocked all the same.
-        disk.eject(&place.bundle, false).map_err(|e| match e {
+        eject_idle(disk, &place.bundle).map_err(|e| match e {
             Closing::Failed(e) => format!("couldn't make sure the image is locked: {e}"),
             _ => "a program is using the image outside its folder".into(),
         })?;
@@ -567,6 +567,18 @@ fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, Str
         (true, true) if disk.mounted(&place.at) => State::Open,
         (true, true) => State::Closed,
     })
+}
+
+/// Ejects `bundle` unless a program is using it. macOS itself can be using a disk for a moment after
+/// it was attached or taken out of its folder, so a busy one is tried again for about 3 seconds.
+fn eject_idle(disk: &dyn Disk, bundle: &Path) -> Result<(), Closing> {
+    for _ in 0..10 {
+        match disk.eject(bundle, false) {
+            Err(Closing::Busy) => std::thread::sleep(Duration::from_millis(300)),
+            done => return done,
+        }
+    }
+    disk.eject(bundle, false)
 }
 
 /// Whether something is at `path`. Not being able to tell is an error, never "no".

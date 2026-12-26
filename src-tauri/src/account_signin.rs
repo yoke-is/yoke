@@ -353,7 +353,7 @@ pub fn start(
         forget_folder(old);
     }
     let id = new_id().to_lowercase();
-    let dir = store.dir().join("accounts").join(&id);
+    let dir = accounts::new_dir(store, provider, &id)?;
     let bin = dir.join(BIN);
     std::fs::create_dir_all(&bin)?;
     for stub in ["open", "xdg-open"] {
@@ -1076,6 +1076,8 @@ mod tests {
         );
         assert!(Path::new(&account.dir).join("auth.json").exists());
         assert!(!Path::new(&account.dir).join(BIN).exists());
+        let root = store.dir().join("codex");
+        assert_eq!(Path::new(&account.dir).parent(), Some(root.as_path()));
         assert_eq!(crate::accounts::find(&store, &account.id).unwrap(), account);
         cancel();
         assert!(
