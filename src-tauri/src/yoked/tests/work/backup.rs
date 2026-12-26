@@ -2883,3 +2883,176 @@ fn a_yes_isnt_taken_for_a_remote_set_back_while_the_prompt_was_open() {
     assert_ne!(body(&r.c.ask("y2", "work.public", yes))["ok"], true);
     assert_eq!(r.shown()["public"], json!(before), "its yes stands");
 }
+
+/// Do `with` while no look is under way: one that is goes by what was there when it began.
+fn between_looks<T>(r: &Rig, with: impl FnOnce(&mut crate::yoked::server::Server) -> T) -> T {
+    loop {
+        let mut n = r.n.shared.lock();
+        if !n.backup.looking() {
+            return with(&mut n);
+        }
+        drop(n);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// End `a`'s processes, as when it dies by itself.
+fn dies(r: &Rig, s: &mut Srv, a: &Asker, ended: usize) {
+    for pid in [a.root, a.child] {
+        // SAFETY: signals a process this test started.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    s.sees_end(a);
+    s.serve_until("the end of its work", &|| {
+        r.log_count("work.ended") == ended
+    });
+}
+
+#[test]
+fn nothing_of_an_agent_that_ended_goes_once_the_task_was_taken_back() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    fs::rename(r.at("remote.git"), r.at("away")).unwrap();
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "didn't go through");
+    dies(&r, &mut s, &a, 1);
+    // As when this Mac is unpaired, its key revoked, or its person taken out of the project.
+    r.n.shared.lock().work.end_all(Some(&r.room));
+    fs::rename(r.at("away"), r.at("remote.git")).unwrap();
+    s.sees_why(&mut r, "hold on the task ended");
+    looks(&mut s);
+    assert_eq!(r.on_remote("t-1"), "");
+}
+
+#[test]
+fn a_project_folder_that_cant_be_read_doesnt_hold_up_a_yes() {
+    let mut r = project(public, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    static SLOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SLOW.set(slow_in(&r, "project", "exec sleep 50")).unwrap();
+    r.n.shared.lock().backup.open = |dir, _| {
+        let mut w = Wip::open(dir, SLOW.get().unwrap())?;
+        w.protocols = "file";
+        Ok(w)
+    };
+    let remote = r.shown()["ask"].clone();
+    let yes = json!({"project": r.room, "remote": remote, "allow": true});
+    let from = Instant::now();
+    assert_eq!(body(&r.c.ask("y", "work.public", yes))["ok"], true);
+    // The app waits 60 s, of which the prompt may take 50.
+    assert!(
+        from.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        from.elapsed()
+    );
+}
+
+#[test]
+fn every_branch_goes_to_a_new_remote_after_a_yes() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    sh(&a.folder, "git checkout -q -b part-one");
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    sh(&a.folder, "git checkout -q -b part-two main");
+    let two = commit(&a.folder, "two");
+    s.sees_joined(&r, "t-1", &one, &two);
+    let other = r.at("other.git");
+    fs::create_dir(&other).unwrap();
+    git(&other, &["init", "-q", "--bare"]);
+    let at = other.to_string_lossy().into_owned();
+    git(&a.folder, &["remote", "set-url", "origin", &at]);
+    s.sees_why(&mut r, "haven't said yet");
+    assert_eq!(r.may_go("y", true)["ok"], true);
+    s.serve_until("both branches on the new remote", &|| {
+        let all = git(&other, &["log", "--all", "--format=%H"]);
+        all.contains(&one) && all.contains(&two)
+    });
+    comes_to_nothing_unsaved(&mut s, &mut r);
+}
+
+#[test]
+fn two_agents_that_ended_in_one_checkout_send_neither_ones_commits() {
+    let mut r = project(private, SOON);
+    let (mut a, mut b) = (r.worker("a1"), r.worker("b1"));
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    takes(&mut s, &mut b, "t-2", 2);
+    fs::rename(&b.folder, r.at("aside")).unwrap();
+    std::os::unix::fs::symlink(&a.folder, &b.folder).unwrap();
+    commit(&a.folder, "whose");
+    s.sees_why(&mut r, "Another agent works in the same folder");
+    // Neither is looked at until both have ended. A look under way would end the hold with itself.
+    let ids = between_looks(&r, |n| {
+        let ids = [("a1", "t-1"), ("b1", "t-2")].map(|(a, t)| n.work.holding(a, t).unwrap());
+        ids.iter().for_each(|id| n.backup.hold(id));
+        ids
+    });
+    dies(&r, &mut s, &a, 1);
+    dies(&r, &mut s, &b, 2);
+    ids.iter()
+        .for_each(|id| r.n.shared.lock().backup.release(id));
+    looks(&mut s);
+    looks(&mut s);
+    assert_eq!((r.on_remote("t-1"), r.on_remote("t-2")), Default::default());
+    assert!(r.why().contains("Another agent"), "{}", r.shown());
+}
+
+#[test]
+fn work_isnt_said_to_be_saved_to_a_remote_the_project_no_longer_has() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    let before = git(&a.folder, &["config", "remote.origin.url"]);
+    wait_for("the push to be noted", &|| r.log_count("work.saved") == 1);
+    assert_eq!(r.shown()["saved"], json!(before));
+    git(&a.folder, &["remote", "remove", "origin"]);
+    commit(&a.folder, "two");
+    s.sees_why(&mut r, "no git remote named origin");
+    assert_eq!(r.shown()["saved"], json!(null));
+    git(&a.folder, &["remote", "add", "origin", &before]);
+    comes_to_nothing_unsaved(&mut s, &mut r);
+    assert_eq!(r.shown()["saved"], json!(before));
+}
+
+#[test]
+fn a_folder_that_fails_to_read_once_before_a_push_doesnt_put_the_commit_off() {
+    let mut r = project(private, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    static ONCE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    static FAILS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let once = ONCE.get_or_init(|| r.at("once"));
+    let fail = format!("if [ -e '{0}' ]; then rm '{0}'; exit 1; fi", once.display());
+    FAILS.set(slow_in(&r, "a1", &fail)).unwrap();
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    between_looks(&r, |n| {
+        n.backup.open = |dir, _| {
+            let mut w = Wip::open(dir, FAILS.get().unwrap())?;
+            w.protocols = "file";
+            Ok(w)
+        };
+        // After the look read the folder, and before the push reads it again.
+        n.backup.seen = |_, _| {
+            if !SEEN.swap(true, Ordering::SeqCst) {
+                fs::write(ONCE.get().unwrap(), "").unwrap();
+            }
+            Visibility::Private
+        };
+    });
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    assert!(!once.exists() && SEEN.load(Ordering::SeqCst));
+}

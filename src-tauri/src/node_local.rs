@@ -781,12 +781,14 @@ fn end_started(dir: &Path, id: &str) -> String {
 }
 
 /// How far `project`'s agents' work is saved to its git remote, as `work.backup` gives it. Null
-/// from a node that isn't running, or that is too old to save any.
+/// from a node that isn't running, or that is too old to save any: while everything is stopped, that
+/// one refuses this for the Stop, which a node that knows it never does.
 pub fn backup(home: &Path, project: &str) -> Result<Value, String> {
     let asked = json!({"project": project});
     match ask(&contract::dir(home), "work.backup", asked) {
         Ok(body) => Ok(Value::Object(body)),
         Err(e) if e == NOT_RUNNING || doesnt_know(&e, "work.backup") => Ok(Value::Null),
+        Err(e) if e.strip_prefix(REFUSED) == Some(crate::yoked::server::STOPPED) => Ok(Value::Null),
         Err(e) => Err(e),
     }
 }
@@ -2984,7 +2986,9 @@ mod tests {
     fn a_node_too_old_to_save_work_says_nothing_of_it_and_any_other_refusal_is_an_error() {
         for (why, says) in [
             ("This Mac's Yoke node doesn't take \"work.backup\".", Ok(())),
-            ("Everything is stopped.", Err(())),
+            // It refuses what it doesn't know as it does the rest, while everything is stopped.
+            (crate::yoked::server::STOPPED, Ok(())),
+            ("busy", Err(())),
         ] {
             let d = tempfile::tempdir().unwrap();
             let dir = contract::dir(d.path());

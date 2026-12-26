@@ -459,6 +459,14 @@ impl Backup {
         self.keep();
     }
 
+    /// The project has no remote to go to now.
+    fn goes_nowhere(&mut self, project: &str) {
+        if self.saved.goes.remove(project).is_some() {
+            self.saved.asks.remove(project);
+            self.keep();
+        }
+    }
+
     /// What the app shows of `project`: whether its owner is asked about the remote its work goes to
     /// now, said no to it, or said yes though anyone may read it, or their work is saved there with
     /// no question, and each task whose last commit isn't on the remote.
@@ -731,13 +739,18 @@ fn log(task: &str, e: &str) {
 }
 
 /// Whether another of the node's agents may run in the checkout that holds `folder`, that of take
-/// `id`, whether or not it has a task. None once this Mac has the task no longer. Another's folder
+/// `id`, whether or not it has a task; once its own agent has ended, one that has ended too with its
+/// task still this Mac's. None once this Mac has the task no longer. Another's folder
 /// that git can't read soon is taken for a checkout of its own: git just read this one.
 fn shares(shared: &Shared, wip: &Wip, id: &str, folder: &str) -> Option<bool> {
     let (others, brief): (Vec<String>, _) = {
         let s = shared.lock();
-        let own = s.work.at_work().into_iter().find(|w| w.id == id)?;
-        let others = (s.agents.live().into_iter())
+        let working = s.work.at_work();
+        let own = working.iter().find(|w| w.id == id)?;
+        let live = s.agents.live();
+        let ended = !live.iter().any(|a| a.id == own.agent.id);
+        let too = working.iter().filter(|_| ended).map(|w| &w.agent);
+        let others = (live.into_iter().chain(too))
             .filter(|a| a.id != own.agent.id)
             .map(|a| a.folder.clone())
             .collect();
@@ -865,6 +878,9 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             return false;
         }
         Err(why) => {
+            if why == NO_REMOTE {
+                shared.lock().backup.goes_nowhere(&take.project);
+            }
             // A read ended because the task or everything was says nothing of the project.
             let ended = {
                 let mut s = shared.lock();
@@ -939,9 +955,16 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
     let holds = |commit: &str, tip: &str, landed: bool| {
         // Its agent may have replaced it since it was read, or built on it.
         let under = |c: &String| *c == head || wip.within(folder, &head, c) == Some(true);
-        if !saved && !(take.pending(&wip)).is_ok_and(|p| p.0.commits.iter().any(under)) {
-            unwanted.set(true);
-            return false;
+        if !saved {
+            let now = take.pending(&wip);
+            if now.is_err() {
+                // Whether it is still wanted isn't known, so it is looked at again at once.
+                shared.lock().backup.tried.remove(id);
+            }
+            if !now.is_ok_and(|p| p.0.commits.iter().any(under)) {
+                unwanted.set(true);
+                return false;
+            }
         }
         let mut s = shared.lock();
         let may =
@@ -1175,21 +1198,25 @@ impl Drop for Free {
     }
 }
 
-/// Note the remote `project`'s work goes to now. Whether it could be read.
-fn goes_now(shared: &Arc<Shared>, project: &str) -> bool {
-    let (folder, until) = {
-        let b = &shared.lock().backup;
-        let folder = b.saved.folders.get(project).cloned();
-        (folder, Instant::now() + b.call)
-    };
+/// How long an answer waits to read the project's remote, before the prompt and after it: with the
+/// prompt's own time, less than the app waits for the answer.
+const ANSWER: Duration = Duration::from_secs(4);
+
+/// Note the remote `project`'s work goes to now, read within `limit`. Whether there is one.
+fn goes_now(shared: &Arc<Shared>, project: &str, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    let folder = shared.lock().backup.saved.folders.get(project).cloned();
     let read = folder.and_then(|f| {
         let wip = wip(shared, move || Instant::now() >= until).ok()?;
-        wip.project(Path::new(&f)).ok()?.1
+        Some(wip.project(Path::new(&f)).ok()?.1)
     });
-    if let Some(remote) = &read {
-        shared.lock().backup.goes_to(project, remote);
+    let b = &mut shared.lock().backup;
+    match &read {
+        Some(Some(remote)) => b.goes_to(project, remote),
+        Some(None) => b.goes_nowhere(project),
+        None => {}
     }
-    read.is_some()
+    matches!(read, Some(Some(_)))
 }
 
 /// Settle the takes this Mac no longer has: one with nothing left to save is forgotten, and one
@@ -1208,7 +1235,8 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
     let old = now_secs().saturating_sub(IDS_KEPT_DAYS * 86_400);
     for (id, t, finished) in over {
         // An owner's no is to the remote the project has now, which no look may have read yet.
-        let there = t.over.is_none() && goes_now(shared, &t.project);
+        let limit = shared.lock().backup.call;
+        let there = t.over.is_none() && goes_now(shared, &t.project, limit);
         let until = Instant::now() + shared.lock().backup.call;
         // What was finished had its last push before the server heard, and its agent may since have
         // gone on to another task in the same folder.
@@ -1360,7 +1388,7 @@ pub(super) fn answer(
     };
     if allow {
         // The question may be about one that has changed since.
-        goes_now(shared, &project);
+        goes_now(shared, &project, ANSWER);
     }
     let mut wip = wip(shared, || false)?;
     if !(shared.lock().backup).asked(&project, remote, wip.public(&project).as_deref(), allow) {
@@ -1369,7 +1397,7 @@ pub(super) fn answer(
     if allow {
         shared.confirm.confirm(&reason(&folder, &project, remote))?;
         // The prompt can stay open a long time.
-        goes_now(shared, &project);
+        goes_now(shared, &project, ANSWER);
     }
     let mut s = shared.lock();
     if !s

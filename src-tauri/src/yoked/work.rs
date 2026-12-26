@@ -163,6 +163,11 @@ impl Held {
         }
     }
 
+    /// The task is no longer this Mac's, whether or not its agent has ended.
+    fn taken_back(&mut self) {
+        self.lost |= self.told && !self.finished;
+    }
+
     /// The agent can no longer count on the task.
     fn lose(&mut self, why: &str) {
         if self.told {
@@ -752,7 +757,11 @@ impl Work {
                         for old in self.held.values_mut() {
                             let same = old.project == project && old.task == task;
                             let before = old.fence.is_some_and(|o| o < f);
-                            if same && before && !old.over() && !old.asks(Kind::Finish) {
+                            if !same || !before || old.asks(Kind::Finish) {
+                                continue;
+                            }
+                            old.taken_back();
+                            if !old.over() {
                                 old.lose(GONE);
                             }
                         }
@@ -812,6 +821,9 @@ impl Work {
                     continue;
                 };
                 if h.over() {
+                    if lost(&h.task) {
+                        h.taken_back();
+                    }
                     continue;
                 }
                 if lost(&h.task) {
@@ -867,7 +879,13 @@ impl Work {
     pub fn end_all(&mut self, project: Option<&str>) {
         let mut any = false;
         for h in self.held.values_mut() {
-            if !h.over() && !h.end && project.is_none_or(|p| p == h.project) {
+            if project.is_some_and(|p| p != h.project) {
+                continue;
+            }
+            let was = h.lost;
+            h.taken_back();
+            any |= h.lost != was;
+            if !h.over() && !h.end {
                 h.lose(GONE);
                 any = true;
             }

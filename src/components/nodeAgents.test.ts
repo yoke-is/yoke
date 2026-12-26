@@ -97,8 +97,7 @@ it("doesn't keep saying Running once the node stops answering", async () => {
 it("still shows a running agent, with Stop, when only the read of its saved work fails", async () => {
   const { nodeAgents } = await import("./nodeAgents");
   listed.agents = [{ id: "a1", name: "Atlas", life: "running", at: 1 }];
-  // A stopped node older than this app refuses the request it doesn't know as it does any other.
-  listed.backup = new Error("Everything is stopped.");
+  listed.backup = new Error("busy");
   nodeAgents(p);
   await settle();
   const el = nodeAgents(p)!;
