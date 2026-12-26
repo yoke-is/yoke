@@ -17,6 +17,8 @@ OUTSIDE = re.compile(
     r"(?<![\w./-])(?!yoke-is/)([a-z\d][\w-]*/[\w.-]+)#\d+(?!\w)"
     r"|(?<![\w.-])(?:www\.)?github\.com/(?!yoke-is/)([\w-]+/[\w.-]+)/(?:pull|issues|discussions)/\d+", re.I)
 ADDRESS = re.compile(r"https://github\.com/([^/]+/[^/]+)/(?:pull|issues)/\d+\S*")
+TEXT = re.compile(r"-[a-zA-Z]*[btn]|--(?:body|title|subject|notes)")
+ANSI = re.compile(r"\$'((?:\\.|[^'\\])*)'?", re.S)
 HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1(.*)\n(?:.*\n)*?[ \t]*\2[ \t]*(?=\n|\Z)")
 POSTS = {"pr": "create new edit comment review merge close reopen", "issue": "create new edit comment close reopen", "release": "create new edit"}
 
@@ -38,6 +40,9 @@ def commands(text):
                 word, quoted, i = word or "", not quoted, i + 1
             elif quoted:
                 word, i = word + c, i + 1
+            elif text.startswith("$'", i):
+                m = ANSI.match(text, i)
+                word, i = (word or "") + m[1], m.end()
             elif c == "'":
                 end = text.find("'", i + 1) % (len(text) + 1)
                 word, i = (word or "") + text[i + 1:end], end + 1
@@ -95,7 +100,8 @@ def reads(words, inside):
         for m in re.finditer(r"(?:^|\n)(?:-R|--repo)[=\n]?(?:(?:https://)?github\.com/)?([^\n]+)", "\n".join(rest)):
             targets[-1].add(m[1].lower())
         for before, w in zip(rest, rest[1:]):
-            if before not in ("-b", "--body", "-t", "--title", "-c", "--comment", "--subject", "-n", "--notes") and (m := ADDRESS.fullmatch(w)):
+            own = TEXT.fullmatch(before) or verbs[1] != "review" and re.fullmatch(r"-[a-zA-Z]*c|--comment", before)
+            if not own and (m := ADDRESS.fullmatch(w)):
                 targets[-1].add(m[1].lower())
     else:
         targets.append(set())

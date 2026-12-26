@@ -77,6 +77,8 @@ expect block 'gh pr create --head "$(git branch --show-current)" --body-file bad
 expect block 'gh pr create --head $(git branch --show-current) -F - < bad.md'
 expect block 'git -C $(git rev-parse --show-toplevel) commit -m "Port acme/widgets#12"'
 expect block 'git commit -m Fix#3 -F bad.md'
+expect block "git commit -m \$'don\\'t' -F bad.md"
+expect block "echo \$'it\\'s'; git commit -m 'Port acme/widgets#12'"
 expect block "git commit -m 'one; two' -F bad.md"
 expect block 'BODY=$( (date); cat bad.md); gh pr create --title x --body "$BODY"'
 expect block '(cd "sub dir" && git commit -F deep.md)'
@@ -113,6 +115,10 @@ expect block 'gh pr comment https://github.com/acme/widgets/pull/12 --body "As i
 expect allow 'gh pr review --approve https://github.com/acme/widgets/pull/12 --body thanks'
 expect allow 'gh pr comment --body thanks https://github.com/acme/widgets/pull/12'
 expect block 'gh pr comment 3 --body="See https://github.com/acme/widgets/pull/12"'
+expect allow 'gh pr review --comment https://github.com/acme/widgets/pull/12 --body thanks'
+expect block 'gh pr close 3 --comment https://github.com/acme/widgets/pull/12'
+expect block 'gh pr close 3 -dc https://github.com/acme/widgets/pull/12'
+expect block 'gh pr review 3 -ab https://github.com/acme/widgets/pull/12'
 expect block 'gh pr comment 3 --body https://github.com/acme/widgets/pull/12'
 expect block 'gh pr view 12 -R acme/widgets; gh pr comment 3 --body "Port acme/widgets#12"'
 
