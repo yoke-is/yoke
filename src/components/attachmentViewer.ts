@@ -10,8 +10,8 @@ import { blogShare } from "./blogShare";
 import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
 import { topLayer } from "./modal";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
-import { createViewerAnnotation } from "./viewerAnnotation";
 import { zoomable } from "./viewerZoom";
+import { createViewerAnnotation } from "./viewerAnnotation";
 
 export interface Viewed {
   name: string;
