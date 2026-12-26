@@ -293,7 +293,6 @@ const HOST_ONLY: &[&str] = &[
     "worker_setup",
     "worker_trust",
     // The host's own project kitchens.
-    "retry_kitchen_restart",
     "stop_retry_reopen",
     "stop_suspended_kitchens",
     // The host's window keeps the room's canvases and their files.
@@ -3070,10 +3069,14 @@ async fn kitchen_status(
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
 /// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
-/// aren't running (`not_running`), both with kitchen's words as the message, which the
-/// window keeps out of its own.
+/// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), each of these
+/// with kitchen's words as the message, which the window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
+        kitchen_revive::Down::Error(e) if kitchen_revive::not_open(&e).is_some() => UiError {
+            kind: "kitchen_closed".into(),
+            message: e.to_string(),
+        },
         kitchen_revive::Down::Error(e) => e.into(),
         kitchen_revive::Down::Starting => UiError {
             kind: "restarting".into(),
@@ -3088,21 +3091,6 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
             message: problem,
         },
     }
-}
-
-/// Try again on a kitchen Yoke couldn't start again by itself: why it didn't, or nothing.
-#[tauri::command]
-async fn retry_kitchen_restart(
-    b: State<'_, Bridge>,
-    s: State<'_, Arc<stop::Stop>>,
-    id: String,
-) -> R<Option<String>> {
-    let (stop, bridge) = (Arc::clone(s.inner()), Arc::clone(b.inner()));
-    blocking(&b, move |b| {
-        let kitchen = b.store().get_project(&id)?.kitchen;
-        Ok(kitchen_revive::retry(&bridge, &stop, &kitchen).err())
-    })
-    .await
 }
 
 #[tauri::command]
@@ -10851,7 +10839,6 @@ pub fn run() {
             remove_project,
             list_kitchens,
             kitchen_status,
-            retry_kitchen_restart,
             has_beads,
             bd_init,
             kitchens_overview,
@@ -11247,6 +11234,21 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_kitchen_that_is_down_reaches_the_window_by_kind() {
+        use super::{kitchen_revive::Down, BridgeError};
+        let kind = |down| super::revive_error(down).kind;
+        let hint = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open";
+        assert_eq!(
+            [
+                kind(Down::NotRunning(format!("{hint} --resume in /x"))),
+                kind(Down::Error(BridgeError::Failed(format!("{hint} in /x")))),
+                kind(Down::Error(BridgeError::Failed("ERR_KITCHEN busy".into()))),
+            ],
+            ["not_running", "kitchen_closed", "failed"]
+        );
+    }
+
     #[test]
     fn a_sign_in_refused_for_its_server_reaches_the_window_in_its_own_words() {
         let e = super::UiError::from(super::auth::AuthError::NotCovered(
