@@ -148,10 +148,28 @@ describe('Connect GitHub', () => {
     expect(clerk.session.attemptFirstFactorVerification).toHaveBeenCalledTimes(1);
   });
 
+  it('takes no second press while the link asked for with a right code is still being made', async () => {
+    const clerk = clerkWith();
+    let made!: (value: unknown) => void;
+    clerk.user.createExternalAccount.mockImplementationOnce(() => refuse('session_reverification_required')).mockImplementationOnce(() => new Promise((resolve) => { made = resolve; }));
+    mountConnectGithub(clerk, page);
+    submit();
+    await vi.waitFor(() => expect(text('h1')).toBe('Check your email'));
+    document.querySelector('input')!.value = '424242'; submit();
+    await vi.waitFor(() => expect(clerk.user.createExternalAccount).toHaveBeenCalledTimes(2));
+    expect(document.querySelector<HTMLButtonElement>('form button')!.disabled).toBe(true);
+    submit(); press('.switch');
+    expect(text('h1')).toBe('Check your email');
+    made({ verification: { externalVerificationRedirectURL: new URL(GITHUB_URL) } });
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(GITHUB_URL));
+    expect(clerk.user.createExternalAccount).toHaveBeenCalledTimes(2);
+  });
+
   it('asks someone signed out to log in by email, never by the GitHub account they came to connect', () => {
     mountEmailPage({ __internal_environment: on, client: {} } as any, { ...config, ...page });
     expect(document.querySelector('.github')).toBeNull();
     expect([text('h1'), text('form button')]).toEqual(['Log in to connect GitHub', 'Log in']);
+    expect(document.querySelector<HTMLElement>('.switch')!.hidden).toBe(true);
   });
 
   it('counts only a verified link as connected, and says why coming back without one failed', () => {

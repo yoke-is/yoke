@@ -383,6 +383,7 @@ export function mountEmailPage(clerk, config, root = document) {
     heading.textContent = connecting ? 'Log in to connect GitHub' : signingUp ? 'Sign up or log in' : 'Log in';
   };
   if (!signingUp) showMode();
+  toggle.hidden = connecting;
   const githubFailed = (failure, text) => { console.warn('Yoke sign-in:', errorCode(failure)); error.textContent = text; };
   // Not when connecting: that would make a new account for the GitHub one, which could then not be linked to theirs.
   if (githubOn(clerk) && !connecting) {
@@ -436,7 +437,7 @@ export function mountEmailPage(clerk, config, root = document) {
         flow = await beginEmail(clerk, String(data.get('email')).trim(), protect);
         heading.textContent = 'Check your email';
         form.replaceChildren(field('Verification code', 'code', { inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' }), submit('Continue'));
-        toggle.textContent = 'Use another email'; form.querySelector('input')?.focus();
+        toggle.textContent = 'Use another email'; toggle.hidden = false; form.querySelector('input')?.focus();
       }
     } catch (failure) {
       const code = errorCode(failure);
@@ -495,10 +496,9 @@ export function mountConnectGithub(clerk, config, root = document) {
       run: async () => {
         const checked = await clerk.session.attemptFirstFactorVerification({ strategy: 'email_code', code: input.value });
         if (checked.status !== 'complete') throw new Error('not_verified');
-        // The code is used now, so what fails next says so for itself.
-        show();
+        // The code is used now, so what fails next says so for itself, on the step that can be tried again.
         try { await sure(act, failed); }
-        catch (failure) { console.warn('Yoke connect GitHub:', errorCode(failure)); error.textContent = failed; }
+        catch (failure) { console.warn('Yoke connect GitHub:', errorCode(failure)); show(); error.textContent = failed; }
       },
     });
   };
