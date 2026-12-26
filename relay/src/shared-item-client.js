@@ -157,6 +157,8 @@ async function readItem(key, token) {
   offerReply(key, !!token, member === true && !!session);
   // The sign-in tab says where a reader who isn't a member stands, so it waits for this read.
   if (member !== true && token) asker.reading = offerRequest(token, false);
+  // A member has nothing to ask for, so a request that waited on a sign-in ends here.
+  if (member === true) asker.retry = false;
   const target = itemTarget(item);
   if (!target) return;
   // Yoke for Mac is signed in with its own account and opens the item only in a project it has, so
