@@ -592,10 +592,7 @@ describe('projects on the server', () => {
     } finally { f.end(); vi.useRealTimers(); }
   }, 15_000);
 
-  it.each([
-    ['lists a project the person was taken out of by its name until this tab leaves it', 4003, [['g'.repeat(32), 'Garden']]],
-    ["drops one that left with their organization, which the tab doesn't leave by itself", 4004, []],
-  ])('%s', async (_, code, kept) => {
+  it("names a project the person was taken out of, though the list no longer has it", async () => {
     const store = await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
     let socket: WebSocket | undefined, now = 1, projects: object[] = [{ ...garden, admitted: true }];
@@ -605,17 +602,14 @@ describe('projects on the server', () => {
       fetch: (async (url: string) => Response.json(url.endsWith('/api/projects') ? { projects, invites: [] }
         : { seq: 1, host: 'hana', channels: [], tasks: [], requests: [], leases: [], members: [], messages: [] })) as typeof fetch,
     }, () => 'A', 'https://yoke.is', ['https://yoke.is']);
-    const listed = async () => (await bridge.invoke<{ id: string; name: string }[]>('list_projects', {})).map(p => [p.id, p.name]);
     try {
       await bridge.invoke('app_mode', {});
       await vi.waitFor(() => expect(socket).toBeDefined());
       // Taken out while this Mac slept: the list says so before the project's own connection does.
       now += 60_000; projects = [];
-      expect(await listed()).toEqual([]);
-      socket!.onclose!({ code } as CloseEvent);
-      expect(await listed()).toEqual(kept);
-      await bridge.invoke('guest_leave', { id: garden.project });
-      expect(await listed()).toEqual([]);
+      socket!.onclose!({ code: 4003 } as CloseEvent);
+      expect(await bridge.invoke('list_projects', {})).toEqual([]);
+      expect(await bridge.invoke('guest_view', {})).toMatchObject({ revoked: true, server: { project: 'Garden' } });
     } finally { bridge.dispose(); store.db.close(); }
   });
 

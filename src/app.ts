@@ -66,9 +66,9 @@ export interface GuestView {
   not_let_in?: boolean;
   problem: string | null;
   /** The project is on the server, so nothing waits on a host's Mac: where each request to an agent
-   *  is, who is in it, whether this person made the project, and the server's address (`at`). Only
-   *  the web app opens one so far. */
-  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[]; at?: string; leases?: Record<string, import("./serverProjectLogic").TaskLease> };
+   *  is, who is in it, whether this person made the project, its name, and the server's address
+   *  (`at`). Only the web app opens one so far. */
+  server?: { project?: string | null; requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[]; at?: string; leases?: Record<string, import("./serverProjectLogic").TaskLease> };
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
   /** How many of those were open; an older Yoke doesn't say. */

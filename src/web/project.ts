@@ -428,7 +428,7 @@ export class ServerProject {
     return {
       room: this.id, member: this.sub, name: this.name(this.sub), connected: this.connected, admitted, access: role,
       // No Mac has to be online for this project.
-      host_online: this.connected, server: { requests: this.requests, mine: this.host === this.sub, people: this.members(), at: relayHost(this.api.relay), leases: this.taken() },
+      host_online: this.connected, server: { project: this.listed.name, requests: this.requests, mine: this.host === this.sub, people: this.members(), at: relayHost(this.api.relay), leases: this.taken() },
       removed: this.removed, revoked: this.removed && !this.left_org, deleted: this.deleted, left_org: this.left_org, problem: null, omitted_beads: 0,
       outbox: waiting, host: null,
       channels: this.channels.length ? { channels: this.channels, placed, names: Object.fromEntries(this.names) } : null,
