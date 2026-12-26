@@ -5,6 +5,15 @@ import { codeRanges, parseMarkdown } from "./markdown";
 const show = (s: string) => codeRanges(s).map((r) => [r.kind, s.slice(r.start, r.end)]);
 
 describe("codeRanges: where a draft's code will show once sent", () => {
+  it("finds code in each list item and heading by itself, as the message draws it", () => {
+    const code = (s: string) => show(s).filter(([kind]) => kind === "code").map(([, words]) => words);
+    expect(code("1. press ` here\n2. run `a`")).toEqual(["a"]);
+    expect(code("so ` is\n## The ` key\nrun `a`")).toEqual(["a"]);
+    expect(code("- press ` here\nrun `a`")).toEqual(["a"]);
+    // An item's own next line is still part of it.
+    expect(code("- run `a\n  b` now")).toEqual(["a\n  b"]);
+  });
+
   it("marks an inline span's backticks and what they hold", () => {
     expect(show("run `npm test` now")).toEqual([["tick", "`"], ["code", "npm test"], ["tick", "`"]]);
     expect(show("``a ` b`` and `c`")).toEqual([["tick", "``"], ["code", "a ` b"], ["tick", "``"], ["tick", "`"], ["code", "c"], ["tick", "`"]]);

@@ -81,6 +81,19 @@ describe("parseMarkdown blocks", () => {
     expect(previewWords("#1234, 2 * 3 * 4, a > b and snake_case")).toBe("#1234, 2 * 3 * 4, a > b and snake_case");
   });
 
+  it("keeps the marks inside code in a preview, as the chat shows them", () => {
+    expect(previewWords('run `find -name "*.ts" -o -name "*.rs"` **now**')).toBe('run find -name "*.ts" -o -name "*.rs" now');
+    expect(previewWords("**`*.ts`** and **all of `**/*.rs` too**")).toBe("*.ts and all of **/*.rs too");
+    expect(previewWords("``a `*b*` c`` *d*")).toBe("a `*b*` c d");
+    expect(previewWords("## Try\n```sh\n# list *all* files\n> out.txt\n```\n# Done")).toBe("Try\n```sh\n# list *all* files\n> out.txt\n```\nDone");
+    expect(previewWords("> ~~~\n> # a *b*\n> ~~~\n> **c**")).toBe("~~~\n# a *b*\n~~~\nc");
+    // A lone backtick in one list item or heading doesn't pair with the next one's code.
+    expect(previewWords("- press ` to open\n- run `*.ts *.rs`\n- **Then** `go`")).toBe("- press ` to open\n- run *.ts *.rs\n- Then go");
+    expect(previewWords("# The ` key\nrun `*.ts *.rs`")).toBe("The ` key\nrun *.ts *.rs");
+    // The character that stands in for code while the marks go, typed by a person.
+    expect(previewWords("\ue000 `*x*` \ue000 *y*")).toBe("\ue000 *x* \ue000 y");
+  });
+
   it("is empty for blank input", () => {
     expect(parseMarkdown("  \n\n ")).toEqual([]);
   });
