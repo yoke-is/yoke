@@ -451,9 +451,8 @@ mod tests {
         );
         // With the task done, the project has nothing for an agent.
         t.agent_runs("bd close tt-1");
-        assert!(beads::is_idle(
-            &beads::list(&t.rig.bridge, &t.project).unwrap()
-        ));
+        let ready = beads::ready_work(&t.rig.bridge, &t.project).unwrap();
+        assert!(ready.is_empty(), "{}", ready.len());
     }
 
     #[test]

@@ -72,6 +72,7 @@
 .settings .meter.signed-out { color: var(--danger); font-weight: 600; }
 .settings .meters.stale .bar span { opacity: 0.4; }
 .settings .account .muted { color: var(--ink-2); }
+.settings .account .trust { display: grid; justify-items: start; gap: 4px; }
 .settings table.replacements { border-collapse: collapse; width: 100%; margin: 0 0 8px; }
 .settings table.replacements th { text-align: left; font-weight: 500; color: var(--ink-2); padding: 0 8px 4px 0; }
 .settings table.replacements td { padding: 0 8px 6px 0; }
