@@ -1,6 +1,6 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
-import { Copy, Download, MessageSquare, Video } from "lucide";
+import { Bug, Copy, Download, LifeBuoy, MessageSquare, Video } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
 import { callOwner } from "../role";
@@ -29,6 +29,10 @@ export interface ViewerActions {
   download: (picture: string) => Promise<boolean>;
   /** Opens Chat after the image viewer closes. */
   chat: (picture: string) => void;
+  /** Asks Help about the image, and files a bug about it. Each closes the viewer first, as Chat does. */
+  help?: (picture: string) => void;
+  bug?: (picture: string) => void;
+  /** Chat, Help and Bug wait for an annotation: the image alone has nothing to say about itself. */
   requiresAnnotationToChat?: boolean;
   /** Records the area this image was taken from as a video, once the viewer has closed. */
   video?: () => void;
@@ -183,18 +187,28 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
   const annotate = iconButton(CanvasIcon, "Annotate", () => { if (!busy) startAnnotation(); }, "viewer-action");
   const original = image.src;
   const canChat = () => !actions.requiresAnnotationToChat || image.src !== original;
-  const chat = iconButton(MessageSquare, "Chat", () => {
-    if (!canChat()) return;
+  let left = false;
+  /** A button that closes the viewer, then hands the image on, once. */
+  const leaving = (node: Parameters<typeof iconButton>[0], label: string, act: (picture: string) => void) => iconButton(node, label, () => {
+    if (left || !canChat()) return;
+    left = true;
     const picture = image.src;
     close();
-    actions.chat(picture);
+    act(picture);
   }, "viewer-action");
+  const chat = leaving(MessageSquare, "Chat", actions.chat);
+  const support = [
+    ...(actions.help ? [leaving(LifeBuoy, "Help", actions.help)] : []),
+    ...(actions.bug ? [leaving(Bug, "Bug", actions.bug)] : []),
+  ];
   const updateChat = () => {
     const available = canChat();
     const explanation = "No text or labeled items in this selection.";
-    chat.title = available ? "Chat" : explanation;
-    if (available) chat.removeAttribute("aria-disabled");
-    else chat.setAttribute("aria-disabled", "true");
+    for (const b of [chat, ...support]) {
+      b.title = available ? b.getAttribute("aria-label")! : explanation;
+      if (available) b.removeAttribute("aria-disabled");
+      else b.setAttribute("aria-disabled", "true");
+    }
     note.textContent = available ? "" : explanation;
   };
   updateChat();
@@ -205,7 +219,11 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
   }, "viewer-action viewer-video");
   const camera = video && cameraToggle();
   const buttons: HTMLElement[] = [copy, download, annotate, ...(video && camera ? [video, camera.input] : []), ...(share ? [share] : []), chat];
-  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons.map((b) => (b === camera?.input ? camera.el : b))), buttons, annotate, updateChat };
+  const main = h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons.map((b) => (b === camera?.input ? camera.el : b)));
+  const bar = support.length
+    ? h("div", { class: "viewer-action-groups" }, main, h("div", { class: "viewer-support", role: "group", "aria-label": actions.help && actions.bug ? "Help and bugs" : "Support" }, ...support))
+    : main;
+  return { bar, buttons: [...buttons, ...support], annotate, updateChat };
 }
 
 function shareActions(image: HTMLImageElement, note: HTMLElement) {

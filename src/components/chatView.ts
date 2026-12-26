@@ -52,7 +52,7 @@ import { runAction, terminalDrawer } from "./terminalDrawer";
 import { sessionNames } from "./sessionMembers";
 import { agentFace, asFace, ownSpeaker, ownSpeakerKey } from "./messageFace";
 import { helpCard, helpFace, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
-import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
+import { HELP, isHelpTurn, offeredTicket, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
@@ -327,9 +327,10 @@ function agentMentionPill(p: Project, written: string): HTMLElement | null {
 
 /** Questions asked about a selection, which stay in their Ask window: all but one the person may
  *  need to act on once the Ask window is closed (an answer waiting on them, or no answer past the
- *  wait, which the chat offers to ask again). */
+ *  wait, which the chat offers to ask again), and one where Help offered a ticket, whose card and
+ *  link only the chat shows. */
 function askWindowOnly(p: Project, now = Date.now()): Set<string> {
-  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && (t.answered || t.cancelled || now - t.at < SLOW_MS)).map((t) => t.id);
+  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && !offeredTicket(t) && (t.answered || t.cancelled || now - t.at < SLOW_MS)).map((t) => t.id);
   if (!asked.length) return new Set();
   const waiting = new Set(waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).map((e) => e.id));
   return new Set(asked.filter((id) => !waiting.has(id)));
