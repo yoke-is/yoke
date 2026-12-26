@@ -2863,6 +2863,7 @@ impl HostRoom {
             held_at: None,
             capped: None,
             approved: None,
+            spent: None,
         }
     }
 
@@ -14831,9 +14832,9 @@ pub(crate) mod tests {
         h
     }
 
-    /// One more request to the Concierge on `day`.
+    /// One more request from a Collaborator, as Sam is, to the Concierge on `day`.
     fn take_one(dir: &Path, day: &str) -> crate::request_cap::Take {
-        crate::request_cap::take(dir, "P", "sous", day).unwrap()
+        crate::request_cap::take(dir, "P", "sous", RoomRole::Collaborator, day).unwrap()
     }
 
     /// How many of the Concierge's places for the day are left, by taking them.
@@ -14910,7 +14911,13 @@ pub(crate) mod tests {
         h.canvas_answered("m1", "a1", Err("no".into()), &sous)
             .1
             .unwrap_err();
-        assert!(crate::request_cap::full(d.path(), "P", "sous", next));
+        assert!(crate::request_cap::full(
+            d.path(),
+            "P",
+            "sous",
+            RoomRole::Collaborator,
+            next
+        ));
 
         // Sent with no limit set, so never counted, and answered once there is one.
         let d = tempfile::tempdir().unwrap();
@@ -14923,6 +14930,27 @@ pub(crate) mod tests {
             .1
             .unwrap_err();
         assert_eq!(places_left(d.path()), 0);
+    }
+
+    #[test]
+    fn a_canvas_send_gives_its_place_back_to_the_role_it_was_counted_for() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        let limit = crate::request_cap::Limit {
+            collaborators: Some(1),
+            ..Default::default()
+        };
+        crate::request_cap::set(d.path(), "P", limit, "Dan", 0).unwrap();
+        h.on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam());
+        assert_eq!(h.take_canvas().asks.len(), 1);
+        assert_eq!(places_left(d.path()), 0);
+        // Counted as a Collaborator's, and its sender is a Lead by the time it fails.
+        h.room.members[0].role = RoomRole::Lead;
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert_eq!(places_left(d.path()), 1);
     }
 
     #[test]
@@ -14968,6 +14996,7 @@ pub(crate) mod tests {
             d.path(),
             "P",
             "sous",
+            RoomRole::Collaborator,
             "2026-12-20"
         ));
         std::fs::remove_dir(&file).unwrap();
