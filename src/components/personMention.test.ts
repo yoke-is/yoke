@@ -98,6 +98,18 @@ describe("@-mentioning the project's people", () => {
     expect([...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent)).toEqual(["@Mark"]);
   });
 
+  it("leaves a person's name ahead of a code block, which would hide it", async () => {
+    const { text, type } = await composerOn();
+    for (const [words, now] of [
+      ["@Mark run npm ci", "@Mark\n```\nrun npm ci\n```"],
+      ["npm i @types/node", "```\nnpm i @types/node\n```"],
+    ]) {
+      await type(words);
+      document.querySelector<HTMLButtonElement>('.vc-format [aria-label="Code block"]')!.click();
+      expect(text.value).toBe(now);
+    }
+  });
+
   it("sends a message that mentions a person to the Concierge, as written", async () => {
     const { chat, sendMessage } = await import("../chat");
     chat.threads.set("p", []);

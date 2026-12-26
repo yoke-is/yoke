@@ -604,6 +604,10 @@ describe("@ a cook", () => {
       ["Builder, run npm ci|", "Code block", "Builder,\n```\nrun npm ci\n```"],
       ["Builder can you run npm ci|", "Code block", "Builder can you\n```\nrun npm ci\n```"],
       ["can you please run npm ci on this branch, Builder?|", "Code block", "can you please run npm ci on this branch, Builder?\n```\nls\n```", "ls"],
+      // A format the break falls in is closed ahead of it and goes on after it.
+      ["**Builder, run npm ci**|", "Code block", "**Builder,**\n```\n**run npm ci**\n```"],
+      ["please ***ask** @codex-1 to ~~run~~ npm ci*|", "Code block", "please ***ask** @codex-1*\n```\n*to ~~run~~ npm ci*\n```"],
+      ["~~**Builder, ship it**~~|", "Bulleted list", "~~**Builder,**~~\n- ~~**ship it**~~"],
       ["[@codex-1 npm ci]", "Code", "@codex-1 `npm ci`"],
       ["[Builder, npm ci]", "Code", "Builder, `npm ci`"],
       ["[Builder, can you ship it]", "Bold", "**Builder, can you ship it**"],

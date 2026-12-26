@@ -444,13 +444,8 @@ function pastNames(text: string, start: number, end: number, f: Format, goesTo: 
   const edit = toggleFormat(text, start, end, f);
   // A pair at a caret shows who once words are in it, and taking a format off shows what it hid.
   if (!edit || (start === end && isInline(f)) || formatsAt(text, start, end).has(f)) return edit;
-  // A name alone reaches no one yet, so ask with more words after it too.
-  const who = (draft: string) => [goesTo(draft), goesTo(`${draft}\nx`)];
-  const [now, later] = who(text);
-  const same = (e: DraftEdit) => {
-    const [a, b] = who(text.slice(0, e.start) + e.insert + text.slice(e.end));
-    return b === later && (a === now || (!now && a === later));
-  };
+  const now = goesTo(text);
+  const same = (e: DraftEdit) => goesTo(text.slice(0, e.start) + e.insert + text.slice(e.end)) === now;
   if (same(edit)) return edit;
   const lines = linesAt(text, start, end);
   const from = isInline(f) ? start : lines[0].start;
@@ -467,8 +462,12 @@ function pastNames(text: string, start: number, end: number, f: Format, goesTo: 
     if (isInline(f)) e = rest < end ? toggleFormat(text, rest, end, f) : null;
     else {
       if (text[rest] === "\n" && end > rest) rest++;
-      const split = `${text.slice(0, cut)}\n${text.slice(rest)}`;
-      const moved = (at: number) => Math.max(at - rest, 0) + cut + 1;
+      // A format the break falls in closes ahead of it and opens again after it.
+      const over = formatSpans(text).filter((s) => isInline(s.kind) && s.start < cut && rest < s.end - s.close).sort((a, b) => a.start - b.start || b.end - a.end);
+      const above = text.slice(0, cut) + over.map((s) => text.slice(s.end - s.close, s.end)).reverse().join("");
+      const below = over.map((s) => text.slice(s.start, s.start + s.open)).join("");
+      const split = `${above}\n${below}${text.slice(rest)}`;
+      const moved = (at: number) => Math.max(at - rest, 0) + above.length + 1 + below.length;
       const put = toggleFormat(split, moved(start), moved(end), f);
       const next = put && split.slice(0, put.start) + put.insert + split.slice(put.end);
       const { same: ahead, after } = unchanged(text, next ?? text);

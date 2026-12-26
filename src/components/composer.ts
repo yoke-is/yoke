@@ -584,10 +584,14 @@ function reaches(p: Project, text: string): string[] {
   return draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text);
 }
 
-/** Help or the Plow bot a draft starts by naming, which its "Goes to" line leaves out. */
-function firstNamed(text: string): string {
+/** Everyone a draft is to: who it reaches, and those its "Goes to" line leaves out, the people it
+ *  names and Help or a Plow bot it starts with. A name alone counts too, which reaches no one until
+ *  words follow it. */
+function addressees(p: Project, text: string): string[] {
   const bot = routeBot(text, chat.bots);
-  return bot ? bot.alias : leadingMention(text)?.[1].toLowerCase() === "help" ? "help" : "";
+  const first = bot ? bot.alias : leadingMention(text)?.[1].toLowerCase() === "help" ? "help" : "";
+  const to = reaches(p, text);
+  return [first, ...(to.length ? to : reaches(p, `${text}\nx`)), ...new Set(splitMentions(text, [...mentionWorld(p).known]).filter((r) => r.mention).map((r) => mentionKey(r.text)))];
 }
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
@@ -978,7 +982,7 @@ function build(): Built {
       return k ? kindIcon(k) : null;
     },
     format: true,
-    goesTo: (draft) => (current ? [...reaches(current, draft), firstNamed(draft)].join("\n") : ""),
+    goesTo: (draft) => (current ? addressees(current, draft).join("\n") : ""),
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
       const steer = steerNext;
