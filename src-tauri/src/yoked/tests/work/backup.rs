@@ -2818,3 +2818,44 @@ fn an_owner_who_said_no_gets_no_row_of_a_folder_that_couldnt_be_read() {
     lost(&r, &mut s, &a, "t-1", 1);
     comes_to_nothing_unsaved(&mut s, &mut r);
 }
+
+#[test]
+fn a_push_that_failed_isnt_sent_again_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = project(private, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    let (hook, came) = (r.at("remote.git/hooks/pre-receive"), r.at("came"));
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let refuse = format!("#!/bin/sh\necho x >> '{}'\nexit 1\n", came.display());
+    fs::write(&hook, refuse).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "didn't go through");
+    looks(&mut s);
+    looks(&mut s);
+    assert_eq!(fs::read_to_string(&came).unwrap(), "x\n");
+}
+
+#[test]
+fn a_no_given_while_everything_is_stopped_outlasts_the_look_that_was_under_way() {
+    let _one = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut r = project(public, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    HELD.store(true, Ordering::SeqCst);
+    CAME.store(false, Ordering::SeqCst);
+    r.n.shared.lock().backup.seen = |_, _| held_until_let_go(Visibility::Public);
+    commit(&a.folder, "two");
+    s.serve_until("a look", &|| CAME.load(Ordering::SeqCst));
+    r.c.ask("x1", "stop", json!({"agents_only": true}));
+    assert_eq!(r.may_go("n", false)["ok"], true);
+    HELD.store(false, Ordering::SeqCst);
+    let shared = r.n.shared.clone();
+    wait_for("the look to end", &|| !shared.lock().backup.looking());
+    assert!(r.why().contains("You chose not to"), "{}", r.shown());
+}

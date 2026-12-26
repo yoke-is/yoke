@@ -481,12 +481,16 @@ impl Backup {
         })
     }
 
-    /// Whether `allow` answers something about `remote`: what the owner of `project` was asked, what
-    /// they said, or, for a no, that work goes there.
+    /// Whether `allow` answers something about `remote`: what the owner of `project` was asked or
+    /// said. A yes is only to the one work goes to now, and a no may be to that one unasked.
     fn asked(&self, project: &str, remote: &str, public: Option<&str>, allow: bool) -> bool {
         let ask = self.saved.asks.get(project);
         let goes = self.saved.goes.get(project);
-        !allow && goes.is_some_and(|r| r == remote)
+        let there = goes.is_some_and(|r| r == remote);
+        if allow && !there {
+            return false;
+        }
+        there && !allow
             || ask.is_some_and(|r| r == remote)
             || self.refused(project, remote)
             || public == Some(remote)
@@ -866,7 +870,8 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
                 let mut s = shared.lock();
                 if s.stopped() {
                     s.backup.tried.remove(id);
-                    Some(STOPPED)
+                    let no = s.backup.declined(&take.project);
+                    Some(if no { REFUSED } else { STOPPED })
                 } else {
                     let held = s.work.holds(id);
                     (!held).then(|| ended(&s, id))
@@ -883,6 +888,9 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
     let refused = {
         let b = &mut shared.lock().backup;
         b.goes_to(&take.project, &repo.remote);
+        // This one is being tried now, whatever else that has looked at again.
+        let tried = b.tried.entry(id.into()).or_default();
+        tried.insert(head.clone(), Instant::now());
         b.refused(&take.project, &repo.remote)
     };
     let there = take.sent_to.as_deref() == Some(&*repo.remote);
@@ -1006,7 +1014,8 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         _ if s.stopped() => {
             // Tried again as soon as everything is resumed.
             s.backup.tried.remove(id);
-            Some(STOPPED)
+            let no = s.backup.refused(&take.project, &repo.remote);
+            Some(if no { REFUSED } else { STOPPED })
         }
         Err(Ok(Pushed::Ask)) if unreached.get() => Some(UNREACHED),
         // They answered since the push looked.
@@ -1349,17 +1358,9 @@ pub(super) fn answer(
         let folder = s.backup.saved.folders.get(project).cloned();
         (project.to_string(), folder.unwrap_or_default())
     };
-    // The question may be about one that has changed since.
-    if allow && goes_now(shared, &project) {
-        let s = shared.lock();
-        if s.backup
-            .saved
-            .goes
-            .get(&project)
-            .is_none_or(|r| r != remote)
-        {
-            return Err(gone.into());
-        }
+    if allow {
+        // The question may be about one that has changed since.
+        goes_now(shared, &project);
     }
     let mut wip = wip(shared, || false)?;
     if !(shared.lock().backup).asked(&project, remote, wip.public(&project).as_deref(), allow) {
@@ -1452,6 +1453,26 @@ pub(super) fn shown(s: &super::server::Server, project: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_yes_is_only_to_the_remote_work_goes_to_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = Backup::open(dir.path()).unwrap();
+        b.goes_to("p", "one");
+        b.ask("p", "one");
+        assert!(b.asked("p", "one", None, true));
+        b.saved
+            .noes
+            .entry("p".into())
+            .or_default()
+            .insert("one".into());
+        assert!(b.asked("p", "one", None, true), "a no can be taken back");
+        // It changed, as it may while the prompt is open.
+        b.goes_to("p", "two");
+        assert!(!b.asked("p", "one", None, true));
+        assert!(!b.asked("p", "one", Some("one"), true));
+        assert!(b.asked("p", "one", Some("one"), false));
+    }
 
     #[test]
     fn a_file_that_doesnt_read_stays_until_a_new_one_replaces_it() {
