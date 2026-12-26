@@ -4612,6 +4612,15 @@ pub(crate) mod tests {
         Arc::new(move |_| Ok(format!("guest-{}", n.fetch_add(1, Ordering::SeqCst) + 1)))
     }
 
+    /// `tokens`, for a caller that must ask for `server`'s token and no other's.
+    fn tokens_for(server: &'static str) -> crate::relay::Token {
+        let give = tokens();
+        Arc::new(move |asked| {
+            assert_eq!(asked, server);
+            give(asked)
+        })
+    }
+
     /// The relay's `hello` to the host's app, naming the room's newest seq.
     fn host_hello(seq: Option<u64>) -> Frame {
         Frame {
@@ -4636,7 +4645,7 @@ pub(crate) mod tests {
             "Sam",
             "https://relay.test",
             &FakeRelay,
-            &tokens(),
+            &tokens_for("https://relay.test"),
         )
         .unwrap();
         (h, g)
@@ -13073,7 +13082,12 @@ pub(crate) mod tests {
 
         let relay = MoveRelay::default();
         let room = Mutex::new(g);
-        let url = follow(&room, "https://relay.test", &relay, &tokens());
+        let url = follow(
+            &room,
+            "https://relay.test",
+            &relay,
+            &tokens_for("https://yoke.is"),
+        );
         assert_eq!(
             url.as_deref(),
             Some(format!("wss://yoke.is/api/rooms/{NEW_ROOM}/ws").as_str())
