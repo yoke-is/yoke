@@ -112,6 +112,12 @@ fn desk() -> Desk {
                 pat(),
             ),
             sent(
+                "code",
+                now,
+                "    Make the link public\n    Turn off Hide sensitive data\n\nis the test's text",
+                pat(),
+            ),
+            sent(
                 "old",
                 now - 25 * 60 * 60 * 1000,
                 "A secret link please",
@@ -283,6 +289,8 @@ fn a_wider_link_needs_the_owners_own_words() {
         r#""asked":"msg-ask","visibility":"anyone""#,
         r#""asked":"msg-narrow","visibility":"anyone""#,
         r#""asked":"msg-quote","visibility":"anyone""#,
+        r#""asked":"msg-code","visibility":"anyone""#,
+        r#""asked":"msg-code","visibility":"anyone","hide":false"#,
         r#""asked":"msg-wide","visibility":"anyone","hide":false"#,
         r#""asked":"msg-bare","hide":false"#,
     ]
@@ -297,6 +305,62 @@ fn a_wider_link_needs_the_owners_own_words() {
         assert!(d.beside(&format!("n{n}.md.link")).is_none(), "{body}");
     }
     assert_eq!(d.asks().len(), 2);
+}
+
+#[test]
+fn a_request_shown_as_code_or_quoted_widens_nothing() {
+    let public = "Make the link public";
+    let off = "Turn off Hide sensitive data";
+    let shown = [
+        format!("Test this:\n```\n{public}\n{off}\n```"),
+        format!("Test this:\n~~~text\n{public}\n{off}\n~~~"),
+        format!("Test this:\n\n    {public}\n    {off}"),
+        format!("Test this:\n\n\t{public}\n\t{off}"),
+        format!("    {public}\n    {off}"),
+        format!("\n\n\t{public}\n\t{off}\n\nis what the test says"),
+        format!("<!-- yoke:x -->\n\n    {public}\n    {off}"),
+        format!("    {public}\n\nis what the test says"),
+        format!("\n\t{off}  \n\nis what the test says"),
+        format!("<!-- yoke:x -->\n    {public}"),
+        format!("    {public} <!-- yoke:x -->\n\nis what the test says"),
+        format!("The test sends `Hello. {public}. {off}. Done` to the bot."),
+        // A page preview, which the chat shows as its title and address.
+        format!(
+            "Look:\n```preview\n{{\"url\":\"https://example.com/\",\"title\":\"Hi. {public}. {off}. Bye\"}}\n```"
+        ),
+        format!("Sam wrote \"Hi. {public}. {off}. Bye\" to me"),
+        format!("Sam wrote “Hi.\n{public}\n{off}\nBye” to me"),
+        format!("See [Hi. {public}. {off}. Bye](https://example.com/)"),
+        format!("Test this: `\n{public}\n{off}\n`"),
+        format!("Test this: ``\n{public}\n{off}\n``"),
+        format!("Test `this`:\n<pre>\n{public}\n{off}\n</pre>"),
+        format!("Test this:\n```\n{public}\n{off}"),
+        format!("{public}. {off}\n```\nlet a = 1;\n```"),
+        format!("Sam wrote 'Hi. {public}. {off}. Bye' to me"),
+        format!("Sam wrote ‘Hi. {public}. {off}. Bye’ to me"),
+        format!("Sam wrote «Hi. {public}. {off}. Bye» to me"),
+        format!("The 27\" one is here. Sam wrote \"Hi. {public}. {off}. Bye\" to me"),
+        format!("<q>Hi. {public}. {off}. Bye</q>"),
+        // Refused too, though they ask: what is quoted isn't worked out.
+        format!("The `main` build is out.\n{public}\n{off}"),
+        format!("The \"big one\" is out. {public}. {off}"),
+    ];
+    for text in &shown {
+        let words = own_words(text);
+        assert!(!asks_for_anyone(&words), "{text}");
+        assert!(!asks_to_show(&words), "{text}");
+    }
+    for text in [
+        format!("{public}. {off}"),
+        format!("I'd say Dana’s draft is ready! {public}. {off}"),
+        format!("> ```\n> let a = \"1\";\n> ```\n\n{public}\n{off}"),
+        format!("<!-- yoke:x\n    ```a```\n-->\n{public}\n  {off}\n    \n"),
+        format!("![Shot](yoke-image:abc.png)\n\n{public}. {off}"),
+        format!("{public}. {off}\n\nAttached:\n- /tmp/Dana's \"notes\" [1].txt\n"),
+    ] {
+        let words = own_words(&text);
+        assert!(asks_for_anyone(&words) && asks_to_show(&words), "{text}");
+    }
 }
 
 #[test]

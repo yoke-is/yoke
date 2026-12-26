@@ -111,6 +111,37 @@ impl Request {
     }
 }
 
+/// What the host says in `text` themselves, for the checks below, without the lines they quote. None
+/// when anything else in it may be an example or someone else's words: code, a page preview,
+/// quotation marks, a link's text, a tag. What is inside those isn't worked out, since a mistake
+/// there opens a link to anyone, and the host can write the request again by itself.
+fn own_words(text: &str) -> String {
+    use crate::item_share_snapshots::{shared_text, without_markers};
+    static CODE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)`|~~~|^(?: {0,3}\t| {4})[ \t]*\S").unwrap());
+    // An apostrophe has a letter on each side.
+    static SHOWN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"["“”„«»‹›‘\[\]]|<[a-zA-Z/!]|(?:^|\P{L})['’]|['’](?:\P{L}|$)"#).unwrap()
+    });
+    let unquoted = |text: String| {
+        (text.lines())
+            .filter(|line| !line.trim_start().starts_with('>'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    // `shared_text` puts a preview's title in place of its block, and trims the first line's indent.
+    if CODE.is_match(&unquoted(without_markers(text))) {
+        return String::new();
+    }
+    let words = unquoted(shared_text(text))
+        .replace("[Image omitted]", "")
+        .replace("[Attachment omitted]", "");
+    if SHOWN.is_match(&words) {
+        return String::new();
+    }
+    words
+}
+
 /// The sentences of `words`; none when a "no", "not" or the like is anywhere in them. What the
 /// checks below let through can't be taken back once someone has read it, so each takes only a
 /// sentence that is itself the request, put one of a few ways, and any other wording is refused.
@@ -596,15 +627,11 @@ impl Threads {
             Ok(found) => found,
             Err(why) => return no(why),
         };
-        // What they quote is someone else's words.
-        let words = (crate::item_share_snapshots::shared_text(words).lines())
-            .filter(|line| !line.trim_start().starts_with('>'))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let words = own_words(words);
         let visibility = request.visibility.unwrap_or(Visibility::Members);
         let hide = request.hide.unwrap_or(true);
         if visibility == Visibility::Anyone && !asks_for_anyone(&words) {
-            return no("the owner's message doesn't plainly ask for a link anyone can open. Ask for one for members, or have the owner write a message like: Send me a public link to it".into());
+            return no("the owner's message doesn't plainly ask for a link anyone can open, or also has code, quotation marks, brackets or a page preview in it. Ask for one for members, or have the owner write a message like: Send me a public link to it".into());
         }
         if !hide && (visibility == Visibility::Members || !asks_to_show(&words)) {
             return no("Hide sensitive data goes off only on a link for anyone, and only when the owner's message says it, like: Turn off Hide sensitive data".into());
