@@ -50,7 +50,7 @@ pub enum Outcome {
     Unsure,
     /// It wasn't lowered: it changed after it was listed.
     Left,
-    /// It was deleted before what became of it could be read.
+    /// It has been deleted.
     Gone,
     /// Saved before an Undo asks for it to be Urgent again, until it is read again.
     Restoring,
@@ -86,6 +86,8 @@ struct Saved {
     /// task (a label, a blocker, a date, a child) often ends without a change to the task itself,
     /// and one just freed isn't forgotten, however old its last edit.
     free: BTreeMap<String, u64>,
+    /// When the last look was. After a day without one, nothing vouches for `free`.
+    looked_at: Option<u64>,
     /// Task id → when it was kept.
     kept: BTreeMap<String, u64>,
     /// When the last list was answered to its end.
@@ -95,6 +97,10 @@ struct Saved {
 }
 
 impl Saved {
+    fn long_free(&self, id: &str, now: u64) -> bool {
+        self.free.get(id).is_some_and(|at| past(*at, DAY, now))
+    }
+
     fn answered(&mut self, kind: Kind, now: u64, rows: Vec<Row>, tasks: BTreeMap<String, Outcome>) {
         self.answers.retain(|a| !past(a.at, DAY, now));
         let id = self.answers.iter().map(|a| a.id + 1).max().unwrap_or(1);
@@ -223,10 +229,13 @@ fn ids(rows: &[Row]) -> Vec<String> {
     rows.iter().map(|r| r.id.clone()).collect()
 }
 
-/// The listed tasks still as they were listed: a row leaves once anything changes on its task.
+/// The listed tasks still as they were listed, and free for a day still: a row leaves once anything
+/// changes on its task or holds it.
 fn standing(t: &Tracker, all: &[Bead], saved: &Saved) -> Vec<Row> {
     let current = rows_now(t, all, &ids(&saved.rows));
-    let listed = saved.rows.iter().filter(|r| current.contains(r));
+    let now = (t.now)();
+    let listed = saved.rows.iter();
+    let listed = listed.filter(|r| current.contains(r) && saved.long_free(&r.id, now));
     listed.cloned().collect()
 }
 
@@ -255,15 +264,13 @@ pub fn look(dir: &Path, project: &str, ids: &[String], t: &Tracker) -> Result<Vi
     alone(dir, project, || {
         let (mut saved, all) = open(dir, project, t)?;
         let now = (t.now)();
-        let seen = saved.free.len();
-        saved.free.retain(|id, _| ids.contains(id));
-        let still = saved.free.len();
+        let watched = saved.looked_at.is_some_and(|at| !past(at, DAY, now));
+        saved.free.retain(|id, _| watched && ids.contains(id));
         for id in ids {
             saved.free.entry(id.clone()).or_insert(now);
         }
-        if still != seen || still != saved.free.len() {
-            save(dir, project, &saved)?;
-        }
+        saved.looked_at = Some(now);
+        save(dir, project, &saved)?;
         let urgent = all.iter().filter(|b| is_urgent(b, now)).count();
         if urgent > MANY && saved.listed_at.is_none_or(|at| past(at, DAY, now)) {
             saved.kept.retain(|_, at| !past(*at, KEEP, now));
@@ -275,7 +282,7 @@ pub fn look(dir: &Path, project: &str, ids: &[String], t: &Tracker) -> Result<Vi
                     UNCLAIMED_QUIET
                 };
                 !saved.kept.contains_key(&r.id)
-                    && saved.free.get(&r.id).is_some_and(|at| past(*at, DAY, now))
+                    && saved.long_free(&r.id, now)
                     && now
                         .checked_sub(r.quiet_since)
                         .is_some_and(|gone| gone >= long)
@@ -432,8 +439,13 @@ pub fn lower(dir: &Path, project: &str, shown: &[String], t: &Tracker) -> Result
         let current = rows_now(t, &all, &ids(&pressed));
         let mut tasks = BTreeMap::new();
         for r in &pressed {
-            let same = current.contains(r);
-            let outcome = if same { Outcome::Unsure } else { Outcome::Left };
+            let outcome = if current.contains(r) {
+                Outcome::Unsure
+            } else if all.iter().any(|b| b.id == r.id) {
+                Outcome::Left
+            } else {
+                Outcome::Gone
+            };
             tasks.insert(r.id.clone(), outcome);
         }
         let to = with(&tasks, Outcome::Unsure);
@@ -484,12 +496,11 @@ pub fn undo(dir: &Path, project: &str, id: u64, t: &Tracker) -> Result<View> {
         } else {
             let tasks = &mut saved.answers[i].tasks;
             for (id, outcome) in tasks.iter_mut().filter(|(_, o)| **o == Outcome::Lowered) {
-                let high = all.iter().any(|b| b.id == *id && b.priority == Some(1));
-                // One changed again since is left as it is.
-                *outcome = if high {
-                    Outcome::Restoring
-                } else {
-                    Outcome::Left
+                *outcome = match all.iter().find(|b| b.id == *id) {
+                    Some(b) if b.priority == Some(1) => Outcome::Restoring,
+                    // One changed again since is left as it is.
+                    Some(_) => Outcome::Left,
+                    None => Outcome::Gone,
                 };
             }
             let to = with(tasks, Outcome::Restoring);
@@ -545,7 +556,7 @@ pub fn at<T>(
             let what = match outcome {
                 Outcome::Lowered => "lowered a task from Urgent to High",
                 Outcome::Restored => "made a task Urgent again, undoing its change to High",
-                _ => "changed a task's priority, but it was deleted before Yoke could check it",
+                _ => "asked to change a task's priority; it was deleted before Yoke could check whether it changed",
             };
             let (dir, at) = (b.store().dir(), crate::chat::now_ms());
             crate::audit::host_did_to_task(dir, &project.id, task, what, at);
@@ -667,12 +678,18 @@ mod tests {
                     .with(|d, t| {
                         let mut saved = load(d, "p").unwrap();
                         saved.free = ids.iter().map(|id| (id.clone(), 0)).collect();
+                        saved.looked_at = Some((t.now)());
                         save(d, "p", &saved).unwrap();
                         look(d, "p", &ids, t)
                     })
                     .unwrap()
                     .rows,
             )
+        }
+        /// A look at `ids` as the window asks for one.
+        fn look(&self, ids: &[&str]) -> Vec<String> {
+            let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+            super::ids(&self.with(|d, t| look(d, "p", &ids, t)).unwrap().rows)
         }
         fn read(&self) -> View {
             self.with(|d, t| open(d, "p", t).map(|(saved, all)| view(t, &all, &saved)))
@@ -880,24 +897,64 @@ mod tests {
     #[test]
     fn a_task_is_listed_only_once_nothing_has_held_it_for_a_day() {
         let f = Fake::new(12);
-        let looked = |named: &[&str]| {
-            let named: Vec<String> = named.iter().map(|s| s.to_string()).collect();
-            super::ids(&f.with(|d, t| look(d, "p", &named, t)).unwrap().rows)
-        };
         assert_eq!(
-            looked(&["t-1", "t-2"]),
+            f.look(&["t-1", "t-2"]),
             [""; 0],
             "edited long ago, but first seen now"
         );
         // Something holds t-2 for a while, which its own last edit doesn't show.
         f.later(12 * HOUR);
-        looked(&["t-1"]);
+        f.look(&["t-1"]);
         f.later(HOUR);
-        looked(&["t-1", "t-2"]);
+        f.look(&["t-1", "t-2"]);
         f.later(11 * HOUR);
-        assert_eq!(looked(&["t-1", "t-2"]), ["t-1"]);
-        f.later(DAY);
-        assert_eq!(looked(&["t-1", "t-2"]), ["t-1", "t-2"]);
+        assert_eq!(f.look(&["t-1", "t-2"]), ["t-1"]);
+        f.later(12 * HOUR);
+        f.look(&["t-1", "t-2"]);
+        f.later(12 * HOUR);
+        assert_eq!(f.look(&["t-1", "t-2"]), ["t-1", "t-2"]);
+    }
+
+    #[test]
+    fn a_day_without_a_look_starts_the_wait_again() {
+        let f = Fake::new(12);
+        f.look(&["t-1"]);
+        f.later(4 * DAY);
+        assert_eq!(f.look(&["t-1"]), [""; 0], "it may have been held meanwhile");
+        f.later(DAY - HOUR);
+        assert_eq!(f.look(&["t-1"]), [""; 0]);
+        f.later(HOUR);
+        assert_eq!(f.look(&["t-1"]), ["t-1"]);
+    }
+
+    #[test]
+    fn a_listed_task_that_was_held_waits_a_day_to_come_back() {
+        let f = Fake::new(12);
+        assert_eq!(f.offer(&["t-1", "t-2"]), ["t-1", "t-2"]);
+        f.later(HOUR);
+        assert_eq!(f.look(&["t-2"]), ["t-2"]);
+        f.later(HOUR);
+        assert_eq!(f.look(&["t-1", "t-2"]), ["t-2"]);
+        f.later(DAY - HOUR);
+        assert_eq!(f.look(&["t-1", "t-2"]), ["t-2"]);
+        // That look made the day's list, so it is on the next.
+        f.later(12 * HOUR);
+        f.look(&["t-1", "t-2"]);
+        f.later(12 * HOUR);
+        assert_eq!(f.look(&["t-1", "t-2"]), ["t-1", "t-2"]);
+    }
+
+    #[test]
+    fn a_task_deleted_before_a_press_isnt_called_changed() {
+        let f = Fake::new(14);
+        let delete = |id: &str| f.beads.borrow_mut().retain(|b| b.id != id);
+        f.offer(&["t-1", "t-2"]);
+        delete("t-1");
+        let v = f.lower(&["t-1", "t-2"]).unwrap();
+        assert_eq!(v.answers[0].tasks["t-1"], Outcome::Gone);
+        assert_eq!(v.answers[0].tasks["t-2"], Outcome::Lowered);
+        delete("t-2");
+        assert_eq!(f.undo().unwrap().answers[0].tasks["t-2"], Outcome::Gone);
     }
 
     #[test]
@@ -1072,6 +1129,7 @@ mod tests {
         let seen = |p: &Project| {
             let saved = Saved {
                 free: named.iter().map(|id| (id.clone(), 0)).collect(),
+                looked_at: Some(crate::chat::now_ms()),
                 ..Default::default()
             };
             save(rig.bridge.store().dir(), &p.id, &saved).unwrap();

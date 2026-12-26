@@ -102,6 +102,13 @@ it("looks again at a change that couldn't be checked, without calling it failed"
   expect(section()!.textContent).toContain("You lowered 1 task from Urgent to High.");
 });
 
+it("keeps looking while ten are Urgent, so a task's wait isn't cut short", async () => {
+  world.beads = many(10);
+  world.call.mockResolvedValueOnce(view([]));
+  (await import("../urgent")).urgentTasksRead("p");
+  expect(world.call).toHaveBeenCalledWith("urgent_look", { id: "p", beads: many(10).map((b) => b.id) });
+});
+
 it("a look that began before a press doesn't put its list back", async () => {
   let late!: (v: UrgentView) => void;
   world.call.mockReturnValueOnce(new Promise((ok) => (late = ok)));

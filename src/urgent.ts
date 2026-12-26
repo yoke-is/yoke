@@ -3,7 +3,7 @@
 import { call, render } from "./app";
 import { loadBeadIds, notedBeads } from "./chat";
 import type { UiError } from "./logic";
-import { inDoubt, mayBeListed, MANY_URGENT, standing, urgentTasks, type UrgentAnswer, type UrgentRow, type UrgentView } from "./urgentLogic";
+import { inDoubt, mayBeListed, standing, urgentTasks, type UrgentAnswer, type UrgentRow, type UrgentView } from "./urgentLogic";
 
 /** How often a project's list is read again: a quiet task stays quiet for days. */
 const EVERY = 5 * 60_000;
@@ -43,10 +43,10 @@ export async function lookUrgent(project: string): Promise<void> {
   if (JSON.stringify(view) !== had) render();
 }
 
-/** After a read of the project's tasks: a list is worth reading only while many are Urgent, or
- *  while a change is in doubt. */
+/** After a read of the project's tasks: look on however few are Urgent, since the core lists a task
+ *  only once its looks have found it free for a day. */
 export function urgentTasksRead(project: string): void {
-  if (urgentTasks(notedBeads(project)).length > MANY_URGENT || inDoubt(views.get(project))) void lookUrgent(project);
+  void lookUrgent(project);
 }
 
 /** How many of the project's tasks are Urgent, the listed ones, and the answers to undo. */

@@ -50,6 +50,6 @@ it("says what an answer did, and offers Undo only for what it can undo", () => {
   expect(answerWords(answer({ a: "unsure" }))).toEqual({ words: "Yoke couldn't check whether the last change to these went through, and will look again:", unsure: ["a"], undo: true });
   expect(answerWords(answer({ a: "restored", b: "lowered" })).words).toBe("You lowered 1 task from Urgent to High. 1 task is Urgent again; press Undo for the rest.");
   expect(answerWords(answer({ a: "restored", b: "restored", c: "left" }))).toEqual({ words: "2 tasks are Urgent again. 1 task was left as it is, having changed since.", unsure: [], undo: false });
-  expect(answerWords(answer({ a: "gone" }))).toEqual({ words: "1 task was deleted before Yoke could check it.", unsure: [], undo: false });
+  expect(answerWords(answer({ a: "gone" }))).toEqual({ words: "1 task was deleted.", unsure: [], undo: false });
   expect(answerWords(answer({}, "kept")).words).toBe("You kept 1 task Urgent. This Mac won't list it again for 7 days.");
 });
