@@ -28,24 +28,81 @@ const ways: Record<string, (p: Project, who: Someone) => Promise<Ask>> = {
   },
 };
 
-describe.each(Object.entries(ways))("joining by %s while the project is deleted", (_, make) => {
-  it.each(["a project", "an older team's project"])("answers no_room for %s, and stores nothing", async (kind) => {
+type Room = { erase(): Promise<void> };
+const erase = (p: Project) => runInDurableObject(p.stub, (room) => (room as unknown as Room).erase());
+/** Deletes the project while Clerk's answer number `nth` to `ask` is held, then lets everything go. */
+async function deletedDuring(p: Project, ask: Ask, nth: number) {
+  const first = clerk.asked;
+  let open = () => {};
+  const hold = () => { clerk.gate = new Promise((done) => { open = done; }); };
+  hold();
+  const asking = ask();
+  for (let n = 1; ; n++) {
+    await vi.waitFor(() => expect(clerk.asked).toBe(first + n));
+    if (n === nth) break;
+    const release = open;
+    hold();
+    release();
+  }
+  await erase(p);
+  open();
+  clerk.gate = null;
+  const answer = await asking;
+  return { answer, asked: clerk.asked - first };
+}
+const tables = (p: Project) =>
+  runInDurableObject(p.stub, (_, ctx) => ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN ('people', 'members')").toArray());
+const NO_ROOM = { status: 404, body: { error: "no_room" } };
+/** Makes `p` a project from before projects had members of their own: only its Clerk team gets in. */
+async function older(p: Project, ...who: Someone[]) {
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
+  for (const one of who) joinTeam("org_t", one);
+}
+
+// Each wait on Clerk a join has, by project and way in.
+describe.each([
+  ["a project", "a single-use link", 1], ["a project", "a secret link", 1], ["a project", "an email invite", 1], ["a project", "a domain", 1],
+  ["an older team's project", "a single-use link", 1],
+  ["an older team's project", "a secret link", 1], ["an older team's project", "a secret link", 2],
+  ["an older team's project", "an email invite", 1], ["an older team's project", "an email invite", 2],
+  ["an older team's project", "a domain", 1], ["an older team's project", "a domain", 2],
+] as const)("joining %s by %s", (kind, way, nth) => {
+  it(`answers no_room when it is deleted during Clerk lookup ${nth}, asks no more and stores nothing`, async () => {
     const p = await project();
     const ada = await person("ada");
-    const join = await make(p, ada);
-    if (kind !== "a project") {
-      await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM meta WHERE k = 'guest_scope'"));
-      joinTeam("org_t", ada);
-    }
-    let open = () => {};
-    clerk.gate = new Promise((done) => { open = done; });
-    const before = clerk.asked;
-    const joining = join();
-    await vi.waitFor(() => expect(clerk.asked).toBe(before + 1));
-    await runInDurableObject(p.stub, (room) => (room as unknown as { erase(): Promise<void> }).erase());
-    open();
-    expect(await joining).toEqual({ status: 404, body: { error: "no_room" } });
-    const tables = await runInDurableObject(p.stub, (_, ctx) => ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN ('people', 'members')").toArray());
-    expect(tables).toEqual([]);
+    const join = await ways[way](p, ada);
+    if (kind !== "a project") await older(p, ada);
+    expect(await deletedDuring(p, join, nth)).toEqual({ answer: NO_ROOM, asked: nth });
+    expect(await tables(p)).toEqual([]);
   });
+});
+
+it.each([["an email invite", "ownerDeleted"], ["a domain", "ownerDeleted"], ["a secret link", "listFor"], ["an email invite", "listFor"]] as const)(
+  "joining by %s answers no_room when the project is deleted during %s", async (way, wait) => {
+    const p = await project();
+    const ada = await person("ada");
+    const join = await ways[way](p, ada);
+    await runInDurableObject(p.stub, (it) => {
+      const room = it as unknown as Room & Record<typeof wait, (member?: string) => Promise<unknown>>;
+      const real = room[wait].bind(room) as (member?: string) => Promise<unknown>;
+      let done = false;
+      // Both ask another object, so the deletion can land before they answer. ownerDeleted is also
+      // asked before Clerk is; the one after it is meant.
+      (room as Record<string, unknown>)[wait] = async (member?: string) => {
+        const answer = await real(member);
+        if (!done && clerk.asked > before) { done = true; await room.erase(); }
+        return answer;
+      };
+    });
+    const before = clerk.asked;
+    expect(await join()).toEqual(NO_ROOM);
+    expect(await tables(p)).toEqual([]);
+  });
+
+it("tells a member whose membership is being read again that the project is gone, not that they are out of it", async () => {
+  const p = await project();
+  await older(p, p.host);
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET checked = 0"));
+  const read = () => p.rooms("GET", "/members");
+  expect(await deletedDuring(p, read, 1)).toEqual({ answer: NO_ROOM, asked: 1 });
 });

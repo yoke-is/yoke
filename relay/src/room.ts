@@ -689,7 +689,8 @@ export class Room extends DurableObject<RoomEnv> {
    *  whose user ids are its own. `fresh` asks Clerk whatever the cache holds. Throws ClerkUnavailable. */
   private async person(user: string, issuer: string | undefined, fresh = false): Promise<Person | null> {
     const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
-    const gone = () => guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length;
+    // Or the room itself was deleted, which leaves no tables to read.
+    const gone = () => !this.exists() || guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length;
     if (gone()) return null;
     const row = this.sql
       .exec<{ role: string; name: string; email: string; photo: string | null; checked: number; issuer: string }>("SELECT role, name, email, photo, checked, issuer FROM people WHERE id = ?", user)
@@ -697,8 +698,6 @@ export class Room extends DurableObject<RoomEnv> {
     const asked = askedOf(this.env, issuer);
     if (!fresh && row?.role && row.issuer === asked && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
-    // Deleted while Clerk answered: no tables are left to read or write.
-    if (!this.exists()) return null;
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
     // Let in by a domain: only while they still hold a mailbox there. Clerk unreachable throws, and they
@@ -723,7 +722,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (!token) return error("unauthorized", 401);
     try {
       const person = await this.person(token.user, token.issuer);
-      return person ? { user: token.user, person } : error("not_member", 403);
+      if (person) return { user: token.user, person };
+      return this.exists() ? error("not_member", 403) : error("no_room", 404);
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
@@ -1420,6 +1420,7 @@ export class Room extends DurableObject<RoomEnv> {
       const issuer = this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", member).toArray()[0]?.issuer;
       try {
         addresses = (await profile(this.env, member, issuer || undefined))?.addresses ?? [];
+        if (!this.exists()) return;
       } catch (e) {
         if (e instanceof ClerkUnavailable) return;
         throw e;
@@ -1722,6 +1723,7 @@ export class Room extends DurableObject<RoomEnv> {
     let domains: string[];
     try {
       person = await profile(this.env, token.user, token.issuer);
+      if (!this.exists()) return error("no_room", 404);
       addresses = person?.verified ?? [];
       every = person?.addresses ?? [];
       domains = person?.domains ?? [];
@@ -1733,10 +1735,11 @@ export class Room extends DurableObject<RoomEnv> {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
     }
-    // Deleted while Clerk was being asked.
+    const closed = await this.ownerDeleted();
+    // Deleted during one of the waits above.
     if (!this.exists()) return error("no_room", 404);
     if (!person) return error(wanted !== undefined ? "not_at_domain" : "not_member", 403);
-    if (await this.ownerDeleted()) return error("not_invited", 403);
+    if (closed) return error("not_invited", 403);
     // No await from here until they are let in, so a withdrawn invite or a Remove that landed meanwhile counts.
     if (wanted !== undefined) return this.joinDomain(token.user, person, wanted, domains, asked.body?.asks_name);
     const invite = this.addressInvites().find((i) => addresses.includes(i.address));
@@ -2347,7 +2350,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
     await this.listFor(member);
     if (arrived) await this.endInvitesOnceIn(member, person.addresses);
-    return json({ member, name, email, role, admitted }, 201);
+    // Deleted while the join was finishing.
+    return this.exists() ? json({ member, name, email, role, admitted }, 201) : error("no_room", 404);
   }
 
   /** A guest gives up waiting for Admit: they stop being a member, what they sent while waiting goes,
