@@ -45,7 +45,13 @@ function copyLink(o: OpenTicket): HTMLButtonElement {
     timer = setTimeout(() => show("Copy link"), LINK_COPIED_MS);
   };
   // Through a promise, so a missing clipboard (it throws) fails like a refused write.
-  const b = button("", () => void Promise.resolve().then(() => writeClipboard(o.ticket!.url)).then(() => say("Copied"), () => say("Couldn't copy")), "btn link-action ticket-copy");
+  const b = button("", () => void Promise.resolve().then(() => writeClipboard(o.ticket!.url)).then(
+    () => say("Copied"),
+    (err) => {
+      console.error("copy", err);
+      say("Couldn't copy");
+    },
+  ), "btn link-action ticket-copy");
   show("Copy link");
   return focusKeyed(b, "ticket:copy");
 }

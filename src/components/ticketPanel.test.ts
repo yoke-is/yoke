@@ -42,6 +42,7 @@ it("copies the link by a button that says so, through a redraw, and says when it
   await sent;
   const copy = () => ticketPanel(p)!.querySelector<HTMLButtonElement>(".ticket-copy")!;
   const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValueOnce();
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   vi.useFakeTimers();
   try {
     expect(copy().textContent).toBe("Copy link");
@@ -51,13 +52,16 @@ it("copies the link by a button that says so, through a redraw, and says when it
     expect(copy().textContent).toBe("Copied");
     await vi.advanceTimersByTimeAsync(3000);
     expect(copy().textContent).toBe("Copy link");
-    write.mockRejectedValueOnce(new Error("refused"));
+    const refused = new Error("refused");
+    write.mockRejectedValueOnce(refused);
     copy().click();
     await vi.advanceTimersByTimeAsync(0);
     expect(copy().textContent).toBe("Couldn't copy");
+    expect(logged).toHaveBeenCalledExactlyOnceWith("copy", refused);
   } finally {
     vi.useRealTimers();
     write.mockRestore();
+    logged.mockRestore();
     resetTicket();
   }
 });
