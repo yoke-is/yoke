@@ -500,7 +500,7 @@ fn session(
 
 /// Append `event` to the project's events in `projects/<id>.jsonl`, the node's plain copy of what
 /// the server sent it. An event is kept there before its number is saved as had, so attaching
-/// again never skips one the node didn't keep.
+/// again never skips one the node didn't keep. A message deleted on the server goes from the copy.
 fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
     if !valid_project(project) {
@@ -508,6 +508,9 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
     }
     let folder = dir.join("projects");
     std::fs::create_dir_all(&folder)?;
+    if event["kind"] == "message_deleted" {
+        drop_message(&folder.join(format!("{project}.jsonl")), event)?;
+    }
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -526,6 +529,34 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
     f.sync_data()
 }
 
+/// Take the message `gone` says its writer deleted out of the copy at `path`, in one step, so a
+/// crash leaves the old copy or the new one.
+fn drop_message(path: &Path, gone: &Value) -> std::io::Result<()> {
+    // A line cut short by a full disk may not be text; the rest still is.
+    let kept = match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        r => String::from_utf8_lossy(&r?).into_owned(),
+    };
+    let id = gone["data"]["id"].as_str().unwrap_or_default();
+    let is_it = |line: &str| {
+        match serde_json::from_str::<Value>(line) {
+            Ok(e) => e["kind"] == "message" && e["data"]["id"] == *id && e["by"] == gone["by"],
+            // One cut short: its words may be in it.
+            Err(_) => !id.is_empty() && line.contains(id),
+        }
+    };
+    if !kept.lines().any(is_it) {
+        return Ok(());
+    }
+    let left: String = (kept.split_inclusive('\n').filter(|l| !is_it(l))).collect();
+    let tmp = path.with_extension("jsonl.tmp");
+    std::fs::File::create(&tmp).and_then(|mut f| {
+        std::io::Write::write_all(&mut f, left.as_bytes())?;
+        f.sync_data()
+    })?;
+    std::fs::rename(&tmp, path)
+}
+
 /// Attach each followed project since its number, then keep the connection: ping, keep events,
 /// and attach or detach as the followed projects change. A project the server couldn't read
 /// stays followed and is attached again once its wait is over.
@@ -540,9 +571,9 @@ fn follow_loop(
     // The lock is held only to read or change what is followed: socket writes and the disk's
     // syncs happen outside it, so a stalled server or a slow disk never holds up Stop or status.
     let mut attached: BTreeMap<String, bool> = BTreeMap::new();
-    // The projects this connection attached and the server hasn't ended. The server doesn't answer
-    // a detach, so events of one unfollowed since can still come. They are kept: one left out
-    // would be missing for good if the project is followed again and a later one is kept.
+    // Every project this connection attached: even a server detach may answer an older attach
+    // after a refollow. Keep events still on their way, or keeping a later one after another
+    // follow would leave a permanent gap.
     let mut sent: BTreeSet<String> = BTreeSet::new();
     // The first attach goes through the loop's refollow like every later one, so a project
     // still waiting out an unread backoff isn't attached at once.
@@ -669,7 +700,6 @@ fn follow_loop(
             // Only for a project this connection has attached: a late answer to the node's own
             // detach doesn't undo a follow made since.
             "detached" if attached.remove(&project).is_some() => {
-                sent.remove(&project);
                 unread.forget(&project);
                 let mut s = shared.lock();
                 s.follow.projects.remove(&project);
@@ -723,6 +753,49 @@ mod tests {
         assert!(keep(dir.path(), "../outside", &event).is_err());
         assert!(!dir.path().join("outside.jsonl").exists());
         keep(dir.path(), &"a".repeat(32), &event).unwrap();
+    }
+
+    #[test]
+    fn a_line_cut_short_stops_neither_the_copy_nor_a_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = "a".repeat(32);
+        let file = dir.path().join(format!("projects/{project}.jsonl"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut cut =
+            br#"{"kind":"message","by":"ada","data":{"id":"m1","text":"my password "#.to_vec();
+        cut.push(0xe2);
+        std::fs::write(&file, &cut).unwrap();
+        let next = json!({"kind": "message", "by": "ada", "data": {"id": "m2", "text": "stays"}});
+        keep(dir.path(), &project, &next).unwrap();
+        let gone = json!({"kind": "message_deleted", "by": "ada", "data": {"id": "m1"}});
+        keep(dir.path(), &project, &gone).unwrap();
+        let kept = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(kept, format!("{next}\n{gone}\n"));
+    }
+
+    #[test]
+    fn a_message_deleted_on_the_server_goes_from_the_nodes_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = "a".repeat(32);
+        let message = |id: &str, text: &str| json!({"type": "event", "kind": "message", "by": "ada", "data": {"id": id, "text": text}});
+        keep(dir.path(), &project, &message("m1", "my password")).unwrap();
+        keep(dir.path(), &project, &message("m2", "stays")).unwrap();
+        let gone =
+            json!({"type": "event", "kind": "message_deleted", "by": "ada", "data": {"id": "m1"}});
+        let file = dir.path().join(format!("projects/{project}.jsonl"));
+        let mut other = gone.clone();
+        other["by"] = json!("eve");
+        keep(dir.path(), &"c".repeat(32), &message("m1", "my password")).unwrap();
+        keep(dir.path(), &"c".repeat(32), &other).unwrap();
+        let theirs =
+            std::fs::read_to_string(file.with_file_name(format!("{}.jsonl", "c".repeat(32))))
+                .unwrap();
+        assert!(theirs.contains("my password"), "only its writer deletes it");
+        keep(dir.path(), &project, &gone).unwrap();
+        let kept =
+            std::fs::read_to_string(dir.path().join(format!("projects/{project}.jsonl"))).unwrap();
+        assert_eq!(kept, format!("{}\n{gone}\n", message("m2", "stays")));
+        keep(dir.path(), &"b".repeat(32), &gone).unwrap();
     }
 
     #[test]

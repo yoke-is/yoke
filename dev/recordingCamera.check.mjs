@@ -78,6 +78,22 @@ try {
   assert.deepEqual(await live(), ["ended"]);
   await camera.check();
   await playing();
+  // The icon beside Camera does the same, and the two agree.
+  const press = bar.getByRole("button", { name: "Camera bubble", exact: true });
+  const agree = async (on) => {
+    assert.equal(await press.getAttribute("aria-pressed"), String(on));
+    assert.equal(await camera.isChecked(), on);
+    assert.equal(await bubble.count(), on ? 1 : 0);
+  };
+  await agree(true);
+  await bar.screenshot({ path: `${out}/bar-camera-on.png` });
+  await press.click();
+  await agree(false);
+  await bar.screenshot({ path: `${out}/bar-camera-off.png` });
+  assert.deepEqual(await live(), ["ended", "ended"]);
+  await press.click();
+  await playing();
+  await agree(true);
   const handle = page.locator("button.camera-bubble-resize");
   await handle.focus();
   for (let i = 0; i < 8; i++) await page.keyboard.press("ArrowUp");
@@ -85,10 +101,15 @@ try {
   assert.deepEqual(await box(), { ...corner, size: 288 });
   await page.waitForTimeout(1500);
 
-  await bar.getByRole("button", { name: "Stop", exact: true }).click();
+  // Stop turns the button off at once: read in the same step, before the file is saved.
+  const locked = await bar.evaluate((el) => {
+    el.querySelector(".screen-video-stop").click();
+    return el.querySelector(".camera-press").disabled;
+  });
+  assert.equal(locked, true, "the camera button is off once Stop is pressed");
   await bar.getByText("Video saved").waitFor();
   assert.equal(await bubble.count(), 0);
-  assert.deepEqual(await live(), ["ended", "ended"], "every camera is off once the recording ended");
+  assert.deepEqual(await live(), ["ended", "ended", "ended"], "every camera is off once the recording ended");
   assert.deepEqual(errors, []);
   const clip = page.video();
   await context.close();
