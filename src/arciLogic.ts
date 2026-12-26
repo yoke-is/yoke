@@ -5,12 +5,13 @@ export const ARCI = { A: "Accountable", R: "Responsible", C: "Consulted", I: "In
 export type ArciLetter = keyof typeof ARCI;
 
 /** What each role means on a task, as its letter's tooltip explains it. Only Accountable and Informed people are
- *  told when a task is blocked or done (`tellArci`); a Consulted list sends nothing. */
+ *  told when a task is blocked or done (`tellArci`); a member put on a Consulted or Informed list is
+ *  told that once (`tellGuest`). */
 export const ARCI_HELP: Record<ArciLetter, string> = {
   A: "Accountable: the one person who answers for the result. Yoke tells them when the task is blocked or done.",
   R: "Responsible: the agent or person doing the work. A task can't start until someone is Responsible for it.",
-  C: "Consulted: people whose input the work should get. It's a note for whoever does the work; Yoke doesn't message them.",
-  I: "Informed: people kept up to date. Yoke tells them when the task is blocked or done.",
+  C: "Consulted: people whose input the work should get. Yoke tells people you've let in when you add them, but doesn't tell agents.",
+  I: "Informed: people kept up to date. Yoke tells them, and agents, when the task is blocked or done. It also tells people you've let in when you add them.",
 };
 
 export type ArciRun = { text: string } | { letter: ArciLetter };
