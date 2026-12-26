@@ -1113,6 +1113,93 @@ mod tests {
         assert!(rig.calls().is_empty(), "{:?}", rig.calls());
     }
 
+    #[test]
+    fn names_and_text_with_quotes_and_commands_in_them_reach_that_kitchen_unchanged() {
+        let (rig, p) = remote_rig(true);
+        ready_after_hire(&rig);
+        let d = rig.dir.path().to_str().unwrap();
+        let folder = format!("/work/it's $(touch {d}/ran1) `touch {d}/ran2`; \"x\"");
+        let model = format!("o'p$(touch {d}/ran3)");
+        let text = format!("Be 'good' $(touch {d}/ran4)\n`x`");
+        for role in [Some("e'n g;true"), None] {
+            let profile = Profile {
+                role: role.map(str::to_string),
+                model: Some(model.clone()),
+                effort: Some("hi'gh $X".into()),
+                instructions: Some(text.clone()),
+            };
+            let to = "sp'are; echo $HOME";
+            let said = hire_there(&rig.bridge, &p, "eng9", &folder, to, &profile, &stop(&rig));
+            assert!(said.unwrap().is_none());
+            let hire = hires(&rig).pop().unwrap();
+            assert_eq!(after(&hire, "--cwd"), folder);
+            assert_eq!(after(&hire, "--model"), model);
+            assert_eq!(after(&hire, "--effort"), "hi'gh $X");
+            assert_eq!(after(&hire, "--account"), to);
+            if let Some(role) = role {
+                assert_eq!(after(&hire, "--role"), role);
+            }
+        }
+        assert_eq!(hires(&rig).len(), 2);
+        let sent = fs::read_to_string(rig.dir.path().join("instructions.seen")).unwrap();
+        assert_eq!(sent, text);
+        for ran in ["ran1", "ran2", "ran3", "ran4"] {
+            assert!(!rig.dir.path().join(ran).exists(), "{ran}");
+        }
+    }
+
+    /// Changes `from` to `to` in what [`ready_after_hire`] made the kitchen answer.
+    fn answer_instead(rig: &Rig, from: &str, to: &str) {
+        let hook = rig.dir.path().join("kitchen-hook");
+        let text = fs::read_to_string(&hook).unwrap();
+        assert!(text.contains(from), "{from}");
+        fs::write(&hook, text.replace(from, to)).unwrap();
+    }
+
+    fn handed_nothing_over(rig: &Rig) -> bool {
+        (rig.calls().iter()).all(|c| c[0] != "clock-out" && c[0] != "ticket")
+    }
+
+    #[test]
+    fn a_hire_whose_answer_was_lost_starts_no_second_agent_and_retires_none() {
+        let (rig, _) = remote_rig(true);
+        ready_after_hire(&rig);
+        let hired = format!(": > {}/hired", rig.dir.path().to_str().unwrap());
+        answer_instead(&rig, &format!("{hired} ;;"), &format!("{hired}; exit 1 ;;"));
+        let stop = stop(&rig);
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        for _ in 0..2 {
+            super::super::move_next(&remote, super::super::now_secs(), "button").unwrap_err();
+        }
+        assert_eq!(hires(&rig).len(), 1);
+        assert!(handed_nothing_over(&rig));
+    }
+
+    #[test]
+    fn a_stop_pressed_while_the_new_agent_checks_in_leaves_the_old_one_its_work() {
+        let (rig, _) = remote_rig(true);
+        ready_after_hire(&rig);
+        // The new agent never reports ready.
+        let new = |state: &str| format!(r#""name":"eng1-moved","role":"eng","state":"{state}""#);
+        answer_instead(&rig, &new("idle"), &new("starting"));
+        let stop = std::sync::Arc::new(stop(&rig));
+        let hired = rig.dir.path().join("hired");
+        std::thread::scope(|s| {
+            let run = s.spawn(|| {
+                let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+                super::super::move_next(&remote, super::super::now_secs(), "button").is_err()
+            });
+            let until = Instant::now() + Duration::from_secs(10);
+            while !hired.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop.stop("test");
+            assert!(run.join().unwrap());
+        });
+        assert_eq!(hires(&rig).len(), 1);
+        assert!(handed_nothing_over(&rig));
+    }
+
     /// `remote_rig` on a Mac whose runtime can't start an agent on another account.
     fn stuck_rig() -> (Rig, crate::store::Project) {
         let (rig, p) = remote_rig(true);

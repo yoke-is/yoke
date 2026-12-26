@@ -2690,18 +2690,18 @@ fn replace(
     let before = interrupted_tickets(&full, &m.cook, &[])?;
     let pending = pending_tickets(&full, &m.cook, &handed_over(b.store(), &m.project)?)?;
     let (folder, mut profile) = rehire_profile(&full, &m.cook, &p.folder);
-    let own = crate::instructions::get(b, p, &m.cook);
-    // A dropped connection to another Mac mustn't start the new agent on other instructions.
-    if own.is_err() && !p.is_local() {
-        return Err(failed("its own instructions couldn't be read"));
-    }
+    // A swarm that doesn't answer mustn't start the new agent on other instructions.
+    let own = crate::instructions::get(b, p, &m.cook).map_err(|e| {
+        eprintln!("yoke: couldn't read {}'s own instructions: {e}", m.cook);
+        failed("its own instructions couldn't be read")
+    })?;
     // `kitchen hire` takes a role or own instructions, not both. Its own text wins, except where
     // Yoke picks agents by their role: a replacement without it would get none of that work.
     let picked = matches!(
         profile.role.as_deref(),
         Some("reviewer" | crate::autoscale::RESEARCHER)
     );
-    let own = own.ok().filter(|i| i.own);
+    let own = Some(own).filter(|i| i.own);
     // On this Mac such an agent is replaced on its role, as the banner's plan says.
     if let Some(own) = own.filter(|_| !(picked && p.is_local())) {
         if let Some(role) = profile.role.as_deref().filter(|_| picked) {
@@ -5243,11 +5243,16 @@ mod tests {
     }
 
     /// A hire takes a role or own instructions: Yoke picks a reviewer by its role, so it keeps that.
+    /// None starts when its own can't be read.
     #[test]
     fn an_agent_here_with_a_role_keeps_its_own_instructions_and_a_reviewer_its_role() {
         use crate::bridge::tests::Rig;
         use crate::store::LOCAL;
-        for (role, keeps_role) in [("eng", false), ("reviewer", true)] {
+        for (role, keeps_role, reads) in [
+            ("eng", false, true),
+            ("reviewer", true, true),
+            ("eng", false, false),
+        ] {
             let rig = Rig::with_status(
                 r#"{"agents":[{"name":"eng","role":"eng","state":"idle","queued":0}],"tickets":[],"reports":[]}"#,
             );
@@ -5255,7 +5260,11 @@ mod tests {
             rig.kitchen_cases(&format!(
                 r#"  status) case "$*" in *--full*) echo '{{"agents":[{{"agent":{{"name":"eng","role":"{role}"}}}}],"tickets":[],"reports":[]}}' ;; *) exit 99 ;; esac ;;"#
             ));
-            let own = r#"{"name":"eng","instructions":"Only docs.\n"}"#;
+            let own = if reads {
+                r#"{"name":"eng","instructions":"Only docs.\n"}"#
+            } else {
+                "no answer"
+            };
             std::fs::write(rig.dir.path().join("instructions.json"), own).unwrap();
             let store = rig.bridge.store();
             let chef = rig.project(LOCAL, "chef", rig.dir.path().to_str().unwrap());
@@ -5276,8 +5285,14 @@ mod tests {
                 to_label: "This Mac".into(),
                 ..eng_to_work()
             };
-            let _ = live.apply(&m, "button");
+            let said = live.apply(&m, "button");
             let calls = rig.calls();
+            if !reads {
+                let e = said.err().unwrap().to_string();
+                assert!(e.contains("its own instructions couldn't be read"), "{e}");
+                assert!(calls.iter().all(|c| c[0] != "hire" && c[0] != "clock-out"));
+                continue;
+            }
             let hire = (calls.iter())
                 .find(|c| c[0] == "hire" && c.last().unwrap() == "eng-moved")
                 .unwrap();
