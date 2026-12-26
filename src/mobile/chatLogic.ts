@@ -60,6 +60,15 @@ export function chatLines(events: unknown[]): Line[] {
   return out.sort((a, b) => a.at - b.at);
 }
 
+/** The line that shows message `id`: its newest answer, since a link to an answered message is
+ *  sent with the answer, or else the message itself. Null when the phone doesn't have it. */
+export function lineOf(events: unknown[], id: string): string | null {
+  const lines = new Set(chatLines(events).map((l) => l.key));
+  const answers = once(events).filter((e) => (e.type === "reply" || e.type === "posted" || (e.type === "bot" && e.role !== "me")) && e.id === id);
+  const key = answers.map(eventKey).reverse().find((k) => lines.has(k));
+  return key ?? (lines.has(`turn|${id}`) ? `turn|${id}` : null);
+}
+
 /** A message sent from this phone that the Mac's thread doesn't show yet. */
 export interface Pending {
   /** This page's own number for it. */

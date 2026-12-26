@@ -20,7 +20,8 @@ rm -f yoke-ios_iOS/yoke-ios_iOS.entitlements
 /usr/libexec/PlistBuddy -c 'Add :aps-environment string $(YOKE_APS_ENTITLEMENT)' yoke-ios_iOS/yoke-ios_iOS.entitlements >/dev/null
 if grep -q signing-https-callback.yml project.yml; then
   /usr/libexec/PlistBuddy -c 'Add :com.apple.developer.associated-domains array' \
-    -c 'Add :com.apple.developer.associated-domains:0 string webcredentials:yoke.is' yoke-ios_iOS/yoke-ios_iOS.entitlements >/dev/null
+    -c 'Add :com.apple.developer.associated-domains:0 string webcredentials:yoke.is' \
+    -c 'Add :com.apple.developer.associated-domains:1 string applinks:yoke.is' yoke-ios_iOS/yoke-ios_iOS.entitlements >/dev/null
 fi
 EOF
 chmod +x "$tmp/bin/xcodegen"
@@ -48,7 +49,7 @@ fresh() {
 }
 aps() { "$pb" -c 'Print :aps-environment' "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements" 2>&1; }
 
-domain() { "$pb" -c 'Print :com.apple.developer.associated-domains:0' "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements" 2>/dev/null; }
+domain() { for i in 0 1; do "$pb" -c "Print :com.apple.developer.associated-domains:$i" "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements" 2>/dev/null; done | paste -sd ' ' -; }
 again() { PATH="$tmp/bin:$PATH" bash "$tmp/repo/scripts/ios-project.sh" 2>&1; }
 
 fresh >/dev/null
@@ -64,10 +65,10 @@ fresh --app-store >/dev/null
 check "a project for App Store Connect has production written in the file" production "$(aps)"
 check "a build that ends sign-in at the app's scheme claims no domain" "" "$(domain)"
 YOKE_IOS_HTTPS_CALLBACK=1 fresh --app-store >/dev/null
-check "one that ends it on yoke.is claims that domain" webcredentials:yoke.is "$(domain)"
+check "one that ends it on yoke.is claims that domain, and message links" "webcredentials:yoke.is applinks:yoke.is" "$(domain)"
 check "and keeps the production APNs entitlement" production "$(aps)"
 check "a project made for the domain is refused for a build without it" \
-  "the generated project's associated domain is 'webcredentials:yoke.is', expected '': run npx tauri ios init again" "$(again)"
+  "the generated project's associated domains are 'webcredentials:yoke.is applinks:yoke.is', expected '': run npx tauri ios init again" "$(again)"
 YOKE_CLERK_ISSUER=https://clerk.test YOKE_CLERK_CLIENT_ID=client-1 YOKE_IOS_HTTPS_CALLBACK=1 fresh >/dev/null
 check "the sign-in settings are left for the Rust build inside Xcode" \
   "YOKE_CLERK_ISSUER=https://clerk.test YOKE_CLERK_CLIENT_ID=client-1 YOKE_IOS_HTTPS_CALLBACK=1" \
@@ -77,7 +78,7 @@ check "and cargo sees build.rs as changed, so it reads them" yes \
 fresh >/dev/null
 check "and none when there are none" "" "$(cat "$apple/sign-in.env")"
 check "and one made without it for a build that needs it" \
-  "the generated project's associated domain is '', expected 'webcredentials:yoke.is': run npx tauri ios init again" \
+  "the generated project's associated domains are '', expected 'webcredentials:yoke.is applinks:yoke.is': run npx tauri ios init again" \
   "$(YOKE_IOS_HTTPS_CALLBACK=1 again)"
 out=$(fresh --app-stor)
 check "an unknown argument is refused" "usage: scripts/ios-project.sh [--app-store]" "$out"

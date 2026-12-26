@@ -4,6 +4,7 @@
 pub mod auth;
 mod link;
 mod mirror;
+mod opened;
 mod pairing;
 mod push;
 mod reinstall;
@@ -201,6 +202,13 @@ fn send_message(
     let op = message(&project, &text)?;
     let t = target(s.0.as_ref())?.ok_or("This phone isn't paired with a Mac.")?;
     Ok(w.0.command(&t.room, op))
+}
+
+/// The message link the app was opened with, once: the page asks when it starts and on each
+/// `message-link` event.
+#[tauri::command]
+fn take_message_link(o: tauri::State<'_, opened::Opened>) -> Option<opened::MessageLink> {
+    o.0.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// Where one of this phone's commands is, for a page that may have missed its events.
@@ -423,6 +431,7 @@ pub fn run() {
         .manage(session.clone())
         .manage(pairing.clone())
         .manage(Wire(Arc::clone(&wire)))
+        .manage(opened::Opened::default())
         .setup(move |app| {
             // A reinstalled app starts unpaired and signed out, though the deleted one's Keychain
             // items are still there; its push registration is queued for removal like an Unpair's.
@@ -478,11 +487,24 @@ pub fn run() {
             control_state,
             stop_mac,
             send_message,
+            take_message_link,
             command_state,
             withdraw_command
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Yoke");
+        .build(tauri::generate_context!())
+        .expect("error while running Yoke")
+        .run(|app, event| {
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            if let tauri::RunEvent::Opened { urls } = event {
+                if let Some(link) = urls.iter().find_map(opened::message_link) {
+                    let held = app.state::<opened::Opened>();
+                    *held.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(link);
+                    let _ = app.emit("message-link", ());
+                }
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+            let _ = (app, event);
+        });
 }
 
 #[cfg(test)]

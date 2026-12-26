@@ -38,9 +38,11 @@ describe("a message link's page", () => {
     expect(shape(signedIn, [project, message])).toBe(shape(real, [project, message]));
   });
 
-  it("says Open on your Mac on an iPhone, with no link into the app", async () => {
+  it("says where the message opens on a phone that loads the page, with no link into the app", async () => {
     const html = await (await open(`/m/${project}/${message}`, iphone)).text();
-    expect(html).toContain("<h1>Open on your Mac</h1>");
+    expect(html).toContain("opens in Yoke on your Mac, or in Yoke for iPhone paired with it.");
+    const android = await (await open(`/m/${project}/${message}`, "Mozilla/5.0 (Linux; Android 16; Pixel 10)")).text();
+    expect(android).toContain("opens in Yoke on your Mac. This");
     expect(html).not.toContain("yoke://");
   });
 

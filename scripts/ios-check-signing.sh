@@ -4,7 +4,8 @@
 #   scripts/ios-check-signing.sh APP sandbox|production [BUILD_NUMBER]
 # For production it also checks the aps-environment entitlement: in the signature of a signed app,
 # and in the settings signing would use. With YOKE_IOS_HTTPS_CALLBACK=1 a signed app must also hold
-# the associated domain its sign-in ends on: without it no sign-in on iOS 17.4 or newer finishes.
+# the associated domain its sign-in ends on (without it no sign-in on iOS 17.4 or newer finishes)
+# and the one that opens message links in the app.
 # With YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID set, the app must have both compiled in: without
 # them it opens but says sign-in isn't set up.
 set -euo pipefail
@@ -49,6 +50,9 @@ if [ "$want" = production ]; then
       domain=$(plutil -extract 'com\.apple\.developer\.associated-domains.0' raw -o - - <<<"$ents" 2>/dev/null || true)
       [ "$domain" = webcredentials:yoke.is ] ||
         fail "the signed app's associated domain is '$domain', expected 'webcredentials:yoke.is'"
+      domain=$(plutil -extract 'com\.apple\.developer\.associated-domains.1' raw -o - - <<<"$ents" 2>/dev/null || true)
+      [ "$domain" = applinks:yoke.is ] ||
+        fail "the signed app's second associated domain is '$domain', expected 'applinks:yoke.is'"
     fi
   fi
   # An unsigned app embeds no entitlements, so read what signing would use: the Release

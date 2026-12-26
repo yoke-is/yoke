@@ -2,7 +2,7 @@
 // the scroll stay where they are while the Mac's messages come in.
 
 import { button, h, mount } from "../dom";
-import { afterCommand, chatLines, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
+import { afterCommand, chatLines, lineOf, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
 import { phoneMarkdown } from "./phoneMarkdown";
 import { linkLine, type Link } from "./shellLogic";
 import { canStop, type CommandState } from "./stopLogic";
@@ -27,6 +27,10 @@ export interface ChatState {
 export interface Chat {
   el: HTMLElement;
   update(s: ChatState): void;
+  /** Show message `id` of the open project, now or once the Mac has sent it. */
+  reveal(id: string): void;
+  /** Taken off the page: what a link asked for there is over. */
+  left(): void;
   /** Just put on the page: its sizes can be read now. */
   shown(): void;
   /** The app core reported on a command. */
@@ -39,6 +43,8 @@ export interface Chat {
 
 /** How close to the end the list still follows new messages, in pixels. */
 const NEAR_END = 80;
+/** How long a linked message may take to come from a connected Mac before the chat says it isn't here. */
+const LOOK_MS = 5000;
 
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
@@ -47,16 +53,22 @@ export function createChat(deps: ChatDeps): Chat {
   let pending: Pending[] = [];
   let count = 0;
   const drafts = new Map<string, string>();
+  /** The message a link asked for, until the list shows it, or its answer when it has none yet. */
+  let wanted: string | null = null;
+  /** The line the link opened, marked until the person moves on. */
+  let marked: string | null = null;
   const drawn = new Map<string, { sig: string; el: HTMLElement }>();
 
   const head = h("header", { class: "phone-head chat-head" });
   const list = h("ol", { class: "chat-lines", "aria-label": "Messages" });
   const page = h("main", { class: "phone-page chat-page" }, list);
+  const note = h("p", { class: "chat-note", role: "status", hidden: "" });
+  let giveUp: ReturnType<typeof setTimeout> | undefined;
   const box = h("textarea", { class: "chat-box", rows: "1", "aria-label": "Message", placeholder: "Message" });
   const sendButton = button("Send", send, "chat-send");
   // A tap on Send keeps the text box's focus, so the keyboard stays up. Not on pointerdown: WebKit then drops the tap.
   sendButton.addEventListener("mousedown", (e) => e.preventDefault());
-  const el = h("div", { class: "phone chat" }, head, page, h("div", { class: "chat-composer" }, box, sendButton));
+  const el = h("div", { class: "phone chat" }, head, note, page, h("div", { class: "chat-composer" }, box, sendButton));
 
   box.addEventListener("input", () => {
     if (s) drafts.set(s.project.id, box.value);
@@ -74,6 +86,7 @@ export function createChat(deps: ChatDeps): Chat {
     const text = box.value.trim();
     box.value = "";
     drafts.delete(s.project.id);
+    moveOn();
     dispatch(s.project.id, text);
     fit();
     toEnd();
@@ -136,11 +149,54 @@ export function createChat(deps: ChatDeps): Chat {
     page.scrollTop = page.scrollHeight;
   }
 
+  /** The person took over: a message that arrives late no longer moves the list under them. */
+  function stopLooking() {
+    wanted = null;
+    note.hidden = true;
+    lookAgain();
+  }
+  /** Not found yet is all the chat can say until it has waited for a Mac that is there. */
+  function lookAgain() {
+    clearTimeout(giveUp);
+    giveUp = undefined;
+    note.textContent = "Looking for that message…";
+  }
+  function moveOn() {
+    stopLooking();
+    drawn.get(marked ?? "")?.el.classList.remove("linked");
+    marked = null;
+  }
+  page.addEventListener("touchmove", stopLooking, { passive: true });
+
+  /** Bring the wanted message into view, or leave the note to say it isn't here. */
+  function find() {
+    if (!s || !wanted) return;
+    const key = lineOf(s.events, wanted);
+    note.hidden = !!key;
+    if (s.link.kind !== "connected") lookAgain();
+    else if (!key) giveUp ??= setTimeout(() => {
+      note.textContent = "That message isn't on this phone. It has only the latest ones, so open the link on your Mac to see it.";
+    }, LOOK_MS);
+    const line = key ? drawn.get(key)?.el : undefined;
+    // Before the chat is on the page there is nothing to scroll: `shown` looks again.
+    if (!key || !line || !el.isConnected) return;
+    if (key !== `turn|${wanted}`) stopLooking();
+    if (key === marked) return;
+    drawn.get(marked ?? "")?.el.classList.remove("linked");
+    marked = key;
+    line.classList.add("linked");
+    // Its start, for an answer taller than the screen.
+    page.scrollTop += line.getBoundingClientRect().top - page.getBoundingClientRect().top - 12;
+    // The newest message can't go to the top: the list still follows what comes after it.
+    following = nearEnd();
+  }
+
   /** The element for `key`, made again only when what it shows changed. */
   function kept(key: string, sig: string, make: () => HTMLElement): HTMLElement {
     const had = drawn.get(key);
     if (had?.sig === sig) return had.el;
     const made = make();
+    if (key === marked) made.classList.add("linked");
     drawn.set(key, { sig, el: made });
     return made;
   }
@@ -159,6 +215,7 @@ export function createChat(deps: ChatDeps): Chat {
     for (const [k, v] of drawn) if (!live.has(v.el)) drawn.delete(k);
     mount(list, rows.length ? rows : [h("li", { class: "chat-none" }, `No messages yet. Write to ${s.project.name} below.`)]);
     if (following) toEnd();
+    find();
   }
 
   function pendingRow(p: Pending, mac: string): HTMLElement {
@@ -182,6 +239,13 @@ export function createChat(deps: ChatDeps): Chat {
     shown() {
       fit();
       toEnd();
+      find();
+    },
+    left: moveOn,
+    reveal(id) {
+      moveOn();
+      wanted = id;
+      find();
     },
     command,
     forget() {
@@ -198,12 +262,16 @@ export function createChat(deps: ChatDeps): Chat {
         ...(next.stop.bar ? [next.stop.bar] : []),
       );
       if (opened) {
+        moveOn();
         drawn.clear();
         box.value = drafts.get(next.project.id) ?? "";
       }
       drawLines();
       fit();
-      if (opened) toEnd();
+      if (opened) {
+        toEnd();
+        find();
+      }
     },
   };
 }
