@@ -111,6 +111,8 @@
 //   idsshown            a host message in the chat has a link for anyone, hidden before Hide hid task,
 //                       epic and PR numbers
 //   media               a reply carries pictures
+//   nodemacs=paired|revoked|fail  Settings → Paired Macs (with signedin): this Mac is already paired, its
+//                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
@@ -197,10 +199,11 @@
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
 //   restart=starting|failed  the local project's kitchen went down on its own (a Mac restart) and
-//                       Yoke is starting its agents again, or couldn't; Try again then brings them back;
+//                       Yoke is starting its agents again, or couldn't;
 //                       mac-starting|mac-failed: the same for the other Mac's agents
 //   restart=off|exited  the local project's kitchen isn't running, or only its Concierge has exited;
 //                       mac-off|mac-exited: the other Mac's
+//   restart=closed|refused  the local project's kitchen was closed, or Kitchen refuses to say how it is
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
@@ -212,6 +215,7 @@
 //   signincheck=fail    the saved sign-in can't be checked: the account row says Couldn't reach sign-in
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
+//   yokesignin=fail     signing in to Yoke fails once the browser has been open a second
 //   nopush              no word when a line is saved: only the 4-second poll brings it
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted|worker|without-worker|unreadable  the local project's preview site
@@ -227,6 +231,7 @@
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
 //   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
+//   streamelsewhere     a live stream is on a server this Yoke doesn't use: Stop only forgets it
 //   syncfail            GitHub sync on the Board stops with bd's reason (a missing token)
 //   tasknews            the Inbox has news that task-7k2.7, a needs-you task you're Accountable for, is blocked
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
@@ -249,8 +254,8 @@
 //   worker-no-macs      Worker setup finds no other Macs
 //   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
 //   worker-known-key    With worker-new-mac: the key it offers is already trusted here as 100.101.7.12
-//   worker-revoked-key  With worker-new-mac: a key it offers is marked revoked here, so there is no Trust
-//   worker-no-password=proxied|not_own_key  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
+//   worker-revoked-key[=login]  With worker-new-mac: a key it offers is marked revoked here, so there is no Trust (or, with =login, no password)
+//   worker-no-password=proxied|not_own_key|lists_apart|known_hosts_command|cant_check  With worker-new-mac: once trusted, the Mac is one Yoke won't send a password to
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
@@ -278,6 +283,7 @@ import { streamMock } from "./mockStreams";
 import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
+import { putStreamsElsewhere } from "./mockStreams";
 import type { KitchenStatus, Project } from "../src/logic";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import { REACTIONS } from "../src/reactionLogic";
@@ -288,16 +294,22 @@ const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
 let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
+if (params.has("streamelsewhere")) putStreamsElsewhere();
 /** Settings → Macs' pairings, by host, once the page has read or changed one. */
 let mockMachines: Map<string, Record<string, unknown>> | null = null;
-/** This Mac's node's pairing (`?nodepaired=`): true, false, or null when it can't be read. */
-let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? null : ["yes", "stuck"].includes(params.get("nodepaired") ?? "");
+/** Whether this Mac's node is paired (`?nodepaired=`, `?nodemacs=`), or null when it can't be read. Pair and Unpair change it. */
+let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? null
+  : ["yes", "stuck"].includes(params.get("nodepaired") ?? "") || ["paired", "revoked"].includes(params.get("nodemacs") ?? "");
+/** Settings → Paired Macs: the server revoked this Mac's key, and it still holds the pairing. */
+let mockNodeRevoked = params.get("nodemacs") === "revoked";
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
 const previewAccess = new Map<string, string>();
 const previewOnline = new Map<string, boolean>();
+/** `project/epic` → the named product that epic deploys to. */
+const epicTargets = new Map<string, { preview: string; name: string }>();
 const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
 const siteMode = params.get("site");
 let mockTicket: { number: number; subject: string; url: string; status: string; messages: { role: string; body: string; created_at: string }[] } | null = null;
@@ -327,7 +339,7 @@ function supportAsked(a: Record<string, unknown> | undefined) {
   if (!a?.expectedUser) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
 }
 
-/** Messages with the Yoke team (support_dm_*): DROdio is the one member. */
+/** Messages with the Yoke team (support_dm_*): DROdio is the first member. */
 const mockSupport: {
   ids: number;
   members: { handle: string; name: string }[];
@@ -340,6 +352,8 @@ if (params.has("supportdm")) {
     { id: 2, from: "them", body: "Thanks! Glad it helps. What would you change first?", created_at: new Date(Date.now() - 600e3).toISOString() },
   ] });
 }
+// Two more members, whom the @ menu offers too.
+mockSupport.members.push({ handle: "cs_0011223344556677", name: "Ada Park" }, { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" });
 const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `https://img.clerk.com/mock-${i}` } : {});
 if (params.has("members")) {
   const names = ["Sam Ortiz", params.has("namesakes") ? "Sam Ortiz" : "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
@@ -1858,6 +1872,7 @@ mockIPC(async (cmd, args) => {
       return !params.has("nosignin");
     case "auth_sign_in":
       await new Promise((r) => setTimeout(r, 1000));
+      if (params.get("yokesignin") === "fail") throw { kind: "auth", message: "Sign-in didn't finish. Try again." };
       return (person = MOCK_PERSON);
     case "auth_sign_out":
       if (a.expectedUser && a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
@@ -1876,6 +1891,7 @@ mockIPC(async (cmd, args) => {
       if (params.get("nodepaired") === "stuck") throw { kind: "refused", message: "This Mac's Yoke node isn't running." };
       if (!mockNodePaired) throw { kind: "invalid", message: "This Mac isn't paired." };
       mockNodePaired = false;
+      mockNodeRevoked = false;
       return null;
     // `?erases`: deleting the account takes projects on the server with it.
     case "auth_projects":
@@ -1928,10 +1944,6 @@ mockIPC(async (cmd, args) => {
         // A failure saved by yesterday's run.
         not_reopened_at: params.has("reopenfails") ? Date.now() - 86_400_000 : undefined,
       });
-    case "retry_kitchen_restart":
-      if (!mockRestart?.endsWith("failed")) return "These agents are already starting again.";
-      mockRestart = null;
-      return null;
     case "stop_retry_reopen":
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
@@ -2080,6 +2092,23 @@ mockIPC(async (cmd, args) => {
       }
       return { available: flag !== "unavailable", machines: [...(mockMachines ?? new Map()).values()].filter((m) => m.state !== "unpaired") };
     }
+    case "node_macs": {
+      if (!person) throw { kind: "invalid", message: "Sign up or log in to Yoke first, then try again." };
+      if (params.get("nodemacs") === "fail") throw { kind: "refused", message: "Yoke couldn't read your list of Macs. Try again." };
+      return [
+        ...(mockNodePaired ? [{ id: "node-this", name: "Ana's MacBook Pro", online: !mockNodeRevoked, seen: Date.now(), this_mac: true, ...(mockNodeRevoked ? { revoked: { at: Date.now(), reason: "revoked" } } : {}) }] : []),
+        { id: "node-studio", name: "Studio", online: true, seen: Date.now() - 4_000, this_mac: false },
+        { id: "node-air", name: "MacBook Air", online: false, seen: Date.now() - 3 * 3_600_000, this_mac: false },
+      ];
+    }
+    case "node_pair": {
+      if (!person) throw { kind: "invalid", message: "Sign up or log in to Yoke first, then try again." };
+      // The node's Touch ID prompt takes a moment.
+      await new Promise((r) => setTimeout(r, 1500));
+      mockNodePaired = true;
+      mockNodeRevoked = false;
+      return "node-this";
+    }
     case "machine_pair":
     case "machine_update": {
       const host = String(a.host);
@@ -2183,6 +2212,8 @@ mockIPC(async (cmd, args) => {
       if (p && p.kitchen.host === "local" && mockRestart === "starting") throw { kind: "restarting", message: "This project's agents are starting again." };
       if (p && p.kitchen.host === "local" && mockRestart === "failed") throw { kind: "restart_failed", message: "command failed: kitchen open on local: Claude is not logged in. Run claude in Terminal to sign in." };
       if (p && (p.kitchen.host === "local" ? mockRestart === "off" : p.id === "01SEEDREMOTE" && mockRestart === "mac-off")) throw { kind: "not_running", message: "command failed: kitchen status: ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" };
+      if (p?.kitchen.host === "local" && mockRestart === "closed") throw { kind: "kitchen_closed", message: "command failed: kitchen status: ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open in /work/chef" };
+      if (p?.kitchen.host === "local" && mockRestart === "refused") throw { kind: "failed", message: "command failed: kitchen status on local: ERR_KITCHEN supervisor unavailable: os error 35" };
       if (p?.id === "01SEEDREMOTE" && mockRestart === "mac-starting") throw { kind: "restarting", message: "This project's agents are starting again." };
       if (p?.id === "01SEEDREMOTE" && mockRestart === "mac-failed") throw { kind: "restart_failed", message: "command failed: kitchen open on imac: Claude is not logged in. Run claude in Terminal to sign in." };
       if (p && p.kitchen.host !== "local" && unreachable) {
@@ -2228,9 +2259,10 @@ mockIPC(async (cmd, args) => {
       if (cmd === "worker_trust" && workerContact === "trust") { workerContact = "login"; workerContactUndo = ["trust"]; }
       if (cmd === "worker_authorize" && workerContact === "login") { workerContact = "ready"; workerContactUndo = [...workerContactUndo, "authorize"]; }
       if (cmd === "worker_contact_undo") { workerContactUndo = workerContactUndo.filter((w) => w !== a.what); workerContact = a.what === "trust" ? "trust" : "login"; }
-      const noPassword = workerContact === "login" ? params.get("worker-no-password") : null;
-      if (noPassword) return { step: "own_key", no_password: noPassword, address: a.host, fingerprint: null, key_type: null, undo: workerContactUndo };
-      return { step: params.has("worker-revoked-key") && workerContact === "trust" ? "revoked" : workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", known_key: params.has("worker-known-key"), known_as: params.has("worker-known-key") ? "100.101.7.12" : null, undo: workerContactUndo };
+      const revoked = params.has("worker-revoked-key") && workerContact === (params.get("worker-revoked-key") || "trust");
+      const noPassword = workerContact === "login" && !revoked ? params.get("worker-no-password") : null;
+      const trust = workerContact === "trust" && !revoked, known = trust && params.has("worker-known-key");
+      return { step: revoked ? "revoked" : noPassword ? "own_key" : workerContact, no_password: noPassword === "cant_check" ? { cant_check: "/etc/ssh/ssh_known_hosts" } : noPassword, address: a.host, fingerprint: trust ? "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc" : null, key_type: trust ? "ssh-ed25519" : null, known_key: known, known_as: known ? "100.101.7.12" : null, undo: workerContactUndo };
     }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"},...(params.has("worker-tailnet-mac") ? [{name:"Office iMac",host:"office-imac.tail1234.ts.net",via:"tailscale"}] : [])];
     // Addresses that turn ssh away, for seeing worker setup's words: off.local has Remote Login off,
@@ -2242,8 +2274,8 @@ mockIPC(async (cmd, args) => {
       const tree: Record<string,string[]> = {"/Users/drodio":["Desktop","Documents","Downloads","Projects"],"/Users/drodio/Projects":["shop-app","yoke","notes-site"],"/Users":["drodio","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/drodio"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
     case "worker_repair_history": return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Set aside setup history Yoke couldn't read (pending cleanups), keeping copies of the originals in Yoke's data folder. The supervisor may still be running. Retry setup or disconnect this worker to confirm it stopped.",demo:true};
     case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
-    case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false}], demo: true };
-    case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true,for_yoke:true},{id:"Rust",ready:true},{id:"Node.js",ready:true,for_yoke:true},{id:"Swarm engine",ready:true,for_yoke:true},{id:"Session host",ready:true,for_yoke:true},{id:"Supervisor",ready:true,for_yoke:true}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
+    case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false},{id:"Task tracker",ready:false}], demo: true };
+    case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true,for_yoke:true},{id:"Rust",ready:true},{id:"Node.js",ready:true,for_yoke:true},{id:"Swarm engine",ready:true,for_yoke:true},{id:"Session host",ready:true,for_yoke:true},{id:"Supervisor",ready:true,for_yoke:true},{id:"Task tracker",ready:true,for_yoke:true}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
     case "worker_login": return workerSupervisorSigned ? { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true } : {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor, then Codex for workers.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true};
     case "worker_login_code": workerSupervisorSigned = true; return {provider:"codex",phase:"signin",free_gb:39.6,tools:[],detail:"Supervisor sign-in complete. Sign in to Codex for workers.",demo:true};
     case "worker_status": if (workerSupervisorSigned && params.has("worker-codex-waits")) return { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true };
@@ -2843,7 +2875,7 @@ mockIPC(async (cmd, args) => {
       mockTicket.status = "awaiting_support";
       return mockTicket;
     case "support_team":
-      return [{ handle: "cs_0011223344556677", name: "Ada Park" }, { handle: "cs_8899aabbccddeeff", name: "Sam Ortiz" }];
+      return mockSupport.members;
     case "whats_new":
       if (params.get("release") === releasedNotes.version) {
         const seen = localStorage.getItem("yoke-mock-release-seen");
@@ -3031,8 +3063,10 @@ mockIPC(async (cmd, args) => {
         const now = Date.now();
         link = { id, role: a.role, url: `https://yoke.is/join#mock-link-${a.role}-${id.slice(0, 6)}`, created: now, joined: 0, expires: a.lasts ? now + Number(a.lasts) : null };
         mockLinks.set(a.id, [...list, link]);
+        return link;
       }
-      return link;
+      // Already there: like the real one, handed out without its count.
+      return { ...link, joined: null };
     }
     case "room_link_lasts": {
       const link = (mockLinks.get(a.id) ?? []).find((l) => l.id === a.link);
@@ -3638,8 +3672,6 @@ mockIPC(async (cmd, args) => {
     case "set_default_instructions":
       setDefaultInstructions(a.text);
       return null;
-    case "set_allocation":
-      return null;
     case "set_guidelines":
       localStorage.setItem(GUIDELINES_KEY, a.text.trim());
       return null;
@@ -4035,6 +4067,21 @@ mockIPC(async (cmd, args) => {
       }
       previewOnline.set(id, true);
       return { at: Date.now() / 1000, project: id, action: "deploy", ok: true, url: previewUrl(id), undo: "take the preview down", skipped: ["/credentials.js"] };
+    }
+    // Where each epic deploys: the project's own preview, or a named product (`?site=several` has one).
+    case "epic_deploy_targets": {
+      const project = String(a.id);
+      const targets = [{ preview: project, name: find(project)?.name ?? "Preview" }, ...namedProducts(project).map((p) => ({ preview: p.id, name: p.name }))];
+      return { targets, chosen: Object.fromEntries([...epicTargets].filter(([key]) => key.startsWith(`${project}/`)).map(([key, t]) => [key.slice(project.length + 1), t])) };
+    }
+    case "epic_deploy_target_set": {
+      const project = String(a.id);
+      const key = `${project}/${a.epic}`;
+      if (a.preview == null || a.preview === project) { epicTargets.delete(key); return null; }
+      const named = namedProducts(project).find((p) => p.id === a.preview);
+      if (!named) throw { kind: "invalid", message: "That preview isn't one of this project's. Refresh, then choose again." };
+      epicTargets.set(key, { preview: named.id, name: named.name });
+      return null;
     }
     case "site_roll_back":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: previewUrl(String(a.id)), undo: "roll back again", by: "Wren Ito" };
