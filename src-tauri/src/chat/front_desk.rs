@@ -724,7 +724,7 @@ impl Threads {
                         seq: None,
                         is_final: true,
                         text: crate::reply_review::without_attention_markers(&reply.text),
-                        from: Some(super::lead_label(project)),
+                        from: Some(super::desk_label(project)),
                     };
                     self.append(thread, &[event])?;
                     Some(reply.file)
@@ -971,7 +971,7 @@ impl Threads {
                     }
                 }
             }
-            match b.set_aside_late_replies(&project, &late) {
+            match b.set_aside_late_replies(thread, &project, &late) {
                 Ok(()) => {
                     for (_, file, message) in late {
                         eprintln!("yoke: moved {file}, written after msg-{message} ended and never shown, to replies/late");
@@ -1424,13 +1424,13 @@ mod tests {
         let answer = &owed.answer;
         asked_to_follow_up(&lead[tried..], &id, &format!("{id}.md"), answer);
 
-        // Its answer, under its own name, ends the message.
+        // Its answer ends the message, under the name a hand-off's receipt gives a lead with none.
         write_reply(&r, &format!("{answer}.md"), "@fern is clearing it.");
         t.poll(&r.bridge, &p.id).unwrap();
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(reply_text(&t, &p.id, &id, true), ["@fern is clearing it."]);
         assert!(t.load(&p.id).unwrap().iter().any(|e| {
-            matches!(e, Event::Reply { is_final: true, from: Some(from), .. } if *from == super::super::lead_label(&p))
+            matches!(e, Event::Reply { is_final: true, from: Some(from), .. } if from == "Concierge")
         }));
         assert_eq!(reply_text(&t, &p.id, &id, false), ["The disk is full."]);
         assert_eq!(tickets_to(&r, "sous").len(), tried + 1);
