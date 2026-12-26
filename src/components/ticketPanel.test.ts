@@ -30,6 +30,38 @@ it("says the draft is kept while its Send waits on a sign-in, then that the tick
   expect([note.hidden, note.textContent]).toEqual([false, "Ticket #42 is open here. To start another, copy its link, then close this panel."]);
 });
 
+it("copies the link by a button that says so, through a redraw, and says when it couldn't", async () => {
+  const { startTicket, sendTicket, resetTicket } = await import("../supportTicket");
+  const { ticketPanel } = await import("./ticketPanel");
+  resetTicket();
+  const p = { id: "p1", name: "Site" } as never;
+  startTicket(p, "");
+  app.call.mockResolvedValueOnce({ number: 42, subject: "My agents stopped", url: "https://yoke.is/support/t/#ab", status: "awaiting_support", messages: [] });
+  const sent = sendTicket("My agents stopped");
+  signin.then!();
+  await sent;
+  const copy = () => ticketPanel(p)!.querySelector<HTMLButtonElement>(".ticket-copy")!;
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValueOnce();
+  vi.useFakeTimers();
+  try {
+    expect(copy().textContent).toBe("Copy link");
+    copy().click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).toHaveBeenCalledExactlyOnceWith("https://yoke.is/support/t/#ab");
+    expect(copy().textContent).toBe("Copied");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(copy().textContent).toBe("Copy link");
+    write.mockRejectedValueOnce(new Error("refused"));
+    copy().click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(copy().textContent).toBe("Couldn't copy");
+  } finally {
+    vi.useRealTimers();
+    write.mockRestore();
+    resetTicket();
+  }
+});
+
 it("offers neither to copy a link that stopped working nor says anyone can read by it, until it works again", async () => {
   const { startTicket, sendTicket, refreshTicket, resetTicket } = await import("../supportTicket");
   const { ticketPanel } = await import("./ticketPanel");

@@ -44,7 +44,7 @@ try {
   await panel.getByRole('button', { name: 'Create ticket' }).click();
   const pill = panel.locator('button.ticket-number');
   await pill.waitFor();
-  assert.equal((await panel.locator('.ticket-created').innerText()).replace(/\s+/g, ' '), 'Created ticket #42');
+  assert.equal((await panel.locator('.ticket-created').innerText()).replace(/\s+/g, ' '), 'Created ticket #42 Copy link');
   assert.equal(await panel.locator('.side-panel-head h3').innerText(), 'I need support for my agents, which stopped after the update');
   assert.equal(await box.inputValue(), '', 'the words that went are cleared');
   assert.deepEqual(await panel.locator('.ticket-who').allInnerTexts().then((w) => w.map((x) => x.split(',')[0])), ['You']);
@@ -60,7 +60,8 @@ try {
   assert.ok(opened);
   await pill.click();
   assert.deepEqual(await page.evaluate(() => window.__urls), [LINK], 'the number opens the ticket page');
-  await panel.locator('button.ticket-copy').click();
+  await panel.getByRole('button', { name: 'Copy link' }).click();
+  await panel.getByRole('button', { name: 'Copied' }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), LINK);
 
   // Support's answer arrives on the next read; an answer of yours goes into the same ticket.
