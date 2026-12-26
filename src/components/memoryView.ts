@@ -22,6 +22,7 @@ import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { memoryPill } from "./memoryReference";
 import { libraryRefsIn } from "../libraryRefLogic";
 import { libraryPill, libraryRuns, libraryTitles } from "./libraryPill";
+import { same } from "../messageReads";
 import { memoryId } from "../memoryIdLogic";
 import { showInChat } from "./chatView";
 import { beadsRead } from "../beadsReads";
@@ -216,7 +217,8 @@ const readAfterWrite = new Map<string, number>();
 function givePills(project: string, list: SavedMemory[], turn: number): PillList {
   const had = forPills.get(project);
   if (had && turn < had.turn) return had;
-  const got = { list, read: Date.now(), turn };
+  // The same memories read again stay the same list, so no message is made again for them.
+  const got = { list: same(had?.list, list) ? had!.list : list, read: Date.now(), turn };
   forPills.set(project, got);
   return got;
 }
@@ -753,7 +755,7 @@ interface PillList { list: SavedMemory[]; read: number; turn: number }
 /** Each project's saved memories as last read, for the chat's pills; read again for a key it
  *  hasn't got, at most every PILL_MS. */
 const forPills = new Map<string, PillList>();
-/** The project's saved memories as its pills last read them; a new read is a new list. */
+/** The project's saved memories as its pills last read them; a new list only once they change. */
 export const savedMemoryList = (project: string): readonly SavedMemory[] | undefined => forPills.get(project)?.list;
 
 const asking = new Set<string>();
@@ -771,9 +773,8 @@ export function savedMemory(project: string, key: string): SavedMemory | undefin
   call<SavedMemory[]>("memories_list", { id: project })
     .then((list) => {
       if (revision !== memoryRevision.get(project)) return;
-      if (givePills(project, list, turn).list !== list) return;
       // A pill naming a memory that isn't there asks again every PILL_MS: redraw only for news.
-      if (JSON.stringify(list) !== JSON.stringify(got?.list)) render(SOON);
+      if (givePills(project, list, turn).list === list) render(SOON);
     })
     // No detail is shown when the memories can't be read; the pill still opens the view.
     .catch(() => { if (revision === memoryRevision.get(project)) givePills(project, forPills.get(project)?.list ?? [], forPills.get(project)?.turn ?? 0); })

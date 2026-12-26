@@ -203,14 +203,19 @@ it("gives a memory's pill its words once a later read of the list has it", async
   loaded[1].keepTurns.check = false;
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   let list: object[] = [];
-  answers.memories_list = () => list;
+  answers.memories_list = () => [...list];
   const c = chatOf("a", asked("a", 1, "Noted?"), answer("a", 2, "Kept in mem:harbour-lamp"));
   await vi.advanceTimersByTimeAsync(10);
   const detail = () => c.msg("a#0").querySelector<HTMLElement>(".mem-pill")!.title;
   expect(detail()).not.toContain("The lamp is green");
+  // Read again with nothing new: only what arrived is made.
+  await vi.advanceTimersByTimeAsync(31_000);
+  c.add(posted("m", 3, "Something else"));
+  await vi.advanceTimersByTimeAsync(10);
+  expect(c.draw().made).toBe(0);
   list = [{ key: "harbour-lamp", text: "The lamp is green" }];
   await vi.advanceTimersByTimeAsync(31_000);
-  c.add(posted("n", 3, "Something else"));
+  c.add(posted("n", 4, "Something else"));
   await vi.advanceTimersByTimeAsync(10);
   expect(detail()).toContain("The lamp is green");
 });
