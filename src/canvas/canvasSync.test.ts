@@ -596,7 +596,7 @@ describe("flushing a canvas now", () => {
     await flushed;
     g.setHostOnline(false);
     c.edit([el("b", 1)], {});
-    await expect(g.flushNow("b-1/c1")).rejects.toThrow("the host is away");
+    await expect(g.flushNow("b-1/c1")).rejects.toThrow("the owner is away");
   });
 
   it("waits for a batch the timer already sent, and a failed one doesn't fail the next flush", async () => {

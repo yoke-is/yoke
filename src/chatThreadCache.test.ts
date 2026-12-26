@@ -160,16 +160,16 @@ it("a kept answer is asked again when who is asking, or what they can reach, cha
   expect(thread.waitingAsks(list, { name: "Sam", role: "guest", id: "u_sam" }, new Set()).map((e) => e.id)).toEqual(["a1"]);
 });
 
-it("logs a slow redraw once a minute, with the thread's size and none of its words", async () => {
+it("logs a slow redraw once a minute, with the thread's size, the time spent building it and whether the window showed, and none of its words", async () => {
   const { noteDraw } = await import("./chat");
   app.call.mockResolvedValue(null);
-  noteDraw(900, 28000, 0);
-  noteDraw(1500, 28000, 1000);
-  noteDraw(4000, 28000, 30_000);
-  noteDraw(2000, 28100, 62_000);
+  noteDraw(900, 28000, 700, false, 0);
+  noteDraw(1500, 28000, 1200.4, false, 1000);
+  noteDraw(4000, 28000, 100, false, 30_000);
+  noteDraw(2000, 28100, 40, true, 62_000);
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "log_ui")).toEqual([
-    ["log_ui", { line: "slow redraw: 1500 ms, 28000 events in the thread on screen" }],
-    ["log_ui", { line: "slow redraw: 2000 ms, 28100 events in the thread on screen" }],
+    ["log_ui", { line: "slow redraw: 1500 ms, 28000 events in the thread on screen, 1200 ms building it, window showing" }],
+    ["log_ui", { line: "slow redraw: 2000 ms, 28100 events in the thread on screen, 40 ms building it, window hidden" }],
   ]);
 });
 

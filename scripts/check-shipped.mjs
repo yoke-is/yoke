@@ -69,7 +69,7 @@ try {
     assert.equal(await panel.locator('.shipped-people').count(), 0);
     assert.deepEqual(await pressed(), ['Public', 'Public', 'Private']);
     await panel.locator('.shipped-go').click();
-    assert.deepEqual(await page.evaluate(() => window.__opened), ['as the host: metrics', 'https://ydp-metrics.yoke-is.workers.dev']);
+    assert.deepEqual(await page.evaluate(() => window.__opened), ['as the owner: metrics', 'https://ydp-metrics.yoke-is.workers.dev']);
     await page.screenshot({path: `${out}/5-public-${width}.png`});
     await panel.getByRole('button', {name: 'Private'}).click();
     await access('Signed-in project members');

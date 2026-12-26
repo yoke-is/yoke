@@ -38,6 +38,7 @@ expect full .github/workflows/ci.yml
 expect scripts scripts/notary.sh
 expect scripts scripts/tests/notary.test.sh
 expect full src/voice/voiceLog.json
+expect full src/memory/momentCatalog.json
 # The Rust tests embed no AGENTS.md: the Linux web job checks it (scripts/agents-md.test.ts).
 expect none AGENTS.md
 expect none AGENTS.md src/main.ts docs/ci.md
