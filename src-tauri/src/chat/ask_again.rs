@@ -572,7 +572,7 @@ impl Threads {
             self,
             false,
             // By the person's own text: `words` can start with a note from Yoke.
-            resent && crate::preamble::in_card_discussion(text),
+            resent && crate::preamble::in_card_discussion(own_words(text)),
         );
         // Lost after the ticket command ran, the words may have been queued.
         let maybe = matches!(
@@ -990,6 +990,52 @@ mod tests {
                 status == "unknown",
                 "{status}"
             );
+        }
+    }
+
+    #[test]
+    fn a_discussion_post_that_quotes_an_imessage_has_its_card_brief_sent_and_sent_again() {
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        let quote = r#"[Quoted]{"id":"m1","text":"The clinic is booked."}"#;
+        let (b, id) = (&s.rig.bridge, &s.project.id);
+        let words = "re: task-x1 grill this plan";
+        let sent = (s.threads)
+            .send_from_host(
+                b,
+                id,
+                &s.project,
+                None,
+                words,
+                Some(quote),
+                None,
+                &[],
+                true,
+                None,
+            )
+            .unwrap();
+        let Event::Sent {
+            id: post,
+            text,
+            ticket: Some(ticket),
+            ..
+        } = &sent
+        else {
+            panic!("not a sent message: {sent:?}")
+        };
+        assert!(text.starts_with(IMESSAGE_QUOTED), "{text}");
+        s.says(&[("sous", idle())], &[(ticket, "sous", "failed")]);
+        let again = (s.threads)
+            .ask_again(b, id, post, words, Some(quote))
+            .unwrap();
+        assert!(resent(&again));
+        let went = tickets(&s);
+        assert_eq!(went.len(), 2);
+        for ticket in went {
+            assert!(ticket.contains("posted in a card's Discussion"), "{ticket}");
         }
     }
 

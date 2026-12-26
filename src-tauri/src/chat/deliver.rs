@@ -409,7 +409,7 @@ impl Threads {
                 thread,
                 self,
                 hand_off,
-                crate::preamble::in_card_discussion(&text),
+                crate::preamble::in_card_discussion(own_words(&text)),
             )
         };
         let mut left = None;
