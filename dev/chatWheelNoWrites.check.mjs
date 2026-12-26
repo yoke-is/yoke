@@ -25,7 +25,8 @@ const STEP_PX = -30;
 const DURING_MS = 200;
 
 const events = Array.from({ length: TURNS }, (_, i) => [
-  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}` },
+  // Questions, since plain news from an agent folds under one line.
+  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}?\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}` },
   // Turns still being worked on, above where the reader reads. An answer adds a thread's line to each.
   ...(i >= ABOVE - WAITING && i < ABOVE ? [{ type: 'sent', id: `w${i}`, at: 1_002 + i * 10, to: ID, label: 'Concierge', text: `Still waiting on ${i}` }] : []),
 ]).flat();

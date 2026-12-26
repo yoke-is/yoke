@@ -1,4 +1,5 @@
-import { isUrgent, needsAnswer, stripMarkers, type ReplyPart } from "./thread";
+import { readingMarker } from "./readingLogic";
+import { asksUnmarked, isQuiet, isUrgent, needsAnswer, stripMarkers, type ReplyPart } from "./thread";
 
 /** One piece of a turn's replies as the main chat draws them: a reply shown as it is, or a run of
  *  routine progress updates folded under one disclosure (`at`: the replies' indexes, in order). */
@@ -8,6 +9,9 @@ export type FoldPiece = { kind: "reply"; at: number } | { kind: "fold"; at: numb
  *  being stuck or failing, or warns of something. When in doubt the update stays in view, so these
  *  are broad: word stems, either apostrophe, and the ways an ask is put without a question mark. */
 const ATTENTION = /\b(block\w*|unblock\w*|stuck|approv\w*|need\w*|wait\w* (on|for)|permission\w*|decid\w*|decision\w*|sign[ -]?in|log[ -]?in|password\w*|can[\u0027\u2019]?t|cannot|couldn[\u0027\u2019]?t|won[\u0027\u2019]?t|unable|fail\w*|error\w*|crash\w*|broke\w*|please|confirm\w*|let me know|(could|can|would|will) you|whether|urgent|must|should|warn\w*|careful|risk\w*|authori[sz]\w*|choose|pick|reply|paus\w*|expir\w*|den(y|ies|ied|ying)|do not|don[\u0027\u2019]?t|cost\w*|turn on)\b/i;
+
+/** Words that ask the person for something outright, wherever in a message they stand. */
+const REQUEST = /\b(please|let me know|tell me|needs? your?|your (approval|ok|yes|decision|call|answer|password|review|sign[ -]?off|go[ -]?ahead)|a?wait\w* (on |for )?your?|(could|can|would|will) you)\b/i;
 
 /** A question mark that ends its sentence, whatever Markdown or quote closes after it. */
 const QUESTION = /\?[*_~`"'\u201d\u2019)\]]*(\s|$)/;
@@ -47,6 +51,41 @@ export function foldReplies(replies: readonly ReplyPart[]): FoldPiece[] {
     else {
       flush();
       out.push({ kind: "reply", at });
+    }
+  });
+  flush();
+  return out;
+}
+
+/** Whether a message an agent posted unasked folds away once a newer one is in: one its agent marked
+ *  quiet, whoever it names, a question it has since marked settled (`settled`), or plain news. One
+ *  that still asks, is urgent, @-mentions someone, was objected to, or opens with a word that can
+ *  mean trouble stays: only the opening line is read for those words, since long news holds most of
+ *  them somewhere. */
+export function postFolds(r: ReplyPart, settled: boolean): boolean {
+  const text = stripMarkers(r.text);
+  if (isUrgent(r.text) || readingMarker(r.text) !== undefined || text.includes("_Reviewer objected:")) return false;
+  if (needsAnswer(r.text)) return settled;
+  if (isQuiet(r.text)) return true;
+  const opening = text.split("\n").find((line) => line.trim()) ?? "";
+  return !QUESTION.test(text) && !asksUnmarked(r.text) && !REQUEST.test(text) && !/(^|[\s(])@\S/.test(text) && !ATTENTION.test(opening);
+}
+
+/** Cuts a thread's rows into those drawn as they are and runs of posts that fold. The newest post
+ *  before anything else is said stays in view, whatever it is. `post` answers whether a row's post
+ *  folds, and undefined for a row that isn't a post. */
+export function foldPosts<T>(rows: readonly T[], post: (row: T) => boolean | undefined): (T | T[])[] {
+  const out: (T | T[])[] = [];
+  let run: T[] = [];
+  const flush = () => {
+    if (run.length) out.push(run);
+    run = [];
+  };
+  rows.forEach((row, i) => {
+    if (post(row) && i + 1 < rows.length && post(rows[i + 1]) !== undefined) run.push(row);
+    else {
+      flush();
+      out.push(row);
     }
   });
   flush();

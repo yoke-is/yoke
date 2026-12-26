@@ -16,7 +16,8 @@ const STEPS = 24;
 const STEP_PX = -40;
 
 const events = Array.from({ length: TURNS }, (_, i) => [
-  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}\n\n${'And a second one. '.repeat(12)}` },
+  // Questions, since plain news from an agent folds under one line.
+  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}?\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}\n\n${'And a second one. '.repeat(12)}` },
 ]).flat();
 
 /** In the page: the message under the middle of the thread, and where its top is on screen. */

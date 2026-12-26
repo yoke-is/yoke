@@ -1605,10 +1605,11 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       // A long thread, read from the mock's storage, with a question still waiting so the chat polls.
+      // Each post asks something, since plain news folds under one line.
       await page.evaluate(() => {
         const id = '01SEEDLOCAL';
         const events = Array.from({ length: 40 }, (_, i) => [
-          { type: 'posted', id: `rq${i}`, at: 1_001 + i * 10, file: `rq${i}.md`, text: `Step ${i + 1} is done.\n\nI checked it against the plan and left a note on the task.` },
+          { type: 'posted', id: `rq${i}`, at: 1_001 + i * 10, file: `rq${i}.md`, text: `Step ${i + 1} is done. Shall I start the next one?\n\nI checked it against the plan and left a note on the task.` },
         ]).flat();
         events.push({ type: 'sent', id: 'rwait', at: Date.now(), to: id, label: 'Concierge', text: 'Is the new build up?' });
         localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events));
@@ -1641,7 +1642,9 @@ export const SCENES = {
       { text: 'Press the pill to read the message that settled it.', at: '.working.note.settled .msg-pill' },
     ],
     run: async ({ page }) => {
-      await page.locator('.working.note.settled').waitFor();
+      // A settled question folds away with the news around it: open its line.
+      await page.locator('.working.note.settled').waitFor({ state: 'attached' });
+      await page.locator('.chat-fold:has(.working.note.settled) > summary').click();
       await settled(page, '.working.note.settled');
       return { selector: '.working.note.settled', pad: 220 };
     },

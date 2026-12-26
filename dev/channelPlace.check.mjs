@@ -10,7 +10,8 @@ assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
 const HERE = '01SEEDLOCAL';
 const OTHER = '01SEEDREMOTEREPO';
 const long = 'A long paragraph of the message. '.repeat(18);
-const general = Array.from({ length: 60 }, (_, i) => ({ type: 'posted', id: `g${i}`, at: 1_000 + i, file: `g${i}.md`, text: `General ${i}. ${long}` }));
+// Questions, since plain news from an agent folds under one line.
+const general = Array.from({ length: 60 }, (_, i) => ({ type: 'posted', id: `g${i}`, at: 1_000 + i, file: `g${i}.md`, text: `General ${i}? ${long}` }));
 
 /** In the page: the first message that starts in the view, where, and how far the end is. */
 const place = () => {
@@ -105,6 +106,41 @@ async function run(engine) {
     }, generalAt.msg);
     await settle();
     same(await page.evaluate(place), generalAt, 'General after a late picture above');
+
+    // A post they are reading isn't folded away while they are in another channel, though agents
+    // posted more since; one read in a line they opened stays in it.
+    for (let i = 0; i < 8; i++) await record({ type: 'posted', id: `more${i}`, at: Date.now() + i, file: `more${i}.md`, text: `More ${i}${i ? '?' : '.'} ${long}` });
+    await heard(HERE, 'more7');
+    const readPost = async (key) => {
+      await page.evaluate((key) => { const t = document.querySelector('.thread'); t.scrollTop += document.querySelector(`.thread [data-msg="${key}"]`).getBoundingClientRect().top - t.getBoundingClientRect().top - 20; }, key);
+      await settle();
+      const at = await page.evaluate(place);
+      assert.equal(at.msg, key, `${engine.name()}: reading ${key} (${JSON.stringify(at)})`);
+      return at;
+    };
+    const folded = () => page.locator('.thread .chat-fold [data-msg="late#0"]').count();
+    await page.locator('.thread .of-posts:has([data-msg="late#0"]) > summary').click();
+    await settle();
+    const lateAt = await readPost('late#0');
+    await show('launch');
+    same(await show('General'), lateAt, 'General, reading a post in a line they opened');
+    assert.equal(await folded(), 1, `${engine.name()}: the opened line keeps its posts`);
+    // Unfolded, as a post is that was on screen when a newer one came.
+    await page.locator('.thread .of-posts:has([data-msg="late#0"]) > summary').click();
+    await settle();
+    await record({ type: 'posted', id: 'newest', at: Date.now() + 20, file: 'newest.md', text: `Newest. ${long.repeat(8)}` });
+    await heard(HERE, 'newest');
+    await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight; });
+    await page.locator('.thread [data-msg="newest#0"]').waitFor({ state: 'attached' });
+    await settle();
+    const newestAt = await readPost('newest#0');
+    await record({ type: 'posted', id: 'after', at: Date.now() + 21, file: 'after.md', text: `After it. ${long}` });
+    await heard(HERE, 'after');
+    await settle();
+    await show('launch');
+    same(await show('General'), newestAt, 'General, reading a post agents have posted after');
+    // Back to where the rest of this check goes on from.
+    await readPost(generalAt.msg);
 
     // The message they were reading is deleted while they are away.
     await show('launch');
