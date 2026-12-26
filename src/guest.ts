@@ -885,6 +885,8 @@ let autoLeaves: Promise<unknown> = Promise.resolve();
 /** The words of that note. */
 export function shutOutNote(v: GuestView, project: string): string {
   const host = v.host?.name?.trim() || "The owner";
+  // The list can drop the project before its own connection says why.
+  if (v.server?.project) project = v.server.project;
   if (v.server) return v.deleted ? `${project} was deleted.` : `You're no longer in ${project}.`;
   return v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`;
 }

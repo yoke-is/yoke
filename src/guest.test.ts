@@ -1430,6 +1430,15 @@ describe("a guest the host shut out leaves on their own", () => {
       expect(reload).not.toHaveBeenCalled();
     });
 
+    it("names the project though the list no longer has it", async () => {
+      await openThenPick();
+      app.state.projects = [flowers];
+      now = view({ ...out, server: { ...out.server, project: "Hooli" } });
+      changed();
+      await vi.waitFor(() => expect(toasts()).toEqual(["You're no longer in Hooli."]));
+      expect(app.state).toMatchObject({ projects: [flowers], joined: [], selected: "mac" });
+    });
+
     it.each(["settings", "add"])("leaves the %s screen they opened since as it is", async (kind) => {
       await openThenPick();
       app.state.mode = { kind };
