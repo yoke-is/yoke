@@ -745,8 +745,8 @@ fn log(task: &str, e: &str) {
 /// Whether another of the node's agents may run in the checkout that holds `folder`, that of take
 /// `id`, whether or not it has a task. None once this Mac has the task no longer.
 ///
-/// Once `id`'s own agent has ended, one that ended with its task still this Mac's counts too, and
-/// what was shared stays so. Another's folder that git can't read soon is taken for a checkout of its
+/// Once `id`'s own agent has ended, one that ended with its task still this Mac's counts too. When
+/// one of them is out, what was committed there goes to the other's task. Another's folder that git can't read soon is taken for a checkout of its
 /// own: git just read this one.
 fn shares(shared: &Shared, wip: &Wip, id: &str, folder: &str) -> Option<bool> {
     let (others, brief): (Vec<String>, _) = {
@@ -755,10 +755,6 @@ fn shares(shared: &Shared, wip: &Wip, id: &str, folder: &str) -> Option<bool> {
         let own = working.iter().find(|w| w.id == id)?;
         let live = s.agents.live();
         let ended = !live.iter().any(|a| a.id == own.agent.id);
-        let was = (s.backup.saved.takes.get(id)).is_some_and(|t| t.why.as_deref() == Some(SHARED));
-        if ended && was {
-            return Some(true);
-        }
         let too = working.iter().filter(|_| ended).map(|w| &w.agent);
         let others = (live.into_iter().chain(too))
             .filter(|a| a.id != own.agent.id)

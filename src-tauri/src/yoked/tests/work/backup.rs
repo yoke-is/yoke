@@ -2980,7 +2980,7 @@ fn every_branch_goes_to_a_new_remote_after_a_yes() {
 }
 
 #[test]
-fn two_agents_that_ended_in_one_checkout_send_neither_ones_commits() {
+fn what_two_agents_that_ended_in_one_checkout_made_goes_to_one_task_only() {
     let mut r = project(private, SOON);
     let (mut a, mut b) = (r.worker("a1"), r.worker("b1"));
     let mut s = r.server(LEASE, json!([]));
@@ -2988,7 +2988,7 @@ fn two_agents_that_ended_in_one_checkout_send_neither_ones_commits() {
     takes(&mut s, &mut b, "t-2", 2);
     fs::rename(&b.folder, r.at("aside")).unwrap();
     std::os::unix::fs::symlink(&a.folder, &b.folder).unwrap();
-    commit(&a.folder, "whose");
+    let c = commit(&a.folder, "whose");
     s.sees_why(&mut r, "Another agent works in the same folder");
     // Neither is looked at until both have ended. A look under way would end the hold with itself.
     let ids = between_looks(&r, |n| {
@@ -3003,12 +3003,12 @@ fn two_agents_that_ended_in_one_checkout_send_neither_ones_commits() {
     looks(&mut s);
     looks(&mut s);
     assert_eq!((r.on_remote("t-1"), r.on_remote("t-2")), Default::default());
-    // One's hold runs out before the other's, whose commits are still not told apart.
-    lost(&r, &mut s, &a, "t-1", 1);
-    looks(&mut s);
-    looks(&mut s);
-    assert_eq!((r.on_remote("t-1"), r.on_remote("t-2")), Default::default());
     assert!(r.why().contains("Another agent"), "{}", r.shown());
+    // One's hold ends before the other's, whose task it all goes to.
+    lost(&r, &mut s, &a, "t-1", 1);
+    s.sees(&r, "t-2", &c);
+    looks(&mut s);
+    assert_eq!(r.on_remote("t-1"), "");
 }
 
 #[test]
