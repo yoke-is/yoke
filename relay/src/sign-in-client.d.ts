@@ -11,7 +11,7 @@ export function resumeParam(search: string): string | null;
 export function resumeUrl(value: string | null, issuer: string, client: string, mac?: string, web?: string): string | null;
 export function backFromGithub(): boolean;
 export function mountConnectGithub(clerk: any, config: {home: string; back?: string | null}, root?: Document): void;
-export function mountEmailPage(clerk: any, config: {issuer: string; client: string; mac?: string; web?: string; homeClient?: string; home: string}, root?: Document): void;
+export function mountEmailPage(clerk: any, config: {issuer: string; client: string; mac?: string; web?: string; homeClient?: string; home: string; back?: string | null}, root?: Document): void;
 
 export function ensureOrganization(clerk: any): Promise<string | undefined>;
 export function mountExistingSession(clerk: any, config: {issuer: string; client: string; mac?: string; web?: string; homeClient?: string; home: string}, root?: Document): void;

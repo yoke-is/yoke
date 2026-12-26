@@ -331,10 +331,12 @@ export function mountEmailPage(clerk, config, root = document) {
   const form = root.querySelector('form'), heading = root.querySelector('h1');
   const toggle = root.querySelector('.switch'), error = root.querySelector('[role="alert"]');
   const protect = { container: root.querySelector('#clerk-protect-check') };
+  // Before the page that connects GitHub (`mountConnectGithub`).
+  const connecting = config.back !== undefined;
   // A link that says #log-in opens on Log in; the page opens on Sign up otherwise. The mark is read
   // once, so the toggle's reload opens on Sign up, as its label says.
-  let flow = null, result = null, busy = false, signingUp = location.hash !== '#log-in', names = false;
-  if (!signingUp) history.replaceState(history.state, '', location.pathname + location.search);
+  let flow = null, result = null, busy = false, signingUp = location.hash !== '#log-in' && !connecting, names = false;
+  if (location.hash === '#log-in') history.replaceState(history.state, '', location.pathname + location.search);
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac, config.web);
   const button = () => form.querySelector('button[type="submit"]');
   const field = (text, name, attrs = {}) => {
@@ -378,11 +380,12 @@ export function mountEmailPage(clerk, config, root = document) {
     button().textContent = signingUp ? 'Sign up' : 'Log in';
     toggle.textContent = signingUp ? 'or log in' : 'or sign up';
     // Either way an existing account gets a code to log in, so only Log in narrows the heading.
-    heading.textContent = signingUp ? 'Sign up or log in' : 'Log in';
+    heading.textContent = connecting ? 'Log in to connect GitHub' : signingUp ? 'Sign up or log in' : 'Log in';
   };
   if (!signingUp) showMode();
   const githubFailed = (failure, text) => { console.warn('Yoke sign-in:', errorCode(failure)); error.textContent = text; };
-  if (githubOn(clerk)) {
+  // Not when connecting: that would make a new account for the GitHub one, which could then not be linked to theirs.
+  if (githubOn(clerk) && !connecting) {
     const github = root.createElement('button');
     github.type = 'button'; github.className = 'github'; github.textContent = 'Continue with GitHub';
     github.addEventListener('click', async () => {
@@ -450,6 +453,7 @@ export function mountEmailPage(clerk, config, root = document) {
  *  account is theirs: by a sign-in at GitHub that this page starts, and only one GitHub account per Yoke
  *  account. When Clerk wants to know it is still them, it emails a code first. */
 export function mountConnectGithub(clerk, config, root = document) {
+  const LINK = 'Could not open GitHub. Try again.', UNLINK = 'Could not disconnect GitHub. Try again.';
   const tried = takeMark(CONNECT);
   const heading = root.querySelector('h1'), error = root.querySelector('[role="alert"]');
   /** One step: its heading and words, then its fields and button, or a link when there is nothing to press. */
@@ -474,7 +478,7 @@ export function mountConnectGithub(clerk, config, root = document) {
     settle(root); form.querySelector('input')?.focus();
   };
   /** Do `act`; when Clerk first wants to know it is still them, ask for a code and then do it. */
-  const sure = async (act) => {
+  const sure = async (act, failed) => {
     try { await act(); return; }
     catch (failure) { if (errorCode(failure) !== 'session_reverification_required') throw failure; }
     const { supportedFirstFactors } = await clerk.session.startVerification({ level: 'first_factor' });
@@ -491,7 +495,10 @@ export function mountConnectGithub(clerk, config, root = document) {
       run: async () => {
         const checked = await clerk.session.attemptFirstFactorVerification({ strategy: 'email_code', code: input.value });
         if (checked.status !== 'complete') throw new Error('not_verified');
-        await sure(act);
+        // The code is used now, so what fails next says so for itself.
+        show();
+        try { await sure(act, failed); }
+        catch (failure) { console.warn('Yoke connect GitHub:', errorCode(failure)); error.textContent = failed; }
       },
     });
   };
@@ -507,12 +514,12 @@ export function mountConnectGithub(clerk, config, root = document) {
     if (linked) return step({
       title: 'GitHub connected', text: `${linked.username ? `@${linked.username}` : 'Your GitHub account'} is connected to ${who}.`,
       ...(config.back && { label: 'Go to admin', run: () => location.assign(config.back) }),
-      failed: 'Could not disconnect GitHub. Try again.', other: 'Disconnect GitHub',
-      follow: () => sure(async () => { await linked.destroy(); await user.reload(); show(); }),
+      failed: UNLINK, other: 'Disconnect GitHub',
+      follow: () => sure(async () => { await linked.destroy(); await user.reload(); show(); }, UNLINK),
     });
     if (!githubOn(clerk)) return step({ title: 'GitHub isn\u2019t available', text: 'This server doesn\u2019t offer GitHub sign-in.' });
     step({
-      title: 'Connect GitHub', text: text ?? `Connect your GitHub account to ${who}.`, label: 'Connect GitHub', run: () => sure(connect), failed: 'Could not open GitHub. Try again.',
+      title: 'Connect GitHub', text: text ?? `Connect your GitHub account to ${who}.`, label: 'Connect GitHub', run: () => sure(connect, LINK), failed: LINK,
       other: 'Use a different account', follow: async () => { await clerk.signOut(() => {}); location.reload(); },
     });
   }

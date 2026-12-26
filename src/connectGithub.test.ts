@@ -134,6 +134,26 @@ describe('Connect GitHub', () => {
     expect(clerk.session.attemptFirstFactorVerification).toHaveBeenLastCalledWith({ strategy: 'email_code', code: '424242' });
   });
 
+  it('keeps the action\u2019s own message when the code was right but the link then fails', async () => {
+    const clerk = clerkWith();
+    clerk.user.createExternalAccount.mockImplementationOnce(() => refuse('session_reverification_required')).mockImplementationOnce(() => refuse('internal_error'));
+    mountConnectGithub(clerk, page);
+    submit();
+    await vi.waitFor(() => expect(text('h1')).toBe('Check your email'));
+    document.querySelector('input')!.value = '424242'; submit();
+    await vi.waitFor(() => expect(text('[role="alert"]')).toBe('Could not open GitHub. Try again.'));
+    expect(text('form button')).toBe('Connect GitHub');
+    submit();
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(GITHUB_URL));
+    expect(clerk.session.attemptFirstFactorVerification).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks someone signed out to log in by email, never by the GitHub account they came to connect', () => {
+    mountEmailPage({ __internal_environment: on, client: {} } as any, { ...config, ...page });
+    expect(document.querySelector('.github')).toBeNull();
+    expect([text('h1'), text('form button')]).toEqual(['Log in to connect GitHub', 'Log in']);
+  });
+
   it('counts only a verified link as connected, and says why coming back without one failed', () => {
     mountConnectGithub(clerkWith([linked('unverified')]), page);
     expect(text('h1')).toBe('Connect GitHub');
