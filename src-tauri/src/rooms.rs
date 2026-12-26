@@ -568,14 +568,14 @@ impl Rooms {
         };
         let picked = signed_in_org()?;
         let (id, org) = relay::share_project(&self.relay, &self.token, picked.as_deref())?;
-        let moved = old.moved_to(&self.relay, &id, &org, &me, crate::chat::now_ms());
+        let mut moved = old.moved_to(&self.relay, &id, &org, &me, crate::chat::now_ms());
         // The old room's connection stops saving before the new room's record takes its file.
         let retired = {
             let mut live = self.live.lock().unwrap();
             let l = live.remove(project);
             if let Some(l) = &l {
                 l.stop.store(true, Ordering::Relaxed);
-                l.room.lock().unwrap_or_else(|e| e.into_inner()).retire();
+                (l.room.lock().unwrap_or_else(|e| e.into_inner())).retire_for(&mut moved);
             }
             l
         };

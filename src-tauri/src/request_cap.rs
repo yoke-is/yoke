@@ -73,7 +73,8 @@ pub struct Limit {
 impl Limit {
     /// The limit on requests from people with `role`. A Viewer's, which goes only with the
     /// host's Approve, counts with Collaborators'.
-    fn of(&self, role: RoomRole) -> Option<u32> {
+    /// The limit on people with `role` alone.
+    pub fn of(&self, role: RoomRole) -> Option<u32> {
         match role {
             RoomRole::Owner => self.admins,
             RoomRole::Lead => self.leads,
@@ -339,13 +340,14 @@ fn take_marked(
     Ok(Take::Go)
 }
 
-/// Take back one request from someone with `role` counted by `take` for `cook` on `day`, when it
-/// then didn't go. A failure leaves it counted: the safe side.
+/// Take back one request counted by `take` for `cook` on `day`, when it then didn't go. `role` is
+/// its sender's if that role had a limit of its own as it was counted. A failure leaves it
+/// counted: the safe side.
 pub fn give_back(
     dir: &Path,
     project: &str,
     cook: &str,
-    role: RoomRole,
+    role: Option<RoomRole>,
     day: &str,
 ) -> io::Result<()> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
@@ -353,7 +355,7 @@ pub fn give_back(
     let Some(mut counts) = read_json::<Counts>(&path)?.filter(|c| c.day == day) else {
         return Ok(());
     };
-    counts.drop_one(project, cook, Some(group(role)));
+    counts.drop_one(project, cook, role.map(group));
     write_json(&path, &counts)
 }
 
@@ -655,12 +657,12 @@ mod tests {
             take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
             Take::Go
         );
-        give_back(d.path(), "p", "eng1", Collaborator, "2026-12-19").unwrap();
+        give_back(d.path(), "p", "eng1", None, "2026-12-19").unwrap();
         assert!(
             full(d.path(), "p", "eng1", Collaborator, day),
             "another day's give-back changes nothing"
         );
-        give_back(d.path(), "p", "eng1", Collaborator, day).unwrap();
+        give_back(d.path(), "p", "eng1", None, day).unwrap();
         assert_eq!(
             take(d.path(), "p", "eng1", Collaborator, day).unwrap(),
             Take::Go
@@ -749,7 +751,7 @@ mod tests {
             [Owner, Lead, Collaborator].map(is_full),
             [false, true, true]
         );
-        give_back(d.path(), "p", "eng1", Lead, day).unwrap();
+        give_back(d.path(), "p", "eng1", Some(Lead), day).unwrap();
         assert_eq!([Lead, Collaborator].map(is_full), [false, true]);
         let admins = Limit {
             admins: Some(1),

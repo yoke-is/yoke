@@ -2012,6 +2012,13 @@ impl HostRoom {
         self.closed = true;
     }
 
+    /// `retire` as the project moves to the room `moved`, copied from this one earlier: it takes
+    /// the canvases still waiting now, so one answered since isn't offered or given back again.
+    pub(crate) fn retire_for(&mut self, moved: &mut Room) {
+        moved.asking.clone_from(&self.room.asking);
+        self.retire();
+    }
+
     /// Stop handling anything and forget the record (token and key).
     pub fn close(&mut self) -> io::Result<()> {
         // Closed already: the file at this path may now be a newer room's for the same project.
@@ -4383,8 +4390,13 @@ impl HostRoom {
                 Err("that Send to agents was already answered".into()),
             );
         };
-        let mut h = self.room.asking.remove(at);
-        let mut spent = h.spent.take();
+        let mut spent = self.room.asking[at].spent.take();
+        if answer.is_ok() && spent.is_some() {
+            // Saved as counted for good before it goes: after a quit here it is offered again,
+            // and that must not give back the place of one that went.
+            self.persist();
+        }
+        let h = self.room.asking.remove(at);
         self.offered.remove(&(h.member.clone(), h.id.clone()));
         let (frames, result) = match (answer, self.member(member).cloned()) {
             (Err(error), _) => (
@@ -5658,7 +5670,11 @@ impl HostRoom {
             None => take(dir, project, &cook, role, &day),
         };
         match taken.map_err(unread)? {
-            Take::Go => Ok(Some(Spent { cook, role, day })),
+            Take::Go => Ok(Some(Spent {
+                cook,
+                role: limits.of(role).map(|_| role),
+                day,
+            })),
             Take::Full { limit, from } => Err(full_note(agent, &sous.host_name(), limit, from)),
         }
     }
@@ -7704,7 +7720,8 @@ impl Shut {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Spent {
     cook: String,
-    role: RoomRole,
+    /// The sender's role then, if it had a limit of its own: only then was it counted there too.
+    role: Option<RoomRole>,
     day: String,
 }
 
@@ -8066,6 +8083,8 @@ pub(crate) mod tests {
         pub host: RefCell<Option<String>>,
         /// Set: `send` fails with this.
         pub fail: RefCell<Option<String>>,
+        /// Set: what happens as `send` sends.
+        pub sending: RefCell<Option<Box<dyn Fn()>>>,
         /// Each steer: its cook, text and author.
         pub steered: RefCell<Vec<(String, String, Author)>>,
         /// Each cancel: the message and the member who asked.
@@ -8243,6 +8262,9 @@ pub(crate) mod tests {
         ) -> Result<Event, Undelivered> {
             if let Some(e) = self.fail.borrow().clone() {
                 return Err(Undelivered::Unsure(e));
+            }
+            if let Some(f) = &*self.sending.borrow() {
+                f();
             }
             self.contexts.borrow_mut().push(context.map(str::to_string));
             let n = self.sent.borrow().len();
@@ -14951,6 +14973,73 @@ pub(crate) mod tests {
             .1
             .unwrap_err();
         assert_eq!(places_left(d.path()), 1);
+    }
+
+    #[test]
+    fn a_canvas_send_isnt_given_back_to_a_role_limit_set_since() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        limit_of(d.path(), 9, 0);
+        h.on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam());
+        assert_eq!(h.take_canvas().asks.len(), 1);
+        // While it waits, Collaborators get a limit of their own, and someone else takes it.
+        let limit = crate::request_cap::Limit {
+            per_day: Some(9),
+            collaborators: Some(1),
+            ..Default::default()
+        };
+        crate::request_cap::set(d.path(), "P", limit, "Dan", 1).unwrap();
+        assert_eq!(places_left(d.path()), 1);
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert_eq!(places_left(d.path()), 0);
+    }
+
+    #[test]
+    fn a_canvas_send_that_went_as_yoke_quit_stays_counted_when_its_second_try_fails() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = canvas_at_the_limit(d.path(), &sous, false);
+        // What is on disk as it goes is what a quit right then leaves.
+        let (file, quit) = (path(d.path(), "P"), d.path().join("quit"));
+        let copy = (file.clone(), quit.clone());
+        *sous.sending.borrow_mut() = Some(Box::new(move || {
+            std::fs::copy(&copy.0, &copy.1).unwrap();
+        }));
+        h.canvas_answered("m1", "a1", Ok(("s".into(), false)), &sous)
+            .1
+            .unwrap();
+        std::fs::rename(&quit, &file).unwrap();
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert_eq!(h.take_canvas().asks.len(), 1, "offered again");
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert_eq!(places_left(d.path()), 0);
+    }
+
+    #[test]
+    fn a_canvas_send_answered_while_its_room_moves_gives_back_its_place_once() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = canvas_at_the_limit(d.path(), &sous, false);
+        // Another, which the window hasn't answered, moves with the room.
+        h.room.asking.push(Held {
+            id: "a2".into(),
+            ..h.room.asking[0].clone()
+        });
+        let mut moved = (h.room).moved_to("https://new.example", "r2", "org_1", "host", 0);
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert_eq!(places_left(d.path()), 1);
+        h.retire_for(&mut moved);
+        let h = HostRoom::new(d.path(), moved).unwrap();
+        let waiting: Vec<_> = h.room.asking.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(waiting, ["a2"]);
+        assert!(h.room.asking[0].spent.is_some());
     }
 
     #[test]
