@@ -38,6 +38,8 @@ pub struct Scope {
     pub asked: Vec<String>,
     /// For a person's message: where messages that join it wait ([`crate::waiting::brief`]).
     pub waiting: Option<String>,
+    /// The message is a person's, so its answer goes in a thread, which the answer names.
+    pub names_thread: bool,
     /// The message is the host's, to a project lead with researchers it can hand slow
     /// questions to.
     pub hand_off: bool,
@@ -200,6 +202,14 @@ const CARD_DISCUSSION: &str =
   Either way, file or change no task from it until the person confirms the
   outcome, and keep each reply short enough to read on the card.
 ";
+
+/// How the answer to a person's message names the thread it goes in.
+const NAME_THREAD: &str = "- End with a hidden title (2-6 plain words):
+  <!-- yoke:thread-name Checkout page crash -->
+";
+
+/// The same, for an ask to the lead for an answer it still owes.
+pub(crate) const NAME_THREAD_ASK: &str = " End the answer with a line that never shows, naming in 2 to 6 plain words what the conversation is about: <!-- yoke:thread-name Checkout page crash -->";
 
 /// Whether `text` was posted in a card's Discussion: it begins "re: epic-…" or
 /// "re: task-…", after any leading @mention.
@@ -782,6 +792,7 @@ fn scope(id: &str) -> Scope {
         storage: Default::default(),
         asked: Vec::new(),
         waiting: None,
+        names_thread: false,
         hand_off: false,
         owner: false,
         next_task_script: true,
@@ -1065,6 +1076,14 @@ pub fn render_with_risks(
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
             ("waiting", project.waiting.as_deref().unwrap_or_default()),
             ("asked", &asked_brief(&project.asked)),
+            (
+                "name_thread",
+                if project.names_thread {
+                    NAME_THREAD
+                } else {
+                    ""
+                },
+            ),
             (
                 "card_discussion",
                 if in_card_discussion(text) {
@@ -3491,6 +3510,17 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
     }
 
     #[test]
+    fn a_persons_message_asks_for_its_threads_name_and_others_dont() {
+        let ask = "  <!-- yoke:thread-name Checkout page crash -->\n";
+        let mut s = scope("P");
+        assert!(!render_with("01J", &s, &host("Pat"), "", "hi", 0).contains("yoke:thread-name"));
+        s.names_thread = true;
+        let t = render_with("01J", &s, &host("Pat"), "", "hi", 0);
+        let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
+        assert!(head.contains(ask), "{head}");
+    }
+
+    #[test]
     fn the_preamble_stays_within_its_size_budget() {
         const PLAIN: usize = 32 * 1024;
         const LOADED: usize = 39 * 1024;
@@ -3520,6 +3550,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         assert!(s.jobs.is_some(), "the lead's jobs section is on");
         s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
         s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
+        s.names_thread = true;
         let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
         println!("host preamble: {plain} of {PLAIN} bytes; every section on: {loaded} of {LOADED}");
         let fix = "Put long text in a file Yoke writes and name the file instead.";

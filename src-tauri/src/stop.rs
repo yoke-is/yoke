@@ -1287,6 +1287,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "channel_people",
     "channel_remove",
     "channels_list",
+    "thread_rename",
     // How long people's messages waited, read from files on this Mac.
     "message_timing_read",
     // An answer to two asks is saved while stopped; its message to the Concierge waits for Resume.

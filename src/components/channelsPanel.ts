@@ -496,6 +496,16 @@ async function undo(project: string, channel: string) {
   render();
 }
 
+/** The name the host gave the thread under message `root`, as far as this person may see it. */
+export const threadNamed = (project: string, root: string): string => known(project)?.threads?.[root] ?? "";
+
+/** Name the thread under `root` (blank: as its answers name it). The name the host had given it before. */
+export async function renameThread(project: string, root: string, name: string): Promise<string> {
+  const r = await call<{ view: unknown; before?: string | null }>("thread_rename", { id: project, message: root, name });
+  take(project, readChannels(r.view));
+  return r.before ?? "";
+}
+
 /** The same choice: both every one, or the same ids in any order. */
 const same = (a: readonly string[] | null, b: readonly string[] | null) => (a === null || b === null ? a === b : a.length === b.length && a.every((x) => b.includes(x)));
 

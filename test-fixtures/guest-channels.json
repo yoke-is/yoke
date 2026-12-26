@@ -125,6 +125,10 @@
        },
        "placed": {
         "s0": "c-launch"
+       },
+       "threads": {
+        "s0": "Launch date",
+        "s2": "First plan"
        }
       }
      }
@@ -200,6 +204,10 @@
     "names": {
      "m1": "Sam",
      "m2": "Bo"
+    },
+    "threads": {
+     "s0": "Launch date",
+     "s2": "First plan"
     }
    },
    "thread": [
@@ -238,6 +246,9 @@
        },
        "placed": {
         "s0": "c-launch"
+       },
+       "threads": {
+        "s0": "Launch date"
        }
       }
      }
@@ -285,6 +296,9 @@
     "names": {
      "m1": "Sam",
      "m2": "Bo"
+    },
+    "threads": {
+     "s0": "Launch date"
     }
    },
    "thread": [

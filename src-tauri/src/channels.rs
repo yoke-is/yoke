@@ -25,6 +25,11 @@
 //!
 //! Adding a channel, its undo (removing it while nothing was sent in it), and each change of its
 //! agents or people are lines in `channels/<project>.jsonl`, deleted with the project.
+//!
+//! The names the host gave reply threads are kept here too (`name_thread`), since a thread belongs
+//! to its first message's channel: a member is handed only those of channels they can read, and only
+//! once the room was sent that message (`sent_threads` in `room.rs`). The name
+//! an agent gives a thread is a mark in its reply (`threadName` in `src/threadLogic.ts`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -46,6 +51,10 @@ const MAX_CHANNELS: usize = 50;
 const MAX_AGENTS: usize = 50;
 /// How many people a channel can hold by member id.
 const MAX_PEOPLE: usize = 200;
+/// A thread's name, in characters.
+const MAX_THREAD_NAME: usize = 60;
+/// How many threads' names a room member is handed, the newest threads first: they go in one frame.
+const MAX_SHARED_THREADS: usize = 200;
 
 /// Held across each read, change and write of a project's file, so two changes can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -91,6 +100,9 @@ struct Saved {
     /// Channels the server won't take, which aren't asked about again.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     refused: BTreeSet<String>,
+    /// A thread's first message → the name the host gave the thread.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    threads: BTreeMap<String, String>,
     /// Channel id → what of it was written in private, for each one that is private or was.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     private: BTreeMap<String, Private>,
@@ -152,6 +164,9 @@ pub struct View {
     /// The project moved to its server, where a private channel can't be opened to everyone again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub moved: bool,
+    /// A thread's first message → the name the host gave the thread.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub threads: BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -277,6 +292,7 @@ fn view_of(dir: &Path, project: &str, saved: Saved) -> View {
         moved: !saved.on_server.is_empty() || crate::project_chat::synced(dir, project),
         channels: std::iter::once(general()).chain(saved.channels).collect(),
         placed: saved.placed,
+        threads: saved.threads,
     }
 }
 
@@ -312,9 +328,9 @@ fn clean(name: &str) -> String {
         .join(" ")
 }
 
-fn log(dir: &Path, line: &Logged) -> Result<()> {
+fn log(dir: &Path, project: &str, line: &impl Serialize) -> Result<()> {
     let text = serde_json::to_string(line).map_err(|e| BridgeError::Failed(e.to_string()))?;
-    let path = dir.join(DIR).join(format!("{}.jsonl", line.project));
+    let path = dir.join(DIR).join(format!("{project}.jsonl"));
     std::fs::create_dir_all(dir.join(DIR))?;
     std::fs::OpenOptions::new()
         .create(true)
@@ -326,7 +342,11 @@ fn log(dir: &Path, line: &Logged) -> Result<()> {
 
 /// Log a change already saved. A failed line doesn't turn the saved change into an error.
 fn logged(dir: &Path, line: &Logged) {
-    if let Err(e) = log(dir, line) {
+    log_saved(dir, line.project, line);
+}
+
+fn log_saved(dir: &Path, project: &str, line: &impl Serialize) {
+    if let Err(e) = log(dir, project, line) {
         eprintln!("yoke: a channel change was saved but not logged: {e}");
     }
 }
@@ -1032,6 +1052,60 @@ fn membership(
     Ok(view_of(dir, project, saved))
 }
 
+/// Name the thread under message `root` of `project`, as `by`; blank takes the host's name off, so
+/// the one from its answers shows again. The channels after it, and the name the host had given it
+/// before, which the Undo sets back.
+pub fn name_thread(
+    dir: &Path,
+    project: &str,
+    root: &str,
+    name: &str,
+    by: &str,
+) -> Result<(View, Option<String>)> {
+    // Any id a reply can quote (`decodeReply` in src/replyLogic.ts), as a thread can hang from it.
+    let known = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
+    if root.is_empty() || root.len() > 128 || !root.chars().all(known) {
+        return Err(BridgeError::Invalid("That thread is gone.".into()));
+    }
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.chars().count() > MAX_THREAD_NAME {
+        return Err(BridgeError::Invalid(format!(
+            "A thread's name can be at most {MAX_THREAD_NAME} characters."
+        )));
+    }
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    let before = if name.is_empty() {
+        saved.threads.remove(root)
+    } else {
+        saved.threads.insert(root.into(), name.clone())
+    };
+    save(dir, project, &saved)?;
+    let line = serde_json::json!({
+        "at": crate::chat::now_ms(),
+        "project": project,
+        "action": "thread_name",
+        "thread": root,
+        "name": name,
+        "before": before,
+        "by": by,
+        "undo": "set the thread's name back to before",
+    });
+    log_saved(dir, project, &line);
+    Ok((view_of(dir, project, saved), before))
+}
+
+/// Names in General and the channels visible now; the room also filters private history.
+pub fn threads_shared(view: &View, channels: &[Channel]) -> BTreeMap<String, String> {
+    (view.threads.iter().rev())
+        .filter(|(root, _)| {
+            (view.placed.get(*root)).is_none_or(|at| channels.iter().any(|c| &c.id == at))
+        })
+        .take(MAX_SHARED_THREADS)
+        .map(|(root, name)| (root.clone(), name.clone()))
+        .collect()
+}
+
 /// Whether `channel` is one `project` has, General included.
 pub fn has(dir: &Path, project: &str, channel: &str) -> Result<bool> {
     Ok(channel == GENERAL || load(dir, project)?.channels.iter().any(|c| c.id == channel))
@@ -1107,6 +1181,7 @@ pub fn shared_with(view: &View, member: &str, let_in: impl Fn(&str) -> bool) -> 
 /// What an invited person's window draws: General, then the channels shared with them.
 pub fn view_from(channels: &[Channel], placed: BTreeMap<String, String>) -> View {
     View {
+        threads: BTreeMap::new(),
         channels: std::iter::once(general())
             .chain(channels.iter().cloned())
             .collect(),
@@ -1843,6 +1918,58 @@ mod tests {
             view(d.path(), "p1").unwrap().placed.get(&tried),
             Some(&c.id)
         );
+    }
+
+    #[test]
+    fn renaming_a_thread_keeps_its_channels_private_history() {
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "P", "Plans", None, Some(vec!["m1".into()]), "Ana").unwrap();
+        place(d.path(), "P", "M1", &c.id).unwrap();
+        let before = load(d.path(), "P").unwrap().private;
+        assert!(before.contains_key(&c.id));
+        name_thread(d.path(), "P", "M1", "Launch plan", "Ana").unwrap();
+        assert_eq!(load(d.path(), "P").unwrap().private, before);
+        set_people(d.path(), "P", &c.id, None, "Ana").unwrap();
+        assert_eq!(view(d.path(), "P").unwrap().threads["M1"], "Launch plan");
+    }
+
+    #[test]
+    fn the_hosts_name_for_a_thread_is_kept_logged_and_taken_off_again() {
+        let d = tempfile::tempdir().unwrap();
+        let name = |to: &str| name_thread(d.path(), "P", "M1", to, "Dan").unwrap();
+        let (v, before) = name("  Checkout   crash ");
+        assert_eq!((v.threads["M1"].as_str(), before), ("Checkout crash", None));
+        let (v, before) = name("Card payments");
+        assert_eq!(v.threads["M1"], "Card payments");
+        assert_eq!(before.as_deref(), Some("Checkout crash"));
+        assert_eq!(view(d.path(), "P").unwrap(), v);
+        let (v, before) = name(" ");
+        assert_eq!(
+            (v.threads.len(), before.as_deref()),
+            (0, Some("Card payments"))
+        );
+
+        let long = name_thread(d.path(), "P", "M1", &"é".repeat(61), "Dan");
+        let why = long.unwrap_err().to_string();
+        assert!(why.contains("at most 60 characters"), "{why}");
+        name(&"é".repeat(60));
+
+        let (v, _) =
+            name_thread(d.path(), "P", "plow-outbox-ask_ap.md", "Asked AP", "Dan").unwrap();
+        assert_eq!(v.threads["plow-outbox-ask_ap.md"], "Asked AP");
+        for bad in ["", "a b", "a\n", &"a".repeat(129)] {
+            assert!(
+                name_thread(d.path(), "P", bad, "x", "Dan").is_err(),
+                "{bad}"
+            );
+        }
+
+        let log = std::fs::read_to_string(d.path().join("channels/P.jsonl")).unwrap();
+        let line: serde_json::Value = serde_json::from_str(log.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(line["action"], "thread_name");
+        assert_eq!(line["name"], "Card payments");
+        assert_eq!(line["before"], "Checkout crash");
+        assert_eq!(line["by"], "Dan");
     }
 
     #[test]

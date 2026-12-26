@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { encodeReply } from "./replyLogic";
 import { turns, type ChatEvent } from "./thread";
-import { groupTurns, privateIds, repliesLabel, summarize, threadsIn } from "./threadLogic";
+import { firstWords, groupTurns, nameFromAnswers, privateIds, repliesLabel, summarize, threadsIn } from "./threadLogic";
 
 const sam = { role: "guest" as const, id: "m1", name: "Sam" };
 const sent = (id: string, at: number, over: object = {}) => ({ type: "sent", id, at, text: id, to: "p", label: "AD", ...over });
@@ -45,6 +45,58 @@ describe("threads", () => {
     // Sent to several agents, the message is drawn once, as its first send.
     const both = threads(sent("x", 1, { group_id: "g", cook: "x" }), sent("y", 1, { group_id: "g", cook: "y" }), note("n", "y"), sent("z", 3, of("n")));
     expect(under(both)).toEqual({ x: ["z"] });
+  });
+});
+
+describe("a thread's name", () => {
+  const named = (id: string, at: number, text: string, over: object = {}) => ({ ...said(id, at), text, ...over });
+  const mark = (name: string) => `Done.\n\n<!-- yoke:thread-name ${name} -->`;
+  const name = (...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), "a");
+
+  it("is the first one an answer in it gives, whatever later ones say", () => {
+    const first = [sent("a", 1), named("a", 2, "No name here."), sent("b", 3, of("a")), named("b", 4, mark("Checkout crash"))];
+    expect(name(...first)).toBe("Checkout crash");
+    expect(name(...first, sent("c", 5, of("b")), named("c", 6, mark("Card payments")))).toBe("Checkout crash");
+  });
+
+  it("comes only from a finished answer in that thread", () => {
+    expect(name(sent("a", 1), named("a", 2, mark("Still working"), { is_final: false }))).toBe("");
+    expect(name(sent("a", 1), sent("z", 2), named("z", 3, mark("Another thread")))).toBe("");
+  });
+
+  it("never comes from an answer only the host may see", () => {
+    const secret = sent("i", 3, { ...of("a"), text: "<!-- yoke:imessage quoted -->\nPrivate words" });
+    expect(name(sent("a", 1), secret, named("i", 4, mark("Private plan")))).toBe("");
+    expect(name(sent("a", 1), secret, named("i", 4, mark("Private plan")), named("a", 5, mark("Launch date")))).toBe("Launch date");
+    // Nor from one to a reply to Yoke's note about such a message, which hangs in this thread too.
+    const note = { type: "posted", id: "n", at: 4, file: "send-unconfirmed-i.md", text: "Yoke couldn't confirm that AD got this message." };
+    expect(name(sent("a", 1), secret, note, sent("b", 5, of("n")), named("b", 6, mark("Private plan")))).toBe("");
+  });
+
+  it("never comes from an answer that was deleted, nor from one to a deleted message", () => {
+    const first = [sent("a", 1), named("a", 2, mark("Old plan")), sent("b", 3, of("a")), named("b", 4, mark("New plan"))];
+    const deleted = (id: string) => ({ type: "cancelled", id, at: 9, deleted: true });
+    expect(name(...first)).toBe("Old plan");
+    expect(name(...first, deleted("a/a-2.md"))).toBe("New plan");
+    expect(name(...first, deleted("a/a-2.md"), deleted("b"))).toBe("");
+  });
+
+  it("isn't read from code, which only shows how the mark is written", () => {
+    expect(name(sent("a", 1), named("a", 2, "```\n<!-- yoke:thread-name Example -->\n```"))).toBe("");
+    expect(name(sent("a", 1), named("a", 2, "~~~\n<!-- yoke:thread-name Never closed -->"))).toBe("");
+    expect(name(sent("a", 1), named("a", 2, mark("After code").replace("Done.", "```sh\nls\n```")))).toBe("After code");
+    expect(name(sent("a", 1), named("a", 2, mark("Fences").replace("Done.", "Wrap it in ``` or ~~~.")))).toBe("Fences");
+  });
+
+  it("is one plain line, cut after a whole word when it is long", () => {
+    expect(name(sent("a", 1), named("a", 2, mark("  **Card**   `payments`\u202e ")))).toBe("Card payments");
+    expect(name(sent("a", 1), named("a", 2, mark("Why the checkout page crashes for people who pay with an old card")))).toBe("Why the checkout page crashes for people who pay with an…");
+    expect([...name(sent("a", 1), named("a", 2, mark("x".repeat(80))))]).toHaveLength(60);
+  });
+
+  it("is the first words of the first message until there is one", () => {
+    expect(firstWords("\n**Ship** the page?\nIt is ready.")).toBe("Ship the page?");
+    expect(firstWords("")).toBe("Thread");
   });
 });
 

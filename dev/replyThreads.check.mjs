@@ -23,7 +23,7 @@ const events = [
   // Quoted replies from before threads: of the answer, and of that reply.
   ask('b', 4, 'I can write the FAQ today.', { author: sam, context: quote('a', 'reply|a|a-2.md', 'Concierge', 'Yes. Two things are left.') }),
   ask('c', 6, 'Great, and make the discount 20%.', { context: quote('b', 'message|b', 'Sam Lee', 'I can write the FAQ today.') }),
-  answer('c', 7, 'Done: the yearly plan shows 20% off.'),
+  answer('c', 7, 'Done: the yearly plan shows 20% off.\n\n<!-- yoke:thread-name Pricing page launch -->'),
   { type: 'posted', id: 'p', at: now + 10 * 60_000, file: 'p.md', text: 'The nightly backup finished.' },
   ask('e', 11, 'Thanks everyone.'),
   ask('d', 12, 'What broke the build last night?'),
@@ -74,7 +74,29 @@ async function run(engine) {
     await box(panel).waitFor();
     await page.waitForFunction(() => !document.querySelector('.thread-panel .vc-text')?.textContent?.includes('channel'));
     assert.equal(await box(page.locator('main')).count(), 0, 'one message box, in the thread');
+    const heading = panel.locator('.thread-name h3');
+    assert.equal(await heading.innerText(), 'Pricing page launch', 'the name its answer gave it');
     await shot('thread');
+
+    // The host's own name for it, and its Undo.
+    const rename = panel.getByRole('button', { name: 'Rename thread' });
+    const before = await panel.locator('.side-panel-head').boundingBox();
+    await rename.click();
+    const field = panel.getByRole('textbox', { name: 'Thread name' });
+    assert.equal(await field.evaluate((el) => el === document.activeElement), true);
+    assert.ok(Math.abs((await panel.locator('.side-panel-head').boundingBox()).height - before.height) <= 2, 'the box takes the place of the name');
+    await shot('thread-renaming');
+    await field.fill('Pricing, before the holidays');
+    await field.press('Enter');
+    await panel.getByText('Renamed.').waitFor();
+    assert.equal(await heading.innerText(), 'Pricing, before the holidays');
+    await shot('thread-renamed');
+    await panel.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('.thread-name h3')?.textContent === 'Pricing page launch');
+    await rename.click();
+    await field.press('Escape');
+    await rename.waitFor();
+    assert.equal(await panel.count(), 1, 'Escape leaves the box, not the thread');
 
     // A reply stays in the thread, and the channel's own words come back.
     await box(panel).fill('And on the monthly plan?');
@@ -120,6 +142,7 @@ async function run(engine) {
     await page.waitForFunction(() => window.shared);
     const shared = await page.evaluate(() => window.shared);
     assert.equal(shared.target.id, 'thread-a');
+    assert.match(JSON.stringify(shared), /Pricing page launch · Thread started by /);
     for (const words of ['new pricing page', 'Two things are left', '**Sam Lee** · ', 'yearly plan shows 20% off', 'monthly plan']) assert.ok(shared.text.includes(words), `${words} is in the link`);
     assert.ok(!/nightly backup|broke the build/.test(shared.text), 'nothing from outside the thread is');
     if (out) writeFileSync(`${out}/thread-link-${name}.json`, JSON.stringify(shared));
