@@ -35,6 +35,7 @@ mod pickup;
 pub(crate) use pickup::phone_text;
 mod memory;
 mod reaction;
+pub(crate) use reaction::reacted_to;
 mod secret_link;
 pub use reaction::EMOJI as REACTIONS;
 pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
@@ -99,15 +100,12 @@ impl Author {
 }
 
 /// Whether `e` stays on this Mac, sent neither to the room nor to a paired phone: agents'
-/// coordination, reactions, what came of a send, Yoke's notices to agents, and the host's
-/// iMessages. Readers built before these can't decode them either.
+/// coordination, what came of a send, Yoke's notices to agents, and the host's iMessages. Readers
+/// built before these can't decode them either. What is about an iMessage takes `host_only`.
 pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
     matches!(
         e,
-        Event::AgentChat { .. }
-            | Event::Reaction { .. }
-            | Event::AskedAgain { .. }
-            | Event::Delivery { .. }
+        Event::AgentChat { .. } | Event::AskedAgain { .. } | Event::Delivery { .. }
     ) || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
         || private_to_host(e)
 }

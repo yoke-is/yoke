@@ -18,18 +18,41 @@ struct Request {
     emoji: String,
 }
 
-/// The reply sources (`replySources.ts`) a reaction can name in `events`: a person's message
-/// (`message|id`), a reply file (`reply|id|file`) and a post (`posted|id`).
+/// The reply source (`replySources.ts`) by which a reaction names `e`: a person's message
+/// (`message|id`), a reply file (`reply|id|file`) or a post (`posted|id`). None for Yoke's note that
+/// a message may not have arrived: it says neither who may see that message nor where it is.
+fn source(e: &Event) -> Option<String> {
+    match e {
+        Event::Sent { id, .. } | Event::Steered { id, .. } => Some(format!("message|{id}")),
+        Event::Reply { id, file, .. } => Some(format!("reply|{id}|{file}")),
+        Event::Posted { id, file, .. } if !is_unconfirmed_file(file) => {
+            Some(format!("posted|{id}"))
+        }
+        _ => None,
+    }
+}
+
+/// The reply sources a reaction can name in `events`.
 fn targets(events: &[Event]) -> HashSet<String> {
-    events
-        .iter()
-        .filter_map(|e| match e {
-            Event::Sent { id, .. } | Event::Steered { id, .. } => Some(format!("message|{id}")),
-            Event::Reply { id, file, .. } => Some(format!("reply|{id}|{file}")),
-            Event::Posted { id, .. } => Some(format!("posted|{id}")),
-            _ => None,
-        })
-        .collect()
+    events.iter().filter_map(source).collect()
+}
+
+/// The line of `events` that the reaction at line `at` is on; none for any other line.
+pub(crate) fn reacted_to(events: &[Event], at: usize) -> Option<usize> {
+    let Event::Reaction { target, .. } = events.get(at)? else {
+        return None;
+    };
+    (events[..at].iter()).rposition(|e| source(e).as_ref() == Some(target))
+}
+
+/// Whether `a` and `b` are the same person or agent, as the window counts them (`whoKey` in
+/// `src/reactionLogic.ts`).
+fn same(a: &Author, b: &Author) -> bool {
+    let key = |a: &Author| match a.id.is_empty() {
+        true => a.name.clone(),
+        false => a.id.clone(),
+    };
+    a.role == b.role && (a.role == Role::Host || key(a) == key(b))
 }
 
 /// The message an agent names as `msg-<id>`: a post by that id, else a person's message.
@@ -49,7 +72,8 @@ fn named(events: &[Event], msg: &str) -> Option<String> {
 
 impl Threads {
     /// Record `author`'s `emoji` on message `target` in `thread`, or take it back (`on` false).
-    /// Refused when the emoji isn't one of `EMOJI` or the thread has no such message.
+    /// Refused when the emoji isn't one of `EMOJI` or the thread has no such message. Asked for
+    /// what already stands, it records nothing and returns the line that says so.
     pub fn react(
         &self,
         thread: &str,
@@ -65,11 +89,21 @@ impl Threads {
             ));
         }
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        if !targets(&self.load(thread)?).contains(target) {
+        let events = self.load(thread)?;
+        if !targets(&events).contains(target) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "that message isn't in this thread",
             ));
+        }
+        let stands = events.iter().rev().find(|e| {
+            matches!(e, Event::Reaction { target: t, emoji: j, author: a, .. }
+                if t == target && j == emoji && same(a, &author))
+        });
+        if let Some(e @ Event::Reaction { on: was, .. }) = stands {
+            if *was == on {
+                return Ok(e.clone());
+            }
         }
         let event = Event::Reaction {
             id: ulid::Ulid::new().to_string(),
@@ -204,6 +238,25 @@ mod tests {
     }
 
     #[test]
+    fn the_same_reaction_twice_is_recorded_once_for_each_person() {
+        let (_d, t) = thread();
+        let react = |on, author: Author| t.react("P", "message|m1", "👍", on, author).unwrap();
+        let sam = || Author::guest("m1", "Sam");
+        let first = react(true, sam());
+        assert_eq!(react(true, sam()), first);
+        // Renamed since: still the same person.
+        assert_eq!(react(true, Author::guest("m1", "Samuel")), first);
+        // Someone else with their name, and the host, are not them.
+        react(true, Author::guest("m2", "Sam"));
+        react(true, Author::default());
+        assert_eq!(reactions(&t).len(), 3);
+        react(false, sam());
+        react(false, sam());
+        react(true, sam());
+        assert_eq!(reactions(&t).len(), 5);
+    }
+
+    #[test]
     fn only_offered_emoji_on_messages_in_the_thread() {
         let (_d, t) = thread();
         let e = t
@@ -214,6 +267,30 @@ mod tests {
             .react("P", "message|nope", "👍", true, Author::default())
             .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert!(reactions(&t).is_empty());
+    }
+
+    #[test]
+    fn nobody_reacts_to_the_note_that_a_message_may_not_have_arrived() {
+        let (_d, t) = thread();
+        let note = Event::Posted {
+            id: "n1".into(),
+            at: 4,
+            file: "send-unconfirmed-m1.md".into(),
+            text: "It may have arrived.".into(),
+            by_concierge: false,
+            answers: None,
+        };
+        t.append("P", &[note]).unwrap();
+        let e = t
+            .react("P", "posted|n1", "👍", true, Author::default())
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        let file = format!("{MARKER}\n{{\"from\":\"atlas\",\"to\":\"msg-n1\",\"emoji\":\"👍\"}}\n");
+        assert!(t
+            .agent_reaction("P", &file, &|_| Ok(true))
+            .unwrap()
+            .is_none());
         assert!(reactions(&t).is_empty());
     }
 

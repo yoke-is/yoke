@@ -1153,15 +1153,21 @@ pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Chan
     added_of(view, e).filter(|c| c.people.is_some())
 }
 
-/// The channel whose people alone may read `e`, line `at` of the thread: the private one it is in,
-/// or the one that was private when it was written and is open to everyone now.
+/// The channel whose people alone may read line `at` of the thread's `events`: the private one it
+/// is in, or the one that was private when it was written and is open to everyone now. A reaction
+/// is also theirs when the message it is on is.
 pub fn private_at<'a>(
     view: &'a View,
     written: &Written,
+    events: &[crate::chat::Event],
     at: usize,
-    e: &crate::chat::Event,
 ) -> Option<&'a Channel> {
-    let was = |c: &&Channel| written.0.get(&c.id).is_some_and(|p| p.holds(at, e));
+    let e = events.get(at)?;
+    let on = crate::chat::reacted_to(events, at);
+    let was = |c: &&Channel| {
+        (written.0.get(&c.id))
+            .is_some_and(|p| p.holds(at, e) || on.is_some_and(|on| p.holds(on, &events[on])))
+    };
     private_of(view, e).or_else(|| added_of(view, e).filter(was))
 }
 
@@ -1200,11 +1206,23 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::Steered { id, .. }
         | Event::Interrupted { id, .. }
         | Event::Cancelled { id, .. }
-        | Event::Reaction { id, .. }
         | Event::AskedAgain { id, .. }
         | Event::Delivery { id, .. }
         | Event::AgentChat { id, .. }
         | Event::Posted { id, .. } => Some(id),
+        // A reaction is in its message's channel; its own id is placed nowhere.
+        Event::Reaction { target, .. } => message_in(target),
+    }
+}
+
+/// The message a reply source belongs to (`message|id` or `reply|id|file`); a post (`posted|id`)
+/// is its own.
+pub fn message_in(source: &str) -> Option<&str> {
+    let (kind, rest) = source.split_once('|')?;
+    match kind {
+        "message" | "posted" => Some(rest),
+        "reply" => rest.split('|').next(),
+        _ => None,
     }
 }
 
@@ -1342,7 +1360,9 @@ mod tests {
         let private = |at: usize, e: &Event| {
             let v = view(d.path(), "p1").unwrap();
             let w = written(d.path(), "p1").unwrap();
-            let c = private_at(&v, &w, at, e)?;
+            let mut events = vec![answer("before"); at];
+            events.push(e.clone());
+            let c = private_at(&v, &w, &events, at)?;
             Some(private_people(&w, c).unwrap().to_vec())
         };
         // A folder where the thread's file goes: it can't be read.
@@ -1785,6 +1805,25 @@ mod tests {
             Some(&private.id)
         );
         assert_eq!(private_of(&v, &cancel).map(|c| &c.id), Some(&private.id));
+        // A reaction is wherever the message it is on is, whatever its own id.
+        let react = |target: &str| Event::Reaction {
+            id: "x1".into(),
+            at: 0,
+            target: target.into(),
+            emoji: "👍".into(),
+            on: true,
+            author: Default::default(),
+        };
+        for on in ["message|m1", "reply|m1|m1.md", "posted|m1"] {
+            assert_eq!(
+                private_of(&v, &react(on)).map(|c| &c.id),
+                Some(&private.id),
+                "{on}"
+            );
+        }
+        for on in ["message|m2", "reply|m3|m3.md", "posted|p1", "bot|m1"] {
+            assert_eq!(private_of(&v, &react(on)), None, "{on}");
+        }
         assert_eq!(
             private_of(&v, &post("m1")).map(|c| &c.id),
             Some(&private.id)

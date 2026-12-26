@@ -259,16 +259,16 @@ fn message(
                 ("", _) => "Invited person",
                 _ => name,
             };
-            Some((at, e, id.to_string(), name.to_string(), text))
+            Some((at, id.to_string(), name.to_string(), text))
         }
         // The chat keys a post by its first line, `#0`, and its link with it.
         Event::Posted { id: i, text, .. } if i == id => {
             let name = agent::chief(project).to_string();
-            Some((at, e, format!("{id}#0"), name, text))
+            Some((at, format!("{id}#0"), name, text))
         }
         _ => None,
     });
-    let Some((at, event, id_shown, author, text)) = found else {
+    let Some((at, id_shown, author, text)) = found else {
         return Ok(Err(format!("there is no {named} in this project's chat")));
     };
     let deleted = |e: &Event| matches!(e, Event::Cancelled { id: i, deleted: true, .. } if i == id);
@@ -287,7 +287,7 @@ fn message(
     let dir = bridge.store().dir();
     let view = crate::channels::view(dir, &project.id)?;
     let written = crate::channels::written(dir, &project.id)?;
-    if crate::channels::private_at(&view, &written, at, event).is_some() {
+    if crate::channels::private_at(&view, &written, events, at).is_some() {
         return Ok(Err(
             "that message is in a private channel, so only the owner can share it, from its Secret link button".into(),
         ));

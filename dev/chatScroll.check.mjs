@@ -118,8 +118,13 @@ try {
     const { chat } = await import('/src/chat.ts');
     const { render } = await import('/src/app.ts');
     const t = document.querySelector('.thread');
-    t.scrollTop -= 30;
-    const before = t.scrollTop;
+    // Further from the end than the final reply makes the thread shorter: nearer, the browser pulls the view up.
+    t.scrollTop -= 60;
+    // The message being read, and where it is: what grows above it moves scrollTop, not the message.
+    const top = t.getBoundingClientRect().top;
+    const read = [...t.querySelectorAll('[data-msg]')].find((m) => m.getBoundingClientRect().bottom > top + 1).dataset.msg;
+    const where = () => t.querySelector(`[data-msg="${read}"]`).getBoundingClientRect().top - top;
+    const before = where();
     for (let seq = 1; seq <= 3; seq++) {
       chat.threads.set(id, [...chat.threads.get(id), {
         type: 'reply', id: 'wait4', at: Date.now(), file: `wait4.progress-${seq}.md`,
@@ -131,13 +136,13 @@ try {
     // Drawn once the page has heard where the reader is.
     const drawn = () => !!t.querySelector('.thread-bar[data-thread="wait4"]');
     for (const from = performance.now(); !drawn() && performance.now() - from < 2000;) await new Promise(requestAnimationFrame);
-    return { before, after: t.scrollTop, text: drawn() };
+    return { read, before, after: where(), text: drawn() };
   }, ID);
   console.log(`scrolled up during streaming: ${JSON.stringify(duringReply)}`);
   // By the message, not the scroll position: the rest of a page is drawn above them once they stop.
   const reading = await place();
   assert.equal(duringReply.text, true);
-  assert.equal(duringReply.after, duringReply.before, 'keeps the scroll done before the next scroll event');
+  assert.ok(Math.abs(duringReply.after - duringReply.before) <= 1, 'keeps the scroll done before the next scroll event');
   await record({
     type: 'reply', id: 'wait4', at: Date.now(), file: 'wait4.md', seq: null, is_final: true,
     text: Array.from({ length: 12 }, (_, i) => `Final streaming answer, paragraph ${i + 1}.`).join('\n\n'),

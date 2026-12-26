@@ -84,14 +84,15 @@ fn heard(dir: &Path, threads: &crate::chat::Threads, project: &str) -> Result<Ve
             }
         }
     }
-    let open = (events.into_iter().enumerate())
+    let open = (events.iter().enumerate())
         // A delete holds wherever it was made; it carries no words.
         .filter(|(at, e)| {
             matches!(e, Event::Cancelled { .. })
-                || crate::channels::private_at(&view, &written, *at, e).is_none()
+                || crate::channels::private_at(&view, &written, &events, *at).is_none()
         })
         .map(|(_, e)| e)
         .filter(|e| crate::channels::message_of(e).is_none_or(|id| !hidden.contains(id)))
+        .cloned()
         .collect();
     Ok(crate::local_web::undeleted(open))
 }
