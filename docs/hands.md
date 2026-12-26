@@ -12,7 +12,7 @@ It sends each task to the project's Concierge as a review ticket, judged against
 current owner's autonomy policy, which can answer with `human_only: {title, steps}` and
 `urgent: true`: a label alone does not establish that a person must act. A task is
 reviewed again when its title, description, labels or comments change. Audit-log notes
-(comments that start with `Log:` and ask nothing) are left out of the review,
+(comments that start with `Log:` and ask nothing) are left out of the review identity,
 so a new one doesn't repeat it, and neither does a changed status or claim.
 While a review waits, the sweep reads its task again only once the task's list entry
 changes, and it reads the comments of more than two tasks at once in one tracker call.
@@ -75,3 +75,30 @@ State and acknowledgement history live in `hands.json` in Yoke's local data
 folder. A review's identity includes project, task, text and policy; repeated
 sweeps do not duplicate it. Only the host's app can read these records over IPC.
 Personal details are never placed in a public Board task by this code.
+
+## Task corrections and attention
+
+Priority changes also request a fresh review. Whole notes of at most 4,000 characters
+among the three latest audit-log notes accompany the ask as evidence, without changing
+its review identity. Longer notes are omitted rather than clipped; read the full task
+when needed. A reviewed P0 human action also shows a warning if its verdict omitted urgency.
+
+The reviewer can propose a corrected Unblock with `replacement_basis`, quoting the exact
+latest Unblock comment or an attached evidence note. The reviewer must explain how that
+source supports changed factual claims. An open related task alone does not prove its
+main work is unfinished. Matching a quotation establishes provenance, not factual truth.
+Yoke asks the author to verify the changed facts before posting; it never writes the
+comment itself. An unsupported proposal leaves the earlier Unblock in place.
+
+An absent, stale or unmatched basis prevents forwarding. Citations are checked against
+the current ask and bounded notes when read; a note that has rolled out of that context
+no longer supports a handoff. A new Unblock with current facts requests a fresh review;
+an audit Log alone does not repeat one.
+
+Rejected tasks keep their original Unblock, including while a quoted proposal waits for
+its author. Proposed steps do not replace the original action until the author posts a
+verified correction and it passes review. Old checklist items retire so the current task
+appears directly in Inbox, rather than being hidden by obsolete or handled steps. The
+original question keeps needs-answer attention; internal attention markers are removed
+from proposed tracker comments. A rejected P0 request keeps urgent attention. Closed or
+unlabelled tasks still leave the list. A checklist item that cannot be saved is retried.

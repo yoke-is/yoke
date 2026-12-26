@@ -114,6 +114,8 @@ pub(crate) struct Verdict {
     #[serde(default)]
     replacement: Option<String>,
     #[serde(default)]
+    replacement_basis: Option<String>,
+    #[serde(default)]
     human_only: Option<crate::hands::Need>,
     #[serde(default)]
     urgent: bool,
@@ -122,15 +124,65 @@ pub(crate) struct Verdict {
 }
 /// The current policy a task is reviewed against; changing it asks for a fresh review.
 pub(crate) fn policy(bridge: &KitchenBridge) -> Result<String> {
-    Ok(risk::for_ticket(bridge.store().dir())
+    let policy = risk::for_ticket(bridge.store().dir())
         .map_err(BridgeError::Invalid)?
-        .review_policy())
+        .review_policy();
+    Ok(format!("{policy}\n\n{TASK_CORRECTION_POLICY}"))
 }
+const TASK_CORRECTION_POLICY: &str = r#"If rejecting a task, also include "replacement_basis": the exact text of its latest Unblock or one of its supplied evidence comments that supports the correction. Explain in reason how that evidence supports every changed factual claim. An open related task does not prove its main work is unfinished. Never add a claim that something is live, moved or merged from related-task status alone. If current evidence is missing or contradictory, omit replacement and keep the earlier ask. A fresh check must be recorded in a new Unblock to request a fresh review; an audit Log alone does not repeat a completed review. A quotation is a source reference, not proof that your interpretation is correct. Preserve needs-answer and urgent attention; a P0 human action cannot quietly become a wait."#;
+
+fn task_data(text: &str) -> Option<serde_json::Value> {
+    let task: serde_json::Value = serde_json::from_str(text).ok()?;
+    (task["title"].is_string() && task["comments"].is_array()).then_some(task)
+}
+
+/// The Board's line-anchored, case-insensitive Unblock syntax, up to a blank line.
+pub(crate) fn unblock_body(text: &str) -> Option<&str> {
+    static UNBLOCK: OnceLock<regex::Regex> = OnceLock::new();
+    UNBLOCK
+        .get_or_init(|| {
+            regex::Regex::new(r"(?im)^[ \t]*unblock[ \t]*:[ \t]*\n?((?:.+\n?)+)")
+                .expect("Unblock pattern")
+        })
+        .captures(text)?
+        .get(1)
+        .map(|body| body.as_str())
+}
+
+fn asks_for_answer(text: &str) -> bool {
+    let task = task_data(text);
+    let ask = task
+        .as_ref()
+        .and_then(|task| {
+            task["comments"]
+                .as_array()?
+                .iter()
+                .rev()
+                .filter_map(|c| c["text"].as_str())
+                .find_map(unblock_body)
+        })
+        .or_else(|| unblock_body(text))
+        .unwrap_or(text);
+    without_attention_markers(ask).starts_with("<!-- yoke:needs-answer -->")
+}
+
 pub(crate) fn key(project: &str, source: &str, text: &str, policy: &str) -> String {
+    // Audit evidence is context for a correction, not a change to what the person is asked.
+    let identity = source
+        .starts_with("task/")
+        .then(|| task_data(text))
+        .flatten()
+        .map(|mut task| {
+            task.as_object_mut()
+                .expect("a task is an object")
+                .remove("evidence");
+            task.to_string()
+        });
+    let text = identity.as_deref().unwrap_or(text);
     format!(
         "{:x}",
         Sha256::digest(
-            serde_json::to_vec(&(2_u8, project, source, text, policy)).expect("strings serialize")
+            serde_json::to_vec(&(3_u8, project, source, text, policy)).expect("strings serialize")
         )
     )
 }
@@ -413,14 +465,41 @@ impl Verdict {
     }
 
     fn replacement(&self, text: &str) -> Option<String> {
-        self.replacement
-            .as_deref()
-            .filter(|r| {
-                !r.trim().is_empty()
-                    && r.chars().count()
-                        <= 16_000.min(text.chars().count().saturating_mul(2).saturating_add(1000))
-            })
-            .map(without_attention_markers)
+        let replacement = self.replacement.as_deref().filter(|r| {
+            !r.trim().is_empty()
+                && r.chars().count()
+                    <= 16_000.min(text.chars().count().saturating_mul(2).saturating_add(1000))
+        })?;
+        if let Some(task) = task_data(text) {
+            let basis = self.replacement_basis.as_deref()?.trim();
+            let latest = task["comments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .rev()
+                .filter_map(|c| c["text"].as_str())
+                .find(|t| unblock_body(t).is_some());
+            let evidence = task["evidence"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["text"].as_str());
+            if basis.is_empty()
+                || !latest
+                    .into_iter()
+                    .chain(evidence)
+                    .any(|t| t.trim() == basis)
+            {
+                return None;
+            }
+        }
+        // Attention belongs to the review outcome, never the proposed tracker comment.
+        static MARKERS: OnceLock<regex::Regex> = OnceLock::new();
+        let markers = MARKERS.get_or_init(|| {
+            regex::Regex::new(r"<!--\s*yoke:[^>]*-->").expect("attention marker pattern")
+        });
+        let replacement = markers.replace_all(replacement, "");
+        (!replacement.trim().is_empty()).then(|| replacement.trim().to_string())
     }
 }
 
@@ -449,6 +528,9 @@ fn candidate_text(
         Some(v) if !v.allow => {
             let reason = v.reason();
             match v.replacement(text) {
+                Some(replacement) if source.starts_with("task/") && task_data(text).is_some() => format!(
+                    "_Reviewer objected: {reason}_\n\n{original}\n\n**Proposed correction**\n\n{replacement}"
+                ),
                 Some(replacement) => {
                     format!(
                         "{replacement}\n\n_Reviewer edit: {reason}_\n\n**Original reply**\n\n{original}"
@@ -1521,12 +1603,23 @@ pub(crate) fn reviewed_text(
     let Some(verdict) = review.and_then(|r| r.verdict) else {
         return Ok(Some(candidate));
     };
-    let urgency = if verdict.urgent { URGENT_MARKER } else { "" };
+    let has_action = verdict.human_only.is_some();
+    let p0 = source.starts_with("task/") && task_data(text).is_some_and(|t| t["priority"] == 0);
+    let urgency = if verdict.urgent || p0 && (has_action || !verdict.allow) {
+        URGENT_MARKER
+    } else {
+        ""
+    };
+    let asks = asks_for_answer(text);
     // An unresolved objection must retain its visible request or warning.
     if candidate.starts_with("_Reviewer objected:") {
-        return Ok(Some(format!("{urgency}{candidate}")));
+        let ask = if asks {
+            "<!-- yoke:needs-answer -->\n"
+        } else {
+            ""
+        };
+        return Ok(Some(format!("{urgency}{ask}{candidate}")));
     }
-    let has_action = verdict.human_only.is_some();
     if let Some(need) = verdict.human_only {
         if crate::hands::collect(bridge, &hash, &project.id, source, need).is_err() {
             return Ok(Some(format!(
@@ -1534,7 +1627,7 @@ pub(crate) fn reviewed_text(
             )));
         }
     }
-    if verdict.urgent {
+    if !urgency.is_empty() || !verdict.allow && asks {
         let ask = if has_action
             && !candidate
                 .trim_start()
@@ -1634,6 +1727,87 @@ mod hands_review_tests {
         }
     }
     #[test]
+    fn a_task_correction_without_a_current_basis_is_not_a_replacement() {
+        let candidate = serde_json::json!({"title":"Test sign-in", "priority":0,
+            "comments":[{"text":"Unblock: The migration is done. Sign in now."}],
+            "evidence":[{"text":"Log: The project is live; the related task stays open for its second-Mac check."}]}).to_string();
+        let verdict: Verdict = serde_json::from_str(r#"{"allow":false,"reason":"Related task is open","replacement":"Unblock: Still on staging; do nothing yet."}"#).unwrap();
+        assert!(verdict.replacement(&candidate).is_none());
+    }
+
+    #[test]
+    fn task_corrections_cite_the_current_ask_or_its_evidence_not_an_old_ask() {
+        let old = "Unblock: Still on staging; wait.";
+        let current = "The migration is done.\n  uNbLoCk : Sign in now.";
+        let evidence =
+            "Log: The live project has an admitted member; a second-Mac check remains open.";
+        let candidate = serde_json::json!({"title":"Test sign-in", "priority":0,
+            "comments":[{"text":old},{"text":current}], "evidence":[{"text":evidence}]})
+        .to_string();
+        for (basis, accepted) in [
+            ("", false),
+            (old, false),
+            ("a made-up check", false),
+            (current, true),
+            (evidence, true),
+        ] {
+            let verdict: Verdict = serde_json::from_str(
+                &serde_json::json!({"allow":false,"reason":"Use the live sign-in.",
+                "replacement":"Unblock: Sign in to the live project.","replacement_basis":basis})
+                .to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                verdict.replacement(&candidate).is_some(),
+                accepted,
+                "{basis}"
+            );
+        }
+    }
+
+    #[test]
+    fn proposed_tracker_comments_keep_actions_and_fields_without_attention_metadata() {
+        for (replacement, action) in [
+            ("Unblock: <!-- yoke:needs-answer -->\napprove signing in.", "approve signing in."),
+            ("<!-- yoke:urgent -->\nUnblock: <!-- yoke:quiet -->\nThe blocker: sign-in.\nProposed fix: sign in.\nWhat you can do: press Sign in.",
+                "The blocker: sign-in.\nProposed fix: sign in.\nWhat you can do: press Sign in."),
+        ] {
+            let verdict: Verdict = serde_json::from_value(serde_json::json!({
+                "allow":false,"reason":"clearer","replacement":replacement,
+            })).unwrap();
+            let corrected = verdict.replacement("Please finish sign-in.").unwrap();
+            assert!(!corrected.contains("<!--"));
+            assert_eq!(unblock_body(&corrected), Some(action));
+        }
+    }
+
+    #[test]
+    fn a_corrected_human_action_keeps_the_original_question_marker() {
+        for urgent in [false, true] {
+            let rig = super::failure_tests::reviewer_rig();
+            rig.review_replies();
+            let project = rig.project("box", "chef", "/");
+            let threads = Threads::new(rig.bridge.store().dir());
+            let source = "task/chef/yoke-1";
+            let text = serde_json::json!({"title":"Finish sign-in","comments":[{"text":"The migration is done.\n  uNbLoCk : <!-- yoke:needs-answer -->\nPlease finish sign-in."}]}).to_string();
+            let text = text.as_str();
+            let hash = key(&project.id, source, text, &policy(&rig.bridge).unwrap());
+            store::write_json(&review_path(&rig.bridge, &hash), &serde_json::json!({"id":"review","at":crate::chat::now_ms(),
+                "verdict":{"allow":false,"reason":"Shorter steps","replacement":"Finish the browser sign-in.","urgent":urgent,
+                    "human_only":{"title":"Finish sign-in","steps":["Finish browser sign-in."]}}})).unwrap();
+            let reviewed = reviewed_text(&rig.bridge, &threads, &project, source, text)
+                .unwrap()
+                .unwrap();
+            assert!(reviewed
+                .strip_prefix(URGENT_MARKER)
+                .unwrap_or(&reviewed)
+                .starts_with("<!-- yoke:needs-answer -->"));
+            assert!(!reviewed.contains("yoke:quiet"));
+            assert!(crate::hands::read(&rig.bridge).unwrap().items.is_empty());
+        }
+    }
+
+    #[test]
     fn incomplete_steps_do_not_become_an_approved_unfinishable_checklist_item() {
         assert!(parsed(r#"{"review_id":"id","candidate_hash":"hash","allow":true,"reason":"human","human_only":{"title":"Sign in","steps":[]}}"#).is_none());
     }
@@ -1719,6 +1893,7 @@ mod objection_tests {
                     allow: false,
                     reason: "Cannot faithfully shorten".into(),
                     replacement: None,
+                    replacement_basis: None,
                     human_only: None,
                     urgent: false,
                     routine: false,
