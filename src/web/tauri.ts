@@ -113,11 +113,14 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'server_stop_task': return p.lease(args.bead, 'stop');
       case 'server_allow_task': await p.lease(args.bead, 'allow'); return undefined;
       case 'room_task_changes': return null;
-      case 'guest_leave':
-        if (!p.view().removed) await p.write('POST', '/leave', {});
+      case 'guest_leave': {
+        const { removed, revoked } = p.view();
+        if (!removed) await p.write('POST', '/leave', {});
+        channel?.postMessage({ project: p.id, person: p.sub, revoked });
         if (server === p) server = null;
         p.stop(); mine = null;
         return undefined;
+      }
       default: throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
     }
   }
@@ -150,6 +153,18 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       recoveries.delete(source.record.room); source.stop(); emit('guest-changed');
     },
   });
+  /** The person left a server project in another tab, or that tab cleared away one they were taken out of (`revoked`). */
+  const leftElsewhere = (id: string, revoked: boolean) => {
+    // With it open, this tab finds out for itself and says why it's gone.
+    if (revoked && server?.id === id) return;
+    // A copy this tab has open from when the project was on a Mac isn't the one left.
+    if (room?.record.room === id) return;
+    if (server?.id === id) { server.stop(); server = null; }
+    // The list held, or on its way, can be from before the leave.
+    mine = null; asking = null;
+    emit('guest-forgotten', { room: id });
+    emit('guest-changed');
+  };
   const thread = (record: RoomRecord | undefined) => readableEvents(record)
     .map(value => {
       const event = value as { type?: string; to?: string; author?: { role?: string; name?: string } };
@@ -197,6 +212,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (person === sub()) verifyRooms(records);
   }
   if (channel) channel.onmessage = ({ data }) => {
+    if (typeof data?.project === 'string') { if (data.person && data.person === sub()) leftElsewhere(data.project, data.revoked === true); return; }
     if (typeof data?.room !== 'string' || (data.join_id !== undefined && typeof data.join_id !== 'string')) return;
     const person = sub();
     void store.rooms(person).then(records => {
