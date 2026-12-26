@@ -7,6 +7,7 @@
 // deleted.
 import { call, render } from "../app";
 import { button, focusKeyed, h } from "../dom";
+import { provideHelpOffer } from "../help";
 import { awaitsSignIn, dropSignIn, signedIn, signInAgain } from "../signin";
 import { closeX } from "./closeX";
 import { writeClipboard } from "./copyButton";
@@ -95,6 +96,11 @@ export function openCopyLogs() {
   };
   loadLinks(state);
   clean();
+}
+
+/** Help's greeting offers Copy Logs, which opens this dialog. */
+export function offerCopyLogs() {
+  provideHelpOffer("logs", () => openCopyLogs());
 }
 
 function close() {
