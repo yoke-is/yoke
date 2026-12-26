@@ -73,7 +73,7 @@ export function conciergeModelSection(call: Call): HTMLElement | null {
       if (unsure) chosen = "";
       select.value = chosen;
       note.textContent = unsure
-        ? "Yoke lost touch with the project's Mac and can't tell which model the Concierge is on. Pick one again to be sure."
+        ? "Yoke can't tell which model the Concierge is on now. Pick one again to be sure."
         : plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't change the Concierge's model." });
     }
     select.disabled = false;

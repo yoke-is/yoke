@@ -200,7 +200,9 @@ enum End {
     Down,
     /// It is down, and wasn't asked back since everything was stopped.
     Stopped,
-    /// Kitchen's answer was lost, and nothing has said since what the Concierge runs on.
+    /// It is set to the new model and isn't running.
+    NotRunning,
+    /// Nothing says what the Concierge runs on now.
     Unknown,
 }
 
@@ -238,6 +240,7 @@ fn switch_within(
         End::AskedBack => BridgeError::Refused(format!("{kept}so Yoke asked for it to start again on the one it had. It hasn't come back yet.")),
         End::Down => BridgeError::Refused(format!("{kept}and Yoke couldn't start it again on the one it had. Its conversation and waiting messages are kept.")),
         End::Stopped => BridgeError::Refused(format!("{kept}and everything was stopped before Yoke could start it again on the one it had. Its conversation and waiting messages are kept.")),
+        End::NotRunning => BridgeError::Refused("The Concierge is set to that model but isn't running. Start it, then pick the model again.".into()),
         End::Unknown => BridgeError::Unconfirmed("whether the Concierge changed its model".into()),
     })
 }
@@ -254,7 +257,8 @@ fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
         End::Stopped => {
             "it didn't start on that, and everything was stopped before it was asked back"
         }
-        End::Unknown => "no answer, so it may have changed",
+        End::NotRunning => "it is set to that, but wasn't running",
+        End::Unknown => "nothing said how it ended, so it may have changed",
     };
     let dir = b.store().dir();
     let host = crate::audit::Actor {
@@ -282,10 +286,13 @@ fn restart(
     look: Duration,
 ) -> Result<End> {
     let k = b.kitchen_of(project)?;
+    let mut already = false;
     let lost = match b.kitchen_call(&k.host, &k.name, &["lead-model", model]) {
         Ok(_) => None,
         Err(BridgeError::Failed(said)) if said.contains("already runs on that model") => {
-            return Ok(End::Already)
+            // Kitchen says so of one that is down too: the status says whether it is up.
+            already = true;
+            None
         }
         Err(e @ BridgeError::Failed(_)) => return Err(refusal(project, e)),
         // The answer was lost, so the change may have been taken: the status says.
@@ -296,12 +303,24 @@ fn restart(
     let mut taken = lost.is_none();
     let mut unchanged = 0;
     loop {
+        // What this look shows, if it's the last one.
+        let mut seen = End::Unknown;
         match b.status(project) {
             Ok(status) => match status.sous() {
-                Some(a) if is_moving(a) => taken = true,
-                Some(a) if a.model.as_deref() == Some(model) => return Ok(End::Switched),
-                // One at a prompt is blocked too, but its session is up.
-                Some(a) if a.blocked.is_some() && !a.ready => {
+                Some(a) if is_moving(a) => {
+                    taken = true;
+                    seen = End::Restarting;
+                }
+                Some(a) if already || a.model.as_deref() == Some(model) => {
+                    if is_up(a) {
+                        return Ok(if already { End::Already } else { End::Switched });
+                    }
+                    if is_down(a) {
+                        return Ok(End::NotRunning);
+                    }
+                    seen = End::Restarting;
+                }
+                Some(a) if is_down(a) => {
                     return Ok(put_back(
                         b,
                         stop,
@@ -313,7 +332,9 @@ fn restart(
                         look,
                     ))
                 }
-                Some(_) if taken => return Ok(End::Kept),
+                Some(a) if taken && is_up(a) => return Ok(End::Kept),
+                // Starting on the model it had: the next look says whether it comes up.
+                Some(_) if taken => {}
                 Some(_) => {
                     // A command whose answer was lost may still be on its way in.
                     unchanged += 1;
@@ -329,11 +350,24 @@ fn restart(
             ),
         }
         if Instant::now() >= until {
-            return Ok(if taken { End::Restarting } else { End::Unknown });
+            return Ok(seen);
         }
         std::thread::sleep(look);
     }
 }
+
+/// Its process is there and its session has checked in; one at a prompt is up too.
+fn is_up(a: &AgentState) -> bool {
+    a.ready && a.state != EXITED
+}
+
+/// It won't come up by itself; one that is neither this nor up is still starting.
+fn is_down(a: &AgentState) -> bool {
+    a.state == EXITED || (a.blocked.is_some() && !a.ready)
+}
+
+/// Kitchen's word for an agent whose process is gone, which it says before it clears `ready`.
+const EXITED: &str = "exited";
 
 fn is_moving(a: &AgentState) -> bool {
     a.lead_cutover().is_some_and(|c| c.moving)
@@ -374,7 +408,7 @@ fn put_back(
     let until = Instant::now() + wait;
     loop {
         let up = |a: &AgentState| {
-            a.ready && a.blocked.is_none() && !is_moving(a) && a.model.as_deref() != Some(failed)
+            is_up(a) && a.blocked.is_none() && !is_moving(a) && a.model.as_deref() != Some(failed)
         };
         if b.status(project).is_ok_and(|s| s.sous().is_some_and(up)) {
             return End::Kept;
@@ -432,8 +466,12 @@ mod tests {
     }
 
     fn says_ready(rig: &Rig, model: &str, moving: bool, blocked: &str, ready: bool) {
+        says_state(rig, model, moving, blocked, ready, "idle");
+    }
+
+    fn says_state(rig: &Rig, model: &str, moving: bool, blocked: &str, ready: bool, state: &str) {
         let status = format!(
-            r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"idle","model":{model},"ready":{ready},"blocked":{blocked},"lead_cutover":{{"account":null,"moving":{moving}}}}}]}}"#
+            r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"{state}","model":{model},"ready":{ready},"blocked":{blocked},"lead_cutover":{{"account":null,"moving":{moving}}}}}]}}"#
         );
         std::fs::write(rig.dir.path().join("lead.json"), status).unwrap();
     }
@@ -521,13 +559,26 @@ mod tests {
     }
 
     #[test]
-    fn a_status_that_doesnt_list_the_concierge_settles_nothing() {
+    fn a_taken_change_nothing_was_seen_of_is_neither_done_nor_restarting() {
         let rig = Rig::new();
         let p = rig.project("local", "chef", "/work/chef");
         answers(&rig, "echo '{}'", "exit 1");
         let none = r#"{"kitchen_id":"i1","agents":[]}"#;
-        std::fs::write(rig.dir.path().join("lead.json"), none).unwrap();
-        assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Pending));
+        // The Concierge isn't listed, or the status can't be read at all.
+        for status in [none, "garbled"] {
+            std::fs::write(rig.dir.path().join("lead.json"), status).unwrap();
+            let e = try_switch(&rig, &p, "opus").unwrap_err();
+            assert!(matches!(e, BridgeError::Unconfirmed(_)), "{status}: {e:?}");
+            assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
+        }
+        // Nor is one last seen restarting, once nothing can be read any more.
+        rig.kitchen_cases(
+            "  lead-model) echo '{}' ;;\n  status) d=\"$(dirname \"$0\")\"; cat \"$d/lead.json\"; echo garbled > \"$d/lead.json\" ;;",
+        );
+        says(&rig, "null", true, "null");
+        let e = try_switch(&rig, &p, "opus").unwrap_err();
+        assert!(matches!(e, BridgeError::Unconfirmed(_)), "{e:?}");
+        assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
     }
 
     #[test]
@@ -558,16 +609,57 @@ mod tests {
     fn a_concierge_already_on_the_pick_is_only_saved() {
         let rig = Rig::new();
         let p = rig.project("local", "chef", "/work/chef");
-        answers(
-            &rig,
-            "echo 'ERR_KITCHEN lead model change refused: the sous already runs on that model' >&2; exit 1",
-            "exit 1",
-        );
+        answers(&rig, ALREADY, "exit 1");
+        says(&rig, r#""opus""#, false, "null");
         assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
         assert_eq!(
             chosen(rig.bridge.store(), &p).unwrap(),
             on("claude", Some("opus"))
         );
+    }
+
+    /// Kitchen compares models before it looks whether the Concierge is up.
+    const ALREADY: &str = "echo 'ERR_KITCHEN lead model change refused: the sous already runs on that model' >&2; exit 1";
+
+    #[test]
+    fn a_concierge_on_the_pick_but_down_isnt_said_to_run_on_it() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        for kitchen in [ALREADY, "echo '{}'"] {
+            answers(&rig, kitchen, "exit 1");
+            // Held at startup, then with its process gone, before and after kitchen has noticed.
+            for (blocked, ready, state) in [
+                (r#"{"reason":"it did not check in"}"#, false, "blocked"),
+                ("null", false, "exited"),
+                ("null", true, "exited"),
+            ] {
+                says_state(&rig, r#""opus""#, false, blocked, ready, state);
+                let e = try_switch(&rig, &p, "opus").unwrap_err();
+                assert!(
+                    matches!(&e, BridgeError::Refused(m) if m.contains("isn't running")),
+                    "{kitchen} {state}: {e:?}"
+                );
+                assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
+            }
+            // Still starting on it, and at a prompt with its session up.
+            says_state(&rig, r#""opus""#, false, "null", false, "starting");
+            assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Pending));
+            says_state(&rig, r#""opus""#, false, ASKS, true, "blocked");
+            assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
+            choose(rig.bridge.store(), &p, DEFAULT).unwrap();
+        }
+        assert!(ran(&rig, "open").is_empty());
+    }
+
+    #[test]
+    fn a_concierge_whose_process_is_gone_isnt_said_to_be_on_the_model_it_had() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        says_state(&rig, "null", false, "null", false, "exited");
+        answers(&rig, "echo '{}'", "echo '{}'");
+        let e = try_switch(&rig, &p, "opus").unwrap_err();
+        assert!(e.to_string().contains("hasn't come back yet"), "{e}");
+        assert_eq!(ran(&rig, "open").len(), 1);
     }
 
     #[test]
