@@ -80,7 +80,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The web app's own files and the checks of its built page.
-          web_app='^(src/web/|src/guest\.ts$|web/|web\.html$|vite\.web\.config\.ts$|dev/web(Build|(Arrival|Invite|MacBanner|PhoneTaps|Project|Shell|Start)\.check)\.mjs$)'
+          web_app='^(src/web/|src/guest\.ts$|web/|web\.html$|vite\.web\.config\.ts$|dev/web(Build|Sink|(Arrival|Invite|MacBanner|PhoneTaps|Project|Shell|Start)\.check)\.mjs$)'
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             echo "macOS jobs wait for the merge queue"
             echo "macos=false" | tee -a "$GITHUB_OUTPUT"
@@ -356,16 +356,16 @@ jobs:
         if: matrix.part == 'app'
         run: |
           failed=
-          node dev/webMacBanner.check.mjs "$RUNNER_TEMP/web-app/banner" || failed="$failed webMacBanner"
-          node dev/webStart.check.mjs "$RUNNER_TEMP/web-app/start" || failed="$failed webStart"
-          python3 scripts/check-ui.py --timeout 120 -- node dev/webPhoneTaps.check.mjs "$RUNNER_TEMP/web-app/phone" || failed="$failed webPhoneTaps"
-          node dev/webArrival.check.mjs "$RUNNER_TEMP/web-app/arrival" || failed="$failed webArrival"
-          node dev/webShell.check.mjs "$RUNNER_TEMP/web-app/shell" || failed="$failed webShell"
-          node dev/webInvite.check.mjs || failed="$failed webInvite"
+          node --import ./dev/webSink.mjs dev/webMacBanner.check.mjs "$RUNNER_TEMP/web-app/banner" || failed="$failed webMacBanner"
+          node --import ./dev/webSink.mjs dev/webStart.check.mjs "$RUNNER_TEMP/web-app/start" || failed="$failed webStart"
+          python3 scripts/check-ui.py --timeout 120 -- node --import ./dev/webSink.mjs dev/webPhoneTaps.check.mjs "$RUNNER_TEMP/web-app/phone" || failed="$failed webPhoneTaps"
+          node --import ./dev/webSink.mjs dev/webArrival.check.mjs "$RUNNER_TEMP/web-app/arrival" || failed="$failed webArrival"
+          node --import ./dev/webSink.mjs dev/webShell.check.mjs "$RUNNER_TEMP/web-app/shell" || failed="$failed webShell"
+          node --import ./dev/webSink.mjs dev/webInvite.check.mjs || failed="$failed webInvite"
           [ -z "$failed" ] || { echo "::error::Failed:$failed"; exit 1; }
       - name: Web project check
         if: matrix.part == 'project'
-        run: node dev/webProject.check.mjs "$RUNNER_TEMP/web-project"
+        run: node --import ./dev/webSink.mjs dev/webProject.check.mjs "$RUNNER_TEMP/web-project"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
