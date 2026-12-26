@@ -121,6 +121,12 @@ impl HostRoom {
         self.host_keys = Some(keys);
     }
 
+    /// Each device in this room gets the key for itself, or is about to: the host's device keys
+    /// are here, or a key change was made with them.
+    pub fn has_device_keys(&self) -> bool {
+        self.host_keys.is_some() || self.room.migrated
+    }
+
     /// At migration, the room waits for its key change.
     pub fn migrating(&self) -> bool {
         self.host_keys.is_some() && !self.room.migrated

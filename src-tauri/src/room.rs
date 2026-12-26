@@ -722,6 +722,8 @@ pub struct EpochKey {
 impl Room {
     /// This room on `relay` as room `room` under `org`: the same key, members and records, and
     /// none of the old room's invites, which stay on its relay. `host` is the host's member id.
+    /// Not for a room with device keys ([`HostRoom::has_device_keys`]), which `may_move` refuses:
+    /// its device chains and its key's announcement would still name the old room.
     pub fn moved_to(&self, relay: &str, room: &str, org: &str, host: &str, at: u64) -> Room {
         let mut r = self.clone();
         r.moved_from = Some(MovedFrom {

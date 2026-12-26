@@ -1109,7 +1109,7 @@ impl Rooms {
         }
         Some(RoomView {
             online: online.load(Ordering::Relaxed),
-            movable: movable(&h.room, &self.relay),
+            movable: movable(&h.room, &self.relay) && !h.has_device_keys(),
             moved: h.room.moved_from.is_some(),
             cut_off: h.is_cut_off(),
             members: h.room.members.clone(),
@@ -1958,7 +1958,7 @@ pub(crate) fn may_move(h: &HostRoom, base: &str) -> Result<String, String> {
     if !movable(&h.room, base) {
         return Err(NOT_MOVABLE.into());
     }
-    if h.migrating() || h.room.migrated {
+    if h.has_device_keys() {
         return Err(KEYS_STAY.into());
     }
     Ok(h.me().ok_or(MOVE_OFFLINE)?.to_string())
@@ -4052,6 +4052,24 @@ mod tests {
                 l.link.replace("{room}", ROOM).replace("{token}", &token)
             );
         }
+    }
+
+    #[test]
+    fn share_offers_no_move_for_a_project_whose_devices_have_their_own_keys() {
+        use crate::stop::Halt;
+        let d = tempfile::tempdir().unwrap();
+        let mut r = rooms(d.path());
+        HostRoom::new(d.path(), room::new_room("p", NOWHERE, "r", "t", 0)).unwrap();
+        r.create("p").unwrap();
+        r.halt();
+        r.settle();
+        // Its connection has ended, so naming the real servers from here on reaches neither.
+        r.relay = relay::PRODUCTION_RELAY.into();
+        let (h, _, _) = r.live("p").unwrap();
+        h.lock().unwrap().room.relay = relay::STAGING_RELAY.into();
+        assert!(r.view("p").unwrap().movable);
+        h.lock().unwrap().room.migrated = true;
+        assert!(!r.view("p").unwrap().movable);
     }
 
     #[test]
