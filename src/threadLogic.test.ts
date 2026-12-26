@@ -68,6 +68,9 @@ describe("a thread's name", () => {
     const secret = sent("i", 3, { ...of("a"), text: "<!-- yoke:imessage quoted -->\nPrivate words" });
     expect(name(sent("a", 1), secret, named("i", 4, mark("Private plan")))).toBe("");
     expect(name(sent("a", 1), secret, named("i", 4, mark("Private plan")), named("a", 5, mark("Launch date")))).toBe("Launch date");
+    // Nor from one to a reply to Yoke's note about such a message, which hangs in this thread too.
+    const note = { type: "posted", id: "n", at: 4, file: "send-unconfirmed-i.md", text: "Yoke couldn't confirm that AD got this message." };
+    expect(name(sent("a", 1), secret, note, sent("b", 5, of("n")), named("b", 6, mark("Private plan")))).toBe("");
   });
 
   it("never comes from an answer that was deleted, nor from one to a deleted message", () => {
