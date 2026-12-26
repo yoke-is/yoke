@@ -646,3 +646,23 @@ it("reads no more than five pull requests for one card, and then offers no Appro
   expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
   expect(app.call).not.toHaveBeenCalledWith("pull_request", expect.anything());
 });
+
+it("says on the one message of a card that may not have reached the lead, as a detail", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  const item = { project: "p", projectName: "Yoke", key: "q8", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?\nRecommendation: merge it." };
+  const sent = { id: "c8", at: 2, text: "Why now?", to: "p", label: "AD", answered: false, author: { role: "host", name: "Dana" }, context: encodeCardChat({ card: "ask:p:q8", about: "x" }), replies: [] };
+  const later = { ...sent, id: "c9", at: 3, text: "And who asked?" };
+  chat.threadTurns.mockReturnValue([sent, later]);
+  openInboxCard({ kind: "ask", item, discuss: vi.fn() });
+  buttonNamed(await shown(), "Discuss")!.click();
+  const titles = () => [...inboxCardOverlay()!.querySelectorAll<HTMLElement>(".card-chat-lines > *")].map((l) => l.title);
+  expect(titles()).toEqual(["", "", ""]);
+  // It quotes the host's iMessage too: its mark stays beside the detail.
+  chat.chat.threads.set("p", [{ type: "sent", id: "c8", at: 2, to: "p", label: "AD", text: "<!-- yoke:imessage quoted Private. -->\nWhy now?" }]);
+  chat.threadTurns.mockReturnValue([{ ...sent, unconfirmed: "n8" }, later]);
+  expect(titles()).toEqual([expect.stringMatching(/^Yoke couldn't confirm that AD got this message\./), "", ""]);
+  expect([...inboxCardOverlay()!.querySelectorAll(".card-chat-lines > *")].map((l) => l.hasAttribute("data-host-only"))).toEqual([true, false, false]);
+  closeInboxCard();
+  chat.chat.threads.clear();
+});

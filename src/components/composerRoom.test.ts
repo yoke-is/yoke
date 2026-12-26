@@ -31,7 +31,7 @@ async function both(order: "card first" | "chat first" | "card alone") {
   const drawer = document.createElement("aside");
   document.body.append(main, drawer);
   if (order === "chat first") main.append(composer(p as never));
-  const card = cardComposer({ project: "p", card: "demo-1", epic: false, draft: "", send: async () => {} });
+  const card = cardComposer({ project: "p", card: "demo-1", epic: false, draft: "", keep: () => {}, send: async () => {} });
   drawer.append(card.el);
   if (order === "card first") main.append(composer(p as never));
   await new Promise((r) => setTimeout(r, 0));
