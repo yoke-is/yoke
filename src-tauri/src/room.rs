@@ -117,6 +117,23 @@ pub struct Frame {
     /// email invite the project server made). An older relay doesn't say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// A relay `member` frame, to the project's creator alone: how someone with no name came in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined: Option<Came>,
+}
+
+/// How and when a member with no name came in, as the relay tells the project's creator, so they
+/// can tell who it is: `by` is `link`, `reusable`, `address` or `domain` (with the `domain`), and
+/// absent for someone who joined before the relay recorded it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Came {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// Milliseconds since the epoch; 0 when the relay didn't say.
+    #[serde(default)]
+    pub at: u64,
 }
 
 /// The frame type of an epoch announcement the host sends a member who is behind.
@@ -287,6 +304,10 @@ pub struct Member {
     /// new ask takes Admit away and cleared by Admit: no relay frame or list sets it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked_again: bool,
+    /// From the relay's member list, to the project's creator alone: how someone with no name came
+    /// in. Never kept or sent with the member, which the host hands Owners: `Room::came` keeps it.
+    #[serde(default, skip_serializing)]
+    pub joined: Option<Came>,
 }
 
 /// Someone a domain let in whom the relay took out once their mailbox there was no longer verified.
@@ -521,6 +542,9 @@ pub struct Room {
     /// records such as older tasks that carry only the name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub member_names: BTreeMap<String, Vec<String>>,
+    /// How each member with no name came in, for the host's own window; dropped once they have one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub came: BTreeMap<String, Came>,
     #[serde(default)]
     pub held: Vec<Held>,
     /// Owners' own agents in the project, each under its person's member id.
@@ -2391,6 +2415,7 @@ impl HostRoom {
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
                     self.room.left_domain.retain(|l| l.id != *id);
+                    self.came_in(id, f.joined.clone());
                     self.joined(id, name, f.photo.clone(), role);
                     // An email invite or a sharing domain is made only by the project's creator,
                     // on the project server, which lets its address's owner, or someone with a
@@ -4725,6 +4750,7 @@ impl HostRoom {
             if (m.returning || unrecorded) && fresh {
                 self.came_back(&m.id);
             }
+            self.came_in(&m.id, m.joined);
             self.joined(&m.id, &m.name, m.photo, m.role);
             if fresh && !m.admitted {
                 if let Some(x) = self.room.members.iter_mut().find(|x| x.id == m.id) {
@@ -5226,6 +5252,17 @@ impl HostRoom {
         }
     }
 
+    /// How a member the relay reports came in, which it says only while they have no name.
+    fn came_in(&mut self, id: &str, came: Option<Came>) {
+        if self.room.revoked.iter().any(|r| r == id) {
+            return;
+        }
+        match came {
+            Some(c) => drop(self.room.came.insert(id.into(), c)),
+            None => drop(self.room.came.remove(id)),
+        }
+    }
+
     /// A member the relay reports, unadmitted until the host admits them. Reported again, they
     /// keep their place under the name, photo and role the relay now gives.
     fn joined(&mut self, id: &str, name: &str, photo: Option<String>, role: RoomRole) {
@@ -5256,6 +5293,7 @@ impl HostRoom {
                     role,
                     returning: false,
                     asked_again: false,
+                    joined: None,
                 })
             }
         }
@@ -6272,6 +6310,7 @@ impl HostRoom {
             self.changes += 1;
         }
         self.room.members.retain(|m| m.id != id);
+        self.room.came.remove(id);
         self.room.held.retain(|h| h.member != id);
         self.room.asking.retain(|h| h.member != id);
         self.room.key_asks.remove(id);
@@ -6314,6 +6353,7 @@ impl HostRoom {
         }
         self.room.returned.retain(|r| r != member);
         self.room.members.retain(|m| m.id != member);
+        self.room.came.remove(member);
         self.room.held.retain(|h| h.member != member);
         self.room.asking.retain(|h| h.member != member);
         self.room.key_asks.remove(member);
@@ -6372,6 +6412,7 @@ impl HostRoom {
                         self.withdraw_held(&m.id, Some(&by));
                     }
                     self.room.members.clear();
+                    self.room.came.clear();
                     self.room.held.clear();
                 }
                 Err(e) => drop(first.get_or_insert(e)),
@@ -7739,6 +7780,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         last_seq: 0,
         members: Vec::new(),
         member_names: BTreeMap::new(),
+        came: BTreeMap::new(),
         held: Vec::new(),
         owner_agents: Vec::new(),
         removed_agents: Vec::new(),
@@ -10283,6 +10325,7 @@ pub(crate) mod tests {
             photo: host.photo.clone(),
             org: None,
             org_name: None,
+            username: None,
         };
         assert_eq!(shared_host(Some(signed_in("DROdio")), "Dan Rodio"), host);
         // Someone who never set a name goes by the Mac's, never by their email.
@@ -13490,6 +13533,127 @@ pub(crate) mod tests {
         );
         h.admit("m1", &sous, &sam_back()).1.unwrap();
         assert!(h.room.members[0].admitted);
+    }
+
+    /// The relay's word to the project's creator that someone with no name came in.
+    const NAMELESS_IN: &str = r#"{"v":1,"seq":9,"from":"relay","type":"member","body":"","member":"m2","name":"Someone with no name","role":"viewer","by":"address","joined":{"by":"address","at":1764720000000}}"#;
+
+    fn by_email_invite() -> Came {
+        Came {
+            by: Some("address".into()),
+            domain: None,
+            at: 1764720000000,
+        }
+    }
+
+    #[test]
+    fn the_host_keeps_how_someone_with_no_name_came_in_until_they_have_one() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.on_frame(relay_frame(NAMELESS_IN), &sous, &FakeMembers(vec![]));
+        assert_eq!(h.room.came.get("m2"), Some(&by_email_invite()));
+        // Kept with the room, so it is still there after Yoke starts again.
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert_eq!(saved.room.came.get("m2"), Some(&by_email_invite()));
+        // Never part of the member list the host hands other members.
+        assert!(!serde_json::to_string(&h.room.members)
+            .unwrap()
+            .contains("joined"));
+        let named = NAMELESS_IN
+            .replace(r#""seq":9"#, r#""seq":10"#)
+            .replace("Someone with no name", "Ada")
+            .replace(r#","joined":{"by":"address","at":1764720000000}"#, "");
+        h.on_frame(relay_frame(&named), &sous, &FakeMembers(vec![]));
+        assert!(h.room.came.is_empty());
+    }
+
+    #[test]
+    fn someone_with_no_name_let_in_through_a_sharing_domain_is_admitted_and_their_way_in_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        // Shown as having left through the domain before, as a lapsed address leaves them.
+        h.room.left_domain.push(LeftDomain {
+            id: "m2".into(),
+            name: "Someone with no name".into(),
+            photo: None,
+            domain: "ibm.com".into(),
+        });
+        let through = NAMELESS_IN
+            .replace(r#""by":"address","joined":{"by":"address","#, r#""invite":"domain:ibm.com","admitted":true,"by":"domain","joined":{"by":"domain","domain":"ibm.com","#);
+        let came = Came {
+            by: Some("domain".into()),
+            domain: Some("ibm.com".into()),
+            at: 1764720000000,
+        };
+        // The relay's own list has them in too, whether or not it is asked.
+        let list = FakeMembers(vec![Member {
+            id: "m2".into(),
+            name: "Someone with no name".into(),
+            admitted: true,
+            role: RoomRole::Viewer,
+            joined: Some(came.clone()),
+            ..Default::default()
+        }]);
+        h.on_frame(relay_frame(&through), &sous, &list);
+        assert!(h.member("m2").is_some_and(|m| m.admitted));
+        assert!(h.room.left_domain.is_empty());
+        assert_eq!(h.room.came.get("m2"), Some(&came));
+    }
+
+    #[test]
+    fn the_member_list_says_how_someone_with_no_name_came_in_and_who_still_has_none() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let listed = |name: &str, joined: serde_json::Value| -> Member {
+            let mut m = serde_json::json!({"id": "m2", "name": name, "role": "viewer"});
+            if !joined.is_null() {
+                m["joined"] = joined;
+            }
+            serde_json::from_value(m).unwrap()
+        };
+        let through = serde_json::json!({"by": "domain", "domain": "example.com", "at": 5});
+        h.merge(vec![listed("Someone with no name", through)]);
+        let came = Came {
+            by: Some("domain".into()),
+            domain: Some("example.com".into()),
+            at: 5,
+        };
+        assert_eq!(h.room.came.get("m2"), Some(&came));
+        h.merge(vec![listed("Ada", serde_json::Value::Null)]);
+        assert!(h.room.came.is_empty());
+        // Gone from the list: nothing is kept about them.
+        h.merge(vec![listed(
+            "Someone with no name",
+            serde_json::json!({"at": 5}),
+        )]);
+        assert_eq!(h.room.came.get("m2").map(|c| c.at), Some(5));
+        h.merge(vec![]);
+        assert!(h.room.came.is_empty());
+    }
+
+    #[test]
+    fn someone_with_no_name_the_member_list_leaves_out_keeps_how_they_came_in_while_they_stay() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.on_frame(relay_frame(NAMELESS_IN), &sous, &FakeMembers(vec![]));
+        h.room.members[0].admitted = true;
+        h.merge(Vec::new());
+        assert_eq!(h.room.members.len(), 1);
+        assert_eq!(h.room.came.get("m2"), Some(&by_email_invite()));
+    }
+
+    #[test]
+    fn removing_someone_with_no_name_forgets_how_they_came_in() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.on_frame(relay_frame(NAMELESS_IN), &sous, &FakeMembers(vec![]));
+        h.revoke("m2", &FakeMembers(vec![])).unwrap();
+        assert!(h.room.came.is_empty());
     }
 
     #[test]

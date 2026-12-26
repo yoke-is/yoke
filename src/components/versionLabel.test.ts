@@ -98,6 +98,19 @@ describe("what's new", () => {
     expect(whatsNewModal()).not.toBe(first);
   });
 
+  it("waits while the ask for a missing name is open, and Escape there leaves it unseen", async () => {
+    backend.whats_new = () => notes;
+    const { whatsNewModal, escapeWhatsNew } = await launch();
+    const { askJoinName } = await import("./joinName");
+    const asked = askJoinName(async () => null);
+    expect(whatsNewModal()).toBeNull();
+    expect(escapeWhatsNew()).toBe(false);
+    document.querySelector<HTMLElement>("dialog.join-name .join-name-cancel")!.click();
+    await asked;
+    expect(whatsNewModal()).not.toBeNull();
+    expect(call).not.toHaveBeenCalledWith("whats_new_seen", expect.anything());
+  });
+
   it("Escape closes an enlarged demo first, then the dialog", async () => {
     backend.whats_new = () => ({ version: "0.2.0", notes: "### Agents\n- **Rows:** one line. <!-- demo:agent-row -->" });
     const { whatsNewModal, escapeWhatsNew } = await launch();

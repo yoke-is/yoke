@@ -24,6 +24,8 @@ export interface Person {
   org: string | null;
   /** That organization's name, when Clerk gave one. */
   org_name: string | null;
+  /** Their username, which others see when the account has no name. */
+  username?: string;
 }
 
 /** Undefined until the first read; null when signed out. */
