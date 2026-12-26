@@ -415,6 +415,34 @@ it("doesn't send the request, or ask again, when the reader closes the prompt wh
   expect(dialog().open).toBe(false);
 });
 
+it.each([
+  ["says the old sign-in expired", json({ error: "unauthorized" }, 401)],
+  ["says that account has no name", nameless],
+  ["never arrives", () => { throw new TypeError("offline"); }],
+] as const)("an earlier request's answer changes nothing once a new sign-in has sent its own: it %s", async (_what, late) => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  await signedInNonMember("none", json({ error: "unauthorized" }, 401));
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(again()).toHaveLength(1));
+  const link = again()[0];
+  answers = [() => gate.then(late)];
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(joinPosts()).toHaveLength(2));
+  answers = [notMember, json({ status: "none" }), json({ status: "requested" }, 201)];
+  const tab = new BroadcastChannel("yoke-item-share:" + link.getAttribute("href")!.split("/").at(-1));
+  tab.postMessage({ token: "newer-session" });
+  await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+  tab.close();
+  release();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(status()).toBe(REQUESTED);
+  expect(again()).toHaveLength(0);
+  expect(dialog().open).toBe(false);
+  expect(joinPosts()).toHaveLength(3);
+});
+
 describe("while a name is being saved", () => {
   const saved = json({ name: "Nora" });
   const failed = json({ error: "identity_unavailable" }, 503);
@@ -447,7 +475,7 @@ describe("while a name is being saved", () => {
     expect(joinPosts()).toHaveLength(posts);
   });
 
-  it.each([["saves", saved], ["fails", failed]] as const)("a new sign-in sends the one request itself, whether the earlier save then %s", async (_how, end) => {
+  it.each([["saves", saved], ["fails", failed], ["finds the old sign-in expired", json({ error: "unauthorized" }, 401)]] as const)("a new sign-in sends the one request itself, whether the earlier save then %s", async (_how, end) => {
     await askedForName(json({ error: "unauthorized" }, 401));
     saveAs("Nora");
     await vi.waitFor(() => expect(again()).toHaveLength(1));
@@ -466,6 +494,7 @@ describe("while a name is being saved", () => {
     expect(joinPosts()).toHaveLength(2);
     expect(status()).toBe(REQUESTED);
     expect(dialog().open).toBe(false);
+    expect(again()).toHaveLength(0);
   });
 });
 
@@ -1019,7 +1048,8 @@ it("closing the prompt while the sign-in tab is asked for a fresh token saves no
   await vi.waitFor(() => expect(ask).toBeDefined());
   closeButton()!.click();
   tab.postMessage({ ask, fresh: sessionToken(60) });
-  await new Promise((r) => setTimeout(r, 20));
+  // The button works again once the save has given up.
+  await vi.waitFor(() => expect(button("Save and request")!.disabled).toBe(false));
   expect(accountCalls()).toEqual([]);
   expect(joinPosts()).toHaveLength(1);
   tab.close();

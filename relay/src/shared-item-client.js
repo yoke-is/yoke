@@ -733,18 +733,20 @@ function signInAgain() {
  *  to sign in again, and the request goes once it comes back, unless they closed the prompt meanwhile.
  *  An account with no name is asked for one first, unless one was `named` just now. */
 async function requestToJoin(named = false) {
-  const dismissals = asker.dismissals;
+  const { dismissals, token } = asker;
   let response;
   try {
     response = await fetch(joinPath(), {
       method: 'POST', cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
-      headers: { authorization: 'Bearer ' + asker.token, 'content-type': 'application/json' },
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
       body: JSON.stringify({ asks_name: true }),
     });
   } catch {
-    return 'Couldn\'t send the request. Check your connection and try again.';
+    return asker.token === token ? 'Couldn\'t send the request. Check your connection and try again.' : status.textContent;
   }
   const { error } = response.ok ? {} : await response.json().catch(() => ({}));
+  // Signed in again meanwhile: what that sign-in put on the page stands.
+  if (asker.token !== token) return status.textContent;
   if (response.ok) {
     asker.standing = 'requested';
     return REQUESTED;
@@ -761,7 +763,6 @@ async function requestToJoin(named = false) {
   }
   // Listed already: whether admitted or still waiting for the owner, the relay says on a read.
   if (error === 'already_member') {
-    const token = asker.token;
     const read = await readStanding(token);
     if (read && asker.token === token) asker.standing = read.standing;
     return standingNote() || 'This account is already listed in the project. Open this item in Yoke.';
@@ -834,8 +835,9 @@ async function saveName(name, dismissals) {
     return 'Couldn\'t save your name. Check your connection and try again.';
   }
   const kept = await response.json().catch(() => ({}));
+  // As in requestToJoin: a newer sign-in stands, and sends the request itself.
+  if (asker.token !== token) return status.textContent;
   if (response.ok) {
-    if (asker.token !== token) return NAME_FIRST;
     showAccount(kept?.name);
     return asker.dismissals === dismissals ? null : 'Your name is saved, but the request wasn\'t sent.';
   }
