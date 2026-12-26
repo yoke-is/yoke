@@ -1709,14 +1709,15 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepRow(p.id, t.id, sentText, "Message"),
-      // No wait line carries Cancel for a message to people, and Delete is the host's alone, until a reply.
-      remove: mine && t.toPeople && (isGuestIn(p.id) || t.replies.some((r) => !r.note)) ? {
-        cancels: { label: "Cancel this message", title: "Tells the agent that got it too to drop it. People can still read it." },
-        allowed: () => { const now = sends()[0]; return !!now && !now.answered && !now.cancelled && inWindow(now) && !isCancelling(now.id) && (!isGuestIn(p.id) || mayCancel("guest", joinedIn(p.id) ?? null, browserGuest)); },
-        run: () => void cancelMessage(p, t),
-      } : mine ? {
+      remove: mine ? {
         allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
         run: () => void deleteMessage(p, sends()),
+        // No wait line carries Cancel for a message to people, and Delete is the host's alone, until a reply.
+        ...(t.toPeople && (isGuestIn(p.id) || t.replies.some((r) => !r.note)) ? {
+          cancels: { label: "Cancel this message", title: "Tells the agent that got it too to drop it. People can still read it." },
+          allowed: () => { const now = sends()[0]; return !!now && !now.answered && !now.cancelled && inWindow(now) && !isCancelling(now.id) && (!isGuestIn(p.id) || mayCancel("guest", joinedIn(p.id) ?? null, browserGuest)); },
+          run: () => void cancelMessage(p, t),
+        } : {}),
       } : null,
     })];
     const sent = h(
