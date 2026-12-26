@@ -83,8 +83,11 @@ export function talkIn(events: ChatEvent[]): { talk: ChatEvent[]; at: readonly n
 /** The event each drawn message's or reply's words came from, which `readPart` keeps its readings by. */
 const behind = new WeakMap<ReplyPart | Turn, ChatEvent>();
 
+/** The durable event behind a folded message, so cached readings survive another fold. */
+export const sourceOfPart = (part: ReplyPart | Turn): object => behind.get(part) ?? part;
+
 /** `readOnce` for a message or a reply as the chat draws it. */
-export const readPart = <T>(r: ReplyPart | Turn, what: string, read: (text: string) => T): T => readOnce(behind.get(r) ?? r, r.text, what, read);
+export const readPart = <T>(r: ReplyPart | Turn, what: string, read: (text: string) => T): T => readOnce(sourceOfPart(r), r.text, what, read);
 
 export type ChatEvent =
   | AgentChat
