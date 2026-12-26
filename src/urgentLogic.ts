@@ -60,7 +60,7 @@ export function answerWords(a: UrgentAnswer): { words: string; unsure: string[];
     lowered.length ? `You lowered ${tasksWord(lowered.length)} from Urgent to High.` : "",
     restored.length ? `${tasksWord(restored.length)} ${restored.length === 1 ? "is" : "are"} Urgent again${lowered.length ? "; press Undo for the rest" : ""}.` : "",
     left.length ? `${tasksWord(left.length)} ${left.length === 1 ? "was" : "were"} left as ${left.length === 1 ? "it is" : "they are"}, having changed since.` : "",
-    gone.length ? `${tasksWord(gone.length)} ${gone.length === 1 ? "was" : "were"} deleted.` : "",
+    gone.length ? `${tasksWord(gone.length)} ${gone.length === 1 ? "was" : "were"} deleted from the tracker, not by Yoke.` : "",
     unsure.length ? "Yoke couldn't check whether the last change to these went through, and will look again:" : "",
   ].filter(Boolean).join(" ");
   return { words, unsure, undo: lowered.length + unsure.length > 0 };
