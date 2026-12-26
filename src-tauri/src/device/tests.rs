@@ -869,19 +869,39 @@ fn a_statement_from_before_a_revocation_that_comes_once_the_device_is_back_is_re
     let (b, _) = w.added_a();
     let (c, d) = (DeviceKey::random(), DeviceKey::random());
     let late = w.add_stmt(&b, &c, 11);
-    // This one was held for the host, who then confirmed the revocation.
-    let held = w.add_stmt(&b, &d, 12);
+    // These were held for the host, who then confirmed the revocation.
+    let held = [w.add_stmt(&b, &d, 12), w.revoke_stmt(&b, &w.a, &[], &[])];
     let gone = w.revoke_stmt(&w.a, &b, &[], &[]);
     needs_confirmation(w.take(gone.clone()));
-    assert_eq!(w.take(held.clone()), Ok(Accepted::Held));
+    for s in &held {
+        assert_eq!(w.take(s.clone()), Ok(Accepted::Held));
+    }
     countersigned(w.h.countersign_revocation(&w.host, &gone, Some(Confirmation::default())));
 
     w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", 30)
         .unwrap();
     let back = w.h.clone();
     assert_eq!(w.take(late), Err(Refusal::WrongAdmission));
-    assert_eq!(w.take(held), Err(Refusal::WrongAdmission));
+    for s in held {
+        assert_eq!(w.take(s), Err(Refusal::WrongAdmission));
+    }
     assert_eq!(w.h, back);
+}
+
+#[test]
+fn an_addition_countersigned_before_its_signer_left_and_came_back_is_answered_as_it_was() {
+    let mut w = world();
+    let (b, _) = w.added_a();
+    let c = DeviceKey::random();
+    let s = w.add_stmt(&b, &c, 11);
+    let first = countersigned(w.take(s.clone()));
+    w.h.host_revoke(&w.host, ANN, &b.id(), vec![c.id()], 20)
+        .unwrap();
+    w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", 30)
+        .unwrap();
+    let back = w.h.clone();
+    assert_eq!(countersigned(w.take(s)), first);
+    assert_eq!(w.h, back, "nothing is stored or numbered again");
 }
 
 #[test]

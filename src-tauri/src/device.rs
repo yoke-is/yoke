@@ -1108,7 +1108,9 @@ pub enum Ignored {
 struct Trusted {
     public: DevicePublic,
     admission: String,
-    /// The number of the countersignature that says so: an earlier one changes nothing.
+    /// The number of the countersignature that says so: an earlier addition changes nothing. A
+    /// revocation counts whatever its number, so one from before a readmission, delivered late,
+    /// drops the device here until the host has a new key.
     number: u64,
 }
 

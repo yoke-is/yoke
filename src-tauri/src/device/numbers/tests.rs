@@ -773,3 +773,48 @@ fn a_lost_revocation_undoes_no_readmission_that_waits() {
     all.sort();
     assert_eq!(trusted, all);
 }
+
+#[test]
+fn what_a_device_signed_while_out_is_refused_also_while_its_readmission_waits() {
+    let (kc, disk, host, a, b) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    let s = adds(&h, &a, &b);
+    take(&mut h, &host, &n, &disk, &kc, &s);
+    let revoke = |h: &mut HostChains| {
+        h.change(&host, &n, disk.save(&kc), 0, |h, host| {
+            h.host_revoke(host, ANN, &b.id(), vec![], 6).unwrap()
+        })
+        .unwrap();
+    };
+    let refused = |h: &HostChains, s: &Statement| h.clone().accept(&host, s.clone()).unwrap_err();
+    revoke(&mut h);
+    let old = adds(&h, &b, &DeviceKey::random());
+    assert_eq!(refused(&h, &old), Refusal::SignerRevoked);
+
+    kc.no_write.store(true, SeqCst);
+    admit(&mut h, &host, &n, &disk, &kc, &b);
+    assert_eq!(h.waiting().len(), 1);
+    assert_eq!(refused(&h, &old), Refusal::WrongAdmission);
+    // The host takes it back before the Keychain is written: what named that admission is void too.
+    let cancelled = adds(&h, &b, &DeviceKey::random());
+    revoke(&mut h);
+    assert!(h.waiting().is_empty());
+    admit(&mut h, &host, &n, &disk, &kc, &b);
+    kc.no_write.store(false, SeqCst);
+    // Another change releases the admission that waits.
+    admit(&mut h, &host, &n, &disk, &kc, &DeviceKey::random());
+    assert!(h.waiting().is_empty());
+    for s in [&old, &cancelled] {
+        assert_eq!(refused(&h, s), Refusal::WrongAdmission);
+    }
+    let now = adds(&h, &b, &DeviceKey::random());
+    assert!(h.accept(&host, now).is_ok());
+}
