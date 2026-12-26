@@ -275,15 +275,15 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
                     Err(_) => unread = true,
                 }
             }
-            let beads = host.beads(&id);
-            unread |= beads.is_err();
-            let thread = host.thread(&id).ok();
             // Both lists or neither: part of them would be a wrong count. A prompt above is the
             // swarm's alone, so a node that can't be read hides no question.
             let agents = agents.and_then(|mut all| {
                 all.extend(on_node.remove(&id).unwrap_or_else(|| Ok(Vec::new()))?);
                 Ok(all)
             });
+            let beads = host.beads(&id);
+            unread |= beads.is_err();
+            let thread = host.thread(&id).ok();
             ProjectLook {
                 id,
                 name,
@@ -2424,6 +2424,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         agents: RefCell<serde_json::Value>,
+        node_error: RefCell<Option<String>>,
         beads: RefCell<serde_json::Value>,
         /// The tasks as an agent has since changed them, which `beads` doesn't show yet.
         changed: RefCell<Option<serde_json::Value>>,
@@ -2438,7 +2439,6 @@ mod tests {
         fail_move: RefCell<bool>,
         move_error: RefCell<Option<String>>,
         agents_error: RefCell<Option<String>>,
-        node_error: RefCell<Option<String>>,
     }
 
     impl Fake {
