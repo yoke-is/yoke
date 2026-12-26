@@ -18,7 +18,7 @@ it, or until its agent marks it settled with `<!-- yoke:resolved msg-<id> -->`. 
 Questions answered in Yoke follow its normal resolution rules; an old marked
 report answered only elsewhere remains unconfirmed until its agent marks it, rather than silently hidden.
 
-The host reads its configured project's `kitchen status --full`, then uses
+The Owner reads its configured project's `kitchen status --full`, then uses
 that response's `--since` cursor on later polls. The swarm runtime returns the complete
 agent roster on incremental reads; the cursor filters only tickets and reports. No tickets are sent and no agents
 are started or stopped by capture. Every project is also read about every 30 seconds while
