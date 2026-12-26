@@ -212,6 +212,8 @@ interface Attachment {
   issuer?: string;
   /** The relay closed this socket: whatever its client sends from now on is ignored. */
   closed?: true;
+  /** On a socket the relay closed: it was let in until then. Only `countInUse` asks; it gives no access. */
+  wasIn?: true;
   /** This guest had HELD_MAX key asks, or HELD_MAX other frames, in the backlog: the seq of the one
    *  whose leaving puts them under the cap. While it is still there, another is refused without
    *  counting the backlog again. */
@@ -2878,13 +2880,13 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   async webSocketClose(ws: WebSocket, code: number): Promise<void> {
-    const { member, admitted, closed } = ws.deserializeAttachment() as Attachment;
+    const { member, admitted, closed, wasIn } = ws.deserializeAttachment() as Attachment;
     try {
       ws.close(code === 1005 ? 1000 : code, "bye");
     } catch {
       // Already closed.
     }
-    if (member || closed) this.countInUse(true, !!admitted);
+    if (member || closed) this.countInUse(true, !!(admitted || wasIn));
   }
 
   /** Counts a project's room as in use this hour, with how many people are connected: at the hour's
@@ -2913,7 +2915,8 @@ export class Room extends DurableObject<RoomEnv> {
 /** Closes a socket from the relay's side. Its identity goes with it, so a client that withholds its
  *  close reply can neither send nor receive in the meantime. */
 function shut(ws: WebSocket, code: number, reason: string) {
-  ws.serializeAttachment({ deadline: 0, closed: true } satisfies Attachment);
+  const { admitted, wasIn } = ws.deserializeAttachment() as Attachment;
+  ws.serializeAttachment({ deadline: 0, closed: true, ...((admitted || wasIn) && { wasIn: true }) } satisfies Attachment);
   ws.close(code, reason);
 }
 

@@ -308,6 +308,20 @@ describe("a project's room", () => {
     await vi.waitFor(() => expect(said.map((s) => [s.hour - said[0].hour, s.people])).toEqual([[0, 1], [1, 0]]));
   });
 
+  it("counts for the hour its only person is removed in", async () => {
+    vi.setSystemTime(Math.floor(vi.getRealSystemTime() / HOUR) * HOUR - 5 * 60_000);
+    const { room, member, rooms, stub } = await project();
+    const guest = await member("guest");
+    const said = await counting(stub);
+    const a = await socket(room, guest, undefined, false);
+    await vi.waitFor(() => expect(said).toHaveLength(1));
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    expect((await rooms("DELETE", `/members/${guest.user}`)).status).toBe(204);
+    await a.closed;
+    a.ws.close(1000);
+    await vi.waitFor(() => expect(said.map((s) => [s.hour - said[0].hour, s.people])).toEqual([[0, 1], [1, 0]]));
+  });
+
   it("counts someone let in while they wait, connected", async () => {
     vi.setSystemTime(vi.getRealSystemTime());
     const { room, host, member, rooms, stub } = await project();
