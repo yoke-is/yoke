@@ -86,5 +86,6 @@ it("offers no link when it can't tell which entries only the host sees", async (
   call.mockImplementation(async (cmd: string) => cmd === "audit_log" ? { ...fixture.log, host_only: null } : null);
   const el = auditForm(project, vi.fn());
   await vi.waitFor(() => expect(el.querySelectorAll(".audit-row")).toHaveLength(5));
+  expect(el.textContent).toContain("Yoke couldn't read this chat, so it can't make secret links to the log.");
   expect(el.querySelectorAll(".audit-share, .audit-link")).toHaveLength(0);
 });

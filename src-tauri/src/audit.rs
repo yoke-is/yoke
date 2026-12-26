@@ -450,7 +450,9 @@ fn about(e: &Entry) -> &str {
 }
 
 /// Whether a link to entry `entry` of `project`'s log, or to the log when None, with the words
-/// `text` would hold an entry only the host may see. The window leaves those out; this makes sure.
+/// `text` tells of a message only the host may see. The window leaves those entries out; this is a
+/// second look, which in a log finds the ones that name the message by its id. A line for one of
+/// Yoke's notes about it names none.
 pub(crate) fn shares_private(
     app_dir: &Path,
     project: &str,

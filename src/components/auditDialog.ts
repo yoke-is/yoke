@@ -20,7 +20,7 @@ import { showInChat } from "./chatView";
 import { icon } from "./icons";
 import { markdown } from "./markdownView";
 import { messagePill } from "./messageReference";
-import { secretLinkButton } from "./secretLinkButton";
+import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 /** Rows drawn at a time: a busy project's log runs to many thousands. */
@@ -83,6 +83,7 @@ export function auditForm(p: Project, close: () => void): HTMLElement {
     more();
     root.replaceChildren(
       ...(broken ? [h("p", { class: "error", role: "alert" }, broken)] : []),
+      ...(!now.shareable && canShareSecretItem(p.id) ? [h("p", { class: "help", role: "status" }, "Yoke couldn't read this chat, so it can't make secret links to the log. Close it and open it again to retry.")] : []),
       ...(rows.length
         ? [download(p, read, now), list, older]
         : [h("p", { class: "help" }, "Nothing has happened in this project yet.")]),
