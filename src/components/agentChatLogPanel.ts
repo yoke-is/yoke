@@ -11,7 +11,7 @@ import { isGuestIn, viewerIn } from "../role";
 import { hidePanels, onHide, putSettingsBehind, settingsInFront } from "../settingsFront";
 import { waitingAsks } from "../thread";
 import { chatTaskRequest } from "./chatTaskPanel";
-import { agentLogWorld, agentMessage } from "./chatView";
+import { agentLogWorld, agentMessage, focusKept } from "./chatView";
 import { rereadPrPills } from "./prPill";
 import { sidePanel } from "./sidePanel";
 
@@ -87,9 +87,16 @@ function log(id: string): Log {
   if (!l) {
     const made: Log = { panel: null, list: h("div", { class: "agent-chat-log" }), rows: new Map(), world: "", win: listWindow(LOG_PAGE), place: null };
     made.list.addEventListener("scroll", () => notePlace(made));
+    // A row draws its body by itself when it opens, after the panel's last draw.
+    made.list.addEventListener("focusin", () => keepLineFocus(made.list));
     logs.set(id, (l = made));
   }
   return l;
+}
+
+/** Keep focus on a control in a question or an opened row, which each redraw makes anew. */
+function keepLineFocus(list: HTMLElement): void {
+  for (const line of list.querySelectorAll<HTMLElement>(".agent-needs-you, [open] > .agent-chat-body")) focusKept(line, `log:${line.closest<HTMLElement>("[data-msg]")!.dataset.msg}`);
 }
 
 const below = (line: Element, list: Element) => line.getBoundingClientRect().top - list.getBoundingClientRect().top;
@@ -136,6 +143,7 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
     ? [...drawn.map((e) => agentMessage(p, e, waiting.has(e.id), l.rows, fresh)), ...(hidden > 0 ? [l.earlier] : [])]
     : [h("p", { class: "note" }, "No messages between agents yet.")]));
   rereadPrPills(l.list);
+  keepLineFocus(l.list);
   // Re-inserting the list resets its scroll; put it back once it is on screen again.
   queueMicrotask(() => {
     const find = (id: string) => l.list.querySelector(`:scope > [data-msg="${CSS.escape(id)}"]`);

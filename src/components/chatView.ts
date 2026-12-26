@@ -728,7 +728,22 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   const shown = new Map(agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p))).map((e) => [e.id, e]));
   const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id)).map((e) => shown.get(e.id) ?? e);
   done();
-  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
+  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: focusKept(agentMessage(p, e, true), `chat:${e.id}`) }))).map((r) => r.node);
+}
+
+/** Mark the controls in `el`, an agent line drawn anew on each redraw, so the one with focus keeps it.
+ *  `place` is unique on the page: the chat and the agent log can show the same line. */
+export function focusKept(el: HTMLElement, place: string): HTMLElement {
+  const seen = new Map<string, number>();
+  for (const c of el.querySelectorAll<HTMLElement>("button, a[href]")) {
+    if (c.dataset.focusKey) continue;
+    // A task pill's label says the task's state too, which can change while it has focus.
+    const name = c.closest<HTMLElement>("[data-bead-id]")?.dataset.beadId ?? c.getAttribute("aria-label") ?? c.textContent ?? "";
+    const n = seen.get(name) ?? 0;
+    seen.set(name, n + 1);
+    focusKeyed(c, `line:${place}:${name}:${n}`);
+  }
+  return el;
 }
 
 /** Whether Yoke is in front with `p`'s chat on screen. */

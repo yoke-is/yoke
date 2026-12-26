@@ -1,0 +1,57 @@
+// Headless check: a redraw leaves keyboard focus on the task pill that had it in an agent's question
+// that waits for you, in the chat and in the agent log, which can both show the question. A pill in an
+// opened line of the log keeps it too. In Chromium and WebKit.
+//   python3 scripts/check-ui.py -- node dev/questionPillFocus.check.mjs
+import assert from 'node:assert/strict';
+import { chromium, webkit } from 'playwright-core';
+
+const ID = '01SEEDLOCAL';
+const now = Date.now() - 3_600_000;
+const line = (id, text) => ({ type: 'agent_chat', id, at: now, from: { name: 'app', project: ID }, to: { name: 'AP', project: ID }, text, activity: 'report' });
+
+async function run(type) {
+  const browser = await type.launch({ headless: true });
+  try {
+    const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 } })).newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.evaluate(async (id) => { const app = await import('/src/app.ts'); app.select(id); await app.setView('chat'); }, ID);
+    const bead = await (await page.waitForFunction(async (id) => [...(await import('/src/chat.ts')).chat.beadIds.get(id) ?? []][0], ID)).jsonValue();
+    const text = `Should ${bead} go first, or should ${bead} wait?`;
+    await page.evaluate(async ([id, events]) => {
+      const { call } = await import('/src/app.ts');
+      for (const event of events) await call('chat_record', { id, event });
+    }, [ID, [line('ask', `<!-- yoke:needs-answer -->\n${text}`), line('said', text)]]);
+    const lost = [];
+    const each = async (place) => {
+      const pills = `${place} [data-bead-id="${bead}"] .pill-open`;
+      await page.locator(pills).nth(1).waitFor();
+      for (const i of [0, 1]) {
+        const was = await page.evaluateHandle(([sel, i]) => { const el = document.querySelectorAll(sel)[i]; el.focus(); return el; }, [pills, i]);
+        await page.evaluate(async () => (await import('/src/app.ts')).render());
+        await page.waitForFunction((el) => !el.isConnected, was);
+        if (!await page.locator(pills).nth(i).evaluate((el) => document.activeElement === el)) lost.push(`${place}, pill ${i + 1}: focus is on ${await page.evaluate(() => document.activeElement.tagName)}`);
+      }
+    };
+    const thread = '.thread [data-msg="ask"]';
+    await each(thread);
+    await page.evaluate(async (id) => {
+      const [app, log] = await Promise.all([import('/src/app.ts'), import('/src/components/agentChatLogPanel.ts')]);
+      log.openAgentChatLog(id);
+      app.render();
+    }, ID);
+    await each(thread);
+    await each('.agent-chat-log [data-msg="ask"]');
+    await page.locator('.agent-chat-log details[data-msg="said"]').evaluate((el) => { el.open = true; });
+    await each('.agent-chat-log [data-msg="said"] .agent-chat-body');
+    assert.deepEqual(lost, [], `${type.name()}: task pills that lose focus on a redraw`);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+}
+
+await Promise.all([run(chromium), run(webkit)]);
+console.log('ok: a redraw leaves focus on a task pill in a waiting question, in the chat and the agent log, and in an opened log line');
