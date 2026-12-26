@@ -990,7 +990,7 @@ impl GuestRoom {
         if clean.is_empty() {
             return Err("Pick a name the owner will see.".into());
         }
-        let (member, name) = relay.redeem(&i, &clean, &token()?)?;
+        let (member, name) = relay.redeem(&i, &clean, &token(&i.relay)?)?;
         let key_ask = i
             .key
             .is_none()
@@ -3140,7 +3140,7 @@ pub fn follow(
         return None;
     }
     // A sign-in that can't be read now is tried again, like a relay that can't be reached.
-    let member = match token() {
+    let member = match token(&invite.relay) {
         Ok(t) => redeem.redeem(&invite, &name, &t),
         Err(e) => {
             eprintln!("yoke: following the host's move, to try again: not signed in: {e}");
@@ -3244,7 +3244,7 @@ fn session(
     changed: &dyn Fn(),
 ) -> bool {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
-    let token = match token() {
+    let token = match token(&crate::relay::socket_server(url)) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("yoke: joined room: not signed in: {e}");
@@ -4578,7 +4578,7 @@ pub(crate) mod tests {
     /// A token source that hands out `guest-1`, `guest-2`, ... one per call.
     fn tokens() -> crate::relay::Token {
         let n = std::sync::atomic::AtomicUsize::new(0);
-        Arc::new(move || Ok(format!("guest-{}", n.fetch_add(1, Ordering::SeqCst) + 1)))
+        Arc::new(move |_| Ok(format!("guest-{}", n.fetch_add(1, Ordering::SeqCst) + 1)))
     }
 
     /// The relay's `hello` to the host's app, naming the room's newest seq.
@@ -7049,7 +7049,7 @@ pub(crate) mod tests {
         use crate::relay::{self, Api, Token};
         let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
         let base = var("YOKE_TEST_RELAY");
-        let fixed = |t: String| -> Token { Arc::new(move || Ok(t.clone())) };
+        let fixed = |t: String| -> Token { Arc::new(move |_| Ok(t.clone())) };
         let (host_token, guest_token) = (
             fixed(var("YOKE_TEST_HOST_TOKEN")),
             fixed(var("YOKE_TEST_GUEST_TOKEN")),
@@ -7101,7 +7101,7 @@ pub(crate) mod tests {
             });
             (t, tx)
         };
-        let guest_bearer = guest_token().unwrap();
+        let guest_bearer = guest_token("").unwrap();
         // The guest joins and types before anyone is connected.
         let mut g = join_first(
             &d.path().join("guest"),
@@ -7252,7 +7252,7 @@ pub(crate) mod tests {
         use crate::room::Members;
         let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
         let base = var("YOKE_TEST_RELAY");
-        let fixed = |t: String| -> Token { Arc::new(move || Ok(t.clone())) };
+        let fixed = |t: String| -> Token { Arc::new(move |_| Ok(t.clone())) };
         let (host_token, guest_token) = (
             fixed(var("YOKE_TEST_HOST_TOKEN")),
             fixed(var("YOKE_TEST_GUEST_TOKEN")),
@@ -7894,7 +7894,7 @@ pub(crate) mod tests {
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(serde_json::json!({ "sub": user }).to_string());
         let token = format!("eyJhbGciOiJSUzI1NiJ9.{payload}.sig");
-        Arc::new(move || Ok(token.clone()))
+        Arc::new(move |_| Ok(token.clone()))
     }
 
     /// One socket that the relay closes with `code` and `reason`, for a guest signed in as `user`.
@@ -8234,7 +8234,7 @@ pub(crate) mod tests {
         assert!(!g.names_joined(&serde_json::json!({ "id": "01JF0000000000000000000000" })));
         // Leaving one leaves the other as guarded as it was.
         for (left, stays) in [(ROOM, Some(SECOND)), (SECOND, None)] {
-            g.leave_with(left, Arc::new(|| Err("signed out".into())))
+            g.leave_with(left, Arc::new(|_| Err("signed out".into())))
                 .unwrap();
             assert!(g.hosts(left));
             assert_eq!(g.hosts(""), stays.is_none());
@@ -8249,7 +8249,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let g = in_two(d.path());
         g.send(SECOND, "still here", None, None, None).unwrap();
-        let out = || -> crate::relay::Token { Arc::new(|| Err("signed out".into())) };
+        let out = || -> crate::relay::Token { Arc::new(|_| Err("signed out".into())) };
         g.leave_with(ROOM, out()).unwrap();
         assert_eq!(rooms_of(&g), [SECOND]);
         assert_eq!(outbox(&g, SECOND), ["still here"]);
@@ -8348,7 +8348,7 @@ pub(crate) mod tests {
         assert_eq!(rooms_of(&g), [ROOM, SECOND]);
         let first = g.dir.join(FILE);
         let saved = std::fs::read(&first).unwrap();
-        g.leave_with(ROOM, Arc::new(|| Err("signed out".into())))
+        g.leave_with(ROOM, Arc::new(|_| Err("signed out".into())))
             .unwrap();
         assert_eq!(rooms_of(&g), [SECOND]);
         // As a Resume that read the file just before the leave removed it.
@@ -8399,7 +8399,7 @@ pub(crate) mod tests {
             g.with(id, |r| r.j.relay = base).unwrap();
             told.push((id, t));
         }
-        g.profile_changed_with(Arc::new(|| Ok("guest-tok".into())));
+        g.profile_changed_with(Arc::new(|_| Ok("guest-tok".into())));
         for (id, t) in told {
             let req = t.join().unwrap();
             let want = format!("POST /api/rooms/{id}/profile-changed ");
@@ -8461,7 +8461,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unverified_token_user_reads_a_session_tokens_sub_and_nothing_else() {
-        let t = token_for("user_2abc")().unwrap();
+        let t = token_for("user_2abc")("").unwrap();
         assert_eq!(unverified_token_user(&t).as_deref(), Some("user_2abc"));
         assert_eq!(unverified_token_user("guest-1"), None);
         assert_eq!(unverified_token_user("a.!!!.c"), None);
@@ -8487,7 +8487,7 @@ pub(crate) mod tests {
         }
         let asked = Arc::new(AtomicBool::new(false));
         let a = Arc::clone(&asked);
-        let token: crate::relay::Token = Arc::new(move || {
+        let token: crate::relay::Token = Arc::new(move |_| {
             a.store(true, Ordering::SeqCst);
             Ok("secret".into())
         });
@@ -8621,7 +8621,7 @@ pub(crate) mod tests {
             });
             // `pair` used guest-1 to redeem; each connection gets a fresh token.
             let t = tokens();
-            let _ = t();
+            let _ = t("");
             run(&room, &t, &url, &stop, &|| {});
             relay.join().unwrap()
         });
@@ -8648,7 +8648,7 @@ pub(crate) mod tests {
                 stop.store(true, Ordering::Relaxed);
             });
             let t = tokens();
-            let _ = t();
+            let _ = t("");
             run(&room, &t, &url, &stop, &|| {});
             relay.join().unwrap()
         });
@@ -8673,7 +8673,7 @@ pub(crate) mod tests {
                 stop.store(true, Ordering::Relaxed);
             });
             let t = tokens();
-            let _ = t();
+            let _ = t("");
             run(&room, &t, &url, &stop, &|| {});
             relay.join().unwrap()
         });
@@ -8685,7 +8685,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_full_room_quota_is_explained_in_the_relays_words() {
-        let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
+        let tok: crate::relay::Token = Arc::new(|_| Ok("host-tok".into()));
         let (base, t) = http_once(
             403,
             r#"{"error":"room_quota","message":"You've reached 50 shared projects. Stop sharing one you no longer use to share another."}"#,
@@ -8706,7 +8706,7 @@ pub(crate) mod tests {
     #[test]
     fn a_room_that_cant_be_listed_or_deleted_says_what_kind_of_failure_it_was() {
         const ID: &str = "0123456789abcdef0123456789abcdef";
-        let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
+        let tok: crate::relay::Token = Arc::new(|_| Ok("host-tok".into()));
         for (code, body, kind) in [
             (401, "{}", "refused"),
             (403, r#"{"error":"host_only"}"#, "refused"),
@@ -8751,7 +8751,7 @@ pub(crate) mod tests {
                 "Yoke couldn't use your saved sign-in. Try again; if it keeps failing, use Report a problem.",
             ),
         ] {
-            let tok: crate::relay::Token = Arc::new(move || Err(why.into()));
+            let tok: crate::relay::Token = Arc::new(move |_| Err(why.into()));
             for e in [
                 crate::relay::delete_room(nowhere, &tok, ID).unwrap_err(),
                 crate::relay::owned_rooms(nowhere, &tok).unwrap_err(),
@@ -8765,7 +8765,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_host_lists_and_deletes_its_rooms() {
-        let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
+        let tok: crate::relay::Token = Arc::new(|_| Ok("host-tok".into()));
         let (base, t) = http_once(
             200,
             r#"{"rooms":[{"room":"0123456789abcdef0123456789abcdef","org":"org_1","kind":"project","created":5}],"quota":50}"#,
@@ -8949,7 +8949,7 @@ pub(crate) mod tests {
     #[test]
     fn leaving_tells_the_room_as_the_signed_in_guest() {
         let (base, t) = http_once(204, "");
-        let tok: crate::relay::Token = Arc::new(|| Ok("guest-tok".into()));
+        let tok: crate::relay::Token = Arc::new(|_| Ok("guest-tok".into()));
         let got = crate::relay::leave_room(&base, &tok, ROOM);
         let req = t.join().unwrap();
         assert_eq!(got, Ok(()));
@@ -8968,7 +8968,7 @@ pub(crate) mod tests {
         room.j.relay = base;
         let g = Guest::new(d.path().join("guest"));
         g.put(room);
-        g.profile_changed_with(Arc::new(|| Ok("guest-tok".into())));
+        g.profile_changed_with(Arc::new(|_| Ok("guest-tok".into())));
         let req = t.join().unwrap();
         assert!(
             req.starts_with(&format!("POST /api/rooms/{ROOM}/profile-changed ")),
@@ -8987,7 +8987,7 @@ pub(crate) mod tests {
         let g = Guest::new(d.path().join("guest"));
         g.put(room);
         g.halted.store(true, Ordering::SeqCst);
-        g.profile_changed_with(Arc::new(|| Ok("guest-tok".into())));
+        g.profile_changed_with(Arc::new(|_| Ok("guest-tok".into())));
         let asked = listener.accept();
         assert!(
             matches!(&asked, Err(e) if e.kind() == io::ErrorKind::WouldBlock),
@@ -9001,7 +9001,7 @@ pub(crate) mod tests {
             201,
             r#"{"room":"0123456789abcdef0123456789abcdef","org":"org_1"}"#,
         );
-        let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
+        let tok: crate::relay::Token = Arc::new(|_| Ok("host-tok".into()));
         let got = crate::relay::create(&base, &tok, "org_1");
         let req = t.join().unwrap();
         assert_eq!(got, Ok("0123456789abcdef0123456789abcdef".into()));
@@ -9024,7 +9024,7 @@ pub(crate) mod tests {
         let g = Guest::new(d.path().join("guest"));
         assert_eq!(g.mode(), Mode::Guest);
         g.put(room);
-        g.leave_with(ROOM, Arc::new(|| Ok("guest-tok".into())))
+        g.leave_with(ROOM, Arc::new(|_| Ok("guest-tok".into())))
             .unwrap();
         // A folder that never hosted goes back to choosing.
         assert_eq!(g.mode(), Mode::Fresh);
@@ -9098,7 +9098,7 @@ pub(crate) mod tests {
         let g = Guest::new(dir);
         assert_eq!(g.mode(), Mode::Host);
         g.put(room);
-        g.leave_with(ROOM, Arc::new(|| Ok("guest-tok".into())))
+        g.leave_with(ROOM, Arc::new(|_| Ok("guest-tok".into())))
             .unwrap();
         t.join().unwrap();
         assert_eq!(g.mode(), Mode::Host);
@@ -9417,7 +9417,7 @@ pub(crate) mod tests {
         again.connect_saved();
         assert_eq!(again.mode(), Mode::Host, "the next launch");
         assert_eq!(again.view("").unwrap().room, ROOM, "the room opens again");
-        g.leave_with(ROOM, Arc::new(|| Err("signed out".into())))
+        g.leave_with(ROOM, Arc::new(|_| Err("signed out".into())))
             .unwrap();
         assert_eq!(g.mode(), Mode::Host, "leaving");
         assert!(g.view("").is_none() && !dir.join(FILE).exists());
@@ -9452,7 +9452,7 @@ pub(crate) mod tests {
                 "{state}: room"
             );
             if joined {
-                g.leave_with(ROOM, Arc::new(|| Err("signed out".into())))
+                g.leave_with(ROOM, Arc::new(|_| Err("signed out".into())))
                     .unwrap();
             }
             let left = if hosting { Mode::Host } else { Mode::Fresh };
@@ -9509,7 +9509,7 @@ pub(crate) mod tests {
         // A page or message with no project could be the joined one's.
         let hosts = |g: &Guest| ["01JF0000000000000000000000", ROOM, ""].map(|id| g.hosts(id));
         assert_eq!(hosts(&g), [true, false, false]);
-        g.leave_with(ROOM, Arc::new(|| Err("signed out".into())))
+        g.leave_with(ROOM, Arc::new(|_| Err("signed out".into())))
             .unwrap();
         assert_eq!(g.mode_in(ROOM), Mode::Host, "left: no project is theirs");
         assert_eq!(hosts(&g), [true; 3]);
@@ -13943,6 +13943,53 @@ pub(crate) mod tests {
             .unwrap();
         assert!(h.approve("m1", &id, &sous).1.is_err());
         assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_message_held_in_a_private_channel_is_refused_once_it_was_opened_and_is_for_others() {
+        let why = "That channel is gone. Choose another one.";
+        // The Owner presses Approve, or the project starts letting everyone's messages through.
+        for by_hand in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &["m1"]);
+            let host_dir = d.path().join("host");
+            let (mut seq, mut sent) = (0, 0);
+            for f in delivered_to(h.broadcast(&[]), "m1", &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+            g.queue_for("just us", None, None, None, Some(&plans))
+                .unwrap();
+            let (id, f) = g.unacked().remove(0);
+            let sous = FakeSous::default();
+            h.room.auto_approve = false;
+            h.on_frame(relayed(vec![f], "m1", &mut sent).remove(0), &sous, &sam());
+            assert!(h.room.held[0].in_private);
+
+            for people in [None, Some(vec!["m2".into()])] {
+                crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+            }
+            let out = if by_hand {
+                let (out, result) = h.approve("m1", &id, &sous);
+                let told = result.unwrap_err();
+                assert!(told.contains(why), "the Owner is told why: {told}");
+                out
+            } else {
+                h.room.auto_approve = true;
+                h.release_passing(&sous)
+            };
+            assert!(sous.sent.borrow().is_empty(), "no agent got it");
+            let placed = crate::channels::view(&host_dir, "P").unwrap().placed;
+            assert!(placed.is_empty(), "it is in no channel: {placed:?}");
+            assert!(h.room.held.is_empty(), "nothing goes later");
+            for f in delivered_to(out, "m1", &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+            let ack = &g.j.outbox.last().unwrap().ack;
+            assert!(
+                matches!(ack, Some(Ack::Failed { error } | Ack::Refused { error }) if error == why),
+                "its writer hears why: {ack:?}"
+            );
+        }
     }
 
     #[test]

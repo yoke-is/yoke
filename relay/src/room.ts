@@ -567,6 +567,13 @@ export class Room extends DurableObject<RoomEnv> {
     return asks === true && !person.name && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length;
   }
 
+  /** Drops what `person` saved of someone who is refused and never came in: account deletion visits only
+   *  the rooms a person joined, so nothing would delete it later. The creator and members keep theirs. */
+  private forgetUnjoined(user: string) {
+    if (!this.exists() || user === this.meta("owner")) return;
+    this.sql.exec("DELETE FROM people WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM members WHERE id = ?1)", user);
+  }
+
   /** Deploy membership is project-scoped even for legacy organization rooms. */
   async canViewDeploy(owner: string, user: string): Promise<boolean> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
@@ -730,6 +737,7 @@ export class Room extends DurableObject<RoomEnv> {
       const name = (await profile(this.env, caller.user, caller.person.issuer))?.name ?? "";
       return { ...caller, person: { ...caller.person, name } };
     } catch (e) {
+      this.forgetUnjoined(caller.user);
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
     }
@@ -1099,7 +1107,10 @@ export class Room extends DurableObject<RoomEnv> {
       const open = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM join_requests WHERE status = 'open'").one().n;
       if (open >= JOIN_REQUESTS_MAX) return error("requests_full", 429);
     }
-    if (this.nameNeeded(user, person, sent?.body?.asks_name)) return error("name_needed", 409);
+    if (this.nameNeeded(user, person, sent?.body?.asks_name)) {
+      this.forgetUnjoined(user);
+      return error("name_needed", 409);
+    }
     // Asking again keeps the request's status and age, so it can't climb back up a dismissed list.
     this.sql.exec(
       `INSERT INTO join_requests (id, name, email, photo, share, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -2246,7 +2257,10 @@ export class Room extends DurableObject<RoomEnv> {
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
     // Before the invite is spent, so it still works once they have one.
-    if (this.nameNeeded(member, caller.person, body.asks_name)) return error("name_needed", 409);
+    if (this.nameNeeded(member, caller.person, body.asks_name)) {
+      this.forgetUnjoined(member);
+      return error("name_needed", 409);
+    }
     // Checked again: another redeem or a revoke may have landed while Clerk was being asked.
     // A reusable link stays valid until it runs out or the host revokes it; a single-use invite is spent here.
     const won = reusable

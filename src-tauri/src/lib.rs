@@ -6,6 +6,7 @@ pub mod accountable;
 pub mod accounts;
 mod activity;
 pub mod adapters;
+mod addressed;
 pub mod agent_autonomy;
 pub mod agent_models;
 pub mod agent_sessions;
@@ -1136,10 +1137,11 @@ impl From<auth::AuthError> for UiError {
                 message: SIGN_IN_UNAVAILABLE.into(),
             };
         }
-        // An account action's own words are written to be shown; the UI shows nothing else verbatim.
+        // An account action's own words are written to be shown, as is a refusal naming the
+        // server a sign-in isn't for; the UI shows nothing else verbatim.
         let kind = match e {
             auth::AuthError::Cancelled => "cancelled",
-            auth::AuthError::Account(_) => "account",
+            auth::AuthError::Account(_) | auth::AuthError::NotCovered(_) => "account",
             _ => "auth",
         };
         UiError {
@@ -1265,7 +1267,8 @@ async fn auth_delete_account(
         r.signing_out(|| {
             auth::delete_account(
                 &expected_user,
-                |token| yoke_account::delete(&relay::base(), token, &erases),
+                &relay::base(),
+                |server, token| yoke_account::delete(server, token, &erases),
                 |user| memory_store::clear_deleted(&store, user),
             )
         })
@@ -1277,8 +1280,9 @@ async fn auth_delete_account(
 #[tauri::command]
 async fn auth_projects(expected_user: String) -> R<serde_json::Value> {
     on_auth(move || {
-        let token = auth::token_of(&expected_user)?;
-        yoke_account::projects(&relay::base(), &token).map_err(auth::AuthError::Account)
+        let base = relay::base();
+        let token = auth::token_of(&expected_user, &base)?;
+        yoke_account::projects(&base, &token).map_err(auth::AuthError::Account)
     })
     .await
 }
@@ -1288,15 +1292,21 @@ async fn auth_projects(expected_user: String) -> R<serde_json::Value> {
 /// switch to another account and back during a read never shows one account's to the other.
 #[tauri::command]
 async fn support_dm_list(expected_user: String, after: u64) -> R<serde_json::Value> {
-    on_auth(move || support_dm::list_as(support_dm::SITE, auth::token_of(&expected_user), after))
-        .await
+    on_auth(move || {
+        support_dm::list_as(
+            support_dm::SITE,
+            auth::token_of(&expected_user, support_dm::SITE),
+            after,
+        )
+    })
+    .await
 }
 
 /// Who is in Yoke's customer success group, by handle and name.
 #[tauri::command]
 async fn support_dm_team(expected_user: String) -> R<serde_json::Value> {
     on_auth(move || {
-        let token = auth::token_of(&expected_user)?;
+        let token = auth::token_of(&expected_user, support_dm::SITE)?;
         support_dm::team(support_dm::SITE, &token).map_err(auth::AuthError::Account)
     })
     .await
@@ -1312,7 +1322,7 @@ async fn support_dm_send(
     message: String,
 ) -> R<serde_json::Value> {
     on_auth(move || {
-        let token = auth::token_of(&expected_user)?;
+        let token = auth::token_of(&expected_user, support_dm::SITE)?;
         match (conversation, to) {
             (Some(id), _) => support_dm::reply(support_dm::SITE, &token, id, &message),
             (None, Some(to)) => support_dm::write(support_dm::SITE, &token, &to, &message),
@@ -1332,7 +1342,7 @@ async fn support_dm_block(
     on: bool,
 ) -> R<serde_json::Value> {
     on_auth(move || {
-        let token = auth::token_of(&expected_user)?;
+        let token = auth::token_of(&expected_user, support_dm::SITE)?;
         support_dm::block(support_dm::SITE, &token, conversation, on)
             .map_err(auth::AuthError::Account)
     })
@@ -1348,8 +1358,9 @@ async fn auth_project_read(
     since: u64,
 ) -> R<serde_json::Value> {
     on_auth(move || {
-        let token = auth::token_of(&expected_user)?;
-        yoke_account::project_part(&relay::base(), &token, &project, &part, since)
+        let base = relay::base();
+        let token = auth::token_of(&expected_user, &base)?;
+        yoke_account::project_part(&base, &token, &project, &part, since)
             .map_err(auth::AuthError::Account)
     })
     .await
@@ -1376,8 +1387,8 @@ async fn auth_save_export(b: State<'_, Bridge>, name: String, text: String) -> R
 async fn auth_photo(expected_user: String) -> R<Option<String>> {
     on_auth(move || {
         let unread = || "Your photo couldn't be loaded.".to_string();
-        let person = auth::read_profile(&expected_user, |token| {
-            yoke_account::profile(&relay::base(), token).map_err(|_| unread())
+        let person = auth::read_profile(&expected_user, &relay::base(), |server, token| {
+            yoke_account::profile(server, token).map_err(|_| unread())
         })?;
         let Some(photo) = person.photo else {
             return Ok(None);
@@ -1391,9 +1402,14 @@ async fn auth_photo(expected_user: String) -> R<Option<String>> {
 /// The signed-in person's access token for support on yoke.is: None when no one is signed in, an
 /// error in fixed words when the sign-in couldn't be checked.
 fn support_token() -> Result<Option<String>, String> {
-    match auth::access_token() {
+    support_answer(auth::access_token_for(support_api::SITE))
+}
+
+fn support_answer(token: Result<String, auth::AuthError>) -> Result<Option<String>, String> {
+    match token {
         Ok(t) => Ok(Some(t)),
         Err(auth::AuthError::SignedOut | auth::AuthError::NotConfigured(_)) => Ok(None),
+        Err(e @ auth::AuthError::NotCovered(_)) => Err(e.to_string()),
         Err(e) => {
             eprintln!("yoke: support couldn't check the saved sign-in: {e}");
             Err(SIGN_IN_UNCHECKED.into())
@@ -1463,8 +1479,8 @@ async fn support_team() -> R<Vec<support_api::Member>> {
 async fn auth_set_name(g: GuestState<'_>, expected_user: String, name: String) -> R<auth::Person> {
     let g = g.inner().clone();
     on_auth(move || {
-        let person = auth::edit_profile(&expected_user, |token| {
-            yoke_account::set_name(&relay::base(), token, &name)
+        let person = auth::edit_profile(&expected_user, &relay::base(), |server, token| {
+            yoke_account::set_name(server, token, &name)
         })?;
         // The room they joined hears of it now, not when it next asks Clerk.
         g.profile_changed();
@@ -1482,8 +1498,8 @@ async fn auth_set_photo(g: GuestState<'_>, expected_user: String, jpeg: String) 
         // Unreadable base64 reads as no picture, which is refused like any other non-JPEG.
         let jpeg = base64::engine::general_purpose::STANDARD.decode(jpeg);
         let jpeg = jpeg.unwrap_or_default();
-        let person = auth::edit_profile(&expected_user, |token| {
-            yoke_account::set_photo(&relay::base(), token, &jpeg)
+        let person = auth::edit_profile(&expected_user, &relay::base(), |server, token| {
+            yoke_account::set_photo(server, token, &jpeg)
         })?;
         g.profile_changed();
         Ok(person)
@@ -1495,8 +1511,8 @@ async fn auth_set_photo(g: GuestState<'_>, expected_user: String, jpeg: String) 
 async fn auth_remove_photo(g: GuestState<'_>, expected_user: String) -> R<auth::Person> {
     let g = g.inner().clone();
     on_auth(move || {
-        let person = auth::edit_profile(&expected_user, |token| {
-            yoke_account::remove_photo(&relay::base(), token)
+        let person = auth::edit_profile(&expected_user, &relay::base(), |server, token| {
+            yoke_account::remove_photo(server, token)
         })?;
         g.profile_changed();
         Ok(person)
@@ -2413,7 +2429,7 @@ fn deploy_preview(
     };
     let project = preview_project(b.store(), id)?.id;
     // Whose deploy this is, before any wait in which someone else can sign in.
-    let settled = account.settle().map_err(site_deploy::no_token);
+    let settled = account.settle(relay).map_err(site_deploy::no_token);
     let by = account.by();
     // Behind any change already under way, so only a later one counts as made after this deploy.
     let pressed = {
@@ -2661,7 +2677,7 @@ fn roll_back_preview(
         return Err(err);
     }
     // Whose roll back this is, before any wait in which someone else can sign in.
-    let settled = account.settle();
+    let settled = account.settle(relay);
     let by = account.by();
     let _changes = preview_cleanup::changing();
     let project = preview_project(b.store(), id)?;
@@ -4569,7 +4585,7 @@ async fn log_link_make(
     let links = Arc::clone(links.inner());
     let unstopped = stop.unstopped_since();
     // one-shot: the upload the person pressed
-    tauri::async_runtime::spawn_blocking(move || links.make(auth::access_token, unstopped))
+    tauri::async_runtime::spawn_blocking(move || links.make(auth::access_token_for, unstopped))
         .await
         .unwrap_or_else(|_| Err("Couldn't make the link. Try again.".into()))
         .map_err(|message| UiError {
@@ -7604,7 +7620,7 @@ async fn room_link_lasts(
     on_rooms(r, move |r| r.link_lasts(&id, &link, lasts)).await
 }
 
-/// The project room's secret links, for the role cards, and its invite history: every invite
+/// The project room's live secret links, to copy, and its invite history: every invite
 /// made, newest first, with who made it, its role, expiry, whether it was used or revoked, and
 /// who joined through it. One read of the relay's invites, so the two agree. Each link names
 /// the project `name` for the join page.
@@ -8776,12 +8792,14 @@ fn node_pairing_held() -> Result<std::sync::MutexGuard<'static, ()>, BridgeError
 }
 
 /// Why a node command has no sign-in to use. One that couldn't be checked (offline, or the
-/// Keychain refused) isn't signed out: signing in again wouldn't help.
+/// Keychain refused) isn't signed out: signing in again wouldn't help. One that isn't for the
+/// server says so.
 fn node_sign_in(e: auth::AuthError) -> BridgeError {
     match e {
         auth::AuthError::SignedOut | auth::AuthError::NotConfigured(_) => {
             BridgeError::Invalid(node_server::SIGN_IN_FIRST.into())
         }
+        auth::AuthError::NotCovered(_) => BridgeError::Invalid(e.to_string()),
         _ => BridgeError::Refused(format!("{SIGN_IN_UNCHECKED} Try again.")),
     }
 }
@@ -8806,7 +8824,7 @@ async fn node_pair(b: State<'_, Bridge>) -> R<String> {
             .and_then(|p| p.ok_or(auth::AuthError::SignedOut))
             .map_err(node_sign_in)?;
         let (base, home) = (relay::base(), store::home());
-        let node = with_node_sign_in(auth::access_token(), |token| {
+        let node = with_node_sign_in(auth::access_token_for(&base), |token| {
             let ends = node_server::Live {
                 base: &base,
                 token,
@@ -8837,7 +8855,6 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
         let person = auth::person()
             .and_then(|p| p.ok_or(auth::AuthError::SignedOut))
             .map_err(node_sign_in)?;
-        let token = auth::access_token().map_err(node_sign_in)?;
         let home = store::home();
         // The node's own pairing, which it read with its signature check: server.json alone
         // could name another of the person's Macs, and Unpair would revoke that one.
@@ -8851,6 +8868,7 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
             )
             .into());
         }
+        let token = auth::access_token_for(&server).map_err(node_sign_in)?;
         node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Refused)?;
         if let Err(e) = node_server::record(b.store().dir(), "unpaired", &person.user_id, &node) {
             applog::write(&format!("unpairing not noted in node-pairing.jsonl: {e}"));
@@ -8871,9 +8889,10 @@ fn node_paired() -> Option<bool> {
 #[tauri::command]
 async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
     blocking(&b, move |_| {
-        let macs = with_node_sign_in(auth::access_token(), |token| {
+        let base = relay::base();
+        let macs = with_node_sign_in(auth::access_token_for(&base), |token| {
             let this = node_local::this_node(&yoked::contract::dir(&store::home()));
-            node_server::macs(&relay::base(), token, this.as_deref())
+            node_server::macs(&base, token, this.as_deref())
         })?;
         Ok(macs)
     })
@@ -11064,6 +11083,40 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_sign_in_refused_for_its_server_reaches_the_window_in_its_own_words() {
+        let e = super::UiError::from(super::auth::AuthError::NotCovered(
+            "https://my.server".into(),
+        ));
+        assert_eq!(e.kind, "account");
+        assert!(
+            e.message.contains("isn't for https://my.server"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn support_names_a_server_the_sign_in_is_not_for_and_has_no_one_when_signed_out() {
+        use super::{auth::AuthError, support_answer};
+        let refused = AuthError::NotCovered("https://yoke.is".into());
+        assert_eq!(
+            support_answer(Err(refused.clone())),
+            Err(refused.to_string())
+        );
+        assert_eq!(support_answer(Err(AuthError::SignedOut)), Ok(None));
+    }
+
+    #[test]
+    fn a_node_action_refused_for_its_server_names_it() {
+        use super::{auth::AuthError, node_sign_in, BridgeError};
+        let named = node_sign_in(AuthError::NotCovered("https://my.server".into()));
+        assert!(
+            matches!(&named, BridgeError::Invalid(m) if m.contains("https://my.server")),
+            "{named:?}"
+        );
+    }
+
+    #[test]
     fn the_stream_stop_retry_backs_off_and_starts_over_for_new_work() {
         let waits: Vec<u64> =
             std::iter::successors(Some(30), |w| Some(super::next_stream_retry(*w, false)))
@@ -11102,7 +11155,7 @@ mod tests {
         let asked = std::sync::Arc::new(AtomicUsize::new(0));
         let token: crate::relay::Token = {
             let asked = std::sync::Arc::clone(&asked);
-            std::sync::Arc::new(move || {
+            std::sync::Arc::new(move |_| {
                 asked.fetch_add(1, Ordering::SeqCst);
                 Ok("tok".into())
             })
@@ -12516,7 +12569,9 @@ mod tests {
         ),
         before_upload: impl FnOnce(&std::sync::Arc<crate::stop::Stop>),
     ) -> (super::R<crate::site_deploy::Entry>, usize) {
-        let account = crate::site_deploy::DeployAccount::holding("test-token");
+        // For any server: the stand-in relay starts later.
+        let source = std::sync::Arc::new(|_: &str| Ok("test-token".to_string()));
+        let account = crate::site_deploy::DeployAccount::asking(source, || None);
         deploy_as(&account, during, before_upload)
     }
 
@@ -12588,7 +12643,7 @@ mod tests {
         let now = std::sync::Arc::new(std::sync::Mutex::new(Ok(token_for("user_a", 1))));
         let asked = std::sync::Arc::clone(&now);
         let account = DeployAccount::asking(
-            std::sync::Arc::new(move || asked.lock().unwrap().clone()),
+            std::sync::Arc::new(move |_: &str| asked.lock().unwrap().clone()),
             || None,
         );
         deploy_as(&account, |_, _, _| *now.lock().unwrap() = later, |_| {})
@@ -12641,7 +12696,7 @@ mod tests {
         let (base, seen) = sites::relay(vec![up]);
         let now = std::sync::Arc::new(std::sync::Mutex::new(press));
         let asked = std::sync::Arc::clone(&now);
-        let source = std::sync::Arc::new(move || asked.lock().unwrap().clone());
+        let source = std::sync::Arc::new(move |_: &str| asked.lock().unwrap().clone());
         let account = DeployAccount::asking(source, known);
         let build = rig.bridge.preview_build(&project.id);
         let entry = std::thread::scope(|scope| {
@@ -12711,10 +12766,14 @@ mod tests {
     type Answer = Result<String, String>;
     type SignIn = std::sync::Arc<std::sync::Mutex<Answer>>;
 
-    /// An account that answers as `now` says, which this launch hasn't loaded anyone for.
-    fn account_of(now: &SignIn) -> crate::site_deploy::DeployAccount {
-        let asked = std::sync::Arc::clone(now);
-        let source = std::sync::Arc::new(move || asked.lock().unwrap().clone());
+    /// An account that answers as `now` says, which this launch hasn't loaded anyone for. It may
+    /// only be asked for `server`'s token.
+    fn account_of(now: &SignIn, server: &str) -> crate::site_deploy::DeployAccount {
+        let (asked, server) = (std::sync::Arc::clone(now), server.to_string());
+        let source = std::sync::Arc::new(move |s: &str| {
+            assert_eq!(s, server, "asked for another server's token");
+            asked.lock().unwrap().clone()
+        });
         crate::site_deploy::DeployAccount::asking(source, || None)
     }
 
@@ -12727,7 +12786,7 @@ mod tests {
         let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
         let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
         let now = std::sync::Arc::new(std::sync::Mutex::new(press));
-        let account = account_of(&now).named(std::sync::Arc::new(|| {
+        let account = account_of(&now, &base).named(std::sync::Arc::new(|| {
             Some(("user_a".into(), "Ana".into()))
         }));
         let write = rig.bridge.preview_write(&project.id);
@@ -12783,7 +12842,7 @@ mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
         let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
-        let source = std::sync::Arc::new(|| -> Result<String, String> {
+        let source = std::sync::Arc::new(|_: &str| -> Result<String, String> {
             panic!("the sign-in was asked for")
         });
         let account = crate::site_deploy::DeployAccount::asking(source, || None);
@@ -12818,7 +12877,7 @@ mod tests {
         );
         let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
         let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
-        let account = account_of(now).named(person);
+        let account = account_of(now, &base).named(person);
         let entry = super::deploy_preview(
             &rig.bridge,
             &stop,
@@ -12968,7 +13027,7 @@ mod tests {
         let (project, folder) = slow_worker(&rig, "chef");
         let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
         let (base, seen) = sites::relay(vec![sites::HOSTS_WORKERS, sites::HOSTS_WORKERS, up]);
-        let account = DeployAccount::holding("test-token");
+        let account = DeployAccount::holding("test-token", &base);
         std::thread::scope(|scope| {
             let deploy = || {
                 super::deploy_preview(
@@ -13018,7 +13077,7 @@ mod tests {
                 sites::HOSTS_WORKERS,
                 ("200 OK", r#"{"url":"https://chef.workers.dev"}"#),
             ]);
-            let account = DeployAccount::holding("test-token");
+            let account = DeployAccount::holding("test-token", &base);
             let entry = super::deploy_preview(
                 &rig.bridge,
                 &stop,
@@ -13057,7 +13116,7 @@ mod tests {
         let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
         let (project, folder) = slow_worker(&rig, "chef");
         std::fs::write(folder.path().join("go"), "").unwrap();
-        let account = DeployAccount::holding("test-token");
+        let account = DeployAccount::holding("test-token", "http://127.0.0.1:9");
         let build = rig.bridge.preview_build(&project.id);
         std::thread::scope(|scope| {
             let building = build.lock().unwrap();
@@ -13110,7 +13169,7 @@ mod tests {
         let (project, folder) = slow_worker(&rig, "chef");
         let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
         let (base, _seen) = sites::relay(vec![sites::HOSTS_WORKERS, up, sites::HOSTS_WORKERS, up]);
-        let account = DeployAccount::holding("test-token");
+        let account = DeployAccount::holding("test-token", &base);
         let builds = || {
             std::fs::read_to_string(folder.path().join("started"))
                 .map_or(0, |text| text.lines().count())
