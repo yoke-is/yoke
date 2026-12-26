@@ -1,6 +1,7 @@
 // Headless check that an agent's @name is a pill wherever a message or Yoke's own line names it: a
 // person's message in the channel, an agent's answer and Yoke's "is on it" line in the open thread,
-// for an agent here and for one that has left, whose pill opens nothing.
+// for an agent here and for one that has left, whose pill opens nothing. A given name with a space is
+// that agent's, though its first word is another agent's own name.
 //   python3 scripts/check-ui.py --base origin/main -- node dev/agentNamePills.check.mjs OUT_DIR
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -50,6 +51,15 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     const opened = page.locator('aside.side-panel[data-panel="agent"]');
     await opened.waitFor({ timeout: 5000 });
     assert.equal(await opened.locator('.side-panel-head h3').innerText(), here);
+    await page.evaluate(async ({ id, here }) => {
+      const { agents } = await import('/src/agents.ts');
+      agents.aliases[id] = { ...agents.aliases[id], willow: `${here} Helper` };
+    }, { id: ID, here });
+    await record(page, { type: 'sent', id: 'NP2', at: at + 10, to: ID, label: 'AD', text: `Is the cache fix in? Ask @${here} Helper, or @${here}.` });
+    const second = page.locator('.thread .msg.me', { hasText: 'Is the cache fix in' }).filter({ visible: true }).first();
+    await second.waitFor();
+    await second.screenshot({ path: `${out}/agent-name-spaced-${name}-${tag}.png` });
+    assert.deepEqual(await names(second), [`@${here} Helper`, `@${here}`]);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
