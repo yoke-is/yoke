@@ -2,8 +2,8 @@ import "../agents.css";
 import { render, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
-import { restartNote } from "./kitchenRestart";
-import { restartOf } from "../kitchenRestartLogic";
+import { restartNote, restartUnseen } from "./kitchenRestart";
+import { macRestartSays, restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
 import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
@@ -269,6 +269,14 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   }
   if (needs) b.append(h("span", { class: "agents-unread-mark", "aria-hidden": "true" }));
   return b;
+}
+
+/** The failed restarts the folded panel would show, so each is still read out. */
+export function foldedRestarts(p: Project): HTMLElement[] {
+  return [p, ...(limitedChannel(p.id) ? [] : otherMacs(p))].flatMap((r) => {
+    const restart = restartOf(state.status.get(r.id));
+    return restart?.state === "failed" ? [restartUnseen(r, restart, r === p ? undefined : macRestartSays(restart, r.kitchen.host))] : [];
+  });
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The
