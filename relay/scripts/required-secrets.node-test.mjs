@@ -46,6 +46,7 @@ for (const where of ["staging", "production"]) {
     assert.notEqual(run.code, 0);
     assert.equal(run.deployed, null);
     assert.deepEqual(run.err.match(/^  [A-Z_]+/gm), ["  SIGNUP_MAILBOX_KEY"]);
+    assert.ok(run.err.includes(`cd "${relay}" && npx wrangler secret put NAME --env="${where === "production" ? where : ""}"`), run.err);
   });
 }
 

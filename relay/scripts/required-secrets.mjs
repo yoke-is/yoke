@@ -19,7 +19,7 @@ if (wranglerEnv === undefined) {
 
 const relay = fileURLToPath(new URL("..", import.meta.url));
 const list = JSON.parse(readFileSync(join(relay, "secrets.json"), "utf8"));
-// This relay's own config and wrangler, wherever the script is run from.
+// Run from any folder, it uses this relay's config, and this relay's wrangler when PATH has none.
 const PATH = [process.env.PATH, join(relay, "node_modules", ".bin")].join(delimiter);
 // CI=1: signed out, wrangler fails instead of waiting at a login prompt.
 const run = spawnSync("wrangler", ["secret", "list", "--env", wranglerEnv, "--format", "json"], {
@@ -38,7 +38,7 @@ if (missing.length) {
   stop([
     "these Worker secrets aren't set there:",
     ...missing.map(([name, { without }]) => `  ${name} (without it, ${without})`),
-    `Set each with: npx wrangler secret put NAME --env="${wranglerEnv}"`,
+    `Set each with: cd "${relay}" && npx wrangler secret put NAME --env="${wranglerEnv}"`,
     "If one is no longer needed there, change relay/secrets.json in a PR.",
   ].join("\n"));
 }
