@@ -771,6 +771,15 @@ describe("toolbar", () => {
     const macs = macsSection((async () => []) as never);
     expect(macs.element.querySelector<HTMLElement>("#mac-setup")!.hidden).toBe(false);
     macs.stop();
+    // Settings opens at the part that holds the setup, not at the top of its section.
+    const { settingsView, closeSettings } = await import("../settings");
+    const settings = settingsView((async (cmd: string) => cmd === "get_settings" ? { bots: { aliases: {} }, tools: {}, guidelines: "", instructions: "" }
+      : cmd === "machine_state" ? { available: false, machines: [] }
+      : ["accounts_list", "kitchens_overview", "node_macs"].includes(cmd) ? [] : null) as never);
+    document.body.append(settings);
+    await vi.waitFor(() => expect(document.activeElement?.closest(".settings-macs > section")?.className).toBe("macs-section"));
+    closeSettings();
+    settings.remove();
   });
 
   it("opens on two parts: AI providers' tiles, then existing agents with the chat picker", async () => {
