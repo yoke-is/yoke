@@ -13,10 +13,11 @@ const { version, images } = JSON.parse(readFileSync('src/assets/whats-new/releas
 const released = readFileSync(`docs/releases/v${version}.md`, 'utf8').split(/^## What's new\s*$/m)[1].trim();
 const filler = Array.from({ length: 14 }, (_, i) => `- A smaller change, number ${i + 1}.`).join('\n');
 // The release's own notes, then its first demo again far below, and one drawn with the app's own CSS.
-const demos = [...released.matchAll(/<!-- demo:([a-z0-9-]+) -->/g)].map((m) => m[1]);
+const demos = [...released.matchAll(/<!--\s*demo:\s*([a-z0-9][a-z0-9-]*)\s*-->/g)].map((m) => m[1]);
 /** The release's first demo, which has a picture; undefined when the release has no demos and no pictures. */
 const id = demos[0];
-if (id || images.length) assert.ok(images.some((i) => i.id === id), `the first demo in the notes, ${id}, has no picture in captures.json`);
+assert.ok(id || !images.length, 'captures.json has pictures, but the notes name no demo');
+assert.ok(!id || images.some((i) => i.id === id), `the first demo in the notes, ${id}, has no picture in captures.json`);
 /** Which item is that copy, below however many demos the release has, and which is the drawn one: the last. */
 const [copy, drawn] = [demos.length, -1];
 const again = id ? `\n- **The same demo:** out of view at first. <!-- demo:${id} -->` : '';
@@ -113,7 +114,10 @@ try {
   const narrow = await open({ viewport: { width: 480, height: 700 } });
   await narrow.page.waitForTimeout(300);
   await shot(narrow.page, 'whats-new-narrow');
-  assert.ok(await narrow.page.locator('.release-notes .notes').evaluate((el) => el.scrollWidth <= el.clientWidth), 'nothing is cut off in a narrow window');
+  // The notes scroll by themselves inside the dialog, so neither box shows the other's overflow.
+  for (const part of ['.release-notes', '.release-notes .notes']) {
+    assert.ok(await narrow.page.locator(part).evaluate((el) => el.scrollWidth <= el.clientWidth), `nothing is cut off in a narrow window: ${part}`);
+  }
   await narrow.page.close();
 
   if (id) {
