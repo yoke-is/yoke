@@ -3,7 +3,7 @@
 // and goes up a little again as a message arrives. Going up draws older messages above them, and a
 // redraw at the end takes those off again, so a redraw made while they were at the end and shown
 // once they had left it makes the thread much shorter under them. The message they read must move
-// only as far as they scrolled. Runs in Chromium and WebKit, with pictures in the thread.
+// only as far as they scrolled. Runs in Chromium and WebKit, with pictures that load late in the thread.
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
 
@@ -14,10 +14,9 @@ const STEP_PX = 60;
 const ROUNDS = 2;
 
 const words = (n) => 'The relay keeps what it was sent for a day, then lets it go. '.repeat(n);
-const picture = (i) => `![Picture ${i}](data:image/svg+xml;base64,${Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="320" height="${120 + (i % 4) * 60}"><rect width="320" height="400" fill="#9aa"/></svg>`).toString('base64')})`;
 const events = Array.from({ length: TURNS }, (_, i) => ({
   type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`,
-  text: [`Post ${i}. ${words(1 + (i % 3))}`, ...(i % 4 === 2 ? [picture(i)] : []), words(3)].join('\n\n'),
+  text: [`Post ${i}. ${words(1 + (i % 3))}`, ...(i % 4 === 2 ? [`PICTURE ${120 + (i % 3) * 60}`] : []), words(3)].join('\n\n'),
 }));
 
 const failed = [];
@@ -26,12 +25,28 @@ async function run(engine) {
   const browser = await engine.launch({ headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
-    await page.addInitScript(([key, events]) => { if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(events)); }, [`yoke-mock-thread-${ID}`, events]);
-    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
+    await page.addInitScript(([key, events]) => {
+      if (localStorage.getItem(key)) return;
+      const picture = (height) => {
+        const c = Object.assign(document.createElement('canvas'), { width: 320, height });
+        c.getContext('2d').fillRect(0, 0, 320, height);
+        return `![Picture](${c.toDataURL('image/png')})`;
+      };
+      localStorage.setItem(key, JSON.stringify(events.map((e) => ({ ...e, text: e.text.replace(/PICTURE (\d+)/, (_, height) => picture(Number(height))) }))));
+    }, [`yoke-mock-thread-${ID}`, events]);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none&slowimages=300`);
     await page.locator(`[data-msg="q${TURNS - 1}#0"]`).waitFor();
+    await page.locator('.thread .message-image img').first().waitFor({ state: 'attached' });
     const box = await page.locator('.thread').boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     const wheel = async (steps, px) => { for (let i = 0; i < steps; i++) { await page.mouse.wheel(0, px); await page.waitForTimeout(16); } };
+    /** Up from the end by wheel, until the page has scrolled all of it: a slow machine is still at it
+     *  when the last wheel event returns, and the reader's place is read next. */
+    const wheelUp = async (steps) => {
+      const from = (await at()).top;
+      await wheel(steps, -STEP_PX);
+      await page.waitForFunction((to) => document.querySelector('.thread').scrollTop <= to, from - steps * STEP_PX + 1, { timeout: 3000 }).catch(() => {});
+    };
     const at = () => page.evaluate(() => { const t = document.querySelector('.thread'); return { drawn: t.querySelectorAll('[data-msg]').length, top: Math.round(t.scrollTop), fromEnd: Math.round(t.scrollHeight - t.clientHeight - t.scrollTop) }; });
     const arrives = (i) => page.evaluate(async ([ID, i]) => {
       const [{ render }, { chat }] = await Promise.all([import('/src/app.ts'), import('/src/chat.ts')]);
@@ -50,8 +65,8 @@ async function run(engine) {
     const drag = (px) => page.evaluate((px) => { document.querySelector('.thread').scrollTop += px; }, px);
     let n = 0;
     const leave = {
-      'the wheel, a little': () => wheel(5, -STEP_PX),
-      'the wheel, a little, and a second message arrives': async () => { await wheel(3, -STEP_PX); await arrives(++n); },
+      'the wheel, a little': () => wheelUp(5),
+      'the wheel, a little, and a second message arrives': async () => { await wheelUp(3); await arrives(++n); },
       'the scrollbar, a little': () => drag(-300),
       'the scrollbar, past what the end draws': () => drag(-12_000),
     };
