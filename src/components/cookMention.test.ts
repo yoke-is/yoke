@@ -247,6 +247,24 @@ describe("@ a cook", () => {
     }
   });
 
+  it.each([["once it reads as idle", 2], ["after five reads of an agent that stays busy", 9]])("stops reading the status after an interrupt %s", async (_, idleAt) => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    app.refreshProject.mockReset();
+    app.refreshProject.mockImplementation(() => {
+      if (app.refreshProject.mock.calls.length === idleAt) app.state.status = new Map([["p", idle("codex-1")]]);
+    });
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+      app.refreshProject.mockReset();
+    });
+    m.askInterrupt("m1", true);
+    await m.interruptCook(p as never, "p", "codex-1", "m1");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(app.refreshProject).toHaveBeenCalledTimes(Math.min(idleAt, 5));
+  });
+
   it("offers Interrupt only to the host, and only while the cook is busy", async () => {
     const m = await load();
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now(), text: "@claude-1 fix it", to: "p", label: "claude-1", cook: "claude-1" }]);
