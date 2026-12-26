@@ -5,7 +5,8 @@
 //! `agent.stop` (the agent's whole process tree, [`tree`]) and `agent.list`, and global `stop`
 //! ends every agent it runs. Claude Code and Codex are both driven through one interface
 //! ([`crate::adapters`]): each agent is given its first message, and once that turn ends its stdin
-//! is closed, so the runtime ends. Its kitchen and file-watch handlers are interim: they do what the
+//! is closed, so the runtime ends. `agent.message` starts one that ended again, for one more turn of
+//! the same conversation. Its kitchen and file-watch handlers are interim: they do what the
 //! app's SSH scripts do today, for agents still run by kitchen.
 
 pub mod agents;
@@ -25,6 +26,7 @@ pub mod tree;
 pub mod uplink;
 pub mod watch;
 pub mod wip;
+pub mod work;
 
 use crate::adapters::{self, Event, Live, Session};
 use crate::risk::Autonomy;
@@ -166,7 +168,14 @@ pub fn run(
     params: &Map<String, Value>,
 ) -> (State, String) {
     match method {
-        "agent.start" => start_agent(shared, id, params),
+        "agent.start" => match serde_json::from_value(Value::Object(params.clone())) {
+            Ok(start) => start_agent(shared, id, start, None),
+            Err(_) => (
+                State::Failed,
+                "agent.start sends name, project, folder and prompt".into(),
+            ),
+        },
+        "agent.message" => wake_agent(shared, id, params),
         "node.pair" | "node.paired" | "node.unpaired" => {
             match node_pairing(shared, method, params) {
                 Ok(text) => (State::Done, text),
@@ -192,6 +201,10 @@ pub fn run(
                     Err(why) => (Vec::new(), Vec::new(), Some(why)),
                 }
             };
+            // Before the kitchens, which can take a while.
+            if let Some(why) = unlisted {
+                shared.lock().work.keep_ending_stopped(why);
+            }
             // one-shot: one scoped thread per agent, all joined before the scope ends.
             let ended: Vec<(&Agent, Option<String>)> = std::thread::scope(|scope| {
                 let ending: Vec<_> = running
@@ -207,14 +220,12 @@ pub fn run(
                     })
                     .collect()
             });
-            let left = |life: Life| -> Vec<&str> {
-                ended
-                    .iter()
-                    .filter(|(a, outcome)| a.life == life && outcome.is_none())
-                    .map(|(a, _)| a.name.as_str())
-                    .collect()
-            };
-            let (still, may) = (left(Life::Running), left(Life::Unconfirmed));
+            // Seen running still, or not known to have ended.
+            let left: Vec<&str> = ended
+                .iter()
+                .filter(|(_, outcome)| outcome.is_none())
+                .map(|(a, _)| a.name.as_str())
+                .collect();
             // The Mac app suspends and reopens its own kitchens, so its Stop asks for agents only.
             let (state, text) = if params.get("agents_only") == Some(&Value::Bool(true)) {
                 (State::Done, String::new())
@@ -232,7 +243,7 @@ pub fn run(
                 .iter()
                 .filter(|(_, outcome)| outcome.as_deref() == Some("cancelled"))
                 .count();
-            let (all, text) = stopped_text(text, stopped, &still, &may);
+            let (all, text) = stopped_text(text, stopped, &left);
             (if all { state } else { State::Failed }, text)
         }
         other => server::run(other, shared.kitchen.as_ref()),
@@ -463,9 +474,10 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
         found
     };
     let found = found.map(|a| confirmed(shared, a));
-    let (outcome, ended) = match agents::stop(found.as_ref(), shared.grace) {
+    let listed = shared.lock().agents.listing();
+    let (outcome, ended) = match agents::stop_listing(found.as_ref(), shared.grace, listed) {
         Ok(stopped) => stopped,
-        Err(why) => return (State::Failed, why.into()),
+        Err(why) => return not_ended(shared, id, why),
     };
     let name = serde_json::to_value(outcome).expect("serializable");
     let name = name.as_str().unwrap_or("");
@@ -475,8 +487,14 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     if ended {
         (State::Done, name.to_string())
     } else {
-        (State::Failed, contract::STILL_RUNNING.into())
+        not_ended(shared, id, contract::STILL_RUNNING)
     }
+}
+
+/// A Stop of agent `id` that couldn't end it, for `why`: a task it has goes on being ended.
+fn not_ended(shared: &Shared, id: &str, why: &str) -> (State, String) {
+    shared.lock().work.keep_ending(id, why);
+    (State::Failed, why.into())
 }
 
 /// `a`, recorded as running first when it was unconfirmed and a process shows it did start.
@@ -541,17 +559,14 @@ fn record_stop(shared: &Shared, a: &Agent, outcome: Outcome, ended: bool) {
 }
 
 /// What global Stop answers about the node's agents, after `text` about the kitchens: how many it
-/// stopped, or, failing, which still run or may.
-fn stopped_text(text: String, stopped: usize, still: &[&str], may: &[&str]) -> (bool, String) {
+/// stopped, or, failing, which in `left` may still run.
+fn stopped_text(text: String, stopped: usize, left: &[&str]) -> (bool, String) {
     let mut text = text;
-    let all = still.is_empty() && may.is_empty();
+    let all = left.is_empty();
     if all {
         text.push_str(&format!(" Stopped {stopped} agents."));
-    }
-    for (what, names) in [("Still running", still), ("May still be running", may)] {
-        if !names.is_empty() {
-            text.push_str(&format!(" {what}: {}.", names.join(", ")));
-        }
+    } else {
+        text.push_str(&format!(" May still be running: {}.", left.join(", ")));
     }
     (all, text.trim_start().to_string())
 }
@@ -563,16 +578,19 @@ const ALL_STOPPED: &str =
     "Everything was stopped while this agent was starting, so it isn't running.";
 
 /// `agent.start`: spawn the agent as its request `id`, with its per-agent connection served on a
-/// thread of its own and its exit recorded when it comes.
-fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (State, String) {
-    let start: Start = match serde_json::from_value(Value::Object(params.clone())) {
-        Ok(s) => s,
-        Err(_) => {
-            return (
-                State::Failed,
-                "agent.start sends name, project, folder and prompt".into(),
-            )
-        }
+/// thread of its own and its exit recorded when it comes. With `from`, an agent that ended, it is
+/// that agent started again, going on with its conversation.
+fn start_agent(
+    shared: &Arc<Shared>,
+    id: &str,
+    start: Start,
+    from: Option<Agent>,
+) -> (State, String) {
+    // A Stop of one agent also ends the message that was waking it.
+    let all_stopped = if from.is_some() {
+        CANCELLED
+    } else {
+        ALL_STOPPED
     };
     let Some(adapter) = adapters::adapter(&start.runtime) else {
         return (
@@ -597,15 +615,20 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         let mut s = shared.lock();
         // The sign-in check can take long enough for a Stop and a Resume.
         if s.start_stopped(id) {
-            return (State::Failed, ALL_STOPPED.into());
+            return (State::Failed, all_stopped.into());
         }
-        let tag = match s.agents.begin(id, &start) {
+        let begun = match &from {
+            Some(from) => s.agents.wake(id, &start, from),
+            None => s.agents.begin(id, &start),
+        };
+        let tag = match begun {
             Ok(tag) => tag,
             Err(e) => return (State::Failed, format!("couldn't save the agent: {e}")),
         };
         (s.agents.output(id), tag)
     };
-    let want = start.want(id);
+    let resume = from.as_ref().and_then(|from| from.session.as_deref());
+    let want = start.want(id, resume);
     let launch = match adapter.launch(output.parent().expect("in a folder"), &want) {
         Ok(l) => l,
         Err(e) => {
@@ -650,7 +673,7 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         let _ = sp.child.wait();
         let why = match ended {
             State::Failed => return (State::Failed, left),
-            _ if late => ALL_STOPPED,
+            _ if late => all_stopped,
             _ => CANCELLED,
         };
         return (State::Failed, why.into());
@@ -707,6 +730,19 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     (State::Done, id.to_string())
 }
 
+/// `agent.message`: start an agent that ended again, as request `id`, with the message as its next
+/// turn. It runs as any agent does: one turn, then it ends.
+fn wake_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (State, String) {
+    let gone = || (State::Failed, "That agent is gone.".to_string());
+    let Ok(wake) = serde_json::from_value::<agents::Wake>(Value::Object(params.clone())) else {
+        return gone();
+    };
+    let Some(from) = shared.lock().agents.get(&wake.agent).cloned() else {
+        return gone();
+    };
+    start_agent(shared, id, wake.start(&from), Some(from))
+}
+
 /// Record what an agent's runtime said, for every attached client, with any secret it quotes
 /// hidden: a refused command line or a runtime's error can carry a token. Once its turn has
 /// ended, or it can't take one, its stdin closes and the runtime ends.
@@ -729,12 +765,14 @@ fn heard(shared: &Arc<Shared>, a: &Agent, stdin: &agents::Stdin, event: Event) {
             ("agent.broken", json!({"text": why}))
         }
         Event::Refused(what) => ("agent.refused", json!({"text": what})),
+        Event::Session(session) => {
+            if let Err(e) = shared.lock().agents.set_session(&a.id, &session) {
+                eprintln!("yoked: couldn't save agent {}: {e}", a.id);
+            }
+            return;
+        }
         // A tool call is answered where it is read, not logged.
-        Event::Session(_)
-        | Event::Ready
-        | Event::TurnStarted
-        | Event::Text(_)
-        | Event::Call { .. } => return,
+        Event::Ready | Event::TurnStarted | Event::Text(_) | Event::Call { .. } => return,
     };
     body["text"] = crate::secrets::redact(body["text"].as_str().unwrap_or_default()).into();
     body["kind"] = kind.into();
@@ -761,6 +799,14 @@ impl agents::Tools for NodeTools {
         self.0.lock().agents.get(id).and_then(|a| a.autonomy)
     }
 
+    fn take(&self, by: &Agent, task: &str) -> Result<(), String> {
+        work::take(&self.0, by, task)
+    }
+
+    fn finish(&self, by: &Agent, task: &str) -> Result<(), String> {
+        work::finish(&self.0, by, task)
+    }
+
     fn used(&self, by: &Agent, id: &str) -> Option<bool> {
         let id = started_id(by, id);
         let s = self.0.lock();
@@ -775,8 +821,10 @@ impl agents::Tools for NodeTools {
         let id = started_id(by, id);
         let taken = {
             let s = self.0.lock();
-            if s.agents.get(&id).is_some() {
-                // Sent again: answered as before, below, without spending the budget again.
+            if s.has_request(&id) {
+                // Sent again: answered as before, below, without spending the budget again. Once
+                // the node has forgotten the request, an agent left under that id doesn't make
+                // this the same start, so it is counted.
                 None
             } else {
                 let live = s.agents.live();

@@ -16,7 +16,7 @@ import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { frontHeaders } from "../selfhost/front.mjs";
 import limiter, { MAX_KEYS } from "../selfhost/ratelimit.js";
-import { packageServer, SECRET_SHAPES } from "./package-selfhost.mjs";
+import { noticesFor, packageServer, SECRET_SHAPES } from "./package-selfhost.mjs";
 import { dir, endAfter, freePort, run, twoPeopleAcrossRestart, until } from "./workerd-local.mjs";
 
 const node = process.execPath;
@@ -86,9 +86,18 @@ function secretShapes() {
   for (const shape of SECRET_SHAPES) assert(!shape.test(code), `${shape} matches ordinary code`);
 }
 
+/** Yoke's own files, a package with several files, and files nobody has listed a notice for. */
+function bundledNotices() {
+  const names = (inputs, files) => noticesFor(inputs, files).map(([name]) => name.split(" ")[0]);
+  assert.deepEqual(names(["src/index.ts", "../src/invitePath.ts"], ["index.js", "ab-yoke-logo.svg", "ab-sign-in.html"]), [], "Yoke's own files need no notice");
+  assert.deepEqual(names(["node_modules/jose/a.js", "node_modules/jose/b.js"], []), ["jose"], "a package is named once");
+  for (const f of ["ab-plow.svg", "ab-redact.wasm"]) assert.throws(() => noticesFor([], [f]), /no license notice listed/, `${f} would ship without a notice`);
+}
+
 async function check() {
   await limiterAlone();
   secretShapes();
+  bundledNotices();
   frontDoor();
   const { tarball, version } = packageServer(join(dir, "package"));
   const unpacked = join(dir, "fresh");
@@ -97,6 +106,9 @@ async function check() {
   assert.equal(untar.status, 0, untar.stderr);
   const folder = join(unpacked, "yoke-server");
   const launcher = join(folder, "yoke-server.mjs");
+  const notices = readFileSync(join(folder, "THIRD-PARTY-LICENSES.txt"), "utf8");
+  for (const notice of ["Copyright (c) 2018 Filip Skokan", "Copyright © 2017 Microlink", "Copyright (c) 2023 LobeHub", "Lucide Icons and Contributors", "CC0 1.0 Universal"]) assert(notices.includes(notice), `the download leaves out "${notice}"`);
+  console.log("PASS the download carries the license notices of what it bundles.");
   console.log(`packaged ${tarball.replace(dir, "$TMP")} (${readdirSync(folder).join(", ")})`);
   const clean = { PATH: process.env.PATH, WORKERD };
   const once = (env, args = []) => spawnSync(node, [launcher, ...args], { encoding: "utf8", env: { ...clean, ...env } });
@@ -110,7 +122,8 @@ async function check() {
   const [port, clerkPort, tlsPort] = [await freePort(), await freePort(), await freePort()];
   run(node, ["scripts/fake-clerk.mjs", dir, String(clerkPort)]);
   const [host, guest] = await until("the stand-in Clerk", async () => Promise.all(["host.json", "visitor.json"].map(async (f) => JSON.parse(await readFile(join(dir, f), "utf8")))));
-  const signIn = (await readFile(join(dir, "relay.env"), "utf8")).trim() + `\nCLERK_PUBLISHABLE_KEY=pk_test_${Buffer.from("fake-clerk.test$").toString("base64url")}\n`;
+  // Without the stand-in's mailbox key, so the launcher makes and keeps its own.
+  const signIn = (await readFile(join(dir, "relay.env"), "utf8")).trim().replace(/^SIGNUP_MAILBOX_KEY=.*\n?/m, "") + `\nCLERK_PUBLISHABLE_KEY=pk_test_${Buffer.from("fake-clerk.test$").toString("base64url")}\n`;
   const fakeSecret = /^CLERK_SECRET_KEY=(.*)$/m.exec(signIn)[1];
   const data = join(dir, "data");
   const envFile = join(folder, "yoke-server.env");
@@ -128,6 +141,15 @@ async function check() {
   assert.match(open.stderr, /HTTPS is needed/);
   console.log("PASS refuses plain HTTP on an address other machines reach:");
   shown(open.stderr.trim());
+
+  const damaged = join(dir, "damaged-data");
+  await mkdir(damaged, { mode: 0o700 });
+  writeFileSync(join(damaged, "signup-mailbox.key"), "", { mode: 0o600 });
+  const empty = once({ YOKE_DATA: damaged });
+  assert.equal(empty.status, 2, empty.stdout + empty.stderr);
+  assert.match(empty.stderr, /signup-mailbox\.key is empty\. Put back the key from a backup/);
+  console.log("PASS refuses to start with an empty sign-up mailbox key rather than forget which mailboxes had credits:");
+  shown(empty.stderr.trim());
 
   const config = once({}, ["--print-config"]);
   assert.equal(config.status, 0, config.stderr);
@@ -157,6 +179,9 @@ async function check() {
   await twoPeopleAcrossRestart({ base, host, guest, call, start: async () => (starts.push(Date.now()), start()) });
   assert.equal(starts.length, 2, "the server restarted once");
   assert(readdirSync(data, { recursive: true }).some((f) => /\.sqlite$/.test(String(f))), "projects are kept in YOKE_DATA");
+  assert.equal((await call(guest, "GET", "/api/credits")).balance_units, 100_000_000, "a new person starts with the sign-up credits");
+  assert.match(readFileSync(join(data, "signup-mailbox.key"), "utf8"), /^[0-9a-f]{64}$/, "the mailbox key is kept in YOKE_DATA");
+  console.log("PASS a new person starts with the 100 sign-up credits, under a mailbox key the server made and keeps in YOKE_DATA.");
   console.log(`PASS two people on different teams share one project on the unpacked server ${version}: tasks, members, chat and an agent request outlast a restart, and the one who was away is sent exactly what they missed.`);
 
   // One connection: an upgrade workerd refuses, then room creations each claiming another address. Only the
@@ -185,7 +210,8 @@ async function check() {
   const tls = run(node, [launcher], tlsEnv, { env: tlsEnv });
   tls.stdout.on("data", (c) => String(c).trim().split("\n").forEach(shown));
   const health = await until("the HTTPS server", async () => {
-    const got = spawnSync("curl", ["-sk", "--max-time", "2", `https://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });
+    // -f: until workerd is up, the front answers 502, which isn't the health answer.
+    const got = spawnSync("curl", ["-fsk", "--max-time", "2", `https://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });
     return got.status === 0 && got.stdout;
   });
   const plain = spawnSync("curl", ["-s", "--max-time", "2", `http://127.0.0.1:${tlsPort}/api/health`], { encoding: "utf8" });

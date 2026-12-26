@@ -2,7 +2,7 @@
 // numbered event, stored in the same transaction as what it changed, so a client that says the last
 // number it saw is sent exactly what it missed.
 
-import { Leases, type LeaseEnv, type Lease, type Node, type Outcome } from "./leases";
+import { Leases, type LeaseEnv, type LeaseKind, type Lease, type Node, type Outcome } from "./leases";
 
 /** A refusal a client is told: its code and HTTP status. */
 export class Refused extends Error {
@@ -149,7 +149,7 @@ const NODE_FIELDS = {
 } satisfies Record<string, typeof TASK_FIELDS>;
 export type NodeWork = keyof typeof NODE_FIELDS;
 /** Events that belong to a channel, named in `ref`: only its readers see them. */
-const IN_CHANNEL = new Set(["channel", "message", "request"]);
+const IN_CHANNEL = new Set(["channel", "message", "message_deleted", "request"]);
 const NEW_TASK = { description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], closed_at: null };
 
 /** `body` with only known, well-formed fields, or a refusal naming the first that isn't. */
@@ -176,6 +176,7 @@ export const LOG_SCHEMA = `
     CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
     CREATE TABLE IF NOT EXISTS leases (task TEXT PRIMARY KEY, state TEXT NOT NULL, user TEXT NOT NULL, node TEXT NOT NULL, agent TEXT NOT NULL, requester TEXT NOT NULL, fence INTEGER NOT NULL, expires INTEGER NOT NULL, outcome TEXT);
     CREATE INDEX IF NOT EXISTS leases_by_expiry ON leases (state, expires);
+    CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL);
 `;
 
 /** The tables `LOG_SCHEMA` makes. */
@@ -212,6 +213,16 @@ export class ProjectLog {
         this.sql.exec("UPDATE requests SET taken = ? WHERE state = 'taken'", Date.now());
       });
     }
+  }
+
+  /** 16 random bytes of this log's own under `name`, made the first time they are asked for and kept
+   *  until the log is erased. Never sent to anyone. */
+  secret(name: string): Uint8Array {
+    const had = this.sql.exec<{ value: ArrayBuffer }>("SELECT value FROM secrets WHERE name = ?", name).toArray()[0];
+    if (had) return new Uint8Array(had.value);
+    const made = crypto.getRandomValues(new Uint8Array(16));
+    this.sql.exec("INSERT INTO secrets (name, value) VALUES (?, ?)", name, made.buffer);
+    return made;
   }
 
   /** The number of the newest event. */
@@ -326,6 +337,23 @@ export class ProjectLog {
     return { status: 201, body: { id, seq } };
   }
 
+  /** Deletes a message for whoever wrote it. Its event goes, words and all, so no page, replay or
+   *  request holds it, and one naming only its id takes its place. An agent that hasn't taken it never
+   *  will; one that has keeps what it was sent. */
+  deleteMessage(author: Author, id: string, body: Fields): Answer {
+    checked(body, {});
+    const sees = this.reader(author.user);
+    const about = this.sql.exec<Row>("SELECT * FROM events WHERE kind IN ('message', 'message_deleted') AND json_extract(data, '$.id') = ? ORDER BY seq DESC", id).toArray().filter((e) => sees(eventOf(e)));
+    // The same answer for one that doesn't exist and one in a channel they aren't in.
+    if (!about.length) throw new Refused("no_message", 404);
+    const mine = about.find((e) => e.by === author.user);
+    if (!mine) throw new Refused("not_yours", 403);
+    if (mine.kind === "message_deleted") return { status: 200, body: { id, seq: mine.seq } };
+    for (const r of this.each("seq = ? AND state = 'waiting'", mine.seq)) this.settle(author, r, "cancelled");
+    this.sql.exec("DELETE FROM events WHERE seq = ?", mine.seq);
+    return { status: 200, body: { id, seq: this.append(author, "message_deleted", mine.ref, { id }) } };
+  }
+
   /** The requests `user` sent or whose agent is theirs, in channels they can read, each with its message. */
   requests(user: string): unknown[] {
     const sees = this.reader(user);
@@ -344,14 +372,15 @@ export class ProjectLog {
   }
 
   /** Takes, finishes or cancels a request. Only the agent's owner takes and finishes one; they or
-   *  whoever sent it may cancel it while it waits. */
+   *  whoever sent it may cancel it while it waits, and once taken only the owner, whose Mac has it. */
   setRequest(author: Author, id: string, body: Fields): Answer {
     const { state } = checked(body, { state: (v) => v === "taken" || v === "done" || v === "cancelled" }) as { state?: RequestState };
     if (!state) throw new Refused("bad_state", 400);
     const r = this.sql.exec<RequestRow>("SELECT * FROM requests WHERE id = ?", id).toArray()[0];
     if (!r || !this.reader(author.user)({ kind: "request", ref: r.channel } as Event)) throw new Refused("no_request", 404);
     if (author.user !== r.member && !(state === "cancelled" && author.user === r.by)) throw new Refused("not_yours", 403);
-    if (r.state !== (state === "done" ? "taken" : "waiting")) throw new Refused(`request_${r.state}`, 409);
+    const from = state === "done" ? ["taken"] : state === "cancelled" && author.user === r.member ? ["waiting", "taken"] : ["waiting"];
+    if (!from.includes(r.state)) throw new Refused(`request_${r.state}`, 409);
     return { status: 200, body: { id, seq: this.settle(author, r, state) } };
   }
 
@@ -429,22 +458,25 @@ export class ProjectLog {
     return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
   }
 
-  /** Removes a channel nothing was said in, which undoes adding it. */
+  /** Removes a channel nothing was said in, which undoes adding it. A deleted message was said: an
+   *  agent that took it can still finish. */
   deleteChannel(author: Author, id: string, body: Fields, members: string[]): Answer {
     checked(body, {});
     if (id === GENERAL) throw new Refused("general", 409);
     const was = this.channel(author.user, id);
-    if (this.sql.exec("SELECT 1 FROM events WHERE kind = 'message' AND ref = ? LIMIT 1", id).toArray().length) throw new Refused("channel_used", 409);
+    if (this.sql.exec("SELECT 1 FROM events WHERE kind IN ('message', 'message_deleted') AND ref = ? LIMIT 1", id).toArray().length) throw new Refused("channel_used", 409);
     this.sql.exec("DELETE FROM channels WHERE id = ?", id);
     let seq = 0;
     for (const member of new Set([this.host, ...(was.people ?? members)])) seq = this.append(author, "channel_left", id, { member });
     return { status: 200, body: { id, seq } };
   }
 
-  /** Records that someone's role in the project is now `role`, or that they are no longer let in. */
+  /** Records that someone's role in the project is now `role`, or that they are no longer let in; and
+   *  a name they have taken since, so a live stream goes on hiding the one they had. */
   member(id: string, role: string | null, name: string | undefined) {
     const last = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq DESC LIMIT 1", id).toArray()[0];
-    if (last && JSON.parse(last.data).role === role) return;
+    const named = this.sql.exec<{ name: string }>("SELECT json_extract(data, '$.name') AS name FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL ORDER BY seq DESC LIMIT 1", id).toArray()[0];
+    if (last && JSON.parse(last.data).role === role && (!name || name === named?.name)) return;
     this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
   }
 
@@ -557,7 +589,7 @@ export class ProjectLog {
 
   /** Records a change to who is doing `task`, and shows it on the task. Work that goes back
    *  to the board leaves a task someone has since given to someone else, or moved on, as they put it. */
-  private leased(by: string, kind: string, task: string, data: Fields) {
+  private leased(by: string, kind: LeaseKind, task: string, data: Fields) {
     const agent = data.agent as string;
     const mine = kind === "lease.taken" || kind === "lease.takeover" || kind === "lease.done";
     const author: Author = { user: by, ...(mine && { agent }) };
@@ -572,8 +604,12 @@ export class ProjectLog {
     }
   }
 
+  /** Every task a Mac took and hasn't finished. One whose holder took it over says from whom, and when. */
   leases() {
-    return this.work.list();
+    return this.work.list().map((lease) => {
+      const took = this.sql.exec<{ kind: string; at: number; data: string }>("SELECT kind, at, data FROM events WHERE kind IN ('lease.taken', 'lease.takeover') AND ref = ? ORDER BY seq DESC LIMIT 1", lease.task).toArray()[0];
+      return took?.kind === "lease.takeover" ? { ...lease, takeover: { at: took.at, from: JSON.parse(took.data).from as { user: string; node: string; agent: string } } } : lease;
+    });
   }
 
   /** Stops the work on a task, for whoever put the task here or owns the agent on it. */
@@ -604,8 +640,8 @@ export class ProjectLog {
         if (status !== "open") throw new Refused("not_open", 409);
         return { status: 200, body: this.work.take(by, task, agent, this.asker(task)) };
       }
-      if (type === "finish") this.work.finish(by, task, fence);
-      else this.work.stopped(by, task, fence, outcome);
+      if (type === "finish") return { status: 200, body: { task, ...(this.work.finish(by, task, fence) && { stopped: true }) } };
+      this.work.stopped(by, task, fence, outcome);
       return { status: 200, body: { task } };
     });
     // A take sent again after its answer was lost may since have been stopped, or taken over: the
@@ -624,6 +660,11 @@ export class ProjectLog {
   /** Renews what a node says it holds. `lost` are the tasks it no longer does. */
   renew(by: Node, held: readonly Pick<Lease, "task" | "fence">[]) {
     return this.commit(() => this.work.renew(by, held));
+  }
+
+  /** Whether a node has unfinished work or an unanswered Stop here. */
+  holding(by: Node): boolean {
+    return this.commit(() => this.work.holding(by));
   }
 
   /** The Stops a node hasn't answered. */

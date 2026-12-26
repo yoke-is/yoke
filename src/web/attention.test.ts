@@ -5,6 +5,9 @@ import { askForNotifications, mayAskForNotifications, showBanner, showCount, typ
 import { BrowserStore } from "./store";
 import { createGuestBridge } from "./tauri";
 
+/** No test here reaches the real server: opening a project asks it for the project list. */
+const fetch = (async () => { throw new Error("offline"); }) as typeof globalThis.fetch;
+
 /** A browser's Notification at `permission`, keeping each one shown. */
 function notifications(permission: string) {
   const shown: { title: string; options?: NotificationOptions; onclick: ((ev: Event) => unknown) | null; close: ReturnType<typeof vi.fn> }[] = [];
@@ -86,6 +89,14 @@ describe("the web app's bridge", () => {
     return createGuestBridge(store, { fetch, token: async () => "test", socket: () => ({}) as WebSocket,
       persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => "kim", "https://yoke.is", ["https://yoke.is"]);
   }
+
+  it("leaves the tab's title alone when the window names its project", async () => {
+    document.title = "(1) Yoke";
+    const b = await bridge();
+    await b.invoke("set_title", { title: "Site: Launch page" });
+    expect(document.title).toBe("(1) Yoke");
+    b.dispose();
+  });
 
   it("shows the window's banner and opens its thread on a click, as the Mac app does", async () => {
     const { Fake, shown } = notifications("granted");

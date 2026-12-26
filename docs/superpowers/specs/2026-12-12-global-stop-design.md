@@ -20,11 +20,12 @@ in swarms Yoke doesn't own the processes of.
 ## Decisions
 - **D1 The key.** ⌃⌥⌘. (Control-Option-Command-period) works system-wide, through
   `tauri-plugin-global-shortcut`, so it works when Yoke is behind other windows. Inside the
-  window ⌘. does the same. A Stop item in the app menu and a Stop button in the toolbar do
-  it too. The key only ever stops: pressing it while stopped does nothing new (D4), so a
+  window ⌘. does the same. A Stop item in the app menu does it too. (The toolbar's Stop
+  button this first named was removed on 2026-12-22; the keys and the menu items stay.) The key
+  only ever stops: pressing it while stopped does nothing new (D4), so a
   double press or key repeat can't resume. No confirmation: stopping is the safe direction,
   and Resume undoes it. If macOS refuses the shortcut (another app holds it), Settings says
-  so and the menu item and button still work. Settings describes the key as stopping every
+  so and the menu item and ⌘. in the window still work. Settings describes the key as stopping every
   agent, schedule and connection, and names the one exception: the person's own terminals.
 - **D2 Stop means, per piece:**
   - Agents: `kitchen suspend` for every swarm behind this person's own projects in

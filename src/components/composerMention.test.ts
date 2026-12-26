@@ -28,6 +28,8 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 
+const plain = call.getMockImplementation()!;
+
 describe("@-mentions in the composer", () => {
   beforeEach(() => {
     vi.resetModules();
@@ -54,6 +56,72 @@ describe("@-mentions in the composer", () => {
     text.dispatchEvent(new Event("input", { bubbles: true }));
     expect(marks()).toEqual(["@improver", "@reviewer18"]);
     expect(document.querySelector(".vc-ghost-draft")!.textContent).toBe(text.value);
+  });
+  it("offers an Owner's own agent with whose it is: anywhere to the host, only at the start to a guest, never while it waits to join", async () => {
+    const own = (name: string, waiting?: boolean) => ({ member: "m-dana", owner: "Dana", name, runtime: "codex", waiting });
+    const offered = async (role: "host" | "guest", words: string) => {
+      const { composer } = await import("./composer");
+      // The host's list comes with the project's room, the guest's with its agents.
+      const { hostOwnerAgents } = await import("../room");
+      const state = app.state as unknown as Record<string, unknown>;
+      state.role = role;
+      state.joined = role === "guest" ? [{ room: "first", member: "m-dana", name: "Dana", access: "owner" }, { room: "p", member: "m-kim", name: "Kim", access: "collaborator" }] : [];
+      app.state.status.set("p", { agents: [], owner_agents: [own("finch"), own("finley", true)] });
+      state.relayUp = true;
+      call.mockImplementation(async (cmd) => (cmd === "room_view" ? { members: [], links: [], held: [], owner_agents: [own("finch"), own("finley", true)] } : null));
+      if (role === "host") await vi.waitFor(() => expect(hostOwnerAgents(p as never)).toHaveLength(2));
+      document.body.replaceChildren(composer(p as never));
+      const text = document.querySelector<TextBox>(".vc-text")!;
+      text.value = words;
+      text.selectionStart = text.selectionEnd = words.length;
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+      return [...document.querySelectorAll(".mentions li")].map((li) => li.textContent);
+    };
+    try {
+      expect(await offered("host", "@fin")).toEqual(["@finch Dana's agent"]);
+      expect(await offered("host", "ask @fin")).toEqual(["@finch Dana's agent"]);
+      expect(await offered("guest", "@fin")).toEqual(["@finch Dana's agent"]);
+      expect(await offered("guest", "ask @fin")).toEqual([]);
+      // Help keeps its name in a guest's window too.
+      const { knownMentions } = await import("./chatView");
+      app.state.status.set("p", { agents: [], owner_agents: [own("help")] });
+      expect(knownMentions(p as never).filter((m) => m.handle.startsWith("help")).map((m) => m.handle)).toEqual(["help-dana"]);
+    } finally {
+      Object.assign(app.state, { role: "host", joined: [], relayUp: undefined });
+      call.mockImplementation(plain);
+    }
+  });
+  it("gives an Owner's agent another @name when one of the project's agents is shown under its own, the same in the menu, the draft, the send and the pill", async () => {
+    const state = app.state as unknown as Record<string, unknown>;
+    Object.assign(state, { role: "guest", joined: [{ room: "p", member: "m-kim", name: "Kim", access: "collaborator", outbox: [] }] });
+    app.state.status.set("p", { agents: [{ name: "cx-9", role: "eng", backend: "claude" }], owner_agents: [{ member: "m-dana", owner: "Dana", name: "finch", runtime: "codex" }] });
+    const { agents } = await import("../agents");
+    agents.aliases.p = { "cx-9": "Finch" };
+    try {
+      const { composer } = await import("./composer");
+      const { draftRecipients, sendMessage } = await import("../chat");
+      const { mentionWorld } = await import("./chatView");
+      const { mentionedAgent } = await import("../agentMentionLogic");
+      document.body.replaceChildren(composer(p as never));
+      const text = document.querySelector<TextBox>(".vc-text")!;
+      text.value = "@finch";
+      text.selectionStart = text.selectionEnd = 6;
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+      expect([...document.querySelectorAll(".mentions li")].map((li) => li.textContent)).toContain("@finch-dana Dana's agent");
+      expect(draftRecipients(p as never, "@finch-dana check this")).toEqual(["finch (Dana's agent)"]);
+      expect(draftRecipients(p as never, "@finch check this")).not.toContain("finch (Dana's agent)");
+      const pill = (name: string) => mentionedAgent(p as never, name, mentionWorld(p as never));
+      expect(pill("@finch-dana")).toMatchObject({ name: "finch-dana", kind: "codex", agent: null });
+      expect(pill("@finch")).toMatchObject({ name: "Finch", kind: "claude", agent: { name: "cx-9" } });
+      const asked = () => call.mock.calls.filter(([cmd]) => cmd === "owner_agent_ask").map(([, a]) => [a!.member, a!.agent]);
+      await sendMessage(p as never, "@finch check this");
+      expect(asked()).toEqual([]);
+      await sendMessage(p as never, "@finch-dana check this");
+      expect(asked()).toEqual([["m-dana", "finch"]]);
+    } finally {
+      delete agents.aliases.p;
+      Object.assign(state, { role: "host", joined: [] });
+    }
   });
   it("takes a whole pill away with one Backspace, and sends the words as typed", async () => {
     const { composer } = await import("./composer");

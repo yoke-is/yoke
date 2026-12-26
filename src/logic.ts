@@ -89,7 +89,7 @@ export function validateNewProject(f: NewProjectForm): string[] {
   if (!f.name.trim()) errs.push("Give the project a name.");
   if (!f.folder.trim() && isRemote(f.host)) errs.push("Pick the project's folder.");
   if (f.folder.trim() && !f.folder.trim().startsWith("/")) errs.push("The folder must be an absolute path.");
-  if (/\s/.test(f.host.trim())) errs.push("A host name has no spaces.");
+  if (/\s/.test(f.host.trim())) errs.push("A Mac's address has no spaces.");
   return errs;
 }
 
@@ -109,6 +109,11 @@ const PLOW_HOME = /\/Plow\/agents\/[^/]+\/?$/;
 export function isRemoteAgent(p: Project): boolean {
   if (!isRemote(p.kitchen.host)) return false;
   return p.remote_agent ?? PLOW_HOME.test(p.folder);
+}
+
+/** What to call the Mac `p` is on: a Mac kept as one has the person's name for it. */
+export function macName(p: Project): string {
+  return isRemoteAgent(p) ? p.name : p.kitchen.host;
 }
 
 /** "yoke on this Mac" / "pool-house on imac" / "finding kitchen on imac". */
@@ -178,7 +183,7 @@ export const SSH_LOGIN_REFUSED = /permission denied\s*\([a-z][a-z0-9@._-]*(?:,[a
 
 /** Yoke's own sentence inside `e`, or null when its text is a tool's. */
 function ownWords(e: UiError): string | null {
-  if (!RAW_KINDS.includes(e.kind)) return /\(os error \d+\)/.test(e.message) ? null : e.message;
+  if (!RAW_KINDS.includes(e.kind)) return /\((os error \d+|-\d+)\)/.test(e.message) ? null : e.message;
   // Adding a project words why its folder or swarm couldn't be made, then sends it as a failed command.
   // The folder's words can name the project, whose name can hold a tool's ("gh-tools").
   const folder = /^command failed: ((?:Couldn't make a folder for it|Every folder name for .+) in ~\/Projects.* Use an existing folder instead\.)$/.exec(e.message)?.[1];
@@ -236,6 +241,12 @@ export function plainSentence(call: Parameters<typeof plainWords>[0], e: unknown
 
 export function isUnreachable(e: UiError): boolean {
   return e.kind === "unreachable" || e.kind === "timeout";
+}
+
+/** Yoke asked for the change and can't tell whether it was made: never said to have failed, and
+ *  what was there before isn't put back until a new read says so. */
+export function isUnconfirmed(e: unknown): boolean {
+  return toUiError(e).kind === "unconfirmed";
 }
 
 /** The error text without a leading "can't reach <host>:" the banner already says. */

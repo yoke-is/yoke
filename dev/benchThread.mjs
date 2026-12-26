@@ -30,6 +30,7 @@
 import { chromium } from "playwright-core";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "vite";
+import { openAgentLog } from "./openAgentLog.mjs";
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -92,7 +93,7 @@ try {
   await page.locator(".thread .msg").first().waitFor({ state: "attached" });
   let list = ".thread";
   if (log) {
-    await page.locator(".agent-log-button").first().click();
+    await openAgentLog(page);
     await page.locator(".agent-chat-log details").first().waitFor({ state: "attached" });
     list = ".agent-chat-log";
   }

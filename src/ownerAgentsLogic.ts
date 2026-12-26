@@ -1,4 +1,5 @@
 // Owners' own agents, which run on their Macs, as the agents panel lists them under each person.
+import { mentionKey, type Mentionable } from "./thread";
 
 /** One Owner's agent, as the host's app shares it (`SharedOwnerAgent` in src-tauri/src/room.rs). */
 export interface SharedOwnerAgent {
@@ -42,4 +43,101 @@ export function ownerAgentGroups(list: readonly SharedOwnerAgent[]): OwnerAgentG
 export function ownerAgentLine(a: SharedOwnerAgent): string {
   if (a.waiting) return "Waiting for your Approve in Share";
   return `On ${a.owner.trim() || NO_NAME}'s Mac. Yoke can't see what it's doing yet.`;
+}
+
+/** An Owner's agent as an @name. A message to it goes to it alone, through its person's Mac. */
+export interface OwnerAgentMention extends Mentionable {
+  owned: SharedOwnerAgent;
+}
+export const isOwnerAgentMention = (m: Mentionable): m is OwnerAgentMention => "owned" in m;
+
+/** Who an Owner's agent is, beside its name. */
+export const whoseAgent = (a: SharedOwnerAgent): string => `${a.owner.trim() || NO_NAME}'s agent`;
+
+/** The @name of each agent in `list` that takes messages. Its person picked its name, so one that
+ *  is `taken` (the project's own agents, its people and its groups) or that another Owner's agent
+ *  has already goes by its person's name too: `finch-dana`. One with neither free has no @name. */
+export function ownerAgentMentions(list: readonly SharedOwnerAgent[], taken: Iterable<string>): OwnerAgentMention[] {
+  const used = new Set([...taken].map(mentionKey));
+  return list.filter((a) => !a.waiting).flatMap((a) => {
+    const person = a.owner.trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}\p{N}]/gu, "");
+    const handle = [a.name, ...(person ? [`${a.name}-${person.toLowerCase()}`] : [])].find((n) => !used.has(mentionKey(n)));
+    if (!handle) return [];
+    used.add(mentionKey(handle));
+    return [{ handle, project: "", label: `${a.name} (${whoseAgent(a)})`, owned: a }];
+  });
+}
+
+/** A message to one of this person's own agents, as this Mac holds it (`AskView` in
+ *  src-tauri/src/guest/asks.rs). */
+export interface AgentAsk {
+  id: string;
+  agent: string;
+  text: string;
+  /** Who wrote it. */
+  name: string;
+  at: number;
+  /** It waits for this person's Approve; else it is under way. */
+  waiting: boolean;
+}
+
+/** One of this Mac's own agents offered to a joined project, and how it stands
+ *  (`OfferView` in src-tauri/src/guest.rs). */
+export interface OwnerOffer {
+  name: string;
+  /** Which kind of agent it is: claude, codex, gemini, antigravity or grok. */
+  runtime: string;
+  /** False for one known only from the host's list: it takes no messages until they add it. An older
+   *  Yoke doesn't say. */
+  chosen?: boolean;
+  state: "asking" | "waiting" | "approved" | "declined" | "refused" | "withdrawing" | "withdrawn" | "removed";
+  /** Why the host's app turned it down, or a Withdraw didn't go through (`refused`). */
+  error?: string;
+  /** A `refused` Withdraw, not a refused offer: the host may still have the agent. */
+  withdraw?: boolean;
+}
+
+/** Those in the project, or on their way, first; then the rest; each by name. */
+export function sortedOffers(list: readonly OwnerOffer[]): OwnerOffer[] {
+  const out = (o: OwnerOffer) => Number(!(["asking", "waiting", "approved", "withdrawing"].includes(o.state) || (o.state === "refused" && o.withdraw)));
+  return [...list].sort((x, y) => out(x) - out(y) || x.name.localeCompare(y.name));
+}
+
+/** In the project, or on its way, by the host's list alone. */
+const unclaimed = (o: OwnerOffer) => o.chosen === false && (o.state === "approved" || o.state === "waiting");
+
+/** The line under one of the person's own offered agents: where it stands with the project. */
+export function offerLine(o: OwnerOffer): string {
+  if (o.state === "approved" && unclaimed(o)) return "In this project, but it can't take messages until you add it from this Mac.";
+  switch (o.state) {
+    case "asking": return "Offering it to the owner…";
+    case "waiting": return "Waiting for the owner's Approve";
+    case "approved": return "In this project. Yoke can't see what it's doing yet.";
+    case "declined": return "The owner declined it";
+    case "refused": return o.error?.trim() || "The owner's Yoke didn't take it";
+    case "withdrawing": return "Withdrawing it: waiting for the owner's Yoke to take it out";
+    case "withdrawn": return "You withdrew it from this project";
+    case "removed": return "The owner removed it from this project";
+  }
+}
+
+/** What the person can do with it: take it out while it's in or on its way, offer it again
+ *  once it's out. Neither while a Withdraw waits for the host. A refused Withdraw leaves it in,
+ *  so Withdraw tries again; a refused offer can be offered again, or withdrawn. One this Mac
+ *  hasn't added can be added. */
+export function offerActions(o: OwnerOffer): { add: boolean; withdraw: boolean; offerAgain: boolean } {
+  const refusedWithdraw = o.state === "refused" && !!o.withdraw;
+  return {
+    add: unclaimed(o),
+    withdraw: ["asking", "waiting", "approved", "refused"].includes(o.state),
+    offerAgain: ["declined", "withdrawn", "removed"].includes(o.state) || (o.state === "refused" && !refusedWithdraw),
+  };
+}
+
+/** What the host is asked before removing an Owner's agent. The host can't add it back: it runs
+ *  on its person's Mac, and only they can offer it again. */
+export function removeOwnerAgentQuestion(a: SharedOwnerAgent, project: string): { title: string; detail: string; yes: string } {
+  const who = a.owner.trim();
+  const where = who ? `${a.name} runs on ${who}'s Mac. Only ${who} can` : `${a.name} runs on the Mac of the person who offered it. Only they can`;
+  return { title: `Remove ${a.name} from ${project}?`, detail: `${where} bring it back to this project. You can't add it again yourself.`, yes: "Remove" };
 }

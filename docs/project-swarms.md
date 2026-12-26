@@ -12,12 +12,21 @@ The old sharing offer is removed. Automatic separation is logged with Undo, whic
 
 Stop retains prior swarm references from routing repair history for projects that still exist, so changing a folder does not hide its previous swarm.
 
+## Swarms that share a tracker
+
+Agents take their next task with a command Yoke puts in their messages. It claims the task under the agent's name and runs `bd` in the agent's current folder. When swarms on several Macs share one tracker, or a swarm's folder holds no tracker, set either or both on the Mac the agents run on, in the plain file `~/.yoke/claims/SWARM`, named after the swarm. The first line goes before the agent's name. The second is the full path of the folder that holds the tracker:
+
+```
+imac-
+/Users/me/projects
+```
+
+An agent called `wren` in that swarm then claims as `imac-wren`. Leave a line empty to keep that part as it is. The next claim reads the file, so nothing needs a restart. If the file can't be read or the folder can't be opened, no task is claimed. This changes only that command, not the scheduled checks that look for ready work.
+
 ## Concierge
 
-A person's chat in a project goes to its project lead, the Concierge, whose row in the Agents panel is labelled concierge. The host can rename it from that row. A Front desk agent chosen in an earlier version no longer takes any chat.
+A person's chat in a project goes to its project lead, the Concierge, whose row in the Agents panel is labelled concierge. The host can rename it from that row. A Front desk agent chosen in an earlier version no longer takes any chat. Reports, work-order sweeps and lead timers keep their operations route.
 
-## Researchers
-
-While a project's lead is busy, a message from you that names no agent goes to an idle agent with the researcher role in that project, one not given a message in the last minute. It answers the message itself, and Yoke tells the lead who answered. An invited person's message stays with the lead. Reports, reply checks, work-order sweeps and lead timers stay with the lead.
+The Concierge can hand a message of yours to a researcher, an agent with that role in the project. What the researcher finds shows under your message, and the Concierge then answers from it. An invited person's message isn't handed on.
 
 Earlier threads keep their Front desk handoff receipts, and a helper's answer to one still appears under the original message with the helper's name.

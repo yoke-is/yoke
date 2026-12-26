@@ -117,13 +117,13 @@ describe("the Board's Epics and Tasks checkboxes", () => {
     expect(box(el, "tasks").checked).toBe(false);
   });
 
-  it("an epic in a lane is a white stack of cards with its mini board; a task's is one plain card", async () => {
+  it("an epic in a lane is a stack of cards with its mini board; a task's is one plain card", async () => {
     const el = await draw();
     const epic = lane(el).querySelector<HTMLElement>('[data-bead-id="e-1"]')!;
     expect(epic.className).toBe("card epic-card");
     expect(epic.querySelector(".epic-board")).not.toBeNull();
     expect(lane(el).querySelector('[data-bead-id="t-1"]')!.className).toBe("card");
-    // How it looks (white, a second edge peeking out) is measured in dev/boardKinds.check.mjs.
+    // How it looks (its colour, a second edge peeking out) is measured in dev/boardKinds.check.mjs.
   });
 });
 

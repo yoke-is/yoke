@@ -21,6 +21,8 @@ vi.mock("./components/chatView", () => ({ showInChat: routes.showInChat, knownMe
 const talk = vi.hoisted(() => ({ projects: new Set<string>(), unread: 0, open: vi.fn() }));
 const inbox = vi.hoisted(() => ({ search: vi.fn() }));
 vi.mock("./components/inboxView", () => ({ hasAgentTalk: (id: string) => talk.projects.has(id), unreadCount: () => talk.unread, searchInbox: inbox.search }));
+const sketches = vi.hoisted(() => ({ keep: vi.fn() }));
+vi.mock("./components/inlineSketch", () => ({ keepInlineSketch: sketches.keep }));
 vi.mock("./components/agentChatLogPanel", () => ({ AGENT_CHAT_LOG_TITLE: "Agent-to-agent chat log", openAgentChatLog: talk.open }));
 import { closeCommandPalette, commandPaletteButton, installCommandPalette, openCommandPalette } from "./commandPalette";
 import { chatTask, clearChatTask } from "./components/chatTaskPanel";
@@ -41,7 +43,7 @@ beforeEach(() => {
   app.select.mockImplementation((id: string) => { app.state.selected = id; });
   app.call.mockImplementation(async (_cmd, { id }) => [{ id: "yoke-abc", title: id === "remote" ? "Remote repair" : "Local repair", issue_type: "task", status: "open" }]);
 });
-afterEach(() => { closeCommandPalette(false); clearChatTask(); delete (app.state as any).joined; });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); closeCommandPalette(false); clearChatTask(); delete (app.state as any).joined; });
 it("opens from an editor with Cmd-K, supports arrows, traps Tab, and restores focus on Escape", async () => {
   const editor = document.createElement("textarea"); document.body.append(editor); editor.focus();
   key("k", { metaKey: true }); expect(document.activeElement).toBe(input());
@@ -147,6 +149,128 @@ it("finds a past message across projects, marks the match, and opens that thread
   key("Enter");
   expect(app.select).toHaveBeenCalledWith("remote"); expect(app.setMode).toHaveBeenCalledWith({ kind: "view" }); expect(routes.showInChat).toHaveBeenCalledWith("remote", "m2#0");
 });
+it.each(["Yoke", "Open Board"])("keeps an exact %s destination ahead of a matching chat message", (query) => {
+  chat.threads = new Map([["local", [
+    { type: "sent", id: "m-destination", at: 1, text: "Yoke open board", to: "local", label: "AD" },
+  ]]]);
+  openCommandPalette(); search(query); key("Enter");
+  expect(routes.showInChat).not.toHaveBeenCalled();
+  if (query === "Yoke") expect(app.select).toHaveBeenCalledWith("local");
+  else expect(app.setView).toHaveBeenCalledWith("board");
+});
+it.each(["Local repair", "yoke-abc", "task-abc"])("opens an exact task match for %s before a message mentioning it", async (query) => {
+  chat.threads = new Map([["local", [
+    { type: "sent", id: "m-task", at: 1, text: "Local repair yoke-abc task-abc", to: "local", label: "AD" },
+  ]]]);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Local repair"));
+  search(query);
+  expect(document.querySelector('#command-results [role="group"]')!.getAttribute("aria-label")).toBe("Tasks");
+  key("Enter");
+  expect(routes.showInChat).not.toHaveBeenCalled();
+  expect(chatTask("local")).toBe("yoke-abc");
+});
+it.each(["yoke-abc", "task-abc"])("keeps exact task ID %s in the preview ahead of its children", async (query) => {
+  app.state.projects = [local];
+  chat.threads = new Map([["local", Array.from({ length: 50 }, (_, n) => ({ type: "sent", id: `m-id-${n}`, at: n, text: "yoke-abc task-abc notes", to: "local", label: "AD" }))]]);
+  app.call.mockImplementation(async (cmd: string) => cmd === "beads_list"
+    ? ["yoke-abc.1", "yoke-abc.2", "yoke-abc.3", "yoke-abc"].map((id) => ({ id, title: "Work", issue_type: "task", status: "open" })) : []);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.querySelectorAll('[aria-label="Tasks"] .command-option')).toHaveLength(4));
+  search(query); key("Enter");
+  expect(routes.showInChat).not.toHaveBeenCalled();
+  expect(chatTask("local")).toBe("yoke-abc");
+});
+it.each(["Local rep", "yoke-ab", "task-ab"])("keeps a uniquely identified task prefix %s ahead of messages", async (query) => {
+  app.state.projects = [local];
+  chat.threads = new Map([["local", [{ type: "sent", id: "m-prefix", at: 1, text: "Local repair yoke-abc task-abc", to: "local", label: "AD" }]]]);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Local repair"));
+  search(query);
+  expect(document.querySelector('#command-results [role="group"]')!.getAttribute("aria-label")).toBe("Tasks");
+  key("Enter");
+  expect(routes.showInChat).not.toHaveBeenCalled();
+  expect(chatTask("local")).toBe("yoke-abc");
+});
+it("keeps a mid-title task match ahead of many matching messages", async () => {
+  chat.threads = new Map([["local", Array.from({ length: 50 }, (_, n) => ({ type: "sent", id: `m-repair-${n}`, at: n, text: `repair notes ${n}`, to: "local", label: "AD" }))]]);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Local repair"));
+  search("repair");
+  expect(document.querySelectorAll('[aria-label="Messages"] .command-option')).toHaveLength(50);
+  expect(document.querySelector('[aria-selected="true"] .command-option-label')!.textContent).toBe("Local repair");
+  key("Enter");
+  expect(chatTask("local")).toBe("yoke-abc");
+  expect(routes.showInChat).not.toHaveBeenCalled();
+});
+it("keeps a later chat destination above message hits after an exact task", async () => {
+  chat.threads = new Map([["local", [{ type: "sent", id: "m-channel", at: 1, text: "Design review notes", to: "local", label: "AD" }]]]);
+  app.call.mockImplementation(async (cmd: string) => cmd === "beads_list" ? [{ id: "yoke-design", title: "Design review", issue_type: "task", status: "open" }] : []);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.querySelectorAll('[aria-label="Tasks"] .command-option')).toHaveLength(2));
+  search("design review");
+  expect([...document.querySelectorAll("#command-results [role=group]")].map((g) => g.getAttribute("aria-label"))).toEqual(["Tasks", "Chats", "Messages", "Inbox"]);
+});
+it.each([false, true])("preserves only a chosen message while task matches finish loading (%s)", async (picked) => {
+  app.state.projects = [local];
+  chat.threads = new Map([["local", [{ type: "sent", id: "m-pending", at: 1, text: "task-abc notes", to: "local", label: "AD" }]]]);
+  let finish!: (tasks: object[]) => void;
+  const pending = new Promise<object[]>((resolve) => { finish = resolve; });
+  app.call.mockImplementation(async (cmd: string) => cmd === "beads_list" ? pending : []);
+  openCommandPalette(); search("task-abc");
+  if (picked) { key("ArrowDown"); key("ArrowUp"); }
+  finish([{ id: "yoke-abc", title: "Local repair", issue_type: "task", status: "open" }]);
+  await vi.waitFor(() => expect(document.querySelector('[aria-label="Tasks"]')).not.toBeNull());
+  expect(document.querySelector('[aria-selected="true"]')!.closest('[role="group"]')!.getAttribute("aria-label")).toBe(picked ? "Messages" : "Tasks");
+  key("Enter");
+  if (picked) expect(routes.showInChat).toHaveBeenCalledWith("local", "m-pending");
+  else expect(chatTask("local")).toBe("yoke-abc");
+});
+it("keeps a chosen task visible when later tasks move it into overflow", async () => {
+  chat.threads = new Map([["local", Array.from({ length: 50 }, (_, n) => ({ type: "sent", id: `m-late-${n}`, at: n, text: "repair notes", to: "local", label: "AD" }))]]);
+  let finish!: (tasks: object[]) => void;
+  const pending = new Promise<object[]>((resolve) => { finish = resolve; });
+  app.call.mockImplementation(async (cmd: string, args: { id?: string } = {}) => cmd !== "beads_list" ? [] : args.id === "remote" ? pending : [{ id: "yoke-local", title: "Discuss repair", issue_type: "task", status: "open" }]);
+  const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  try {
+    openCommandPalette();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Discuss repair"));
+    search("repair"); key("ArrowDown"); key("ArrowUp");
+    scroll.mockClear();
+    finish(Array.from({ length: 3 }, (_, n) => ({ id: `yoke-remote-${n}`, title: `Repair ${n}`, issue_type: "task", status: "open" })));
+    await vi.waitFor(() => expect(document.querySelector('[aria-selected="true"]')!.closest('[role="group"]')!.getAttribute("aria-label")).toBe("More tasks"));
+    expect(scroll).toHaveBeenLastCalledWith({ block: "nearest" });
+    expect(scroll.mock.contexts.at(-1)).toBe(document.querySelector('[aria-selected="true"]'));
+  } finally { scroll.mockRestore(); }
+});
+it("shows the first result's group heading after a new query", async () => {
+  chat.threads = new Map([["local", Array.from({ length: 50 }, (_, n) => ({ type: "sent", id: `m-scroll-${n}`, at: n, text: "repair notes", to: "local", label: "AD" }))]]);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Local repair"));
+  const list = document.querySelector<HTMLElement>(".command-results")!;
+  list.scrollTop = 500;
+  search("repair");
+  expect(list.scrollTop).toBe(0);
+});
+it("shows a matching thread reply after a task preview without dropping tasks", async () => {
+  chat.threads = new Map([["local", [
+    { type: "sent", id: "m-search", at: 1, text: "Planning", to: "local", label: "AD" },
+    { type: "reply", id: "m-search", at: 2, file: "answer.md", seq: 0, is_final: true, text: "A feature only in this reply" },
+  ]]]);
+  app.call.mockImplementation(async (cmd: string, { id }: { id?: string } = {}) => cmd === "beads_list"
+    ? Array.from({ length: 80 }, (_, n) => ({ id: `${id}-${n}`, title: `Feature backlog ${n}`, issue_type: "task", status: "closed" }))
+    : []);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.querySelectorAll('[aria-label="Tasks"] .command-option')).toHaveLength(160));
+  search("feature");
+  expect([...document.querySelectorAll("#command-results [role=group]")].map((g) => g.getAttribute("aria-label"))).toEqual(["Tasks", "Messages", "More tasks", "Inbox"]);
+  expect(document.querySelectorAll('[aria-label="Tasks"] .command-option')).toHaveLength(3);
+  expect(document.querySelectorAll('[aria-label="More tasks"] .command-option')).toHaveLength(157);
+  key("ArrowDown"); key("ArrowDown"); key("ArrowDown");
+  expect(document.querySelector('[aria-selected="true"] .command-snippet')!.textContent).toBe("A feature only in this reply");
+  key("Enter");
+  expect(routes.showInChat).toHaveBeenCalledWith("local", "m-search#0");
+});
 it("ends every search with Search the Inbox, which opens the Inbox showing all that match", () => {
   chat.threads = new Map([["local", [{ type: "sent", id: "m1", at: 1, text: "deploy note", to: "local", label: "AD" }]]]);
   openCommandPalette(); search("  deploy ");
@@ -186,6 +310,17 @@ it("opens a project's agent-to-agent log from any view, with what's new between 
   expect(group.textContent).not.toContain("Pool House iMac");
   key("Enter");
   expect(app.select).toHaveBeenCalledWith("local"); expect(talk.open).toHaveBeenCalledWith("local"); expect(app.setView).not.toHaveBeenCalled();
+});
+it("opens another of the person's Macs' own log, once its agents have talked", () => {
+  talk.projects = new Set(["remote"]); talk.unread = 0;
+  openCommandPalette(); search("agent conversations");
+  expect(document.querySelector('[role="group"][aria-label="Agent conversations"]')!.textContent).toContain("Pool House iMac");
+  key("Enter");
+  expect(app.select).toHaveBeenCalledWith("remote"); expect(talk.open).toHaveBeenCalledWith("remote");
+});
+it("Open Chat closes an open sketch with its drawing kept", () => {
+  openCommandPalette(); search("open chat"); key("Enter");
+  expect(app.setView).toHaveBeenCalledWith("chat"); expect(sketches.keep).toHaveBeenCalledWith(app.state.selected);
 });
 it("the sidebar's Search is a magnifier with its ⌘K hint, and opens the palette", () => {
   const b = commandPaletteButton(); document.body.append(b);
@@ -234,7 +369,7 @@ it("offers the open project's people and chats, and opens a person's page or the
   key("Enter"); expect(app.select).toHaveBeenCalledWith("local"); expect(app.setView).toHaveBeenCalledWith("chat"); expect(channels.choose).toHaveBeenCalledWith("local", "c2");
 });
 it("leaves people out of a project this Mac joined", () => {
-  app.state.selected = "remote"; (app.state as any).joined = { room: "remote" };
+  app.state.selected = "remote"; (app.state as any).joined = [{ room: "remote" }];
   people.known = [{ handle: "Mark", label: "Mark Ku", project: "remote", person: { id: "u1", name: "Mark Ku" } }];
   openCommandPalette(); search("mark");
   expect(document.querySelector('[aria-label="People"]')).toBeNull();
@@ -243,4 +378,26 @@ it("names a project's Mac only when it is another Mac, with no word Project", ()
   openCommandPalette();
   const projects = [...document.querySelectorAll('[aria-label="Projects"] .command-option')];
   expect(projects.map((r) => [r.querySelector(".command-option-label")!.textContent, r.querySelector(".command-option-detail")!.textContent])).toEqual([["Yoke", ""], ["Pool House iMac", "imac"]]);
+});
+/** The sidebar's magnifier, as laid out at `rect`; jsdom lays nothing out itself. */
+function glassAt(rect: Partial<DOMRect>) {
+  const glass = commandPaletteButton(); document.body.append(glass);
+  glass.getBoundingClientRect = () => rect as DOMRect;
+}
+const placed = () => {
+  const el = document.querySelector<HTMLElement>(".command-scrim")!;
+  return [el.classList.contains("beside"), el.style.getPropertyValue("--at-left"), el.style.getPropertyValue("--at-top")];
+};
+it("opens to the right of the sidebar's magnifier, and under it where there is no room beside it", () => {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(40);
+  glassAt({ left: 14, right: 42, top: 12, bottom: 40, width: 28, height: 28 });
+  vi.stubGlobal("innerWidth", 302); openCommandPalette();
+  expect(placed()).toEqual([true, "50px", "6px"]);
+  closeCommandPalette(); vi.stubGlobal("innerWidth", 301); openCommandPalette();
+  expect(placed()).toEqual([true, "12px", "46px"]);
+});
+it("opens at the top of the window when the magnifier isn't on screen", () => {
+  openCommandPalette(); expect(placed()[0]).toBe(false); closeCommandPalette();
+  glassAt({ left: -218, right: -190, top: 12, bottom: 40, width: 28, height: 28 });
+  openCommandPalette(); expect(placed()[0]).toBe(false);
 });

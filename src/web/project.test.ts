@@ -10,20 +10,20 @@ const message = (seq: number, channel: string, text: string, more: object = {}, 
 function fixture(over: Partial<Listed> = {}) {
   const channels = [{ id: 'general', name: 'General', agents: null, people: null }, { id: 'c1', name: 'Secret', agents: null, people: [ME] }];
   const answers: Record<string, any> = {
-    '/channels': { channels, seq: 5 }, '/tasks': { tasks: [{ id: 't1', title: 'Plant', seq: 2 }], seq: 5 }, '/requests': { requests: [], seq: 5 },
+    '/channels': { channels, seq: 5 }, '/tasks': { tasks: [{ id: 't1', title: 'Plant', seq: 2 }], seq: 5 }, '/requests': { requests: [], seq: 5 }, '/leases': { leases: [], seq: 5 },
     '/members': { host: 'user_hana', members: [{ id: 'user_hana', name: 'Hana', role: 'owner', admitted: true }, { id: ME, name: 'Me', role: 'collaborator', admitted: true }], seq: 5 },
     '/channels/general/messages': { messages: [message(1, 'general', 'hi')] }, '/channels/c1/messages': { messages: [message(3, 'c1', 'hush')] },
   };
-  const writes: { path: string; body: any }[] = [];
+  const writes: { path: string; body: any }[] = [], reads: string[] = [];
   const sockets: any[] = [];
-  const net = { refuse: null as null | { status: number; error: string }, down: false, reply: {}, mine: { projects: [] as object[], invites: [] } };
+  const net = { now: 1000, refuse: null as null | { status: number; error: string }, down: false, reply: {}, mine: { projects: [] as object[], invites: [] } };
   const env = {
-    token: async () => 'token', now: () => 1000, changed: vi.fn(), persist: async () => {}, stale: () => {},
+    token: async () => 'token', now: () => net.now, changed: vi.fn(), persist: async () => {}, stale: () => {},
     socket: () => { const s = { send: vi.fn(), close: vi.fn() }; sockets.push(s); return s as unknown as WebSocket; },
     fetch: (async (url: string, init: RequestInit) => {
       if (url.endsWith('/api/projects')) return Response.json(net.mine);
       const path = url.slice(`${RELAY}/api/projects/${listed.project}`.length);
-      if (init.method === 'GET') return Response.json(answers[path]);
+      if (init.method === 'GET') { reads.push(path); const answer = await answers[path]; return answer ? Response.json(answer) : Response.json({ error: 'not_found' }, { status: 404 }); }
       writes.push({ path, body: JSON.parse(String(init.body)) });
       if (net.down) throw new Error('offline');
       return net.refuse ? Response.json({ error: net.refuse.error }, { status: net.refuse.status }) : Response.json(net.reply, { status: 201 });
@@ -33,7 +33,7 @@ function fixture(over: Partial<Listed> = {}) {
   open.push(p);
   const say = (m: object, s = sockets.at(-1)) => s.onmessage({ data: JSON.stringify(m) });
   const start = async () => { await p.open(); await vi.waitFor(() => expect(sockets).toHaveLength(1)); say({ type: 'hello', role: p.listed.role, admitted: p.listed.admitted }); await vi.waitFor(() => expect(p.view().connected).toBe(true)); };
-  return { p, answers, writes, sockets, net, say, start, texts: () => p.thread().map(e => (e as any).text) };
+  return { p, answers, writes, reads, sockets, net, say, start, texts: () => p.thread().map(e => (e as any).text) };
 }
 const open: ServerProject[] = [];
 afterEach(() => open.splice(0).forEach(p => p.stop()));
@@ -92,6 +92,16 @@ it('keeps a refused message with the reason until it is dismissed', async () => 
   f.p.dismiss(m.id);
   expect(f.p.view().outbox).toEqual([]);
   await expect(fixture({ role: 'viewer' }).p.send('hi')).rejects.toThrow('Viewers can read');
+});
+
+it('drops a message its writer deleted, also one sent from here whose own event never came', async () => {
+  const f = fixture(); await f.start();
+  await f.p.send('oops');
+  expect(f.p.view().outbox).toMatchObject([{ text: 'oops', ack: { status: 'sent' } }]);
+  f.say({ type: 'event', seq: 7, at: 7, by: ME, kind: 'message_deleted', ref: 'general', data: { id: f.writes[0].body.id } });
+  f.say({ type: 'event', seq: 8, at: 8, by: 'user_hana', kind: 'message_deleted', ref: 'general', data: { id: 'm1' } });
+  await vi.waitFor(() => expect(f.texts()).toEqual(['hush']));
+  expect(f.p.view().outbox).toEqual([]);
 });
 
 it('drops what was said in a channel the person is taken out of', async () => {
@@ -201,6 +211,15 @@ it('adds a task once, whole when its event comes', async () => {
   await vi.waitFor(() => expect(f.p.beads().filter(b => b.id === 't2')).toMatchObject([{ created_at: '2026-12-18T00:00:00Z' }]));
 });
 
+it('leaves ideas out of the tasks, so the Board counts the same with and without them', async () => {
+  const f = fixture(); await f.start();
+  const before = f.p.beads();
+  expect(before.map(b => b.id)).toEqual(['t1']);
+  f.say({ type: 'event', seq: 9, at: 9, by: ME, kind: 'task', ref: 'i1', data: { title: 'Pocket', status: 'open', labels: ['yoke:idea', 'discussion'] } });
+  f.say({ type: 'event', seq: 10, at: 10, by: ME, kind: 'task', ref: 't2', data: { title: 'Water', status: 'open', labels: ['idea'] } });
+  await vi.waitFor(() => expect(f.p.beads().map(b => b.id)).toEqual(['t1', 't2']));
+});
+
 it("keeps the server's own fields when a new task's event beats the answer", async () => {
   const f = fixture(); await f.start();
   f.say({ type: 'event', seq: 9, at: 9, by: ME, kind: 'task', ref: 't2', data: { title: 'Water', status: 'open', priority: 1, labels: ['garden'] } });
@@ -208,4 +227,199 @@ it("keeps the server's own fields when a new task's event beats the answer", asy
   f.net.reply = { id: 't2', seq: 9 };
   await f.p.create('Water');
   expect(f.p.beads().find(b => b.id === 't2')).toMatchObject({ priority: 1, labels: ['garden'] });
+});
+
+it('connects again after a minute of silence without waiting for the browser to finish closing the socket', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    const f = fixture(); await f.p.open(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.sockets).toHaveLength(1);
+    // Its close() never reports back, as on a dead network.
+    const pass = async (ms: number) => { f.net.now += ms; await vi.advanceTimersByTimeAsync(ms); };
+    await pass(61_000);
+    expect(f.sockets).toHaveLength(2);
+    f.sockets[1].onopen();
+    expect(JSON.parse(f.sockets[1].send.mock.calls[0][0])).toEqual({ type: 'auth', token: 'token', since: 5 });
+    f.sockets[0].onclose({ code: 1006 }); await pass(45_000);
+    expect(f.sockets).toHaveLength(2);
+    // What the given-up socket still says doesn't count as hearing from the new one.
+    f.say({ type: 'live', seq: 5 }, f.sockets[0]); await pass(19_000);
+    expect(f.sockets).toHaveLength(3);
+  } finally { vi.useRealTimers(); }
+});
+
+const lease = (over: object = {}) => ({ task: 't1', state: 'leased', user: 'user_hana', node: 'n1', agent: 'app', requester: ME, expires: 9, outcome: null, ...over });
+const leaseEvent = (seq: number, kind: string) => ({ type: 'event', seq, at: seq, by: 'user_hana', kind, ref: 't1', data: {} });
+
+it('says who took a task over and when, and follows a Stop until its Mac answers', async () => {
+  const f = fixture();
+  f.answers['/leases'] = { leases: [lease({ takeover: { at: 700, from: { user: ME, node: 'n2', agent: 'web' } } })], seq: 5 };
+  await f.start();
+  const mine = () => f.p.view().server!.leases!.t1;
+  expect(mine()).toEqual({ agent: 'app', owner: 'Hana', mine: false, state: 'leased', outcome: null, stop: true, allow: false, allowers: ['Me', 'Hana'],
+    takeover: { at: 700, from: { agent: 'web', owner: 'Me', mine: true } } });
+  f.net.reply = { task: 't1', outcome: null };
+  f.answers['/leases'] = { leases: [lease({ state: 'stopping' })], seq: 6 };
+  expect(await f.p.lease('t1', 'stop')).toBeNull();
+  expect(f.writes.at(-1)!.path).toBe('/tasks/t1/stop');
+  expect(mine()).toMatchObject({ state: 'stopping', stop: false, allow: false });
+  // Its Mac answers: the event says so, whoever's window this is.
+  f.answers['/leases'] = { leases: [lease({ state: 'stopped', outcome: 'unconfirmed' })], seq: 7 };
+  f.say(leaseEvent(7, 'stop'));
+  await vi.waitFor(() => expect(mine()).toMatchObject({ state: 'stopped', outcome: 'unconfirmed', allow: true }));
+  await f.p.lease('t1', 'allow');
+  expect(f.writes.at(-1)!.path).toBe('/tasks/t1/allow');
+});
+
+it('says a Stop came too late only when the server says so', async () => {
+  const f = fixture();
+  f.answers['/leases'] = { leases: [lease({ state: 'stopping' }), lease({ task: 't2' })], seq: 5 };
+  await f.start();
+  f.answers['/leases'] = { leases: [], seq: 9 };
+  // The server closes the task between the two.
+  f.say({ ...leaseEvent(6, 'lease.done'), data: { agent: 'app' } });
+  f.say({ type: 'event', seq: 6, at: 6, by: 'user_hana', kind: 'task', ref: 't1', data: { status: 'closed' } });
+  f.say({ ...leaseEvent(7, 'stop'), data: { outcome: 'already_finished' } });
+  // Work nobody stopped just ends.
+  f.say({ ...leaseEvent(8, 'lease.done'), ref: 't2', data: { agent: 'app' } });
+  await vi.waitFor(() => expect(f.p.view().server!.leases).toEqual({ t1: { agent: 'app', owner: 'Hana', mine: false, state: 'done', outcome: 'already_finished', stop: false, allow: false, allowers: [] } }));
+  // Opened again, it is new work, whoever closes it next.
+  f.say({ type: 'event', seq: 9, at: 9, by: 'user_hana', kind: 'task', ref: 't1', data: { status: 'open' } });
+  await vi.waitFor(() => expect(f.p.view().server!.leases).toEqual({}));
+});
+
+it('forgets a Stop that came too late once the task is taken again', async () => {
+  const f = fixture();
+  f.answers['/leases'] = { leases: [lease({ state: 'stopping' })], seq: 5 };
+  await f.start();
+  f.answers['/leases'] = { leases: [], seq: 9 };
+  f.say({ ...leaseEvent(6, 'lease.done'), data: { agent: 'app' } });
+  f.say({ ...leaseEvent(7, 'stop'), data: { outcome: 'already_finished' } });
+  await vi.waitFor(() => expect(f.p.view().server!.leases).toHaveProperty('t1'));
+  f.answers['/leases'] = { leases: [], seq: 10 };
+  f.say(leaseEvent(10, 'lease.taken'));
+  await vi.waitFor(() => expect(f.p.view().server!.leases).toEqual({}));
+});
+
+it('says nothing of a Stop that worked when this tab slept through what came after', async () => {
+  const f = fixture();
+  f.answers['/leases'] = { leases: [lease({ state: 'stopping' })], seq: 5 };
+  await f.start();
+  // Stopped, allowed again, taken by another agent and finished: one read takes in all of it.
+  f.answers['/leases'] = { leases: [], seq: 10 };
+  f.say({ ...leaseEvent(6, 'stop'), data: { outcome: 'cancelled' } });
+  for (const [seq, kind] of [[7, 'stop.lifted'], [8, 'lease.taken'], [10, 'lease.done']] as const) f.say({ ...leaseEvent(seq, kind), data: { agent: 'web' } });
+  await vi.waitFor(() => expect(f.p.view().server!.leases).toEqual({}));
+  f.say({ type: 'event', seq: 11, at: 11, by: 'user_hana', kind: 'task', ref: 't1', data: { title: 'Last' } });
+  await vi.waitFor(() => expect(f.p.beads()[0].title).toBe('Last'));
+  expect(f.p.view().server!.leases).toEqual({});
+});
+
+it('asks for the events from before the leases it read, when they are the oldest', async () => {
+  const f = fixture();
+  f.answers['/leases'] = { leases: [], seq: 4 };
+  await f.start(); f.sockets[0].onopen();
+  expect(JSON.parse(f.sockets[0].send.mock.calls[0][0])).toMatchObject({ since: 4 });
+});
+
+it('keeps what it knows of a Stop when the leases can\'t be read', async () => {
+  const f = fixture();
+  f.answers['/leases'] = { leases: [lease({ state: 'stopping' })], seq: 5 };
+  await f.start();
+  const failed = Promise.reject(new Error('offline')); failed.catch(() => {});
+  f.answers['/leases'] = failed;
+  f.net.reply = { task: 't1', outcome: null };
+  await f.p.lease('t1', 'stop');
+  expect(f.p.view().server!.leases!.t1.state).toBe('stopping');
+});
+
+it('reads the leases again when someone leaves, and forgets them once this person does', async () => {
+  const f = fixture();
+  f.answers['/leases'] = { leases: [lease({ state: 'board' })], seq: 5 };
+  await f.start();
+  f.answers['/leases'] = { leases: [lease({ state: 'board', outcome: 'unconfirmed' })], seq: 6 };
+  f.say({ type: 'event', seq: 6, at: 6, by: 'user_hana', kind: 'member', ref: 'user_x', data: {} });
+  await vi.waitFor(() => expect(f.p.view().server!.leases!.t1.outcome).toBe('unconfirmed'));
+  f.p.stop();
+  expect(f.p.view().server!.leases).toEqual({});
+});
+
+it('reads the leases once for all the events that read already takes in', async () => {
+  const f = fixture(); await f.start();
+  const asked = () => f.reads.filter(r => r === '/leases').length, before = asked();
+  f.answers['/leases'] = { leases: [lease()], seq: 20 };
+  for (let seq = 6; seq <= 20; seq++) f.say(leaseEvent(seq, 'lease.taken'));
+  f.say({ type: 'live', seq: 21 });
+  await vi.waitFor(() => expect(f.p.view().server!.leases).toHaveProperty('t1'));
+  // Something after them has been taken in too.
+  f.say({ type: 'event', seq: 22, at: 22, by: 'user_hana', kind: 'task', ref: 't1', data: { title: 'Last' } });
+  await vi.waitFor(() => expect(f.p.beads()[0].title).toBe('Last'));
+  expect(asked() - before).toBe(1);
+});
+
+it.each([
+  ['the person who added it, on someone else\'s Mac', { requester: ME, user: 'user_hana' }, 'collaborator', true, true, ['Me', 'Hana']],
+  ['the agent\'s owner', { requester: 'user_hana', user: ME }, 'collaborator', true, true, ['Hana', 'Me']],
+  ['someone else', { requester: 'user_hana', user: 'user_hana' }, 'collaborator', false, false, ['Hana']],
+  ['a Viewer who added it before', { requester: ME, user: 'user_hana' }, 'viewer', false, false, ['Hana']],
+  ['someone else once both have left', { requester: 'user_x', user: 'user_y' }, 'collaborator', false, false, ['Hana']],
+])('offers Stop and Allow again as the server allows them: %s', async (_who, by, role, stop, allow, allowers) => {
+  const f = fixture({ role: role as Listed['role'] });
+  f.answers['/members'].members[1].role = role;
+  f.answers['/leases'] = { leases: [lease(by), lease({ ...by, task: 't2', state: 'stopped', outcome: 'cancelled' }), lease({ ...by, task: 't3', state: 'board' }), lease({ ...by, task: 't4', state: 'board', outcome: 'cancelled' })], seq: 5 };
+  await f.start();
+  const l = f.p.view().server!.leases!;
+  expect([l.t1.stop, l.t2.allow, l.t3.stop]).toEqual([stop, allow, stop]);
+  expect([l.t1.allow, l.t2.stop, l.t3.allow, l.t4.stop]).toEqual([false, false, false, false]);
+  expect(l.t2.allowers).toEqual(allowers);
+});
+
+it('lets the project\'s creator allow stopped work once nobody else can', async () => {
+  const f = fixture();
+  f.answers['/members'].host = ME;
+  f.answers['/leases'] = { leases: [lease({ requester: 'user_x', user: 'user_y', state: 'stopped', outcome: 'unconfirmed' }), lease({ task: 't2', requester: 'user_x', user: 'user_y' })], seq: 5 };
+  await f.start();
+  expect(f.p.view().server!.leases).toMatchObject({ t1: { allow: true, allowers: ['Me'] }, t2: { stop: false } });
+});
+
+it('opens a project on a relay that has no leases, and says why a Stop was refused', async () => {
+  const f = fixture();
+  delete f.answers['/leases'];
+  await f.start(); f.sockets[0].onopen();
+  expect(JSON.parse(f.sockets[0].send.mock.calls[0][0])).toMatchObject({ since: 5 });
+  expect(f.p.view().server!.leases).toEqual({});
+  f.net.refuse = { status: 403, error: 'not_yours' };
+  await expect(f.p.lease('t1', 'stop')).rejects.toMatchObject({ message: 'Only the person who added this task, or whose agent has it, can do that.' });
+});
+
+it('keeps the newer list when an older read answers after it', async () => {
+  const f = fixture(); await f.start();
+  let answer!: (list: object) => void;
+  f.answers['/leases'] = new Promise<object>(done => { answer = done; });
+  f.net.reply = { task: 't1', outcome: null };
+  const before = f.reads.length;
+  // The read after this Stop answers last, from before the Mac did.
+  const stop = f.p.lease('t1', 'stop');
+  await vi.waitFor(() => expect(f.reads.slice(before)).toEqual(['/leases']));
+  f.answers['/leases'] = { leases: [lease({ state: 'stopped', outcome: 'cancelled' })], seq: 7 };
+  f.say(leaseEvent(7, 'stop'));
+  await vi.waitFor(() => expect(f.p.view().server!.leases!.t1.state).toBe('stopped'));
+  answer({ leases: [lease({ state: 'stopping' })], seq: 6 });
+  await stop;
+  expect(f.p.view().server!.leases!.t1.state).toBe('stopped');
+});
+
+it('tells a person\'s two Macs apart in a takeover', async () => {
+  const f = fixture();
+  f.answers['/leases'] = { leases: [lease({ takeover: { at: 700, from: { user: 'user_hana', node: 'n2', agent: 'app' } } })], seq: 5 };
+  await f.start();
+  expect(f.p.view().server!.leases!.t1.takeover!.from).toEqual({ agent: 'app', owner: 'Hana', mine: false, otherMac: true });
+});
+
+it('asks for a lease event again when the read it called for failed', async () => {
+  const f = fixture(); await f.start(); f.sockets[0].onopen();
+  const failed = Promise.reject(new Error('offline')); failed.catch(() => {});
+  f.answers['/leases'] = failed;
+  f.say(leaseEvent(6, 'lease.taken'));
+  await vi.waitFor(() => expect(f.sockets[0].close).toHaveBeenCalled());
 });

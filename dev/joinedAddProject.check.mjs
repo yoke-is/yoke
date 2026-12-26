@@ -27,13 +27,13 @@ try {
   assert.deepEqual(await names(), ['Launch'], 'this Mac only joined Launch');
 
   await openProjects();
-  const add = side.getByRole('button', { name: 'New project' });
+  const add = side.getByRole('button', { name: 'Add project' });
   await add.waitFor();
   await shot('1-joined-only');
   await add.click();
   await page.getByText('Set up this Mac to create projects of your own').waitFor();
   await shot('2-add-project');
-  await page.getByRole('button', { name: 'Host on this Mac' }).click();
+  await page.getByRole('button', { name: 'Set up this Mac' }).click();
   // Hosting opens the setup checklist, which ends at opening a local folder (the mock picks new-thing).
   const choose = page.getByRole('button', { name: /Choose a folder and open its lead agent/ });
   await choose.waitFor();
@@ -45,7 +45,7 @@ try {
 
   // From now on Add project is a host's own form.
   await openProjects();
-  await side.getByRole('button', { name: 'New project' }).click();
+  await side.getByRole('button', { name: 'Add project' }).click();
   // A new project needs only its name; its folder is made under ~/Projects.
   await page.locator('main input[name=name]').fill('Mary notes');
   assert.equal(await page.locator('main input[name=folder]').isVisible(), false, 'no Folder field until asked for');
@@ -58,7 +58,7 @@ try {
   await openProjects();
   await side.locator('.proj', { has: page.locator('.name', { hasText: 'Launch' }) }).click();
   await page.locator('.app-bar h1', { hasText: 'Launch' }).waitFor();
-  assert.ok((await page.locator('.app-bar .meta').textContent()).includes("you're Sam"), 'still a guest in Launch');
+  assert.ok((await page.locator('.app-bar .meta').textContent()).includes("You're Sam"), 'still a guest in Launch');
   await shot('7-still-joined');
   assert.deepEqual(errors, []);
   console.log(`${kind}: a joined-only Mac added a local project and kept the joined one`);

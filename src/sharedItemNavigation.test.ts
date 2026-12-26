@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const state = { role: "host", setup: false, projects: [{ id: "01M9HVYV5NYG2WAZ2W2D2HCSFV" }], joined: null as unknown };
+const state = { role: "host", setup: false, projects: [{ id: "01M9HVYV5NYG2WAZ2W2D2HCSFV" }], joined: [] as unknown[] };
 const select = vi.fn();
 const showInChat = vi.fn();
 const openSharedBead = vi.fn();
 vi.mock("./app", () => ({ call: vi.fn(), select, setView: vi.fn(), state }));
 vi.mock("./board", () => ({ openSharedBead }));
-vi.mock("./role", () => ({ isGuestIn: () => false }));
+vi.mock("./role", () => ({ isGuestIn: () => false, joinedIn: () => undefined }));
 vi.mock("./components/chatView", () => ({ showInChat }));
 vi.mock("./components/toast", () => ({ toast: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -20,7 +20,12 @@ describe("a message link in the window", () => {
   it("opens the message in its project when this Mac has it", () => {
     expect(openSharedItem(message)).toBe(true);
     expect(select).toHaveBeenCalledWith("01M9HVYV5NYG2WAZ2W2D2HCSFV");
-    expect(showInChat).toHaveBeenCalledWith("01M9HVYV5NYG2WAZ2W2D2HCSFV", "01MAB89KXCXZPW1PS1HE3E6YJK", expect.any(Function));
+    expect(showInChat).toHaveBeenCalledWith("01M9HVYV5NYG2WAZ2W2D2HCSFV", "01MAB89KXCXZPW1PS1HE3E6YJK", expect.any(Function), false);
+  });
+
+  it("opens a thread's link at its first message, with the thread open", () => {
+    expect(openSharedItem({ ...message, id: `thread-${message.id}` })).toBe(true);
+    expect(showInChat).toHaveBeenCalledWith(message.project, message.id, expect.any(Function), true);
   });
 
   it("opens nothing for a project this Mac doesn't have, and says so", () => {

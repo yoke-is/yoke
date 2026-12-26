@@ -4,18 +4,40 @@
 
 use super::{Refusal, Server};
 use crate::beads::Write;
+use crate::bridge::BridgeError;
 use serde_json::{json, Value};
 
 /// How many times a change worked out from what the task held is tried when someone else changed
 /// the task first.
 const TRIES: usize = 3;
 
-pub fn priority(server: &dyn Server, id: &str, priority: u8) -> Result<(), String> {
+pub fn priority(server: &dyn Server, id: &str, priority: u8) -> Result<(), BridgeError> {
     patch(server, id, json!({ "priority": priority }))
 }
 
+/// Adds an open task with `labels` on it from the start; returns the id the server gave it. An ask
+/// the server didn't refuse in so many words may have been taken, so it is `Unconfirmed`.
+pub fn add_labelled(
+    server: &dyn Server,
+    title: &str,
+    words: &str,
+    labels: &[&str],
+) -> Result<String, BridgeError> {
+    let body = json!({ "title": title, "description": words, "labels": labels });
+    let made = server.ask("POST", "/tasks", Some(body)).map_err(|r| {
+        if r.code.is_some() || r.why == super::SIGN_IN_AGAIN {
+            BridgeError::Refused(self::words(r))
+        } else {
+            BridgeError::Unconfirmed(r.why)
+        }
+    })?;
+    made["id"].as_str().map(str::to_string).ok_or_else(|| {
+        BridgeError::Unconfirmed("the project server didn't say what it added".into())
+    })
+}
+
 /// Applies `w`, as `beads::write` would to bd, to task `id`. `w` was checked by then.
-pub fn write(server: &dyn Server, id: &str, w: &Write) -> Result<(), String> {
+pub fn write(server: &dyn Server, id: &str, w: &Write) -> Result<(), BridgeError> {
     match w {
         Write::Title { title } => patch(server, id, json!({ "title": title.trim() })),
         Write::Comment { text } => server
@@ -25,7 +47,7 @@ pub fn write(server: &dyn Server, id: &str, w: &Write) -> Result<(), String> {
                 Some(json!({ "text": text.trim() })),
             )
             .map(drop)
-            .map_err(words),
+            .map_err(not_done),
         Write::Status { status } if status == "blocked" => {
             patch(server, id, json!({ "status": status }))
         }
@@ -63,7 +85,7 @@ pub fn write(server: &dyn Server, id: &str, w: &Write) -> Result<(), String> {
 }
 
 /// Puts `label` on task `id`, or takes it off, keeping any other label someone gives it meanwhile.
-pub fn label(server: &dyn Server, id: &str, label: &str, on: bool) -> Result<(), String> {
+pub fn label(server: &dyn Server, id: &str, label: &str, on: bool) -> Result<(), BridgeError> {
     change(server, id, |task| {
         let mut labels = labels(task);
         if labels.iter().any(|l| l == label) == on {
@@ -80,7 +102,7 @@ pub fn label(server: &dyn Server, id: &str, label: &str, on: bool) -> Result<(),
 
 /// Gives task `id` to `to` only while the server still has it as an open task (not an epic) with
 /// `from`; says whether it did. A task the server no longer has isn't handed over.
-pub fn hand_over(server: &dyn Server, id: &str, from: &str, to: &str) -> Result<bool, String> {
+pub fn hand_over(server: &dyn Server, id: &str, from: &str, to: &str) -> Result<bool, BridgeError> {
     let handed = std::cell::Cell::new(false);
     let changed = change_or_refusal(server, id, |task| {
         handed.set(
@@ -90,8 +112,8 @@ pub fn hand_over(server: &dyn Server, id: &str, from: &str, to: &str) -> Result<
     });
     match changed {
         Err(Some(r)) if r.code.as_deref() == Some("no_task") => Ok(false),
-        Err(Some(r)) => Err(words(r)),
-        Err(None) => Err(KEPT_CHANGING.into()),
+        Err(Some(r)) => Err(not_done(r)),
+        Err(None) => Err(BridgeError::Refused(KEPT_CHANGING.into())),
         Ok(()) => Ok(handed.get()),
     }
 }
@@ -118,11 +140,11 @@ fn path(id: &str) -> String {
     format!("/tasks/{id}")
 }
 
-fn patch(server: &dyn Server, id: &str, body: Value) -> Result<(), String> {
+fn patch(server: &dyn Server, id: &str, body: Value) -> Result<(), BridgeError> {
     server
         .ask("PATCH", &path(id), Some(body))
         .map(drop)
-        .map_err(words)
+        .map_err(not_done)
 }
 
 /// Changes task `id` as `next` works it out from the task as the server holds it, only while that
@@ -132,8 +154,9 @@ fn change(
     server: &dyn Server,
     id: &str,
     next: impl Fn(&Value) -> Option<Value>,
-) -> Result<(), String> {
-    change_or_refusal(server, id, next).map_err(|r| r.map_or(KEPT_CHANGING.into(), words))
+) -> Result<(), BridgeError> {
+    change_or_refusal(server, id, next)
+        .map_err(|r| r.map_or(BridgeError::Refused(KEPT_CHANGING.into()), not_done))
 }
 
 const KEPT_CHANGING: &str =
@@ -168,9 +191,19 @@ fn labels(task: &Value) -> Vec<String> {
         .collect()
 }
 
+/// A write the server refused, or `Unconfirmed` when it may have made it all the same.
+fn not_done(r: Refusal) -> BridgeError {
+    if r.maybe_done() {
+        BridgeError::Unconfirmed(r.why)
+    } else {
+        BridgeError::Refused(words(r))
+    }
+}
+
 /// What to tell the person about a write the server didn't take. A refusal that names no code is
-/// Yoke's own words (the server couldn't be reached, or didn't take the sign-in); a code is
-/// the relay's, so each one gets words here and none reaches the person as it is.
+/// Yoke's own words, shown as they are: there was no sign-in to send, the server didn't take the
+/// sign-in, it couldn't be reached, or its answer couldn't be read. A code is the relay's, so each
+/// one gets words here and none reaches the person as it is.
 pub(crate) fn words(r: Refusal) -> String {
     let Some(code) = r.code.as_deref() else {
         return r.why;

@@ -51,7 +51,7 @@ fn request(
 ) -> Result<serde_json::Value, String> {
     // Reuse the credit reader's trusted-origin validation before obtaining a token.
     let url = crate::ai::endpoint_for(base, path)?;
-    let token = token().map_err(|_| UNAVAILABLE.to_string())?;
+    let token = token(base).map_err(|e| crate::relay::token_refusal(e, UNAVAILABLE))?;
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(if path.ends_with("/settle") {
             10
@@ -237,6 +237,10 @@ impl Api for Funded<'_> {
         self.check()?;
         self.http.add(id, turns)
     }
+    fn end(&self, id: &str) -> Result<(), String> {
+        self.check()?;
+        self.http.end(id)
+    }
     fn follow(&self, id: &str, after: Option<&str>, wait: Duration) -> Result<Followed, String> {
         self.check()?;
         self.http.follow(id, after, wait)
@@ -246,16 +250,11 @@ impl Api for Funded<'_> {
 impl LibraryApi for Funded<'_> {
     fn open_library(&self) -> Result<String, String> {
         let defined = self.http.custom_moments_if(&|| self.check())?;
-        if !crate::sparkle::missing_kinds(&defined).is_empty() {
+        if !crate::sparkle::is_live(&defined, "memory") {
             return Err("Sparkle hasn't enabled the Memory classifier for this account.".into());
         }
         self.check()?;
         self.http.open_library()
-    }
-
-    fn end_library(&self, id: &str) -> Result<(), String> {
-        self.check()?;
-        self.http.end_library(id)
     }
 
     fn allows_library(&self, seconds: u64) -> bool {
@@ -321,7 +320,7 @@ mod tests {
         );
         let funded = Funded {
             base: String::new(),
-            token: std::sync::Arc::new(|| Err("unused".into())),
+            token: std::sync::Arc::new(|_| Err("unused".into())),
             http: Http::new("test-only-credential".into()),
             allowance: Allowance {
                 operation: "unused".into(),
@@ -423,7 +422,7 @@ mod tests {
     }
 
     fn signed_in() -> Token {
-        std::sync::Arc::new(|| Ok("test-token".into()))
+        std::sync::Arc::new(|_| Ok("test-token".into()))
     }
 
     fn own_key_used(status: &'static str, body: &'static str) -> bool {
@@ -438,6 +437,39 @@ mod tests {
         );
         let chosen = credential(funded, &on, || Ok(Some("own-test-key".into())));
         matches!(chosen, Ok(Credential::Own(_)))
+    }
+
+    #[test]
+    fn a_library_read_needs_only_the_memory_kind_and_a_chat_read_names_the_rest() {
+        let on = || true;
+        // One answer for both the list of moments and the opened conversation.
+        let funded = |body| {
+            let (base, _) = relay_answering("200 OK", body);
+            Funded {
+                http: Http::at(&base, "test-only-credential".into()),
+                base,
+                token: signed_in(),
+                allowance: Allowance {
+                    operation: "unused".into(),
+                    raw_key: "test-only-credential".into(),
+                    seconds: 10,
+                    expires_in_ms: 0,
+                },
+                deadline: Instant::now() + Duration::from_secs(100),
+                enabled: &on,
+            }
+        };
+        let only_memory = funded(
+            r#"{"items":[{"name":"memory","status":"live"}],"conversation":{"id":"cnv_9","started_at":"2026-12-13T06:00:00Z"}}"#,
+        );
+        assert_eq!(only_memory.open_library(), Ok("cnv_9".into()));
+        let missing = only_memory.missing();
+        assert_eq!(missing.len(), 11);
+        assert!(missing.contains(&"coding_rule".into()) && !missing.contains(&"memory".into()));
+        let no_memory = funded(
+            r#"{"items":[{"name":"gotcha","status":"live"},{"name":"memory","status":"draft"}],"conversation":{"id":"cnv_9","started_at":"2026-12-13T06:00:00Z"}}"#,
+        );
+        assert!(no_memory.open_library().is_err());
     }
 
     #[test]
