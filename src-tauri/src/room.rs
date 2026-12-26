@@ -19,9 +19,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod device_asks;
 mod key_change;
 mod owner_asks;
 
+pub use device_asks::DeviceAskRow;
+#[cfg(test)]
+pub(crate) use key_change::tests as key_change_tests;
 pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};
 pub use owner_asks::OwnerAgentRef;
 use std::hash::{Hash, Hasher};
@@ -609,6 +613,9 @@ pub struct Room {
     /// another one is due.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     rekey: bool,
+    /// Codes typed for members' new devices that didn't match, by member: too many close their asks.
+    #[serde(default, skip_serializing_if = "is_default")]
+    device_mismatches: crate::device::code::Mismatches,
     /// Members a domain took out since the last key change began, whose device chains it ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     taken_out: Vec<String>,
@@ -749,6 +756,10 @@ impl Room {
             _ => RoomKey::decode(&self.key),
         }
     }
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 /// Who made or revoked an invite: the host, or a guest let in as an Owner or Team lead (their
@@ -1715,6 +1726,8 @@ pub struct HostRoom {
     /// The host's device keys, once the app hands them over: only then does the room change its
     /// key (`key_change`).
     host_keys: Option<std::sync::Arc<HostKeys>>,
+    /// Members' new devices waiting for the host to type their code (K4).
+    device_asks: device_asks::DeviceAsks,
     /// Why the host can't act in this room, from its room number (chunk 1a).
     halt: Option<crate::device::numbers::Halt>,
     /// Why a key change couldn't start, the last time it was tried. Never kept.
@@ -1895,6 +1908,7 @@ impl HostRoom {
             answers: 0,
             hiring: Vec::new(),
             host_keys: None,
+            device_asks: Default::default(),
             halt: None,
             key_failed: None,
             name_refused: None,
@@ -2379,6 +2393,10 @@ impl HostRoom {
             "yjs" => Vec::new(),
             crate::dm::KIND if from != HOST && !from.is_empty() => {
                 self.on_dm(from, f.body.as_deref().unwrap_or(""), sous)
+            }
+            crate::device::ask::KIND if from != HOST && !from.is_empty() => {
+                let body = f.body.as_deref().unwrap_or("");
+                self.on_device_ask(from, body, crate::chat::now_ms())
             }
             other => {
                 eprintln!("yoke: refused a {other:?} frame from room member {from:?}");
@@ -6186,6 +6204,7 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != id);
         self.room.asking.retain(|h| h.member != id);
         self.room.key_asks.remove(id);
+        self.drop_device_asks(id);
         self.drop_unowned_agents();
     }
 
@@ -6228,6 +6247,7 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != member);
         self.room.asking.retain(|h| h.member != member);
         self.room.key_asks.remove(member);
+        self.drop_device_asks(member);
         self.unlist(member);
         // In the removal's own write, so a key change follows it even after a crash.
         self.room.rekey = self.host_keys.is_some();
@@ -7665,6 +7685,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         // migrated like any other once key changes start.
         migrated: false,
         key_missed: Vec::new(),
+        device_mismatches: Default::default(),
         unsent_additions: Vec::new(),
         rekey: false,
         taken_out: Vec::new(),

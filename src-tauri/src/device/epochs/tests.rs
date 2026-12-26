@@ -486,7 +486,7 @@ fn a_frame_labeled_with_an_epoch_the_host_never_announced_doesnt_stop_sending() 
     assert!(!ann.waiting());
     assert_eq!(ann.sealing().unwrap().epoch(), 1);
     // With no key at all, a first-key frame is one it lacks, not a newer one.
-    let mut fresh = w.keys(ANN);
+    let fresh = w.keys(ANN);
     assert_eq!(
         fresh.open(
             Sender::Host,

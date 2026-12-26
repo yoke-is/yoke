@@ -61,6 +61,10 @@
 //   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
 //   dup                 a second sign-in to the work account's login, flagged as a duplicate
 //   epics               more epics to rank, short and long titles
+//   devices             with members: the first two people each have a new device waiting for the host
+//                       to type its code, 123456 and 654321. With mode=guest, the host needs to
+//                       confirm Sam's Mac: the code comes a moment after Ask the owner, and
+//                       __deviceAdmitted() is the host's Admit
 //   filed               a task filed from a chat message names that message
 //   firstsignin         the person is DROdio in a 'Yoke project' organization
 //   folder              a Claude login in its own folder, not yet asked about your projects
@@ -416,6 +420,14 @@ if (params.has("members") && params.has("requests"))
     void emit("room-changed", id);
   }
 };
+/** `?devices`: the code each waiting device shows, which only its own person can read. */
+const deviceCodes = new Map([["d1", "123456"], ["d2", "654321"]]);
+type MockDevice = { id: string; member: string; device: string; at: number; matched: boolean };
+if (params.has("devices") && rooms.get("01SEEDLOCAL"))
+  (rooms.get("01SEEDLOCAL") as { device_asks?: MockDevice[] }).device_asks = [
+    { id: "d1", member: "m0", device: "Studio Mac", at: Date.now() - 60_000, matched: false },
+    { id: "d2", member: "m1", device: "MacBook Air", at: Date.now(), matched: false },
+  ];
 // `__askToAdd("finch")`: with members, an admitted Owner asks to add an agent while the window is open.
 (window as unknown as { __askToAdd: (name: string) => void }).__askToAdd = (name) => {
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "m0", id: `held-${name}`, text: `Add a Claude agent called ${name}`, hire: { name, backend: "claude" }, held_at: Date.now() });
@@ -1003,6 +1015,12 @@ const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo &
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
 /** Sam's messages the host hasn't approved yet (`held`). */
+/** `?devices` as a guest: where the host's confirming of this Mac stands; null once let in. */
+let guestDevice: { step: string; code: string | null } | null = params.has("devices") ? { step: "needed", code: null } : null;
+(window as unknown as { __deviceAdmitted: () => void }).__deviceAdmitted = () => {
+  if (guestDevice?.step === "confirmed") guestDevice = null;
+  void emit("guest-changed", null);
+};
 const guestOutbox: { id: string; text: string; context?: string; channel?: string; at: number; ack: { status: "held" } }[] = [];
 const repoHistory = new Map<string, string[][]>();
 const mockRegistry = (id: string) => {
@@ -1027,7 +1045,7 @@ let guestAgentAsks: { id: string; agent: string; text: string; name: string; at:
 /** The last Stop, message to an Owner's agent and answer, for a check to read. */
 const ownerAgentCalls: unknown[] = [];
 (window as unknown as { mockOwnerAgentCalls: unknown[] }).mockOwnerAgentCalls = ownerAgentCalls;
-const guestView = (room = roomsIn()[0]) => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), agent_asks: room === roomsIn()[0] ? guestAgentAsks.map((x) => ({ ...x })) : [], registry: mockRegistry("01MOCKHOSTPROJECT"), room, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(room) });
+const guestView = (room = roomsIn()[0]) => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), agent_asks: room === roomsIn()[0] ? guestAgentAsks.map((x) => ({ ...x })) : [], registry: mockRegistry("01MOCKHOSTPROJECT"), room, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], ...(guestDevice && room === roomsIn()[0] ? { device: { ...guestDevice } } : {}), host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(room) });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.filter((e) => !(mockChannels(id).placed[e.id] && !params.has("oldhost") && !channelsForGuest(id).placed[e.id])).map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -2907,6 +2925,24 @@ mockIPC(async (cmd, args) => {
       setTimeout(() => location.replace(next), 300);
       return null;
     }
+    case "room_device_code":
+    case "room_device_admit": {
+      const r = rooms.get(a.id) as { device_asks?: MockDevice[] } | undefined;
+      const ask = r?.device_asks?.find((x) => x.id === a.ask);
+      if (!r || !ask) throw { kind: "failed", message: "That device isn't waiting any more." };
+      if (cmd === "room_device_code") {
+        if (deviceCodes.get(ask.id) !== a.code) throw { kind: "failed", message: "The codes don't match. Someone may be in the way." };
+        ask.matched = true;
+      } else r.device_asks = r.device_asks!.filter((x) => x !== ask);
+      return structuredClone(r);
+    }
+    case "guest_device_ask":
+      guestDevice = { step: "asked", code: null };
+      setTimeout(() => { guestDevice = { step: "code", code: "123456" }; void emit("guest-changed", null); }, 600);
+      return guestView();
+    case "guest_device_confirm":
+      guestDevice = { step: "confirmed", code: "123456" };
+      return guestView();
     case "room_view": {
       // The app leaves dismissed requests out of the view.
       const r = rooms.get(a.id) as { requests?: { status: string }[] } | undefined;

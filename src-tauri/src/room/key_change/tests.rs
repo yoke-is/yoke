@@ -9,14 +9,21 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
-const ANN: &str = "user_ann";
-const BO: &str = "user_bo";
+pub(crate) const ANN: &str = "user_ann";
+pub(crate) const BO: &str = "user_bo";
 const HOST_ID: &str = "user_host";
 
 /// A Keychain item, shared so a room loaded again reads what the first one wrote. The flag set:
 /// writes fail.
 #[derive(Clone, Default)]
-struct Kc(Arc<Mutex<Option<Vec<u8>>>>, Arc<AtomicBool>);
+pub(crate) struct Kc(Arc<Mutex<Option<Vec<u8>>>>, Arc<AtomicBool>);
+
+impl Kc {
+    /// While on, no write goes in.
+    pub(crate) fn stuck(&self, on: bool) {
+        self.1.store(on, SeqCst);
+    }
+}
 
 impl Vault for Kc {
     fn get(&self) -> Result<Option<Vec<u8>>, String> {
@@ -32,7 +39,7 @@ impl Vault for Kc {
 }
 
 /// The host's keys as the app would load them: the device key from its own item, each time.
-fn keys(dev: &Kc, kc: &Kc) -> Arc<HostKeys> {
+pub(crate) fn keys(dev: &Kc, kc: &Kc) -> Arc<HostKeys> {
     Arc::new(HostKeys {
         key: DeviceKey::load_or_make(dev).unwrap(),
         numbers: RoomNumbers::new(Box::new(kc.clone())),
@@ -41,16 +48,16 @@ fn keys(dev: &Kc, kc: &Kc) -> Arc<HostKeys> {
 
 /// The relay's member, link, key-row and epoch routes, as a stand-in that keeps what it's given.
 #[derive(Default)]
-struct Relay {
+pub(crate) struct Relay {
     /// Who is let in at the relay.
-    members: RefCell<Vec<Member>>,
+    pub(crate) members: RefCell<Vec<Member>>,
     links: FakeLinks,
-    rows: RefCell<Vec<(KeyRow, String)>>,
-    chain: RefCell<Vec<Countersign>>,
-    epochs: RefCell<Vec<(u64, Announcement)>>,
+    pub(crate) rows: RefCell<Vec<(KeyRow, String)>>,
+    pub(crate) chain: RefCell<Vec<Countersign>>,
+    pub(crate) epochs: RefCell<Vec<(u64, Announcement)>>,
     dropped: RefCell<Vec<String>>,
     /// Set: storing a device chain fails.
-    no_chain: Cell<bool>,
+    pub(crate) no_chain: Cell<bool>,
     /// The member whose device chain is full.
     full_chain: Cell<&'static str>,
     /// Set: storing an announcement fails.
@@ -130,7 +137,7 @@ impl KeyRelay for Relay {
     }
 }
 
-fn member(id: &str, name: &str) -> Member {
+pub(crate) fn member(id: &str, name: &str) -> Member {
     Member {
         id: id.into(),
         name: name.into(),
@@ -139,7 +146,7 @@ fn member(id: &str, name: &str) -> Member {
     }
 }
 
-fn hello() -> Frame {
+pub(crate) fn hello() -> Frame {
     Frame {
         v: 1,
         kind: "hello".into(),
