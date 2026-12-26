@@ -176,6 +176,7 @@ export const LOG_SCHEMA = `
     CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
     CREATE TABLE IF NOT EXISTS leases (task TEXT PRIMARY KEY, state TEXT NOT NULL, user TEXT NOT NULL, node TEXT NOT NULL, agent TEXT NOT NULL, requester TEXT NOT NULL, fence INTEGER NOT NULL, expires INTEGER NOT NULL, outcome TEXT);
     CREATE INDEX IF NOT EXISTS leases_by_expiry ON leases (state, expires);
+    CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL);
 `;
 
 /** The tables `LOG_SCHEMA` makes. */
@@ -212,6 +213,16 @@ export class ProjectLog {
         this.sql.exec("UPDATE requests SET taken = ? WHERE state = 'taken'", Date.now());
       });
     }
+  }
+
+  /** 16 random bytes of this log's own under `name`, made the first time they are asked for and kept
+   *  until the log is erased. Never sent to anyone. */
+  secret(name: string): Uint8Array {
+    const had = this.sql.exec<{ value: ArrayBuffer }>("SELECT value FROM secrets WHERE name = ?", name).toArray()[0];
+    if (had) return new Uint8Array(had.value);
+    const made = crypto.getRandomValues(new Uint8Array(16));
+    this.sql.exec("INSERT INTO secrets (name, value) VALUES (?, ?)", name, made.buffer);
+    return made;
   }
 
   /** The number of the newest event. */
@@ -460,11 +471,17 @@ export class ProjectLog {
     return { status: 200, body: { id, seq } };
   }
 
-  /** Records that someone's role in the project is now `role`, or that they are no longer let in. */
+  /** Records that someone's role in the project is now `role`, or that they are no longer let in; and
+   *  a name they have taken since, so a live stream goes on hiding the one they had. */
   member(id: string, role: string | null, name: string | undefined) {
+    this.commit(() => this.place(id, role, name));
+  }
+
+  private place(id: string, role: string | null, name: string | undefined) {
     const last = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq DESC LIMIT 1", id).toArray()[0];
-    if (last && JSON.parse(last.data).role === role) return;
-    this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
+    const named = this.sql.exec<{ name: string }>("SELECT json_extract(data, '$.name') AS name FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL ORDER BY seq DESC LIMIT 1", id).toArray()[0];
+    if (last && JSON.parse(last.data).role === role && (!name || name === named?.name)) return;
+    this.append(SERVER, "member", id, { role, ...(name && { name }) });
   }
 
   /** Records that the creator opened the project to `domain` at `role`, or closed it (`role` null),
@@ -591,8 +608,12 @@ export class ProjectLog {
     }
   }
 
+  /** Every task a Mac took and hasn't finished. One whose holder took it over says from whom, and when. */
   leases() {
-    return this.work.list();
+    return this.work.list().map((lease) => {
+      const took = this.sql.exec<{ kind: string; at: number; data: string }>("SELECT kind, at, data FROM events WHERE kind IN ('lease.taken', 'lease.takeover') AND ref = ? ORDER BY seq DESC LIMIT 1", lease.task).toArray()[0];
+      return took?.kind === "lease.takeover" ? { ...lease, takeover: { at: took.at, from: JSON.parse(took.data).from as { user: string; node: string; agent: string } } } : lease;
+    });
   }
 
   /** Stops the work on a task, for whoever put the task here or owns the agent on it. */
@@ -750,8 +771,9 @@ export class ProjectLog {
 
   /** Makes a compared import the project's tasks and memories. It names the import its batches started,
    *  and the counts are what the sender compared: were a batch lost or added since, nothing moves. Its
-   *  events aren't told one by one: clients page through them. */
-  finishImport(author: Author, body: Fields): Answer {
+   *  events aren't told one by one: clients page through them. `members` are those let in by then, whose
+   *  names the log keeps from here on. */
+  finishImport(author: Author, body: Fields, members: { id: string; role: string; name: string | undefined }[] = []): Answer {
     const run = this.importRun();
     if (!run || body.import !== run) throw new Refused("import_unknown", 409);
     const held = this.staged();
@@ -768,6 +790,7 @@ export class ProjectLog {
       this.fresh = [];
     }
     for (const { key, text } of this.sql.exec<{ key: string; text: string }>("SELECT key, text FROM import_memories ORDER BY key").toArray()) this.remember(author, { key, text });
+    for (const m of members) this.place(m.id, m.role, m.name);
     this.fresh = [];
     this.dropStaged();
     return { status: 200, body: { ...held, seq: this.head() } };

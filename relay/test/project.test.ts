@@ -95,9 +95,10 @@ describe("tasks on the server", () => {
     expect((await p.api(ada, "GET", "/memories")).body.memories).toEqual([]);
     expect(await kinds()).toEqual(["beads", "event"]);
 
+    // Five for what was imported and who came in since, and one for ada, let in before the log was made.
     const id = requestId();
-    expect((await p.api(p.host, "POST", "/import/finish", { id, import: started.import, ...held })).body).toEqual({ ...held, seq: 5 });
-    expect((await p.api(p.host, "POST", "/import/finish", { id, import: started.import, ...held })).body).toEqual({ ...held, seq: 5 });
+    expect((await p.api(p.host, "POST", "/import/finish", { id, import: started.import, ...held })).body).toEqual({ ...held, seq: 6 });
+    expect((await p.api(p.host, "POST", "/import/finish", { id, import: started.import, ...held })).body).toEqual({ ...held, seq: 6 });
     expect(await kinds()).toEqual(["event"]);
     old.send({ type: "beads", body: "sealed board" });
     expect(await old.until((m) => m.type === "error")).toMatchObject({ error: "tasks_on_server" });

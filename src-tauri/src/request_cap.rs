@@ -391,14 +391,17 @@ pub fn give_back_for(dir: &Path, project: &str, cook: &str, day: &str, id: &str)
 /// Whether `cook` in `project` already took a limit on people with `role` on `day`, read without
 /// counting; false when that can't be read, so the caller's `take` says why.
 pub fn full(dir: &Path, project: &str, cook: &str, role: RoomRole, day: &str) -> bool {
-    let Ok(limit) = limit(dir, project) else {
-        return false;
-    };
-    let Ok(Some(counts)) = read_json::<Counts>(&dir.join(COUNTS)) else {
-        return false;
-    };
+    full_at(dir, project, cook, role, day).is_some()
+}
+
+/// The limit `full` finds taken, for the reason a request waits.
+pub fn full_at(dir: &Path, project: &str, cook: &str, role: RoomRole, day: &str) -> Option<Take> {
+    let limit = limit(dir, project).ok()?;
+    let counts = read_json::<Counts>(&dir.join(COUNTS)).ok()??;
     let (total, own) = counts.taken(project, cook, role);
-    counts.day == day && limit.reached(role, total, own).is_some()
+    limit
+        .reached(role, total, own)
+        .filter(|_| counts.day == day)
 }
 
 /// The host's local day now, `YYYY-MM-DD`.
