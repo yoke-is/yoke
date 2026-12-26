@@ -1,4 +1,5 @@
-// Headless check that each of the Concierge's replies names the model that wrote it, wide and narrow.
+// Headless check that each of the Concierge's replies names the model that wrote it, wide, narrow and
+// in an invited person's window.
 //   python3 scripts/check-ui.py -- node dev/replyModel.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -38,6 +39,14 @@ try {
     assert.ok(await opus.evaluate((e) => e.scrollWidth <= e.clientWidth), `the line is cut off at ${width}px`);
     await page.screenshot({ path: `${out}/reply-model-${width}.png` });
   }
+  // In an invited person's window.
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto(`${process.env.YOKE_MOCK_URL}?models&silent&mode=guest&relay=up`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.getByText('Who has the export task?').first().waitFor();
+  const guest = await open('01MODELOPUS');
+  assert.match(await guest.innerText(), /\d.* · Opus 5\.5$/);
+  await page.screenshot({ path: `${out}/reply-model-guest.png` });
   assert.deepEqual(errors, []);
   console.log('reply model: ok');
 } finally {

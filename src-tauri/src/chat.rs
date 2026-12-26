@@ -113,7 +113,6 @@ pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
             | Event::Reaction { .. }
             | Event::AskedAgain { .. }
             | Event::Delivery { .. }
-            | Event::Model { .. }
     ) || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
         || private_to_host(e)
 }

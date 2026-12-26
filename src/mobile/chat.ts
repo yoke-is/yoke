@@ -1,6 +1,7 @@
 // One project's chat on the phone. Its element is kept across redraws, so typing, the keyboard and
 // the scroll stay where they are while the Mac's messages come in.
 
+import { writtenBy } from "../addAgent";
 import { button, h, mount } from "../dom";
 import { afterCommand, chatLines, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
 import { phoneMarkdown } from "./phoneMarkdown";
@@ -212,7 +213,7 @@ function lineRow(l: Line): HTMLElement {
   return h(
     "li",
     { class: `line${l.mine ? " mine" : ""}${l.agent ? " agent" : ""}` },
-    h("div", { class: "line-who" }, h("span", { class: "who" }, l.who), h("time", {}, clock(l.at))),
+    h("div", { class: "line-who" }, h("span", { class: "who" }, l.who), h("span", {}, h("time", {}, clock(l.at)), l.model ? ` · ${writtenBy(l.model)}` : null)),
     h("div", { class: "bubble" }, phoneMarkdown(l.text)),
     l.cancelled ? h("div", { class: "line-state" }, "Cancelled") : null,
   );

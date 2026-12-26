@@ -17,6 +17,8 @@ export interface Line {
   /** Milliseconds, by the Mac's clock. */
   at: number;
   cancelled?: boolean;
+  /** The model that wrote it, as its agent's session log names it. */
+  model?: string;
 }
 
 /** The thread as the Mac sent it, each event once: a Mac that lost its place sends its latest again. */
@@ -53,7 +55,7 @@ export function chatLines(events: unknown[]): Line[] {
     for (const r of t.replies) {
       if (isRoomConversation(r.text)) continue;
       const text = stripMarkers(r.text);
-      if (text) out.push({ key: r.key, who: r.from ?? agentName(t), mine: false, agent: true, text, at: r.at });
+      if (text) out.push({ key: r.key, who: r.from ?? agentName(t), mine: false, agent: true, text, at: r.at, ...(r.model ? { model: r.model } : {}) });
     }
   }
   // Array.sort is stable, so lines of the same moment keep the thread's order.

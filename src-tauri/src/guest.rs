@@ -14098,6 +14098,15 @@ pub(crate) mod tests {
         }
     }
 
+    fn wrote(id: &str) -> Event {
+        Event::Model {
+            id: id.into(),
+            at: 3,
+            file: "me.md".into(),
+            model: "claude-opus-5-5".into(),
+        }
+    }
+
     /// Every line of the thread Sam's window shows.
     fn lines(g: &GuestRoom) -> Vec<String> {
         (g.thread().into_iter())
@@ -14210,6 +14219,7 @@ pub(crate) mod tests {
         };
         // Ask again never leaves the host's Mac.
         let cases = [
+            (wrote("s1"), vec![SEALED], wrote("s2"), vec!["event"]),
             (progress("s1"), vec![SEALED], progress("s2"), vec!["event"]),
             (cancel("s1"), vec![SEALED], cancel("s2"), vec!["event"]),
             (again("s1"), vec![], again("s2"), vec![]),
@@ -14252,6 +14262,75 @@ pub(crate) mod tests {
                 let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &[react("s1")]);
                 assert!(!kinds.iter().any(|k| k == "event"), "{kinds:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_model_named_once_its_channel_turned_private_leaves_an_open_message_open() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        let set = |people| {
+            crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+        };
+        let mut seq = 0;
+        set(None);
+        crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+        let open = [said("s1", "hello all"), replied("s1", "an answer")];
+        round(&host_dir, &mut h, &mut g, &mut seq, &open);
+        set(Some(vec!["m2".into()]));
+        let kinds = round(&host_dir, &mut h, &mut g, &mut seq, &[wrote("s1")]);
+        assert_eq!(kinds, [crate::room::CHANNEL]);
+        set(None);
+        assert!(h.hidden_from("m1").unwrap().is_empty());
+        // An answer written in private does hide it.
+        set(Some(vec!["m2".into()]));
+        let late = [replied("s1", "said in private")];
+        round(&host_dir, &mut h, &mut g, &mut seq, &late);
+        set(None);
+        assert!(h.hidden_from("m1").unwrap().contains("s1"));
+    }
+
+    #[test]
+    fn a_model_reaches_an_invited_person_and_a_yoke_that_doesnt_know_it_reads_on() {
+        for private in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &["m1"]);
+            let host_dir = d.path().join("host");
+            if private {
+                crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+                crate::channels::place(&host_dir, "P", "s2", &plans).unwrap();
+            }
+            let mut seq = 0;
+            let new = [said("s1", "who?"), replied("s1", "me"), wrote("s1")];
+            round(&host_dir, &mut h, &mut g, &mut seq, &new);
+            let shown = g.thread();
+            assert_eq!(shown[1..], new[1..]);
+
+            // As a Yoke before this meets it: a type it has no name for.
+            let body =
+                br#"{"type": "not_yet", "id": "s1", "at": 3, "file": "me.md", "model": "x"}"#;
+            let room = g.j.room.clone();
+            let (kind, key) = if private {
+                let key = RoomKey::decode(g.j.channel_keys[&plans].last().unwrap()).unwrap();
+                (crate::room::CHANNEL, key)
+            } else {
+                ("event", RoomKey::decode(&g.j.key).unwrap())
+            };
+            seq += 1;
+            let unknown = Frame {
+                kind: kind.into(),
+                from: Some("host-me".into()),
+                body: Some(key.seal(Sender::Host, kind, &room, "e99", body)),
+                seq: Some(seq),
+                ..Default::default()
+            };
+            g.on_frame(unknown, Instant::now());
+            assert_eq!(g.thread(), shown);
+            assert_eq!((g.j.last_seq, &g.problem), (seq, &None));
+            assert!(g.j.sealed.is_empty(), "nothing is kept to try again");
+            round(&host_dir, &mut h, &mut g, &mut seq, &[said("s2", "next")]);
+            assert_eq!(lines(&g), ["who?", "me", "next"]);
         }
     }
 

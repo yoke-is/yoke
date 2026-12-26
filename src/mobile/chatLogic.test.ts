@@ -34,6 +34,11 @@ describe("a project's chat lines", () => {
     expect(shown([reply("m2", "Fine.", 2), sent("m2", "All well?", 1)])).toEqual([["You", "All well?"], ["Concierge", "Fine."]]);
   });
 
+  it("names the model that wrote a reply, and keeps the reply when an older Mac names none", () => {
+    const events = [sent("m1", "One", 1), reply("m1", "Done.", 2), { type: "model", id: "m1", at: 3, file: "m1.1.md", model: "claude-opus-5-5" }, sent("m2", "Two", 4), reply("m2", "Done too.", 5)];
+    expect(chatLines(events).map((l) => [l.text, l.model])).toEqual([["One", undefined], ["Done.", "claude-opus-5-5"], ["Two", undefined], ["Done too.", undefined]]);
+  });
+
   it("hides Yoke's marks, room chatter and deleted messages, and marks a cancelled one", () => {
     const lines = chatLines([
       sent("m1", "One", 1),

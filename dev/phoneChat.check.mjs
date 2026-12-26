@@ -63,6 +63,9 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await page.getByRole('button', { name: 'Garden plan' }).tap();
   await page.getByText('Two beds are ready.').waitFor();
   assert.ok(await fromEnd() < 2, 'opens at the newest message');
+  await page.evaluate(() => window.core.say({ type: 'model', id: 'm11', at: Date.now(), file: 'm11.1.md', model: 'claude-opus-5-5' }));
+  await page.locator('.line.agent .line-who').last().getByText('· Opus 5.5').waitFor();
+  assert.equal(await page.getByText('Opus 5.5').count(), 1, 'only the reply it names');
   await fits('the chat');
   assert.equal(await page.getByRole('button', { name: 'Stop' }).count(), 1, 'Stop is here too');
   await shot('chat');

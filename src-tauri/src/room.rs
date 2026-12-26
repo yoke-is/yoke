@@ -6682,7 +6682,7 @@ impl HostRoom {
     /// The messages `member` can't read: those in private channels they aren't in, and those with
     /// a line that belongs to a time their channel was private without them. A message is hidden
     /// whole.
-    fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
+    pub(crate) fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
         let view = crate::channels::view(&self.store_dir, &self.room.project)?;
         let written = crate::channels::written(&self.store_dir, &self.room.project)?;
         let closed =
@@ -6692,6 +6692,8 @@ impl HostRoom {
         let events = crate::chat::Threads::new(&self.store_dir).load(&self.room.project)?;
         let written = written.through(&view, &events);
         let private = (events.iter().enumerate())
+            // Which model wrote an answer comes after it: noted in private, it leaves an open message open.
+            .filter(|(_, e)| !matches!(e, Event::Model { .. }))
             .filter(|(at, e)| {
                 crate::channels::private_at(&view, &written, *at, e)
                     .is_some_and(|s| !s.people.iter().any(|p| p == member))
