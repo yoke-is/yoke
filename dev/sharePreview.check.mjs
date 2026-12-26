@@ -47,7 +47,7 @@ try {
   // The sealed snapshot's bytes don't matter to the card; the relay never reads them.
   const sealed = () => randomBytes(64).toString("base64url");
   const task = randomBytes(16).toString("hex");
-  await request(`${root}/shares/${task}`, 201, { method: "POST", token: host, body: { visibility: "anyone", sealed: sealed() } });
+  await request(`${root}/shares/${task}`, 201, { method: "POST", token: host, body: { visibility: "anyone", level: "floor", sealed: sealed() } });
   const off = await cardOf(`/s/${room}/${task}`);
   assert.equal(off.title, "Shared with you on Yoke");
   assert.match(off.description, /encrypted/);
@@ -63,7 +63,7 @@ try {
   assert.ok([...preview.text].length <= 140);
   await request(path, 201, { method: "POST", token: host, body: { visibility: "members", sealed: sealed(), preview } });
   const on = await cardOf(page);
-  assert.deepEqual(on, { site: "Yoke", title: "Message from Dragon", description: preview.text });
+  assert.deepEqual(on, { site: "Yoke", title: `Dragon: ${preview.text}`, description: "A message shared from Yoke." });
   await request(path, 204, { method: "DELETE", token: host });
   assert.deepEqual(await cardOf(page), off, "revoked, the card is generic again");
 

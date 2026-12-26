@@ -21,7 +21,7 @@ import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
 import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
-import { inCardOnly } from "../cardChatLogic";
+import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
@@ -49,6 +49,7 @@ import { signedInPerson } from "../signin";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
+import { sessionNames } from "./sessionMembers";
 import { agentFace, asFace, ownSpeaker, ownSpeakerKey } from "./messageFace";
 import { helpCard, helpFace, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
@@ -68,6 +69,7 @@ import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { answersInThread, groupTurns, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { closeThreadList, dropThread, openThread, setThread, threadsListed, threadUnread } from "../threadOpen";
+import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { imageTools } from "./imageFeedback";
@@ -84,7 +86,7 @@ import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promp
 import { watchMentionsRead } from "./mentionReading";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
-import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
+import { agentNamesFrom, firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
 import { channelsFrom } from "../attention";
 import { mentionChannels } from "./channelsPanel";
@@ -105,7 +107,7 @@ import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
-import { lookedFor, noAnswerYet } from "../thread";
+import { deliveryDetail, deliveryUnconfirmed, lookedFor, noAnswerYet, unconfirmedSend } from "../thread";
 import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
@@ -194,6 +196,8 @@ export function showInChat(project: string, key: string, onMissing?: () => void,
     jump = null;
     if (state.selected === project && state.mode.kind === "view" && state.view === "chat") onMissing();
   }, 10_000);
+  // Pressed on a page of its own, such as People: the chat is drawn only once that is left.
+  if (state.mode.kind !== "view") state.mode = { kind: "view" };
   setView("chat");
 }
 
@@ -247,6 +251,15 @@ function handlesOf(p: Project, own: (m: Mentionable) => boolean): string[] {
   return [...known.filter(own).map((m) => m.handle), ...accountHandles(p, known.map((m) => m.handle))];
 }
 mentionHandlesFrom(ownHandles);
+agentNamesFrom((p) => {
+  const projects = isGuestIn(p.id) ? [p] : ownProjects();
+  return {
+    leads: projects.map(conciergeName),
+    agents: [...mentionables(projects, p).map((m) => m.handle), ...projectCooks(p).flatMap((c) => [c.name, c.label]), ...sessionNames(p.id), ...(isGuestIn(p.id) ? [] : Object.keys(chat.bots.aliases))],
+    // Clear of no one: a project can have the viewer's own name.
+    viewer: [...ownHandles(p), ...peopleMentions(p, []).filter((m) => m.person.self).map((m) => m.handle), ...accountHandles(p, [])],
+  };
+});
 channelsFrom({
   ...mentionChannels,
   listed(project) {
@@ -255,17 +268,33 @@ channelsFrom({
     const root = openThread(project)?.root;
     return (id) => !!root && channelThreads(p).threads.top(id) === root;
   },
+  folded(project) {
+    const p = state.projects.find((x) => x.id === project);
+    if (!p) return () => false;
+    const { groups, threads } = channelThreads(p);
+    const open = openThread(project)?.root;
+    return (id, answer) => {
+      const group = groups.find((g) => g.some((t) => t.id === id));
+      if (!group) return false;
+      const root = threads.top(id);
+      const inThread = root !== group[0].id || (answer && answersInThread(group.find((t) => t.id === id)!));
+      return inThread && open !== root;
+    };
+  },
 });
 showMessagesWith((project, key) => showInChat(project, key));
 
-/** A mention of one of the project's people: their face and the @name they were mentioned by.
- *  In a project this Mac runs, it opens their side panel, as their name on a message does, and
+/** A mention of one of the project's people: their face and the name they were mentioned by, set
+ *  as an agent's pill is. The @ stays in the pill's text, so a copy of the message keeps it, but
+ *  takes no room. In a project this Mac runs, it opens their side panel, as their name on a message does, and
  *  pressed again closes it; one with no panel to open (`mentionAuthor`) doesn't press. */
 function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
   const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
+  const name = written.replace(/^@/, "");
+  const words = h("span", { class: "person-name" }, ...(name !== written ? [h("span", { class: "mention-at" }, "@")] : []), name);
   const who = mentionAuthor(m.person, isGuestIn(p.id));
-  if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, written);
-  const pill = pressesPanel(button([face, written], () => togglePersonPanel(p, who), "mention person-mention"), p, who);
+  if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, words);
+  const pill = pressesPanel(button([face, words], () => togglePersonPanel(p, who), "mention person-mention"), p, who);
   pill.setAttribute("title", m.label);
   return pill;
 }
@@ -296,6 +325,14 @@ function agentMentionPill(p: Project, written: string): HTMLElement | null {
   // One whose roster isn't read here (or a Plow chat's) has no live view or state to show.
   return h("span", { class: "chip agent-pill", title: found.name }, ...pillWords(kindOf(found.kind), said));
 }
+
+/** Whether what was said inside an Inbox card stays there: all but the viewer's own message whose
+ *  arrival Yoke couldn't confirm and that has no answer past the wait, which only the chat offers to
+ *  ask again; it stays once asked again, until answered. One already taken to the chat is there in
+ *  the message that took it. A card writes to its own project's lead, so `t.to` is the thread it is in. */
+const inCardOnly = (t: Turn) => saidInCard(t)
+  && !(isMine(t, viewerIn(t.to)) && Date.now() - t.at >= SLOW_MS && t.unconfirmed !== undefined && !t.answered && !t.cancelled
+    && !movedKeys(threadTurns(t.to).filter((x) => !x.cancelled), decodeCardChat(t.context)!.card)?.has(t.id));
 
 /** Questions asked about a selection, which stay in their Ask window: all but one the person may
  *  need to act on once the Ask window is closed (an answer waiting on them, or no answer past the
@@ -351,7 +388,7 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
   return sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
 }
 
-/** Mockup A's centred column: the thread, then the composer. */
+/** The chat's one column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const s = scroller(p.id);
@@ -750,10 +787,41 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
   }, `thread-bar${unread ? " unread" : ""}`), `thread:${p.id}|${root}`);
   el.setAttribute("aria-label", `${unread ? "New: " : ""}${label} in thread${waiting ? ", needs your answer" : ""}${state ? `, ${state.text.toLowerCase()}` : ""}`);
   el.dataset.thread = root;
+  previewOn(el, {
+    key: `thread:${p.id}|${root}`,
+    version: () => chat.threads.get(p.id),
+    read: () => threadPreviewRows(p, root),
+    open: () => el.click(),
+    shown: () => openThread(p.id)?.root === root,
+  });
   const was = bars.get(`${p.id}|${root}`);
   if (was?.isEqualNode(el)) return was;
   bars.set(`${p.id}|${root}`, el);
   return el;
+}
+
+/** The replies in the thread under `root` as its preview shows them: who, when and the plain words. The
+ *  latest progress on an answer is among them until the answer comes. */
+function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; count: number } {
+  const { groups, threads } = channelThreads(p);
+  const top = groups.find(([t]) => t.id === root);
+  if (!top) return { rows: [], count: 0 };
+  const viewer = viewerIn(p.id);
+  const replies = threads.under.get(root) ?? [];
+  // Put into words only for those shown: a thread can hold thousands.
+  const rows: { who: string; at: number; words: () => string; progress: boolean }[] = [];
+  const add = (who: string, at: number, words: () => string, progress = false) => rows.push({ who, at, words, progress });
+  for (const group of [top, ...replies]) {
+    const [first] = group;
+    if (group !== top) add(isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
+    for (const t of group) {
+      const said = answersInThread(t) ? t.replies.filter((r) => !r.note) : [];
+      const answered = said.some((r) => r.isFinal);
+      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
+    }
+  }
+  rows.sort((a, b) => a.at - b.at);
+  return { rows: rows.slice(-MOST).map(({ who, at, words, progress }) => ({ who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer))?.count ?? 0 };
 }
 
 function lastReplyAt(at: number): string {
@@ -826,6 +894,13 @@ function sentWithFiles(text: string): string {
   return [files.body, ...names].filter(Boolean).join("\n\n");
 }
 
+/** Who answers `t`, told apart from another in its group with the same name. */
+function answerName(p: Project, t: Turn, group: TurnGroup): string {
+  const label = answererOf(p, t);
+  if (!group.some((other) => other !== t && other.label === t.label)) return label;
+  return `${label} (${t.cook ? `@${t.cook}` : state.projects.find((x) => x.id === t.to)?.name ?? t.to})`;
+}
+
 /** Who answers `t`: the bot, else that project's Concierge (the label, if its project is gone). */
 function answererOf(p: Project, t: Turn): string {
   const target = t.posted ? p : state.projects.find((x) => x.id === t.to);
@@ -858,10 +933,12 @@ export function threadSecretLink(p: Project, root: string): HTMLButtonElement | 
 /** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs). */
 export const keepTurns = { on: true };
 
-/** Whether what `t` quotes is in the thread it is drawn in, so the quote says nothing new. One of a
- *  single image still says which. */
+/** Whether what `t` quotes is in the thread it is drawn in, so the quote says nothing new, or is
+ *  Yoke's note that a message may not have arrived, which is no message. One of a single image still
+ *  says which. */
 function quotesItsThread(p: Project, t: Turn): boolean {
   const ref = decodeReply(t.context);
+  if (ref?.text.startsWith("Yoke couldn't confirm that ") && (chat.threads.get(p.id) ?? []).some((e) => e.id === ref.id && unconfirmedSend(e) !== undefined)) return true;
   return !!ref && ref.image === undefined && drawing?.project === p.id && drawing.threads.top(t.id) !== t.id && drawing.threads.top(ref.id) === drawing.threads.top(t.id);
 }
 
@@ -897,7 +974,10 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
         repaintPersonPills(p, k.nodes);
       } else {
         const after: Replay[] = [];
-        const nodes = [...turn(p, t, known, after, group).childNodes];
+        const fresh = turn(p, t, known, after, group);
+        // The channel can show this message too: its page cards' buttons are told apart by place.
+        if (place !== p.id) for (const b of fresh.querySelectorAll<HTMLElement>(".page-preview [data-focus-key]")) b.dataset.focusKey = `${place} ${b.dataset.focusKey}`;
+        const nodes = [...fresh.childNodes];
         const was = drawn?.turns.get(t.id);
         // Drawn the same as last time: the nodes on the page stay, so the message being read is never
         // replaced, and with them the replays that point at them.
@@ -1527,7 +1607,11 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
 /** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
   const f = turnNodes(p, t, known, after, group);
-  for (const el of f.children) if (el.classList.contains("working")) el.setAttribute("data-for", t.id);
+  const why = deliveryDetail(chat.threads.get(p.id) ?? [], t, answererOf(p, t));
+  for (const el of f.children) if (el.classList.contains("working")) {
+    el.setAttribute("data-for", t.id);
+    if (why && !el.hasAttribute("title")) el.setAttribute("title", why);
+  }
   return f;
 }
 
@@ -1612,9 +1696,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     return f;
   }
   const help = isHelpTurn(t);
-  const label = answererOf(p, t);
-  const sharedName = grouped && group.some((other) => other !== t && other.label === t.label);
-  const name = sharedName ? `${label} (${t.cook ? `@${t.cook}` : target?.name ?? t.to})` : label;
+  const name = answerName(p, t, group);
   const replyNodes = (n: number, r: ReplyPart): Node[] => {
     // One span: the line is a flex row, which would set each pill apart from the words around it.
     if (r.note) {
@@ -1712,7 +1794,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // its day no poll says otherwise, so what the last one said no longer counts.
   const asking = chat.stillAsking.get(p.id);
   const looked = (waited === "slow" || !!tried) && lookedFor(t, Date.now());
-  const trying = looked && !!asking?.has(t.id);
+  // One it couldn't confirm arrived, and hasn't asked about since, the person is told of all the same:
+  // while the agent's Mac doesn't answer, Yoke can't ask.
+  const trying = looked && !!asking?.has(t.id) && !deliveryUnconfirmed(chat.threads.get(p.id) ?? [], t);
   // Just opened, Yoke hasn't said yet: only the wait shows, not that no answer came. Yoke doesn't
   // ask about an interrupted message, so nothing is left to hear.
   const unknown = looked && !asking && !tried?.stopped && roleIn(p.id) === "host" && !(t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t));

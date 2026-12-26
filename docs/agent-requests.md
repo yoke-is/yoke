@@ -46,6 +46,16 @@ When an agent asks another project's Concierge something with a one-shot request
 
 Answers to a thread post, and answers between agents of the same project, show in the log only. A connected session gets its answers in its inbox instead.
 
+### Asking for a secret link
+
+When you ask an agent for a secret link to a message, task or epic, it asks Yoke for one with an outbox file that starts with the line `<!-- yoke:secret-link -->`:
+
+```json
+{"from":"AD","asked":"msg-<your message that asks for it>","message":"msg-<id>"}
+```
+
+`"task":"task-xxxx"` or `"epic":"epic-xxxx"` takes the place of `"message"`. A message's id stands for the message itself, never an answer to it; share an answer from its own Secret link button. The link opens for project members only, and they see the item as it is: Hide sensitive data covers only a link anyone can open, where it is on by default. `"visibility":"anyone"` works only when your message has a plain request for one as its own sentence, such as "Send me a public link to it", no code, quotation marks, brackets or page preview in the message, and no "no", "not" or "only" anywhere, and `"hide":false` only with that and when your message also says "Turn off Hide sensitive data". Yoke leaves the link in `~/.yoke/outbox/PROJECT_ID/sent/<file>.link` for the agent to give you privately, or the reason there is none in `<file>.why`. The chat doesn't show the link. The Audit log lists it, and you can change or revoke it from the item's Secret link button, like one you made. Agents can't make invite links or share room keys.
+
 ### Finding the project ID
 
 A message sent to an agent from the project's chat carries the ID: the instructions Yoke puts in front of it say `Yoke project ID` and give the outbox path with the ID filled in. A steer, Yoke's own one-line notices and a ticket sent straight to the swarm engine don't carry it.

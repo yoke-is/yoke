@@ -31,7 +31,8 @@ struct RosterEntry {
     execution: String,
     ready: bool,
     baseline: bool,
-    /// Whether its newest report says a job it started still runs; None before its first.
+    /// Whether its newest report says a job it started still runs, passing over those filed while
+    /// it waits at a permission prompt; None before its first.
     #[serde(default)]
     job_left: Option<bool>,
 }
@@ -702,7 +703,7 @@ impl Threads {
                     .and_then(|p| p.roster.get(&agent.name))
                     .filter(|old| old.execution == agent.execution);
                 let newest = (snapshot.reports.iter())
-                    .filter(|r| r.cook == agent.name)
+                    .filter(|r| r.cook == agent.name && !crate::retire_finished::at_prompt(&r.text))
                     .max_by_key(|r| r.received_at);
                 (
                     agent.name.clone(),
@@ -1411,6 +1412,11 @@ mod polling_tests {
                 }
             )));
         assert_eq!(read("e1", serde_json::json!([])), Some(true), "kept");
+        let prompt = serde_json::json!({"id":"r3","cook":"eng","ticket":null,"received_at":3,
+            "text":"Claude blocked, needs approval: PermissionRequest\nLook at its screen with kitchen peek eng."});
+        let at_prompt = Some(true);
+        assert_eq!(read("e1", serde_json::json!([one, prompt])), at_prompt);
+        assert_eq!(read("e1", serde_json::json!([prompt])), at_prompt, "alone");
         assert_eq!(read("e2", serde_json::json!([])), None, "a new agent");
         assert_eq!(read("e2", serde_json::json!([two, one])), Some(false));
     }
