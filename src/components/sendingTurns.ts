@@ -10,28 +10,32 @@ import { ownSpeaker } from "./messageFace";
 import { viewerIn } from "../role";
 import { knownMentions, sentWords, showInChat, time } from "./chatView";
 
+/** The words, pictures and files of a message on its way, drawn as the thread's own copy will be.
+ *  `role` is who the viewer is in `p`: only the host's own files can be shown in Finder. */
+export function sendingBubble(p: Project, m: { id: string; text: string }, role: "host" | "guest"): HTMLElement {
+  const files = sentAttachments(m.text);
+  return h(
+    "div",
+    { class: "bubble" },
+    ...sentWords(p, files ? files.body : m.text, knownMentions(p, role), `${p.id}:${m.id}`),
+    files ? sentAttachmentStrip(files.files, p.id, role === "host", m.id) : null,
+  );
+}
+
 /** The host's messages on their way to an agent, placed as the thread's own copy will be, so
  *  nothing moves when it takes over. */
 export function sendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true): HTMLElement[] {
   const channel = currentChannel(p.id);
-  return stillSending(p).filter((m) => m.channel === channel && here(m.context)).flatMap((m) => {
-    const files = sentAttachments(m.text);
-    return [
-      h(
-        "div",
-        { class: "msg spoken me pending", ...sendingHostOnly(chat.threads.get(p.id), m) },
-        h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id)), h("span", { class: "who-at" }, time(m.at))),
-        m.context
-          ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
-          : null,
-        h(
-          "div",
-          { class: "bubble" },
-          ...sentWords(p, files ? files.body : m.text, knownMentions(p, "host"), `${p.id}:${m.id}`),
-          files ? sentAttachmentStrip(files.files, p.id, true, m.id) : null,
-        ),
-      ),
-      h("div", { class: "working", role: "status" }, h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {})), h("span", {}, "Sending…")),
-    ];
-  });
+  return stillSending(p).filter((m) => m.channel === channel && here(m.context)).flatMap((m) => [
+    h(
+      "div",
+      { class: "msg spoken me pending", ...sendingHostOnly(chat.threads.get(p.id), m) },
+      h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id)), h("span", { class: "who-at" }, time(m.at))),
+      m.context
+        ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
+        : null,
+      sendingBubble(p, m, "host"),
+    ),
+    h("div", { class: "working", role: "status" }, h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {})), h("span", {}, "Sending…")),
+  ]);
 }
