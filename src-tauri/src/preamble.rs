@@ -310,12 +310,14 @@ YOKE_MEMORY_JSON
 
 /// How an agent gets a secret link for the host, offered only on the host's own messages.
 const SECRET_LINK: &str =
-    "- If this message asks for a secret link to a message, task or epic, make it yourself:
+    "- If this message asks for a secret link to a message, answer, task or epic, make it yourself:
   an outbox file (single-use name, tmp-then-rename) whose first line is
   <!-- yoke:secret-link --> and whose next line is
   {\"from\":\"YOUR_ROSTER_NAME\",\"asked\":\"msg-{{id}}\",\"message\":\"msg-<id>\"}, or \"task\" or \"epic\"
   with its id in place of \"message\". msg-<id> is the message itself, never an answer to
-  it: for an answer, say it can be shared from its own Secret link button. It opens for project members only. Add
+  it: for an answer, such as a report of yours, give \"answer\" and its reply file's name,
+  like \"<message id>.md\", in place of \"message\", once the chat shows it. The link opens
+  for project members only. Add
   \"visibility\":\"anyone\" only if this message asks for a link anyone can open.
   Yoke leaves the link in ~/.yoke/outbox/{{project}}/sent/<name>.md.link, or the reason
   there is none in <name>.md.why. Give the link only to the owner, in a chat nobody else
@@ -1394,6 +1396,7 @@ mod tests {
         assert!(t.contains("<!-- yoke:secret-link -->"));
         assert!(t.contains(r#""asked":"msg-01JTEST""#), "{t}");
         assert!(t.contains("~/.yoke/outbox/01JPROJ/sent/<name>.md.link"));
+        assert!(t.contains(r#"give "answer" and its reply file's name"#));
         let agent = Author {
             name: "ash".into(),
             role: Role::Agent,
