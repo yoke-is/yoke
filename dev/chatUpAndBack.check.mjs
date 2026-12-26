@@ -45,7 +45,7 @@ async function run(engine) {
     const wheelUp = async (steps) => {
       const from = (await at()).top;
       await wheel(steps, -STEP_PX);
-      await page.waitForFunction((to) => document.querySelector('.thread').scrollTop <= to, from - steps * STEP_PX + 1, { timeout: 3000 }).catch(() => {});
+      await page.waitForFunction((to) => document.querySelector('.thread').scrollTop <= to, from - steps * STEP_PX + 1);
     };
     const at = () => page.evaluate(() => { const t = document.querySelector('.thread'); return { drawn: t.querySelectorAll('[data-msg]').length, top: Math.round(t.scrollTop), fromEnd: Math.round(t.scrollHeight - t.clientHeight - t.scrollTop) }; });
     const arrives = (i) => page.evaluate(async ([ID, i]) => {
