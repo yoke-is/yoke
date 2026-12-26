@@ -271,6 +271,11 @@ pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
 }
 
+/// No swarm on that Mac has the name or id a call went to.
+pub(crate) fn unknown_kitchen(error: &BridgeError) -> bool {
+    matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown kitchen"))
+}
+
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
 /// that doesn't exist. The message certainly wasn't delivered.
 fn refused_before_queueing(detail: &str) -> bool {
@@ -499,6 +504,15 @@ impl KitchenBridge {
         } else {
             failures.remove(id);
         }
+    }
+
+    /// This Mac's home folder, or the stand-in a test's bridge has.
+    pub(crate) fn home(&self) -> PathBuf {
+        #[cfg(test)]
+        if let Some(home) = &self.local_home {
+            return home.clone();
+        }
+        store::home()
     }
 
     pub(crate) fn swarm_pending(&self, id: &str, pending: bool) {
