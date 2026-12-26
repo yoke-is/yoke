@@ -14,7 +14,7 @@ const said = (cmd: string, args?: Record<string, unknown>) => call(cmd, args).th
 beforeEach(() => {
   invoke.mockReset();
   invoke.mockRejectedValue({ kind: "offline", message: refusal });
-  Object.assign(state, { role: "host", projects: [], selected: "own", joined: { room: "r1", host: { name: "Lena Ortiz" } } });
+  Object.assign(state, { role: "host", projects: [], selected: "own", joined: [{ room: "r1", host: { name: "Lena Ortiz" } }] });
 });
 
 it("names the owner in a joined project's refusals, whichever project is on screen", async () => {
@@ -30,6 +30,6 @@ it("leaves a refusal about another project, or one with no known owner, as it wa
   expect(await said("chat_send", { id: "left" })).toBe(refusal);
   // As a view words the same refusal again.
   expect(callOwner(refusal, "left")).toBe(refusal);
-  state.joined = { room: "r1", host: null } as never;
+  state.joined = [{ room: "r1", host: null }] as never;
   expect(await said("library_list", { id: "r1" })).toBe(refusal);
 });

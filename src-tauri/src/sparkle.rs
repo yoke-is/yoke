@@ -360,7 +360,7 @@ pub struct Origin {
 /// An agent's `text` without what Yoke or a reply's reviewer put around the words: Yoke's markers, a
 /// notice that the reply wasn't reviewed, and a reviewer's edit note with the original it replaced.
 /// Code stays as written.
-fn words_said(text: &str) -> String {
+pub(crate) fn words_said(text: &str) -> String {
     static MARKUP: OnceLock<Regex> = OnceLock::new();
     static NOTICE: OnceLock<Regex> = OnceLock::new();
     // Code comes first, so markup inside it is kept with it.
@@ -422,7 +422,35 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
             _ => None,
         })
         .collect();
+    let private = crate::chat::private_ids(events);
+    // Nor is an answer to one that came after. One to several agents is still said, with its
+    // answers, until every send of it is deleted.
+    let kept: HashSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Sent {
+                id,
+                group_id: Some(g),
+                ..
+            } if !deleted.contains(id.as_str()) => Some(g.as_str()),
+            _ => None,
+        })
+        .collect();
+    let gone: HashSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Sent { id, group_id, .. }
+                if deleted.contains(id.as_str())
+                    && !group_id.as_deref().is_some_and(|g| kept.contains(g)) =>
+            {
+                Some(id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
     for e in events {
+        // The host's iMessages, and the answers to them, are the host's alone.
+        if crate::chat::host_only(e, &private) {
+            continue;
+        }
         match e {
             Event::Sent {
                 id,
@@ -473,7 +501,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 author,
                 entered: true,
                 ..
-            } => {
+            } if !deleted.contains(id.as_str()) => {
                 let who = if author.name.is_empty() {
                     host
                 } else {
@@ -497,6 +525,11 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 from,
                 ..
             } => {
+                if gone.contains(id.as_str())
+                    || crate::project_chat::reply_gone(id, file, text, &deleted)
+                {
+                    continue;
+                }
                 let who = from
                     .as_deref()
                     .or_else(|| cooks.get(id.as_str()).copied())
@@ -510,7 +543,9 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     asked.get(id.as_str()).cloned(),
                 ));
             }
-            Event::Posted { id, at, text, .. } => {
+            Event::Posted { id, at, text, .. }
+                if !crate::project_chat::post_gone(id, text, &deleted) =>
+            {
                 said.push((
                     format!("posted-{id}"),
                     "agent:Concierge".into(),
@@ -603,10 +638,6 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
     }
     let replaced: HashSet<String> = events.iter().filter_map(superseded).collect();
     said.retain(|(id, _, t, ..)| !t.trim().is_empty() && !replaced.contains(id));
-    let session = |id: &str| {
-        id.strip_prefix("agent-")
-            .is_some_and(|rest| rest.starts_with(crate::transcripts::ID_PREFIX))
-    };
     let agent = |id: &str| id.starts_with("agent-") && !session(id);
     let mut older_agent_turns = said
         .iter()
@@ -750,6 +781,12 @@ pub struct Read {
     pub feedback: Vec<crate::moment_noise::Feedback>,
     pub moments: Vec<Moment>,
     pub reading: bool,
+}
+
+/// Whether turn `id` is an agent's terminal session (`transcripts`).
+fn session(id: &str) -> bool {
+    id.strip_prefix("agent-")
+        .is_some_and(|rest| rest.starts_with(crate::transcripts::ID_PREFIX))
 }
 
 /// Whether a read may still keep what it got: the person can untick the project meanwhile.
@@ -1071,12 +1108,15 @@ pub fn read(
         host,
         wait,
         still_on,
+        &|| true,
         &|change| change(),
     )
 }
 
 /// `read`, with every change to `dir` made through `hold`, so nothing is written to (or
-/// deleted from) a person's folder once they are no longer the one reading.
+/// deleted from) a person's folder once they are no longer the one reading. The agents'
+/// terminal-session turns among `events` go only if `sessions` still says so just before the
+/// lines are sent; otherwise they are held back, unsent, and the rest go.
 #[allow(clippy::too_many_arguments)]
 pub fn read_held(
     api: &dyn Api,
@@ -1087,6 +1127,7 @@ pub fn read_held(
     host: &str,
     wait: Duration,
     still_on: StillOn,
+    sessions: StillOn,
     hold: Holder,
 ) -> Result<Read, String> {
     let path = dir.join("memory").join(format!("{project}.json"));
@@ -1218,6 +1259,11 @@ pub fn read_held(
                 kinds: moment_types().into_iter().map(String::from).collect(),
             },
         };
+        // The sessions' permission can be withdrawn while the read waited (for its slot, the
+        // credits, the conversation): asked again as late as possible.
+        if !sessions() {
+            new.retain(|t| !session(&t.id));
+        }
         let lines: Vec<Turn> = new
             .iter()
             .enumerate()
@@ -1230,7 +1276,11 @@ pub fn read_held(
                 }
             })
             .collect();
-        let added = api.add(&open.id, &lines);
+        let added = if lines.is_empty() {
+            Ok(())
+        } else {
+            api.add(&open.id, &lines)
+        };
         if added.is_ok() {
             open.next_slot += lines.len() as u64;
             open.added_at = now;
@@ -2197,6 +2247,38 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_imessages_and_their_answers_never_go_to_memory() {
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let private = crate::chat::imessage_text(&from, "private words");
+        let answer: Event = serde_json::from_value(serde_json::json!({"type":"reply","id":"i",
+            "at":2000,"file":"i.md","seq":null,"is_final":true,"text":"private answer"}))
+        .unwrap();
+        let unsure = |id: &str, agent: &str| -> Event {
+            serde_json::from_value(serde_json::json!({"type":"posted","id":format!("u-{id}"),
+                "at":2500,"file":format!("send-unconfirmed-{id}.md"),
+                "text":format!("Yoke couldn't confirm that {agent} got this message.")}))
+            .unwrap()
+        };
+        let events = vec![
+            sent("i", 1000, &private, Author::default(), None),
+            answer,
+            unsure("i", "Ada"),
+            sent("m2", 3000, "Public ask", Author::default(), None),
+            unsure("m2", "Bo"),
+        ];
+        let (out, _) = turns(&events, "You");
+        let all = serde_json::to_string(&out).unwrap();
+        assert!(!all.contains("private"), "{all}");
+        assert!(!all.contains("confirm that Ada"), "{all}");
+        assert!(all.contains("confirm that Bo"), "{all}");
+        assert!(all.contains("Public ask"), "{all}");
+    }
+
+    #[test]
     fn image_bytes_never_leave_for_memory() {
         let text = "Choose A\n\n![A](data:image/png;base64,aGVsbG8=)";
         let events = vec![sent("m1", 1000, text, Author::default(), None)];
@@ -2644,10 +2726,48 @@ mod tests {
             sent("m2", 2_000, "Delete this", Author::default(), None),
             cancel("m1", false),
             cancel("m2", true),
+            reply("m2", 4_000, "About what you deleted", true),
         ];
         let (t, _) = turns(&events, "Marcus Webb");
         let said: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(said, ["Keep this"]);
+    }
+
+    #[test]
+    fn a_reviewers_edit_is_not_remembered_once_what_it_corrects_is_deleted() {
+        let post = |id: &str, text: &str| Event::Posted {
+            id: id.into(),
+            at: 2_000,
+            file: format!("{id}.md"),
+            text: text.into(),
+            by_concierge: true,
+        };
+        let answer = |file: &str, text: &str| Event::Reply {
+            id: "m1".into(),
+            at: 2_000,
+            file: file.into(),
+            seq: None,
+            is_final: true,
+            from: None,
+            text: text.into(),
+        };
+        let gone = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 3_000,
+            deleted: true,
+        };
+        let said = [
+            sent("m1", 1_000, "ask", Author::default(), None),
+            post("p", "a secret"),
+            post("e", "the secret\n\nReply check for msg-p."),
+            answer("r1.md", "a key"),
+            answer("r2.md", "the key\n\n<!-- yoke:reviews r1.md -->"),
+        ];
+        assert_eq!(turns(&said, "Hana").0.len(), 5);
+        let events = [&said[..], &[gone("p"), gone("m1/r1.md")]].concat();
+        let (t, _) = turns(&events, "Hana");
+        let left: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(left, ["ask"]);
     }
 
     #[test]
@@ -3342,6 +3462,56 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_session_withdrawn_while_the_conversation_opened_is_held_back_and_the_chat_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let events = vec![
+            sent("m1", 1, "Ship it", Author::default(), None),
+            agent_chat(
+                &format!("{}s1", crate::transcripts::ID_PREFIX),
+                2,
+                "eng1",
+                "",
+                "(terminal session)\ncargo test",
+                None,
+                true,
+                None,
+            ),
+        ];
+        // Still allowed when the read starts; withdrawn once the conversation is open.
+        let sessions = || *api.opened.borrow() == 0;
+        read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "Marcus Webb",
+            WAIT,
+            ON,
+            &sessions,
+            &|change| change(),
+        )
+        .unwrap();
+        assert_eq!(api.sent_ids(), [["sent-m1"]]);
+        // Allowed again later: the session, never marked sent, goes then.
+        read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "Marcus Webb",
+            WAIT,
+            ON,
+            ON,
+            &|change| change(),
+        )
+        .unwrap();
+        assert_eq!(api.sent_ids()[1], ["agent-session-s1"]);
+    }
+
+    #[test]
     fn each_line_goes_once_to_the_open_conversation_and_moments_land_at_their_chat_time() {
         let dir = tempfile::tempdir().unwrap();
         let api = fake();
@@ -3724,6 +3894,7 @@ mod tests {
             "",
             WAIT,
             &|| true,
+            &|| true,
             changed,
         );
         assert_eq!(r.map(|_| ()), Err("changed".into()));
@@ -3743,6 +3914,7 @@ mod tests {
             "",
             WAIT,
             &|| false,
+            &|| true,
             changed,
         );
         assert!(r.is_err());
@@ -3765,6 +3937,7 @@ mod tests {
             &events,
             "",
             Duration::ZERO,
+            &|| true,
             &|| true,
             late,
         );

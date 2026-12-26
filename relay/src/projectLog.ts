@@ -606,8 +606,12 @@ export class ProjectLog {
     }
   }
 
+  /** Every task a Mac took and hasn't finished. One whose holder took it over says from whom, and when. */
   leases() {
-    return this.work.list();
+    return this.work.list().map((lease) => {
+      const took = this.sql.exec<{ kind: string; at: number; data: string }>("SELECT kind, at, data FROM events WHERE kind IN ('lease.taken', 'lease.takeover') AND ref = ? ORDER BY seq DESC LIMIT 1", lease.task).toArray()[0];
+      return took?.kind === "lease.takeover" ? { ...lease, takeover: { at: took.at, from: JSON.parse(took.data).from as { user: string; node: string; agent: string } } } : lease;
+    });
   }
 
   /** Stops the work on a task, for whoever put the task here or owns the agent on it. */

@@ -61,6 +61,20 @@ describe("task panel resizing", () => {
     expect(el.style.getPropertyValue("--task-panel-w")).toBe("900px");
     expect(document.body.classList.contains('resizing')).toBe(false);
   });
+  it("widens to nine tenths of a large Board, and keeps that width for the next one", async () => {
+    const {el}=await open();
+    vi.spyOn(el,"getBoundingClientRect").mockReturnValue({width:2300} as DOMRect);
+    const handle=el.querySelector<HTMLElement>('[aria-label="Resize the task panel"]')!;
+    handle.dispatchEvent(new PointerEvent("pointerdown",{button:0,clientX:1900,bubbles:true}));
+    window.dispatchEvent(new PointerEvent("pointermove",{clientX:-2000}));
+    window.dispatchEvent(new PointerEvent("pointerup"));
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("2070px");
+    expect(handle.getAttribute("aria-valuemax")).toBe("2070");
+    stopBoard();
+    document.body.replaceChildren();
+    expect((await open()).el.style.getPropertyValue("--task-panel-w")).toBe("2070px");
+  });
+
   it("shrinks from the visible width after the Board narrows", async () => {
     const {el}=await open();
     const rect=vi.spyOn(el,"getBoundingClientRect").mockReturnValue({width:1000} as DOMRect);

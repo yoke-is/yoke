@@ -84,7 +84,8 @@ it("sends a message's and a request's id under Hide only as this stream's alias 
     const one = new StreamView(log, "0123456789abcdef0123456789abcdef");
     const events = at(one, "full");
     const sent = JSON.stringify(events);
-    for (const never of ["415", "555", "0134", "dana", random]) expect(sent, never).not.toContain(never);
+    // With their hyphens: bare digits can turn up in an event's time or in an alias.
+    for (const never of ["415-", "-555-", "-0134", "dana", random]) expect(sent, never).not.toContain(never);
     const first = events.find((e) => e.kind === "message" && e.data.text === "First")!;
     const ask = events.find((e) => e.kind === "message" && e.data.text === "Do it")!;
     const request = events.find((e) => e.kind === "request")!;

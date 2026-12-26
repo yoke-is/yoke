@@ -1,17 +1,13 @@
 // What's new's demos: one small scene per feature, drawn with the app's own markup and
-// CSS, so a demo looks like the window it shows. Where a feature has nothing to show in the
-// window (it works in the background), a pencil sketch stands in. Release notes name a demo
-// with `<!-- demo:ID -->` at the end of a bullet (see whatsNewLogic.ts); an id this version
-// doesn't know shows no thumbnail.
+// CSS, so a demo looks like the window it shows. Release notes name a demo with
+// `<!-- demo:ID -->` at the end of a bullet (see whatsNewLogic.ts); an id this version doesn't
+// know shows no demo.
 
 import "./whatsNewDemos.css";
-// Pencil renderer: roughjs (MIT; see LICENSES/MIT-roughjs.txt, including its bundled helpers).
-import rough from "roughjs";
 import { pillDot } from "../boardLogic";
 import { KINDS, type KindKey } from "../agentLogic";
 import { h } from "../dom";
-import { BANNERS, DemoDrawing, DemoPen, DemoPointer, GRAPHITE, SKETCHES, trustedSvg } from "../trustedMarkup";
-import { sectionArtwork } from "./sectionArtwork";
+import { DemoDrawing, DemoPen, DemoPointer, trustedSvg } from "../trustedMarkup";
 import { kindIcon } from "./kindIcon";
 
 /** A cursor that moves and clicks along the scene's own keyframes. */
@@ -212,63 +208,9 @@ const SCENES: Record<string, () => HTMLElement> = {
     ),
 };
 
-const PAPER = "#faf8f2";
-const PENCIL = { stroke: GRAPHITE, strokeWidth: 1.3, roughness: 1.3, bowing: 1.2, seed: 11 };
-
-/** Only fixed drawing fragments from this module enter the renderer. A seed keeps redraws still. */
-function pencil(drawing: string, width: number, height: number): SVGSVGElement {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-  const paper = document.createElementNS(svg.namespaceURI, "rect");
-  paper.setAttribute("width", String(width)); paper.setAttribute("height", String(height));
-  paper.setAttribute("fill", PAPER);
-  svg.append(paper);
-  const source = trustedSvg(drawing);
-  const pen = rough.svg(svg);
-  for (const shape of source.children) {
-    const n = (name: string) => Number(shape.getAttribute(name));
-    const fill = shape.getAttribute("fill");
-    const options = { ...PENCIL, fill: fill === "#fff" ? PAPER : fill ?? undefined, fillStyle: "solid" };
-    if (shape.localName === "rect") svg.append(pen.rectangle(n("x"), n("y"), n("width"), n("height"), options));
-    else if (shape.localName === "circle") svg.append(pen.circle(n("cx"), n("cy"), n("r") * 2, options));
-    else if (shape.localName === "path") svg.append(pen.path(shape.getAttribute("d")!, options));
-    else throw new Error(`Unsupported pencil shape: ${shape.localName}`);
-  }
-  return svg;
-}
-
-function sketch(id: string): HTMLElement | null {
-  if (!Object.hasOwn(SKETCHES, id)) return null;
-  const s = SKETCHES[id];
-  const el = scene(id, s.label);
-  el.classList.add("demo-sketch");
-  const drawing = pencil(s.svg, 320, 180);
-  if (id === "shared-canvas") {
-    for (const [name, x, y] of [["Maya", 88, 80], ["Jon", 222, 98]] as const) {
-      const label = document.createElementNS(drawing.namespaceURI, "text");
-      label.setAttribute("x", String(x)); label.setAttribute("y", String(y));
-      label.setAttribute("text-anchor", "middle"); label.setAttribute("font-size", "10");
-      label.setAttribute("font-family", "inherit");
-      label.setAttribute("fill", GRAPHITE); label.textContent = name; drawing.append(label);
-    }
-  }
-  el.append(drawing);
-  return el;
-}
-
 /** The demo `id` names, freshly built; null for an id this version doesn't have. */
 export function demo(id: string): HTMLElement | null {
-  return Object.hasOwn(SCENES, id) ? SCENES[id]() : sketch(id);
+  return Object.hasOwn(SCENES, id) ? SCENES[id]() : null;
 }
 
-export const DEMO_IDS = [...Object.keys(SCENES), ...Object.keys(SKETCHES)];
-
-/** Static chapter art; the section's real HTML heading remains available to every reader. */
-export function sectionBanner(key: string): HTMLElement | null {
-  const artwork = sectionArtwork(key);
-  if (artwork) return artwork;
-  if (!Object.hasOwn(BANNERS, key)) return null;
-  return h("div", { class: "pencil-banner", "aria-hidden": "true" }, pencil(BANNERS[key], 560, 80));
-}
+export const DEMO_IDS = Object.keys(SCENES);
