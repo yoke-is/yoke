@@ -136,15 +136,17 @@ export const SCENES = {
     alt: 'Thumbs up, thumbs down and Annotate on an image in chat',
     query: 'media',
     steps: [
-      { text: 'Give an image a thumbs up or down.', at: "[data-release-frame] .image-tool[aria-label='Thumbs up']" },
-      { text: 'Choose Annotate to draw on it and send it back.', at: "[data-release-frame] .image-tool[aria-label='Annotate']" },
+      { text: 'Give an image a thumbs up or down.', at: "main.chat .message-media .image-tool[aria-label='Thumbs up']" },
+      { text: 'Choose Annotate to draw on it and send it back.', at: "main.chat .message-media .image-tool[aria-label='Annotate']" },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      const media = page.locator('main.chat .message-media:has(.image-feedback)').last();
+      // A class, not frame(): the redraw after the image has loaded replaces the message.
+      const selector = 'main.chat .message-media:has(.image-feedback):not(:has(.message-image.loading))';
+      const media = page.locator(selector).first();
       await bring(media);
       await media.hover();
-      return { selector: await frame(media) };
+      return { selector };
     },
   },
   reply: {
@@ -176,19 +178,6 @@ export const SCENES = {
       const tasks = page.locator(".inbox section[aria-label='Tasks that need you']");
       await tasks.locator('.inbox-item').first().waitFor();
       return { selector: ".inbox section[aria-label='Tasks that need you']", pad: 40 };
-    },
-  },
-  'swarm-share': {
-    alt: 'Each project’s share of the agents, and the split between them',
-    steps: [
-      { text: 'Drag a divider to give a project a bigger share of the agents.', at: '.alloc-divider' },
-      { text: 'Click a share to type it.', at: '.alloc-pct' },
-    ],
-    run: async ({ page }) => {
-      // The shares sit on the projects in the sidebar's dropdown.
-      await page.locator('nav.side .project-switch').click();
-      await page.locator('.alloc-badge').first().click();
-      return { selector: '.alloc' };
     },
   },
   'memory-kinds': {
@@ -1779,6 +1768,59 @@ export const SCENES = {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
       await page.locator('.keep-improving-settings label', { hasText: 'Keep improving this project' }).waitFor();
       return { selector: '.keep-improving-settings', pad: 24 };
+    },
+  },
+  'several-shared-projects': {
+    alt: 'The project list with two projects shared by other people, the second just joined',
+    query: 'joined=1&invite=2&signedin=1&silent=1&relay=up&update=none',
+    steps: [
+      { text: 'Each project you joined is in your list, with who shared it.', at: 'nav.side .projects > li:has-text("Arcanist")' },
+      { text: 'Leave one here. The others stay.', at: 'main button:has-text("Leave project…")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      // One invited person, Sam, in projects DROdio owns. The mock signs in as Ana Lee and has her
+      // answer for a joined project, which would show two names for each of them.
+      await page.evaluate(async () => {
+        (await import('/src/signin.ts')).signedInPerson().name = 'Sam';
+        const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
+        ipc.invoke = async (cmd, ...rest) => {
+          const answer = await mock(cmd, ...rest);
+          return cmd === 'room_accountable' ? JSON.parse(JSON.stringify(answer).replaceAll('Ana Lee', 'DROdio')) : answer;
+        };
+        (await import('/src/app.ts')).render();
+      });
+      await page.locator('main textarea[name=link]').waitFor();
+      await page.locator('main').getByRole('button', { name: 'Join', exact: true }).click();
+      await page.locator('.app-bar h1', { hasText: 'Arcanist' }).waitFor();
+      await page.getByRole('button', { name: 'Leave project…' }).waitFor();
+      await page.locator('nav.side .project-switch').click();
+      await page.locator('nav.side .projects > li').filter({ hasText: 'Shared by' }).nth(1).waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'yoke-team-mention': {
+    alt: 'The @ list with a person marked Yoke support, beside a conversation with that person',
+    query: 'signedin=1&supportdm&calm',
+    steps: [
+      { text: 'Type @ and a name. People on the Yoke team are marked Yoke support.', at: '.mentions .mention-row:has-text("Ada Park")' },
+      { text: 'Pick one and write here. It goes to that person, not into the project’s chat.', at: '.support-dm-panel textarea.support-dm-box' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      const text = page.locator('.composer-wrap .vc-text');
+      const member = page.locator('.mentions .mention-row').filter({ hasText: 'Ada Park' }).first();
+      await text.click();
+      await text.pressSequentially('@ada');
+      await member.click();
+      await page.getByRole('complementary', { name: 'Conversation with Ada Park' }).waitFor();
+      await page.locator('.support-dm-panel textarea.support-dm-box').waitFor();
+      // The list again, so the picture shows it beside the conversation it opens.
+      await text.click();
+      await text.pressSequentially('@ada');
+      await member.waitFor();
+      return { selector: '.window', pad: 0 };
     },
   },
   'dark-theme': {

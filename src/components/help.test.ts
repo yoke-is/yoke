@@ -34,7 +34,7 @@ const app = {
   setMode: vi.fn(),
   initBeads: vi.fn(),
   selectedProject: () => app.state.projects.find((x) => x.id === app.state.selected),
-  state: { joined: null as object | null, role: "host", projects: [] as (typeof p)[], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
+  state: { joined: [] as object[], role: "host", projects: [] as (typeof p)[], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
 };
 vi.mock("../app", () => app);
 const store = new Map<string, string>();
@@ -87,7 +87,7 @@ describe("@help in chat", () => {
     keeps = true;
     unreadable = false;
     slow = null;
-    app.state.joined = null;
+    app.state.joined = [];
     app.state.role = "host";
     app.state.projects = [p];
     app.state.selected = "p";
@@ -135,6 +135,7 @@ describe("@help in chat", () => {
       "Copy Yoke logs to clipboard (great for troubleshooting with Claude Code or Codex) Copy Logs",
     ]);
     expect(offers.querySelector('[data-offer="dm"] .person-mention')!.textContent).toBe("@DROdio");
+    expect(offers.querySelector('[data-offer="dm"] .person-mention .mention-at')!.textContent).toBe("@");
     for (const b of offers.querySelectorAll<HTMLButtonElement>("button.help-offer")) b.click();
     expect(opened).toEqual([
       ["dm", "p", "Hey @DROdio, I wanted to share this with you..."],
@@ -252,7 +253,7 @@ describe("@help in chat", () => {
     m.draw();
     await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket a")?.getAttribute("data-href")).toBe(LINK));
     // Another person in the project sees that it was filed, and no link.
-    app.state.joined = { room: "p", member: "sam", name: "Sam", access: "viewer", admitted: true, outbox: [] };
+    app.state.joined = [{ room: "p", member: "sam", name: "Sam", access: "viewer", admitted: true, outbox: [] }];
     const theirs = m.draw();
     expect(theirs.textContent).toContain("Filed.");
     expect(theirs.querySelector(".help-ticket")).toBeNull();
