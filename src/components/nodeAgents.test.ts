@@ -76,7 +76,7 @@ it("says the agents couldn't be read while a node that never listed any doesn't 
   document.body.replaceChildren(nodeAgents(p)!);
   const section = () => document.querySelector<HTMLElement>(".node-agents")!;
   expect(section().hidden).toBe(false);
-  expect(section().textContent).toContain("couldn't be read, so some may still be running");
+  expect(section().textContent).toContain("can't be read now, so some may still be running");
   expect(section().querySelector(".node-agent")).toBeNull();
 
   // Back, with no agents: nothing to say.
@@ -84,6 +84,22 @@ it("says the agents couldn't be read while a node that never listed any doesn't 
   expect(app.render).toHaveBeenCalledTimes(2);
   document.body.replaceChildren(nodeAgents(p)!);
   expect(section().hidden).toBe(true);
+});
+
+it("keeps an ended agent ended when the node stops answering, and says others may still run", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  listed.agents = [{ id: "a1", name: "Atlas", life: "exited", at: 1 }, { id: "a2", name: "Birch", life: "stopped", at: 1 }];
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  app.render.mockClear();
+  app.call.mockImplementationOnce(async () => {
+    throw { kind: "failed", message: "This Mac's Yoke node isn't running." };
+  });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(app.render).toHaveBeenCalledTimes(1);
+  document.body.replaceChildren(nodeAgents(p)!);
+  expect([...document.querySelectorAll(".node-agent-state")].map((e) => e.textContent)).toEqual(["Ended", "Stopped"]);
+  expect(document.querySelector(".node-agents")!.textContent).toContain("some may still be running");
 });
 
 it("doesn't keep saying Running once the node stops answering", async () => {

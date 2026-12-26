@@ -6,7 +6,7 @@ import { button, h } from "../dom";
 import { SOON } from "../renderSoon";
 import { isGuestIn } from "../role";
 import type { Project, UiError } from "../logic";
-import { nodeLife, stoppable, type NodeAgent } from "../nodeAgentsLogic";
+import { ended, nodeLife, stoppable, type NodeAgent } from "../nodeAgentsLogic";
 
 const READ_EVERY_MS = 5_000;
 /** The last read of each project. `failed`: the Mac asked and couldn't read them. */
@@ -24,8 +24,7 @@ const showing = (project: string) =>
  *  yet or the node runs none; a read that failed says so, since agents may still run. */
 const shown = (project: string) => {
   const got = read.get(project);
-  if (!got?.agents.length) return got?.failed ? "failed" : "";
-  return JSON.stringify([got.agents, !!got.unanswered]);
+  return got && (got.agents.length || got.failed) ? JSON.stringify([got.agents, !!got.unanswered, !!got.failed]) : "";
 };
 
 async function load(project: string) {
@@ -60,18 +59,16 @@ export function nodeAgents(p: Project): HTMLElement | null {
     "div",
     { class: "node-agents", "data-project": p.id },
     h("h3", {}, "On this Mac's node"),
-    agents.length
-      ? h("ul", {}, ...agents.map((a) => row(p, a, !!got?.unanswered)))
-      : got?.failed
-        ? h("p", { class: "note" }, "These agents couldn't be read, so some may still be running. Yoke keeps trying.")
-        : null,
+    h("ul", {}, ...agents.map((a) => row(p, a, !!got?.unanswered))),
+    got?.failed ? h("p", { class: "note" }, "The node's agents can't be read now, so some may still be running. Yoke keeps trying.") : null,
   );
   el.hidden = !shown(p.id);
   return el;
 }
 
 function row(p: Project, a: NodeAgent, unanswered: boolean): HTMLElement {
-  const life = nodeLife(unanswered ? "unanswered" : a.life);
+  // One that ended stays ended; what the rest do isn't known while the node doesn't answer.
+  const life = nodeLife(unanswered && !ended(a) ? "unanswered" : a.life);
   const stop = stoppable(a)
     ? button("Stop", async () => {
         stop!.disabled = true;
