@@ -50,8 +50,9 @@ describe("a task's comments and audit log", () => {
     expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual([`sous: Epic created from msg-${msg}`, "DROdio: Made Ana Accountable", "finch: Tests pass."]);
     expect(createdEntry({ ...epic, issue_type: "bug", description: "No message." })!.text).toBe("Task created");
     expect(createdEntry({ ...epic, issue_type: "task", description: `Ana (Yoke msg ${msg}): stop recording.` })!.text).toBe(`Task created from msg-${msg}`);
-    // One read from the project's server.
+    // One read from the project's server, sent from a Mac and from the web app.
     expect(createdEntry({ ...epic, description: `From Andi, msg-s-${msg}.` })!.text).toBe(`Epic created from msg-s-${msg}`);
+    expect(createdEntry({ ...epic, description: "From Andi, msg-s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f." })!.text).toBe("Epic created from msg-s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f");
     expect(createdEntry({ issue_type: "task", created_at: null, created_by: null, description: `msg-${msg}` })).toBeNull();
   });
 

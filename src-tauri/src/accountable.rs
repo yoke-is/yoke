@@ -252,10 +252,15 @@ pub fn person_key(
 }
 
 /// The ids of the chat messages `text` cites as `msg-<id>`, in order, each whole: one read from the
-/// project's server starts with [`FROM_SERVER`].
+/// project's server starts with [`FROM_SERVER`], and goes on with a UUID when it was sent from the
+/// web app.
 pub fn cited(text: &str) -> impl Iterator<Item = &str> {
     static CITED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(r"\bmsg-((?:{FROM_SERVER})?[0-9A-Za-z]+)")).expect("valid")
+        let web = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+        Regex::new(&format!(
+            r"\bmsg-({FROM_SERVER}{web}|(?:{FROM_SERVER})?[0-9A-Za-z]+)"
+        ))
+        .expect("valid")
     });
     CITED
         .captures_iter(text)
@@ -987,33 +992,38 @@ mod tests {
 
     #[test]
     fn a_message_read_from_the_projects_server_says_who_asked_too() {
-        let bead: Bead = serde_json::from_value(serde_json::json!({
-            "id": "yoke-ex1", "title": "Export", "status": "open", "priority": 2,
-            "issue_type": "task", "description": "From msg-s-01ANA: make the export a CSV.",
-        }))
-        .unwrap();
         let members = [member("Ana", RoomRole::Owner, true)];
         let ana = Author::guest(&members[0].id, "Ana");
-        let author = |id: &str| (id == "s-01ANA").then_some(&ana);
-        let (none, chosen) = (MemberNames::new(), BTreeMap::new());
-        let by_id = HashMap::from([("yoke-ex1", &bead)]);
-        let beads = std::slice::from_ref(&bead);
         let host = Author {
             name: "Dan".into(),
             role: Role::Host,
             ..Default::default()
         };
-        assert_eq!(
-            asked_lines("task-ex1", &host, beads, &chosen, "Dan", &members, &none, author),
-            ["task-ex1 was asked for by Ana in msg-s-01ANA; Ana is Accountable."]
-        );
-        let told = person_for(&bead, &by_id, &chosen, "Dan", &members, &none, author);
-        assert_eq!(told.map(|m| m.name.as_str()), Some("Ana"));
-        let (d, cites) = default_for(&bead, &by_id, &chosen, "Dan", &members, &none, author);
-        assert_eq!(
-            (d.name.as_str(), d.from, cites),
-            ("Ana", Source::Message, true)
-        );
+        let (none, chosen) = (MemberNames::new(), BTreeMap::new());
+        // Sent from a Mac, and from the web app.
+        for msg in ["s-01ANA", "s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f"] {
+            let bead: Bead = serde_json::from_value(serde_json::json!({
+                "id": "yoke-ex1", "title": "Export", "status": "open", "priority": 2,
+                "issue_type": "task", "description": format!("From msg-{msg}: make it a CSV."),
+            }))
+            .unwrap();
+            let author = |id: &str| (id == msg).then_some(&ana);
+            let by_id = HashMap::from([("yoke-ex1", &bead)]);
+            let beads = std::slice::from_ref(&bead);
+            assert_eq!(
+                asked_lines("task-ex1", &host, beads, &chosen, "Dan", &members, &none, author),
+                [format!(
+                    "task-ex1 was asked for by Ana in msg-{msg}; Ana is Accountable."
+                )]
+            );
+            let told = person_for(&bead, &by_id, &chosen, "Dan", &members, &none, author);
+            assert_eq!(told.map(|m| m.name.as_str()), Some("Ana"));
+            let (d, cites) = default_for(&bead, &by_id, &chosen, "Dan", &members, &none, author);
+            assert_eq!(
+                (d.name.as_str(), d.from, cites),
+                ("Ana", Source::Message, true)
+            );
+        }
     }
 
     #[test]

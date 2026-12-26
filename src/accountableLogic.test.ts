@@ -58,9 +58,9 @@ describe("accountableFor", () => {
       expect(defaultLabel({ name: "Ana", from: "message" })).toBe("Ana (asked in chat)");
     });
 
-    it("is that author's too when the message was read from the project's server", () => {
-      const server = (id: string) => (id === "s-01ANA" ? { name: "Ana", host: false } : null);
-      expect(accountableFor(filed("s-01ANA"), byId, {}, people, "DROdio", server)).toEqual({ name: "Ana", from: "message" });
+    it.each(["s-01ANA", "s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f"])("is that author's too when the message was read from the project's server, %s", (msg) => {
+      const server = (id: string) => (id === msg ? { name: "Ana", host: false } : null);
+      expect(accountableFor(filed(msg), byId, {}, people, "DROdio", server)).toEqual({ name: "Ana", from: "message" });
     });
 
     it("is the host's when the host sent it, still as the message's", () => {

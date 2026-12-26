@@ -754,8 +754,14 @@ mod tests {
 
     #[test]
     fn an_ask_read_from_the_projects_server_is_cited_by_its_whole_id() {
-        let said = ["Ana asked for this too: msg-s-01ANA", "And Bo: msg-01BO"];
-        assert_eq!(asked_in(said), ["s-01ANA", "01BO"]);
+        let web = "s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f";
+        let cy = format!("Cy, from the web app: msg-{web}.");
+        let said = [
+            "Ana asked for this too: msg-s-01ANA",
+            "And Bo: msg-01BO",
+            &cy,
+        ];
+        assert_eq!(asked_in(said), ["s-01ANA", "01BO", web]);
     }
 
     #[test]

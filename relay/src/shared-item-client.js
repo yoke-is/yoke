@@ -342,8 +342,8 @@ function withPills(text, refs, mentions = null) {
   // A hidden ref's label is the same for every one of them, so only its alias finds it.
   for (const ref of refs) for (const spelling of isHidden(ref.id) ? [ref.id] : [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
   const beads = [...spelled.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
-  // `s-` starts the id of a message read from the project's server.
-  const message = '(?:Yoke msg |msg-)((?:s-)?[0-7][0-9A-HJKMNP-TV-Z]{25})';
+  // As MESSAGE_ID in src/messageIdLogic.ts.
+  const message = '(?:Yoke msg |msg-)(s-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?:s-)?[0-7][0-9A-HJKMNP-TV-Z]{25})';
   const pattern = new RegExp(`(?<![\\w./:-])(?:${message}${beads.length ? '|(' + beads.join('|') + ')' : ''})(?![\\w-]|\\.[A-Za-z0-9])`, 'g');
   const parts = [];
   let at = 0;
