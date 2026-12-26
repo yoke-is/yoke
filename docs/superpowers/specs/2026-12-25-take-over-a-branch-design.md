@@ -89,7 +89,12 @@ Every field is required, and one that is unknown, missing or doesn't match the o
 
 **Nothing else may restart the task.** Yoke repeats an interrupted ticket after a usage limit (`limit_move.rs`) and sends an unanswered message again (`waiting.rs`). Both ask the same question first: "may Yoke send this ticket?" The answer is no while its full ticket id is in the `tickets` of an open record. Those are all the tickets the agent had when the hold began: a ticket has no field for its task, so Yoke holds each rather than guess. Newer tickets go as usual, so the agent can do other work. When an agent is replaced, the move log says who follows it, and the record follows too. The shared-plan design (yoke-is/yoke#3224) needs the same check, so there is one, built in slice 2.
 
-**Cancel** is offered at every step up to With Dana, after the task is assigned too. It is a hand back with nothing in it, by the steps in section 5: the task goes back to who had it, and only then is the agent told to go on. If the line was never typed, nothing is sent. A copy already made is deleted, as nobody has worked in it.
+**Cancel** is offered at every step up to With Dana, after the task is assigned too. The task goes back to who had it first, in every case. How it ends depends on what the agent may have read:
+
+- **The line was never typed** (`told` is `no`): nothing is sent, and no receipt is waited for. Yoke records `cancelling`, puts the task back if it was assigned to Dana, records `cancelled`, and the hold ends.
+- **The line was entered, or may have been** (typed but not entered counts): the agent is told to go on, by steps 2 to 5 of section 5. The save in step 1 is skipped. The hold ends as it does there.
+
+A copy already made is deleted, as nobody has worked in it. A quit in `cancelling` goes on from there: Yoke reads who has the task, puts it back if it is still Dana's, and closes. If the tracker can't be read or written, it stays `cancelling`, the hold stands, and the card says so. A Stop doesn't hold this up, since nothing goes to an agent, and the tickets let go wait for the Stop like any other.
 
 ## 5. Hand back
 
@@ -99,13 +104,13 @@ The button takes the place of Take over. It first shows what will be sent: the c
 2. **Record** the state `returning`, with the whole ticket.
 3. **Assign** the task to who had it before. If that fails, nothing is sent and the card says so. If somebody changed the assignment meanwhile, theirs stands, and the card asks who gets the work.
 4. **Send** the agent a ticket: "Dana hands task-ab12 back. Your folder is as you left it. Their work is in REPO: `start`, `back-head` for their 2 commits (…), and `back`, which adds 3 files they left uncommitted (…). Bring it into your folder and keep those uncommitted. Where you both changed something, keep theirs and ask. Their note: …"
-5. **Release** the hold once kitchen has given the ticket an id. Of the tickets in the record, one whose text names this task is settled, since this one takes its place. Any other goes as usual, after it.
+5. **Release** the hold once kitchen has given the ticket an id. The tickets in the record are then let go, all of them, after this one. None is dropped for what its text says: one that names this task may ask for other work too. One that Yoke does send again starts with a line of Yoke's: "K7 replaces what this says about task-ab12. Do the rest." After Cancel there is no such line, as the work goes on as it was.
 
 So the agent never goes on while the task is still Dana's, and no older work gets in before the hand back: the hold is Yoke's record, not the assignment, and it lasts through step 5.
 
 | If this happens before step 5 | Then |
 |---|---|
-| Yoke quits | It goes on from the recorded step. If a send was under way, it looks for the takeover's id in the tickets the swarm lists (`status --full`). Found: done. Not found, or unreadable: "Not known whether finch has it", with **Send again** and **It has it**. It never sends again by itself |
+| Yoke quits | It goes on from the recorded step. If a send was under way, it looks for a ticket with exactly the recorded text among those the swarm lists (`status --full`). Found: done. Not found, or unreadable: "Not known whether finch has it", with **Send again** and **It has it**. It never sends again by itself |
 | Everything is stopped | It waits. On resuming it compares the copy with the save first, and if Dana has edited since, shows the preview again |
 | The agent is replaced, or moved to another login | The task and the ticket go to its replacement, if the first ticket isn't known to have gone |
 | There is no agent left | The task goes back to open, with a comment that Dana worked on it and that Yoke has their work. Whoever claims it is sent the ticket, and the hold lasts until then |
@@ -113,7 +118,7 @@ So the agent never goes on while the task is still Dana's, and no older work get
 - **Uncommitted edits stay uncommitted.** Yoke doesn't commit in the person's name on any branch. The agent commits them with its own work, and says in the message which part was Dana's.
 - **Nothing changed** is fine: the ticket says so, and the agent goes on.
 - **The branch or folder is not what it was** (the copy is on another branch, or its commit doesn't descend from the starting one): the card says so, and the ticket names both commits. Yoke doesn't repair it.
-- **I'll finish it** is the other choice: the task stays Dana's, who goes on in the copy, and the agent is told it is done with it.
+- **I'll finish it** is the other choice: the task stays Dana's, who goes on in the copy, and the agent is told it is done with it, by a ticket that ends the hold as in step 5.
 - **Where it goes.** The commits, file names, note and path go to that agent, and so to the company whose model it runs on, like any ticket. The comment on the task may be synced to everyone in the project, so it has no path, file name or note in it. With slice 4, the copy and its saves stay on the Mac the agent is on, and only the ticket and the record cross.
 
 A task that has been with a person for a day shows how long, and asks once in their Inbox. It is never handed back by itself: they may be in the middle of an edit.
@@ -122,7 +127,7 @@ A task that has been with a person for a day shows how long, and asks once in th
 
 Each save is a commit in `takeovers/ID/saves.git`, a repo Yoke makes for this one takeover: `start` and `back`. It holds what is tracked, uncommitted or new, and not what `.gitignore` leaves out. Nothing is written to the project's repo or the agent's folder. It all stays on that Mac.
 
-**Deleting.** Saves and copy go 30 days after the hand back, or after I'll finish it. A copy that has changed since its last save is kept, and Yoke asks once. Work that was never handed back is never deleted by itself.
+**Deleting.** Saves and copy go 30 days after the hand back. A copy that has changed since its last save is kept, and Yoke asks once. Work that was never handed back is never deleted by itself, and that includes work kept with I'll finish it: its copy and saves stay until the person presses **Delete copy** on the task.
 
 | Action | Undo |
 |---|---|
@@ -130,7 +135,7 @@ Each save is a commit in `takeovers/ID/saves.git`, a repo Yoke makes for this on
 | Hand back | Take over again: the agent is asked to stop, as in section 4 |
 | Edits, by either side | **See what changed** compares any two of: start, back, and the copy now. Putting files back is the person's own step, in their editor. Yoke never overwrites a folder someone may be working in |
 
-`takeovers.jsonl`, in Yoke's folder on the Owner's Mac, gets a line at each step, written before the step is taken, so a quit goes on from the last one. The last line for an id is its state: `asking`, `taking`, `with_person`, `returning`, `closed`. After a quit in the middle of typing it reads "Not known", and the line isn't typed twice. With the person:
+`takeovers.jsonl`, in Yoke's folder on the Owner's Mac, gets a line at each step, written before the step is taken, so a quit goes on from the last one. The last line for an id is its state: `asking`, `taking`, `with_person`, `returning`, `cancelling`, and at the end `closed` or `cancelled`. `told` is `no`, `typed`, `entered` or `unknown`; `unknown` is written before typing starts, so `no` is certain. After a quit in the middle of typing it reads "Not known", and the line isn't typed twice. With the person:
 
 ```json
 {"v": 1, "id": "K7", "project": "p1", "task": "task-ab12", "agent": "finch", "tickets": ["3f9a61c0d2e84b7795a1c6e0f4b82d13"], "had_it": "finch", "by": {"host": true, "name": "Dana"}, "at": 1798225200000, "state": "with_person", "told": "entered", "from": "/Users/dana/yoke-ab12", "branch": "export-file", "start": {"head": "5f0c…", "save": "91ab…"}, "back": null, "return": null}
@@ -142,7 +147,7 @@ Handing back, after a quit in the middle of the send. The hold still stands:
 {"v": 1, "id": "K7", "project": "p1", "task": "task-ab12", "agent": "finch", "tickets": ["3f9a61c0d2e84b7795a1c6e0f4b82d13"], "had_it": "finch", "by": {"host": true, "name": "Dana"}, "at": 1798228800000, "state": "returning", "told": "entered", "from": "/Users/dana/yoke-ab12", "branch": "export-file", "start": {"head": "5f0c…", "save": "91ab…"}, "back": {"head": "77d0…", "save": "c3e4…"}, "return": {"to": "finch", "assigned": true, "body": "K7: Dana hands task-ab12 back. …", "sent": "unknown", "ticket": null}}
 ```
 
-`sent` is `no`, `unknown` or `yes`. Only `yes` has a `ticket`, and only `yes`, or the person's **It has it**, closes the record.
+`sent` is `no`, `unknown` or `yes`. Only `yes` has a `ticket`, and only `yes`, or the person's **It has it**, turns `returning` into `closed`. `cancelled` needs neither, since nothing was sent.
 
 **Stop.** Nothing is typed or sent while everything is stopped. Take over and Hand back wait at the step they are at, and say so. A folder already open stays the person's.
 
@@ -187,10 +192,11 @@ They land in this order. Each needs the ones it names, and can be used without t
    - each row of the tables in sections 4 and 5 is shown;
    - the card never says With Dana while the agent is working, can't be read, or something is seen running in its folder;
    - with a process left behind that keeps writing to the agent's folder unseen, nothing of it reaches the copy;
-   - Cancel at each step, after Assign too, puts the task back with who had it before the agent is told anything;
-   - with a quit, a Stop and a replaced agent at each step of the hand back, the agent gets one ticket or the card says "Not known", no ticket in the record goes first, and one about another task still goes after;
+   - Cancel at each step, after Assign too, puts the task back with who had it before the agent is told anything; right after Hold, with no copy and nothing typed, it ends `cancelled` with nothing sent, also after a quit or a Stop in the middle, and an interrupted ticket is then sent again as usual;
+   - with a quit, a Stop and a replaced agent at each step of the hand back, the agent gets one ticket or the card says "Not known", and no ticket in the record goes first;
+   - an interrupted "Finish task-ab12, then do task-cd34" goes again after the hand back, whole, with Yoke's line on top;
    - the agent's next turn has the person's commits and uncommitted files, and its own late write;
-   - saves and copy go 30 days after the hand back and not before, and an edited copy isn't deleted without asking.
+   - saves and copy go 30 days after the hand back and not before, an edited copy isn't deleted without asking, and one kept with I'll finish it is still there after 31 days.
 3. **See what changed, and the one-day question.** Needs 2. Done when any two of start, back and the copy now can be compared, and a task with a person for 24 hours asks once in their Inbox: not at 23 hours, not twice, not again after a restart, and not once it is handed back.
 4. **The Owner's other Macs**, over the SSH connection there is. Needs 2. Done when, from one Mac, a task on another is taken over, edited in VS Code over Remote SSH and handed back; the files stay on the Mac the agent is on; and with the connection cut at each step, the card says what isn't known and nothing is sent twice. If VS Code can't open the copy that way, this slice stops there.
 
