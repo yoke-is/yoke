@@ -1,0 +1,219 @@
+// One project's chat on the phone. Its element is kept across redraws, so typing, the keyboard and
+// the scroll stay where they are while the Mac's messages come in.
+
+import { button, h, mount } from "../dom";
+import { afterCommand, chatLines, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
+import { phoneMarkdown } from "./phoneMarkdown";
+import { linkLine, type Link } from "./shellLogic";
+import { canStop, type CommandState } from "./stopLogic";
+
+export interface ChatDeps {
+  /** Hands the message to the app core, which returns its id for it. */
+  send(project: string, text: string): Promise<string>;
+  /** Takes one back; false once it has left the phone. */
+  withdraw(id: string): Promise<boolean>;
+  read(id: string): Promise<CommandState | null>;
+  back(): void;
+}
+
+export interface ChatState {
+  project: { id: string; name: string };
+  events: unknown[];
+  link: Link;
+  /** The header's Stop button and the bar its question shows in. */
+  stop: { button: HTMLElement[]; bar: HTMLElement | null };
+}
+
+export interface Chat {
+  el: HTMLElement;
+  update(s: ChatState): void;
+  /** Just put on the page: its sizes can be read now. */
+  shown(): void;
+  /** The app core reported on a command. */
+  command(id: string, c: CommandState | null): void;
+  /** The phone left its Mac: what was on its way there is gone. */
+  forget(): void;
+  /** Ask the core about every message on its way: events can be missed while the page sleeps. */
+  refresh(): void;
+}
+
+/** How close to the end the list still follows new messages, in pixels. */
+const NEAR_END = 80;
+
+const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+export function createChat(deps: ChatDeps): Chat {
+  let s: ChatState | null = null;
+  let pending: Pending[] = [];
+  let count = 0;
+  const drafts = new Map<string, string>();
+  const drawn = new Map<string, { sig: string; el: HTMLElement }>();
+
+  const head = h("header", { class: "phone-head chat-head" });
+  const list = h("ol", { class: "chat-lines", "aria-label": "Messages" });
+  const page = h("main", { class: "phone-page chat-page" }, list);
+  const box = h("textarea", { class: "chat-box", rows: "1", "aria-label": "Message", placeholder: "Message" });
+  const sendButton = button("Send", send, "chat-send");
+  // A tap on Send keeps the text box's focus, so the keyboard stays up. Not on pointerdown: WebKit then drops the tap.
+  sendButton.addEventListener("mousedown", (e) => e.preventDefault());
+  const el = h("div", { class: "phone chat" }, head, page, h("div", { class: "chat-composer" }, box, sendButton));
+
+  box.addEventListener("input", () => {
+    if (s) drafts.set(s.project.id, box.value);
+    fit();
+  });
+
+  function fit() {
+    box.style.height = "auto";
+    if (box.scrollHeight) box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+    sendButton.disabled = !box.value.trim() || !s || !canStop(s.link);
+  }
+
+  function send() {
+    if (!s || sendButton.disabled) return;
+    const text = box.value.trim();
+    box.value = "";
+    drafts.delete(s.project.id);
+    dispatch(s.project.id, text);
+    fit();
+    toEnd();
+  }
+
+  function dispatch(project: string, text: string) {
+    const p = newPending(++count, project, text, s?.project.id === project ? s.events : []);
+    pending.push(p);
+    drawLines();
+    deps.send(project, text).then(
+      (id) => {
+        change(p.n, (q) => ({ ...q, id, state: "queued" }));
+        // The Mac may have answered before the id came back.
+        refreshOne(id);
+      },
+      (e) => change(p.n, (q) => ({ ...q, state: "failed", error: `Not sent. ${typeof e === "string" ? e : "Try again."}` })),
+    );
+  }
+
+  function change(n: number, f: (p: Pending) => Pending | null) {
+    pending = pending.flatMap((p) => (p.n === n ? (f(p) ?? []) : p));
+    drawLines();
+  }
+
+  function command(id: string, c: CommandState | null) {
+    const p = pending.find((p) => p.id === id);
+    if (p) change(p.n, (q) => afterCommand(q, c));
+  }
+
+  function refreshOne(id: string) {
+    deps.read(id).then((c) => command(id, c), () => {});
+  }
+
+  async function takeBack(p: Pending) {
+    const gone = await deps.withdraw(p.id!).catch(() => false);
+    if (gone) change(p.n, () => null);
+    else refreshOne(p.id!);
+  }
+
+  /** The newest message was in view when the list last moved. The keyboard, or a taller text box,
+   *  shrinks the list without scrolling it: whoever was at the end stays there. */
+  let following = true;
+  let height = 0;
+  page.addEventListener("scroll", () => {
+    // Scrolled before the list changed size, told after: it says nothing about where the person is.
+    if (page.clientHeight !== height) return;
+    following = nearEnd();
+  });
+  new ResizeObserver(() => {
+    height = page.clientHeight;
+    if (following) toEnd();
+    // A list that grew can have brought the newest message into view.
+    else following = nearEnd();
+  }).observe(page);
+  function nearEnd() {
+    return page.scrollHeight - page.scrollTop - page.clientHeight < NEAR_END;
+  }
+  function toEnd() {
+    following = true;
+    page.scrollTop = page.scrollHeight;
+  }
+
+  /** The element for `key`, made again only when what it shows changed. */
+  function kept(key: string, sig: string, make: () => HTMLElement): HTMLElement {
+    const had = drawn.get(key);
+    if (had?.sig === sig) return had.el;
+    const made = make();
+    drawn.set(key, { sig, el: made });
+    return made;
+  }
+
+  function drawLines() {
+    if (!s) return;
+    pending = stillPending(pending, s.project.id, s.events);
+    const mac = "mac" in s.link ? s.link.mac : "your Mac";
+    const lines = chatLines(s.events);
+    const waiting = pending.filter((p) => p.project === s!.project.id);
+    const rows = [
+      ...lines.map((l) => kept(l.key, JSON.stringify(l), () => lineRow(l))),
+      ...waiting.map((p) => kept(`pending|${p.n}`, `${p.state}|${p.error}|${mac}`, () => pendingRow(p, mac))),
+    ];
+    const live = new Set(rows);
+    for (const [k, v] of drawn) if (!live.has(v.el)) drawn.delete(k);
+    mount(list, rows.length ? rows : [h("li", { class: "chat-none" }, `No messages yet. Write to ${s.project.name} below.`)]);
+    if (following) toEnd();
+  }
+
+  function pendingRow(p: Pending, mac: string): HTMLElement {
+    const actions =
+      p.state === "queued" ? [button("Don't send", () => void takeBack(p))]
+      : p.state === "failed" ? [
+          button("Try again", () => { change(p.n, () => null); dispatch(p.project, p.text); }),
+          button("Remove", () => change(p.n, () => null)),
+        ]
+      : [];
+    return h(
+      "li",
+      { class: p.state === "failed" ? "line mine failed" : "line mine pending" },
+      h("div", { class: "bubble" }, phoneMarkdown(p.text)),
+      h("div", { class: "line-state", role: "status" }, pendingLine(p, mac), ...actions),
+    );
+  }
+
+  return {
+    el,
+    shown() {
+      fit();
+      toEnd();
+    },
+    command,
+    forget() {
+      pending = [];
+      drawLines();
+    },
+    refresh: () => pending.forEach((p) => p.id && refreshOne(p.id)),
+    update(next) {
+      const opened = s?.project.id !== next.project.id;
+      s = next;
+      head.replaceChildren(
+        h("div", { class: "head-row" }, button("Projects", deps.back, "chat-back"), h("h1", {}, next.project.name), ...next.stop.button),
+        h("p", { class: `link ${next.link.kind}` }, linkLine(next.link)),
+        ...(next.stop.bar ? [next.stop.bar] : []),
+      );
+      if (opened) {
+        drawn.clear();
+        box.value = drafts.get(next.project.id) ?? "";
+      }
+      drawLines();
+      fit();
+      if (opened) toEnd();
+    },
+  };
+}
+
+function lineRow(l: Line): HTMLElement {
+  return h(
+    "li",
+    { class: `line${l.mine ? " mine" : ""}${l.agent ? " agent" : ""}` },
+    h("div", { class: "line-who" }, h("span", { class: "who" }, l.who), h("time", {}, clock(l.at))),
+    h("div", { class: "bubble" }, phoneMarkdown(l.text)),
+    l.cancelled ? h("div", { class: "line-state" }, "Cancelled") : null,
+  );
+}

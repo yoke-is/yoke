@@ -2,6 +2,7 @@
 // invite link, and what the window shows about the joined room. A joined
 // project is the host's room; this Mac runs no tools for it.
 
+import { forgetCardDrafts } from "./cardDrafts";
 import { roleLabel } from "./room";
 import { listen } from "@tauri-apps/api/event";
 import logoUrl from "./assets/yoke-logo.svg";
@@ -11,7 +12,7 @@ import { forgetList } from "./beadLists";
 import { tellOfAgentAsks } from "./components/agentAsks";
 import { cancelMessage, chat, forgetThread, isCancelling, readJoined, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
-import { button, h, img } from "./dom";
+import { button, focusKeyed, h, img } from "./dom";
 import { plainWords, type KitchenStatus, type Project, type UiError } from "./logic";
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
@@ -371,7 +372,7 @@ export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () 
 /** Join someone's room with their link; `joined` runs once the window is in it. */
 function joinForm(joined: (room: string) => void): HTMLElement {
   const link = linkField();
-  const join = h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join");
+  const join = focusKeyed(h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join"), "join-project");
   join.disabled = busy;
   const form = h(
     "form",
@@ -947,6 +948,7 @@ async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed">
   render();
   try {
     await call("guest_leave", { id: room });
+    forgetCardDrafts(room);
     if (browserGuest || (state.role === "guest" && state.joined.length === 1)) {
       location.reload();
       return "reloading";

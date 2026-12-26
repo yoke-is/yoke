@@ -319,17 +319,24 @@ function toChannel(p: Project) {
 /** The one on its way from each project. */
 const going = new Map<string, Going>();
 
+/** Files, pastes and task mentions not already going out can be sent without words. */
+function canSendEmpty(id: string | undefined): boolean {
+  if (!id) return false;
+  const g = going.get(id);
+  return !!pastes.get(id)?.some((x) => !g?.pasted.includes(x))
+    || !!taskMentions.get(id)?.some((x) => !g?.mentions.includes(x))
+    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x));
+}
+
 /** Whether project `id`'s next message carries something besides its words; what a message on its
  *  way carries isn't the next one's. */
 function carries(id: string | undefined): boolean {
   if (!id) return false;
   const g = going.get(id);
   const reply = replyFor(id);
-  return !!pastes.get(id)?.some((x) => !g?.pasted.includes(x))
-    || !!taskMentions.get(id)?.some((x) => !g?.mentions.includes(x))
+  return canSendEmpty(id)
     || (refs.has(id) && refs.get(id) !== g?.about)
-    || (!!reply && reply !== g?.reply)
-    || messageFor(id, "").sent.some((x) => !g?.sent.includes(x));
+    || (!!reply && reply !== g?.reply);
 }
 /** The project the box's words, spoken ones included, belong to until it has let them all go. */
 let wordsOf: string | null = null;
@@ -899,7 +906,7 @@ function build(): Built {
     tools: browserGuest ? [emoji.button] : [...attach, terminal, emoji.button],
     above: h("div", { class: "above-slot" }, ref, pasted, strip),
     // A drawing or screenshot alone is a message.
-    canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length || !!pastes.get(current.id)?.length),
+    canSendEmpty: () => canSendEmpty(current?.id),
     waits: () => !!current && !!waitingWords(current.id),
     place: () => (wordsOf ? currentChannel(wordsOf) : undefined),
     onWords: (channel) => {

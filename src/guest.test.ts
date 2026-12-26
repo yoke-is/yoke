@@ -1471,6 +1471,32 @@ describe("a guest the host shut out leaves on their own", () => {
     expect(app.state.joined).toHaveLength(1);
   });
 
+  it("leaving one of two projects drops its unsent card words and no other's, once it has left; leaving the last does before the reload", async () => {
+    const { cardDraft, keepCardDraft } = await import("./cardDrafts");
+    for (const id of ["r", "r2"]) keepCardDraft(id, "demo-1", `Half a thought in ${id}`);
+    const saved = () => ["r", "r2"].map((id) => [cardDraft(id, "demo-1"), stored.has(`yoke.card-drafts.${id}`)]);
+    const both = [["Half a thought in r", true], ["Half a thought in r2", true]];
+    app.state.joined = [view({ removed: true, revoked: true }), view({ room: "r2", admitted: true })];
+    let stopped = true, lastRemoved = false;
+    app.call.mockImplementation(async (cmd: string, args?: { id: string }) => {
+      if (cmd === "guest_leave" && stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
+      if (cmd !== "guest_view") return cmd === "chat_history" ? [] : null;
+      return args?.id === "r2" ? view({ room: "r2", admitted: !lastRemoved, removed: lastRemoved, revoked: lastRemoved }) : view({ removed: true, revoked: true });
+    });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(saved()).toEqual(both);
+    stopped = false;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect((app.state.joined as { room: string }[]).map((v) => v.room)).toEqual(["r2"]));
+    expect(saved()).toEqual([["", false], both[1]]);
+    expect(reload).not.toHaveBeenCalled();
+    lastRemoved = true;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(saved()).toEqual([["", false], ["", false]]);
+  });
+
   it("a leave that fails says why, keeps no note, and is tried again at the next refresh", async () => {
     app.state.role = "host";
     app.state.joined = [view({ removed: true, revoked: true })];
