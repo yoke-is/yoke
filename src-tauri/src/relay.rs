@@ -3725,6 +3725,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let relay = FakeLinks::default();
+        relay.listed.replace(sam().list().ok());
         let mut h = host_room(d.path());
         let (link, _) = h.link(crate::room::RoomRole::Collaborator, &relay).unwrap();
         let member = |seq: u64, admitted: bool| {
