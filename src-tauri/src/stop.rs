@@ -1441,6 +1441,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
+    "bead_create",
     "bead_field_changes",
     "bead_set_priority",
     "bead_show",

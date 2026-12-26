@@ -367,6 +367,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
+    "bead_create",
     "bead_set_priority",
     "bead_show",
     "bead_write",
@@ -4642,6 +4643,27 @@ async fn idea_undo(b: State<'_, Bridge>, id: String, idea: String) -> R<()> {
 #[tauri::command]
 fn host_name(b: State<'_, Bridge>) -> String {
     b.host_author().name
+}
+
+/// Add a task or epic from the board as the host; returns its id.
+#[tauri::command]
+async fn bead_create(
+    b: State<'_, Bridge>,
+    id: String,
+    title: String,
+    kind: beads::NewKind,
+) -> R<String> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(beads::create(
+            b,
+            &b.store().get_project(&id)?,
+            kind,
+            &title,
+            &actor,
+        )?)
+    })
+    .await
 }
 
 /// Copy logs: Yoke's recent log for the clipboard, with all but what is known to be safe hidden
@@ -11128,6 +11150,7 @@ pub fn run() {
             bead_activity,
             bead_blocked_comments,
             bead_comments,
+            bead_create,
             bead_set_priority,
             bead_write,
             accountable_list,
