@@ -444,11 +444,13 @@ function pastNames(text: string, start: number, end: number, f: Format, goesTo: 
   const edit = toggleFormat(text, start, end, f);
   // A pair at a caret shows who once words are in it, and taking a format off shows what it hid.
   if (!edit || (start === end && isInline(f)) || formatsAt(text, start, end).has(f)) return edit;
-  const now = goesTo(text).split("\n");
+  // Whoever a draft reaches that names no one, such as an agent being answered, isn't named here.
+  const unnamed = new Set(goesTo("x").split("\n"));
+  const named = goesTo(text).split("\n").filter((to) => !unnamed.has(to));
   // Naming someone more is no harm: words that ask them can end just ahead of the code ("…, otter?").
   const keeps = (e: DraftEdit) => {
     const next = new Set(goesTo(text.slice(0, e.start) + e.insert + text.slice(e.end)).split("\n"));
-    return now.every((to) => !to || next.has(to));
+    return named.every((to) => next.has(to));
   };
   if (keeps(edit)) return edit;
   const lines = linesAt(text, start, end);
@@ -457,8 +459,8 @@ function pastNames(text: string, start: number, end: number, f: Format, goesTo: 
   // A name is among the first words, or the last, or has its "@". Each is tried once, and only so many:
   // every try reads the whole draft.
   const seen = new Set<string>();
-  const named = words.filter((w, i) => i < 6 || i === words.length - 1 || (w[0].includes("@") && !seen.has(w[0]) && seen.add(w[0])));
-  for (const w of named.slice(0, 40)) {
+  const tries = words.filter((w, i) => i < 6 || i === words.length - 1 || (w[0].includes("@") && !seen.has(w[0]) && seen.add(w[0])));
+  for (const w of tries.slice(0, 40)) {
     const cut = from + w.index + w[0].length;
     let rest = cut;
     while (/[^\S\n]/.test(text[rest] ?? "")) rest++;
