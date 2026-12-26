@@ -177,7 +177,9 @@ pub struct StopState {
     pub node_unconfirmed: bool,
 }
 
-type Listener = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
+/// The lock is held while the listener is told, so a Stop's word never overtakes a Resume's
+/// still being heard.
+type Listener = Arc<(Mutex<()>, Box<dyn Fn(bool) + Send + Sync>)>;
 type Watcher = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// One kitchen job at a time: a stop's suspends wait for an earlier Resume's reopens, so a
@@ -253,6 +255,9 @@ pub struct Stop {
     watchers: Mutex<Vec<Watcher>>,
     /// `REOPEN_WAITS`, shortened by tests.
     reopen_waits: Mutex<Vec<Duration>>,
+    /// Run by the next Resume once the stop is cleared, before it tells anyone.
+    #[cfg(test)]
+    before_resume_tells: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// The key that stops everything from anywhere, as the global-shortcut plugin reads it: ⌃⌥⌘.
@@ -321,6 +326,8 @@ impl Stop {
             dropped: Mutex::new(Vec::new()),
             watchers: Mutex::new(Vec::new()),
             reopen_waits: Mutex::new(REOPEN_WAITS.to_vec()),
+            #[cfg(test)]
+            before_resume_tells: Mutex::new(None),
         }
     }
 
@@ -496,9 +503,13 @@ impl Stop {
         self.global_key.store(works, Ordering::SeqCst);
     }
 
-    /// `f(true)` on each stop, `f(false)` on each resume.
+    /// `f(true)` on each stop, `f(false)` on each resume, one call at a time. A stop pressed as a
+    /// Resume finishes is the last `f` hears: what that Resume hasn't told yet is left out. The
+    /// stop waits for an `f(false)` under way, so `f` must return soon, and never stop or resume
+    /// itself.
     pub fn subscribe(&self, f: impl Fn(bool) + Send + Sync + 'static) {
-        self.listeners.lock().unwrap().push(std::sync::Arc::new(f));
+        let listener = Arc::new((Mutex::new(()), Box::new(f) as Box<_>));
+        self.listeners.lock().unwrap().push(listener);
     }
 
     /// Stop everything: in-process pieces at once, then every project kitchen in parallel, off
@@ -532,7 +543,7 @@ impl Stop {
         if first {
             eprintln!("stop: everything stopped ({by})");
             self.dropped.lock().unwrap().clear();
-            self.tell(true);
+            self.tell(|| Some(true));
         }
         if let Some(k) = self.kitchens.get() {
             self.passing.fetch_add(1, Ordering::SeqCst);
@@ -804,6 +815,7 @@ impl Stop {
     /// picks them, and only project kitchens are taken.
     pub fn resume(self: &Arc<Self>, ticked: &[KitchenRef]) -> Result<StopState, String> {
         let reopen: Vec<KitchenStop>;
+        let stops;
         {
             let mut saved = self.saved();
             let Some(s) = saved.as_ref() else {
@@ -874,6 +886,7 @@ impl Stop {
             *self.reopening() = r.clone();
             reopen = r;
             *saved = None;
+            stops = self.stops.load(Ordering::SeqCst);
             self.flag.store(false, Ordering::SeqCst);
             self.unsaved.store(false, Ordering::SeqCst);
             // Taken before the stop clears, so a stop pressed next waits for these reopens.
@@ -896,7 +909,11 @@ impl Stop {
         } else if !reopen.is_empty() {
             self.kitchen_turn.give();
         }
-        self.tell(false);
+        #[cfg(test)]
+        if let Some(f) = self.before_resume_tells.lock().unwrap().take() {
+            f();
+        }
+        self.tell(|| (self.stops.load(Ordering::SeqCst) == stops).then_some(false));
         self.changed();
         Ok(self.state())
     }
@@ -1070,11 +1087,16 @@ impl Stop {
         Ok(self.state())
     }
 
-    fn tell(&self, stopped: bool) {
-        // Called outside the lock, so a listener may subscribe.
+    /// Tell each listener `word()`, asked once it is that listener's turn; nothing on `None`.
+    fn tell(&self, word: impl Fn() -> Option<bool>) {
+        // Called outside the list's lock, so a listener may subscribe.
         let listeners: Vec<Listener> = self.listeners.lock().unwrap().clone();
-        for f in listeners {
-            f(stopped);
+        for l in listeners {
+            let (turn, f) = &*l;
+            let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(stopped) = word() {
+                f(stopped);
+            }
         }
     }
 }
@@ -1136,6 +1158,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("product_links", "read a product's links"),
     ("room_canvas_send_for", "send a canvas to agents"),
     ("session_connect", "connect a session"),
+    ("ship_board", "read pull requests from GitHub"),
     ("site_access_set", "change preview access"),
     ("site_deploy", "deploy a preview"),
     ("site_preview_open", "open a preview"),
@@ -1165,6 +1188,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("ensure_project_swarms", "prepare project swarms"),
     ("env_backup", "back up to 1Password"),
     ("give_own_team", "prepare a project swarm"),
+    ("guest_answer_agent_ask", "answer a message for your agent"),
+    ("guest_channel_join", "join or leave a channel"),
     ("guest_hire", "add an agent"),
     ("guest_invite", "invite someone"),
     ("guest_join", "join a project"),
@@ -1186,6 +1211,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("node_pair", "pair this Mac"),
     ("node_unpair", "unpair this Mac"),
     ("open_local_web", "open the local web app"),
+    ("owner_agent_ask", "message someone's agent"),
     ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
     ("reading_retry", "tell the Concierge your answer"),
@@ -1200,6 +1226,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     // Renewing a link that ran out lets people in again.
     ("room_link_lasts", "invite someone"),
     ("room_move", "move a project's sharing"),
+    ("screen_video_prepare", "record a video"),
     ("screen_video_reveal", "show a video in Finder"),
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
@@ -1400,7 +1427,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "accountable_set",
     "arci_list_set",
     "arci_lists",
+    "audit_download",
     "audit_log",
+    "audit_message",
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
@@ -1413,6 +1442,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "canvas_picture",
     "canvas_save",
     "chat_agent_action",
+    "epic_deploy_target_set",
+    "epic_deploy_targets",
     "jobs_accept",
     "jobs_list",
     "jobs_set",
@@ -1450,6 +1481,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_instructions_reset",
     "agent_instructions_set",
     "agent_keep_paused",
+    "agent_owner_claim",
     "agent_peek",
     "agent_prompts",
     "ai_status",
@@ -1464,6 +1496,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "guest_canvas_cursor",
     "guest_canvas_send",
     "guest_canvas_take",
+    "help_tickets",
     "instruction_scan_status",
     "instruction_update_accept",
     "instruction_update_skip",
@@ -1506,7 +1539,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "session_members",
     "set_agent_alias",
     "set_ai_enabled",
-    "set_allocation",
     "set_auto_update",
     "set_autonomy_instructions",
     "set_backlog_sweep",
@@ -1514,6 +1546,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_default_instructions",
     "set_guidelines",
     "set_knightwatch_mode",
+    "set_lead_audit",
     "set_move_paused",
     "set_plow_home",
     "set_replacements",
@@ -1554,6 +1587,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "sketch_history_removed",
     "sketch_history_restore",
     "sketch_history_scene",
+    "sketch_scene",
     "take_join_link",
     "take_shared_item_link",
     "terminal_close",
@@ -3417,6 +3451,66 @@ mod tests {
         // Resuming while running is a no-op.
         s.resume(&[]).unwrap();
         assert_eq!(*told.lock().unwrap(), vec![true, false]);
+    }
+
+    #[test]
+    fn a_stop_pressed_before_a_resume_tells_anyone_is_the_last_they_hear() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        let told: [Arc<Mutex<Vec<bool>>>; 2] = Default::default();
+        for t in &told {
+            let t = Arc::clone(t);
+            s.subscribe(move |on| t.lock().unwrap().push(on));
+        }
+        s.stop("key");
+        let again = Arc::clone(&s);
+        *s.before_resume_tells.lock().unwrap() = Some(Box::new(move || {
+            assert!(!again.is_stopped(), "the Resume has cleared the stop");
+            again.stop("key");
+        }));
+        assert!(s.resume(&[]).unwrap().stopped);
+        for t in &told {
+            assert_eq!(*t.lock().unwrap(), [true, true]);
+        }
+        // The next Resume is told as ever.
+        assert!(!s.resume(&[]).unwrap().stopped);
+        for t in &told {
+            assert_eq!(*t.lock().unwrap(), [true, true, false]);
+        }
+    }
+
+    #[test]
+    fn a_stop_pressed_while_a_resume_tells_its_listeners_is_the_last_they_hear() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        let told: [Arc<Mutex<Vec<bool>>>; 2] = Default::default();
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let (t, g) = (Arc::clone(&told[0]), Arc::clone(&gate));
+        s.subscribe(move |on| {
+            if !on {
+                g.wait();
+                g.wait();
+            }
+            t.lock().unwrap().push(on);
+        });
+        let t = Arc::clone(&told[1]);
+        s.subscribe(move |on| t.lock().unwrap().push(on));
+        s.stop("key");
+        let waited = std::thread::scope(|scope| {
+            scope.spawn(|| s.resume(&[]).unwrap());
+            gate.wait();
+            // The first listener is hearing the Resume, the second hasn't been told.
+            let stopping = scope.spawn(|| s.stop("key"));
+            until("the second stop began", || s.is_stopped());
+            // Time for a Stop that doesn't wait its turn to be heard first.
+            std::thread::sleep(Duration::from_millis(100));
+            let waited = !stopping.is_finished();
+            gate.wait();
+            waited
+        });
+        assert!(waited, "the Stop waits its turn with the first listener");
+        assert_eq!(*told[0].lock().unwrap(), [true, false, true]);
+        assert_eq!(*told[1].lock().unwrap(), [true, true]);
     }
 
     #[test]
