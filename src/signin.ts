@@ -3,7 +3,7 @@
 // Hosting projects on this Mac never asks for it.
 
 import { call, render, showNotice } from "./app";
-import { button, focusAgain, focusKeyed, h } from "./dom";
+import { button, focusAgain, focusKeyed, h, mount } from "./dom";
 import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
 import { modal } from "./components/modal";
@@ -30,9 +30,11 @@ let person: Person | null | undefined;
 /** The action waiting on sign-in, and what it is, for the step's heading. */
 let pending: { what: string; then: () => void } | null = null;
 /** The Sign in step on screen, made once per asking so redraws keep it modal, and what had focus before it. */
-let step: { scrim: HTMLElement; box: HTMLElement; shown: boolean; release: (refocus?: boolean) => void } | null = null;
+let step: { scrim: HTMLElement; box: HTMLElement; alert: HTMLElement | null; shown: boolean; release: (refocus?: boolean) => void } | null = null;
 let from: HTMLElement | null = null;
 let waiting = false;
+/** Whether the wait began from Log in, so its button gets focus back if the sign-in fails. */
+let waitingLogIn = false;
 let error: string | null = null;
 let welcomeName: string | null = null;
 /** The account confirmation on screen, and whose account it was opened for. */
@@ -171,6 +173,7 @@ export function signInAgain(e: unknown, what: string, then: () => void): boolean
 async function signIn(logIn = false) {
   if (waiting) return;
   waiting = true;
+  waitingLogIn = logIn;
   error = null;
   render();
   try {
@@ -402,13 +405,14 @@ export function signInOverlay(): HTMLElement | null {
     return s.scrim;
   }
   // One browser page serves both: it signs in a known email and signs up a new one. The button says which it opens on.
-  const go = focusKeyed(button(waiting ? "Waiting for your browser…" : "Sign up", () => void signIn(), "btn primary"), "sign-in:go", "sign-in:close");
+  // While it waits it carries the key of the button pressed, which gets focus back when the wait ends.
+  const go = focusKeyed(button(waiting ? "Waiting for your browser…" : "Sign up", () => void signIn(), "btn primary"), waiting && waitingLogIn ? "sign-in:log-in" : "sign-in:go", "sign-in:close");
   // It keeps focus while it waits: disabled, it would hand focus to the X, and the next Enter would cancel.
   if (waiting) go.setAttribute("aria-disabled", "true");
   const logIn = waiting ? null : focusKeyed(button("Log in", () => void signIn(true), "link"), "sign-in:log-in", "sign-in:go");
-  s.box.replaceChildren(
-    ...[close, heading, error ? h("p", { class: "error" }, error) : null, h("div", { class: "actions" }, logIn, go)].filter((x) => x !== null),
-  );
+  // The same element while it says the same: put in again on each redraw, it would be read out again each time.
+  s.alert = !error ? null : s.alert?.textContent === error ? s.alert : h("p", { class: "error", role: "alert" }, error);
+  mount(s.box, [close, heading, s.alert, h("div", { class: "actions" }, logIn, go)]);
   return s.scrim;
 }
 
@@ -417,7 +421,7 @@ function openStep(): NonNullable<typeof step> {
   const scrim = h("div", { class: "whats-new-scrim" }, box);
   // An Enter held from the press that opened this must not go on to press Sign up.
   box.addEventListener("keydown", (e) => e.key === "Enter" && e.repeat && e.preventDefault());
-  const s = { scrim, box, shown: false, release: modal(box, { escape: cancel }) };
+  const s: NonNullable<typeof step> = { scrim, box, alert: null, shown: false, release: modal(box, { escape: cancel }) };
   // Not on the page yet: focus it once the redraw has mounted it.
   queueMicrotask(() => {
     s.shown = box.isConnected;

@@ -116,6 +116,55 @@ describe("the composer's attachments", () => {
       Object.assign(app.state, { role: "host", joined: [] });
     }
   });
+
+  it.each([
+    ["success", false, 1, true],
+    ["failure", false, 1, true],
+    ["success", true, 2, false],
+    ["failure", true, 1, true],
+  ] as const)("a later file after %s needs its own Send (pressed: %s)", async (outcome, pressAgain, sends, kept) => {
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    const usual = call.getMockImplementation()!;
+    let settle = () => {};
+    let held = false;
+    call.mockClear();
+    call.mockImplementation(async (cmd, args) => {
+      if (cmd === "chat_send" && !held) {
+        held = true;
+        return new Promise((resolve, reject) => {
+          settle = () => outcome === "success"
+            ? resolve({ type: "sent", id: "m-double", at: Date.now(), text: args!.text, to: "p", label: "AD" })
+            : reject({ kind: "send", message: "offline" });
+        });
+      }
+      return usual(cmd, args);
+    });
+    try {
+      const { composer } = await import("./composer");
+      const draw = () => document.body.replaceChildren(composer(p as never));
+      app.render.mockImplementation(draw);
+      draw();
+      const attach = async (name: string) => {
+        open.mockResolvedValue([`/Users/me/${name}`]);
+        document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+        await flush();
+      };
+      await attach("first.png");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+      expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(1);
+      await attach("later.png");
+      if (pressAgain) document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      settle();
+      await flush();
+      expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(sends);
+      expect(document.querySelector('.attach-strip [aria-label="Remove later.png"]') !== null).toBe(kept);
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
 });
 
 describe("a screenshot from the clipboard or Finder", () => {
