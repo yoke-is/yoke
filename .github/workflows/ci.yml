@@ -511,6 +511,7 @@ jobs:
           bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/no-piped-commit.test.sh
           bash scripts/tests/no-loud-roborev-review.test.sh
+          bash scripts/tests/no-outside-refs.test.sh
           bash scripts/tests/stop-cargo-check.test.sh
           bash scripts/tests/pre-commit-fmt.test.sh
           bash scripts/tests/no-push-protected-keys.test.sh
