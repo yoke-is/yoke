@@ -221,9 +221,9 @@ export function afterPrefix(prefix: string, words: string): string {
 /** `text` with the heading and quote marks that open its lines taken off, for words shown where only a line's own words fit. */
 export const withoutLineMarks = (text: string): string => text.replace(/^[ \t]*(?:(?:#{1,6}|>)(?:[ \t]+|$))+/gm, "");
 
-/** `text` as a preview shows it, drawn as plain text: without its heading, quote, bold, italic, strikethrough and code marks. */
+/** `text` as a preview shows it, drawn as plain text: without its heading, quote, bold, italic and code marks. */
 export const previewWords = (text: string): string =>
-  withoutLineMarks(text).replace(/(?<![*\\])(\*{1,3})(?![\s*])([^*\n]*[^\s*])\1(?!\*)/g, "$2").replace(/(?<![~\\])~~(?![\s~])((?:[^~\n]|~(?!~))*[^\s~])~~(?!~)/g, "$1").replace(/(`+)([^`\n]+)\1/g, "$2");
+  withoutLineMarks(text).replace(/(?<![*\\])(\*{1,3})(?![\s*])([^*\n]*[^\s*])\1(?!\*)/g, "$2").replace(/(`+)([^`\n]+)\1/g, "$2");
 
 export const closesCodeFence = (line: string, marker: string) => trimSpace(line).startsWith(marker);
 
@@ -339,6 +339,20 @@ export function formatSpans(text: string): readonly FormatSpan[] {
   return out;
 }
 let lastSpans: { text: string; spans: readonly FormatSpan[] } | null = null;
+
+/** `text` without the marks around the words its message strikes out, for a preview drawn as plain text. */
+export function withoutStrikes(text: string): string {
+  if (!text.includes("~~")) return text;
+  const marks = formatSpans(text).filter((s) => s.kind === "del")
+    .flatMap((s) => [[s.start, s.start + s.open], [s.end - s.close, s.end]]).sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let at = 0;
+  for (const [start, end] of marks) {
+    out += text.slice(at, start);
+    at = end;
+  }
+  return out + text.slice(at);
+}
 
 type DraftLine = { words: string; at: number };
 

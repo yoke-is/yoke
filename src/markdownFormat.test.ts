@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatSpans, parseMarkdown, type Block, type Inline } from "./markdown";
+import { formatSpans, parseMarkdown, previewWords, type Block, type Inline, withoutStrikes } from "./markdown";
 
 /** Each span as its kind, its opening marker, its words and its closing marker. */
 const show = (s: string) => formatSpans(s).map((f) => [f.kind, s.slice(f.start, f.start + f.open), s.slice(f.start + f.open, f.end - f.close), s.slice(f.end - f.close, f.end)]);
@@ -70,4 +70,12 @@ describe("formatSpans: where a draft will show formatted once sent", () => {
       expect(found, JSON.stringify(s)).toEqual(drawn);
     }
   });
+});
+
+it("gives a preview the words a message strikes out, without their marks", () => {
+  const preview = (text: string) => previewWords(withoutStrikes(text));
+  expect(preview("~~old~~ **new**, ~/a and ~/b, a ~~ b ~~ c")).toBe("old new, ~/a and ~/b, a ~~ b ~~ c");
+  expect(preview("~~move ~/a to ~/b~~ and ~~~c~~~")).toBe("move ~/a to ~/b and ~~~c~~~");
+  expect(preview("> - **~~old~~** and ~~two *words*~~")).toBe("- old and two words");
+  expect(withoutStrikes("Run `a ~~b~~ c`, then ~~stop~~")).toBe("Run `a ~~b~~ c`, then stop");
 });
