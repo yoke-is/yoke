@@ -160,6 +160,14 @@ fn hello() -> Frame {
     }
 }
 
+/// `hello`, when the room's newest frame is `seq`.
+fn hello_at(seq: u64) -> Frame {
+    Frame {
+        seq: Some(seq),
+        ..hello()
+    }
+}
+
 /// A room with Ann and Bo let in, and a live Viewer link.
 fn room(dir: &std::path::Path, relay: &Relay) -> HostRoom {
     let mut h = host_room(dir);
@@ -1673,7 +1681,7 @@ fn someone_who_left_and_is_back_while_the_host_was_offline_is_named_as_missed() 
     *relay.members.borrow_mut() = list;
     // The change ends as the host connects, and only then comes the frame about Bo.
     relay.no_epoch.set(false);
-    h.on_frame(hello(), &sous, &relay);
+    h.on_frame(hello_at(2), &sous, &relay);
     assert_eq!(h.key.epoch(), 2);
     assert_eq!(h.key_state().missed, []);
     for seq in [1, 2] {
@@ -1810,18 +1818,34 @@ fn a_leave_heard_only_on_a_later_connection_still_names_the_device_as_missed() {
         let (dev, kc) = (Kc::default(), Kc::default());
         let (mut h, bo) = back_before_the_change_ends(d.path(), &relay, &dev, &kc);
         // The change ends as the host connects, and the connection drops before Bo's frame.
-        h.on_frame(hello(), &sous, &relay);
+        h.on_frame(hello_at(1), &sous, &relay);
         assert_eq!(h.key.epoch(), 2);
         if restarts {
             drop(h);
             h = HostRoom::load(d.path(), "P").unwrap().unwrap();
             h.use_device_keys(keys(&dev, &kc), 2);
         }
-        h.on_frame(hello(), &sous, &relay);
+        h.on_frame(hello_at(5), &sous, &relay);
         assert_eq!(h.key_state().missed, []);
         h.on_frame(out(1, BO, Frame::default()), &sous, &relay);
         assert_eq!(h.key_state().missed, [bo], "restarts: {restarts}");
     }
+}
+
+#[test]
+fn a_leave_from_after_the_connect_a_key_change_ended_at_misses_nobody() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let sous = FakeSous::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, _) = back_before_the_change_ends(d.path(), &relay, &dev, &kc);
+    h.on_frame(hello_at(1), &sous, &relay);
+    assert_eq!(h.key.epoch(), 2);
+    h.on_frame(hello_at(5), &sous, &relay);
+    // Bo had the key by then; this leave is a later one.
+    h.on_frame(out(2, BO, Frame::default()), &sous, &relay);
+    assert!(h.let_in(BO));
+    assert_eq!(h.key_state().missed, []);
 }
 
 #[test]
@@ -1835,7 +1859,7 @@ fn a_leave_from_before_a_second_key_change_that_reached_the_device_misses_nobody
     relay.no_epoch.set(true);
     h.revoke(ANN, &relay).unwrap();
     relay.no_epoch.set(false);
-    h.on_frame(hello(), &sous, &relay);
+    h.on_frame(hello_at(1), &sous, &relay);
     assert_eq!(h.key.epoch(), 3);
     assert_eq!(wrapped_to(&relay), [bo]);
     h.on_frame(out(1, BO, Frame::default()), &sous, &relay);
@@ -1912,9 +1936,12 @@ fn someone_missing_when_the_room_moves_loses_their_devices() {
     relay.take_out(BO);
     h.merge_read(relay.list().unwrap(), h.changes());
     // The new relay never had the rows the old one was sent.
-    h.room.sent_before.push((ANN.into(), "mac".into()));
+    h.room.sent_before = Some(SentBefore {
+        until: Some(9),
+        devices: vec![(ANN.into(), "mac".into())],
+    });
     h.room = (h.room).moved_to("https://other.test", "r1", "org_1", HOST_ID, 0);
-    assert_eq!(h.room.sent_before, []);
+    assert_eq!(h.room.sent_before, None);
     h.retry_key_change(&relay).unwrap();
     assert_eq!(h.key.epoch(), 2);
     let chains = h.room.chains.as_ref().unwrap();

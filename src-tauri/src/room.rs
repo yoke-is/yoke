@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod key_change;
 mod owner_asks;
 
+use key_change::SentBefore;
 pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};
 pub use owner_asks::OwnerAgentRef;
 use std::hash::{Hash, Hasher};
@@ -602,11 +603,9 @@ pub struct Room {
     /// member might have been out, and those Try again released after it, by member and device id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     key_missed: Vec<(String, String)>,
-    /// The devices a key change under way at a connect had sent rows to by then, until the next
-    /// change begins: the relay's word of who left before that connect, which drops their rows,
-    /// comes after it, and after the change if that ended meanwhile.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    sent_before: Vec<(String, String)>,
+    /// What a key change under way at a connect had sent by then, until the next change begins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent_before: Option<SentBefore>,
     /// Devices, by member and device id, whose addition waited for the Keychain until a key
     /// change or Try again released it, and whose countersignature the relay doesn't have yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -760,7 +759,7 @@ impl Room {
         r.rekey |= !r.missing.is_empty();
         r.taken_out.extend(r.missing.drain(..).map(|(m, _)| m));
         r.outs_read.clear();
-        r.sent_before.clear();
+        r.sent_before = None;
         r.name_sent = None;
         r
     }
@@ -2228,7 +2227,10 @@ impl HostRoom {
                 self.wait_again_for_the_missing(crate::chat::now_ms() / 1000);
                 // Before the change goes on, so the write that ends it keeps them too.
                 if let Some(c) = &self.room.key_change {
-                    self.room.sent_before = c.sent.clone();
+                    self.room.sent_before = Some(SentBefore {
+                        until: f.seq,
+                        devices: c.sent.clone(),
+                    });
                 }
                 // Each connect tries the room's key change again, from where it stopped.
                 if let Err(e) = self.drive_key_change(members, crate::chat::now_ms() / 1000) {
@@ -7700,7 +7702,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         // migrated like any other once key changes start.
         migrated: false,
         key_missed: Vec::new(),
-        sent_before: Vec::new(),
+        sent_before: None,
         unsent_additions: Vec::new(),
         rekey: false,
         taken_out: Vec::new(),

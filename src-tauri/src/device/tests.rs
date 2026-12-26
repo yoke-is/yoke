@@ -1003,3 +1003,39 @@ fn a_revocation_from_before_a_device_was_let_back_in_changes_nothing_when_delive
     v.apply(&later).unwrap();
     assert!(!v.trusts(&b.id()) && v.trusts(&c.id()));
 }
+
+#[test]
+fn another_devices_revocation_from_before_the_target_was_let_back_in_refuses_it_no_more() {
+    let mut w = world();
+    let (b, _) = w.added_a();
+    let s = w.revoke_stmt(&w.a, &b, &[], &[]);
+    needs_confirmation(w.take(s.clone()));
+    let earlier =
+        countersigned(w.h.countersign_revocation(&w.host, &s, Some(Confirmation::default())));
+    let back = w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", 30);
+    let back = back.unwrap();
+    for statement_first in [true, false] {
+        let mut v = w.view();
+        v.apply(&back).unwrap();
+        if statement_first {
+            assert!(v.note_revocation(&s));
+            v.apply(&earlier).unwrap();
+        } else {
+            v.apply(&earlier).unwrap();
+            assert!(!v.note_revocation(&s));
+        }
+        assert!(v.accepts_from(&b.id()), "{statement_first}");
+        // A newer one holds at once.
+        let again = w.signed(
+            &w.a,
+            Claim::Revoke {
+                target: b.id(),
+                keep: vec![],
+                listed: vec![],
+                at: 60,
+            },
+        );
+        assert!(v.note_revocation(&again));
+        assert!(!v.accepts_from(&b.id()), "{statement_first}");
+    }
+}

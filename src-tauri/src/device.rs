@@ -1124,10 +1124,11 @@ pub struct MemberView {
     trusted: BTreeMap<String, Trusted>,
     revoked: BTreeSet<String>,
     /// Revocations a trusted device of this member signed, by hash, with their targets: nothing
-    /// more a target signs is accepted here until the host declines that revocation.
+    /// more a target signs is accepted here until the host settles that revocation.
     refused: BTreeMap<String, String>,
-    /// Revocations the host declined, by hash: delivered again, they change nothing here.
-    declined: BTreeSet<String>,
+    /// Revocations the host declined or countersigned, by hash: delivered again, they change
+    /// nothing here.
+    settled: BTreeSet<String>,
 }
 
 impl MemberView {
@@ -1143,7 +1144,7 @@ impl MemberView {
             trusted: BTreeMap::new(),
             revoked: BTreeSet::new(),
             refused: BTreeMap::new(),
-            declined: BTreeSet::new(),
+            settled: BTreeSet::new(),
         }
     }
 
@@ -1204,10 +1205,15 @@ impl MemberView {
                     // A refusal of a device now revoked has nothing left to wait for.
                     self.refused.retain(|_, t| t != id);
                 }
+                // Nor has the statement it countersigns, also of a device let back in since.
+                if let Some(hash) = &b.statement {
+                    self.refused.remove(hash);
+                    self.settled.insert(hash.clone());
+                }
             }
             Counted::Decline { revocation, .. } => {
                 self.refused.remove(revocation);
-                self.declined.insert(revocation.clone());
+                self.settled.insert(revocation.clone());
             }
         }
         Ok(())
@@ -1223,7 +1229,7 @@ impl MemberView {
             return false;
         }
         let hash = s.hash();
-        let ok = !self.declined.contains(&hash)
+        let ok = !self.settled.contains(&hash)
             && !self.revoked.contains(target)
             && s.body.room == self.room
             && s.body.member == self.member
