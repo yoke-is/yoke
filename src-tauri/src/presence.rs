@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -47,12 +47,30 @@ struct Job {
     dismissed: bool,
     parts: Vec<Attempt>,
     error: Option<String>,
+    /// "Responding here", for the host's iMessage while they're Here: the one text that goes
+    /// while Here, and only then.
+    #[serde(default)]
+    here: bool,
+    /// It answers the host's iMessage: it goes whole, and only while Yoke routes this project's.
+    #[serde(default)]
+    imessage: bool,
+    /// For a "Responding here": its iMessage has its final answer. Until then the job is kept,
+    /// however many updates come after, as the record that the answer stays in Yoke.
+    #[serde(default)]
+    answered: bool,
 }
 impl Job {
     /// What this copies, while its thread still has it and, for a note of Yoke's, it still holds.
     fn feedback<'a>(&self, events: &'a [Event], names: &Names) -> Option<Feedback<'a>> {
-        feedback(&self.project, events, events.get(self.index)?, names)
-            .filter(|f| f.key == self.key)
+        let routed = self.here || self.imessage;
+        feedback(
+            &self.project,
+            events,
+            events.get(self.index)?,
+            names,
+            routed,
+        )
+        .filter(|f| f.key == self.key)
     }
     fn pending(&self) -> bool {
         !self.dismissed && (self.parts.is_empty() || self.parts.contains(&Attempt::Pending))
@@ -132,6 +150,17 @@ impl Saved {
             self.automatic = false;
         }
     }
+    /// Drops what waits to go only because Yoke routes its project's iMessages, once it doesn't
+    /// (`routed` is the project the setting names, if it is on): a "Responding here", and an
+    /// answer to the host's iMessage, which otherwise stays in Yoke.
+    fn unroute(&mut self, routed: Option<&str>) {
+        for job in &mut self.jobs {
+            let only_routed = job.here || job.imessage;
+            if only_routed && job.pending() && routed != Some(job.project.as_str()) {
+                job.dismissed = true;
+            }
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
@@ -144,6 +173,8 @@ pub struct Snapshot {
     pub last_delivery: Option<String>,
     pub stopped: bool,
     pub can_retry: bool,
+    /// Yoke routes the Concierge's answers by where the host wrote (`imessage_inbound::setting`).
+    pub routing: bool,
 }
 fn snapshot(s: &Saved, stopped: bool) -> Snapshot {
     let unresolved = s.jobs.iter().rev().find(|j| {
@@ -154,11 +185,12 @@ fn snapshot(s: &Saved, stopped: bool) -> Snapshot {
     });
     Snapshot {
         mode: s.mode, automatic: s.automatic, auto_after_minutes: s.auto_after_minutes,
-        recipient: s.recipient.clone(), pending: s.jobs.iter().filter(|j| j.pending()).count(),
+        recipient: s.recipient.clone(), pending: s.jobs.iter().filter(|j| j.pending() && !j.here).count(),
         problem: s.problem.clone().or_else(|| unresolved.and_then(|j| j.error.clone()).or_else(|| unresolved.map(|_| "An iMessage copy could not be confirmed. Check iMessage before sending again.".into()))),
-        last_delivery: s.jobs.iter().rev().find(|j| !j.parts.is_empty() && j.parts.iter().all(|p| *p == Attempt::Sent)).map(|j| format!("Sent an update from {} to iMessage.", j.name)),
+        last_delivery: s.jobs.iter().rev().find(|j| !j.here && !j.parts.is_empty() && j.parts.iter().all(|p| *p == Attempt::Sent)).map(|j| format!("Sent an update from {} to iMessage.", j.name)),
         stopped,
         can_retry: s.jobs.iter().any(|j| !j.dismissed && j.parts.contains(&Attempt::Failed)),
+        routing: false,
     }
 }
 
@@ -170,6 +202,12 @@ pub struct Presence {
     unobserved: AtomicBool,
 }
 impl Presence {
+    fn snapshot(&self, s: &Saved, stopped: bool) -> Snapshot {
+        Snapshot {
+            routing: crate::imessage_inbound::setting(&self.dir).is_some(),
+            ..snapshot(s, stopped)
+        }
+    }
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
@@ -259,7 +297,7 @@ impl Presence {
     }
 
     pub fn state(&self, now: u64, stopped: bool) -> Result<Snapshot> {
-        let mut snap = self.edit(now, |s| Ok(snapshot(s, stopped)))?;
+        let mut snap = self.edit(now, |s| Ok(self.snapshot(s, stopped)))?;
         // While stopped nothing ticks, so an old failure says nothing about now.
         if snap.problem.is_none() && !stopped && self.unobserved.load(Ordering::SeqCst) {
             snap.problem =
@@ -283,7 +321,7 @@ impl Presence {
             }
             s.mode = mode;
             s.automatic = false;
-            Ok(snapshot(s, stopped))
+            Ok(self.snapshot(s, stopped))
         })
     }
     pub fn destinations(b: &KitchenBridge) -> Result<Vec<Destination>> {
@@ -339,7 +377,7 @@ impl Presence {
                 s.mode = Mode::Here;
                 s.automatic = false;
             }
-            Ok(snapshot(s, stopped))
+            Ok(self.snapshot(s, stopped))
         })
     }
     pub fn retry(&self, now: u64, stopped: bool) -> Result<Snapshot> {
@@ -354,13 +392,15 @@ impl Presence {
                     job.error = None;
                 }
             }
-            Ok(snapshot(s, stopped))
+            Ok(self.snapshot(s, stopped))
         })
     }
     fn observe(&self, b: &KitchenBridge, threads: &Threads, now: u64) -> Result<()> {
         let projects = b.store().load_projects()?.unwrap_or_default();
+        let routed = routed_project(&self.dir);
         self.edit(now, |s| {
             s.problem = None;
+            s.unroute(routed.as_deref());
             let ids: HashSet<_> = projects.iter().map(|p| p.id.as_str()).collect();
             s.cursors.retain(|id, _| ids.contains(id.as_str()));
             for job in &mut s.jobs {
@@ -390,6 +430,7 @@ impl Presence {
                 };
                 let names = Names::load(b, &p.id);
                 let cursor = s.cursors.get(&p.id).map_or(0, |c| c.rows);
+                let routes = routed.as_deref() == Some(p.id.as_str());
                 if cursor <= events.len() {
                     for (index, event) in events.iter().enumerate().skip(cursor) {
                         if let Some(at) = host_response(event) {
@@ -403,7 +444,42 @@ impl Presence {
                                 s.automatic = false;
                             }
                         }
-                        if let Some(feedback) = feedback(&p.id, &events, event, &names) {
+                        if let Event::Reply {
+                            id, is_final: true, ..
+                        } = event
+                        {
+                            let key = format!("{HERE_KEY}{id}");
+                            for j in s
+                                .jobs
+                                .iter_mut()
+                                .filter(|j| j.project == p.id && j.key == key)
+                            {
+                                j.answered = true;
+                            }
+                        }
+                        if let Some(feedback) = feedback(&p.id, &events, event, &names, routes) {
+                            let here = feedback.key.starts_with(HERE_KEY);
+                            // "Responding here" only while Here, and with a link to give: Away
+                            // answers in iMessage instead.
+                            let linked = || message_url(&p.id, feedback.message).is_some();
+                            if here && !(s.mode == Mode::Here && linked()) {
+                                continue;
+                            }
+                            let imessage = routes && answers_imessage(&events, event);
+                            // While routing, an answer is decided as it arrives, so no Away
+                            // later sends one that belongs in Yoke: an answer to what the host
+                            // wrote in Yoke, or to their iMessage while they're Here or once
+                            // told "Responding here".
+                            if routes && feedback.key.starts_with("reply:") {
+                                let told_here = |j: &Job| {
+                                    j.project == p.id
+                                        && j.key.strip_prefix(HERE_KEY) == Some(feedback.message)
+                                };
+                                if !imessage || s.mode == Mode::Here || s.jobs.iter().any(told_here)
+                                {
+                                    continue;
+                                }
+                            }
                             if feedback.at >= s.began
                                 && feedback.at > s.human_at
                                 && !s
@@ -421,6 +497,9 @@ impl Presence {
                                     dismissed: false,
                                     parts: Vec::new(),
                                     error: None,
+                                    here,
+                                    imessage,
+                                    answered: false,
                                 });
                             }
                         }
@@ -447,7 +526,10 @@ impl Presence {
                 );
             }
             if s.mode == Mode::Here && s.recipient.is_some() && s.auto_after_minutes > 0 {
-                if let Some(first) = s.jobs.iter().filter(|j| j.pending()).map(|j| j.at).min() {
+                if let Some(first) = (s.jobs.iter().filter(|j| j.pending() && !j.here))
+                    .map(|j| j.at)
+                    .min()
+                {
                     if now.saturating_sub(first.max(s.human_at))
                         >= u64::from(s.auto_after_minutes) * 60_000
                     {
@@ -457,9 +539,10 @@ impl Presence {
                     }
                 }
             }
-            let mut done = s.jobs.iter().filter(|j| j.finished()).count();
+            let prunable = |j: &Job| j.finished() && !(j.here && !j.answered);
+            let mut done = s.jobs.iter().filter(|j| prunable(j)).count();
             s.jobs.retain(|j| {
-                if j.finished() && done > 100 {
+                if prunable(j) && done > 100 {
                     done -= 1;
                     false
                 } else {
@@ -495,7 +578,10 @@ impl Presence {
         now: u64,
         allowed: &impl Fn() -> bool,
     ) -> Result<bool> {
-        let untouched = |j: &Job| j.pending() && j.parts.iter().all(|p| *p == Attempt::Pending);
+        // An answer to the host's iMessage goes whole.
+        let untouched = |j: &Job| {
+            j.pending() && !j.imessage && !j.here && j.parts.iter().all(|p| *p == Attempt::Pending)
+        };
         let chosen = self.edit(now, |s| {
             if s.mode != Mode::Away || !allowed() {
                 return Ok(None);
@@ -634,11 +720,11 @@ impl Presence {
             )),
         }
         let chosen = self.edit(now, |s| {
-            Ok(if s.mode == Mode::Away && allowed() {
+            Ok(if allowed() {
                 s.recipient.clone().and_then(|dest| {
                     s.jobs
                         .iter()
-                        .find(|j| j.pending())
+                        .find(|j| j.pending() && j.here == (s.mode == Mode::Here))
                         .cloned()
                         .map(|job| (dest, job, s.plow_home.clone()))
                 })
@@ -678,8 +764,13 @@ impl Presence {
                         "This update is no longer in the saved chat.".into(),
                     ));
                 };
-                let media = Media::from_markdown(&self.dir, &copy_text(&item.text))?;
                 let link = message_url(&job.project, item.message);
+                // A "Responding here" is only its link; any other ends with its link.
+                let (words, link) = match link {
+                    Some(link) if job.here => (format!("Responding here: {link}"), None),
+                    link => (copy_text(&item.text), link),
+                };
+                let media = Media::from_markdown(&self.dir, &words)?;
                 let parts = media.files.len().div_ceil(4).max(1);
                 self.edit(now, |s| {
                     if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
@@ -704,7 +795,9 @@ impl Presence {
                     let files = &media.files[(part * 4).min(media.files.len())
                         ..((part + 1) * 4).min(media.files.len())];
                     let from = sender(&job.name);
-                    let text = if part == 0 {
+                    let text = if part == 0 && job.here {
+                        media.text.clone()
+                    } else if part == 0 {
                         format!("{from}\n{}", media.text)
                     } else {
                         format!("{from} — more screenshots ({}/{parts})", part + 1)
@@ -719,10 +812,18 @@ impl Presence {
                     let result = plow.notify_files(&dest.id, &text, files, || {
                         self.edit(now, |s| {
                             if !allowed()
-                                || s.mode != Mode::Away
+                                || (s.mode == Mode::Here) != job.here
                                 || s.recipient.as_ref() != Some(&dest)
                                 || s.plow_home != home
                             {
+                                return Ok(false);
+                            }
+                            // Routing turned off since this was chosen: it no longer goes.
+                            let routed = routed_project(&self.dir);
+                            if (job.here || job.imessage)
+                                && routed.as_deref() != Some(job.project.as_str())
+                            {
+                                s.unroute(routed.as_deref());
                                 return Ok(false);
                             }
                             let Some(j) =
@@ -974,12 +1075,30 @@ struct Feedback<'a> {
 }
 /// What the key of a note of Yoke's own starts with.
 const NOTE_KEY: &str = "note:";
+/// What the key of a "Responding here" for the host's iMessage starts with.
+const HERE_KEY: &str = "here:";
+
+/// The project whose answers Yoke routes by where the host wrote, while that setting is on.
+fn routed_project(dir: &Path) -> Option<String> {
+    crate::imessage_inbound::setting(dir).map(|s| s.project)
+}
+/// The host's own iMessage brought into the thread. Not Yoke's note about one, nor what the host
+/// wrote in Yoke that quotes one: those stay with the host too, but they didn't come by iMessage.
+fn host_imessage(e: &Event) -> bool {
+    matches!(e, Event::Sent { author, text, .. } if author.role == Role::Host
+        && text.starts_with(crate::chat::IMESSAGE_MARK)
+        && !text.starts_with(crate::chat::IMESSAGE_QUOTED))
+}
+/// Whether `e` is an agent's answer to one of the host's iMessages.
+fn answers_imessage(events: &[Event], e: &Event) -> bool {
+    matches!(e, Event::Reply { id, .. } if events.iter().any(
+        |x| matches!(x, Event::Sent { id: m, .. } if m == id && host_imessage(x)),
+    ))
+}
 fn host_response(e: &Event) -> Option<u64> {
     // The host's iMessage brought into the thread isn't them writing in Yoke; their message that
     // quotes one is.
-    if crate::chat::private_to_host(e)
-        && !matches!(e, Event::Sent { text, .. } if text.starts_with(crate::chat::IMESSAGE_QUOTED))
-    {
+    if host_imessage(e) {
         return None;
     }
     match e {
@@ -1147,11 +1266,13 @@ fn asks_an_agent(text: &str, names: &Names) -> bool {
     asks(text) && names.speaks_to_agent(&said.join("\n"))
 }
 
+/// What of `e` may go to iMessage. `routed`: Yoke routes this project's iMessages.
 fn feedback<'a>(
     project: &str,
     events: &[Event],
     e: &'a Event,
     names: &Names,
+    routed: bool,
 ) -> Option<Feedback<'a>> {
     let (quiet, urgent, to_person) = match e {
         Event::Reply { text, .. } | Event::Posted { text, .. } => {
@@ -1173,6 +1294,7 @@ fn feedback<'a>(
         // What an agent posts unasked is copied only when it needs the person, as `itemsIn` in
         // src/attention.ts decides for this Mac's banners.
         Event::Posted { id, at, text, .. } if asks(text) => Some(Feedback { key: format!("post:{id}"), at: *at, message: id, text: text.into() }),
+        Event::Sent { id, at, .. } if routed && host_imessage(e) => Some(Feedback { key: format!("{HERE_KEY}{id}"), at: *at, message: id, text: "".into() }),
         Event::AgentChat { id, at, reply_to, .. } => {
             let text = crate::chat::phone_text(project, events, e)?;
             Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, message: reply_to.as_deref().unwrap_or(id), text: text.into() })
@@ -1181,9 +1303,13 @@ fn feedback<'a>(
         Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with(crate::audit::PLOW_HANDOFF) && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, message: id, text: text.into() }),
         _ => None,
     };
-    // The host's iMessage, what answers it and Yoke's notes about it are never copied to Plow. Asked
-    // last, only of what would be copied: it reads the whole thread.
-    found.filter(|_| !crate::chat::host_only(e, &crate::chat::private_ids(events)))
+    // The host's iMessage, what answers it and Yoke's notes about it are never copied to Plow, but
+    // for what routing sends the host: "Responding here", and the answer itself. Asked last, only
+    // of what would be copied: it reads the whole thread.
+    found.filter(|_| {
+        routed && (host_imessage(e) || answers_imessage(events, e))
+            || !crate::chat::host_only(e, &crate::chat::private_ids(events))
+    })
 }
 
 /// What agents read from `~/.yoke/presence.json`: whether the person is Here (Yoke alone reaches
@@ -1385,7 +1511,14 @@ mod tests {
         };
         let copied = |text: &str| {
             let r = reply(text);
-            feedback("p", &[sent.clone(), r.clone()], &r, &Names::default()).is_some()
+            feedback(
+                "p",
+                &[sent.clone(), r.clone()],
+                &r,
+                &Names::default(),
+                false,
+            )
+            .is_some()
         };
         let marker = "<!-- yoke:room-conversation -->";
         assert!(!copied(&format!("{marker}\nnot for me")));
@@ -1427,7 +1560,7 @@ mod tests {
         };
         for (asker, copied) in [("host", true), ("guest", false)] {
             let events = [line("me", asker), line("bot", "host")];
-            let answer = feedback("p", &events, &events[1], &Names::default());
+            let answer = feedback("p", &events, &events[1], &Names::default(), false);
             assert_eq!(
                 answer.map(|f| f.message),
                 copied.then_some("b1"),
@@ -1712,6 +1845,7 @@ for a; do
   prev="$a"
 done
 if [ -e "$d/unknown" ]; then exit 5; fi
+if [ -e "$d/after-send" ]; then sh "$d/after-send"; fi
 echo '{{"message":{{"uid":"msg_'$n'"}}}}'
 "#,
             d = d.display()
@@ -1995,7 +2129,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
                 text: case.text,
                 by_concierge: true,
             };
-            let copied = feedback("p", &[], &post, &Names::default()).is_some();
+            let copied = feedback("p", &[], &post, &Names::default(), false).is_some();
             assert_eq!(copied, case.notifies, "{}", case.name);
         }
     }
@@ -2048,7 +2182,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             .unwrap();
             for e in [post, reply] {
                 let events = [asked.clone(), e];
-                if feedback("p", &events, &events[1], &names).is_some() != case.notifies {
+                if feedback("p", &events, &events[1], &names, false).is_some() != case.notifies {
                     wrong.push(&case.name);
                 }
             }
@@ -2943,6 +3077,430 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
     }
 
+    /// A host iMessage's id, a ULID as Yoke makes them, so its link is one the relay serves.
+    const IMSG: &str = "01JZQ8X7M2K4V6N8P0R2T4W6Y8";
+
+    /// Turns on Yoke's routing for the project (`imessage-inbound.json`).
+    fn route(s: &Setup) {
+        route_to(s, true, &s.project);
+    }
+
+    fn route_to(s: &Setup, on: bool, project: &str) {
+        let dir = s.rig.bridge.store().dir().to_path_buf();
+        let setting = serde_json::json!({"on": on, "project": project});
+        fs::write(
+            dir.join(crate::imessage_inbound::SETTING),
+            setting.to_string(),
+        )
+        .unwrap();
+    }
+
+    /// How long after an unanswered update automatic Away (ten minutes here) has passed.
+    const LATE: u64 = 11 * 60_000;
+
+    #[test]
+    fn while_routing_answers_that_belong_in_yoke_stay_there_after_automatic_away() {
+        // (case, when the host's iMessage came if they wrote one, whether they chose Away first)
+        for (case, imessage_at, away_first) in [
+            ("yoke while here", None, false),
+            ("yoke while away", None, true),
+            ("imessage while here", Some(2_000), false),
+        ] {
+            let s = setup();
+            route(&s);
+            if away_first {
+                s.presence.set(Mode::Away, 1_500, false).unwrap();
+            }
+            match imessage_at {
+                Some(at) => imessage(&s, IMSG, at, "cht_me"),
+                None => host_says(&s, IMSG, 2_000),
+            }
+            tick(&s, 3_000, true);
+            answer(&s, IMSG, 4_000, "Yes, it shipped.");
+            // Something else that needs the host, left unanswered, takes them Away.
+            post(&s, "o1", 4_100, "Can I merge?");
+            tick(&s, 5_000, true);
+            let snap = tick(&s, 4_100 + LATE, true);
+            tick(&s, 4_200 + LATE, true);
+            assert_eq!((snap.mode, snap.automatic), (Mode::Away, true), "{case}");
+            let sent = sends(&s.plow);
+            let texts: Vec<_> = sent.iter().map(|(_, t)| t.as_str()).collect();
+            assert!(
+                !texts.iter().any(|t| t.contains("Yes, it shipped.")),
+                "{case}: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|t| t.contains("Can I merge?")),
+                "{case}: {texts:?}"
+            );
+            let responding = format!("Responding here: https://yoke.is/m/{}/{IMSG}", s.project);
+            let expected = usize::from(imessage_at.is_some()) + 1;
+            assert_eq!(sent.len(), expected, "{case}: {texts:?}");
+            assert_eq!(
+                texts.contains(&responding.as_str()),
+                imessage_at.is_some(),
+                "{case}: {texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_responding_here_outlasts_a_hundred_later_updates_until_its_answer() {
+        let s = setup();
+        route(&s);
+        imessage(&s, IMSG, 2_000, "cht_me");
+        tick(&s, 3_000, true);
+        for i in 0..101 {
+            post(&s, &format!("o{i}"), 3_100 + i, "Can I merge?");
+        }
+        tick(&s, 3_500, true);
+        // Writing in Yoke settles them all: more than a hundred finished jobs.
+        host_says(&s, "01JZQ8X7M2K4V6N8P0R2T4W6YB", 4_000);
+        tick(&s, 4_500, true);
+        s.presence.set(Mode::Away, 5_000, false).unwrap();
+        answer(&s, IMSG, 6_000, "Yes, it shipped.");
+        tick(&s, 7_000, true);
+        tick(&s, 8_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "only the Responding here: {sent:?}");
+        assert!(sent[0].1.starts_with("Responding here: "), "{sent:?}");
+    }
+
+    #[test]
+    fn yokes_note_that_an_imessage_didnt_arrive_gets_no_responding_here() {
+        let s = setup();
+        route(&s);
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id": IMSG, "at": 2_000, "to": s.project, "label":"AP",
+            "author": {"role": "notice", "name": "Yoke"},
+            "text": crate::chat::imessage_undelivered_text(None, None)
+        }))
+        .unwrap();
+        add(&s, &e);
+        tick(&s, 3_000, true);
+        tick(&s, 4_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
+    }
+
+    #[test]
+    fn while_routing_yokes_note_about_an_imessage_is_still_never_copied() {
+        let s = setup();
+        host_says(&s, "m1", 1_000);
+        imessage(&s, IMSG, 2_000, "cht_me");
+        for about in ["m1", IMSG] {
+            let text = format!("{NEEDS_ANSWER_MARKER}\nIt isn't working on this.");
+            let note = yokes_line(&s, "not-picked-up", about, 3_000, &text);
+            add(&s, &serde_json::from_value(note).unwrap());
+        }
+        let threads = s.rig.bridge.store().dir().join("threads");
+        let thread = fs::read_to_string(threads.join(format!("{}.jsonl", s.project))).unwrap();
+        let events: Vec<Event> = (thread.lines())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let copied: Vec<_> = events
+            .iter()
+            .filter_map(|e| feedback(&s.project, &events, e, &Names::default(), true))
+            .filter(|f| f.key.starts_with(NOTE_KEY))
+            .map(|f| f.message)
+            .collect();
+        assert_eq!(
+            copied,
+            ["m1"],
+            "only the note about a message typed in Yoke"
+        );
+    }
+
+    #[test]
+    fn a_message_typed_in_yoke_that_holds_the_imessage_mark_isnt_an_imessage() {
+        let s = setup();
+        route(&s);
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id": IMSG, "at": 2_000, "to": s.project, "label":"AP",
+            "text": format!("What does {}mean?", crate::chat::IMESSAGE_MARK)
+        }))
+        .unwrap();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        add(&s, &e);
+        assert_eq!(tick(&s, 3_000, true).mode, Mode::Here);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
+    }
+
+    #[test]
+    fn routing_for_another_project_routes_nothing_here() {
+        let s = setup();
+        route_to(&s, true, "01JZQ8X7M2K4V6N8P0R2T4W6Y9");
+        imessage(&s, IMSG, 2_000, "cht_me");
+        tick(&s, 3_000, true);
+        assert!(
+            sends(&s.plow).is_empty(),
+            "no Responding here for a project not routed"
+        );
+        s.presence.set(Mode::Away, 3_500, false).unwrap();
+        answer(&s, IMSG, 4_000, "Yes, it shipped.");
+        tick(&s, 5_000, true);
+        let sent = sends(&s.plow);
+        assert!(sent.is_empty(), "the answer stays in Yoke: {sent:?}");
+    }
+
+    #[test]
+    fn turning_routing_off_drops_a_held_responding_here_and_a_held_answer() {
+        let s = setup();
+        route(&s);
+        // A Responding here held by a Stop.
+        imessage(&s, IMSG, 2_000, "cht_me");
+        tick(&s, 3_000, false);
+        route_to(&s, false, &s.project);
+        tick(&s, 4_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
+        // On again, the dropped one isn't sent late.
+        route(&s);
+        tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
+
+        // So is an answer to an iMessage while Away, held by a Stop.
+        s.presence.set(Mode::Away, 5_500, false).unwrap();
+        let second = "01JZQ8X7M2K4V6N8P0R2T4W6YA";
+        imessage(&s, second, 6_000, "cht_me");
+        answer(&s, second, 7_000, "Yes, it shipped.");
+        tick(&s, 8_000, false);
+        route_to(&s, false, &s.project);
+        let snap = tick(&s, 9_000, true);
+        assert_eq!((snap.routing, snap.pending), (false, 0));
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
+    }
+
+    #[test]
+    fn routing_turned_off_mid_send_sends_no_more_of_the_answer() {
+        let s = setup();
+        route(&s);
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        imessage(&s, IMSG, 2_000, "cht_me");
+        answer(&s, IMSG, 4_000, &format!("Shipped.\n\n{}", shots(5)));
+        // The first part's send turns routing off before the second is checked.
+        let setting = s
+            .rig
+            .bridge
+            .store()
+            .dir()
+            .join(crate::imessage_inbound::SETTING);
+        let off = format!(r#"{{"on": false, "project": "{}"}}"#, s.project);
+        fs::write(
+            s.plow.join("after-send"),
+            format!("printf '%s' '{off}' > '{}'\n", setting.display()),
+        )
+        .unwrap();
+        tick(&s, 5_000, true);
+        assert_eq!(sends(&s.plow).len(), 1, "{:?}", sends(&s.plow));
+        fs::remove_file(s.plow.join("after-send")).unwrap();
+        tick(&s, 6_000, true);
+        assert_eq!(sends(&s.plow).len(), 1, "{:?}", sends(&s.plow));
+    }
+
+    /// The host's iMessage `id` from Plow chat `chat`, as Yoke brought it into the thread.
+    fn imessage(s: &Setup, id: &str, at: u64, chat: &str) {
+        let from = crate::chat::FromImessage {
+            chat: chat.into(),
+            message: format!("msg_{id}"),
+            sent: None,
+        };
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id": id, "at": at, "to": s.project, "label":"AP",
+            "text": crate::chat::imessage_text(&from, "Is it done?")
+        }))
+        .unwrap();
+        add(s, &e);
+    }
+
+    fn answer(s: &Setup, id: &str, at: u64, text: &str) {
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"reply", "id": id, "at": at, "file": format!("{id}.md"), "seq": null,
+            "is_final": true, "text": text
+        }))
+        .unwrap();
+        add(s, &e);
+    }
+
+    #[test]
+    fn here_an_imessage_gets_one_responding_here_with_its_link_in_the_hosts_own_chat() {
+        let s = setup();
+        route(&s);
+        // From the group chat: the text goes to the host's private chat, never to the group.
+        imessage(&s, IMSG, 2_000, "cht_group");
+        tick(&s, 3_000, true);
+        let link = format!("https://yoke.is/m/{}/{IMSG}", s.project);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].0.starts_with("chat|send|cht_me|"), "{}", sent[0].0);
+        assert_eq!(sent[0].1, format!("Responding here: {link}"));
+        // The answer itself stays in Yoke while Here.
+        answer(&s, IMSG, 4_000, "Yes, it shipped.");
+        let snap = tick(&s, 5_000, true);
+        tick(&s, 6_000, true);
+        assert_eq!(
+            sends(&s.plow).len(),
+            1,
+            "once, and the answer stays in Yoke"
+        );
+        assert_eq!(snap.mode, Mode::Here);
+        assert!(snap.routing);
+        assert_eq!(
+            snap.last_delivery, None,
+            "a Responding here is no update copied"
+        );
+    }
+
+    #[test]
+    fn away_an_imessage_is_answered_in_imessage_with_its_link_last() {
+        let s = setup();
+        route(&s);
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        imessage(&s, IMSG, 2_000, "cht_me");
+        tick(&s, 3_000, true);
+        assert!(sends(&s.plow).is_empty(), "no Responding here while Away");
+        answer(&s, IMSG, 4_000, "Yes, it shipped.");
+        // Another update waits too: the answer still goes whole, not in a digest.
+        post(&s, "o1", 4_100, "Can I merge?");
+        tick(&s, 5_000, true);
+        tick(&s, 6_000, true);
+        let sent = sends(&s.plow);
+        let link = format!("https://yoke.is/m/{}/{IMSG}", s.project);
+        assert!(
+            sent.iter()
+                .any(|(_, t)| *t == format!("Yoke\nYes, it shipped.\n\n{link}")),
+            "{sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|(_, t)| t.contains("Responding here")),
+            "{sent:?}"
+        );
+        assert_eq!(sent.len(), 2, "{sent:?}");
+    }
+
+    #[test]
+    fn away_an_answer_to_an_imessage_that_asks_another_agent_stays_in_yoke() {
+        let s = setup();
+        route(&s);
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        imessage(&s, IMSG, 2_000, "cht_me");
+        answer(&s, IMSG, 4_000, "@all-agents, should we hold #12?");
+        tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
+        answer(&s, IMSG, 6_000, "Yes, it shipped.");
+        tick(&s, 7_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].1.contains("Yes, it shipped."), "{sent:?}");
+    }
+
+    #[test]
+    fn away_a_long_answer_with_five_screenshots_carries_its_link_in_the_last_message_only() {
+        let s = setup();
+        route(&s);
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        imessage(&s, IMSG, 2_000, "cht_me");
+        answer(&s, IMSG, 4_000, &format!("Shipped.\n\n{}", shots(5)));
+        tick(&s, 5_000, true);
+        let sent = sends(&s.plow);
+        let link = format!("https://yoke.is/m/{}/{IMSG}", s.project);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[0].1.starts_with("Yoke\nShipped.") && !sent[0].1.contains(&link),
+            "{}",
+            sent[0].1
+        );
+        assert_eq!(
+            sent[1].1,
+            format!("Yoke — more screenshots (2/2)\n\n{link}")
+        );
+    }
+
+    #[test]
+    fn routing_off_an_imessage_gets_no_text_and_its_answer_stays_in_yoke() {
+        let s = setup();
+        imessage(&s, IMSG, 2_000, "cht_me");
+        assert!(!tick(&s, 3_000, true).routing);
+        s.presence.set(Mode::Away, 3_500, false).unwrap();
+        answer(&s, IMSG, 4_000, "Yes, it shipped.");
+        tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
+    }
+
+    #[test]
+    fn while_routing_writing_in_yoke_ends_an_away_the_host_chose_and_the_answer_stays_in_yoke() {
+        let s = setup();
+        route(&s);
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        host_says(&s, "h1", 2_000);
+        assert_eq!(tick(&s, 3_000, true).mode, Mode::Here);
+        answer(&s, "h1", 4_000, "Done.");
+        tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
+    }
+
+    #[test]
+    fn while_routing_a_message_written_in_yoke_that_quotes_an_imessage_is_answered_in_yoke() {
+        let s = setup();
+        route(&s);
+        let quoting = "01JZQ8X7M2K4V6N8P0R2T4W6YC";
+        let e: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id": quoting, "at": 2_000, "to": s.project, "label":"AP",
+            "text": format!("{} x -->\nAnd this one?", crate::chat::IMESSAGE_QUOTED)
+        }))
+        .unwrap();
+        add(&s, &e);
+        tick(&s, 3_000, true);
+        assert!(sends(&s.plow).is_empty(), "no Responding here");
+        s.presence.set(Mode::Away, 3_500, false).unwrap();
+        answer(&s, quoting, 4_000, "Yes, it shipped.");
+        tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
+    }
+
+    #[test]
+    fn responding_here_waits_out_a_stop_and_an_unconfirmed_one_never_goes_again() {
+        let s = setup();
+        route(&s);
+        imessage(&s, IMSG, 2_000, "cht_me");
+        let snap = tick(&s, 3_000, false);
+        assert!(sends(&s.plow).is_empty(), "nothing while stopped");
+        assert_eq!(
+            snap.pending, 0,
+            "a Responding here is no update since the last reply"
+        );
+        // Held by a Stop, it is no update the host left unanswered: it doesn't turn Away.
+        let held = tick(&s, 2_000 + 11 * 60_000, false);
+        assert_eq!(held.mode, Mode::Here);
+        fs::write(s.plow.join("unknown"), "").unwrap();
+        tick(&s, 2_000 + 12 * 60_000, true);
+        assert_eq!(sends(&s.plow).len(), 1);
+        fs::remove_file(s.plow.join("unknown")).unwrap();
+        // As after a restart: a new reader of the same saved state.
+        let again = Presence::new(s.rig.bridge.store().dir().to_path_buf());
+        again
+            .tick(&s.rig.bridge, &s.threads, 2_000 + 13 * 60_000, &|| true)
+            .unwrap();
+        tick(&s, 2_000 + 14 * 60_000, true);
+        assert_eq!(
+            sends(&s.plow).len(),
+            1,
+            "an unconfirmed send is never sent again"
+        );
+    }
+
+    #[test]
+    fn going_away_drops_a_responding_here_not_yet_tried() {
+        let s = setup();
+        route(&s);
+        imessage(&s, IMSG, 2_000, "cht_me");
+        tick(&s, 3_000, false);
+        s.presence.set(Mode::Away, 3_500, false).unwrap();
+        tick(&s, 4_000, true);
+        // Back Here, it isn't sent late either.
+        s.presence.set(Mode::Here, 4_500, false).unwrap();
+        tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
+    }
+
     #[test]
     fn a_reply_before_the_timer_keeps_it_here() {
         let s = setup();
@@ -3249,7 +3807,7 @@ mod hands_feedback_tests {
             text: "<!-- yoke:quiet -->\nAdded to your Hands list.".into(),
             by_concierge: false,
         };
-        assert!(feedback("p", &[], &quiet, &Names::default()).is_none());
+        assert!(feedback("p", &[], &quiet, &Names::default(), false).is_none());
         let urgent = Event::Posted {
             id: "urgent".into(),
             at: 2,
@@ -3257,7 +3815,7 @@ mod hands_feedback_tests {
             text: "<!-- yoke:needs-answer -->\nA decision cannot wait.".into(),
             by_concierge: false,
         };
-        assert!(feedback("p", &[], &urgent, &Names::default()).is_some());
+        assert!(feedback("p", &[], &urgent, &Names::default(), false).is_some());
     }
 
     #[test]
@@ -3271,7 +3829,7 @@ mod hands_feedback_tests {
                 text,
                 by_concierge: false,
             };
-            assert!(feedback("p", &[], &post, &Names::default()).is_none());
+            assert!(feedback("p", &[], &post, &Names::default(), false).is_none());
         }
     }
 }
