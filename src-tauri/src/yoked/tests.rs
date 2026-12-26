@@ -952,6 +952,28 @@ fn start(c: &mut Client, id: &str, folder: &Path) -> Message {
 }
 
 #[test]
+fn a_new_agent_cant_be_named_help_and_one_already_named_it_can_still_wake() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let named = |name: &str| json!({"name": name, "project": "p1", "folder": home.path(), "prompt": "work", "autonomy": "teammate"});
+    for name in ["help", "Help"] {
+        let r = c.ask(name, "agent.start", named(name));
+        assert_eq!(body(&r)["ok"], false, "{r:?}");
+        assert_eq!(
+            body(&r)["error"],
+            format!("{name} is used by Yoke's Help: choose another name.")
+        );
+        // What a message to an agent already running under it is checked with.
+        let s: super::agents::Start = serde_json::from_value(named(name)).unwrap();
+        assert_eq!(s.check(), Ok(()));
+    }
+    let r = c.ask("a1", "agent.start", named("helper"));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+}
+
+#[test]
 fn stop_ends_the_agents_whole_process_tree() {
     let home = tempfile::tempdir().unwrap();
     let n = agent_node(home.path());
@@ -3697,9 +3719,10 @@ fn an_unread_detach_for_a_project_not_attached_doesnt_lengthen_its_wait() {
 /// Read what the node still sends until it closes the connection, within a few seconds.
 fn closes(ws: &mut ServerSide) {
     let until = Instant::now() + Duration::from_secs(3);
-    ws.get_ref()
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .unwrap();
+    // macOS sets no timeout on a connection the node has reset, where no read waits anyway.
+    if let Err(e) = (ws.get_ref()).set_read_timeout(Some(Duration::from_secs(3))) {
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{e}");
+    }
     while Instant::now() < until {
         match ws.read() {
             Ok(tungstenite::Message::Close(_)) => return,
@@ -3709,6 +3732,23 @@ fn closes(ws: &mut ServerSide) {
         }
     }
     panic!("the node didn't close the connection");
+}
+
+#[test]
+fn a_connection_the_node_reset_counts_as_closed() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let node = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let (mut tcp, _) = l.accept().unwrap();
+    tcp.write_all(b"never read").unwrap();
+    // Closing with something unread resets the connection, once it has arrived.
+    node.peek(&mut [0]).unwrap();
+    drop(node);
+    let reset = tcp.peek(&mut [0]).unwrap_err();
+    assert_eq!(reset.kind(), std::io::ErrorKind::ConnectionReset);
+    let role = tungstenite::protocol::Role::Server;
+    closes(&mut tungstenite::WebSocket::from_raw_socket(
+        tcp, role, None,
+    ));
 }
 
 /// Nothing connects to `l` for longer than an idle node waits to look again.

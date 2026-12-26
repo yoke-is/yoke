@@ -145,6 +145,24 @@ describe("account menu", () => {
     expect(draw().querySelector(".account-menu")).toBeNull();
   });
 
+  it("when the menu empties, focus goes to the sign-in button, from the caret or from inside the open menu", () => {
+    app.state.role = "guest";
+    platform.browserGuest = true;
+    const browser = { permission: "default" };
+    vi.stubGlobal("Notification", browser);
+    for (const from of [".account-more", ".account-menu .item"]) {
+      browser.permission = "default";
+      if (!draw().querySelector(".account-menu")) document.querySelector<HTMLButtonElement>(".account-more")!.click();
+      draw();
+      document.querySelector<HTMLElement>(from)!.focus();
+      expect(document.activeElement!.matches(from)).toBe(true);
+      browser.permission = "granted";
+      draw();
+      expect(document.querySelector(".account-menu, .account-more")).toBeNull();
+      expect(document.activeElement).toBe(document.querySelector(".account button.sign-in"));
+    }
+  });
+
   it("a guest gets no Settings, and picks the key that sends here", () => {
     app.state.role = "guest";
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();

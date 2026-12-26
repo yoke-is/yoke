@@ -14,7 +14,7 @@ import { topLayer } from "../components/modal";
 import { reviewBadge } from "../components/reviewBadge";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
-import { chiefLabel, elapsed, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
+import { chiefLabel, deliveryDetail, elapsed, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
 import { withoutTicket } from "../help";
 import { SEND_FAILED } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
@@ -90,13 +90,14 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   let shown = "";
 
   // The main view re-renders on its own schedule; this only redraws when its turns change.
+  const unsure = (t: Turn) => deliveryDetail(chat.threads.get(p.id) ?? [], t, t.label);
   const mine = (): Turn[] => threadTurns(p.id).filter((t) => t.context === block);
   function refresh() {
     const turns = mine();
-    const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered, t.cancelled]));
+    const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered, t.cancelled, unsure(t)]));
     if (key !== shown) {
       shown = key;
-      thread.replaceChildren(...turns.map((t) => turnEl(p, t)));
+      thread.replaceChildren(...turns.map((t) => turnEl(p, t, unsure(t))));
       thread.hidden = turns.length === 0;
       thread.scrollTop = thread.scrollHeight;
     }
@@ -219,7 +220,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   return { el, close };
 }
 
-function turnEl(p: Project, t: Turn): HTMLElement {
+function turnEl(p: Project, t: Turn, unsure: string | null): HTMLElement {
   const parts: HTMLElement[] = [];
   if (!t.posted) {
     const attached = sentAttachments(t.text);
@@ -243,7 +244,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
     parts.push(
       h(
         "div",
-        { class: "working" },
+        { class: "working", ...(unsure ? { title: unsure } : {}) },
         h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {})),
         h("span", {}, `Waiting for ${t.label}, `, h("span", { "data-since": String(t.at) }, elapsed(Date.now() - t.at))),
       ),
