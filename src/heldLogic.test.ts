@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approveTip, denyTip, heldSince, heldTo } from "./heldLogic";
+import { approveLabel, approveTip, denyTip, heldSince, heldTo, hireNote, needsHost } from "./heldLogic";
 
 describe("heldSince", () => {
   const held = { member: "m1", id: "c1", text: "hi" };
@@ -33,5 +33,19 @@ describe("an Owner's request for a new agent held for Approve", () => {
     expect(heldTo(ask("claude"))).toBe("add a Claude agent eng2");
     expect(approveTip(ask("codex"))).toBe("Start eng2 on your Mac and your agent login now");
     expect(denyTip(ask("codex"), "Sam")).toBe("Don't add it; Sam is told you declined it");
+  });
+});
+
+describe("a new agent whose start failed", () => {
+  const hire = { name: "eng2", backend: "codex", start: { state: "failed" as const, error: "It hasn't answered for 5 minutes" } };
+  const held = { member: "m1", id: "a1", text: "Add an agent called eng2", hire };
+  it("offers Retry, says why, and tells its asker why on Deny", () => {
+    expect([approveLabel(held), hireNote(held), needsHost(held)]).toEqual(["Retry", "Failed: It hasn't answered for 5 minutes.", true]);
+    expect(approveTip(held)).toBe("Try to start eng2 again");
+    expect(denyTip(held, "Sam")).toBe("Stop trying to add it; Sam is told why it didn't start");
+  });
+  it("a message kept for its agent's day still reads as waiting for Approve", () => {
+    const capped = { member: "m1", id: "c1", text: "hi", capped: "full", approved: { state: "approved_by", name: "Dan" } };
+    expect([approveLabel(capped), hireNote(capped), needsHost(capped)]).toEqual(["Approve", null, true]);
   });
 });

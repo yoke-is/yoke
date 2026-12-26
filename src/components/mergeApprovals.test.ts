@@ -31,7 +31,7 @@ const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
 vi.mock("./inboxCard", () => card);
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
 vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: () => null }));
-vi.mock("../room", () => ({ heldRequests: () => [], answerHeld: vi.fn() }));
+vi.mock("../room", () => ({ heldRequests: () => [], addedHires: () => [], answerHeld: vi.fn() }));
 
 const bead = (id: string, title: string, priority = 2): Bead => ({ id, title, description: "", status: "blocked", issue_type: "task", priority, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
 const note = (text: string): Comment[] => [{ author: "kim", text, created_at: "2026-12-18T09:00:00Z" }];

@@ -659,6 +659,7 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .room-role, .domain-role, .share-link-role { padding: 1px 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
 .room-held { color: var(--ink, inherit); }
 .room-held-since { color: var(--muted); }
+.room-hire-note { margin: 2px 0 0; color: var(--muted); overflow-wrap: anywhere; }
 .room-note { color: var(--faint); }
 /* A set height, so a redraw moves nothing while the picture is read again. */
 .room-held .message-image img, .inbox .inbox-request-text .message-image img { height: 120px; object-position: left; }
@@ -1796,7 +1797,8 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .inbox .inbox-request-text { overflow-wrap: anywhere; white-space: pre-wrap; }
 .inbox .inbox-request .inbox-who { max-width: 220px; }
 .inbox .inbox-request-actions { display: flex; gap: 6px; align-items: baseline; }
-.inbox .inbox-request > .room-note { grid-column: 1 / -1; margin: 0; }
+.inbox .inbox-request > .room-note, .inbox .inbox-request > .inbox-hire-note { grid-column: 1 / -1; margin: 0; }
+.inbox .inbox-hire-note { color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 700px) { .inbox .inbox-request { grid-template-columns: max-content max-content minmax(0, 1fr) auto; } .inbox .inbox-request .inbox-who { grid-column: 4; max-width: 45vw; } .inbox .inbox-request-text, .inbox .inbox-request-actions { grid-column: 1 / -1; } }
 
 /* Unread counts in the sidebar: a project's chat. */
