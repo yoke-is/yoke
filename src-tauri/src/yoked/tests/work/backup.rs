@@ -3003,6 +3003,11 @@ fn two_agents_that_ended_in_one_checkout_send_neither_ones_commits() {
     looks(&mut s);
     looks(&mut s);
     assert_eq!((r.on_remote("t-1"), r.on_remote("t-2")), Default::default());
+    // One's hold runs out before the other's, whose commits are still not told apart.
+    lost(&r, &mut s, &a, "t-1", 1);
+    looks(&mut s);
+    looks(&mut s);
+    assert_eq!((r.on_remote("t-1"), r.on_remote("t-2")), Default::default());
     assert!(r.why().contains("Another agent"), "{}", r.shown());
 }
 
@@ -3055,4 +3060,26 @@ fn a_folder_that_fails_to_read_once_before_a_push_doesnt_put_the_commit_off() {
     let one = commit(&a.folder, "one");
     s.sees(&r, "t-1", &one);
     assert!(!once.exists() && SEEN.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_remote_that_is_back_is_asked_about_again_soon() {
+    let mut r = project(public, NEVER_AGAIN);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    let remote = r.shown()["ask"].clone();
+    git(&a.folder, &["remote", "remove", "origin"]);
+    let yes = json!({"project": r.room, "remote": remote, "allow": true});
+    assert_ne!(body(&r.c.ask("y", "work.public", yes))["ok"], true);
+    s.sees_why(&mut r, "no git remote named origin");
+    assert_eq!(r.shown()["ask"], json!(null));
+    git(
+        &a.folder,
+        &["remote", "add", "origin", remote.as_str().unwrap()],
+    );
+    s.sees_why(&mut r, "haven't said yet");
+    assert_eq!(r.shown()["ask"], remote);
 }

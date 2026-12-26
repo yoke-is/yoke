@@ -453,6 +453,11 @@ impl Backup {
             return;
         }
         self.saved.goes.insert(project.into(), remote.into());
+        self.changed(project);
+    }
+
+    /// `project`'s remote isn't the one it was: what was asked about that one is over.
+    fn changed(&mut self, project: &str) {
         self.saved.asks.remove(project);
         let takes = &self.saved.takes;
         (self.tried).retain(|id, _| takes.get(id).is_none_or(|t| t.project != project));
@@ -462,8 +467,7 @@ impl Backup {
     /// The project has no remote to go to now.
     fn goes_nowhere(&mut self, project: &str) {
         if self.saved.goes.remove(project).is_some() {
-            self.saved.asks.remove(project);
-            self.keep();
+            self.changed(project);
         }
     }
 
@@ -739,9 +743,11 @@ fn log(task: &str, e: &str) {
 }
 
 /// Whether another of the node's agents may run in the checkout that holds `folder`, that of take
-/// `id`, whether or not it has a task; once its own agent has ended, one that has ended too with its
-/// task still this Mac's. None once this Mac has the task no longer. Another's folder
-/// that git can't read soon is taken for a checkout of its own: git just read this one.
+/// `id`, whether or not it has a task. None once this Mac has the task no longer.
+///
+/// Once `id`'s own agent has ended, one that ended with its task still this Mac's counts too, and
+/// what was shared stays so. Another's folder that git can't read soon is taken for a checkout of its
+/// own: git just read this one.
 fn shares(shared: &Shared, wip: &Wip, id: &str, folder: &str) -> Option<bool> {
     let (others, brief): (Vec<String>, _) = {
         let s = shared.lock();
@@ -749,6 +755,10 @@ fn shares(shared: &Shared, wip: &Wip, id: &str, folder: &str) -> Option<bool> {
         let own = working.iter().find(|w| w.id == id)?;
         let live = s.agents.live();
         let ended = !live.iter().any(|a| a.id == own.agent.id);
+        let was = (s.backup.saved.takes.get(id)).is_some_and(|t| t.why.as_deref() == Some(SHARED));
+        if ended && was {
+            return Some(true);
+        }
         let too = working.iter().filter(|_| ended).map(|w| &w.agent);
         let others = (live.into_iter().chain(too))
             .filter(|a| a.id != own.agent.id)
@@ -879,7 +889,10 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
         }
         Err(why) => {
             if why == NO_REMOTE {
-                shared.lock().backup.goes_nowhere(&take.project);
+                // Looked for again at the next look: nothing is contacted for that.
+                let b = &mut shared.lock().backup;
+                b.goes_nowhere(&take.project);
+                b.tried.remove(id);
             }
             // A read ended because the task or everything was says nothing of the project.
             let ended = {
