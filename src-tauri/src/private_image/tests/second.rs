@@ -451,3 +451,31 @@ fn the_second_copy_goes_while_a_program_is_using_the_first() {
     assert!(disk.mounted(&p.at));
     assert_eq!(read(&p.at.join("files")).len(), 20);
 }
+
+/// One project's days are over while the copies of another, in the same image, are still vouched
+/// for: its originals may be about to go.
+#[test]
+fn the_second_copy_stays_while_another_projects_copies_are_vouched_for() {
+    let (d, keys, disk, _) = stand_ins();
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    let mut sources = originals(d.path());
+    let one = copy_twice(&direct, &keys, &disk, "p-1", &sources, &|_, _| Ok(())).unwrap();
+    one.keep_from(days_on(0)).unwrap();
+    drop(one);
+    use_files(&direct, "p-1");
+    for s in &mut sources {
+        s.to = Path::new("of-p-2").join(&s.to);
+    }
+    let other = copy_twice(&direct, &keys, &disk, "p-2", &sources, &|_, _| Ok(())).unwrap();
+    assert_eq!(
+        drop_second(&direct, &keys, &disk, days_on(30)),
+        Err("files are being copied into the image already".into())
+    );
+    assert!(direct.second().bundle.exists());
+    other.keep_from(days_on(30)).unwrap();
+    drop(other);
+    assert_eq!(held(&direct.second(), &keys, &disk).len(), 20);
+    use_files(&direct, "p-2");
+    assert_eq!(drop_second(&direct, &keys, &disk, days_on(59)), Ok(false));
+    assert_eq!(drop_second(&direct, &keys, &disk, days_on(60)), Ok(true));
+}
