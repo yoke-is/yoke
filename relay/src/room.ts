@@ -1595,9 +1595,9 @@ export class Room extends DurableObject<RoomEnv> {
       return error("not_found", 404);
     }
     if (path === "/leave" && method === "POST") {
-      if (caller.user === this.meta("owner")) return error("is_host", 409);
       const refused = this.leaveRefused(caller.user, read?.body);
       if (refused) return refused;
+      if (caller.user === this.meta("owner")) return error("is_host", 409);
       // Their chain stays (K7) until a removal, or until they delete their account (`keepsChain`).
       const ended = this.takeOut(caller.user, 4001, "unauthorized", "keep");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
@@ -2433,22 +2433,6 @@ export class Room extends DurableObject<RoomEnv> {
     return json({ member, name, email, role, admitted, membership }, 201);
   }
 
-  /** The id of the join `member` is in by now, a new one each time they join, or undefined for one
-   *  from before joins had ids. */
-  private membershipOf(member: string): string | undefined {
-    return this.sql.exec<{ membership: string | null }>("SELECT membership FROM members WHERE id = ?", member).toArray()[0]?.membership ?? undefined;
-  }
-
-  /** Why a leave isn't taken: it names a join (`membership`), and `member` has joined again since,
-   *  perhaps in another browser. One that names none ends whichever there is. */
-  private leaveRefused(member: string, body: unknown): Response | null {
-    const named = (body as { membership?: unknown } | null)?.membership;
-    if (named === undefined) return null;
-    if (typeof named !== "string") return error("bad_membership", 400);
-    const now = this.sql.exec<{ membership: string | null }>("SELECT membership FROM members WHERE id = ?", member).toArray()[0];
-    return now && now.membership !== named ? error("joined_again", 409) : null;
-  }
-
   /** A guest gives up waiting for Admit: they stop being a member, what they sent while waiting goes,
    *  and the host is told. An admitted member's leave changes nothing here while the project is on
    *  its host's Mac: the host removes them. Once it is on the server, it takes them out as the
@@ -2480,6 +2464,22 @@ export class Room extends DurableObject<RoomEnv> {
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
     await this.schedule();
     return new Response(null, { status: 204 });
+  }
+
+  /** The id of the join `member` is in by now, a new one each time they join, or undefined for one
+   *  from before joins had ids. */
+  private membershipOf(member: string): string | undefined {
+    return this.sql.exec<{ membership: string | null }>("SELECT membership FROM members WHERE id = ?", member).toArray()[0]?.membership ?? undefined;
+  }
+
+  /** Why a leave isn't taken: it names a join (`membership`), and `member` has joined again since,
+   *  perhaps in another browser. One that names none ends whichever there is. */
+  private leaveRefused(member: string, body: unknown): Response | null {
+    const named = (body as { membership?: unknown } | null)?.membership;
+    if (named === undefined) return null;
+    if (typeof named !== "string") return error("bad_membership", 400);
+    const now = this.sql.exec<{ membership: string | null }>("SELECT membership FROM members WHERE id = ?", member).toArray()[0];
+    return now && now.membership !== named ? error("joined_again", 409) : null;
   }
 
   /** The caller changed their own name or photo: ask Clerk now instead of when the cache runs out,
