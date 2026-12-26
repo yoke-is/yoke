@@ -3,6 +3,7 @@
 import { Library } from "lucide";
 import { call, render } from "../app";
 import { blobToBase64 } from "../base64";
+import { withImages } from "../chatImages";
 import { libraryRights, replyTitle, type LibraryItem } from "../libraryLogic";
 import { plainWords } from "../logic";
 import { iconButton } from "./icons";
@@ -56,6 +57,6 @@ export function keepMessageAction(project: string, message: string, text: () => 
   return () => {
     const words = text();
     const title = replyTitle(words, fallbackTitle);
-    void keep(`${project}\n${message}`, project, title, () => call<LibraryItem>("library_add", { id: project, item: { kind: "text", title, text: words }, message }));
+    void keep(`${project}\n${message}`, project, title, async () => call<LibraryItem>("library_add", { id: project, item: { kind: "text", title, text: await withImages(project, words) }, message }));
   };
 }
