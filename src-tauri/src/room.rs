@@ -5677,11 +5677,8 @@ impl HostRoom {
             None => take(dir, project, &cook, role, &day),
         };
         match taken.map_err(unread)? {
-            Take::Go => Ok(Some(Spent {
-                cook,
-                role: limits.of(role).map(|_| role),
-                day,
-            })),
+            Take::Go => Ok(None),
+            Take::Counted(role) => Ok(Some(Spent { cook, role, day })),
             Take::Full { limit, from } => Err(full_note(agent, &sous.host_name(), limit, from)),
         }
     }
@@ -7727,7 +7724,7 @@ impl Shut {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Spent {
     cook: String,
-    /// The sender's role then, if it had a limit of its own: only then was it counted there too.
+    /// Its sender's, when that role's own count was raised too.
     role: Option<RoomRole>,
     day: String,
 }
@@ -9847,6 +9844,51 @@ pub(crate) mod tests {
         h.room.members[0].role = RoomRole::Lead;
         let out = h.release_passing(&sous);
         assert!(matches!(acks(&h, &out)[..], [Ack::Sent { .. }]));
+    }
+
+    #[test]
+    fn a_request_that_didnt_go_gives_back_only_the_counts_it_raised() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let changes = std::cell::Cell::new(0);
+        let limit_collaborators = |collaborators| {
+            let limit = crate::request_cap::Limit {
+                per_day: Some(10),
+                collaborators,
+                ..Default::default()
+            };
+            crate::request_cap::set(d.path(), "P", limit, "Dan", changes.get()).unwrap();
+            changes.set(changes.get() + 1);
+        };
+        let full = || {
+            let role = RoomRole::Collaborator;
+            crate::request_cap::full(d.path(), "P", "app", role, "2026-12-20")
+        };
+        // Refused before it is sent, as the audit log can't be written.
+        let refused = |h: &mut HostRoom, n, id| {
+            let (audit, aside) = (d.path().join("audit"), d.path().join("aside"));
+            std::fs::rename(&audit, &aside).unwrap();
+            std::fs::write(&audit, "").unwrap();
+            let error = NOT_LOGGED.into();
+            assert_eq!(ask_app(h, n, id, &sous), [Ack::Refused { error }]);
+            std::fs::remove_file(&audit).unwrap();
+            std::fs::rename(&aside, &audit).unwrap();
+        };
+        limit_collaborators(Some(1));
+        let told = ask_app(&mut h, 1, "c1", &sous);
+        assert!(matches!(told[..], [Ack::Sent { .. }]), "{told:?}");
+        // Counted with everyone's only, while Collaborators have no limit of their own.
+        limit_collaborators(None);
+        refused(&mut h, 2, "c2");
+        limit_collaborators(Some(1));
+        assert!(full(), "their one request of the day still counts");
+        // Counted with Collaborators' too, so their count gets it back.
+        limit_collaborators(Some(2));
+        refused(&mut h, 3, "c3");
+        let told = ask_app(&mut h, 4, "c4", &sous);
+        assert!(matches!(told[..], [Ack::Sent { .. }]), "{told:?}");
+        assert!(full());
     }
 
     #[test]
@@ -14850,7 +14892,7 @@ pub(crate) mod tests {
     fn canvas_at_the_limit(dir: &Path, sous: &FakeSous, hold: bool) -> HostRoom {
         let mut h = with_board(dir, sous);
         limit_of(dir, 2, 0);
-        assert_eq!(take_one(dir, "2026-12-20"), crate::request_cap::Take::Go);
+        assert!(!is_full(&take_one(dir, "2026-12-20")));
         h.room.auto_approve = !hold;
         h.on_frame(ask(&h, 1, "a1", "b-1"), sous, &sam());
         if hold {
@@ -14866,12 +14908,14 @@ pub(crate) mod tests {
         crate::request_cap::take(dir, "P", "sous", RoomRole::Collaborator, day).unwrap()
     }
 
+    fn is_full(take: &crate::request_cap::Take) -> bool {
+        matches!(take, crate::request_cap::Take::Full { .. })
+    }
+
     /// How many of the Concierge's places for the day are left, by taking them.
     fn places_left(dir: &Path) -> usize {
         let day = "2026-12-20";
-        (0..9)
-            .take_while(|_| take_one(dir, day) == crate::request_cap::Take::Go)
-            .count()
+        (0..9).take_while(|_| !is_full(&take_one(dir, day))).count()
     }
 
     #[test]
