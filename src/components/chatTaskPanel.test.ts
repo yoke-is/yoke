@@ -84,6 +84,35 @@ it.each(["task", "epic"])("opens a canonical %s pill alongside Chat, using the B
   expect(chat.beadIds.get(p.id)?.has(b.id)).toBe(true);
 });
 
+it.each(["agent-chat-log", null])("gives focus back in the panel the task was opened from (%s), where another copy of its message comes first", async (from) => {
+  const { beadChip } = await import("./beadChip");
+  const { chatTaskPanel } = await import("./chatTaskPanel");
+  app.state.projects = [p];
+  app.call.mockImplementation(async cmd => cmd === "beads_list" ? [task] : cmd === "bead_show" ? { bead: task, comments: [] } : null);
+  // The same question in the chat and in the agent log, drawn anew each time; the one it was opened from is last.
+  const draw = () => [from ? null : "agent-chat-log", from].map((name) => {
+    const place = document.createElement(name ? "aside" : "main");
+    if (name) place.dataset.panel = name;
+    const message = document.createElement("div");
+    message.dataset.msg = "ask-1";
+    message.append(beadChip(task.id, p.id));
+    place.append(message);
+    return place;
+  });
+  const pillIn = (places: HTMLElement[]) => places[1].querySelector("button")!;
+  const before = draw();
+  document.body.append(...before);
+  pillIn(before).click();
+  const panel = chatTaskPanel(p)!;
+  document.body.append(panel);
+  await vi.waitFor(() => expect(panel.querySelector(".drawer button.close")).not.toBeNull());
+  const after = draw();
+  document.body.replaceChildren(...after, panel);
+  panel.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
+  await vi.waitFor(() => expect(chatTaskPanel(p)).toBeNull());
+  expect(document.activeElement).toBe(pillIn(after));
+});
+
 it("opens the task again when the panel comes back after the agent chat log replaced it", async () => {
   const { openChatTask, chatTaskPanel } = await import("./chatTaskPanel");
   const { stopBoard } = await import("../board");
