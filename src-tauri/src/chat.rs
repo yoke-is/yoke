@@ -98,7 +98,8 @@ impl Author {
 
 /// Whether `e` stays on this Mac, sent neither to the room nor to a paired phone: agents'
 /// coordination, reactions, what came of a send, Yoke's notices to agents, and the host's
-/// iMessages. Readers built before these can't decode them either.
+/// iMessages. Readers built before these can't decode them either. The phone does get an
+/// `AskedAgain` about a message that may not have arrived (`Control::events`).
 pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
     matches!(
         e,
@@ -3625,6 +3626,11 @@ const UNCONFIRMED: &str = "send-unconfirmed-";
 /// Whether `file` is that of a note that a message may not have arrived.
 pub(crate) fn is_unconfirmed_file(file: &str) -> bool {
     file.starts_with(UNCONFIRMED)
+}
+
+/// The message a note in `file` is about, when it is one that a message may not have arrived.
+pub(crate) fn unconfirmed_id(file: &str) -> Option<&str> {
+    file.strip_prefix(UNCONFIRMED)?.strip_suffix(".md")
 }
 
 pub(crate) fn unconfirmed_note(label: &str) -> String {

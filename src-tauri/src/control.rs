@@ -1003,7 +1003,9 @@ impl Control {
 
     /// New thread events as `event` frames. The first look at a project sends
     /// only its recent history and notifies nothing; after that, a person's
-    /// message naming the host with `@` notifies.
+    /// message naming the host with `@` notifies. Yoke's note that a message may not have arrived
+    /// goes as it is stored: the phone's chat shows it under that message (`chatLines` in
+    /// src/mobile/chatLogic.ts), until Yoke has asked again, so that line goes with it.
     fn events(&mut self, project: &str, events: &[Event], me: &str) -> Vec<Wire> {
         let first = !self.rec.seen.contains_key(project);
         let seen = self
@@ -1020,8 +1022,18 @@ impl Control {
         };
         let mut out = Vec::new();
         let private = crate::chat::private_ids(events);
+        let unconfirmed: std::collections::HashSet<&str> = (events.iter())
+            .filter_map(|e| match e {
+                Event::Posted { file, .. } => crate::chat::unconfirmed_id(file),
+                _ => None,
+            })
+            .collect();
         for e in &events[from..] {
-            if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
+            let ends_doubt =
+                matches!(e, Event::AskedAgain { id, .. } if unconfirmed.contains(id.as_str()));
+            if (crate::chat::stays_on_this_mac(e) && !ends_doubt)
+                || crate::chat::host_only(e, &private)
+            {
                 continue;
             }
             out.push(self.out(
@@ -3991,6 +4003,65 @@ mod tests {
                 .filter(|kind| **kind == "event")
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn the_phone_hears_that_a_message_may_not_have_arrived_and_when_it_was_asked_again() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let again = |id: &str| -> Event {
+            serde_json::from_value(
+                serde_json::json!({"type":"asked_again","id":id,"at":3,"resent":false}),
+            )
+            .unwrap()
+        };
+        let note = |id: &str| -> Event {
+            serde_json::from_value(
+                serde_json::json!({"type":"posted","id":format!("n-{id}"),"at":2,
+                "file":format!("send-unconfirmed-{id}.md"),
+                "text":"Yoke couldn't confirm that AD got this message."}),
+            )
+            .unwrap()
+        };
+        h.thread.borrow_mut().extend([
+            sent("lost", "Ship it", Author::default()),
+            note("lost"),
+            sent("fine", "Status?", Author::default()),
+            again("fine"),
+            again("lost"),
+            sent(
+                "i",
+                &crate::chat::imessage_text(&from, "private"),
+                Author::default(),
+            ),
+            note("i"),
+            again("i"),
+        ]);
+        let out = c.tick(&h);
+        let got: Vec<_> = (out.iter().filter(|f| f.kind == "event"))
+            .map(|f| {
+                let e = open(&c, f)["event"].clone();
+                (e["type"].clone(), e["id"].clone(), e["file"].clone())
+            })
+            // What the host-only rule says of this note is that rule's to test, not this one's.
+            .filter(|(kind, id, _)| kind != "posted" || id != "n-i")
+            .collect();
+        let at = |kind: &str, id: &str, file: serde_json::Value| (kind.into(), id.into(), file);
+        let none = serde_json::Value::Null;
+        assert_eq!(
+            got,
+            [
+                at("sent", "lost", none.clone()),
+                at("posted", "n-lost", "send-unconfirmed-lost.md".into()),
+                at("sent", "fine", none.clone()),
+                at("asked_again", "lost", none),
+            ]
         );
     }
 

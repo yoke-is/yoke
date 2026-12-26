@@ -543,6 +543,8 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     asked.get(id.as_str()).cloned(),
                 ));
             }
+            // Yoke's note that a message may not have arrived is no one's words.
+            Event::Posted { file, .. } if crate::chat::is_unconfirmed_file(file) => {}
             Event::Posted { id, at, text, .. }
                 if !crate::project_chat::post_gone(id, text, &deleted) =>
             {
@@ -2337,6 +2339,29 @@ mod tests {
         // The view keeps a find's markup only when a person said it.
         assert_eq!(said, [("person:Pat", text), ("person:Pat", text)]);
         assert_eq!(origins["agent-a1"].human.as_deref(), Some("Pat"));
+    }
+
+    #[test]
+    fn yokes_note_that_a_message_may_not_have_arrived_is_not_the_concierges_words() {
+        let post = |id: &str, file: &str, text: &str| Event::Posted {
+            id: id.into(),
+            at: 2,
+            file: file.into(),
+            text: text.into(),
+            by_concierge: false,
+        };
+        let events = [
+            sent("m1", 1, "Ship it", Author::default(), None),
+            post(
+                "n1",
+                "send-unconfirmed-m1.md",
+                "Yoke couldn't confirm that AD got this message.",
+            ),
+            post("o1", "a.md", "Main is green."),
+        ];
+        let (out, _) = turns(&events, "You");
+        let said: Vec<_> = out.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(said, ["Ship it", "Main is green."]);
     }
 
     #[test]

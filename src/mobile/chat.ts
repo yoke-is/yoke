@@ -2,7 +2,7 @@
 // the scroll stay where they are while the Mac's messages come in.
 
 import { button, h, mount } from "../dom";
-import { afterCommand, chatLines, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
+import { afterCommand, chatLines, newPending, nextChange, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
 import { phoneMarkdown } from "./phoneMarkdown";
 import { linkLine, type Link } from "./shellLogic";
 import { canStop, type CommandState } from "./stopLogic";
@@ -145,11 +145,16 @@ export function createChat(deps: ChatDeps): Chat {
     return made;
   }
 
+  let due: ReturnType<typeof setTimeout> | undefined;
   function drawLines() {
+    clearTimeout(due);
     if (!s) return;
     pending = stillPending(pending, s.project.id, s.events);
     const mac = "mac" in s.link ? s.link.mac : "your Mac";
-    const lines = chatLines(s.events);
+    const now = Date.now();
+    const lines = chatLines(s.events, now);
+    const next = nextChange(lines, now);
+    if (next !== null) due = setTimeout(drawLines, next - now);
     const waiting = pending.filter((p) => p.project === s!.project.id);
     const rows = [
       ...lines.map((l) => kept(l.key, JSON.stringify(l), () => lineRow(l))),
@@ -215,5 +220,6 @@ function lineRow(l: Line): HTMLElement {
     h("div", { class: "line-who" }, h("span", { class: "who" }, l.who), h("time", {}, clock(l.at))),
     h("div", { class: "bubble" }, phoneMarkdown(l.text)),
     l.cancelled ? h("div", { class: "line-state" }, "Cancelled") : null,
+    ...(l.unconfirmed ?? []).map((words) => h("div", { class: "line-state" }, words)),
   );
 }
