@@ -655,10 +655,11 @@ echo "Connection to box closed by remote host." >&2; exit 255
             let press = s.spawn(|| f.press());
             until("a lead starts", || f.leads() > 0);
             f.stop.stop("button");
+            until("Stop's pass ends", || f.stop.state().settled);
             f.unset("block");
             assert_eq!(press.join().unwrap(), Started::Stopped);
         });
-        assert_eq!(f.asked("suspend"), 1);
+        assert_eq!(f.asked("suspend"), 2, "by Stop's pass, and once it came up");
         assert!(!f.has("up"));
         assert_eq!(f.press(), Started::Stopped);
         assert_eq!(f.leads(), 1);
