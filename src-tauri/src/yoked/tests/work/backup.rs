@@ -1087,6 +1087,7 @@ fn work_saved_before_the_remote_changed_isnt_said_to_be_lost_when_the_new_one_fa
     let nowhere = r.at("nowhere.git").to_string_lossy().into_owned();
     git(&a.folder, &["remote", "set-url", "origin", &nowhere]);
     s.sees_why(&mut r, "couldn't be reached");
+    assert_eq!(r.shown()["saved"], json!(null), "nothing got there");
     finishes(&mut s, &mut a, "t-1");
     comes_to_nothing_unsaved(&mut s, &mut r);
 }
@@ -2287,4 +2288,182 @@ fn a_yes_to_a_changed_remote_after_the_finish_doesnt_say_saved_work_wasnt() {
     assert_eq!(r.may_go("y", true)["ok"], true);
     assert_eq!(r.shown()["not_saved"], json!([]));
     assert_eq!(r.log_count("work.not_saved"), said);
+}
+
+#[test]
+fn saving_to_a_private_remote_is_shown_and_can_be_stopped() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    assert_eq!(r.shown()["saved"], json!(null), "nothing went yet");
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    let remote = r.at("remote.git").to_string_lossy().into_owned();
+    wait_for("the push to be noted", &|| r.log_count("work.saved") == 1);
+    let shown = r.shown();
+    assert_eq!(shown["saved"], json!(remote));
+    assert_eq!([&shown["ask"], &shown["public"]], [&json!(null); 2]);
+    assert_eq!(r.log_count("work.ask_public"), 0);
+    // A yes is only to a question, or to what they said no to.
+    assert_eq!(r.may_go("y0", true)["ok"], false);
+    assert_eq!(r.may_go("n", false)["ok"], true);
+    assert_eq!(r.shown()["saved"], json!(null));
+    assert_eq!(r.shown()["refused"], json!(remote));
+    let two = commit(&a.folder, "two");
+    s.sees_why(&mut r, "You chose not to");
+    looks(&mut s);
+    assert_eq!(r.on_remote("t-1"), one);
+    assert_eq!(r.may_go("y", true)["ok"], true);
+    s.sees(&r, "t-1", &two);
+}
+
+#[test]
+fn work_is_shown_and_answered_for_while_the_app_cant_name_the_project() {
+    let mut r = project(public, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    let room = r.room.clone();
+    for (id, ids) in [("f3", json!({&room: "app-id"})), ("f4", json!({}))] {
+        let told = json!({"projects": [&room], "project_ids": ids});
+        assert_eq!(body(&r.c.ask(id, "node.follow", told))["ok"], true);
+        let shown = body(&r.c.ask(
+            &format!("{id}-b"),
+            "work.backup",
+            json!({"project": "app-id"}),
+        ));
+        assert!(shown["ask"].is_string(), "{id}: {shown}");
+    }
+    let remote = r.at("remote.git");
+    let no = json!({"project": "app-id", "remote": remote, "allow": false});
+    assert_eq!(body(&r.c.ask("n", "work.public", no))["ok"], true);
+    assert_eq!(r.shown()["refused"], json!(remote));
+}
+
+#[test]
+fn a_project_is_asked_about_once_what_was_saved_of_it_cant_be_read() {
+    let mut r = project(private, SOON);
+    let dir = r.n.dir.clone();
+    {
+        let mut n = r.n.shared.lock();
+        fs::write(dir.join(crate::yoked::backup::BACKUP_FILE), "{").unwrap();
+        n.backup = crate::yoked::backup::Backup::open(&dir).unwrap();
+        opened(&mut n.backup, private);
+    }
+    let folders = json!({ &r.room: r.at("project") });
+    let told = json!({"projects": [r.room], "folders": folders});
+    assert_eq!(body(&r.c.ask("f3", "node.follow", told))["ok"], true);
+    let kept = dir.join(crate::yoked::backup::BACKUP_FILE);
+    wait_for("the project's remote to be read", &|| {
+        fs::read_to_string(&kept).is_ok_and(|t| t.contains("git_dir"))
+    });
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    assert_eq!(r.on_remote("t-1"), "");
+}
+
+#[test]
+fn a_row_stays_for_14_days_after_the_work_on_it_ended() {
+    let mut r = project(public, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    let id = r.n.shared.lock().work.holding("a1", "t-1").unwrap();
+    finishes(&mut s, &mut a, "t-1");
+    s.sees_why(&mut r, "The agent finished before");
+    looks(&mut s);
+    let day = 86_400;
+    r.n.shared.lock().backup.ago(&id, 15 * day, 13 * day);
+    looks(&mut s);
+    assert!(r.why().contains("The agent finished"), "{}", r.shown());
+    r.n.shared.lock().backup.ago(&id, 0, 2 * day);
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]));
+}
+
+/// A path whose git runs `first`, a shell command, before anything it does in the folder of `a1`.
+fn slow_in_a1(r: &Rig, first: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let slow = r.at("slow");
+    fs::create_dir(&slow).unwrap();
+    let real = Command::new("which").arg("git").output().unwrap().stdout;
+    let script = format!(
+        "#!/bin/sh\ncase \"$PWD\" in */a1) {first};; esac\nexec '{}' \"$@\"\n",
+        String::from_utf8(real).unwrap().trim()
+    );
+    fs::write(slow.join("git"), script).unwrap();
+    fs::set_permissions(slow.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:/usr/bin:/bin", slow.display())
+}
+
+#[test]
+fn a_no_given_while_an_ended_task_is_settled_stands() {
+    let mut r = project(public, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "haven't said yet");
+    only_the_finish_looks(&r);
+    let (reading, go) = (r.at("reading"), r.at("go"));
+    static SLOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let wait = format!(
+        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
+        reading.display(),
+        go.display()
+    );
+    SLOW.set(slow_in_a1(&r, &wait)).unwrap();
+    r.n.shared.lock().backup.open = |dir, _| {
+        let mut w = Wip::open(dir, SLOW.get().unwrap())?;
+        w.protocols = "file";
+        Ok(w)
+    };
+    lost(&r, &mut s, &a, "t-1", 1);
+    s.serve_until("the task to be settled", &|| reading.exists());
+    assert_eq!(r.may_go("n", false)["ok"], true);
+    fs::write(&go, "").unwrap();
+    looks(&mut s);
+    assert_eq!(r.shown()["not_saved"], json!([]), "its owner chose not to");
+}
+
+#[test]
+fn an_ended_task_whose_folder_cant_be_read_holds_up_no_other_for_long_and_keeps_its_row() {
+    let mut r = project(private, SOON);
+    let (mut a, mut b) = (r.worker("a1"), r.worker("a2"));
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    takes(&mut s, &mut b, "t-2", 2);
+    only_the_finish_looks(&r);
+    let one = commit(&a.folder, "one");
+    let reading = r.at("reading");
+    static SLOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let hang = format!("touch '{}'; exec sleep 50", reading.display());
+    SLOW.set(slow_in_a1(&r, &hang)).unwrap();
+    {
+        let mut n = r.n.shared.lock();
+        let id = n.work.holding("a1", "t-1").unwrap();
+        // As a look that found it, and was then ended with the task, leaves it.
+        n.backup.found(&id, &one);
+        n.backup.call = Duration::from_secs(1);
+        n.backup.open = |dir, _| {
+            let mut w = Wip::open(dir, SLOW.get().unwrap())?;
+            w.protocols = "file";
+            Ok(w)
+        };
+    }
+    lost(&r, &mut s, &a, "t-1", 1);
+    s.serve_until("the task to be settled", &|| reading.exists());
+    let two = commit(&b.folder, "two");
+    let from = Instant::now();
+    s.sees(&r, "t-2", &two);
+    assert!(from.elapsed() < Duration::from_secs(25), "it was held up");
+    s.sees_why(&mut r, "hold on the task ended");
 }

@@ -160,6 +160,23 @@ it("asks about a public remote with no agent running, sends the answer for that 
   expect(app.call).toHaveBeenCalledWith("node_backup_public", { id: "p", remote, allow: false });
 });
 
+it("says where work is saved with no question asked, and offers to stop it", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  const remote = "git@github.com:o/r.git";
+  listed.backup = { ask: null, refused: null, public: null, saved: remote, not_saved: [] };
+  nodeAgents(p);
+  await settle();
+  const el = nodeAgents(p)!;
+  expect(el.hidden).toBe(false);
+  expect(el.querySelector(".node-backup p")!.textContent).toBe(`What is committed in agents' folders is saved to ${remote}, with any commits of yours it is built on.`);
+  const [stop, ...more] = el.querySelectorAll<HTMLButtonElement>(".node-backup button");
+  expect(stop.textContent).toBe("Stop saving");
+  expect(more).toEqual([]);
+  stop.click();
+  await settle();
+  expect(app.call).toHaveBeenCalledWith("node_backup_public", { id: "p", remote, allow: false });
+});
+
 it("keeps the question open when the answer couldn't be saved", async () => {
   const { nodeAgents } = await import("./nodeAgents");
   listed.backup = { ask: "https://github.com/o/r.git" };

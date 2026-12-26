@@ -68,6 +68,8 @@ export interface NodeBackup {
   refused?: string | null;
   /** One they said yes to. */
   public?: string | null;
+  /** One it goes to with no question: only those let in can read it. Not said by an older node. */
+  saved?: string | null;
   not_saved?: { task: string; name: string; why: string }[];
 }
 
@@ -87,6 +89,13 @@ export function backupChoice(b: NodeBackup): { text: string; remote: string; act
     return {
       text: `What is committed in agents' folders is saved to ${b.public}, with any commits of yours it is built on, where anyone may be able to read it.`,
       remote: b.public,
+      actions: [{ label: "Stop saving", allow: false }],
+    };
+  }
+  if (b.saved) {
+    return {
+      text: `What is committed in agents' folders is saved to ${b.saved}, with any commits of yours it is built on.`,
+      remote: b.saved,
       actions: [{ label: "Stop saving", allow: false }],
     };
   }

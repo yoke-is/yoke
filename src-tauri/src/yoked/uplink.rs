@@ -145,6 +145,17 @@ impl Follow {
             .map(|(room, _)| room.as_str())
     }
 
+    /// [`Follow::room`], or the one it is while that is held: for what is said and chosen of its
+    /// agents' saved work, which goes on meanwhile.
+    pub fn room_or_held(&self, project: &str) -> Option<&str> {
+        let held = || {
+            (self.output.iter())
+                .find(|(room, o)| o.project == project && self.projects.contains_key(*room))
+                .map(|(room, _)| room.as_str())
+        };
+        self.room(project).or_else(held)
+    }
+
     /// The room `agent`'s output goes to in the pairing `to`, and from where in it. What an agent
     /// says when a message woke it goes nowhere: the message can come from another project, whose
     /// people alone may read the answer.

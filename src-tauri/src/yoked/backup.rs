@@ -14,7 +14,7 @@
 //! agent that ended by itself has its last commit sent while the lease still stands.
 
 use super::agents::Agent;
-use super::contract::{valid_id, IDS_KEPT_DAYS};
+use super::contract::{valid_id, Machine, IDS_KEPT_DAYS, PUSH_EVERY_SECS};
 use super::log::now_secs;
 use super::pairing::write_atomic;
 use super::wip::{self, Pushed, Visibility, Wip};
@@ -30,7 +30,8 @@ use std::time::{Duration, Instant};
 
 pub const BACKUP_FILE: &str = "backup.json";
 /// How long an agent's call waits for the remote: before it hears it has the task, and before the
-/// server hears it is done.
+/// server hears it is done. Also how long the loop that looks for everyone's work reads for one take
+/// or one project.
 const CALL: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(50);
 
@@ -44,11 +45,11 @@ pub struct Every {
 }
 
 impl Every {
-    /// The default, with `again` as `machine.json` sets it.
-    pub fn new(again: Option<u64>) -> Every {
+    /// The default, with [`Every::again`] as `machine.json` sets it.
+    pub fn new(machine: &Machine) -> Every {
         Every {
             look: Duration::from_secs(2),
-            again: Duration::from_secs(again.unwrap_or(super::contract::PUSH_EVERY_SECS)),
+            again: Duration::from_secs(machine.push_every_secs.unwrap_or(PUSH_EVERY_SECS)),
         }
     }
 }
@@ -136,8 +137,8 @@ struct Take {
     why: Option<String>,
     /// Its last commit went, and `why` is only of a remote set since.
     moved: bool,
-    /// This Mac no longer has the task under this take.
-    over: bool,
+    /// When this Mac was seen to no longer have the task under this take.
+    over: Option<u64>,
 }
 
 impl Take {
@@ -195,7 +196,7 @@ impl Take {
     }
 
     /// Whether the row left of commits that weren't made there is over: a remote has them all now.
-    fn has_gone(&self, shared: &Arc<Shared>) -> bool {
+    fn has_gone(&self, shared: &Arc<Shared>, until: Instant) -> bool {
         let project = shared
             .lock()
             .backup
@@ -203,7 +204,7 @@ impl Take {
             .folders
             .get(&self.project)
             .cloned();
-        let Ok(wip) = wip(shared, || false) else {
+        let Ok(wip) = wip(shared, move || Instant::now() >= until) else {
             return false;
         };
         // The agent's worktree may be gone, and the project's folder has the same refs.
@@ -250,7 +251,12 @@ struct Saved {
     noes: BTreeMap<String, BTreeSet<String>>,
     /// The remote each project's work was last to go to, whose answer the app shows.
     goes: BTreeMap<String, String>,
+    /// The remote each project's work last landed on.
+    went: BTreeMap<String, String>,
     takes: BTreeMap<String, Take>,
+    /// A file before this one didn't read, and what an owner said no to went with it: each project's
+    /// remote is asked about.
+    lost: bool,
 }
 
 /// A take whose agent may have work to send.
@@ -292,7 +298,10 @@ impl Backup {
                     "yoked: {BACKUP_FILE} didn't read ({e}); kept as {}",
                     aside.display()
                 );
-                Ok::<_, io::Error>(Saved::default())
+                Ok::<_, io::Error>(Saved {
+                    lost: true,
+                    ..Saved::default()
+                })
             })?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Saved::default(),
             Err(e) => return Err(e),
@@ -358,6 +367,19 @@ impl Backup {
     }
 
     #[cfg(test)]
+    pub(super) fn found(&mut self, id: &str, commit: &str) {
+        self.saved.takes.get_mut(id).unwrap().unsaved = vec![commit.into()];
+    }
+
+    /// As if take `id` had begun `began` seconds sooner, and ended `ended` seconds sooner.
+    #[cfg(test)]
+    pub(super) fn ago(&mut self, id: &str, began: u64, ended: u64) {
+        let t = self.saved.takes.get_mut(id).unwrap();
+        t.at -= began;
+        t.over = t.over.map(|at| at - ended);
+    }
+
+    #[cfg(test)]
     pub(super) fn looking(&self) -> bool {
         !self.busy.is_empty()
     }
@@ -420,8 +442,8 @@ impl Backup {
     }
 
     /// What the app shows of `project`: whether its owner is asked about the remote its work goes to
-    /// now, said no to it, or said yes though anyone may read it, and
-    /// each task whose last commit isn't on the remote.
+    /// now, said no to it, or said yes though anyone may read it, or their work is saved there with
+    /// no question, and each task whose last commit isn't on the remote.
     pub(super) fn shown(&self, project: &str, public: Option<String>) -> Value {
         let ask = self.saved.asks.get(project);
         let goes = self.saved.goes.get(project);
@@ -432,15 +454,24 @@ impl Backup {
         json!({
             "ask": ask,
             "refused": goes.filter(|r| self.refused(project, r)),
+            "saved": goes.filter(|r| {
+                let went = self.saved.went.get(project) == Some(*r);
+                went && ask.is_none() && !self.refused(project, r) && public.as_ref() != Some(*r)
+            }),
             "public": public.filter(|r| goes == Some(r)),
             "not_saved": not_saved,
         })
     }
 
-    /// Whether `remote` is what the owner of `project` was asked about, or said yes to.
-    fn asked(&self, project: &str, remote: &str, public: Option<&str>) -> bool {
+    /// Whether `allow` answers something about `remote`: what the owner of `project` was asked, what
+    /// they said, or, for a no, that work goes there.
+    fn asked(&self, project: &str, remote: &str, public: Option<&str>, allow: bool) -> bool {
         let ask = self.saved.asks.get(project);
-        ask.is_some_and(|r| r == remote) || self.refused(project, remote) || public == Some(remote)
+        let goes = self.saved.goes.get(project);
+        !allow && goes.is_some_and(|r| r == remote)
+            || ask.is_some_and(|r| r == remote)
+            || self.refused(project, remote)
+            || public == Some(remote)
     }
 }
 
@@ -476,13 +507,15 @@ fn pin(shared: &Arc<Shared>) {
     };
     for (project, folder) in new {
         // One with nowhere to push to yet is read when an agent first has work there.
-        let read = wip(shared, || false).and_then(|w| w.project(Path::new(&folder)));
+        let until = Instant::now() + shared.lock().backup.call;
+        let brief = || wip(shared, move || Instant::now() >= until);
+        let read = brief().and_then(|w| w.project(Path::new(&folder)));
         let Ok((git_dir, Some(remote))) = read else {
             continue;
         };
         let agents: Vec<(bool, String)> = {
             let s = shared.lock();
-            let here = |p: &str| s.follow.room(p).unwrap_or(p) == project;
+            let here = |p: &str| s.follow.room_or_held(p).unwrap_or(p) == project;
             let all = s.agents.saved();
             all.map(|a| (here(&a.project), a.folder.clone())).collect()
         };
@@ -491,17 +524,19 @@ fn pin(shared: &Arc<Shared>) {
         folders.dedup();
         // One of another project's, in a worktree of the same repository, could write them too.
         let same = |f: &str| {
-            let own = wip(shared, || false).and_then(|w| w.project(Path::new(f)));
+            let own = brief().and_then(|w| w.project(Path::new(f)));
             own.is_ok_and(|(d, _)| d == git_dir)
         };
         let been = agents.iter().any(|(here, _)| *here)
-            || (folders.iter()).any(|f| real(f).starts_with(real(&folder)) || same(f));
+            || (folders.iter()).any(|f| real(f).starts_with(real(&folder)) || same(f))
+            // With no time to look at them all, one may have been.
+            || Instant::now() >= until;
         let mut s = shared.lock();
         let repo = Repo {
             folder,
             git_dir,
             remote,
-            unsure: been,
+            unsure: been || s.backup.saved.lost,
         };
         s.backup.saved.repos.insert(project, repo);
         s.backup.keep();
@@ -588,7 +623,7 @@ pub(super) fn begin(shared: &Arc<Shared>, by: &Agent, take: &Working) -> Value {
             unsaved: Vec::new(),
             why: None,
             moved: false,
-            over: false,
+            over: None,
         });
         t.bundle = None;
         s.backup.keep();
@@ -932,6 +967,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             }
             // It went with no answer: the remote is private after all.
             s.backup.saved.asks.remove(&take.project);
+            (s.backup.saved.went).insert(take.project.clone(), repo.remote.clone());
             s.backup.keep();
             let _ = s.record(
                 json!({"kind": "work.saved", "name": take.name, "project": take.project,
@@ -988,7 +1024,7 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
 fn rows_of(shared: &Shared, take: &Take) -> Vec<(String, Vec<String>)> {
     let s = shared.lock();
     (s.backup.saved.takes.iter())
-        .filter(|(_, t)| t.over && t.project == take.project && t.task == take.task)
+        .filter(|(_, t)| t.over.is_some() && t.project == take.project && t.task == take.task)
         .filter(|(_, t)| !t.unsaved.is_empty())
         .map(|(id, t)| (id.clone(), t.unsaved.clone()))
         .collect()
@@ -1118,18 +1154,19 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
     };
     let old = now_secs().saturating_sub(IDS_KEPT_DAYS * 86_400);
     for (id, t, finished) in over {
+        let until = Instant::now() + shared.lock().backup.call;
         // What was finished had its last push before the server heard, and its agent may since have
         // gone on to another task in the same folder.
-        let now = (!t.over && !finished).then(|| {
+        let now = (t.over.is_none() && !finished).then(|| {
             let new = |w: Wip| t.news(shared, &w).map(|p| (p.only_elsewhere(), p.all()));
-            wip(shared, || false).and_then(new).ok()
+            (wip(shared, move || Instant::now() >= until).and_then(new)).ok()
         });
         let any = matches!(&now, Some(Some((_, all))) if !all.is_empty());
         // Its agent has committed on top since the row said whose commits they were.
         let own = matches!(&now, Some(Some((false, _)))) && t.why.as_deref() == Some(ELSEWHERE);
         // Its agent dropped what a row was about.
         let nothing = matches!(&now, Some(Some((_, all))) if all.is_empty()) && !t.moved;
-        let again = t.over && t.why.as_deref() == Some(ELSEWHERE) && {
+        let again = t.over.is_some() && t.why.as_deref() == Some(ELSEWHERE) && {
             let mut s = shared.lock();
             let tried = s.backup.tried.entry(id.clone()).or_default();
             let last = tried.get(ELSEWHERE).copied();
@@ -1139,16 +1176,23 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
             }
             due
         };
-        let nothing = nothing || again && t.has_gone(shared);
+        let nothing = nothing || again && t.has_gone(shared, until);
         // It isn't tried again now, whatever is answered or resumed.
         let passing = t.why.as_deref().is_some_and(|w| PASSING.contains(&w));
-        let gave_up = !t.over && !t.moved && !nothing && passing;
-        // A yes came while its finish was on the way, and its folder isn't read again.
-        let answered = !t.over && finished && t.why.is_none() && !t.unsaved.is_empty();
-        let left = answered || any && (t.why.is_none() || t.moved || own);
+        let gave_up = t.over.is_none() && !t.moved && !nothing && passing;
+        // A yes came while its finish was on the way, or its folder can't be read: what the last look
+        // found is all there is to go by.
+        let blind = t.over.is_none() && !matches!(now, Some(Some(_)));
+        let known = blind && t.why.is_none() && !t.unsaved.is_empty();
+        let left = known || any && (t.why.is_none() || t.moved || own);
         let mut s = shared.lock();
-        if let (Some(all), Some(t)) = (now, s.backup.saved.takes.get_mut(&id)) {
-            t.unsaved = all.map(|(_, all)| all).unwrap_or_default();
+        // Its owner answered meanwhile: it is settled as it is now at the next look.
+        let same = |n: &Take| n.why == t.why && n.moved == t.moved;
+        if !s.backup.saved.takes.get(&id).is_some_and(same) {
+            continue;
+        }
+        if let (Some(Some((_, all))), Some(t)) = (now, s.backup.saved.takes.get_mut(&id)) {
+            t.unsaved = all;
         }
         if left || gave_up {
             let why = ended(&s, &id);
@@ -1164,12 +1208,12 @@ fn settle(shared: &Arc<Shared>, since: Option<Instant>) {
         let chosen = t.moved
             || (t.why.as_deref())
                 .is_none_or(|w| w == REFUSED || w == ELSEWHERE && b.declined(&t.project));
-        if t.at < old || nothing || !left && chosen {
+        if t.over.is_some_and(|at| at < old) || nothing || !left && chosen {
             b.saved.takes.remove(&id);
             b.tried.remove(&id);
             b.keep();
-        } else if let Some(t) = b.saved.takes.get_mut(&id).filter(|t| !t.over) {
-            (t.over, t.bundle) = (true, None);
+        } else if let Some(t) = b.saved.takes.get_mut(&id).filter(|t| t.over.is_none()) {
+            (t.over, t.bundle) = (Some(now_secs()), None);
             b.keep();
         }
     }
@@ -1218,7 +1262,7 @@ fn round(shared: &Arc<Shared>, every: Every) {
                 unsaved: Vec::new(),
                 why: None,
                 moved: false,
-                over: false,
+                over: None,
             });
             Free(shared.clone(), w.id.clone())
         };
@@ -1247,12 +1291,12 @@ pub(super) fn answer(
     let gone = "That git remote isn't the one this project's work would go to now.";
     let (project, folder) = {
         let s = shared.lock();
-        let project = s.follow.room(text("project")).unwrap_or(text("project"));
+        let project = (s.follow.room_or_held(text("project"))).unwrap_or(text("project"));
         let folder = s.backup.saved.folders.get(project).cloned();
         (project.to_string(), folder.unwrap_or_default())
     };
     let mut wip = wip(shared, || false)?;
-    if !(shared.lock().backup).asked(&project, remote, wip.public(&project).as_deref()) {
+    if !(shared.lock().backup).asked(&project, remote, wip.public(&project).as_deref(), allow) {
         return Err(gone.into());
     }
     if allow {
@@ -1262,7 +1306,7 @@ pub(super) fn answer(
     // The prompt can stay open a long time.
     if !s
         .backup
-        .asked(&project, remote, wip.public(&project).as_deref())
+        .asked(&project, remote, wip.public(&project).as_deref(), allow)
     {
         return Err(gone.into());
     }
@@ -1293,7 +1337,7 @@ pub(super) fn answer(
         let answered = [ASKED, REFUSED];
         let of = |t: &Take| {
             t.project == project
-                && !t.over
+                && t.over.is_none()
                 && t.why.as_deref().is_some_and(|w| answered.contains(&w))
         };
         let ids: Vec<String> = (s.backup.saved.takes.iter())
@@ -1334,7 +1378,7 @@ fn reason(folder: &str, project: &str, remote: &str) -> String {
 
 /// `work.backup {project}`: what the app shows of it.
 pub(super) fn shown(s: &super::server::Server, project: &str) -> Value {
-    let project = s.follow.room(project).unwrap_or(project);
+    let project = s.follow.room_or_held(project).unwrap_or(project);
     let public = Wip::open(s.dir(), "").ok().and_then(|w| w.public(project));
     s.backup.shown(project, public)
 }
@@ -1342,6 +1386,13 @@ pub(super) fn shown(s: &super::server::Server, project: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_often_a_commit_is_tried_again_is_a_setting() {
+        let again = |json| Every::new(&serde_json::from_str(json).unwrap()).again;
+        assert_eq!(again("{}"), Duration::from_secs(600));
+        assert_eq!(again(r#"{"push_every_secs": 45}"#), Duration::from_secs(45));
+    }
 
     #[test]
     fn a_reason_that_stands_is_kept_when_time_runs_out() {
