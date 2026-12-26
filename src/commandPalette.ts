@@ -3,7 +3,7 @@ import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
 import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
-import { h, button } from "./dom";
+import { button, focusKeyed, h } from "./dom";
 import { Bot, CornerDownRight, Folder, Hash, Inbox, MessageSquare, MessagesSquare, Search, Settings, SquareCheck, User } from "lucide";
 import type { Icon } from "./components/icons";
 import { icon } from "./components/icons";
@@ -230,7 +230,7 @@ function activate(entry: PaletteEntry) {
   palette?.beforeActivate?.();
   const t = entry.target;
   // A dialog opened from here gives focus back, when it closes, to where the palette would have.
-  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite"));
+  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite" || t.action === "report"));
   if (t.kind === "project") { select(t.project); setView("chat"); }
   else if (t.kind === "task") openProjectTask(t.project, t.task, returnTo);
   else if (t.kind === "agent-log") { select(t.project); setMode({ kind: "view" }); openAgentChatLog(t.project); }
@@ -279,5 +279,6 @@ export function commandPaletteButton(beforeActivate?: () => void) {
   b.setAttribute("aria-label", "Search");
   b.setAttribute("aria-keyshortcuts", "Meta+K");
   b.title = "Search (⌘K)";
-  return b;
+  // In a narrow guest window it sits in the Projects drawer, which can close while a dialog it led to is up.
+  return focusKeyed(b, "side-search", "guest-projects");
 }

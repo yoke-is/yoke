@@ -94,6 +94,35 @@ it("leaves Settings before opening a dialog, since Settings hides the dialog lay
     expect(app.setMode.mock.invocationCallOrder[0]).toBeLessThan(routes.openDialog.mock.invocationCallOrder[0]);
   }
 });
+it("has given focus back when Report a problem opens, so the dialog can return it there", () => {
+  const from = document.createElement("button");
+  document.body.append(from);
+  from.focus();
+  let at: Element | null = null;
+  routes.openReport.mockImplementationOnce(() => { at = document.activeElement; });
+  openCommandPalette(); search("report a problem"); key("Enter");
+  expect(routes.openReport).toHaveBeenCalledOnce();
+  expect(at).toBe(from);
+});
+it("gives focus back to Search when Report a problem closes, though opening it redrew the sidebar", async () => {
+  const report = await vi.importActual<typeof import("./components/reportProblem")>("./components/reportProblem");
+  const redraw = () => document.body.replaceChildren(...[commandPaletteButton(), report.reportModal()].filter((x) => x !== null));
+  app.render.mockImplementation(redraw);
+  routes.openReport.mockImplementationOnce(report.openReport);
+  app.call.mockImplementation(async (cmd) => (cmd === "report_preview" ? { diagnostics: "", email: null } : []));
+  try {
+    redraw();
+    const first = document.querySelector<HTMLElement>(".command-launch")!;
+    first.focus(); first.click(); search("report a problem"); key("Enter");
+    expect(document.activeElement!.getAttribute("name")).toBe("email");
+    expect(first.isConnected).toBe(false);
+    report.escapeReport();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(document.querySelector(".command-launch"));
+  } finally {
+    app.render.mockReset();
+  }
+});
 it("shows loading and failure honestly, preserves a query, and ignores a closed session's late response", async () => {
   let resolve!: (rows: any[]) => void;
   app.call.mockImplementation((_cmd, { id }) => id === "local" ? new Promise(r => { resolve = r; }) : Promise.reject(new Error("private ssh detail")));
