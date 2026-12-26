@@ -847,8 +847,9 @@ impl Threads {
         })
     }
 
-    /// Records that message `id` went again from the waiting list as `ticket`. The list forgets it
-    /// once that ticket is over, and whoever asks again then has to know which ticket that was.
+    /// Records that message `id` went again from the waiting list as `ticket`, which its delivery
+    /// line says too. This line is what still tells a later copy, after a restart, to say the
+    /// message may have reached its agent before, and what the audit log reads.
     fn sent_from_list(&self, thread: &str, id: &str, ticket: &str, now: u64) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         self.append(
