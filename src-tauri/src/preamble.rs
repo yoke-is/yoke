@@ -3211,12 +3211,9 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
 
     /// A ticket spells the command out until Yoke has written its script to the Mac, and an agent's
     /// shell there is zsh, which doesn't split a variable into words. Linux may have no zsh.
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_held_task_is_released_in_zsh_too() {
-        if !std::path::Path::new("/bin/zsh").exists() {
-            assert!(!cfg!(target_os = "macos"));
-            return;
-        }
         let (code, out) = refused_in("/bin/zsh", "\\n", 0, Push::Held, 0, 0);
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("x-1 can't be taken any more"), "{out}");
