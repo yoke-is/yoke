@@ -635,9 +635,10 @@ case $r in 0|137|143) ;; *) sleep 2; [ \"$1\" = pull ] || tracker_sync pull >/de
 [ $r -ne 0 ] || return 0; \
 case $r in 137|143) why=\"no answer in ${{t}}s\";; *) why=$(awk 'NF && !/^hint:/ {{ l = $0 }} END {{ print l }}' \"$f\");; esac; why=${{why:-exit $r}}; return 1; }}; \
 st=~/.yoke/keep-busy/settle-claims.sh; m=$st.$(bd where 2>/dev/null | head -n 1 | cksum | tr -dc 0-9); \
-owed() {{ ls \"$m\".* >/dev/null 2>&1; }}; half='settling claims two Macs made is not finished'; \
-pulled() {{ if sync_or_why pull; then owed || return 0; why=$half; fi; was=$why; \
-case $why in *conflict*|$half) ;; *) return 1;; esac; [ -f \"$st\" ] && limited sh \"$st\" \"$as\" \"$m\" && sync_or_why pull || {{ why=$was; ! owed || why=$half; return 1; }}; tracker_sync push >/dev/null 2>&1; return 0; }}; \
+owed() {{ [ -n \"$(find \"${{m%/*}}\" -name \"${{m##*/}}.*\" 2>/dev/null)\" ]; }}; half='settling claims two Macs made is not finished'; \
+pulled() {{ if sync_or_why pull; then owed || return 0; why=$half; fi; \
+case $why in *conflict*|$half) ;; *) return 1;; esac; [ ! -f \"$st\" ] || limited sh \"$st\" \"$as\" \"$m\"; \
+sync_or_why pull || return 1; ! owed || {{ why=$half; return 1; }}; tracker_sync push >/dev/null 2>&1; return 0; }}; \
 spent() {{ [ $(($(date +%s) - began)) -gt $1 ]; }}; \
 unsent() {{ [ -d \"$db\" ] && c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $as [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}') && [ -n \"$c\" ]; }}; \
 undo() {{ undone=no; unsent \"$1\" || return 1; for n in 1 2; do (cd \"$db\" && dolt sql -q \"CALL DOLT_REVERT('$c')\" >/dev/null 2>&1) && undone=yes && return 0; [ $n = 2 ] || sleep 2; done; return 1; }}; \
@@ -2424,7 +2425,7 @@ bd() {{ here=; [ \"${{PWD##*/}}\" != 'my tasks' ] || here='in tasks: '; case \"$
 echo \"${{here}}bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
 [ \"$1 $2 {broken}\" = 'dolt pull offline' ] && grep -q '^bd dolt push' \"$BD_LOG\" && {{ echo 'remote unreachable' >&2; return 1; }}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
-[ \"$1\" = dolt ] && case '{broken}' in hint|\"hint $2\") true;; *) false;; esac && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|alone|unlisted|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
+[ \"$1\" = dolt ] && case '{broken}' in hint|\"hint $2\") true;; *) false;; esac && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|'owed dolt'|alone|unlisted|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
 [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
 kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
@@ -2437,10 +2438,10 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         std::fs::create_dir_all(&beside).unwrap();
         std::fs::write(
             beside.join("settle-claims.sh"),
-            format!("echo \"settling as $1\" >&2; [ '{broken}' = 'owed stays' ]\n"),
+            "echo \"settling as $1\" >&2; exit 1\n",
         )
         .unwrap();
-        if ["owed", "owed stays"].contains(&broken) {
+        if ["owed", "owed dolt"].contains(&broken) {
             // The stand-in bd names no tracker folder: this is cksum's answer for nothing.
             std::fs::write(beside.join("settle-claims.sh.42949672950.x"), "").unwrap();
         }
@@ -2640,10 +2641,15 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert_eq!(code, 2, "{out}");
         assert!(!out.contains("settling"), "{out}");
         // A settling that wasn't finished is, before anything is claimed.
-        for broken in ["owed", "owed stays"] {
+        for (broken, why) in [
+            ("owed", "(settling claims two Macs made is not finished)"),
+            // A conflict it has no rule for is still the reason given.
+            ("owed dolt", "(merge conflicts in issues require operator"),
+        ] {
             let (code, out) = pull(READY, "", broken, false, false);
             assert_eq!(code, 2, "{out}");
             assert_eq!(out.matches("settling as nova").count(), 1, "{out}");
+            assert!(out.contains(why), "{out}");
             assert!(!out.contains("--claim"), "{out}");
         }
         // Another agent here starts one while this passes over a task it lost.
