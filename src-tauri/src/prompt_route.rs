@@ -68,7 +68,26 @@ struct Kept {
     /// Since when reads of its agent haven't shown it.
     #[serde(default)]
     missed: Option<u64>,
+    /// Shown to the person, with no lead to take it when last looked at: while the project's status
+    /// can't be read it stays with them.
+    #[serde(default)]
+    person: bool,
     route: Route,
+}
+
+impl Kept {
+    fn new(project: &Project, ask: &Ask) -> Self {
+        Self {
+            project: project.id.clone(),
+            agent: ask.agent.clone(),
+            since: crate::chat::now_ms(),
+            keys: Vec::new(),
+            again: 0,
+            missed: None,
+            person: false,
+            route: Route::Lead,
+        }
+    }
 }
 
 type Routes = BTreeMap<String, Kept>;
@@ -244,7 +263,8 @@ fn end_gone(
                 k.missed.is_some_and(|at| now.saturating_sub(at) >= GONE_MS)
             };
             k.missed = if up { None } else { k.missed.or(Some(now)) };
-            if over && k.route != Route::Answered {
+            // One never sent to a lead was only the person's: its end isn't news.
+            if over && k.route != Route::Answered && k.again > 0 {
                 left.push(k.agent.clone());
             }
             !over
@@ -268,9 +288,11 @@ fn route(
     let mut lead = None;
     for ask in found.prompts.iter_mut().filter(|a| permission(a)) {
         let known = edit(b, |kept| {
-            kept.get(&ask.id).map(|k| (k.route.clone(), k.again))
+            kept.get(&ask.id)
+                .map(|k| (k.route.clone(), k.again, k.person))
         })?;
-        if let Some((route, again)) = known {
+        let persons = known.as_ref().is_some_and(|(_, _, person)| *person);
+        if let Some((route, again, _)) = known {
             let waits = route != Route::Lead || crate::chat::now_ms() < again;
             ask.route = Some(route);
             if waits {
@@ -284,21 +306,32 @@ fn route(
                     let running = status.sous().filter(|s| s.state != "gone");
                     Some(running.map(|s| s.name.clone()))
                 }
-                // Whether there is a lead isn't known: the next read asks again, and until then no
-                // prompt comes to the person for it.
+                // Whether there is a lead isn't known: the next read asks again, and until then a
+                // prompt stays where it was, and a new one doesn't come to the person.
                 Err(e) => {
                     crate::applog::write(&format!("{}'s lead for its prompts: {e}", project.name));
-                    ask.route = Some(Route::Lead);
+                    ask.route = (!persons).then_some(Route::Lead);
                     continue;
                 }
             };
         }
         let Some(lead) = lead.iter().flatten().find(|l| **l != ask.agent) else {
-            // Its lead has gone since: there is nobody else to answer it.
+            // Its lead has gone since, or there was none: there is nobody else to answer it.
             ask.route = None;
+            edit(b, |kept| {
+                let k = kept.entry(ask.id.clone());
+                k.or_insert_with(|| Kept::new(project, ask)).person = true;
+            })?;
             continue;
         };
         ask.route = Some(Route::Lead);
+        if persons {
+            edit(b, |kept| {
+                if let Some(k) = kept.get_mut(&ask.id) {
+                    k.person = false;
+                }
+            })?;
+        }
         if stopped() {
             continue;
         }
@@ -308,15 +341,8 @@ fn route(
         // Kept before it goes, so neither a crash nor another read at the same time sends it twice.
         let tickets = edit(b, |kept| {
             let now = crate::chat::now_ms();
-            let k = kept.entry(ask.id.clone()).or_insert_with(|| Kept {
-                project: project.id.clone(),
-                agent: ask.agent.clone(),
-                since: now,
-                keys: Vec::new(),
-                again: 0,
-                missed: None,
-                route: Route::Lead,
-            });
+            let k = kept.entry(ask.id.clone());
+            let k = k.or_insert_with(|| Kept::new(project, ask));
             if k.route != Route::Lead || now < k.again {
                 return None;
             }
@@ -706,6 +732,96 @@ mod tests {
         failing(false);
         look(&rig, &p);
         assert_eq!(calls(&rig, "ticket").len(), 2);
+    }
+
+    const WILLOW: &str = r#"{"name":"willow","role":"eng","state":"busy","active":null}"#;
+
+    /// What `kitchen status` says from now on: this roster, or nothing it can read.
+    fn status(rig: &Rig, roster: Option<&str>) {
+        let arm = match roster {
+            Some(agents) => {
+                let status = format!(r#"{{"kitchen_id":"i1","agents":[{agents}]}}"#);
+                format!("  status) printf '%s\\n' '{status}' ;;")
+            }
+            None => "  status) echo broken >&2; exit 1 ;;".to_string(),
+        };
+        rig.kitchen_cases(&arm);
+    }
+
+    #[test]
+    fn a_prompt_the_person_has_stays_theirs_while_the_status_cant_be_read() {
+        let (rig, p) = rig(WILLOW);
+        assert_eq!(look(&rig, &p)[0].route, None);
+        status(&rig, None);
+        assert_eq!(look(&rig, &p)[0].route, None, "no lead running");
+        assert_eq!(look(&rig, &p)[0].route, None, "at every failed read");
+        // Once a lead has it, the next failure leaves it there.
+        status(&rig, Some(BOTH));
+        assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
+        assert_eq!(calls(&rig, "ticket").len(), 1);
+        wait(&rig, 11 * 60_000);
+        status(&rig, None);
+        assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
+        // And back to the person when that lead has gone.
+        status(&rig, Some(WILLOW));
+        assert_eq!(look(&rig, &p)[0].route, None);
+        status(&rig, None);
+        assert_eq!(look(&rig, &p)[0].route, None, "its lead has gone");
+    }
+
+    #[test]
+    fn the_leads_own_prompt_stays_the_persons_while_the_status_cant_be_read() {
+        let (rig, p) = rig(BOTH);
+        let own = || read(&rig.bridge, &p, &["sous".into()], &|| false).unwrap();
+        assert_eq!(own().prompts[0].route, None);
+        status(&rig, None);
+        assert_eq!(own().prompts[0].route, None);
+        assert!(calls(&rig, "ticket").is_empty());
+    }
+
+    #[test]
+    fn a_prompt_a_lead_is_there_for_under_stop_isnt_the_persons_any_more() {
+        let (rig, p) = rig(WILLOW);
+        look(&rig, &p);
+        let stopped = || read(&rig.bridge, &p, &["willow".into()], &|| true).unwrap();
+        status(&rig, Some(BOTH));
+        assert_eq!(stopped().prompts[0].route, Some(Route::Lead));
+        status(&rig, None);
+        assert_eq!(stopped().prompts[0].route, Some(Route::Lead));
+        assert!(calls(&rig, "ticket").is_empty());
+    }
+
+    #[test]
+    fn a_prompt_only_the_person_had_ends_with_its_screen_and_leaves_no_audit_line() {
+        let (rig, p) = rig(WILLOW);
+        look(&rig, &p);
+        show(&rig, &["done"]);
+        look(&rig, &p);
+        missing_for(&rig, GONE_MS);
+        look(&rig, &p);
+        assert!(routes(&rig).is_empty());
+        assert!(audited(&rig, &p).is_empty());
+        // The same words later are a new prompt, which nobody has been shown.
+        show(&rig, UP);
+        status(&rig, None);
+        assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead));
+    }
+
+    #[test]
+    fn a_prompt_only_the_person_had_ends_when_its_agent_is_retired() {
+        let (rig, p) = rig(WILLOW);
+        look(&rig, &p);
+        // Off the roster, with no screen left to read.
+        let empty = r#"{"kitchen_id":"i1","agents":[]}"#;
+        rig.kitchen_cases(&format!(
+            "  peek) echo gone >&2; exit 1 ;;\n  status) printf '%s\\n' '{empty}' ;;"
+        ));
+        let run = || tick(&rig.bridge, &|_| true, &|| true).unwrap();
+        run();
+        assert_eq!(routes(&rig).len(), 1, "one look may catch a redraw");
+        missing_for(&rig, GONE_MS);
+        run();
+        assert!(routes(&rig).is_empty());
     }
 
     #[test]
