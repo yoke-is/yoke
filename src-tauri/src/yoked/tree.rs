@@ -487,20 +487,44 @@ fn freeze(
 /// tag, by its session and descendants alone, reading no environment): SIGTERM to the whole tree
 /// and up to `grace` to exit, then freeze and SIGKILL whatever is left, including anything it
 /// started meanwhile. Whether every process in the tree is gone; false too when the processes
-/// couldn't be listed, since one it never saw may still run. A later call can't find such a one
-/// either once its parent has gone, unless it is in the session or its tag can be read.
+/// couldn't be listed, since one it never saw may still run. Such a one may be found only through
+/// its parent, so then the tree is left frozen, for a later call to find and end whole: a frozen
+/// parent can't exit by itself and take that link with it (a signal can still kill it). Only what no
+/// longer leads back to the agent is killed at once, since a later call couldn't find it.
 pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
+    // What a caller finds by its tag runs, so a root that doesn't is the agent's own.
+    end_from(&listed, root, tag, grace, !running(root))
+}
+
+/// [`end`], for a `root` that is the agent's own process, the one saved with it: a later Stop
+/// starts from its session even once it has ended.
+pub fn end_own(root: i32, tag: Option<&str>, grace: Duration) -> bool {
     end_in(&listed, root, tag, grace)
 }
 
-/// [`end`], walking the processes `procs` lists.
+/// [`end_own`], walking the processes `procs` lists.
 fn end_in(
     procs: &dyn Fn() -> Option<Vec<Proc>>,
     root: i32,
     tag: Option<&str>,
     grace: Duration,
 ) -> bool {
-    let (tree, before) = freeze(procs, root, tag, &BTreeSet::new());
+    end_from(procs, root, tag, grace, true)
+}
+
+/// [`end`] and [`end_own`]: `own` is whether `root` is the agent's own process.
+fn end_from(
+    procs: &dyn Fn() -> Option<Vec<Proc>>,
+    root: i32,
+    tag: Option<&str>,
+    grace: Duration,
+    own: bool,
+) -> bool {
+    let (tree, listed) = freeze(procs, root, tag, &BTreeSet::new());
+    if !listed {
+        kill_unled(tree, root, tag, own);
+        return false;
+    }
     signal(&tree, libc::SIGTERM);
     signal(&tree, libc::SIGCONT);
     let until = Instant::now() + grace;
@@ -508,6 +532,10 @@ fn end_in(
         std::thread::sleep(Duration::from_millis(50));
     }
     let (mut left, after) = freeze(procs, root, tag, &tree);
+    if !after {
+        kill_unled(left, root, tag, own);
+        return false;
+    }
     for _ in 0..50 {
         signal(&left, libc::SIGKILL);
         std::thread::sleep(Duration::from_millis(20));
@@ -516,11 +544,24 @@ fn end_in(
         // A killed child stays a zombie until its parent reaps it; a zombie runs nothing.
         left.retain(|&p| !zombie(p));
         if left.is_empty() {
-            // A listing that works only now can't show a child whose parent ended before it.
-            return before && after && listed;
+            return listed;
         }
     }
     false
+}
+
+/// SIGKILL those of the frozen `tree` that a later Stop wouldn't find, by what each is now: none
+/// carries `tag`, descends from one that does, or is in `root`'s session or descends from one that
+/// is, where that Stop starts from there. It reads each process on its own, so it can tell while
+/// processes can't be listed, and leaves one it can't read.
+fn kill_unled(mut tree: BTreeSet<i32>, root: i32, tag: Option<&str>, own: bool) {
+    let by_session = own || running(root);
+    tree.retain(|&pid| {
+        !reaches(&info, pid, &|p| {
+            by_session && p.sid == root || tag.is_some() && tag_of(p.pid).as_deref() == tag
+        })
+    });
+    signal(&tree, libc::SIGKILL);
 }
 
 /// Whether `pid` has exited and waits only to be reaped.
@@ -558,13 +599,19 @@ fn descends(info: &dyn Fn(i32) -> Option<Proc>, pid: i32, roots: &[i32]) -> bool
     if roots.is_empty() {
         return false;
     }
+    reaches(info, pid, &|p| roots.contains(&p.sid))
+}
+
+/// Whether `pid`, or a process it descends from, is one `found` tells, with each process read by
+/// `info`. True too when one of them can't be read.
+fn reaches(info: &dyn Fn(i32) -> Option<Proc>, pid: i32, found: &dyn Fn(&Proc) -> bool) -> bool {
     let mut at = pid;
     // A chain this long is no real one: a pid given out again meanwhile closed a loop.
     for _ in 0..1000 {
         let Some(p) = info(at) else {
             return true;
         };
-        if roots.contains(&p.sid) {
+        if found(&p) {
             return true;
         }
         if p.pid <= 1 || p.ppid <= 0 {
@@ -708,12 +755,11 @@ mod tests {
         cmd.spawn().unwrap()
     }
 
-    #[test]
-    fn a_child_started_with_yoke_agent_is_read_as_that_agents() {
-        let dir = tempfile::tempdir().unwrap();
-        let sleep = dir.path().join("own-sleep");
+    /// A copy of `sleep` in `dir` whose environment can be read: Apple's own programs hide theirs,
+    /// and a copy signed again is not one of them.
+    fn own_sleep(dir: &std::path::Path) -> std::path::PathBuf {
+        let sleep = dir.join("own-sleep");
         std::fs::copy("/bin/sleep", &sleep).unwrap();
-        // Apple's own programs hide their environment; a copy signed again is not one of them.
         #[cfg(target_os = "macos")]
         assert!(std::process::Command::new("codesign")
             .args(["-f", "-s", "-"])
@@ -721,6 +767,13 @@ mod tests {
             .status()
             .unwrap()
             .success());
+        sleep
+    }
+
+    #[test]
+    fn a_child_started_with_yoke_agent_is_read_as_that_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let sleep = own_sleep(dir.path());
         let mut child = tagged_child(&sleep, "t-agent", &["30"]);
         let mut other = tagged_child(&sleep, "t-other-agent", &["30"]);
         let theirs = tag_of(child.id() as i32);
@@ -855,12 +908,27 @@ int main(int argc, char **argv) {
         _dir: tempfile::TempDir,
     }
 
+    /// Perl that has its process go on when asked to end.
+    const IGNORE_TERM: &str = "$SIG{TERM} = 'IGNORE'; ";
+
     impl Family {
         fn start() -> Family {
+            Family::with("", "")
+        }
+
+        /// One whose child goes on when asked to end, and whose root doesn't.
+        fn with_a_child_ignoring_term() -> Family {
+            Family::with("", IGNORE_TERM)
+        }
+
+        /// One whose root runs `root` before it starts its child, which runs `child` first.
+        fn with(root: &str, child: &str) -> Family {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("pid");
-            let script = "if (my $p = fork) { waitpid $p, 0; sleep 60 } else { POSIX::setsid(); \
-                          open my $f, '>', $ARGV[0]; print $f \"$$\\n\"; close $f; sleep 60 }";
+            let script = &format!(
+                "{root}if (my $p = fork) {{ waitpid $p, 0; sleep 60 }} else {{ {child}POSIX::setsid(); \
+                 open my $f, '>', $ARGV[0]; print $f \"$$\\n\"; close $f; sleep 60 }}"
+            );
             let args = ["-MPOSIX", "-e", script, file.to_str().unwrap()];
             let root = tagged_child("/usr/bin/perl".as_ref(), &own_id("t-family"), &args);
             let child = pid_written(&file);
@@ -900,31 +968,203 @@ int main(int argc, char **argv) {
         }
     }
 
+    /// Whether `pid` is suspended, as a frozen tree is.
+    fn frozen(pid: i32) -> bool {
+        let ps = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&ps.stdout).trim().starts_with('T')
+    }
+
+    /// Perl that has its process end by itself once [`ask_to_exit`] asked it to.
+    const EXIT_WHEN_ASKED: &str = "$SIG{USR1} = sub { exit }; ";
+
+    /// Ask `pid` to exit, as it can only while it isn't frozen, and give it time to.
+    fn ask_to_exit(pid: i32) {
+        signal(&[pid].into(), libc::SIGUSR1);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    /// Whether `pid` ends within a few seconds.
+    fn ends(pid: i32) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        while running(pid) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        !running(pid)
+    }
+
     #[test]
-    fn a_stop_whose_every_listing_failed_ends_the_root_and_says_the_rest_may_run() {
-        let f = Family::start();
-        let ended = end_in(&|| None, f.root(), None, Duration::ZERO);
-        assert!(!running(f.root()), "the agent itself was left running");
+    fn a_stop_after_one_that_couldnt_list_ends_the_child_that_one_never_saw() {
+        // The root ends by itself between the two Stops, if it can.
+        let f = Family::with(EXIT_WHEN_ASKED, "");
+        assert!(!end_in(&|| None, f.root(), None, Duration::ZERO));
         assert!(
-            running(f.child),
-            "this test needs a child the Stop can't see"
+            frozen(f.root()),
+            "the root can end, and Stop lose its child"
         );
+        ask_to_exit(f.root());
+        assert!(running(f.child));
+        assert!(end_in(&listed, f.root(), None, Duration::ZERO));
+        assert!(!running(f.child), "the next Stop missed the child");
+        assert!(!running(f.root()));
+    }
+
+    #[test]
+    fn a_stop_after_one_whose_listings_failed_partway_ends_the_child_that_one_found() {
+        let f = Family::with(EXIT_WHEN_ASKED, "");
+        // The first listing shows the child; none says that it showed everything.
+        assert!(!end_in(
+            &failing(|n| (1..6).contains(&n)),
+            f.root(),
+            None,
+            Duration::ZERO
+        ));
+        for pid in [f.root(), f.child] {
+            assert!(frozen(pid), "{pid} can go on");
+        }
+        ask_to_exit(f.root());
+        assert!(end_in(&listed, f.root(), None, Duration::ZERO));
+        assert!(!running(f.child), "the next Stop missed the child");
+    }
+
+    #[test]
+    fn a_stop_after_one_that_couldnt_list_before_the_kill_ends_what_that_one_found() {
+        // Asked to end, the root takes a second longer than the Stop waits; its child goes on.
+        let f = Family::with("$SIG{TERM} = sub { sleep 1; exit }; ", IGNORE_TERM);
+        let procs = failing(|n| (2..7).contains(&n));
+        assert!(!end_in(&procs, f.root(), None, Duration::from_millis(300)));
+        for pid in [f.root(), f.child] {
+            assert!(frozen(pid), "{pid} can go on");
+        }
+        std::thread::sleep(Duration::from_millis(1_500));
+        assert!(end_in(&listed, f.root(), None, Duration::ZERO));
+        assert!(!running(f.child), "the next Stop missed the child");
+        assert!(!running(f.root()));
+    }
+
+    #[test]
+    fn a_stop_that_couldnt_list_before_the_kill_ends_what_no_longer_leads_to_the_agent() {
+        // The root goes on; what it started ends when asked, and leaves a child of its own that goes on.
+        let between =
+            "$SIG{TERM} = 'DEFAULT'; if (fork) { sleep 60; exit } $SIG{TERM} = 'IGNORE'; ";
+        let f = Family::with(IGNORE_TERM, between);
+        let procs = failing(|n| (2..7).contains(&n));
+        assert!(!end_in(&procs, f.root(), None, Duration::from_millis(500)));
+        assert!(ends(f.child), "nothing leads a later Stop to this child");
         assert!(
-            !ended,
-            "Stop says an agent ended while its child still runs"
+            running(f.root()),
+            "the root may lead to what no listing showed"
+        );
+    }
+
+    /// A process that carries `tag` and leads a session, and one in that session that has no tag
+    /// and goes on when asked to end. The first does too when `both` do.
+    #[cfg(target_os = "macos")]
+    fn tagged_and_untagged(
+        dir: &std::path::Path,
+        tag: &str,
+        both: bool,
+    ) -> (std::process::Child, i32) {
+        // Started without the tag: macOS hides the environment of its own programs only while
+        // System Integrity Protection is on. The pid is written last, once a Stop may come.
+        let run = format!(
+            "trap '' TERM; (unset {AGENT_VAR}; exec /bin/sleep 60) & {} echo $! > '{}'; exec '{}' 60",
+            if both { "" } else { "trap - TERM;" },
+            dir.join("pid").display(),
+            own_sleep(dir).display()
+        );
+        let leader = tagged_child("/bin/sh".as_ref(), tag, &["-c", &run]);
+        let member = pid_written(&dir.join("pid"));
+        let until = Instant::now() + Duration::from_secs(10);
+        while tag_of(leader.id() as i32).is_none() || tag_of(member).is_some() {
+            assert!(Instant::now() < until, "one of the two never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (leader, member)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_stop_that_couldnt_list_keeps_what_the_tag_still_leads_to_for_the_next_one() {
+        // The listings fail before anything is asked to end, or before the kill.
+        for fails in [1..6, 2..7] {
+            let dir = tempfile::tempdir().unwrap();
+            let tag = own_id("t-kept");
+            let (mut leader, member) = tagged_and_untagged(dir.path(), &tag, true);
+            let procs = failing(|n| fails.contains(&n));
+            let grace = Duration::from_millis(300);
+            let ended = end_in(&procs, GONE, Some(&tag), grace);
+            let kept = frozen(leader.id() as i32) && frozen(member);
+            let ended_next = end_in(&listed, GONE, Some(&tag), Duration::ZERO);
+            let left = running(leader.id() as i32) || running(member);
+            let _ = leader.kill();
+            let _ = leader.wait();
+            signal(&[member].into(), libc::SIGKILL);
+            assert!(!ended && kept, "{fails:?}: what it left can be lost");
+            assert!(ended_next && !left, "{fails:?}: the next Stop missed it");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_stop_that_couldnt_list_keeps_a_session_only_where_the_next_one_starts_from_it() {
+        // The agent's own session is one the next Stop starts from. One led by something it
+        // started isn't, once its leader has ended and taken the tag with it.
+        for own in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let tag = own_id("t-session");
+            let (mut leader, member) = tagged_and_untagged(dir.path(), &tag, false);
+            let procs = failing(|n| (2..7).contains(&n));
+            let root = leader.id() as i32;
+            let grace = Duration::from_millis(500);
+            let ended = end_from(&procs, root, Some(&tag), grace, own);
+            let kept = frozen(member);
+            let gone = !own && ends(member);
+            let _ = leader.kill();
+            let _ = leader.wait();
+            signal(&[member].into(), libc::SIGKILL);
+            assert!(!ended);
+            assert_eq!((kept, gone), (own, !own), "own session: {own}");
+        }
+    }
+
+    #[test]
+    fn a_stop_that_couldnt_list_keeps_a_root_that_runs_though_it_shows_no_tag() {
+        let f = Family::start();
+        assert!(!end_from(&|| None, f.root(), None, Duration::ZERO, false));
+        assert!(
+            frozen(f.root()),
+            "its child has nothing left that leads to it"
         );
     }
 
     #[test]
-    fn a_stop_that_couldnt_list_at_any_one_point_doesnt_say_everything_ended() {
-        // The listings before the first signal, those before the kill, and those after it.
-        for fails in [0..5, 1..6, 2..usize::MAX] {
+    fn a_stop_that_couldnt_list_ends_an_orphan_nothing_leads_to_any_more() {
+        let mut f = Family::start();
+        f.root.kill().unwrap();
+        f.root.wait().unwrap();
+        // Its parent ended just after the one listing that worked.
+        let calls = std::cell::Cell::new(0);
+        let procs = || {
+            let n = calls.replace(calls.get() + 1);
+            (n == 0).then(|| vec![Proc::tagged(f.child, f.root(), f.child, 0, None)])
+        };
+        assert!(!end_in(&procs, f.root(), None, Duration::ZERO));
+        assert!(ends(f.child), "it stays frozen, and no Stop finds it");
+    }
+
+    #[test]
+    fn a_stop_that_couldnt_list_once_the_agent_ended_doesnt_say_everything_did() {
+        // The listings before the kill, once the agent has ended when asked to, and those after it.
+        for (fails, grace) in [(1..6, 2_000), (2..usize::MAX, 0)] {
             let f = Family::start();
             // No listing shows the child, as when it started meanwhile or its parent has ended.
             let child = f.child;
             let listing = failing(|n| fails.contains(&n));
             let procs = || Some(listing()?.into_iter().filter(|p| p.pid != child).collect());
-            let ended = end_in(&procs, f.root(), None, Duration::ZERO);
+            let ended = end_in(&procs, f.root(), None, Duration::from_millis(grace));
             assert!(!running(f.root()), "{fails:?}: the agent was left running");
             assert!(
                 running(f.child),
@@ -935,6 +1175,23 @@ int main(int argc, char **argv) {
                 "{fails:?}: Stop says an agent ended while its child runs"
             );
         }
+    }
+
+    #[test]
+    fn a_stop_that_couldnt_list_once_the_agent_ended_still_ends_what_it_found() {
+        let f = Family::with_a_child_ignoring_term();
+        // The first listing finds the child and the second nothing more; then the agent ends.
+        let procs = failing(|n| (2..7).contains(&n));
+        let ended = end_in(&procs, f.root(), None, Duration::from_secs(2));
+        assert!(
+            !running(f.root()),
+            "this test needs the agent to end when asked"
+        );
+        assert!(ends(f.child), "nothing leads a later Stop to this child");
+        assert!(
+            !ended,
+            "Stop says all of it ended, and it couldn't list what there was"
+        );
     }
 
     #[test]

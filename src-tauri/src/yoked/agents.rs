@@ -1296,7 +1296,7 @@ pub(super) fn stop_reading(
         }
     }
     if a.life == Life::Running && a.leads(&procs) {
-        return Ok((Outcome::Cancelled, tree::end(pid, Some(a.tag()), grace)));
+        return Ok((Outcome::Cancelled, tree::end_own(pid, Some(a.tag()), grace)));
     }
     // The kernel never gives out a pid still in use as a session's id, so while anything of
     // the session runs it is still this agent's; a pid given out since is told by its start.

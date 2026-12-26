@@ -122,6 +122,9 @@ pub struct Server {
     starting: HashMap<String, bool>,
     /// The ended agents a message is waking, each with the request that does.
     waking: HashMap<String, String>,
+    /// The agents stopped while they started that the node is still ending: a message doesn't take
+    /// the place of one, since ending it needs its record.
+    pub(super) ending: HashSet<String>,
     /// While a newer node is being installed in this one's place: until when starts are refused.
     pub(super) replacing: Option<Instant>,
     /// The agents this node started.
@@ -220,6 +223,7 @@ impl Server {
             waiting: HashMap::new(),
             starting: HashMap::new(),
             waking: HashMap::new(),
+            ending: HashSet::new(),
             replacing: None,
             agents,
             work,
@@ -702,7 +706,8 @@ impl Server {
         let has_task = self.work.agents().iter().any(|b| b.id == a.id);
         // Its own start may still be spawning it, though a Stop has it as stopped already.
         let starting = self.starting.contains_key(&a.id) || self.waking.contains_key(&a.id);
-        if has_task || starting || self.agents.may_still_run(&a.id) {
+        let ending = self.ending.contains(&a.id);
+        if has_task || starting || ending || self.agents.may_still_run(&a.id) {
             let mut m = Message::error(id, &format!("{} is still at work.", a.name));
             if let Message::Response { body, .. } = &mut m {
                 body.insert("busy".into(), true.into());
