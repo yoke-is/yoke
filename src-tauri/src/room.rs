@@ -6948,7 +6948,7 @@ pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
         if let Some((label, _)) = text
             .strip_prefix("Yoke couldn't confirm that ")
             .and_then(|status| status.split_once(" got this message ("))
-            .filter(|_| file.starts_with("send-unconfirmed-"))
+            .filter(|_| crate::chat::is_unconfirmed_file(file))
         {
             *text = crate::chat::unconfirmed_note(label);
         }
