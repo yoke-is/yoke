@@ -264,6 +264,23 @@ function askName(clerk, root, proceed) {
   return true;
 }
 
+/** Set just before this page sends the person to GitHub, so that coming back finishes what they started. */
+const GITHUB = 'yoke-sign-in-github', CONNECT = 'yoke-connect-github';
+const mark = (key) => { try { sessionStorage.setItem(key, String(Date.now())); } catch { /* storage off: they press once more */ } };
+const marked = (key) => { try { return Date.now() - Number(sessionStorage.getItem(key)) < 600000; } catch { return false; } };
+const takeMark = (key) => { const was = marked(key); try { sessionStorage.removeItem(key); } catch { /* storage off */ } return was; };
+export function backFromGithub() { return marked(GITHUB); }
+
+/** Whether Clerk has GitHub sign-in on. A self-hosted relay's may not, and Clerk's SDK says so only here. */
+const githubOn = (clerk) => clerk.__internal_environment?.userSettings?.social?.oauth_github?.enabled === true;
+
+/** On to GitHub, by the address Clerk gave for it. */
+function goToGithub(verification) {
+  const to = verification?.externalVerificationRedirectURL;
+  if (!to) throw new Error('github_unavailable');
+  location.assign(String(to));
+}
+
 /** Show the page itself again after "Signing you in…" (see sign-in.html). */
 export function settle(root = document) { root.documentElement.classList.remove('resuming'); }
 
@@ -309,7 +326,8 @@ export function mountExistingSession(clerk, config, root = document) {
 }
 
 export function mountEmailPage(clerk, config, root = document) {
-  settle(root);
+  const returned = takeMark(GITHUB);
+  if (!returned) settle(root);
   const form = root.querySelector('form'), heading = root.querySelector('h1');
   const toggle = root.querySelector('.switch'), error = root.querySelector('[role="alert"]');
   const protect = { container: root.querySelector('#clerk-protect-check') };
@@ -326,23 +344,27 @@ export function mountEmailPage(clerk, config, root = document) {
     label.append(input); return label;
   };
   const submit = (label) => { const b = root.createElement('button'); b.type = 'submit'; b.textContent = label; return b; };
+  /** On from a session that has just begun. */
+  const enter = async () => {
+    const proceed = async () => { rememberContinue(clerk, next, config); await clerk.redirectWithAuth(next ?? config.home); };
+    const picking = () => skipsConsent(next, config) && pickTeam(clerk, root, proceed);
+    try {
+      await ensureOrganization(clerk);
+      if (askName(clerk, root, async () => { if (!await picking()) await proceed(); })) return;
+      if (await picking()) return;
+    }
+    catch {
+      mountExistingSession(clerk, config, root);
+      error.textContent = 'Could not prepare project access. Try again or use a different account.';
+      return;
+    }
+    await proceed();
+  };
   const finish = async (value) => {
     result = value;
     if (value.status === 'complete' && value.createdSessionId) {
       await clerk.setActive({ session: value.createdSessionId });
-      const proceed = async () => { rememberContinue(clerk, next, config); await clerk.redirectWithAuth(next ?? config.home); };
-      const picking = () => skipsConsent(next, config) && pickTeam(clerk, root, proceed);
-      try {
-        await ensureOrganization(clerk);
-        if (askName(clerk, root, async () => { if (!await picking()) await proceed(); })) return;
-        if (await picking()) return;
-      }
-      catch {
-        mountExistingSession(clerk, config, root);
-        error.textContent = 'Could not prepare project access. Try again or use a different account.';
-        return;
-      }
-      await proceed(); return;
+      await enter(); return;
     }
     const missing = value.missingFields ?? [];
     if (flow.kind === 'sign_up' && missing.length && missing.every((f) => f === 'first_name' || f === 'last_name')) {
@@ -359,6 +381,40 @@ export function mountEmailPage(clerk, config, root = document) {
     heading.textContent = signingUp ? 'Sign up or log in' : 'Log in';
   };
   if (!signingUp) showMode();
+  const githubFailed = (failure, text) => { console.warn('Yoke sign-in:', errorCode(failure)); error.textContent = text; };
+  if (githubOn(clerk)) {
+    const github = root.createElement('button');
+    github.type = 'button'; github.className = 'github'; github.textContent = 'Continue with GitHub';
+    github.addEventListener('click', async () => {
+      if (busy) return;
+      busy = true; github.disabled = true; error.textContent = '';
+      const here = location.origin + location.pathname + location.search;
+      try {
+        const attempt = await passProtectCheck(await clerk.client.signIn.create({ strategy: 'oauth_github', redirectUrl: clerk.buildUrlWithAuth(here), actionCompleteRedirectUrl: here }), protect.container, protect.load);
+        mark(GITHUB);
+        goToGithub(attempt.firstFactorVerification);
+      } catch (failure) { takeMark(GITHUB); githubFailed(failure, 'Could not open GitHub. Try again, or use your email.'); }
+      finally { busy = false; github.disabled = false; }
+    });
+    button().after(github);
+  }
+  /** Back from GitHub: into the account it signs in to, or a new one when it has none. */
+  const resumeGithub = async () => {
+    busy = true;
+    try {
+      if (clerk.user) { await enter(); return; }
+      const { signIn, signUp } = clerk.client, seen = signIn.firstFactorVerification;
+      if (seen?.status === 'transferable') {
+        // Clerk's human check may have to show, so the page can't stay behind "Signing you in…".
+        settle(root); heading.textContent = 'Creating your account…'; flow = { kind: 'sign_up' };
+        await finish(await passProtectCheck(await signUp.create({ transfer: true }), protect.container, protect.load));
+      } else if (signIn.status === 'complete') await finish(signIn);
+      else throw new Error(seen?.error?.code ?? 'github_unfinished');
+    } catch (failure) {
+      flow = null; settle(root); showMode();
+      githubFailed(failure, 'Could not sign in with GitHub. Try again, or use your email.');
+    } finally { busy = false; }
+  };
   toggle.addEventListener('click', (event) => {
     event.preventDefault(); if (busy) return;
     if (flow) { location.reload(); return; }
@@ -387,4 +443,78 @@ export function mountEmailPage(clerk, config, root = document) {
       error.textContent = BLOCKED.has(code) ? 'Sign-in is unavailable right now. Try again shortly.' : names ? 'Could not finish signing up. Try again.' : flow ? 'Could not complete sign-in. Check the code and try again.' : 'Could not send a code. Check your email address and try again.';
     } finally { busy = false; if (button()) button().disabled = false; }
   });
+  if (returned) void resumeGithub();
+}
+
+/** Link a GitHub account to the one signed in, or take it off again. Clerk alone decides that a GitHub
+ *  account is theirs: by a sign-in at GitHub that this page starts, and only one GitHub account per Yoke
+ *  account. When Clerk wants to know it is still them, it emails a code first. */
+export function mountConnectGithub(clerk, config, root = document) {
+  const tried = takeMark(CONNECT);
+  const heading = root.querySelector('h1'), error = root.querySelector('[role="alert"]');
+  /** One step: its heading and words, then its fields and button, or a link when there is nothing to press. */
+  const step = ({ title, text, fields = [], label, run, failed, other, follow }) => {
+    heading.textContent = title; error.textContent = text;
+    const form = root.querySelector('form').cloneNode(false), link = root.querySelector('.switch').cloneNode(false);
+    root.querySelector('form').replaceWith(form); root.querySelector('.switch').replaceWith(link);
+    const button = root.createElement('button'); button.type = 'submit'; button.textContent = label ?? '';
+    if (label) form.append(...fields, button);
+    link.hidden = !other; link.textContent = other ?? '';
+    let busy = false;
+    const doing = (act) => async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      busy = true; button.disabled = true; error.textContent = text;
+      try { await act(form); }
+      catch (failure) { console.warn('Yoke connect GitHub:', errorCode(failure)); error.textContent = failed; }
+      finally { busy = false; button.disabled = false; }
+    };
+    form.addEventListener('submit', doing(run));
+    link.addEventListener('click', doing(follow));
+    settle(root); form.querySelector('input')?.focus();
+  };
+  /** Do `act`; when Clerk first wants to know it is still them, ask for a code and then do it. */
+  const sure = async (act) => {
+    try { await act(); return; }
+    catch (failure) { if (errorCode(failure) !== 'session_reverification_required') throw failure; }
+    const { supportedFirstFactors } = await clerk.session.startVerification({ level: 'first_factor' });
+    const factor = supportedFirstFactors?.find((f) => f.strategy === 'email_code');
+    if (!factor) throw new Error('email_code_unavailable');
+    await clerk.session.prepareFirstFactorVerification({ strategy: 'email_code', emailAddressId: factor.emailAddressId });
+    const label = root.createElement('label'), input = root.createElement('input');
+    label.textContent = 'Verification code'; input.name = 'code'; input.required = true;
+    for (const [key, value] of Object.entries({ inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' })) input.setAttribute(key, value);
+    label.append(input);
+    step({
+      title: 'Check your email', text: `To make sure it\u2019s you, type the code we sent to ${factor.safeIdentifier ?? 'your email address'}.`,
+      fields: [label], label: 'Continue', failed: 'That didn\u2019t work. Check the code and try again.', other: 'Cancel', follow: () => show(),
+      run: async () => {
+        const checked = await clerk.session.attemptFirstFactorVerification({ strategy: 'email_code', code: input.value });
+        if (checked.status !== 'complete') throw new Error('not_verified');
+        await sure(act);
+      },
+    });
+  };
+  const connect = async () => {
+    const made = await clerk.user.createExternalAccount({ strategy: 'oauth_github', redirectUrl: clerk.buildUrlWithAuth(config.home) });
+    mark(CONNECT);
+    goToGithub(made.verification);
+  };
+  function show(text) {
+    const { user } = clerk;
+    const linked = user.externalAccounts?.find((a) => a.provider === 'github' && a.verification?.status === 'verified');
+    const who = user.primaryEmailAddress?.emailAddress ?? 'your Yoke account';
+    if (linked) return step({
+      title: 'GitHub connected', text: `${linked.username ? `@${linked.username}` : 'Your GitHub account'} is connected to ${who}.`,
+      ...(config.back && { label: 'Go to admin', run: () => location.assign(config.back) }),
+      failed: 'Could not disconnect GitHub. Try again.', other: 'Disconnect GitHub',
+      follow: () => sure(async () => { await linked.destroy(); await user.reload(); show(); }),
+    });
+    if (!githubOn(clerk)) return step({ title: 'GitHub isn\u2019t available', text: 'This server doesn\u2019t offer GitHub sign-in.' });
+    step({
+      title: 'Connect GitHub', text: text ?? `Connect your GitHub account to ${who}.`, label: 'Connect GitHub', run: () => sure(connect), failed: 'Could not open GitHub. Try again.',
+      other: 'Use a different account', follow: async () => { await clerk.signOut(() => {}); location.reload(); },
+    });
+  }
+  show(tried ? 'GitHub wasn\u2019t connected. If that GitHub account already has a Yoke account of its own, log in with it instead.' : undefined);
 }

@@ -225,8 +225,14 @@ token whose `azp` is `origin`. It answers `{ ok: true, signed: { issuer, user } 
 or `{ ok: false, error: "signed_out" | "unavailable" }`. With `profile` it also
 reads the account from Clerk's Backend API and adds the addresses that count for
 an invite (`emails`, see [Your projects, and invites to an address](#your-projects-and-invites-to-an-address)),
-the primary one when it is among them (`email`) and the name; a banned,
-locked or deleted account is then signed out. RPC has no URL, so this adds
+the primary one when it is among them (`email`), the name and, for someone who
+linked GitHub, GitHub's numeric id for them (`github`, a string); a banned,
+locked or deleted account is then signed out. `github` is there only when Clerk
+calls the link verified, it was made by signing in at GitHub, exactly one is
+linked, and the sign-in's issuer is in `CLERK_DOMAIN_ISSUERS`. It says who the
+person is on GitHub and nothing of what they may do there. To link one, send
+them to `/sign-in/connect-github` (`?from=admin` adds a button back to `/admin`
+on the same host). RPC has no URL, so this adds
 nothing reachable from the internet (`src/identity.ts`).
 
 ## HTTP

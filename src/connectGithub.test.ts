@@ -1,0 +1,160 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { backFromGithub, mountConnectGithub, mountEmailPage } from '../relay/src/sign-in-client.js';
+
+const PAGE = '<h1></h1><p role="alert"></p><form><input type="email" name="email" required><button type="submit">Sign up</button></form><div id="clerk-protect-check"></div><a class="switch" href="#">or log in</a>';
+const GITHUB_URL = 'https://github.com/login/oauth/authorize?state=s';
+const on = { userSettings: { social: { oauth_github: { enabled: true } } } };
+const config = { issuer: 'https://clerk.example.test', client: 'desktop', home: 'https://app.yoke.is/' };
+const refuse = (code: string) => Promise.reject({ errors: [{ code }] });
+const text = (selector: string) => document.querySelector(selector)!.textContent;
+const press = (selector: string) => document.querySelector<HTMLElement>(selector)!.click();
+const submit = () => document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+let assign: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+  document.body.innerHTML = PAGE;
+  sessionStorage.clear();
+  assign = vi.spyOn(location, 'assign').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe('Continue with GitHub', () => {
+  const user = { firstName: 'Ada', getOrganizationMemberships: async () => ({ data: [{ organization: { id: 'org_a' } }] }) };
+  const clerkWith = (over: Record<string, unknown> = {}) => ({
+    __internal_environment: on, buildUrlWithAuth: (u: string) => u, setActive: vi.fn(), redirectWithAuth: vi.fn(),
+    client: { signIn: { create: vi.fn().mockResolvedValue({ firstFactorVerification: { externalVerificationRedirectURL: new URL(GITHUB_URL) } }) }, signUp: { create: vi.fn() } },
+    ...over,
+  }) as any;
+
+  it('shows only when Clerk has GitHub on', () => {
+    for (const env of [undefined, {}, { userSettings: { social: { oauth_github: { enabled: false } } } }]) {
+      document.body.innerHTML = PAGE;
+      mountEmailPage(clerkWith({ __internal_environment: env }), config);
+      expect(document.querySelector('.github')).toBeNull();
+    }
+    mountEmailPage(clerkWith(), config);
+    expect(text('.github')).toBe('Continue with GitHub');
+  });
+
+  it('goes to GitHub by the address Clerk gives, and comes back to this page', async () => {
+    const clerk = clerkWith();
+    mountEmailPage(clerk, config);
+    press('.github');
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(GITHUB_URL));
+    const here = location.origin + location.pathname + location.search;
+    expect(clerk.client.signIn.create).toHaveBeenCalledWith({ strategy: 'oauth_github', redirectUrl: here, actionCompleteRedirectUrl: here });
+    expect(backFromGithub()).toBe(true);
+  });
+
+  it('says so when GitHub cannot be opened, and leaves email usable', async () => {
+    const clerk = clerkWith();
+    clerk.client.signIn.create = () => refuse('action_blocked');
+    mountEmailPage(clerk, config);
+    press('.github');
+    await vi.waitFor(() => expect(text('[role="alert"]')).toBe('Could not open GitHub. Try again, or use your email.'));
+    expect(backFromGithub()).toBe(false);
+    expect(document.querySelector<HTMLButtonElement>('.github')!.disabled).toBe(false);
+  });
+
+  const comeBack = (over: Record<string, unknown>) => {
+    sessionStorage.setItem('yoke-sign-in-github', String(Date.now()));
+    const clerk = clerkWith(over);
+    mountEmailPage(clerk, config);
+    return clerk;
+  };
+
+  it('goes straight on when the session has begun, without another press', async () => {
+    const clerk = comeBack({ user });
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledWith('https://app.yoke.is/'));
+    expect(backFromGithub()).toBe(false);
+  });
+
+  it('makes an account for someone with none, then goes on', async () => {
+    const create = vi.fn().mockResolvedValue({ status: 'complete', createdSessionId: 'sess_new' });
+    const clerk = comeBack({ client: { signIn: { firstFactorVerification: { status: 'transferable' } }, signUp: { create } } });
+    clerk.setActive.mockImplementation(async () => { clerk.user = user; });
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalled());
+    expect(create).toHaveBeenCalledWith({ transfer: true });
+    expect(clerk.setActive).toHaveBeenCalledWith({ session: 'sess_new' });
+  });
+
+  it('makes no account and goes nowhere when GitHub was refused', async () => {
+    const create = vi.fn();
+    const clerk = comeBack({ client: { signIn: { status: 'needs_identifier', firstFactorVerification: { status: 'unverified', error: { code: 'oauth_access_denied' } } }, signUp: { create } } });
+    await vi.waitFor(() => expect(text('[role="alert"]')).toBe('Could not sign in with GitHub. Try again, or use your email.'));
+    expect(create).not.toHaveBeenCalled(); expect(clerk.setActive).not.toHaveBeenCalled(); expect(clerk.redirectWithAuth).not.toHaveBeenCalled();
+    expect(text('h1')).toBe('Sign up or log in');
+  });
+
+  it('ignores what an old attempt left when the person did not just come back', () => {
+    sessionStorage.setItem('yoke-sign-in-github', String(Date.now() - 11 * 60_000));
+    const create = vi.fn();
+    mountEmailPage(clerkWith({ client: { signIn: { firstFactorVerification: { status: 'transferable' } }, signUp: { create } } }), config);
+    expect(create).not.toHaveBeenCalled();
+  });
+});
+
+describe('Connect GitHub', () => {
+  const page = { home: 'https://yoke.is/sign-in/connect-github', back: 'https://yoke.is/admin' };
+  const clerkWith = (externalAccounts: unknown[] = []) => ({
+    __internal_environment: on, buildUrlWithAuth: (u: string) => u,
+    user: { primaryEmailAddress: { emailAddress: 'ada@example.test' }, externalAccounts, reload: vi.fn(), createExternalAccount: vi.fn().mockResolvedValue({ verification: { externalVerificationRedirectURL: new URL(GITHUB_URL) } }) },
+    session: {
+      startVerification: vi.fn().mockResolvedValue({ supportedFirstFactors: [{ strategy: 'email_code', emailAddressId: 'idn_1', safeIdentifier: 'a**@example.test' }] }),
+      prepareFirstFactorVerification: vi.fn(), attemptFirstFactorVerification: vi.fn().mockResolvedValue({ status: 'complete' }),
+    },
+  }) as any;
+  const linked = (status = 'verified') => ({ provider: 'github', username: 'ada', verification: { status }, destroy: vi.fn() });
+
+  it('starts a link at GitHub for the account signed in here, and comes back to this page', async () => {
+    const clerk = clerkWith();
+    mountConnectGithub(clerk, page);
+    expect(text('[role="alert"]')).toBe('Connect your GitHub account to ada@example.test.');
+    submit();
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(GITHUB_URL));
+    expect(clerk.user.createExternalAccount).toHaveBeenCalledWith({ strategy: 'oauth_github', redirectUrl: page.home });
+    expect(clerk.session.startVerification).not.toHaveBeenCalled();
+  });
+
+  it('asks for a code when Clerk wants to know it is still them, and links only once it is right', async () => {
+    const clerk = clerkWith();
+    clerk.user.createExternalAccount.mockImplementationOnce(() => refuse('session_reverification_required'));
+    clerk.session.attemptFirstFactorVerification.mockResolvedValueOnce({ status: 'needs_first_factor' });
+    mountConnectGithub(clerk, page);
+    submit();
+    await vi.waitFor(() => expect(text('h1')).toBe('Check your email'));
+    expect(clerk.session.prepareFirstFactorVerification).toHaveBeenCalledWith({ strategy: 'email_code', emailAddressId: 'idn_1' });
+    document.querySelector('input')!.value = '111111'; submit();
+    await vi.waitFor(() => expect(text('[role="alert"]')).toBe('That didn\u2019t work. Check the code and try again.'));
+    expect(clerk.user.createExternalAccount).toHaveBeenCalledTimes(1);
+    document.querySelector('input')!.value = '424242'; submit();
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(GITHUB_URL));
+    expect(clerk.session.attemptFirstFactorVerification).toHaveBeenLastCalledWith({ strategy: 'email_code', code: '424242' });
+  });
+
+  it('counts only a verified link as connected, and says why coming back without one failed', () => {
+    mountConnectGithub(clerkWith([linked('unverified')]), page);
+    expect(text('h1')).toBe('Connect GitHub');
+    sessionStorage.setItem('yoke-connect-github', String(Date.now()));
+    mountConnectGithub(clerkWith([linked('failed')]), page);
+    expect(text('[role="alert"]')).toContain('GitHub wasn\u2019t connected.');
+    mountConnectGithub(clerkWith([linked('failed')]), page);
+    expect(text('[role="alert"]')).toBe('Connect your GitHub account to ada@example.test.');
+  });
+
+  it('names the connected account, offers the way back only when asked for it, and disconnects', async () => {
+    const account = linked(), clerk = clerkWith([account]);
+    mountConnectGithub(clerk, { ...page, back: null });
+    expect(document.querySelector('form button')).toBeNull();
+    mountConnectGithub(clerk, page);
+    expect(text('[role="alert"]')).toBe('@ada is connected to ada@example.test.');
+    submit();
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('https://yoke.is/admin'));
+    clerk.user.reload.mockImplementation(async () => { clerk.user.externalAccounts = []; });
+    press('.switch');
+    await vi.waitFor(() => expect(text('h1')).toBe('Connect GitHub'));
+    expect(account.destroy).toHaveBeenCalledTimes(1);
+  });
+});
