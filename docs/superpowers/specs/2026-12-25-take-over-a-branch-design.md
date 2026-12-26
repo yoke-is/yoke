@@ -1,6 +1,6 @@
 # Take over an agent's branch, and hand it back
 
-Status: proposed, for review before any code.
+Status: design reviewed, choices decided (section 10). No code yet.
 
 An agent is most of the way through a task, and a person would rather finish a part by hand than describe it. Today they find the folder themselves, hope the agent has stopped, and tell it afterwards what changed. This design makes that two presses: **Take over**, which stops the agent and opens a private copy of its work in the person's editor, and **Hand back**, which gives the agent exactly what they changed. The two never work in one folder.
 
@@ -204,10 +204,12 @@ Left for later, each with its own design: an invited person taking over on their
 
 **When to stop.** After slice 1, count for two weeks how often a copy is opened from Yoke. Under five times: don't build 3 and 4.
 
-## 10. Proposed defaults, awaiting DROdio
+## 10. Decided
 
-None of these is approved yet.
+Decided by the lead on 2026-12-26, under the standing rule that product choices like these are the lead's. DROdio wasn't asked.
 
-1. **Who may take over?** Proposed: the Owner alone at first. Or: invited Admins too, once section 9's later design exists.
-2. **What happens to uncommitted edits at Hand back?** Proposed: they stay uncommitted, and the agent is told which files. Or: Yoke commits them on the branch in the person's name first, which keeps whose work it was clearer, but makes a commit they didn't write a message for.
-3. **When the task's PR is already in the merge queue?** Proposed: ask, as in section 4. Or: always take it out, which loses its place even when the person only wanted to look.
+1. **Who may take over?** The Owner alone, at first. Not chosen: invited Admins too, once section 9's later design exists.
+2. **What happens to uncommitted edits at Hand back?** They stay uncommitted, and the agent is told which files they are. Not chosen: Yoke commits them on the branch in the person's name first, which keeps whose work it was clearer, but makes a commit they didn't write a message for.
+3. **When the task's PR is already in the merge queue?** Yoke asks before taking it out, as in section 4. Not chosen: always take it out, which loses its place even when the person only wanted to look.
+
+Two limits stand with these: the person works in a copy, so some built output may need building again, and an agent at full autonomy could still find that copy and write to it (both in section 3).
