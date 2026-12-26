@@ -53,7 +53,8 @@ try {
     await page.waitForTimeout(400);
     await shot('4-project-unavailable');
     await gone.getByRole('button', { name: 'Mark handled' }).click();
-    await gone.getByRole('button', { name: 'Undo' }).click();
+    await gone.waitFor({ state: 'detached' });
+    await page.locator('.inbox-handled-note').getByRole('button', { name: /^Undo/ }).click();
     await gone.getByRole('button', { name: 'View source' }).waitFor();
     assert.deepEqual(errors, []);
     await page.close();

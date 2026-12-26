@@ -3,9 +3,9 @@
  *  request and holds Approve; nothing is approved from the list. */
 import { TriangleAlert } from "lucide";
 import { call, inboxShown, render, state } from "../app";
-import { unblockPlan, type Comment } from "../boardLogic";
+import { UNBLOCK, unblockPlan, type Comment } from "../boardLogic";
 import { notedBeads } from "../chat";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { firstLine } from "../attention";
 import { mergePrs, taskCard } from "../inboxCardLogic";
 import type { Priority } from "../inboxPriority";
@@ -16,6 +16,7 @@ import type { TaskNews } from "../taskNews";
 import { priorityIcon } from "./chiclet";
 import { icon } from "./icons";
 import { prPill } from "./prPill";
+import { offerUndo, type Handled } from "./inboxHandled";
 
 export const MERGE_APPROVALS = "Merge approvals";
 
@@ -87,6 +88,14 @@ export function rereadMergeAsks(project: string) {
   if (read) read.at = -Infinity;
 }
 
+/** The words of a task's latest Unblock note, empty when it has none, as the backend keeps them with
+ *  a checklist item (`ask_in` in src-tauri/src/hands.rs). Undefined until its comments are read. */
+export function askOf(project: string, id: string): string | undefined {
+  const comments = reads.get(project)?.comments.get(id);
+  const note = comments && [...comments].reverse().find((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n")));
+  return comments && (note?.text ?? "").replace(/\s+/g, " ").trim();
+}
+
 /** The waiting tasks whose Unblock note asks for approval to merge a pull request it names, each
  *  once. A task whose comments aren't read yet isn't among them. */
 export function mergeAsks(waiting: readonly Waiting[]): MergeAsk[] {
@@ -136,13 +145,16 @@ function fullRepo(project: string, pr: { repo: string | null; number: number }, 
 
 const named = (ask: { project: string; prs: MergeAsk["prs"] }, now: number) => ask.prs.map((pr) => ({ repo: fullRepo(ask.project, pr, now) ?? pr.repo, number: pr.number }));
 
-/** Keep what each project is asking, for when that project is gone. One whose comments haven't
- *  been read keeps what it had. */
-export function rememberMergeAsks(asks: readonly MergeAsk[], waiting: readonly Waiting[], now = Date.now()) {
+/** Keep what each project is asking, and when the person handled it (`handledAt`), for when that
+ *  project is gone. One whose comments haven't been read keeps what it had. */
+export function rememberMergeAsks(asks: readonly MergeAsk[], waiting: readonly Waiting[], handledAt: (project: string, id: string) => number | undefined, now = Date.now()) {
   for (const project of new Set(waiting.map((w) => w.project))) {
     const read = reads.get(project);
     if (!read || !waiting.every((w) => w.project !== project || read.comments.has(w.id))) continue;
-    keepAsks(project, asks.filter((a) => a.project === project).map((a) => ({ project, id: a.id, title: a.title, prs: named(a, now) })));
+    keepAsks(project, asks.filter((a) => a.project === project).map((a) => {
+      const handled = handledAt(project, a.id);
+      return { project, id: a.id, title: a.title, prs: named(a, now), ...(handled === undefined ? {} : { handled }) };
+    }));
   }
   // Nothing waits in a project whose tasks are read: it asks for nothing now.
   for (const p of state.projects) if (!waiting.some((w) => w.project === p.id) && notedBeads(p.id).length) keepAsks(p.id, []);
@@ -154,7 +166,19 @@ export function orphanMergeAsks(now = Date.now()): KeptAsk[] {
 }
 
 /** Those still waiting for the person to look at them. */
-export const orphanCount = () => orphanMergeAsks().filter((a) => a.handled === undefined).length;
+export const waitingOrphans = (now = Date.now()) => orphanMergeAsks(now).filter((a) => a.handled === undefined);
+
+const orphanKey = (a: KeptAsk) => `orphan ${a.project} ${a.id}`;
+
+function setOrphan(ask: KeptAsk, handled: boolean) {
+  setAskHandled(ask, handled, Date.now());
+  if (handled) offerUndo(orphanKey(ask));
+  render();
+}
+
+/** Those the person marked handled, for the Inbox's Handled list. */
+export const handledOrphans = (now = Date.now()): Handled[] =>
+  orphanMergeAsks(now).filter((a) => a.handled !== undefined).map((a) => ({ key: orphanKey(a), title: firstLine(a.title, 200), where: "Project unavailable", at: a.handled, putBack: () => setOrphan(a, false) }));
 
 const SHOWN_PRS = 3;
 
@@ -178,22 +202,17 @@ function askItem(ask: MergeAsk, p: Priority, now: number, review: () => void, ha
 }
 
 function orphanItem(ask: KeptAsk): HTMLElement {
-  const done = ask.handled !== undefined;
-  const set = (handled: boolean) => {
-    setAskHandled(ask, handled, Date.now());
-    render();
-  };
   // Only an owner/name is an address; a bare number belonged to the project that is gone.
   const at = ask.prs.find((pr) => isAddress(pr.repo));
   const source = at ? button("View source", () => void call("open_url", { url: `https://github.com/${at.repo}/pull/${at.number}` }).catch((e) => console.error("open PR", e)), "merge-source") : null;
   source?.setAttribute("title", "Open the pull request on GitHub");
   const numbers = ask.prs.map((pr) => `${isAddress(pr.repo) ? `${pr.repo} ` : "PR "}#${pr.number}`).join(", ");
-  return h("li", { class: done ? "merge-ask unavailable handled" : "merge-ask unavailable" },
+  return h("li", { class: "merge-ask unavailable" },
     h("div", { class: "merge-ask-about" },
       h("div", { class: "merge-ask-where" }, icon(TriangleAlert, 14), h("strong", {}, "Project unavailable"), h("span", {}, numbers)),
       h("strong", { class: "merge-ask-title" }, firstLine(ask.title, 200)),
       h("p", { class: "merge-ask-why" }, at ? "This request's project isn't in Yoke any more. Check its source before approving anything." : "This request's project isn't in Yoke any more, and its repository isn't known.")),
-    h("div", { class: "merge-ask-actions" }, done ? null : source, button(done ? "Undo" : "Mark handled", () => set(!done), "link")));
+    h("div", { class: "merge-ask-actions" }, source, focusKeyed(button("Mark handled", () => setOrphan(ask, true), "link"), `inbox-handle ${orphanKey(ask)}`)));
 }
 
 /** The section, or null with nothing in it. `handled` gives an ask its Mark handled when a
@@ -206,7 +225,7 @@ export function mergeSection(
   handled: (ask: MergeAsk) => (() => void) | null,
 ): HTMLElement | null {
   if (!asks.length && !orphans.length) return null;
-  const n = asks.length + orphans.filter((a) => a.handled === undefined).length;
+  const n = asks.length + orphans.length;
   return h("section", { class: "inbox-section merge-approvals", "aria-label": MERGE_APPROVALS },
     h("h2", {}, MERGE_APPROVALS, n ? h("span", { class: "inbox-count" }, String(n)) : null),
     h("ul", { class: "merge-asks" },

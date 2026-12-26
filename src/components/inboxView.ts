@@ -19,8 +19,9 @@ import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
-import { handledTaskIds, handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
-import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
+import { handledHands, handsCount, handsSection, handsTaskIds, markTaskHandled, taskHandledAt } from "./hands";
+import { endHandledNote, handledNote, handledSection } from "./inboxHandled";
+import { handledOrphans, mergeAsks, mergeSection, readMergeAsks, rememberMergeAsks, rereadMergeAsks, waitingOrphans, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { blockedFor } from "../blockedFor";
 import { needsYouTasks } from "./needsYouTasks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
@@ -237,7 +238,7 @@ const nameKnown = () => !!myName;
 /** What the sidebar's Inbox row counts: every item the Inbox lists with no filter, each once. The
  *  Inbox's own line (`sumLine`) says how its sections add up to this. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + ownAgentAsks().length + orphanCount() + projectsNeedingYou().length;
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + ownAgentAsks().length + waitingOrphans().length + projectsNeedingYou().length;
 }
 
 /** Go to a section from its count: open it when it is closed, and bring its heading into view. */
@@ -267,17 +268,14 @@ function sumLine(sections: readonly HTMLElement[]): HTMLElement | null {
     }));
 }
 
-/** The blocked news the Inbox lists: not a task an unhandled Hands item already stands for. */
+/** The blocked news the Inbox lists: not a task a checklist item stands for, handled or not. */
 const newsToList = () => taskNews().filter((n) => !handsTaskIds(n.project).has(n.id));
 
 /** Every task that may ask for a merge, blocked news first: those Only you can do also stands for are
- *  among them, since a merge approval is listed under Merge approvals alone. One marked handled there
- *  has been dealt with, so it isn't. */
+ *  among them, since a merge approval is listed under Merge approvals alone. */
 function waitingTasks(): Waiting[] {
   const news = taskNews().map((n) => ({ project: n.project, id: n.id, news: n }));
-  const all: Waiting[] = [...news, ...ownProjects().filter((p) => !isRemoteAgent(p)).flatMap((p) => needsYouTasks(p.id).map((id) => ({ project: p.id, id })))];
-  const handled = new Map([...new Set(all.map((w) => w.project))].map((p) => [p, handledTaskIds(p)]));
-  return all.filter((w) => !handled.get(w.project)?.has(w.id));
+  return [...news, ...ownProjects().filter((p) => !isRemoteAgent(p)).flatMap((p) => needsYouTasks(p.id).map((id) => ({ project: p.id, id })))];
 }
 
 /** Open a merge approval's card. Approving it there settles its news, and its task is read again. */
@@ -360,7 +358,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
  *  Hands items and tasks that need you stay out: seeing them doesn't settle them and Mark all
  *  read leaves them, so they would keep the pill red for good. */
 export function inboxUnreadCount(): number {
-  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + supportMessages().length + requests().length + ownAgentAsks().length;
+  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + requests().length + ownAgentAsks().length;
 }
 
 /** The projects with something that needs the person and no row of its own here, and what it is. A
@@ -550,7 +548,10 @@ export function noteInboxSeen() {
     query = "";
     if (field) field.value = "";
   }
-  if (!inInbox) visit = null;
+  if (!inInbox) {
+    visit = null;
+    endHandledNote();
+  }
   if (state.role === "guest" || state.mode.kind !== "view" || !state.selected) return;
   // Seen means looked at, as attention counts it: the window visible and in front.
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;
@@ -777,7 +778,7 @@ export function inboxView(): HTMLElement {
   const now = Date.now();
   const f = filterNow();
   const inbox = currentInbox(now);
-  const news = taskNews();
+  const news = newsToList();
   const dms = directMessages();
   // All of them count and are marked read; a filter for one project only leaves them unlisted.
   const support = supportMessages();
@@ -787,8 +788,9 @@ export function inboxView(): HTMLElement {
   const markRead = button(isFiltered(f) ? "Mark all read, hidden ones too" : "Mark all read", () => {
     markSeen(savedThreads());
     for (const i of inbox.mentions) if (i.mention) markOpened(browserStore(), i.project, i.mention);
-    // Done news isn't listed, but it is this Mac's news too: it goes with the rest.
-    seenTaskNews(newsHere());
+    // Done news isn't listed, but it is this Mac's news too: it goes with the rest. A blocked task
+    // a checklist item stands for, handled or not, isn't listed as news, so its news stays.
+    seenTaskNews([...newsHere().filter((n) => n.to === "done"), ...news]);
     for (const d of dms) void call("dm_read", { id: d.project, with: d.with, at: d.at }).then(() => refreshDms(), () => {});
     for (const m of support) markSupportRead(m.conversation);
     render();
@@ -802,10 +804,12 @@ export function inboxView(): HTMLElement {
   }
   const waiting = waitingTasks();
   readMergeAsks(waiting, now);
-  const asks = mergeAsks(waiting);
-  rememberMergeAsks(asks, waiting, now);
+  const asked = mergeAsks(waiting);
+  rememberMergeAsks(asked, waiting, taskHandledAt, now);
+  const asks = asked.filter((a) => taskHandledAt(a.project, a.id) === undefined);
   const merging = new Set(asks.map((a) => `${a.project} ${a.id}`));
-  const orphans = orphanMergeAsks(now);
+  const orphans = waitingOrphans(now);
+  const handled = [...handledHands(), ...handledOrphans(now)];
   const isMerge = (t: { project: string; id: string }) => merging.has(`${t.project} ${t.id}`);
   const needing = tasksNeedingYou();
   // One list: a section shows only while something is in it.
@@ -835,9 +839,11 @@ export function inboxView(): HTMLElement {
     { class: "form-view inbox" },
     h("div", { class: "inbox-head" }, searchField(), markRead),
     filterBar(f),
+    handledNote(handled),
     searching ? null : sumLine(sections),
     note,
     ...(sections.length ? sections : [empty]),
+    handledSection(handled),
     // Mentions are found by the host's name, which can't be read yet.
     nameKnown() ? null : h("p", { class: "muted inbox-note" }, "Mentions of you show once Yoke knows your name."),
   );

@@ -107,6 +107,8 @@ it("the badge is the sum of the sections' counts, each count is its rows, and an
     "Direct messages": [1, 1],
     Mentions: [1, 1],
     "New in your threads": [1, 1],
+    // What is handled is listed apart, and waits on no one.
+    Handled: [1, 0],
   });
   expect(view.inboxBadge()).toBe(12);
 });
@@ -119,8 +121,8 @@ it("a merge marked handled leaves Merge approvals as it leaves the badge", async
   expect(view.inboxBadge()).toBe(2);
   world.hands = [hand("a", "task/p/t-merge", true)];
   view = await read();
-  // Only you can do keeps it, for its Undo, and doesn't count it.
-  expect(counts(view.inboxView())).toEqual({ "Only you can do": [0, 0], "Tasks that need you": [1, 1] });
+  // Handled keeps it, for its Put back, and the badge doesn't count it.
+  expect(counts(view.inboxView())).toEqual({ "Tasks that need you": [1, 1], Handled: [1, 0] });
   expect(view.inboxBadge()).toBe(1);
 });
 

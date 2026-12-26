@@ -3644,7 +3644,7 @@ mockIPC(async (cmd, args) => {
     case "hands_set_done": {
       const next = hands();
       const item = next.items.find(i => i.id === a.id);
-      if (item) item.done = Boolean(a.done);
+      if (item) Object.assign(item, { done: Boolean(a.done), handled_at: a.done ? Date.now() : undefined });
       localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
       return next;
     }
