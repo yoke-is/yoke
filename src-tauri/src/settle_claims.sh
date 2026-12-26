@@ -25,8 +25,9 @@ cd "$b/embeddeddolt/$(jq -r '.dolt_database // empty' "$b/metadata.json" 2>/dev/
 value() { dolt sql -r csv -q "$1" 2>/dev/null | sed -n 2p; }
 # Rows another process hasn't committed yet would go into this commit.
 [ "$(value 'SELECT COUNT(*) FROM dolt_status')" = 0 ] || exit 1
-tables=$(dolt sql -r csv -q "SELECT \`table\` FROM dolt_preview_merge_conflicts_summary('main', 'origin/main')" 2>/dev/null) || exit 1
-case $tables in
+tables() { dolt sql -r csv -q "SELECT \`table\` FROM dolt_preview_merge_conflicts_summary('main', 'origin/main')" 2>/dev/null; }
+in=$(tables) || exit 1
+case $in in
   table) exit 0 ;; # Another agent here settled it since that pull.
   "table
 issues") ;;
@@ -67,10 +68,16 @@ COMMIT;"
 n=1
 until out=$(dolt sql -r csv -q "$sql" 2>&1); do
   # Another process has the tracker for a moment; anything else won't change.
-  case $out in *'is read only'* | *'is locked'*) [ $n -lt 5 ] || exit 1 ;; *) exit 1 ;; esac
+  case $out in *'is read only'* | *'is locked'*) [ $n -lt 5 ] || exit 1 ;; *) [ "$(tables)" = table ] && exit 0 || exit 1 ;; esac
   n=$((n + 1)); sleep 2
 done
-cd "$OLDPWD" || exit 0
+cd "$OLDPWD" || exit 1
+# bd ready goes by a flag that bd's own pull works out again after a merge, and this merge wasn't its.
+flags='' n=1
+until bd recompute-blocked >/dev/null 2>&1 </dev/null; do
+  [ $n -lt 5 ] || { echo "Settled the claims, but bd recompute-blocked failed: run it, or bd ready may show a blocked task as free." >&2; flags=stale; break; }
+  n=$((n + 1)); sleep 2
+done
 printf '%s\n' "$out" | tr -d '"' | grep '^settled|' | while IFS='|' read -r _ id lost holder _; do
   # Two agents of one name: nobody can be told apart to stop.
   [ "$holder" != "$lost" ] || continue
@@ -82,4 +89,4 @@ printf '%s\n' "$out" | tr -d '"' | grep '^settled|' | while IFS='|' read -r _ id
     n=$((n + 1)); sleep 2
   done
 done
-exit 0
+[ -z "$flags" ]

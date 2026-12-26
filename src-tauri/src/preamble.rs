@@ -2391,6 +2391,13 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         );
         let log = tempfile::NamedTempFile::new().unwrap();
         let tops = tempfile::NamedTempFile::new().unwrap();
+        let beside = home.path().join(".yoke/keep-busy");
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::write(
+            beside.join("settle-claims.sh"),
+            "echo \"settling as $1\" >&2; exit 1\n",
+        )
+        .unwrap();
         std::fs::write(tops.path(), "0").unwrap();
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
@@ -2575,6 +2582,17 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             out.ends_with("bd --actor nova update x-1 --assignee  --status open\n"),
             "{out}"
         );
+    }
+
+    /// Settling helps only a pull that stopped on a conflict; for any other it would cost more pulls.
+    #[test]
+    fn only_a_conflict_is_settled() {
+        let (code, out) = pull(READY, "", "dolt", false, false);
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(out.matches("settling as nova").count(), 1, "{out}");
+        let (code, out) = pull(READY, "", "hint", false, false);
+        assert_eq!(code, 2, "{out}");
+        assert!(!out.contains("settling"), "{out}");
     }
 
     /// Nothing shows this agent still has the task, so nobody is told to work it.
@@ -2995,6 +3013,24 @@ cd ../b && bd dolt pull --remote origin >/dev/null 2>&1";
             let said = macs.sh("b", "bd comments $ID");
             assert!(said.contains("mine") && said.contains(told), "{said}");
         }
+    }
+
+    /// A dependency and the state of the task it waits for can come from different Macs, so bd works
+    /// out what is blocked after a merge. The command must choose its task from that.
+    #[test]
+    fn a_task_blocked_by_what_the_settled_copies_say_together_is_not_taken() {
+        let mine = "X=$(bd create --title Other --type task --priority 4 --json | jq -r .id) && echo $X > ../x && \
+bd close $X >/dev/null && bd dolt push --remote origin >/dev/null 2>&1 && (cd ../b && bd dolt pull --remote origin >/dev/null 2>&1) && \
+bd reopen $X >/dev/null && bd --actor fern update $ID --claim >/dev/null";
+        let theirs = "bd dep add $SPARE $(cat ../x) >/dev/null && bd --actor wren update $ID --claim >/dev/null";
+        let Some(macs) = Macs::new(&[("a", mine), ("b", theirs)]) else {
+            return;
+        };
+        let (code, out) = macs.take_next_with(OLD_ENOUGH, "");
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("fern was first and keeps it"), "{out}");
+        assert!(out.contains(": Other (claimed from"), "{out}");
+        assert_eq!(macs.tasks(), ["fern/in_progress", "/open"], "{out}");
     }
 
     /// Another agent here may still be sending its claim, and the other Mac's agent, whose claim did
