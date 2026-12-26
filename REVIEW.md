@@ -107,9 +107,10 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
    it scrolls. The exceptions, which the host asked for, are in `AGENTS.md` ("Honesty in
    the UI"): how Needs you and Only you can do collapse, and what stays shown; and folding
-   the agents panel away, and what its Open button keeps showing; and a message Yoke couldn't
-   confirm reached its agent, which says so only on hover; after 10 minutes with no answer
-   the chat says that.
+   the agents panel away, and what its Open button keeps showing; and a message
+   a person sent in the chat that Yoke couldn't confirm reached its agent, which says so
+   only on hover; after 10 minutes with no answer the chat says that. A post in an agent
+   thread, the host's own included, isn't covered: the chat still gets a post about it.
    The host also asked (msg-01MADQTHXVTZV6469905F58PJ6) that folding a Mac in the Agents
    panel hides every agent on it, its Concierge too; the Mac's row, or its folded person's,
    keeps the red count.
