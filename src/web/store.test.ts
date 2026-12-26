@@ -139,6 +139,20 @@ describe('what a refresh reads', () => {
     const left = await new Promise(resolve => { const r = here.db.transaction('browser').objectStore('browser').getAllKeys(); r.onsuccess = () => resolve(r.result); });
     expect(left).toEqual([]);
   });
+  it('a sign-out while a read is under way neither fails the read nor leaves anything held', async () => {
+    const { here, there } = await tabs();
+    await there.updateRoom('A', saved('two'), say('new'));
+    const { get } = IDBObjectStore.prototype;
+    let out: Promise<unknown> | undefined;
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (this: IDBObjectStore, key) {
+      if (this.name === 'rooms') out ??= here.signOut('A');
+      return get.call(this, key);
+    });
+    expect(await here.rooms('A')).toHaveLength(2);
+    spy.mockRestore();
+    expect(out).toBeDefined(); await out;
+    expect([...(here as unknown as { kept: Map<string, unknown> }).kept.keys()]).toEqual([]);
+  });
   it('gives each caller its own copy, so changing one changes nothing kept', async () => {
     const { here } = await tabs();
     const [mine] = await here.rooms('A');

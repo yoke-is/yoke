@@ -182,8 +182,8 @@ export class BrowserStore {
     });
   }
   async signOut(sub: string, forget = false, expected?: string, beforePurge?: () => void): Promise<boolean> {
-    this.kept.clear();
     return this.transaction(async (r, rooms, tx) => {
+      this.kept.clear();
       if (expected !== undefined && fingerprint(r, rooms) !== expected) return false;
       if (!r && !sub) { beforePurge?.(); return true; }
       if (!sub || !r || r.sub !== sub) return false;
