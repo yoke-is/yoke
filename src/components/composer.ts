@@ -589,7 +589,7 @@ const answering = (p: Project): ReplyReference | null => replyFor(p.id) ?? (plac
 /** Who `text` would reach from the box, as its "Goes to" line works it out. */
 function reaches(p: Project, text: string): string[] {
   const reply = answering(p);
-  return draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text);
+  return draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text, !!placeOf(p.id));
 }
 
 /** Everyone a draft is to: who it reaches, and those its "Goes to" line leaves out, the people it

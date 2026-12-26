@@ -222,7 +222,7 @@ export const withoutLineMarks = (text: string): string => text.replace(/^[ \t]*(
 
 /** `text` as a preview shows it, drawn as plain text: without its heading, quote, bold, italic, strikethrough and code marks. */
 export const previewWords = (text: string): string =>
-  withoutLineMarks(text).replace(/(?<![*\\])(\*{1,3})(?![\s*])([^*\n]*[^\s*])\1(?!\*)/g, "$2").replace(/(?<![~\\])~~(?![\s~])([^~\n]*[^\s~])~~(?!~)/g, "$1").replace(/(`+)([^`\n]+)\1/g, "$2");
+  withoutLineMarks(text).replace(/(?<![*\\])(\*{1,3})(?![\s*])([^*\n]*[^\s*])\1(?!\*)/g, "$2").replace(/(?<![~\\])~~(?![\s~])((?:[^~\n]|~(?!~))*[^\s~])~~(?!~)/g, "$1").replace(/(`+)([^`\n]+)\1/g, "$2");
 
 export const closesCodeFence = (line: string, marker: string) => trimSpace(line).startsWith(marker);
 
