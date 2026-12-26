@@ -458,6 +458,11 @@ impl Written {
         self
     }
 
+    /// Whether a time any channel was private is over.
+    pub fn any_over(&self) -> bool {
+        self.0.values().any(|p| !p.ended.is_empty())
+    }
+
     /// The time channel `c` is private now, if it is.
     pub fn now<'a>(&'a self, c: &'a Channel) -> Option<Spell<'a>> {
         let (nth, people) = match (c.people.as_deref(), self.0.get(&c.id)) {
@@ -588,9 +593,23 @@ pub fn add(
     people: Option<Vec<String>>,
     by: &str,
 ) -> Result<(Channel, View)> {
+    add_as(dir, project, name, agents, people, by, None)
+}
+
+/// `add` for the room member `member`, who is in it from the start (the host when None). A name
+/// only a channel they can't read has is free to them, as a refusal would tell them it exists.
+pub(crate) fn add_as(
+    dir: &Path,
+    project: &str,
+    name: &str,
+    agents: Option<Vec<String>>,
+    people: Option<Vec<String>>,
+    by: &str,
+    member: Option<&str>,
+) -> Result<(Channel, View)> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
-    let channel = new_in(&saved, name, agents, people)?;
+    let channel = new_in(&saved, name, agents, people, member)?;
     saved.channels.push(channel.clone());
     save(dir, project, &saved)?;
     log_add(dir, project, &channel, by);
@@ -605,7 +624,7 @@ pub(crate) fn draft(
     agents: Option<Vec<String>>,
     people: Option<Vec<String>>,
 ) -> Result<Channel> {
-    new_in(&load(dir, project)?, name, agents, people)
+    new_in(&load(dir, project)?, name, agents, people, None)
 }
 
 fn new_in(
@@ -613,6 +632,7 @@ fn new_in(
     name: &str,
     agents: Option<Vec<String>>,
     people: Option<Vec<String>>,
+    member: Option<&str>,
 ) -> Result<Channel> {
     let agents = chosen_agents(agents)?;
     let people = chosen_people(people)?;
@@ -625,8 +645,9 @@ fn new_in(
             "A channel's name can be at most {MAX_NAME} characters."
         )));
     }
+    let sees = |c: &Channel| member.is_none_or(|m| c.open_to(m));
     let taken = |n: &str| n.to_lowercase() == name.to_lowercase();
-    if taken(GENERAL_NAME) || saved.channels.iter().any(|c| taken(&c.name)) {
+    if taken(GENERAL_NAME) || (saved.channels.iter()).any(|c| taken(&c.name) && sees(c)) {
         return Err(BridgeError::Invalid(format!(
             "There's already a channel named {name}."
         )));
@@ -641,8 +662,9 @@ fn new_in(
         name,
         at: crate::chat::now_ms(),
         agents,
-        // A new channel, once public, starts with only the host in it; the others join it.
-        joined: Some(Vec::new()),
+        // A new channel, once public, starts with only the host and whoever adds it in it; the
+        // others join it.
+        joined: Some(member.map(String::from).into_iter().collect()),
         people,
     })
 }

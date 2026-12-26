@@ -608,7 +608,9 @@ const GUEST_SAFE: &[&str] = &[
     "guest_canvas_cursor",
     "guest_canvas_send",
     "guest_canvas_take",
+    "guest_channel_add",
     "guest_channel_join",
+    "guest_channel_remove",
     "guest_hire",
     "guest_invite",
     "guest_link",
@@ -1759,6 +1761,36 @@ async fn guest_hire(
 ) -> R<crate::guest::Hired> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.hire(&id, name.trim(), &backend))).await
+}
+
+/// Add a channel to a joined project, done by the host's app for an Owner guest.
+/// `guest_channel_remove` is its undo.
+#[tauri::command]
+async fn guest_channel_add(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    name: String,
+    agents: Option<Vec<String>>,
+    people: Option<Vec<String>>,
+) -> R<channels::Channel> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(g.add_channel(&id, &name, agents, people))
+    })
+    .await
+}
+
+/// Undo of `guest_channel_add`, while nothing was sent in the channel.
+#[tauri::command]
+async fn guest_channel_remove(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    channel: String,
+) -> R<()> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.remove_channel(&id, &channel))).await
 }
 
 /// An invited person joins public channel `channel` of a joined project (`join`), or leaves it,
@@ -11141,6 +11173,8 @@ pub fn run() {
             guest_dismiss,
             guest_invite,
             guest_members,
+            guest_channel_add,
+            guest_channel_remove,
             guest_channel_join,
             guest_hire,
             guest_answer_agent_ask,

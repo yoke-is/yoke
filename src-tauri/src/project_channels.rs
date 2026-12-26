@@ -36,6 +36,13 @@ pub(crate) fn server_of(dir: &Path, project: &Project) -> Result<Option<Box<dyn 
     Ok(is.then_some(server))
 }
 
+/// Whether `project`'s channels are on this Mac alone, told without asking its server: false from
+/// the start of a move there, and while any of them may be there.
+pub(crate) fn only_here(dir: &Path, project: &Project) -> bool {
+    !crate::bd_mirror::kept_here(project)
+        && channels::any_there(dir, &project.id).is_ok_and(|there| !there)
+}
+
 fn stopped(dir: &Path) -> bool {
     dir.join(crate::stop::FILE).exists()
 }

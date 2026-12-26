@@ -570,6 +570,14 @@ describe("an invited person's Channels panel", () => {
     expect(panel.channelTurns("r", all).map((t) => t.id)).toEqual(["m1", "o2"]);
   });
 
+  it("tells a private channel from a public one of the same name when asking where words go", () => {
+    app.state.joined = [joined({ ...shared, channels: [general, { ...launch, name: "ours" }, ours] })];
+    const line = panel.whereLine("r", { channel: "c-gone", gone: true }, true, () => undefined);
+    const buttons = [...line.querySelectorAll<HTMLButtonElement>(".words-for-channel")];
+    expect(buttons.map((b) => [b.textContent, !!b.querySelector("svg"), b.getAttribute("aria-label")])).toEqual([["#General", false, null], ["#ours", false, null], ["#ours", true, "#ours, private"]]);
+    app.state.joined = [joined(shared)];
+  });
+
   it("keeps a steer in its channel until the host's app says where it is", () => {
     app.state.joined = [joined(shared)];
     panel.placeSent("r", "s1", launch.id);
@@ -704,6 +712,309 @@ describe("an invited person's Channels panel", () => {
       expect(panel.channelTurns("r", turns)).toEqual(turns);
     }
     app.state.joined = [];
+  });
+
+  describe("as an Admin who has been let in", () => {
+    const owner = (channels: unknown = shared) => ({ ...joined(channels), room: "o", access: "owner", admitted: true });
+    const drawGuest = (id = "o") => document.body.replaceChildren(panel.channelsPanel({ id } as never, turns, new Set(), [{ name: "app", label: "App" }]));
+    const plus = () => document.querySelector<HTMLButtonElement>(".channel-add");
+    const people = () => [...document.querySelectorAll(".channel-people-choice .channel-person")];
+    const kim = { id: "kim", name: "Kim", admitted: true };
+
+    it("offers + to an Admin alone, and not for a project on the server", () => {
+      for (const access of ["owner", "lead", "collaborator", "viewer"]) {
+        app.state.joined = [{ ...owner(), access }];
+        drawGuest();
+        expect(!!plus(), access).toBe(access === "owner");
+      }
+      app.state.joined = [{ ...owner(), admitted: false }];
+      drawGuest();
+      expect(plus()).toBeNull();
+      app.state.joined = [{ ...owner(), server: { people: [] } }];
+      drawGuest();
+      expect(plus()).toBeNull();
+    });
+
+    it("adds a private channel through the host's app, opens it and can undo it", async () => {
+      const was = app.call.getMockImplementation()!;
+      const made = { id: "c-plans", name: "plans", at: 9, people: ["sam", "kim"] };
+      // Another project they joined, where they go by another id.
+      const other = { ...joined(shared), room: "r2", member: "kim" };
+      let now: unknown = owner();
+      app.call.mockImplementation(async (cmd: string, a?: Record<string, unknown>) => {
+        if (cmd === "guest_members") return [{ id: "sam", name: "Sam", admitted: true }, kim, { id: "lee", name: "Lee", admitted: false }];
+        if (cmd === "guest_channel_add") {
+          now = owner({ ...shared, channels: [...shared.channels, made], names: { ...shared.names, kim: "Kim" } });
+          return made;
+        }
+        if (cmd === "guest_channel_remove") now = owner();
+        if (cmd === "guest_view") return a?.id === "o" ? now : null;
+        return was(cmd, a);
+      });
+      try {
+        app.state.joined = [other, now];
+        drawGuest();
+        app.call.mockClear();
+        plus()!.click();
+        drawGuest();
+        expect(document.querySelector(".channel-form")!.textContent).toContain("Reading who is in this project");
+        await flush();
+        drawGuest();
+        // The others let in: not Sam, who is always in it, nor someone still waiting.
+        document.querySelector<HTMLInputElement>(".channel-everyone")!.click();
+        drawGuest();
+        expect(people().length).toBe(1);
+        (people()[0] as HTMLInputElement).click();
+        const input = document.querySelector<HTMLInputElement>(".channel-input")!;
+        input.value = "plans";
+        input.dispatchEvent(new Event("input"));
+        document.querySelector("form.channel-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+        await flush();
+        expect(app.call).toHaveBeenCalledWith("guest_channel_add", { id: "o", name: "plans", people: ["kim"] });
+        drawGuest();
+        expect(panel.currentChannel("o")).toBe("c-plans");
+        expect(document.querySelector('[data-channel="c-plans"] .channel-name')!.textContent).toBe("plans");
+        document.querySelector<HTMLButtonElement>(".channel-undo")!.click();
+        await flush();
+        expect(app.call).toHaveBeenCalledWith("guest_channel_remove", { id: "o", channel: "c-plans" });
+        drawGuest();
+        expect(document.querySelector('[data-channel="c-plans"]')).toBeNull();
+        expect(panel.currentChannel("o")).toBe("general");
+        expect(app.state.joined).toEqual([other, now]);
+      } finally {
+        app.call.mockImplementation(was);
+      }
+    });
+
+    it("shows Leave beside Undo on a public channel just added, and Undo goes once a message is in it", async () => {
+      const was = app.call.getMockImplementation()!;
+      const made = { id: "c-open", name: "open", at: 9, joined: ["sam"] };
+      const now = (placed: Record<string, string>) => ({ ...owner({ ...shared, channels: [...shared.channels, made], placed: { ...shared.placed, ...placed } }), member: "sam" });
+      app.call.mockImplementation(async (cmd: string) => (cmd === "guest_channel_add" ? made : cmd === "guest_members" ? [kim] : cmd === "guest_view" ? now({}) : null));
+      const actions = () => [...document.querySelectorAll('li:has([data-channel="c-open"]) .channel-row-actions button')].map((b) => b.textContent);
+      try {
+        app.state.joined = [{ ...owner(), member: "sam" }];
+        drawGuest();
+        plus()!.click();
+        await flush();
+        drawGuest();
+        const input = document.querySelector<HTMLInputElement>(".channel-input")!;
+        input.value = "open";
+        input.dispatchEvent(new Event("input"));
+        document.querySelector("form.channel-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+        await flush();
+        drawGuest();
+        expect(actions()).toEqual(["Undo", "Leave"]);
+        expect(document.querySelector('li:has([data-channel="c-open"]) .channel-join')).toBeNull();
+        app.state.joined = [now({ s9: "c-open" })];
+        drawGuest();
+        expect(actions()).toEqual(["Leave"]);
+      } finally {
+        app.call.mockImplementation(was);
+      }
+    });
+
+    it("adds once however often Add is pressed, and leaves someone who went elsewhere where they are", async () => {
+      const was = app.call.getMockImplementation()!;
+      let answer: (c: unknown) => void = () => undefined;
+      let refuse: (e: unknown) => void = () => undefined;
+      app.call.mockImplementation(async (cmd: string) => {
+        if (cmd === "guest_channel_add") return new Promise((yes, no) => { answer = yes; refuse = no; });
+        if (cmd === "guest_members") return [kim];
+        if (cmd === "guest_view") return app.state.joined[0];
+        return null;
+      });
+      const open = async (name: string) => {
+        plus()!.click();
+        await flush();
+        drawGuest();
+        const input = document.querySelector<HTMLInputElement>(".channel-input")!;
+        input.value = name;
+        input.dispatchEvent(new Event("input"));
+      };
+      const submit = () => document.querySelector("form.channel-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+      const asks = () => app.call.mock.calls.filter(([cmd]) => cmd === "guest_channel_add").length;
+      try {
+        const made = { id: "c-press", name: "press", at: 9 };
+        app.state.joined = [owner({ ...shared, channels: [...shared.channels, made] })];
+        drawGuest();
+        app.call.mockClear();
+        await open("press");
+        submit();
+        drawGuest();
+        const add = document.querySelector<HTMLButtonElement>(".channel-form .btn.primary")!;
+        expect([add.textContent, add.disabled]).toEqual(["Adding…", true]);
+        submit();
+        expect(asks()).toBe(1);
+        // They go to another channel, close the form and start on another one before the answer.
+        panel.choose("o", launch.id);
+        drawGuest();
+        plus()!.click();
+        drawGuest();
+        await open("next");
+        answer(made);
+        await flush();
+        drawGuest();
+        expect(panel.currentChannel("o")).toBe(launch.id);
+        expect(document.querySelector<HTMLInputElement>(".channel-input")!.value).toBe("next");
+        // A refusal of one whose form was closed is still said, under the list.
+        submit();
+        drawGuest();
+        plus()!.click();
+        refuse({ message: "No." });
+        await flush();
+        drawGuest();
+        expect(document.querySelector(".channel-form")).toBeNull();
+        expect(document.querySelector(".channel-error")!.textContent).toBe("No.");
+      } finally {
+        app.call.mockImplementation(was);
+      }
+    });
+
+    it("takes one channel back once, and keeps the Undo of another added meanwhile", async () => {
+      const was = app.call.getMockImplementation()!;
+      let removed: () => void = () => undefined;
+      const [first, second] = [{ id: "c-first", name: "first", at: 9 }, { id: "c-second", name: "second", at: 10 }];
+      const made = [first, second];
+      let there: unknown[] = [];
+      app.call.mockImplementation(async (cmd: string) => {
+        if (cmd === "guest_channel_add") {
+          const c = made.shift()!;
+          there = [...there, c];
+          return c;
+        }
+        if (cmd === "guest_channel_remove") return new Promise<void>((done) => { removed = () => { there = there.filter((c) => c !== first); done(); }; });
+        if (cmd === "guest_members") return [kim];
+        if (cmd === "guest_view") return owner({ ...shared, channels: [...shared.channels, ...there] });
+        return null;
+      });
+      const add = async (name: string) => {
+        plus()!.click();
+        await flush();
+        drawGuest();
+        const input = document.querySelector<HTMLInputElement>(".channel-input")!;
+        input.value = name;
+        input.dispatchEvent(new Event("input"));
+        document.querySelector("form.channel-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+        await flush();
+        drawGuest();
+      };
+      const undo = () => document.querySelector<HTMLButtonElement>(".channel-undo")!;
+      try {
+        app.state.joined = [owner()];
+        drawGuest();
+        await add("first");
+        app.call.mockClear();
+        const pressed = undo();
+        pressed.click();
+        pressed.click();
+        drawGuest();
+        expect([undo().textContent, undo().disabled]).toEqual(["Removing…", true]);
+        expect(app.call.mock.calls.filter(([cmd]) => cmd === "guest_channel_remove").length).toBe(1);
+        await add("second");
+        removed();
+        await flush();
+        drawGuest();
+        expect(document.querySelector('[data-channel="c-first"]')).toBeNull();
+        expect(panel.currentChannel("o")).toBe("c-second");
+        expect(undo().textContent).toBe("Undo");
+      } finally {
+        app.call.mockImplementation(was);
+      }
+    });
+
+    it("takes someone who left off the form when the host's app refuses them", async () => {
+      const was = app.call.getMockImplementation()!;
+      let members: unknown[] | null = [kim, { id: "lee", name: "Lee", admitted: true }];
+      app.call.mockImplementation(async (cmd: string) => {
+        if (cmd === "guest_members") {
+          if (!members) throw { message: "no answer" };
+          return members;
+        }
+        if (cmd === "guest_channel_add") throw { message: "Someone chosen isn't in this project any more. Choose the people again." };
+        return null;
+      });
+      try {
+        app.state.joined = [owner()];
+        drawGuest();
+        plus()!.click();
+        await flush();
+        drawGuest();
+        document.querySelector<HTMLInputElement>(".channel-everyone")!.click();
+        drawGuest();
+        for (const box of people()) (box as HTMLInputElement).click();
+        const input = document.querySelector<HTMLInputElement>(".channel-input")!;
+        input.value = "plans";
+        input.dispatchEvent(new Event("input"));
+        // The list can't be read again: the choice stays as it is, never everyone.
+        const { length } = people();
+        members = null;
+        document.querySelector("form.channel-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+        await flush();
+        drawGuest();
+        expect(people().map((b) => (b as HTMLInputElement).checked)).toEqual(Array(length).fill(true));
+        members = [kim];
+        const submit = () => document.querySelector("form.channel-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+        submit();
+        await flush();
+        drawGuest();
+        expect(document.querySelector(".channel-error")!.textContent).toContain("Choose the people again");
+        expect(people().length).toBe(1);
+        submit();
+        await flush();
+        expect(app.call).toHaveBeenLastCalledWith("guest_members", expect.anything());
+        expect(app.call.mock.calls.filter(([cmd]) => cmd === "guest_channel_add").at(-1)![1]).toEqual({ id: "o", name: "plans", people: ["kim"] });
+        // Everyone they could choose has left: the form still says it is for them and the host alone.
+        members = [];
+        submit();
+        await flush();
+        drawGuest();
+        expect(document.querySelector<HTMLInputElement>(".channel-everyone")!.checked).toBe(false);
+        expect(document.querySelector(".channel-form")!.textContent).toContain("Only you, the owner and the people chosen");
+        plus()!.click();
+      } finally {
+        app.call.mockImplementation(was);
+      }
+    });
+
+    it("keeps the form and says why when the host's app refuses", async () => {
+      const was = app.call.getMockImplementation()!;
+      app.call.mockImplementation(async (cmd: string) => {
+        if (cmd === "guest_channel_add") throw { message: "There's already a channel named launch." };
+        if (cmd === "guest_members") throw { message: "no answer" };
+        return null;
+      });
+      try {
+        app.state.joined = [{ ...owner(), room: "n" }];
+        drawGuest("n");
+        plus()!.click();
+        await flush();
+        drawGuest("n");
+        expect(people()).toEqual([]);
+        expect(document.querySelector(".channel-form")!.textContent).toContain("can only be for everyone right now");
+        const input = document.querySelector<HTMLInputElement>(".channel-input")!;
+        input.value = "launch";
+        input.dispatchEvent(new Event("input"));
+        document.querySelector("form.channel-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+        await flush();
+        drawGuest("n");
+        expect(document.querySelector(".channel-error")!.textContent).toBe("There's already a channel named launch.");
+        expect(document.querySelector<HTMLInputElement>(".channel-input")!.value).toBe("launch");
+        plus()!.click();
+      } finally {
+        app.call.mockImplementation(was);
+      }
+    });
+  });
+
+  it("reads the host's channels again when the room changes, as an invited Admin may have added one", async () => {
+    panel.watchChannels();
+    draw();
+    await flush();
+    app.call.mockClear();
+    told({ payload: "p" });
+    await flush();
+    expect(app.call).toHaveBeenCalledWith("channels_list", { id: "p" });
   });
 
   it("says so while the channels haven't come, and only to someone let in who still can get them", () => {

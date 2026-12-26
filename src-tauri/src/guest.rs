@@ -939,6 +939,9 @@ const ACCOUNTABLE_UNDO_OLD_HOST: &str =
 const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
 const CANCEL_STOPPED: &str = "Everything is stopped. Resume to cancel it.";
 const JOBS_STOPPED: &str = "Everything is stopped. Resume to change the project's jobs.";
+const CHANNELS_STOPPED: &str = "Everything is stopped. Resume to change the project's channels.";
+/// A new channel the host's app didn't answer: it may have added it.
+const CHANNEL_UNANSWERED: &str = "The owner's Yoke didn't answer in time, so the channel may still have been added. Check Channels before adding it again.";
 
 /// What the guest says when the host's Yoke predates asking an agent by name and refuses one.
 pub const HOST_TOO_OLD_FOR_AGENTS: &str =
@@ -1299,6 +1302,9 @@ impl GuestRoom {
                 OwnerAsk::RevokeLink { .. } => "Only an Admin or Team lead can revoke a link.",
                 OwnerAsk::JoinChannel { .. } | OwnerAsk::LeaveChannel { .. } => {
                     "A Viewer can read every public channel, but can't join or leave one."
+                }
+                OwnerAsk::AddChannel { .. } | OwnerAsk::RemoveChannel { .. } => {
+                    "Only an Admin can add a channel."
                 }
                 OwnerAsk::Invite { .. }
                 | OwnerAsk::Admit { .. }
@@ -4433,6 +4439,59 @@ impl Guest {
                 let _ = self.with(room, |r| r.note_jobs(&view));
                 Ok(*view)
             }
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// A channel added by the host's app for this Owner, holding `agents` (every agent when None)
+    /// and for `people` by member id (everyone when None).
+    pub fn add_channel(
+        &self,
+        room: &str,
+        name: &str,
+        agents: Option<Vec<String>>,
+        people: Option<Vec<String>>,
+    ) -> Result<crate::channels::Channel, String> {
+        self.add_channel_within(room, name, agents, people, ASK_WAIT)
+    }
+
+    fn add_channel_within(
+        &self,
+        room: &str,
+        name: &str,
+        agents: Option<Vec<String>>,
+        people: Option<Vec<String>>,
+        wait: Duration,
+    ) -> Result<crate::channels::Channel, String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(CHANNELS_STOPPED.into());
+        }
+        let ask = OwnerAsk::AddChannel {
+            name: name.into(),
+            agents,
+            people,
+        };
+        let answer = self
+            .wait_for(room, ask, wait)
+            .map_err(|e| e.into_text(CHANNEL_UNANSWERED))?;
+        match answer {
+            Answer::ChannelAdded(channel) => Ok(*channel),
+            Answer::ChannelRefused(why) => Err(why),
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// Undo of `add_channel`, while nothing was sent in the channel.
+    pub fn remove_channel(&self, room: &str, channel: &str) -> Result<(), String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(CHANNELS_STOPPED.into());
+        }
+        let ask = OwnerAsk::RemoveChannel {
+            channel: channel.into(),
+        };
+        match self.ask_host(room, ask, ASK_WAIT)? {
+            Answer::ChannelRemoved(id) if id == channel => Ok(()),
+            Answer::ChannelRefused(why) => Err(why),
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -11065,6 +11124,68 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_channel_change_gives_the_window_the_hosts_answer_or_says_what_may_have_happened() {
+        use crate::room::RoomRole::Owner;
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        room.hello(true, None, Some(Owner));
+        room.j.relay = "http://127.0.0.1:9".into();
+        let g = Guest::new(d.path().join("guest"));
+        let id = room.j.room.clone();
+        g.connect(room);
+        // Answers the ask under way as the host's app would.
+        let answered = |answer: Result<Answer, String>, ask: &dyn Fn() -> Result<(), String>| {
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    wait_for("the change to be sent", 10, || {
+                        g.with(&id, |r| match r.asks.first_mut() {
+                            Some(a) => {
+                                a.answer = Some(answer.clone());
+                                true
+                            }
+                            None => false,
+                        })
+                        .unwrap()
+                    })
+                });
+                ask()
+            })
+        };
+        let made = crate::channels::Channel {
+            id: "c1".into(),
+            name: "Launch".into(),
+            at: 1,
+            agents: None,
+            people: None,
+            joined: Some(vec![]),
+        };
+        let add = || {
+            g.add_channel(&id, "Launch", None, None)
+                .map(|c| assert_eq!(c.id, "c1"))
+        };
+        let remove = || g.remove_channel(&id, "c1");
+        let added = Ok(Answer::ChannelAdded(Box::new(made)));
+        assert_eq!(answered(added, &add), Ok(()));
+        let why = "There's already a channel named Launch.".to_string();
+        let refused = Ok(Answer::ChannelRefused(why.clone()));
+        assert_eq!(answered(refused.clone(), &add), Err(why.clone()));
+        assert_eq!(answered(refused, &remove), Err(why));
+        let removed = |id: &str| Ok(Answer::ChannelRemoved(id.into()));
+        assert_eq!(answered(removed("c1"), &remove), Ok(()));
+        let other = Err(super::OTHER_ANSWER.to_string());
+        assert_eq!(answered(removed("c2"), &remove), other);
+        // Unanswered, it may have been added all the same.
+        assert_eq!(
+            g.add_channel_within(&id, "Launch", None, None, Duration::from_millis(150)),
+            Err(super::CHANNEL_UNANSWERED.to_string())
+        );
+        crate::stop::Halt::halt(&g);
+        let stopped = Err(super::CHANNELS_STOPPED.to_string());
+        assert_eq!(add(), stopped);
+        assert_eq!(remove(), stopped);
+    }
+
+    #[test]
     fn a_help_tickets_link_from_an_older_host_is_neither_shown_nor_saved() {
         let d = tempfile::tempdir().unwrap();
         let (_h, mut g) = pair(d.path());
@@ -13628,6 +13749,317 @@ pub(crate) mod tests {
     fn channel_names(g: &GuestRoom) -> Vec<String> {
         let shared = g.view(Instant::now()).channels.unwrap();
         (shared.view.channels.into_iter()).map(|c| c.name).collect()
+    }
+
+    /// The room's list with Sam as `sam`, and Bo and Cy as Collaborators, all let in.
+    fn sam_bo_and_cy(sam: crate::room::RoomRole) -> crate::room::tests::FakeMembers {
+        let member = |id: &str, name: &str, role| crate::room::Member {
+            id: id.into(),
+            name: name.into(),
+            role,
+            admitted: true,
+            ..Default::default()
+        };
+        let other = crate::room::RoomRole::Collaborator;
+        crate::room::tests::FakeMembers(vec![
+            member("m1", "Sam", sam),
+            member("m2", "Bo", other),
+            member("m3", "Cy", other),
+        ])
+    }
+
+    /// A host whose relay carries private channels, with those three let in.
+    fn channel_owner(d: &Path) -> (HostRoom, GuestRoom) {
+        use crate::room::RoomRole::Owner;
+        let (mut h, mut g) = pair(d);
+        let (sous, relay) = (FakeSous::default(), sam_bo_and_cy(Owner));
+        let hello = Frame {
+            channels: Some(true),
+            ..host_hello_as("host-me")
+        };
+        h.on_frame(hello, &sous, &relay);
+        h.refresh(&relay).unwrap();
+        for m in ["m1", "m2", "m3"] {
+            h.admit(m, &sous, &relay).1.unwrap();
+        }
+        g.hello(true, Some("host-me"), Some(Owner));
+        g.set_dm_relay(true);
+        (h, g)
+    }
+
+    /// Sam's ask at the host, whose list now says `role`: the host's word, and what it sent.
+    fn channel_ask(
+        h: &mut HostRoom,
+        g: &mut GuestRoom,
+        role: crate::room::RoomRole,
+        sous: &FakeSous,
+        ask: OwnerAsk,
+        seq: &mut u64,
+    ) -> (Result<Answer, String>, Vec<Frame>) {
+        let id = g.ask(ask).unwrap();
+        let sent = (g.outgoing(&HashSet::new()).into_iter())
+            .filter(|(i, _)| i.as_deref() == Some(id.as_str()))
+            .map(|(_, f)| f)
+            .collect();
+        let sent = relayed(sent, "m1", seq);
+        let out = h.on_frame(sent[0].clone(), sous, &sam_bo_and_cy(role));
+        for f in delivered_to(out.clone(), "m1", seq) {
+            g.on_frame(f, Instant::now());
+        }
+        (g.answer(&id).expect("answered at once"), out)
+    }
+
+    fn new_channel(name: &str, people: Option<&[&str]>) -> OwnerAsk {
+        OwnerAsk::AddChannel {
+            name: name.into(),
+            agents: None,
+            people: people.map(|p| p.iter().map(|p| p.to_string()).collect()),
+        }
+    }
+
+    /// The channels `member` is handed in `out`, by name, and how many private ones' keys.
+    fn handed(g: &GuestRoom, out: &[Frame], member: &str) -> Option<(Vec<String>, usize)> {
+        let f = out.iter().find(|f| f.to.as_deref() == Some(member))?;
+        let body = f.body.as_deref().unwrap();
+        let d = crate::dm::open(&g.key, Sender::Host, ROOM, "host-me", member, body).unwrap();
+        let crate::dm::Sealed::Channels { keys, shared, .. } = d else {
+            panic!("{d:?}")
+        };
+        let names = shared.unwrap().channels.into_iter().map(|c| c.name);
+        Some((names.collect(), keys.len()))
+    }
+
+    #[test]
+    fn an_owner_adds_a_channel_that_everyone_it_is_for_is_handed_at_once() {
+        use crate::room::RoomRole::Owner;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = channel_owner(d.path());
+        let (sous, mut seq) = (FakeSous::default(), 0);
+        let mut ask = |g: &mut GuestRoom, a| channel_ask(&mut h, g, Owner, &sous, a, &mut seq);
+
+        let (done, out) = ask(&mut g, new_channel("Launch", None));
+        let Ok(Answer::ChannelAdded(launch)) = done else {
+            panic!("{done:?}")
+        };
+        assert_eq!(launch.people, None);
+        assert_eq!(channel_names(&g), ["General", "Launch"], "with the answer");
+        let shown = g.view(Instant::now()).channels.unwrap().view.channels;
+        assert!(shown[1].joined_by("m1") && !shown[1].joined_by("m2"));
+        for m in ["m2", "m3"] {
+            assert_eq!(handed(&g, &out, m), Some((vec!["Launch".into()], 0)));
+        }
+
+        // A private one: whoever adds it is always in it, and no one else is told of it.
+        let (done, out) = ask(&mut g, new_channel("Plans", Some(&["m2"])));
+        let Ok(Answer::ChannelAdded(plans)) = done else {
+            panic!("{done:?}")
+        };
+        assert_eq!(plans.people, Some(vec!["m1".into(), "m2".into()]));
+        assert_eq!(channel_names(&g), ["General", "Launch", "Plans"]);
+        assert_eq!(g.j.channel_keys[&plans.id].len(), 1, "can write in it");
+        let both = vec!["Launch".to_string(), "Plans".into()];
+        assert_eq!(handed(&g, &out, "m2"), Some((both, 1)));
+        assert_eq!(handed(&g, &out, "m3"), None);
+
+        // Refused as the host's own would be, or for someone who isn't in the project.
+        let (done, out) = ask(&mut g, new_channel("plans", None));
+        let taken = "There's already a channel named plans.".to_string();
+        assert_eq!(done, Ok(Answer::ChannelRefused(taken)));
+        // Cy, who isn't in it, gets the ack too, and can open it with the room's key.
+        for f in &out {
+            let (_, plain) = (g
+                .key
+                .open(Sender::Host, &f.kind, ROOM, f.body.as_deref().unwrap()))
+            .unwrap();
+            let plain = String::from_utf8(plain).unwrap();
+            assert!(!plain.to_lowercase().contains("plans"), "{plain}");
+        }
+        // One they can't read isn't given away: its name is free to them.
+        let bos = Some(vec!["m2".to_string()]);
+        crate::channels::add(&d.path().join("host"), "P", "Hiring", None, bos, "Dan").unwrap();
+        let (done, _) = ask(&mut g, new_channel("hiring", None));
+        assert!(matches!(done, Ok(Answer::ChannelAdded(_))), "{done:?}");
+        let (done, _) = ask(&mut g, new_channel("Other", Some(&["m9"])));
+        assert_eq!(done, Err(format!("{}.", crate::room::CHANNEL_PEOPLE)));
+
+        // Kept under the asker's name as the host knows it, with the undo.
+        let kept = d.path().join("host");
+        let log = std::fs::read_to_string(kept.join("room-owner-actions.jsonl")).unwrap();
+        assert!(
+            log.contains(r#""do":"add_channel""#) && log.contains(r#""by":"m1""#),
+            "{log}"
+        );
+        let undo = format!("remove the channel {} while", plans.id);
+        assert!(log.contains(&undo), "{log}");
+        let log = std::fs::read_to_string(kept.join("channels/P.jsonl")).unwrap();
+        assert!(log.contains(r#""by":"Sam""#), "{log}");
+    }
+
+    #[test]
+    fn adding_a_channel_leaves_an_opened_ones_people_the_key_to_what_is_still_to_go() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = channel_owner(d.path());
+        let host_dir = d.path().join("host");
+        let sams = Some(vec!["m1".to_string()]);
+        let (plans, _) = crate::channels::add(&host_dir, "P", "Plans", None, sams, "Dan").unwrap();
+        crate::channels::place(&host_dir, "P", "s1", &plans.id).unwrap();
+        crate::chat::Threads::new(&host_dir)
+            .add_from_server("P", &[said("s1", "the plan")])
+            .unwrap();
+        crate::channels::set_people(&host_dir, "P", &plans.id, None, "Dan").unwrap();
+        let (sous, mut seq) = (FakeSous::default(), 0);
+        let role = crate::room::RoomRole::Owner;
+        let ask = new_channel("Launch", None);
+        let (done, out) = channel_ask(&mut h, &mut g, role, &sous, ask, &mut seq);
+        assert!(matches!(done, Ok(Answer::ChannelAdded(_))), "{done:?}");
+        let both = || vec!["Plans".to_string(), "Launch".into()];
+        assert_eq!(handed(&g, &out, "m1"), Some((both(), 1)));
+        assert_eq!(handed(&g, &out, "m2"), Some((both(), 0)));
+    }
+
+    #[test]
+    fn adding_a_channel_leaves_the_key_to_what_is_still_to_go_from_one_private_again() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = channel_owner(d.path());
+        let host_dir = d.path().join("host");
+        let sams = Some(vec!["m1".to_string()]);
+        let (plans, _) = crate::channels::add(&host_dir, "P", "Plans", None, sams, "Dan").unwrap();
+        crate::channels::place(&host_dir, "P", "s1", &plans.id).unwrap();
+        crate::chat::Threads::new(&host_dir)
+            .add_from_server("P", &[said("s1", "the plan")])
+            .unwrap();
+        let bos = Some(vec!["m2".to_string()]);
+        for people in [None, bos] {
+            crate::channels::set_people(&host_dir, "P", &plans.id, people, "Dan").unwrap();
+        }
+        let (sous, mut seq) = (FakeSous::default(), 0);
+        let role = crate::room::RoomRole::Owner;
+        let ask = new_channel("Launch", None);
+        let (done, out) = channel_ask(&mut h, &mut g, role, &sous, ask, &mut seq);
+        assert!(matches!(done, Ok(Answer::ChannelAdded(_))), "{done:?}");
+        assert_eq!(
+            handed(&g, &out, "m1"),
+            Some((vec!["Launch".into()], 1)),
+            "Sam's line hasn't gone"
+        );
+        let both = vec!["Plans".to_string(), "Launch".into()];
+        assert_eq!(handed(&g, &out, "m2"), Some((both, 1)));
+        assert_eq!(handed(&g, &out, "m3"), Some((vec!["Launch".into()], 0)));
+    }
+
+    #[test]
+    fn only_an_owner_by_the_hosts_own_record_adds_a_channel() {
+        use crate::room::RoomRole::{Collaborator, Lead, Viewer};
+        let channels = |d: &Path| {
+            let view = crate::channels::view(&d.join("host"), "P").unwrap();
+            view.channels.len()
+        };
+        for role in [Lead, Collaborator, Viewer] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g) = channel_owner(d.path());
+            let (sous, mut seq) = (FakeSous::default(), 0);
+            // Made less since they came in: their window still thinks they are an Owner, and the
+            // host asks the relay. The second time the host knows it already.
+            for _ in 0..2 {
+                let ask = new_channel("Launch", None);
+                let (done, _) = channel_ask(&mut h, &mut g, role, &sous, ask, &mut seq);
+                let why = format!("{}.", crate::room::OWNERS_CHANNEL);
+                assert_eq!(done, Err(why), "{role:?}");
+            }
+            assert_eq!(channels(d.path()), 1, "General alone");
+            // Their own window doesn't ask, once it knows.
+            g.j.access = role;
+            assert_eq!(
+                g.ask(new_channel("Launch", None)),
+                Err("Only an Admin can add a channel.".into())
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_whose_chat_is_on_its_server_gets_no_channel_from_the_hosts_app() {
+        use crate::room::RoomRole::Owner;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = channel_owner(d.path());
+        let (sous, mut seq) = (FakeSous::default(), 0);
+        sous.moved.set(true);
+        let ask = new_channel("Launch", None);
+        let (done, _) = channel_ask(&mut h, &mut g, Owner, &sous, ask, &mut seq);
+        assert_eq!(done, Err(format!("{}.", crate::room::CHANNELS_MOVED)));
+        let view = crate::channels::view(&d.path().join("host"), "P").unwrap();
+        assert_eq!(view.channels.len(), 1);
+    }
+
+    #[test]
+    fn an_owners_channel_stays_while_someones_message_waits_to_go_in_it() {
+        use crate::room::RoomRole::Owner;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = channel_owner(d.path());
+        let (sous, mut seq) = (FakeSous::default(), 0);
+        h.room.auto_approve = false;
+        let ask = new_channel("Launch", None);
+        let (done, _) = channel_ask(&mut h, &mut g, Owner, &sous, ask, &mut seq);
+        let Ok(Answer::ChannelAdded(c)) = done else {
+            panic!("{done:?}")
+        };
+        g.queue_for("Ship it?", None, None, None, Some(&c.id))
+            .unwrap();
+        let sent = g.outgoing(&HashSet::new()).into_iter().map(|(_, f)| f);
+        for f in relayed(sent.collect(), "m1", &mut seq) {
+            h.on_frame(f, &sous, &sam_bo_and_cy(Owner));
+        }
+        assert_eq!(h.room.held[0].channel.as_deref(), Some(c.id.as_str()));
+        let ask = OwnerAsk::RemoveChannel { channel: c.id };
+        let (done, _) = channel_ask(&mut h, &mut g, Owner, &sous, ask, &mut seq);
+        assert_eq!(done, Err(format!("{}.", crate::room::CHANNEL_WAITED_IN)));
+        let view = crate::channels::view(&d.path().join("host"), "P").unwrap();
+        assert_eq!(view.channels.len(), 2);
+    }
+
+    #[test]
+    fn an_owner_takes_back_only_their_own_channel_and_only_while_it_is_empty() {
+        use crate::room::RoomRole::Owner;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = channel_owner(d.path());
+        let host_dir = d.path().join("host");
+        let (sous, mut seq) = (FakeSous::default(), 0);
+        let mut ask = |g: &mut GuestRoom, a| channel_ask(&mut h, g, Owner, &sous, a, &mut seq).0;
+        let remove = |id: &str| OwnerAsk::RemoveChannel { channel: id.into() };
+        let mut ids = Vec::new();
+        for name in ["Launch", "Plans"] {
+            let Ok(Answer::ChannelAdded(c)) = ask(&mut g, new_channel(name, None)) else {
+                panic!("not added")
+            };
+            ids.push(c.id);
+        }
+        let done = ask(&mut g, remove(&ids[0]));
+        assert_eq!(done, Ok(Answer::ChannelRemoved(ids[0].clone())));
+        assert_eq!(channel_names(&g), ["General", "Plans"]);
+        // Someone joining it isn't a change of the host's.
+        let Ok(Answer::ChannelAdded(c)) = ask(&mut g, new_channel("Open", None)) else {
+            panic!("not added")
+        };
+        crate::channels::join(&host_dir, "P", &c.id, "m2", "Bo").unwrap();
+        let done = ask(&mut g, remove(&c.id));
+        assert_eq!(done, Ok(Answer::ChannelRemoved(c.id)));
+        crate::channels::place(&host_dir, "P", "s1", &ids[1]).unwrap();
+        let used = "Messages were sent in Plans, so it stays.".to_string();
+        let done = ask(&mut g, remove(&ids[1]));
+        assert_eq!(done, Ok(Answer::ChannelRefused(used)));
+        // The host's change to one makes it the host's.
+        let Ok(Answer::ChannelAdded(c)) = ask(&mut g, new_channel("Press", None)) else {
+            panic!("not added")
+        };
+        let only = Some(vec!["app".to_string()]);
+        crate::channels::set_agents(&host_dir, "P", &c.id, only, "Dan").unwrap();
+        let why = format!("{}.", crate::room::CHANNEL_NOT_YOURS);
+        assert_eq!(ask(&mut g, remove(&c.id)), Err(why));
+        let (theirs, _) =
+            crate::channels::add(&host_dir, "P", "Host's", None, None, "Dan").unwrap();
+        for id in [&theirs.id, &ids[0]] {
+            let why = format!("{}.", crate::room::CHANNEL_NOT_YOURS);
+            assert_eq!(ask(&mut g, remove(id)), Err(why));
+        }
     }
 
     #[test]

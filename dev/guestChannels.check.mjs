@@ -80,6 +80,37 @@ try {
   await page.getByText("Only @mock can be asked in build.").first().waitFor();
   await page.evaluate(() => localStorage.clear());
 
+  // An invited Admin adds a public channel, then a private one for Ana, and can undo each while empty.
+  await open("mode=guest&access=owner");
+  await panel.getByText("launch").waitFor();
+  const add = panel.getByRole("button", { name: "Add a channel" });
+  await add.click();
+  await panel.getByLabel("Channel name").fill("press");
+  await panel.getByText("Everyone in the project").waitFor();
+  await shot(page, "owner-add-form");
+  await panel.getByRole("button", { name: "Add", exact: true }).click();
+  await panel.locator(".channel-row.current", { hasText: "press" }).waitFor();
+  // In it from the start: Leave beside Undo, and nothing to join.
+  await panel.getByRole("button", { name: "Leave press", exact: true }).waitFor();
+  assert.equal(await panel.getByRole("button", { name: "Join press", exact: true }).count(), 0);
+  assert.equal(await panel.getByRole("button", { name: "Undo", exact: true }).count(), 1);
+  await shot(page, "owner-public-added");
+  await add.click();
+  await panel.getByLabel("Channel name").fill("plans");
+  await panel.getByText("Everyone in the project").click();
+  await panel.getByText("Ana", { exact: true }).click();
+  assert.equal(await panel.getByText("Kim Lee").count(), 0, "not someone still waiting to be let in");
+  await shot(page, "owner-add-private");
+  await panel.getByRole("button", { name: "Add", exact: true }).click();
+  const plans = panel.locator(".channel-row.current", { hasText: "plans" });
+  await plans.waitFor();
+  assert.equal(await panel.locator(".channel-settings, .channel-people-edit").count(), 0, "changing a channel is the host's");
+  await shot(page, "owner-private-added");
+  await panel.getByRole("button", { name: "Undo", exact: true }).click();
+  await plans.waitFor({ state: "detached" });
+  assert.ok((await names()).includes("press"));
+  await page.evaluate(() => localStorage.clear());
+
   // A public channel he hasn't joined has Join by its name; Leave, once he opens it, undoes it.
   for (const [colorScheme, ink, paper] of [["light", "rgb(21, 20, 15)", "rgb(255, 255, 255)"], ["dark", "rgb(239, 236, 228)", "rgb(24, 23, 21)"]]) {
     await page.emulateMedia({ colorScheme });
@@ -119,7 +150,7 @@ try {
   const [note, whole] = [await panel.boundingBox(), await page.locator(".thread-box > .thread").boundingBox()];
   assert.ok(note.y + note.height <= whole.y + 1 && note.height < 120 && whole.height > 200, `the note takes the thread's room: ${JSON.stringify([note, whole])}`);
   await shot(page, "guest-no-channels-narrow");
-  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, engineering is joined and left, and a panel that says why it lists none with an older host.");
+  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, engineering is joined and left, an Admin adds a public and a private one, and a panel that says why it lists none with an older host.");
 } finally {
   await browser.close();
 }

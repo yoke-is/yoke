@@ -560,7 +560,7 @@ function showWhere(b: Built) {
   const p = current;
   const was = p && waitingWords(p.id);
   const words = !!b.text.value.trim() || carries(p?.id);
-  const key = was ? JSON.stringify([p.id, was, words, channelName(p.id, was.channel), channelsOf(p.id).channels.map((c) => [c.id, c.name])]) : "";
+  const key = was ? JSON.stringify([p.id, was, words, channelName(p.id, was.channel), channelsOf(p.id).channels.map((c) => [c.id, c.name, !!c.people])]) : "";
   if (b.where.dataset.key === key) return;
   b.where.dataset.key = key;
   b.where.replaceChildren(...[was ? whereFor(p, words) : null].filter((x) => x !== null));

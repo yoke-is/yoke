@@ -1068,6 +1068,11 @@ pub trait Sous {
     fn on_server(&self) -> bool {
         false
     }
+    /// Whether the project's channels are kept on this Mac alone: false from the start of a move to
+    /// its server, and when that can't be told.
+    fn channels_here(&self) -> bool {
+        !self.on_server()
+    }
     fn beads(&self) -> Result<serde_json::Value, String>;
     /// `send` to `cook`, one of the project's agents other than its Concierge.
     fn send_to(
@@ -1377,6 +1382,19 @@ pub enum OwnerAsk {
     WithdrawAgent {
         name: String,
     },
+    /// Add a channel holding `agents` (every agent when absent), for `people` by member id
+    /// (everyone in the project when absent). The asker is always one of a private channel's people.
+    AddChannel {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agents: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        people: Option<Vec<String>>,
+    },
+    /// Undo of the asker's own `AddChannel`, while nothing was sent in it.
+    RemoveChannel {
+        channel: String,
+    },
     /// Put the asker in public channel `channel`. Anyone's who is let in but a Viewer, whose
     /// asks the relay doesn't carry; everyone can read a public one either way.
     JoinChannel {
@@ -1408,13 +1426,23 @@ impl OwnerLog {
             "by": self.by,
             "name": self.name,
             "ask": self.ask,
-            "error": done.as_ref().err(),
+            "error": match done {
+                Ok(Answer::ChannelRefused(why)) => Some(why),
+                done => done.as_ref().err(),
+            },
         });
         if let Ok(Answer::Hired(cook)) = done {
             line["undo"] = format!("retire {cook}").into();
         }
         if let Ok(Answer::AgentJoined(agent)) = done {
             line["undo"] = format!("remove the agent {agent}").into();
+        }
+        if let Ok(Answer::ChannelAdded(channel)) = done {
+            line["undo"] = format!(
+                "remove the channel {} while nothing was sent in it",
+                channel.id
+            )
+            .into();
         }
         let write = || -> io::Result<()> {
             let mut f = std::fs::OpenOptions::new()
@@ -1518,11 +1546,30 @@ pub enum Answer {
     AgentJoined(String),
     /// An Owner's own agent taken back, by name.
     AgentWithdrawn(String),
+    /// The channel added for an Owner.
+    ChannelAdded(Box<crate::channels::Channel>),
+    /// The Owner's channel removed again, by id.
+    ChannelRemoved(String),
+    /// Why a channel couldn't be added or removed. It can name one, so it goes to the asker alone:
+    /// a refused ack reaches everyone let in.
+    ChannelRefused(String),
     /// Whether the asker is in `channel` after joining or leaving it.
     Channel {
         channel: String,
         joined: bool,
     },
+}
+
+/// The asker's answer to a channel change that failed; what went wrong on this Mac stays here.
+fn channel_refused(e: crate::bridge::BridgeError) -> Answer {
+    use crate::bridge::BridgeError::{Invalid, Refused};
+    Answer::ChannelRefused(match e {
+        Invalid(why) | Refused(why) => why,
+        e => {
+            eprintln!("yoke: an Owner's channel change failed: {e}");
+            "The owner's Yoke couldn't change this project's channels. Try again.".into()
+        }
+    })
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -1568,6 +1615,19 @@ pub const OWNERS_ASK: &str = "Only an Admin who has been let in can do that";
 pub const OWNERS_STEER: &str = "Only an Admin who has been let in can steer an agent";
 /// Why the host turns down a new agent from anyone but an admitted Owner.
 pub const OWNERS_HIRE: &str = "Only an Admin who has been let in can add agents";
+/// Why the host turns down a new channel, or its Undo, from anyone but an admitted Owner.
+pub const OWNERS_CHANNEL: &str = "Only an Admin who has been let in can add a channel";
+/// Why the host turns down a private channel for someone who isn't let in.
+pub const CHANNEL_PEOPLE: &str =
+    "Someone chosen isn't in this project any more. Choose the people again";
+/// Why the host turns down removing a channel the asker didn't add since the host's app opened, or
+/// one the host changed since.
+pub const CHANNEL_NOT_YOURS: &str = "You can't remove that channel any more";
+/// Why the host turns down removing a channel someone's message still waits to go in.
+pub const CHANNEL_WAITED_IN: &str = "Someone's message is waiting to go in it, so it stays";
+/// Why the host turns down a new channel once the project's channels are, or may be, on its server.
+pub const CHANNELS_MOVED: &str =
+    "This project's channels are on Yoke's server, or the owner's Yoke can't tell, so they can't be changed this way";
 /// Why the host turns down a new agent's name.
 pub const AGENT_NAME: &str = "A name is letters, digits, - or _, with no spaces";
 /// The runtimes an Owner can add an agent on, as the host's Add agents offers them.
@@ -1694,6 +1754,9 @@ pub struct HostRoom {
     cursors: Vec<Seen>,
     /// When each guest's last cursor was taken in, and whether it was on a canvas.
     cursor_at: std::collections::HashMap<String, (std::time::Instant, bool)>,
+    /// The channels added for Owners since this app opened, as (member, the channel as added): each
+    /// is theirs to remove again until the host changes it.
+    channels_made: Vec<(String, crate::channels::Channel)>,
     /// The room's newest `seq` when this connection's `hello` came: frames up to it are the
     /// backlog of what was sent while the host's app wasn't reading.
     /// None until a `hello` names it: then everything counts as backlog. The relay sends
@@ -1911,6 +1974,7 @@ impl HostRoom {
             on_canvas: None,
             cursors: Vec::new(),
             cursor_at: std::collections::HashMap::new(),
+            channels_made: Vec::new(),
             backlog_until: None,
             asks_sent: BTreeSet::new(),
             changes: 0,
@@ -3069,6 +3133,10 @@ impl HostRoom {
             a.ask,
             OwnerAsk::OfferAgent { .. } | OwnerAsk::WithdrawAgent { .. }
         );
+        let channel = matches!(
+            a.ask,
+            OwnerAsk::AddChannel { .. } | OwnerAsk::RemoveChannel { .. }
+        );
         let (mut frames, done) = if checked.is_err() {
             (Vec::new(), Err(ROLE_UNCHECKED.to_string()))
         } else if !allowed(self) {
@@ -3084,6 +3152,8 @@ impl HostRoom {
                 OWNERS_HIRE
             } else if offer {
                 OWNERS_OFFER
+            } else if channel {
+                OWNERS_CHANNEL
             } else if seat {
                 CHANNEL_JOIN_ROLE
             } else if matches!(a.ask, OwnerAsk::RevokeLink { .. }) {
@@ -3413,6 +3483,17 @@ impl HostRoom {
                     }
                 }
                 OwnerAsk::WithdrawAgent { name } => self.withdraw_agent(member, name),
+                OwnerAsk::AddChannel { .. } | OwnerAsk::RemoveChannel { .. }
+                    if !sous.channels_here() =>
+                {
+                    (Vec::new(), Err(CHANNELS_MOVED.into()))
+                }
+                OwnerAsk::AddChannel {
+                    name,
+                    agents,
+                    people,
+                } => self.add_channel(member, name, agents.clone(), people.clone()),
+                OwnerAsk::RemoveChannel { channel } => self.remove_channel(member, channel),
                 OwnerAsk::JoinChannel { channel } => {
                     (Vec::new(), self.set_joined(member, channel, true))
                 }
@@ -3444,6 +3525,100 @@ impl HostRoom {
         };
         self.log_ask(member, &a.ask, &done);
         frames.push(self.answer(member, id, &reply, done));
+        frames
+    }
+
+    /// Add a channel for the Owner `member`, under their name as the host knows it, and hand it to
+    /// everyone who can read it ahead of the answer.
+    fn add_channel(
+        &mut self,
+        member: &str,
+        name: &str,
+        agents: Option<Vec<String>>,
+        people: Option<Vec<String>>,
+    ) -> (Vec<Frame>, Result<Answer, String>) {
+        let people = match people {
+            Some(p) if !p.iter().all(|p| self.let_in(p)) => {
+                return (Vec::new(), Err(CHANNEL_PEOPLE.into()));
+            }
+            Some(p) => Some(std::iter::once(member.to_string()).chain(p).collect()),
+            None => None,
+        };
+        let by = self.name_of(member);
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        match crate::channels::add_as(dir, project, name, agents, people, &by, Some(member)) {
+            Ok((channel, view)) => {
+                self.channels_made.push((member.into(), channel.clone()));
+                let done = Answer::ChannelAdded(Box::new(channel));
+                (self.hand_channels(&view), Ok(done))
+            }
+            Err(e) => (Vec::new(), Ok(channel_refused(e))),
+        }
+    }
+
+    /// Take back a channel `add_channel` added for `member`, while nothing was sent in it.
+    fn remove_channel(
+        &mut self,
+        member: &str,
+        channel: &str,
+    ) -> (Vec<Frame>, Result<Answer, String>) {
+        let view = match crate::channels::view(&self.store_dir, &self.room.project) {
+            Ok(v) => v,
+            Err(e) => return (Vec::new(), Ok(channel_refused(e))),
+        };
+        let made = (self.channels_made.iter()).find(|(m, c)| m == member && c.id == channel);
+        // Someone joining or leaving it since isn't the host's change of it.
+        let unchanged = |was: &crate::channels::Channel| {
+            (view.channels.iter()).any(|c| {
+                let joined = was.joined.clone();
+                *was == crate::channels::Channel {
+                    joined,
+                    ..c.clone()
+                }
+            })
+        };
+        if !made.is_some_and(|(_, c)| unchanged(c)) {
+            return (Vec::new(), Err(CHANNEL_NOT_YOURS.into()));
+        }
+        // One still waiting for the host's Approve is in no channel yet, so `remove` can't see it.
+        if (self.room.held.iter()).any(|h| h.channel.as_deref() == Some(channel)) {
+            return (Vec::new(), Err(CHANNEL_WAITED_IN.into()));
+        }
+        let by = self.name_of(member);
+        match crate::channels::remove(&self.store_dir, &self.room.project, channel, &by) {
+            Ok(view) => {
+                self.channels_made.retain(|(_, c)| c.id != channel);
+                let done = Answer::ChannelRemoved(channel.into());
+                (self.hand_channels(&view), Ok(done))
+            }
+            Err(e) => (Vec::new(), Ok(channel_refused(e))),
+        }
+    }
+
+    /// `channel_keys` now rather than at the next round, which does it when the room can't seal yet.
+    fn hand_channels(&mut self, view: &crate::channels::View) -> Vec<Frame> {
+        if self.frozen() {
+            return Vec::new();
+        }
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        let kept = crate::channels::written(dir, project).and_then(|written| {
+            // The thread says what is still to go from a time a channel was private that is over.
+            if !written.any_over() {
+                return Ok((written, Vec::new()));
+            }
+            let events = crate::chat::Threads::new(dir).load(project)?;
+            Ok((written.through(view, &events), events))
+        });
+        let (written, events) = match kept {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!("yoke: a channel's people wait to be told of it: {e}");
+                return Vec::new();
+            }
+        };
+        let spells = self.keys_needed(view, &written, &events);
+        let frames = self.channel_keys(view, spells);
+        self.persist();
         frames
     }
 
@@ -6479,18 +6654,7 @@ impl HostRoom {
                 return Vec::new();
             }
         };
-        // Whose keys are needed: each private channel's, and those of each earlier time a line still
-        // to go belongs to.
-        let mut spells: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
-        let going = (events.iter().enumerate().skip(from))
-            .filter(|(_, e)| !crate::chat::stays_on_this_mac(e))
-            .filter_map(|(at, e)| crate::channels::private_at(&view, &written, at, e));
-        for s in (view.channels.iter())
-            .filter_map(|c| written.now(c))
-            .chain(going)
-        {
-            spells.insert((s.channel.id.clone(), s.nth), s.people.to_vec());
-        }
+        let spells = self.keys_needed(&view, &written, events);
         let mut out = self.channel_keys(&view, spells);
         let mut shown = events.len();
         let private = crate::chat::private_ids(events);
@@ -6542,6 +6706,24 @@ impl HostRoom {
     #[cfg(test)]
     pub(crate) fn out_event_for_test(&self, n: usize, e: &Event) -> Frame {
         self.out("event", &format!("e{n}"), e)
+    }
+
+    /// Whose keys are needed: each private channel's, and those of each earlier time a line of
+    /// `events`, the thread, still to go belongs to.
+    fn keys_needed(
+        &self,
+        view: &crate::channels::View,
+        written: &crate::channels::Written,
+        events: &[Event],
+    ) -> BTreeMap<(String, usize), Vec<String>> {
+        let going = (events.iter().enumerate().skip(self.room.shown))
+            .filter(|(_, e)| !crate::chat::stays_on_this_mac(e))
+            .filter_map(|(at, e)| crate::channels::private_at(view, written, at, e));
+        (view.channels.iter())
+            .filter_map(|c| written.now(c))
+            .chain(going)
+            .map(|s| ((s.channel.id.clone(), s.nth), s.people.to_vec()))
+            .collect()
     }
 
     /// As left by such a Yoke, which sent the first `shown` events.
@@ -7245,6 +7427,10 @@ impl Sous for AppSous<'_> {
             crate::bd_mirror::kept_here(&p)
                 && crate::project_chat::synced(self.bridge.store().dir(), &p.id)
         })
+    }
+    fn channels_here(&self) -> bool {
+        let dir = self.bridge.store().dir();
+        (self.project()).is_ok_and(|p| crate::project_channels::only_here(dir, &p))
     }
     fn beads(&self) -> Result<serde_json::Value, String> {
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -8818,6 +9004,36 @@ pub(crate) mod tests {
         h.approve("m1", "h1", &sous).1.unwrap();
         assert!(waiting(&h).is_empty());
         assert_eq!(sous.hired.borrow()[0].0, "helper");
+    }
+
+    #[test]
+    fn the_hosts_app_changes_channels_for_an_owner_only_while_they_are_all_on_this_mac() {
+        let rig = crate::bridge::tests::Rig::new();
+        let d = rig.bridge.store().dir();
+        let folder = rig.dir.path().join("work");
+        std::fs::create_dir_all(folder.join(".beads")).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let threads = crate::chat::Threads::new(d);
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        crate::channels::add(d, &p.id, "Plans", None, None, "Dan").unwrap();
+        assert!(sous.channels_here());
+        // Its move has begun: the server hasn't its chat yet, but may take its channels any time.
+        let lock = folder.join(".beads/config.yaml");
+        std::fs::write(&lock, crate::project_tasks::LOCK).unwrap();
+        assert!(!sous.on_server() && !sous.channels_here());
+        // Nothing here says it moved, but a channel of it is there.
+        std::fs::remove_file(&lock).unwrap();
+        assert!(sous.channels_here());
+        let (c, _) = crate::channels::add(d, &p.id, "Launch", None, None, "Dan").unwrap();
+        crate::channels::add_made(d, &p.id, &c, "Dan").unwrap();
+        assert!(!sous.on_server() && !sous.channels_here());
     }
 
     #[test]
