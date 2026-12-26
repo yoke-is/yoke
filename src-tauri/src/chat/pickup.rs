@@ -630,7 +630,7 @@ impl Threads {
             // Held until its file and what is kept are settled, so a cancel or Ask again never
             // falls between: one would be sent beside the other, or lose or leave its file. One
             // going on now is left to finish, and the next pass sees what it left.
-            let Ok(_active) = self.agent_enter(thread, &e.id) else {
+            let Ok(Some(_turn)) = self.take_turn(thread, &e.id) else {
                 looks.asked.remove(&key);
                 continue;
             };
@@ -669,12 +669,54 @@ impl Threads {
                     let _ = waiting::forget(dir, e);
                 }
                 Next::Resend => {
+                    // Saved as going again before it is, both here and in the thread, so a restart
+                    // in between never sends a third: neither this pass nor Yoke's own retries.
+                    let Ok(events) = self.load(thread) else {
+                        continue;
+                    };
+                    let earlier = super::deliver::handoff_of(&events, &e.id);
+                    let attempt = earlier.map_or(1, |h| h.attempt) + 1;
+                    let went_with = ticket_of(&events, &e.id).map(str::to_owned);
+                    let recorded = |done: std::io::Result<()>| {
+                        if let Err(err) = &done {
+                            note(e, &format!("its delivery wasn't recorded: {err}"));
+                        }
+                        done.is_ok()
+                    };
+                    let line = |state, ticket| {
+                        let line = super::deliver::delivery(&e.id, attempt, state, ticket);
+                        recorded(self.note(thread, &[line]))
+                    };
+                    let sending = waiting::Entry {
+                        resent: true,
+                        ..e.clone()
+                    };
+                    if let Err(err) = waiting::keep(dir, sending) {
+                        note(e, &format!("not sent again, that couldn't be kept: {err}"));
+                        continue;
+                    }
+                    let back = || {
+                        if let Err(err) = waiting::keep(dir, e.clone()) {
+                            note(e, &format!("not sent again, and not kept to be: {err}"));
+                        }
+                    };
+                    let restore = || {
+                        let state = earlier.map_or(Delivered::Queued, |h| h.state);
+                        let ticket = went_with.clone();
+                        recorded(self.restore(thread, &e.id, attempt, state, ticket));
+                    };
+                    if !line(Delivered::Sending, None) {
+                        back();
+                        continue;
+                    }
                     // Its file goes first, so the agent never has two copies to answer.
                     if let Err(err) = bridge.delete_waiting(&k, e) {
                         note(
                             e,
                             &format!("not sent again, its file couldn't be removed: {err}"),
                         );
+                        restore();
+                        back();
                         continue;
                     }
                     let ticket = match bridge.resend_waiting(&project, e) {
@@ -682,6 +724,8 @@ impl Threads {
                         // Not queued: kept as it was, to go again at the next look at its ticket.
                         Err(BridgeError::NotDelivered(err)) => {
                             note(e, &format!("not sent again yet: {err}"));
+                            restore();
+                            back();
                             continue;
                         }
                         // It may have been queued, so it isn't sent a second time.
@@ -690,7 +734,12 @@ impl Threads {
                             None
                         }
                     };
-                    // The thread doesn't record this copy, so any later one has to say so.
+                    super::deliver::step("waiting resent");
+                    match &ticket {
+                        Some(_) => _ = line(Delivered::Queued, ticket.clone()),
+                        None => restore(),
+                    }
+                    // The thread doesn't say this copy went, so any later one has to say so.
                     self.may_have_arrived(thread, &e.id);
                     let again = waiting::Entry {
                         ticket: ticket.unwrap_or_else(|| e.ticket.clone()),
@@ -2684,10 +2733,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_joined_message_sent_again_as_yoke_quits_isn_t_sent_a_third_time() {
+        let s = Swarm::on("box");
+        let at = about_to_go_again(&s);
+        crate::chat::deliver::crash::AT.set(Some("waiting resent"));
+        let quit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| settle(&s, at)));
+        assert!(quit.is_err());
+        assert_eq!(tickets_sent(&s).len(), 2);
+        // Started again: the ticket it went with isn't known, and the one it joined is over.
+        let t = Threads::new(s.rig.bridge.store().dir());
+        for later in [at + MINUTE, at + 3 * MINUTE, at + 6 * MINUTE] {
+            t.settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
+        }
+        // Nor by Yoke's own retries, though the swarm says the ticket it joined failed.
+        s.says(&[("sous", idle())], &[("t1", "sous", "failed")]);
+        t.ask_again_on_its_own();
+        let later = at + 60 * MINUTE;
+        t.resume_deliveries(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
+        t.retry_unanswered(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
+        assert_eq!(tickets_sent(&s).len(), 2);
+    }
+
+    #[test]
     fn a_message_being_cancelled_or_asked_again_is_not_sent_again_beside_that() {
         let s = Swarm::on("box");
         let at = about_to_go_again(&s);
-        let held = s.threads.agent_enter(&s.project.id, "m2").unwrap();
+        // By another process of Yoke's.
+        let other = Threads::new(s.rig.bridge.store().dir());
+        let held = other.take_turn(&s.project.id, "m2").unwrap().unwrap();
         settle(&s, at);
         assert_eq!(tickets_sent(&s).len(), 1);
         assert!(waiting_file(&s).exists());

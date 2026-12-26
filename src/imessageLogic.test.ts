@@ -21,10 +21,10 @@ describe("what only the host sees", () => {
     expect([...hostOnlyIds([notice("n1", `${undelivered}\nIt didn't reach the lead.`), notice("n2", `A task named ${undelivered}`)])]).toEqual(["n1"]);
   });
 
-  it("counts Yoke's note that one may not have arrived, and no other post", () => {
+  it("counts Yoke's note that one may not have arrived or couldn't be sent, and no other post", () => {
     const post = (id: string, file: string): ChatEvent => ({ type: "posted", id, at: 4, file, text: "Yoke couldn't confirm that AD got this message." });
-    const posts = [post("u1", "send-unconfirmed-i1.md"), post("u2", "send-unconfirmed-m1.md"), post("u3", "i1.md")];
-    expect([...hostOnlyIds([...events, ...posts])]).toEqual(["i1", "a1", "u1"]);
+    const posts = [post("u1", "send-unconfirmed-i1.md"), post("u2", "send-unconfirmed-m1.md"), post("u3", "i1.md"), post("u4", "send-refused-i1.md"), post("u5", "send-refused-m1.md")];
+    expect([...hostOnlyIds([...events, ...posts])]).toEqual(["i1", "a1", "u1", "u4"]);
   });
 
   it("knows its words wherever they are drawn, and leaves other words alone", () => {

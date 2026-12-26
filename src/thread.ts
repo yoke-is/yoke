@@ -110,8 +110,9 @@ export type ChatEvent =
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
   | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
-  /** What came of sending message `id`, saved before it was sent; the latest one holds. */
-  | { type: "delivery"; id: string; at: number; attempt: number; state: "queued" | "unconfirmed" | "refused"; ticket?: string }
+  /** How far sending message `id` has got, which was saved before anything was sent; the latest one
+   *  holds. `lead`: the agent it was for had left, so the project's lead, so labelled, has it. */
+  | { type: "delivery"; id: string; at: number; attempt: number; state: "saved" | "sending" | "queued" | "unconfirmed" | "refused"; ticket?: string; lead?: string }
   /** The Concierge's reply `file` to message `id` was written by `model`, as its session log names it. */
   | { type: "model"; id: string; at: number; file: string; model: string };
 
@@ -183,6 +184,12 @@ export interface Turn {
   askedByHand?: number;
   /** The id of Yoke's note that this send may not have arrived. */
   unconfirmed?: string;
+  /** It is saved, and Yoke is still sending it: no agent is known to have it. */
+  sending?: boolean;
+  /** Yoke quit before it sent this and couldn't send it since: no agent has it. */
+  notSent?: boolean;
+  /** It was so once: the chat goes on showing it, whatever became of it since. */
+  onceNotSent?: boolean;
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -214,7 +221,7 @@ export function authorPlace(a: Author): string {
  */
 export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: string; cook?: string }, viewer: Author, now: number, answerless: (t: Turn) => boolean = () => false): Turn | null {
   if (mine.to === undefined) return null;
-  const sameAgent = (t: Turn) => !t.bot && !t.posted && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
+  const sameAgent = (t: Turn) => !t.bot && !t.posted && !t.notSent && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
   const before = all.filter((t) => t.id !== mine.id && t.at <= mine.at && sameAgent(t));
   return before.find((t, i) =>
     !t.answered && !t.cancelled && !t.handedOff && (t.foundAt ?? 0) <= mine.at && !isMine(t, viewer) && now - Math.max(t.at, t.foundAt ?? 0) < SLOW_MS
@@ -296,6 +303,19 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       const asked = byId.get(e.id);
       if (asked && !e.retry) asked.askedByHand = Math.max(e.at, asked.askedByHand ?? 0);
       if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}) };
+      continue;
+    }
+    if (e.type === "delivery") {
+      const sent = byId.get(e.id);
+      if (sent) {
+        sent.sending = e.state === "saved" || e.state === "sending";
+        sent.notSent = e.state === "refused";
+        if (sent.notSent) sent.onceNotSent = true;
+      }
+      if (sent && e.lead !== undefined) {
+        sent.label = e.lead;
+        delete sent.cook;
+      }
       continue;
     }
     if (e.type === "cancelled") {
@@ -400,7 +420,7 @@ export const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at)
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
  *  in its queue. */
 export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
-  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && lookedFor(t, now));
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && !t.notSent && lookedFor(t, now));
   return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
 }
 
@@ -799,7 +819,7 @@ function keyOf(e: ChatEvent): string {
   if (e.type === "cancelled") return `cancelled|${e.id}`;
   if (e.type === "reaction") return `reaction|${e.id}`;
   if (e.type === "asked_again") return `asked_again|${e.id}|${e.at}`;
-  if (e.type === "delivery") return `delivery|${e.id}|${e.attempt}|${e.at}`;
+  if (e.type === "delivery") return `delivery|${e.id}|${e.attempt}|${e.state}|${e.at}`;
   if (e.type === "model") return `model|${e.id}|${e.file}`;
   return `sent|${e.id}`;
 }
@@ -1532,7 +1552,7 @@ export interface BeadMention {
  *  link addresses gone. */
 function asRead(text: string): string {
   const blockRuns = (b: Block): Inline[][] =>
-    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.kind === "quote" ? b.blocks.flatMap(blockRuns) : b.items;
+    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" || b.kind === "heading" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.kind === "quote" ? b.blocks.flatMap(blockRuns) : b.items;
   return parseMarkdown(text).flatMap(blockRuns).map(inlineText).join(" ");
 }
 
