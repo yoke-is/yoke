@@ -823,12 +823,19 @@ describe('projects on the server', () => {
       };
       let joined: Promise<void> | undefined;
       f.net[wait === 'its sign-in token' ? 'token' : 'left'] = () => joined ??= again();
-      await f.bridge.invoke('guest_leave', { id: garden.project });
-      expect(joined).toBeDefined();
+      const leaving = f.bridge.invoke('guest_leave', { id: garden.project });
+      const told = () => f.net.calls.filter(c => c.includes('/leave')).length;
+      if (wait === 'its sign-in token') {
+        await expect(leaving).rejects.toEqual({ kind: 'failed', message: "You joined this project again, so Yoke didn't leave it." });
+        expect(told()).toBe(0);
+        expect(await f.bridge.invoke('guest_view', {})).toMatchObject({ room: garden.project });
+      } else {
+        // A request already sent can't be taken back, and it went out before that join.
+        await leaving;
+        expect(told()).toBe(1);
+        expect(await f.bridge.invoke('guest_view', {})).toBeNull();
+      }
       expect(await kept(f)).toEqual([garden.project]);
-      // A request already sent can't be taken back, and it went out before that join.
-      expect(f.net.calls.filter(c => c.includes('/leave'))).toHaveLength(wait === 'its sign-in token' ? 0 : 1);
-      expect(await f.bridge.invoke('guest_view', {})).toBeNull();
     } finally { f.end(); }
   });
 

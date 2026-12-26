@@ -258,11 +258,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       if (cmd === 'guest_leave' && !open.view().removed) {
         // The token can take a while, and the request must not end a join made meanwhile.
         await env.token();
-        if (await joinedAgain(person, open.id, copy)) {
-          if (server === open) server = null;
-          open.stop(); mine = null;
-          return undefined as T;
-        }
+        if (await joinedAgain(person, open.id, copy)) throw { kind: 'failed', message: "You joined this project again, so Yoke didn't leave it." };
       }
       return await onServer(open, cmd, args, copy) as T;
     }
