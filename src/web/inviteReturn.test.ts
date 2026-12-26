@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
 import type { GuestView } from "../app";
+import { NAME_NEEDED } from "../joinNameLogic";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -243,4 +244,42 @@ it("says why an invite was refused when Add project is open by then", async () =
   expect(document.querySelector(".web-start-choose")).not.toBeNull();
   heard.get("guest-forgotten")!({ payload: { room: invited, why } });
   await vi.waitFor(() => expect(document.querySelector(".web-start-join .error")?.textContent).toBe(why));
+});
+
+it.each(["with nothing else open", "over another project"])("keeps the unused invite of a saved join that needs a name in the Join form, %s", async (where) => {
+  vi.resetModules();
+  heard.clear();
+  document.body.innerHTML = '<div id="app"></div>';
+  const invited = "f".repeat(32), other = "a".repeat(32), why = NAME_NEEDED;
+  const link = `https://relay-staging.yoke.is/join/${invited}#k=fixture&i=unused`;
+  const alone = where === "with nothing else open";
+  const open = { room: alone ? invited : other, member: alone ? "" : "test-member", name: "Sam", connected: !alone, host_online: !alone, admitted: !alone, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [] };
+  invoke.mockImplementation(async (command: string) => {
+    switch (command) {
+      case "app_mode": return { mode: "guest", rooms: [open] };
+      case "list_projects": return alone ? [] : [{ id: other, name: "Flower shop", folder: "", kitchen: { host: "remote", name: "" }, chief: "" }];
+      case "web_invites": return { invites: [], failed: false };
+      case "guest_view": return open;
+      case "kitchen_status": return { kitchen_id: "remote", agents: [] };
+      case "chat_history": return [];
+      case "chat_poll":
+      case "chat_outbox": return { events: [], agent_requests: [], cursor: 1, full: true };
+      case "beads_list": return { version: 1, beads: [] };
+      case "auth_available": return true;
+      case "auth_person": return { user_id: "test-member", name: "Sam", email: "", org: null, org_name: null };
+      case "dm_conversations": return notInBrowser();
+      default: return null;
+    }
+  });
+  await import("../main");
+  const { state, setMode } = await import("../app");
+  await vi.waitFor(() => expect(heard.has("guest-forgotten")).toBe(true));
+  heard.get("guest-forgotten")!({ payload: { room: invited, why, link } });
+  if (!alone) {
+    expect(state.selected, "the open project stays").toBe(other);
+    setMode({ kind: "add" });
+    [...document.querySelectorAll<HTMLElement>(".web-choice")].find((b) => b.textContent?.startsWith("Join project"))!.click();
+  }
+  await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")?.value).toBe(link));
+  expect(document.querySelector(".web-start-join .error")?.textContent).toBe(why);
 });

@@ -154,7 +154,7 @@ const nameOf = (room: string) => state.projects.find((p) => p.id === room)?.name
 /** Pick up the invite Yoke was opened with, and any that arrives while it runs. */
 export async function watchJoinLinks() {
   // Listening first, so a link that lands between the two isn't missed.
-  if (browserGuest) await listen<{ room: string; why?: string | null }>("guest-forgotten", ({ payload }) => forgetBrowserRoom(payload.room, payload.why));
+  if (browserGuest) await listen<{ room: string; why?: string | null; link?: string }>("guest-forgotten", ({ payload }) => forgetBrowserRoom(payload.room, payload.why, payload.link));
   await listen("join-link", () => void takeJoinLink());
   await takeJoinLink();
 }
@@ -373,6 +373,7 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
       // The invite is used: the start page, if they come back to it, starts over.
       webStep = "choose";
       linkField().value = "";
+      joinError = null;
     }
     const card = cardOf(invite);
     if (card) {
@@ -1049,7 +1050,8 @@ function forgetGuestRoom(room: string) {
 
 /** The saved room is gone: another tab removed it, or the join it was finishing by itself was
  *  refused, and `why` then shows in the Join form. Forget this tab's view of it. */
-function forgetBrowserRoom(room: string, why?: string | null) {
+/** `link`: the refused join's invite, when it can still be used. */
+function forgetBrowserRoom(room: string, why?: string | null, link?: string) {
   if (openingRoom === room) {
     ++browserOpen;
     openingRoom = null;
@@ -1060,6 +1062,11 @@ function forgetBrowserRoom(room: string, why?: string | null) {
     webStep = "join";
     // Add project closes here, but not to start over: the Join form is next.
     inAdd = false;
+  }
+  // Over another project it waits in the Join form, with its reason; a link already there stays.
+  if (link && !linkField().value.trim()) {
+    linkField().value = link;
+    joinError = why ?? null;
   }
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   forgetGuestRoom(room);

@@ -248,6 +248,39 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         assert.deepEqual(errors, [], `${at}: page errors`);
         await context.close();
       }
+
+      // A join saved by an earlier visit needs a name: it stops, and its unused invite is in the Join form.
+      {
+        const { page, context, errors, made } = await fresh(true);
+        const at = `${where}, saved join`;
+        await page.route(`${relay}/api/rooms/${ROOM}/redeem`, (route) => {
+          if (route.request().method() === 'OPTIONS') return route.fallback();
+          made.push('redeem');
+          return route.fulfill({ status: 409, headers: cors, json: { error: 'name_needed' } });
+        });
+        await page.routeWebSocket(new RegExp(`/api/rooms/${ROOM}/ws`), (ws) => ws.onMessage(() => ws.close({ code: 4003, reason: 'not_member' })));
+        const link = await page.evaluate(async ({ room, relay }) => {
+          sessionStorage.setItem('yoke.sub', 'user_check');
+          const db = await new Promise((done, fail) => { const r = indexedDB.open('yoke-web'); r.onsuccess = () => done(r.result); r.onerror = () => fail(r.error); });
+          const key = btoa(String.fromCharCode(...new Uint8Array(32))).replace(/=+$/, '');
+          const tx = db.transaction(['browser', 'rooms'], 'readwrite');
+          tx.objectStore('browser').put({ sub: 'user_check', name: 'Sam', signedIn: true }, 'person');
+          tx.objectStore('rooms').put({ room, relay, key, name: 'Sam', secret: 'one-use', join_id: 'saved-join' });
+          await new Promise((done, fail) => { tx.oncomplete = done; tx.onerror = () => fail(tx.error); });
+          db.close();
+          return `${relay}/join/${room}#k=${key}&i=one-use`;
+        }, { room: ROOM, relay });
+        await page.reload();
+        const box = page.locator('.web-start-join textarea[name=link]');
+        await box.waitFor();
+        await page.waitForTimeout(1500);
+        assert.equal(await box.inputValue(), link, `${at}: the unused invite is in the form`);
+        assert.equal(await page.locator('.web-start-join .error').textContent(), 'Add your name to your account before you join: people in the project see it.', at);
+        await shot(page, `${engineName}-${width}-name-saved`);
+        assert.deepEqual(made, ['redeem'], `${at}: tried once, not again by itself`);
+        assert.deepEqual(errors, [], `${at}: page errors`);
+        await context.close();
+      }
       console.log(`ok: ${where}`);
     }
   } finally {

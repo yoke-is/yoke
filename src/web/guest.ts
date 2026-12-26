@@ -64,6 +64,9 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[],
   projectName = projectName.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 120);
   return { room, relay, key, secret, ...(keyless ? { key_token: token } : {}), ...(projectName ? { projectName } : {}) };
 }
+/** The link a waiting join was made with, as `parseLink` reads it. */
+export const linkOf = (r: RoomRecord) =>
+  `${r.relay}/join/${r.room}#${r.key_token ? `w=${r.key_token}` : `k=${r.key}`}&i=${r.secret}${r.projectName ? `&n=${encodeURIComponent(r.projectName)}` : ''}`;
 /** The host's frames kept in the stored room. */
 const STORED = ['event', 'beads', 'agents', 'ack', 'registry', 'dm', 'channel'];
 /** The most characters of frames saved in one write: opening them holds the page, and other tabs' writes, meanwhile. */

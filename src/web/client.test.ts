@@ -3,6 +3,8 @@ import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
 import { createWebClient, takeSignInInvite, takeSignInLink } from './client';
 import { encode } from './seal';
+import { parseLink } from './guest';
+import { NAME_NEEDED } from '../joinNameLogic';
 import type { WebAuthEnv } from './auth';
 const cfg = { issuer: 'https://clerk.test', clientId: 'test', relay: 'https://yoke.is', redirect: 'https://app.test/oauth/callback' };
 async function setup(sub = 'B', confirm = async (_text: string) => true) {
@@ -324,6 +326,35 @@ it('goes on when another tab used the invite first, and says when the relay is o
   await expect.poll(async () => { await second.invoke('guest_view'); return told; }).toEqual([{ room, why: "This invite was already used, or isn't valid. Ask the owner for a new link." }]);
   second.dispose(); store.db.close();
 }, 20_000);
+
+it.each(['with the key', 'with a one-time token'])('hands back the unused invite of a saved join that needs a name, %s', async kind => {
+  const room = 'c'.repeat(32), code = encode(new Uint8Array(32)), store = await BrowserStore.open(new IDBFactory(), `unnamed-${kind}`);
+  const invite = kind === 'with the key' ? { key: code } : { key: '', key_token: code, key_ask: code };
+  await store.signIn({ sub: 'A', name: '', signedIn: true });
+  await store.write('A', { room, relay: cfg.relay, name: '', secret: 'unused', projectName: 'Garden & shed', join_id: 'saved', ...invite });
+  const session = new Map([['yoke.sub', 'A'], ['yoke.refresh', 'refresh']]);
+  const authEnv: WebAuthEnv = { session: { getItem: k => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: k => { session.delete(k); } }, channel: null, navigate: () => {}, now: () => 1000,
+    fetch: (async () => Response.json({ access_token: `h.${btoa(JSON.stringify({ sub: 'A' }))}.s`, refresh_token: 'refresh', expires_in: 3600 })) as typeof fetch };
+  const sockets: WebSocket[] = [], redeems: string[] = [];
+  const transport = { fetch: (async (url: string) => {
+    if (!url.endsWith('/redeem')) return Response.json({ projects: [], invites: [] });
+    redeems.push(url);
+    return Response.json({ error: 'name_needed' }, { status: 409 });
+  }) as typeof fetch,
+    socket: () => { const socket = { close: () => {}, send: () => {} } as unknown as WebSocket; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, now: () => 1000 };
+  const client = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  await expect.poll(() => sockets.length).toBe(1);
+  sockets[0].onclose!({ code: 4003, reason: 'not a member' } as CloseEvent);
+  await expect.poll(async () => (await store.rooms('A')).length).toBe(0);
+  const told: { room: string; why: string; link: string }[] = [];
+  await client.listen('guest-forgotten', ({ payload }) => told.push(payload as typeof told[0]));
+  await expect.poll(async () => { await client.invoke('guest_view'); return told.length; }).toBe(1);
+  expect(told[0]).toMatchObject({ room, why: NAME_NEEDED });
+  const { key_ask: _, ...asked } = invite as { key: string; key_token?: string; key_ask?: string };
+  expect(parseLink(told[0].link, cfg.relay, [cfg.relay], true)).toEqual({ room, relay: cfg.relay, secret: 'unused', projectName: 'Garden & shed', ...asked });
+  expect(redeems, 'it is not tried again by itself').toHaveLength(1);
+  client.dispose(); store.db.close();
+});
 
 for (const answer of ['hello', 'unauthorized', 'nothing', 'joined elsewhere', 'joined elsewhere, keyed'] as const) it(`asks whether it is in before giving up a used invite (${answer})`, async () => {
   const { encode } = await import('./seal');
