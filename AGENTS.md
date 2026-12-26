@@ -68,6 +68,7 @@ A task is not done until you have run the checks for what you touched and pasted
 - After a `git revert`, check that `git diff REVIEWED_SHA HEAD` shows only what you meant before you amend or push: a revert refused for a bad flag runs nothing, and an `--amend` chained after it relabels your fix commit.
 - A feature that reads an existing record type from a second source (another room, a cache, an older node) lists each field and asks whether that source can know it, and reuses the existing predicate instead of writing a new one (`let_in` in `src-tauri/src/room.rs` says whether a member is admitted and not revoked).
 - Code that acts on a stored record (a frame, a row, a file) lists every statement that deletes or trims that record, found by grep across the repo and not only in the lines you changed, and has a test that the record survives each one it must.
+- A test's stand-in for a question the code asks (has this been stopped? is it still allowed?) answers from what the question means, such as a flag the test sets, never from how many times it has been asked. A stand-in for Stop that said yes only to its first call passed on main and failed once another PR made the code ask once more. Before review, also run a new test merged with each open PR that changes the function it tests, in a throwaway worktree: that is what caught it.
 
 ## How we work
 - Brainstorm, plan, test first, implement, review.
