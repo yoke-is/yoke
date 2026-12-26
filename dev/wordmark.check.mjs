@@ -19,7 +19,7 @@ for (const [engine, type, executablePath] of [['chromium', chromium, process.env
       const appShot = async (name, selector) => {
         const box = await page.waitForFunction((selector) => {
           const el = document.querySelector(selector);
-          const mark = el?.matches('img') ? el : el?.querySelector('img.lockup');
+          const mark = el?.matches('img') ? el : el?.querySelector('img.lockup-line');
           if (!mark?.complete || !mark.naturalWidth) return null;
           const { x, y, width, height } = el.getBoundingClientRect();
           return width && height ? { x, y, width, height } : null;
