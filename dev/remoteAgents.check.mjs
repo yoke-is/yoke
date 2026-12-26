@@ -18,7 +18,7 @@ const shoot = async (locator, path) => {
     try {
       return await locator.screenshot({ path });
     } catch (e) {
-      if (Date.now() > until || !/not attached to the DOM/.test(e.message)) throw e;
+      if (Date.now() > until || !/not attached to the DOM|not visible or not an HTMLElement/.test(e.message)) throw e;
     }
   }
 };
