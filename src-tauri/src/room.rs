@@ -2741,14 +2741,19 @@ impl HostRoom {
                 },
             )];
         }
-        // A Send to agents the window is still snapshotting: its ack comes when it answers.
+        // A Send to agents the window is still snapshotting: its ack comes when it answers, or now
+        // if Yoke quit while sending it. The window may not know of it since then.
         if self
             .room
             .asking
             .iter()
             .any(|h| h.member == member && h.id == id)
         {
-            return Vec::new();
+            let settled = self.settle_canvases(sous);
+            if let (true, Some(n)) = (settled.is_empty(), &self.on_canvas) {
+                n();
+            }
+            return settled;
         }
         // An Owner's new agent still starting: its ack comes once it has.
         if self.hiring.iter().any(|h| h.member == member && h.id == id) {
@@ -4408,9 +4413,8 @@ impl HostRoom {
     }
 
     /// The Sends to agents that are in the thread already, since Yoke quit while sending them:
-    /// their senders hear how they stand. Call it before `take_canvas`, as the window writes a
-    /// snapshot and a comment for each it is offered.
-    pub fn settle_canvases(&mut self, sous: &dyn Sous) -> Vec<Frame> {
+    /// their senders hear how they stand.
+    fn settle_canvases(&mut self, sous: &dyn Sous) -> Vec<Frame> {
         let mut frames = Vec::new();
         for h in self.room.asking.clone() {
             let Some(ack) = self.went_as(&h, sous) else {
@@ -4428,8 +4432,15 @@ impl HostRoom {
         frames
     }
 
+    /// `take_canvas` for the window, and the frames for the Sends settled first: it writes a
+    /// snapshot and a comment for each it is offered.
+    pub fn offer_canvas(&mut self, sous: &dyn Sous) -> (HostTake, Vec<Frame>) {
+        let settled = self.settle_canvases(sous);
+        (self.take_canvas(), settled)
+    }
+
     /// Canvas parts and the newest cursors from guests since the last call.
-    pub fn take_canvas(&mut self) -> HostTake {
+    pub(crate) fn take_canvas(&mut self) -> HostTake {
         self.take_canvas_at(std::time::Instant::now())
     }
 
@@ -15568,20 +15579,36 @@ pub(crate) mod tests {
             (false, false, true, true),
             (false, false, false, false),
         ];
-        for (saved, refused, snapshot, went) in cases {
-            let case = format!("saved {saved}, refused {refused}, snapshot {snapshot}");
+        for (resent, (saved, refused, snapshot, went)) in [true, false]
+            .into_iter()
+            .flat_map(|r| cases.map(|c| (r, c)))
+        {
+            let case =
+                format!("resent {resent}, saved {saved}, refused {refused}, snapshot {snapshot}");
             let d = tempfile::tempdir().unwrap();
             let sous = FakeSous::default();
             let mut h = canvas_quit_sending(d.path(), &sous, saved);
             sous.refused.set(refused);
-            // Its sender's Yoke sends it again before this one has read the tasks.
-            let again = ask(&h, 2, "a1", "b-1");
-            assert!(h.on_frame(again, &sous, &sam()).is_empty(), "{case}");
-            let mut out = h.settle_canvases(&sous);
-            // Only one that isn't in the thread is asked of the window again.
-            let asks = h.take_canvas().asks.len();
+            let woken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let wake = std::sync::Arc::clone(&woken);
+            h.on_canvas = Some(std::sync::Arc::new(move || {
+                wake.store(true, std::sync::atomic::Ordering::Relaxed)
+            }));
+            // Its sender's Yoke sends it again before this one has read the tasks, or the window
+            // comes first. Only one that isn't in the thread is asked of the window again.
+            let mut out = Vec::new();
+            if resent {
+                out = h.on_frame(ask(&h, 2, "a1", "b-1"), &sous, &sam());
+                assert_eq!(
+                    (out.len(), woken.load(std::sync::atomic::Ordering::Relaxed)),
+                    (usize::from(saved), !saved),
+                    "{case}"
+                );
+            }
+            let (take, settled) = h.offer_canvas(&sous);
+            out.extend(settled);
             assert_eq!(
-                (out.len(), asks),
+                (out.len(), take.asks.len()),
                 if saved { (1, 0) } else { (0, 1) },
                 "{case}"
             );
