@@ -3644,6 +3644,11 @@ async fn chat_send(
             }
             None => channels::send_placed(dir, &id, channel.as_deref(), send),
         };
+        // One taken back out of the thread because it didn't go stays hidden, so it goes under a new id.
+        let message = match message {
+            Some(m) if t.taken_back(&id, &m)? => None,
+            message => message,
+        };
         // A press sends once: a retry under the same id, or the same words while the first
         // still waits, sends nothing more. A steer and Yoke's setup message aren't waited on.
         let sent = if steer || unwatched {
@@ -10115,12 +10120,10 @@ pub fn run() {
             };
             let source = imessage_inbound::PlowSource { b: &b };
             let mut deliver = |from: &chat::FromImessage, body: &str| {
-                // To the swarm the mark was saved for, without finding it again.
-                let pinned = b.hold_imessage_session(&project)?;
                 t.send_from_host(
                     &b,
                     &project.id,
-                    &pinned,
+                    &project,
                     None,
                     &chat::imessage_text(from, body),
                     None,

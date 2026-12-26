@@ -1,0 +1,1215 @@
+//! Sending a person's message. It is saved in the thread before anything is asked of the swarm, so
+//! a crash or a swarm that is down can't lose it, and each step of handing it over is saved as an
+//! [`Event::Delivery`] before it is taken:
+//!
+//! 1. `saved`, with the message itself, in one write. Nothing has gone.
+//! 2. `sending`, just before its ticket is asked for. From here it may have gone.
+//! 3. `queued`, `unconfirmed` or `refused`, once the swarm has answered.
+//!
+//! A message whose sender is gone (Yoke quit or crashed) is taken on by the next poll of the app:
+//! one still `saved` is sent, and one left at `sending` becomes `unconfirmed`, never sent again on
+//! its own. Yoke's own retries leave both alone, so a retry and a restart never both send one.
+//!
+//! A send that fails for certain while its sender waits is taken back out of the thread, and the
+//! error says why: the words stay with whoever sent them. Nobody waits on one a restart took on,
+//! so that one stays in the thread, to go later or with a note that it couldn't.
+
+use std::fs::{File, TryLockError};
+
+use super::agent_control::Active;
+use super::*;
+
+/// What the thread says of handing a message over: its latest [`Event::Delivery`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Handoff {
+    pub state: Delivered,
+    pub attempt: u32,
+}
+
+/// `id`'s latest delivery; none for a message sent before those were recorded.
+pub(super) fn handoff_of(events: &[Event], id: &str) -> Option<Handoff> {
+    events.iter().rev().find_map(|e| match e {
+        Event::Delivery {
+            id: i,
+            state,
+            attempt,
+            ..
+        } if i == id => Some(Handoff {
+            state: *state,
+            attempt: *attempt,
+        }),
+        _ => None,
+    })
+}
+
+/// Whether message `id` went to its swarm, or may have.
+pub(super) fn went(events: &[Event], id: &str) -> bool {
+    handoff_of(events, id)
+        .is_none_or(|h| matches!(h.state, Delivered::Queued | Delivered::Unconfirmed))
+}
+
+/// A message an agent that had left was meant for went to the lead: its `Sent` line, written
+/// before that was known, then reads as sent to the lead.
+pub(super) fn name_who_took_it(events: &mut [Event]) {
+    let took: Vec<(String, String)> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Delivery {
+                id, lead: Some(l), ..
+            } => Some((id.clone(), l.clone())),
+            _ => None,
+        })
+        .collect();
+    if took.is_empty() {
+        return;
+    }
+    for e in events {
+        if let Event::Sent {
+            id, cook, label, ..
+        } = e
+        {
+            if let Some((_, lead)) = took.iter().find(|(i, _)| i == id) {
+                *cook = None;
+                label.clone_from(lead);
+            }
+        }
+    }
+}
+
+pub(super) fn delivery(id: &str, attempt: u32, state: Delivered, ticket: Option<String>) -> Event {
+    Event::Delivery {
+        id: id.into(),
+        at: now_ms(),
+        attempt,
+        state,
+        ticket,
+        lead: None,
+    }
+}
+
+/// The right to hand one message over, in this process and any other on this Mac. The lock file is
+/// free again when its holder dies, which is how a restart knows nobody is sending the message.
+pub(super) struct Turn<'a> {
+    _active: Active<'a>,
+    _lock: File,
+    path: PathBuf,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        // Whoever locks the file it opened before this reads the thread again, and finds it settled.
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Why a message didn't go.
+struct Undelivered {
+    error: BridgeError,
+    /// Its ticket was asked for, or was about to be.
+    asked: bool,
+}
+
+/// Where tests end a send as a crash there would.
+#[cfg(test)]
+pub(super) mod crash {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub static AT: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
+
+    pub fn here(step: &'static str) {
+        if AT.get() == Some(step) {
+            AT.set(None);
+            std::panic::resume_unwind(Box::new(step));
+        }
+    }
+}
+#[cfg(not(test))]
+mod crash {
+    pub fn here(_: &'static str) {}
+}
+pub(super) use crash::here as step;
+
+impl Threads {
+    /// The right to hand `id` over, or none while something else is sending, cancelling or asking
+    /// again for it.
+    pub(super) fn take_turn(&self, thread: &str, id: &str) -> Result<Option<Turn<'_>>> {
+        check_name(id)?;
+        let Ok(active) = self.agent_enter(thread, id) else {
+            return Ok(None);
+        };
+        let dir = self.dir.join("sending");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{id}.lock"));
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(Turn {
+                _active: active,
+                _lock: lock,
+                path,
+            })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
+    pub(super) fn note(&self, thread: &str, events: &[Event]) -> io::Result<()> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(thread, events)
+    }
+
+    /// Whether message `id` of `thread` was taken back out of it because it certainly didn't go.
+    /// The same press sent again then goes under a new id: that one stays hidden.
+    pub(crate) fn taken_back(&self, thread: &str, id: &str) -> io::Result<bool> {
+        let events = self.load(thread)?;
+        Ok(
+            handoff_of(&events, id).is_some_and(|h| h.state == Delivered::Refused)
+                && (events.iter()).any(|e| matches!(e, Event::Cancelled { id: i, .. } if i == id)),
+        )
+    }
+
+    /// Whether message `id` is in `thread`, sent or still to go. A thread that can't be read counts
+    /// as having it, so nothing is sent twice.
+    pub(crate) fn has_sent(&self, thread: &str, id: &str) -> bool {
+        let there = || {
+            let sent = sent_with_id(&self.load(thread)?, id).is_some();
+            Ok::<_, io::Error>(sent && !self.taken_back(thread, id)?)
+        };
+        there().unwrap_or(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn send_ticket(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: Option<&str>,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        group_id: Option<String>,
+        sketches: &[String],
+        intake: bool,
+        unwatched: bool,
+        id: Option<String>,
+    ) -> Result<Event> {
+        let began = now_ms();
+        if text.trim().is_empty() {
+            return Err(BridgeError::Invalid("empty message".into()));
+        }
+        let desk = if intake && matches!(author.role, Role::Host | Role::Guest) {
+            bridge
+                .front_desk(to)
+                .filter(|desk| cook.is_none_or(|cook| cook == desk))
+        } else {
+            None
+        };
+        // The host's message that names no agent is the lead's to answer, however busy it is. Only
+        // the lead may have a researcher look into it. An invited person's message was admitted
+        // by the lead's autonomy, so the lead isn't offered that for it.
+        let may_hand_off = intake && desk.is_none() && cook.is_none() && author.role == Role::Host;
+        let label = match (&desk, cook) {
+            (Some(_), _) => desk_label(to),
+            (None, Some(cook)) => {
+                crate::agents::check_cook(cook)?;
+                crate::agents::cook_label(bridge, to, cook)?
+            }
+            (None, None) => lead_label(to),
+        };
+        let id = id.unwrap_or_else(crate::store::new_id);
+        let at = now_ms();
+        let mut e = Event::Sent {
+            id: id.clone(),
+            at,
+            text: text.to_string(),
+            to: to.id.clone(),
+            label,
+            cook: desk.as_deref().or(cook).map(str::to_string),
+            context: (context.map(str::trim).filter(|c| !c.is_empty())).map(str::to_string),
+            author: Author {
+                name: display_name(&author.name),
+                ..author.clone()
+            },
+            ticket: None,
+            group_id,
+            unwatched,
+        };
+        let Some(_turn) = self.take_turn(thread, &id)? else {
+            return Err(BridgeError::Invalid(BEING_UPDATED.into()));
+        };
+        self.note(
+            thread,
+            &[e.clone(), delivery(&id, 1, Delivered::Saved, None)],
+        )?;
+        step("saved");
+        let handed = self.hand_over(bridge, thread, to, &mut e, 1, desk.as_deref(), may_hand_off);
+        let confirmed = match handed {
+            Ok(confirmed) => confirmed,
+            Err(failed) => {
+                step("failed");
+                self.take_back(thread, &id);
+                return Err(failed.error);
+            }
+        };
+        self.time_sent(bridge, thread, &e, began, confirmed);
+        if confirmed && author.role == Role::Host {
+            let store = bridge.store();
+            // One the Library took when it was attached isn't added again.
+            for path in crate::sketch::sent_pictures(store.dir(), sketches) {
+                let name = {
+                    let names = self.sketch_names.lock().unwrap_or_else(|e| e.into_inner());
+                    names.get(&path).cloned().unwrap_or_default()
+                };
+                if let Err(err) =
+                    crate::sketch::keep_in_library(store, thread, &path, &name, &author.name, at)
+                {
+                    eprintln!("yoke: couldn't keep a sent sketch in the Library: {err}");
+                }
+            }
+        }
+        Ok(e)
+    }
+
+    /// Take message `id`, which certainly didn't go, back out of the thread: its sender has the
+    /// words and is told why.
+    fn take_back(&self, thread: &str, id: &str) {
+        let gone = [
+            delivery(id, 1, Delivered::Refused, None),
+            Event::Cancelled {
+                id: id.into(),
+                at: now_ms(),
+                deleted: true,
+            },
+        ];
+        if let Err(e) = self.note(thread, &gone) {
+            eprintln!("yoke: a message that didn't go stays in {thread}: {e}");
+        }
+    }
+
+    /// Hand the saved message `e` to `to`'s swarm: to `desk` when it is routed there, else to the
+    /// agent it names or the lead. Saves each step, fills in `e`'s ticket, and says whether the
+    /// swarm confirmed it. `may_hand_off`: the lead is told it can have a researcher look into it.
+    #[allow(clippy::too_many_arguments)]
+    fn hand_over(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        e: &mut Event,
+        attempt: u32,
+        desk: Option<&str>,
+        may_hand_off: bool,
+    ) -> std::result::Result<bool, Undelivered> {
+        let before = |error: BridgeError| Undelivered {
+            error,
+            asked: false,
+        };
+        let after = |error: BridgeError| Undelivered { error, asked: true };
+        let private = private_to_host(e);
+        let Event::Sent {
+            id,
+            text,
+            context,
+            author,
+            cook,
+            label,
+            ..
+        } = e.clone()
+        else {
+            unreachable!("only a sent message is handed over")
+        };
+        // The host's iMessage, and what quotes one, goes only to a swarm whose screens Memory
+        // never reads, saved as such first.
+        let held;
+        let to = if private && !to.kitchen.name.starts_with(crate::store::BY_KITCHEN_ID) {
+            held = bridge.hold_imessage_session(to).map_err(before)?;
+            &held
+        } else {
+            to
+        };
+        if let Some(cook) = cook.as_deref().filter(|_| desk.is_none()) {
+            let here = bridge.status(to).map_err(before)?;
+            if !here
+                .agents
+                .iter()
+                .any(|a| a.name == cook && a.role != "sous")
+            {
+                return Err(before(BridgeError::Refused(format!(
+                    "{cook} isn't an agent in {} any more.",
+                    to.name
+                ))));
+            }
+        }
+        let hand_off = may_hand_off && front_desk::has_researcher(bridge, to);
+        self.note(thread, &[delivery(&id, attempt, Delivered::Sending, None)])
+            .map_err(|e| before(e.into()))?;
+        step("sending");
+        let ticket = |agent: &str, hand_off: bool| {
+            bridge.send_ticket_in_thread(
+                to,
+                agent,
+                &text,
+                context.as_deref(),
+                &author,
+                &id,
+                thread,
+                self,
+                hand_off,
+            )
+        };
+        let mut left = None;
+        let sent = match desk {
+            None => ticket(cook.as_deref().unwrap_or("sous"), hand_off),
+            Some(desk) => {
+                front_desk::record_route(bridge, thread, to, desk, &id).map_err(after)?;
+                let sent = front_desk::desk_prompt(bridge, thread, to, e)
+                    .and_then(|prompt| bridge.send_desk_prompt(to, desk, &id, &prompt));
+                if !matches!(sent, Ok(_) | Err(BridgeError::Unconfirmed(_))) {
+                    front_desk::forget_route(bridge, &id);
+                }
+                match sent {
+                    // The chosen desk left the swarm; nothing was queued, so the lead takes it.
+                    Err(e) if crate::bridge::unknown_cook(&e) => {
+                        left = Some(desk);
+                        ticket("sous", false)
+                    }
+                    sent => sent,
+                }
+            }
+        };
+        let lead = left.map(|_| lead_label(to));
+        let label = lead.clone().unwrap_or(label);
+        let (state, ticket) = match sent {
+            Ok(sent) => (Delivered::Queued, sent.ticket_id()),
+            Err(BridgeError::Unconfirmed(detail)) => {
+                eprintln!("yoke: message to {label} was unconfirmed: {detail}");
+                (Delivered::Unconfirmed, None)
+            }
+            Err(error) => return Err(after(error)),
+        };
+        step("ticketed");
+        let mut came = vec![Event::Delivery {
+            id: id.clone(),
+            at: now_ms(),
+            attempt,
+            state,
+            ticket: ticket.clone(),
+            lead: lead.clone(),
+        }];
+        if state == Delivered::Unconfirmed {
+            came.push(maybe_sent_note(&id, &label));
+        }
+        // It went, or may have: failing to record that mustn't invite sending it twice. The next
+        // look finds it still `sending`, and says it may have gone.
+        if let Err(err) = self.note(thread, &came) {
+            crate::report::record(&format!(
+                "yoke: a message to {label} went out, but its delivery wasn't recorded: {err}"
+            ));
+        }
+        step("recorded");
+        if let Event::Sent {
+            ticket: t,
+            cook: c,
+            label: l,
+            ..
+        } = e
+        {
+            *t = ticket;
+            if let Some(lead) = lead {
+                (*c, *l) = (None, lead);
+            }
+        }
+        if let Some(desk) = left {
+            self.note_desk_left(bridge, thread, to, desk);
+        }
+        Ok(state == Delivered::Queued)
+    }
+
+    /// Say in `thread`, once, that `desk` has left the swarm and the lead takes its messages.
+    fn note_desk_left(&self, bridge: &KitchenBridge, thread: &str, to: &Project, desk: &str) {
+        let shown =
+            crate::agents::cook_label(bridge, to, desk).unwrap_or_else(|_| desk.to_string());
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let noted = self.load(thread).and_then(|events| {
+            match front_desk::away_note(&events, desk, &shown) {
+                Some(note) => self.append(thread, &[note]),
+                None => Ok(()),
+            }
+        });
+        if let Err(err) = noted {
+            eprintln!("yoke: couldn't note that the front desk left: {err}");
+        }
+    }
+
+    /// Time a person's message `e`, sent from `began` on and handed over now.
+    fn time_sent(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        e: &Event,
+        began: u64,
+        confirmed: bool,
+    ) {
+        use crate::message_timing::{pressed, record, Stage, Who};
+        let Event::Sent {
+            id,
+            at,
+            to,
+            author,
+            ticket,
+            unwatched: false,
+            ..
+        } = e
+        else {
+            return;
+        };
+        if !matches!(author.role, Role::Host | Role::Guest) {
+            return;
+        }
+        let app_dir = self.app_dir();
+        let sent = pressed(id, author.role == Role::Host, began);
+        record(app_dir, thread, id, Stage::Sent, sent, Who::default());
+        if confirmed {
+            record(app_dir, thread, id, Stage::Received, *at, Who::default());
+        }
+        if let Some(t) = ticket {
+            let joined = crate::waiting::ticket_of(bridge.store().dir(), id).is_some();
+            self.timing
+                .sent(app_dir, thread, to, id, t.clone(), now_ms(), joined);
+        }
+    }
+
+    /// Take on the messages of `thread` whose sender is gone. One that may have gone is said to be
+    /// unconfirmed. One nothing was sent of goes now, unless everything is stopped or its Mac can't
+    /// be reached (`unanswered`), oldest first: none passes an earlier one to the same project.
+    /// Only the process that sends Yoke's retries does this.
+    pub(super) fn resume_deliveries(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        unanswered: &HashSet<String>,
+        now: u64,
+    ) {
+        if !self.retrying.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let Ok(left) = self.open_index(thread, |index| index.undelivered()) else {
+            return;
+        };
+        let mut behind = unanswered.clone();
+        for (id, to) in left {
+            let key = format!("{thread}/{id}");
+            let waits = {
+                let all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+                behind.contains(&to) || all.get(&key).is_some_and(|held| held.waits(now))
+            };
+            match self.resume(bridge, thread, &id, waits) {
+                Ok(true) => {}
+                Ok(false) => {
+                    behind.insert(to);
+                    if !waits {
+                        let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+                        all.entry(key).or_default().hold(now);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("yoke: message {id} in {thread} waits to be sent: {e}");
+                    behind.insert(to);
+                    let mut all = self.retry_held.lock().unwrap_or_else(|e| e.into_inner());
+                    all.entry(key).or_default().hold(now);
+                }
+            }
+        }
+    }
+
+    /// `resume_deliveries` for one message; false when it still waits. `waits`: it isn't sent now.
+    fn resume(&self, bridge: &KitchenBridge, thread: &str, id: &str, waits: bool) -> Result<bool> {
+        let Some(_turn) = self.take_turn(thread, id)? else {
+            return Ok(false);
+        };
+        let events = self.load(thread)?;
+        let over = (events.iter()).any(|e| matches!(e, Event::Cancelled { id: i, .. } if i == id));
+        let Some(mut e) = sent_with_id(&events, id).filter(|_| !over).cloned() else {
+            return Ok(true);
+        };
+        let Event::Sent {
+            to,
+            label,
+            cook,
+            author,
+            ..
+        } = e.clone()
+        else {
+            return Ok(true);
+        };
+        let attempt = match handoff_of(&events, id) {
+            Some(Handoff {
+                state: Delivered::Sending,
+                attempt,
+            }) => {
+                self.unconfirmed(thread, &events, id, &label, attempt)?;
+                return Ok(true);
+            }
+            Some(Handoff {
+                state: Delivered::Saved,
+                attempt,
+            }) => attempt,
+            _ => return Ok(true),
+        };
+        if waits || crate::remote_recovery::running(bridge).is_err() {
+            return Ok(false);
+        }
+        let project = match bridge.store().get_project(&to) {
+            Ok(project) => project,
+            // Its project was removed from Yoke: there is nowhere to send it.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e.into()),
+        };
+        if author.role == Role::Guest {
+            let room = crate::room::HostRoom::load(bridge.store().dir(), thread)?;
+            if !room.is_some_and(|r| r.may_ask(&author.id)) {
+                self.not_sent(thread, id, &label, attempt)?;
+                return Ok(true);
+            }
+        }
+        // Asked first, while nothing has gone: past here, a Mac that stops answering leaves it
+        // unknown whether the message went.
+        bridge.status(&project)?;
+        let desk = (bridge.front_desk(&project)).filter(|desk| {
+            cook.as_deref() == Some(desk) && matches!(author.role, Role::Host | Role::Guest)
+        });
+        // Sending may decline a permission prompt an agent on another Mac is at. That is for a
+        // message the person just sent; this one waits until the prompt is answered.
+        if desk.is_none()
+            && author.role != Role::Guest
+            && crate::remote_recovery::at_prompt(
+                bridge,
+                &project,
+                cook.as_deref().unwrap_or("sous"),
+            )?
+        {
+            return Ok(false);
+        }
+        match self.hand_over(
+            bridge,
+            thread,
+            &project,
+            &mut e,
+            attempt,
+            desk.as_deref(),
+            false,
+        ) {
+            Ok(confirmed) => {
+                self.time_sent(bridge, thread, &e, e.at(), confirmed);
+                Ok(true)
+            }
+            // It didn't go, and may later.
+            Err(Undelivered {
+                error: error @ BridgeError::NotDelivered(_),
+                asked: true,
+            }) => {
+                self.note(thread, &[delivery(id, attempt, Delivered::Saved, None)])?;
+                Err(error)
+            }
+            Err(Undelivered {
+                error: BridgeError::Unreachable(_) | BridgeError::Timeout(_),
+                asked: true,
+            }) => {
+                self.unconfirmed(thread, &events, id, &label, attempt)?;
+                Ok(true)
+            }
+            Err(Undelivered { error, asked })
+                if asked || matches!(error, BridgeError::Refused(_)) =>
+            {
+                eprintln!("yoke: message {id} in {thread} couldn't be sent: {error}");
+                self.not_sent(thread, id, &label, attempt)?;
+                Ok(true)
+            }
+            Err(Undelivered { error, .. }) => Err(error),
+        }
+    }
+
+    /// Record that nobody knows whether message `id` went, with the note saying so, once.
+    fn unconfirmed(
+        &self,
+        thread: &str,
+        events: &[Event],
+        id: &str,
+        label: &str,
+        attempt: u32,
+    ) -> io::Result<()> {
+        let file = unconfirmed_file(id);
+        let said =
+            (events.iter()).any(|e| matches!(e, Event::Posted { file: f, .. } if *f == file));
+        let mut lines = vec![delivery(id, attempt, Delivered::Unconfirmed, None)];
+        if !said {
+            lines.push(maybe_sent_note(id, label));
+        }
+        self.note(thread, &lines)
+    }
+
+    /// Record that message `id`, whose sender is gone, couldn't be sent, and tell the person. The
+    /// room reads the note, so it holds neither the words nor why, which can name the host's Macs.
+    fn not_sent(&self, thread: &str, id: &str, label: &str, attempt: u32) -> io::Result<()> {
+        self.note(
+            thread,
+            &[
+                delivery(id, attempt, Delivered::Refused, None),
+                Event::Posted {
+                    id: crate::store::new_id(),
+                    at: now_ms(),
+                    file: format!("send-refused-{id}.md"),
+                    text: format!(
+                        "{}Yoke stopped before it sent a message to {label}, and couldn't send it since. Ask again on that message, or send it again.",
+                        crate::reply_review::URGENT_MARKER,
+                    ),
+                    by_concierge: false,
+                },
+            ],
+        )
+    }
+}
+
+/// The note that message `id` to `label` may not have arrived.
+fn maybe_sent_note(id: &str, label: &str) -> Event {
+    Event::Posted {
+        id: crate::store::new_id(),
+        at: now_ms(),
+        file: unconfirmed_file(id),
+        // It notifies: only the person can check before sending it again.
+        text: format!(
+            "{}{}",
+            crate::reply_review::URGENT_MARKER,
+            unconfirmed_note(label)
+        ),
+        by_concierge: false,
+    }
+}
+
+/// `events` as a person sees them: no delivery lines, nor a message taken back because it didn't go,
+/// and each message with the ticket its words went with.
+#[cfg(test)]
+pub(crate) fn shown(events: &[Event]) -> Vec<Event> {
+    let back = |id: &str| {
+        handoff_of(events, id).is_some_and(|h| h.state == Delivered::Refused)
+            && (events.iter()).any(|e| matches!(e, Event::Cancelled { id: i, .. } if i == id))
+    };
+    let mut seen: Vec<Event> = (events.iter())
+        .filter(|e| match e {
+            Event::Delivery { .. } => false,
+            Event::Sent { id, .. } | Event::Cancelled { id, .. } => !back(id),
+            _ => true,
+        })
+        .cloned()
+        .collect();
+    for e in &mut seen {
+        if let Event::Sent { id, ticket, .. } = e {
+            *ticket = ticket_of(events, id).map(str::to_owned);
+        }
+    }
+    seen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::pickup::tests::{idle, Swarm};
+    use super::*;
+    use crate::bridge::tests::Rig;
+    use crate::store::LOCAL;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    /// Runs `f` until `step`, where it ends as Yoke quitting there would.
+    fn quits_at<T>(at: &'static str, f: impl FnOnce() -> T) {
+        crash::AT.set(Some(at));
+        let ended = catch_unwind(AssertUnwindSafe(f));
+        crash::AT.set(None);
+        assert!(ended.is_err(), "never reached {at:?}");
+    }
+
+    /// The app started again on the same files.
+    fn restarted(rig: &Rig) -> Threads {
+        let t = Threads::new(rig.bridge.store().dir());
+        t.ask_again_on_its_own();
+        t
+    }
+
+    fn tickets(rig: &Rig) -> usize {
+        rig.calls().iter().filter(|c| c[0] == "ticket").count()
+    }
+
+    fn state(events: &[Event], id: &str) -> Option<Delivered> {
+        handoff_of(events, id).map(|h| h.state)
+    }
+
+    fn notes(events: &[Event], start: &str) -> usize {
+        (events.iter())
+            .filter(|e| matches!(e, Event::Posted { file, .. } if file.starts_with(start)))
+            .count()
+    }
+
+    fn only_sent(events: &[Event]) -> (String, String) {
+        let sent: Vec<_> = (events.iter())
+            .filter_map(|e| match e {
+                Event::Sent { id, text, .. } => Some((id.clone(), text.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent.len(), 1, "{events:?}");
+        sent[0].clone()
+    }
+
+    #[test]
+    fn quitting_between_any_two_steps_loses_nothing_and_sends_nothing_twice() {
+        // Where it quits, the tickets there were by then, those after the restart, and how it ends.
+        let steps = [
+            ("saved", 0, 1, Delivered::Queued),
+            ("sending", 0, 0, Delivered::Unconfirmed),
+            ("ticketed", 1, 1, Delivered::Unconfirmed),
+            ("recorded", 1, 1, Delivered::Queued),
+        ];
+        for (at, before, after, ends) in steps {
+            let rig = Rig::new();
+            let p = rig.project(LOCAL, "chef", "/work/chef");
+            quits_at(at, || {
+                Threads::new(rig.bridge.store().dir()).send(&rig.bridge, &p.id, &p, "Ship it")
+            });
+            assert_eq!(tickets(&rig), before, "{at}");
+            for restart in 0..3 {
+                let t = restarted(&rig);
+                t.poll(&rig.bridge, &p.id).unwrap();
+                t.poll(&rig.bridge, &p.id).unwrap();
+                let events = t.load(&p.id).unwrap();
+                let (id, text) = only_sent(&events);
+                assert_eq!(text, "Ship it", "{at}");
+                assert_eq!(tickets(&rig), after, "{at}, restart {restart}");
+                assert_eq!(state(&events, &id), Some(ends), "{at}");
+                let maybe = usize::from(ends == Delivered::Unconfirmed);
+                assert_eq!(notes(&events, "send-unconfirmed-"), maybe, "{at}");
+                assert_eq!(t.open_messages(&p.id).unwrap().len(), 1, "{at}");
+            }
+        }
+    }
+
+    #[test]
+    fn quitting_before_a_failed_send_is_taken_back_keeps_the_message() {
+        let rig = Rig::new();
+        let p = rig.project("down", "chef", "/work/chef");
+        quits_at("failed", || {
+            Threads::new(rig.bridge.store().dir()).send(&rig.bridge, &p.id, &p, "Ship it")
+        });
+        let t = restarted(&rig);
+        t.poll(&rig.bridge, &p.id).unwrap();
+        let events = t.load(&p.id).unwrap();
+        assert_eq!(only_sent(&events).1, "Ship it");
+        assert!(!events.iter().any(|e| matches!(e, Event::Cancelled { .. })));
+        assert_eq!(tickets(&rig), 0);
+    }
+
+    #[test]
+    fn a_message_saved_before_its_swarm_is_asked_anything() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        quits_at("saved", || t.send(&rig.bridge, &p.id, &p, "Ship it"));
+        assert!(rig.calls().is_empty(), "{:?}", rig.calls());
+        // To an agent by name, whose swarm is asked whether it is still there.
+        quits_at("saved", || {
+            t.send_from_host(
+                &rig.bridge,
+                &p.id,
+                &p,
+                Some("eng1"),
+                "Ship it",
+                None,
+                None,
+                &[],
+                true,
+                None,
+            )
+        });
+        assert!(rig.calls().is_empty(), "{:?}", rig.calls());
+    }
+
+    #[test]
+    fn a_message_that_can_t_be_saved_isn_t_sent() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        // A folder where the thread's file goes.
+        fs::create_dir_all(t.path(&p.id)).unwrap();
+        assert!(t.send(&rig.bridge, &p.id, &p, "Ship it").is_err());
+        assert!(rig.calls().is_empty(), "{:?}", rig.calls());
+    }
+
+    #[test]
+    fn a_message_that_didn_t_go_is_taken_back_and_its_id_not_used_again() {
+        let rig = Rig::new();
+        let p = rig.project("down", "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let id = crate::store::new_id();
+        let author = rig.bridge.host_author();
+        let sent = t.send_from_room(
+            &rig.bridge,
+            &p.id,
+            &p,
+            None,
+            "Ship it",
+            None,
+            &author,
+            true,
+            Some(id.clone()),
+        );
+        assert!(sent.is_err());
+        assert!(t.taken_back(&p.id, &id).unwrap());
+        assert!(!t.has_sent(&p.id, &id));
+        assert!(t.open_messages(&p.id).unwrap().is_empty());
+        let events = t.load(&p.id).unwrap();
+        assert!(matches!(
+            events.last(),
+            Some(Event::Cancelled { deleted: true, .. })
+        ));
+        // Not sent later either: its words went back to whoever wrote them.
+        let t = restarted(&rig);
+        t.poll(&rig.bridge, &p.id).unwrap();
+        assert_eq!(t.load(&p.id).unwrap(), events);
+        // Nobody cancelled it, so the audit log doesn't say so.
+        let log = fs::read_to_string(
+            (rig.bridge.store().dir().join("audit")).join(format!("{}.jsonl", p.id)),
+        )
+        .unwrap();
+        assert!(!log.contains("cancelled"), "{log}");
+        assert!(log.contains("couldn't be queued"), "{log}");
+    }
+
+    #[test]
+    fn a_message_someone_is_still_sending_is_left_to_them() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        // Another process of Yoke's, which has saved it and goes on.
+        let other = Threads::new(rig.bridge.store().dir());
+        for (step, state_then) in [("saved", Delivered::Saved), ("sending", Delivered::Sending)] {
+            quits_at(step, || other.send(&rig.bridge, &p.id, &p, step));
+            let events = other.load(&p.id).unwrap();
+            let Some(Event::Sent { id, .. }) =
+                (events.iter().rev()).find(|e| matches!(e, Event::Sent { .. }))
+            else {
+                panic!("{events:?}")
+            };
+            let turn = other.take_turn(&p.id, id).unwrap().unwrap();
+            let before = tickets(&rig);
+            let t = restarted(&rig);
+            t.poll(&rig.bridge, &p.id).unwrap();
+            assert_eq!(state(&t.load(&p.id).unwrap(), id), Some(state_then));
+            assert_eq!(tickets(&rig), before);
+            // Nor can it be cancelled under them, as the message would still go.
+            assert!(t.take_turn(&p.id, id).unwrap().is_none());
+            drop(turn);
+            restarted(&rig).poll(&rig.bridge, &p.id).unwrap();
+            assert_ne!(state(&t.load(&p.id).unwrap(), id), Some(state_then));
+        }
+    }
+
+    #[test]
+    fn a_process_that_sends_no_retries_takes_nothing_on() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        quits_at("saved", || t.send(&rig.bridge, &p.id, &p, "Ship it"));
+        t.poll(&rig.bridge, &p.id).unwrap();
+        assert_eq!(tickets(&rig), 0);
+    }
+
+    #[test]
+    fn a_message_an_older_yoke_sent_without_a_ticket_is_never_sent_again() {
+        let s = Swarm::on(LOCAL);
+        s.says(&[("sous", idle())], &[]);
+        s.add(Event::Sent {
+            id: "m1".into(),
+            at: now_ms(),
+            text: "Fix the login page".into(),
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: None,
+            context: None,
+            author: Author::default(),
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+        });
+        let t = restarted(&s.rig);
+        t.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert_eq!(tickets(&s.rig), 0);
+        assert_eq!(t.load(&s.project.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_saved_message_waits_while_everything_is_stopped_and_can_be_cancelled_then() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        quits_at("saved", || t.send(&rig.bridge, &p.id, &p, "First"));
+        let stop = rig.bridge.store().dir().join(crate::stop::FILE);
+        fs::write(&stop, "{}").unwrap();
+        let t = restarted(&rig);
+        t.poll(&rig.bridge, &p.id).unwrap();
+        let (id, _) = only_sent(&t.load(&p.id).unwrap());
+        assert_eq!(state(&t.load(&p.id).unwrap(), &id), Some(Delivered::Saved));
+        assert_eq!(tickets(&rig), 0);
+        // No agent has it, so none is told.
+        t.cancel(&rig.bridge, &p.id, &id).unwrap();
+        fs::remove_file(&stop).unwrap();
+        restarted(&rig).poll(&rig.bridge, &p.id).unwrap();
+        assert_eq!(tickets(&rig), 0);
+    }
+
+    #[test]
+    fn saved_messages_go_in_the_order_they_were_written_once_their_mac_is_back() {
+        let s = Swarm::on("box");
+        let t = &s.threads;
+        for text in ["First", "Second"] {
+            quits_at("saved", || {
+                t.send(&s.rig.bridge, &s.project.id, &s.project, text)
+            });
+        }
+        s.unreadable(true);
+        let t = restarted(&s.rig);
+        t.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert_eq!(tickets(&s.rig), 0);
+        assert_eq!(
+            t.open_index(&s.project.id, |i| i.undelivered())
+                .unwrap()
+                .len(),
+            2
+        );
+        s.unreadable(false);
+        // Not looked at again at every poll, so one that keeps failing isn't tried every few seconds.
+        t.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert_eq!(tickets(&s.rig), 0);
+        t.resume_deliveries(
+            &s.rig.bridge,
+            &s.project.id,
+            &HashSet::new(),
+            now_ms() + 60_000,
+        );
+        let went: Vec<_> = (s.rig.calls().into_iter())
+            .filter(|c| c[0] == "ticket")
+            .map(|c| c.join(" "))
+            .collect();
+        assert_eq!(went.len(), 2, "{went:?}");
+        assert!(went[0].contains("First") && went[1].contains("Second"));
+    }
+
+    #[test]
+    fn a_saved_message_whose_agent_has_left_says_it_couldn_t_be_sent_and_stays() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        quits_at("saved", || {
+            t.send_from_host(
+                &rig.bridge,
+                &p.id,
+                &p,
+                Some("gone"),
+                "Secret words",
+                None,
+                None,
+                &[],
+                true,
+                None,
+            )
+        });
+        let t = restarted(&rig);
+        t.poll(&rig.bridge, &p.id).unwrap();
+        t.poll(&rig.bridge, &p.id).unwrap();
+        let events = t.load(&p.id).unwrap();
+        let (id, _) = only_sent(&events);
+        assert_eq!(state(&events, &id), Some(Delivered::Refused));
+        assert_eq!(notes(&events, "send-refused-"), 1);
+        // The room reads the note, which may be in another channel than the message.
+        assert!(events
+            .iter()
+            .all(|e| !matches!(e, Event::Posted { text, .. } if text.contains("Secret words"))));
+        assert_eq!(t.open_messages(&p.id).unwrap().len(), 1);
+        assert_eq!(tickets(&rig), 0);
+    }
+
+    #[test]
+    fn a_saved_message_from_someone_no_longer_let_in_isn_t_sent() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let sam = Author::guest("m1", "Sam");
+        quits_at("saved", || {
+            t.send_with(&rig.bridge, &p.id, &p, "Ship it", None, &sam)
+        });
+        let t = restarted(&rig);
+        t.poll(&rig.bridge, &p.id).unwrap();
+        assert_eq!(tickets(&rig), 0);
+        let events = t.load(&p.id).unwrap();
+        assert_eq!(
+            state(&events, &only_sent(&events).0),
+            Some(Delivered::Refused)
+        );
+    }
+
+    /// The host's message m1, whose ticket t0 failed, asked again until it quits at `at`.
+    fn asked_again_until(at: &'static str) -> Swarm {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t0");
+        s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+        quits_at(at, || {
+            s.threads
+                .ask_again(&s.rig.bridge, &s.project.id, "m1", "Fix it", None)
+        });
+        s
+    }
+
+    #[test]
+    fn quitting_while_words_go_again_never_sends_them_a_third_time() {
+        for (at, sent) in [("resending", 0), ("resent", 1)] {
+            let s = asked_again_until(at);
+            let t = restarted(&s.rig);
+            for _ in 0..2 {
+                t.poll(&s.rig.bridge, &s.project.id).unwrap();
+                let later = now_ms() + 60 * 60_000;
+                t.retry_unanswered(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
+            }
+            assert_eq!(tickets(&s.rig), sent, "{at}");
+            let events = t.load(&s.project.id).unwrap();
+            assert_eq!(state(&events, "m1"), Some(Delivered::Unconfirmed), "{at}");
+            assert_eq!(notes(&events, "send-unconfirmed-"), 1, "{at}");
+        }
+    }
+
+    #[test]
+    fn a_saved_message_asked_again_by_hand_isn_t_sent_by_the_restart_too() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        quits_at("saved", || t.send(&rig.bridge, &p.id, &p, "Ship it"));
+        let (id, text) = only_sent(&t.load(&p.id).unwrap());
+        t.ask_again(&rig.bridge, &p.id, &id, &text, None).unwrap();
+        restarted(&rig).poll(&rig.bridge, &p.id).unwrap();
+        let calls = rig.calls();
+        let went: Vec<_> = calls.iter().filter(|c| c[0] == "ticket").collect();
+        assert_eq!(went.len(), 1);
+        // It never went before, so it isn't called a possible second copy.
+        assert!(!went[0].join(" ").contains("may have reached you before"));
+        assert_eq!(
+            ticket_of(&t.load(&p.id).unwrap(), &id),
+            Some("t1"),
+            "the ticket its words went with"
+        );
+    }
+
+    #[test]
+    fn an_imessage_is_saved_before_its_swarm_is_found_and_goes_only_to_that_one() {
+        let rig = Rig::new();
+        rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"chef","running":true}]}' ;;"#,
+        );
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let from = FromImessage {
+            chat: "c1".into(),
+            message: "i1".into(),
+            sent: None,
+        };
+        let text = imessage_text(&from, "Book the clinic");
+        quits_at("saved", || t.send(&rig.bridge, &p.id, &p, &text));
+        assert!(rig.calls().is_empty(), "{:?}", rig.calls());
+        restarted(&rig).poll(&rig.bridge, &p.id).unwrap();
+        assert_eq!(rig.bridge.config().imessage_swarms, ["i9"]);
+        let calls = rig.calls();
+        let went: Vec<_> = calls.iter().filter(|c| c[0] == "ticket").collect();
+        assert_eq!(went.len(), 1);
+        assert_eq!(went[0][1..3], ["--kitchen-id", "i9"]);
+    }
+
+    #[test]
+    fn a_phone_s_message_brought_again_after_yoke_quit_goes_once() {
+        use crate::control::Host;
+        for (at, tickets) in [("saved", 0), ("ticketed", 1)] {
+            let rig = Rig::new();
+            let p = rig.project(LOCAL, "chef", "/work/chef");
+            let Rig { dir, bridge } = rig;
+            let store = bridge.store().dir().to_path_buf();
+            let host = crate::control::AppHost {
+                bridge: std::sync::Arc::new(bridge),
+                threads: std::sync::Arc::new(Threads::new(&store)),
+                stop: std::sync::Arc::new(crate::stop::Stop::load(&store)),
+            };
+            let id = crate::store::new_id();
+            quits_at(at, || host.send(&p.id, "Ship it", &id));
+            host.send(&p.id, "Ship it", &id).unwrap();
+            let log = fs::read_to_string(dir.path().join("kitchen.log")).unwrap_or_default();
+            let sent = log
+                .split('\x1e')
+                .filter(|c| c.starts_with("ticket"))
+                .count();
+            assert_eq!(sent, tickets, "{at}");
+            assert_eq!(only_sent(&host.threads.load(&p.id).unwrap()).0, id);
+        }
+    }
+
+    #[test]
+    fn a_message_the_desk_never_got_doesn_t_make_yoke_say_again_that_it_left() {
+        let sent = |id: &str| Event::Sent {
+            id: id.into(),
+            at: 1,
+            text: "hi".into(),
+            to: "P".into(),
+            label: "Desk".into(),
+            cook: Some("desk".into()),
+            context: None,
+            author: Author::default(),
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+        };
+        let told = front_desk::away_note(&[], "desk", "Desk").unwrap();
+        let mut events = vec![
+            told,
+            sent("m1"),
+            delivery("m1", 1, Delivered::Refused, None),
+        ];
+        assert!(front_desk::away_note(&events, "desk", "Desk").is_none());
+        events.extend([sent("m2"), delivery("m2", 1, Delivered::Queued, None)]);
+        assert!(front_desk::away_note(&events, "desk", "Desk").is_some());
+    }
+
+    #[test]
+    fn a_message_its_desk_left_to_the_lead_reads_as_the_lead_s() {
+        let mut events = vec![
+            Event::Sent {
+                id: "m1".into(),
+                at: 1,
+                text: "hi".into(),
+                to: "P".into(),
+                label: "Desk".into(),
+                cook: Some("desk".into()),
+                context: None,
+                author: Author::default(),
+                ticket: None,
+                group_id: None,
+                unwatched: false,
+            },
+            Event::Delivery {
+                id: "m1".into(),
+                at: 2,
+                attempt: 1,
+                state: Delivered::Queued,
+                ticket: Some("t1".into()),
+                lead: Some("AP".into()),
+            },
+        ];
+        name_who_took_it(&mut events);
+        assert!(matches!(&events[0], Event::Sent { cook: None, label, .. } if label == "AP"));
+    }
+}

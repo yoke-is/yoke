@@ -63,6 +63,18 @@ pub(super) struct Held {
     looked: u64,
 }
 
+impl Held {
+    /// Whether it isn't to be looked at yet at `now`.
+    pub(super) fn waits(&self, now: u64) -> bool {
+        now < self.until
+    }
+
+    /// Leaves it for [`HELD_MS`] from `now`.
+    pub(super) fn hold(&mut self, now: u64) {
+        self.until = now + HELD_MS;
+    }
+}
+
 /// The wait before retry `retries + 1`, or `None` when there is none.
 pub(super) fn retry_gap(retries: u8) -> Option<u64> {
     (retries < RETRIES).then(|| FIRST_GAP_MS << retries)
@@ -368,7 +380,7 @@ impl Threads {
         look: bool,
         now: u64,
     ) -> Result<Option<Event>> {
-        let Some((to, at, author, cook, ticket, private)) = events.iter().find_map(|e| match e {
+        let Some((to, at, author, cook, private)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
                 to,
@@ -377,14 +389,12 @@ impl Threads {
                 context,
                 author,
                 cook,
-                ticket,
                 ..
             } if id == message => Some((
                 to,
                 *at,
                 author,
                 cook.as_deref(),
-                ticket.as_deref(),
                 private_to_host(e).then_some((text.as_str(), context.as_deref())),
             )),
             _ => None,
@@ -414,7 +424,8 @@ impl Threads {
             None => (text, context),
         };
         // The latest ticket its words went with, and the agent holding it after any move.
-        let ticket = latest_ticket(events, message).or(ticket.map(str::to_owned));
+        let went_with = ticket_of(events, message).map(str::to_owned);
+        let ticket = went_with.clone();
         let route = (ticket.as_deref())
             .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
         let agent = route
@@ -490,8 +501,11 @@ impl Threads {
         if retry.is_some() && !no_reply_waits(bridge, &project, events, message) {
             return Ok(None);
         }
+        let earlier = deliver::handoff_of(events, message);
+        let never_went =
+            earlier.is_some_and(|h| matches!(h.state, Delivered::Saved | Delivered::Refused));
         // Not known to have failed, the copy that went before may be with the agent, or was.
-        if matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff) {
+        if matches!(holding, pickup::Holding::Unknown | pickup::Holding::CutOff) && !never_went {
             self.may_have_arrived(thread, message);
         }
         let maybe_sent = {
@@ -520,6 +534,21 @@ impl Threads {
         // The reminder is Yoke's word about the person's message, not a message from them: sent as
         // theirs, it would count as their new ask wherever their messages are kept apart (a
         // waiting list keeps one entry per message id, which the reminder's words would replace).
+        let attempt = earlier.map_or(1, |h| h.attempt) + 1;
+        if resent {
+            // Saved first: words found at this step after a restart may have gone, and aren't sent
+            // a second time.
+            self.note(
+                thread,
+                &[deliver::delivery(
+                    message,
+                    attempt,
+                    Delivered::Sending,
+                    None,
+                )],
+            )?;
+            deliver::step("resending");
+        }
         let sent = bridge.send_ticket_in_thread(
             &project,
             &agent,
@@ -532,17 +561,36 @@ impl Threads {
             false,
         );
         // Lost after the ticket command ran, the words may have been queued.
-        if resent
-            && matches!(
-                sent,
-                Err(BridgeError::Unconfirmed(_)
-                    | BridgeError::Unreachable(_)
-                    | BridgeError::Timeout(_))
-            )
-        {
+        let maybe = matches!(
+            sent,
+            Err(BridgeError::Unconfirmed(_)
+                | BridgeError::Unreachable(_)
+                | BridgeError::Timeout(_))
+        );
+        if resent && maybe {
             self.may_have_arrived(thread, message);
         }
-        let sent = sent?;
+        let sent = match sent {
+            Ok(sent) => sent,
+            Err(e) => {
+                if resent {
+                    // The copy that went before is again the one that counts, when there is one.
+                    let state = match earlier {
+                        _ if went_with.is_some() => Delivered::Queued,
+                        Some(h) if !maybe => h.state,
+                        _ => Delivered::Unconfirmed,
+                    };
+                    self.note(
+                        thread,
+                        &[deliver::delivery(message, attempt, state, went_with)],
+                    )?;
+                }
+                return Err(e);
+            }
+        };
+        if resent {
+            deliver::step("resent");
+        }
         // A retry is Yoke's doing, not the person's: it never counts as them writing.
         let author = match retry {
             Some(_) => notice,
@@ -559,8 +607,16 @@ impl Threads {
             retry,
             author,
         };
-        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(err) = self.append(thread, std::slice::from_ref(&e)) {
+        let mut lines = vec![e.clone()];
+        if resent {
+            lines.push(deliver::delivery(
+                message,
+                attempt,
+                Delivered::Queued,
+                sent.ticket_id(),
+            ));
+        }
+        if let Err(err) = self.note(thread, &lines) {
             // They went, and the thread doesn't know it.
             if resent {
                 self.may_have_arrived(thread, message);
@@ -616,19 +672,6 @@ fn reminder_waits(
         Ok(status) => matches!(status.as_deref(), Some("queued" | "delivering")),
         Err(_) => true,
     }
-}
-
-/// The ticket `message`'s words last went with when they were sent again.
-fn latest_ticket(events: &[Event], message: &str) -> Option<String> {
-    events.iter().rev().find_map(|e| match e {
-        Event::AskedAgain {
-            id,
-            resent: true,
-            ticket,
-            ..
-        } if id == message => ticket.clone(),
-        _ => None,
-    })
 }
 
 fn replied_to(events: &[Event], message: &str) -> bool {
@@ -809,7 +852,8 @@ mod tests {
             assert!(sent[0].contains("Book the clinic"), "{status}");
             assert!(sent[0].contains(IMESSAGE_PRIVATE), "{status}");
             let thread = s.threads.load(&s.project.id).unwrap();
-            let line = thread.last().unwrap();
+            let seen = crate::chat::shown(&thread);
+            let line = seen.last().unwrap();
             assert!(matches!(line, Event::AskedAgain { retry: Some(1), .. }));
             assert!(host_only(line, &private_ids(&thread)), "{status}");
         }
@@ -1518,7 +1562,7 @@ mod tests {
     }
 
     #[test]
-    fn words_the_waiting_list_sent_again_say_so_when_they_go_once_more() {
+    fn words_the_waiting_list_sent_again_are_reminded_of_not_sent_once_more() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
         failed(&s);
@@ -1530,15 +1574,17 @@ mod tests {
         settle(1);
         settle(2);
         assert_eq!(tickets(&s).len(), 1);
-        // The lead took that copy, and the list lets go of it. The thread knows only t0.
+        // The lead took that copy, and the list lets go of it. The thread knows it went as t1.
         s.says(
             &[("sous", idle())],
             &[("t0", "sous", "failed"), ("t1", "sous", "completed")],
         );
         settle(3);
         settle(5);
+        let thread = s.threads.load(&s.project.id).unwrap();
+        assert_eq!(ticket_of(&thread, "m1"), Some("t1"));
         assert_eq!(retries(&s, 300, 300), vec![300]);
-        assert!(tickets(&s)[1].contains(MAYBE_SENT));
+        assert!(tickets(&s)[1].contains("Reminder: msg-m1"));
     }
 
     /// `m1` is with the waiting list, having joined the queued ticket t0.
@@ -1724,7 +1770,7 @@ mod tests {
     }
 
     #[test]
-    fn words_that_went_but_could_not_be_recorded_say_so_when_they_go_again() {
+    fn words_whose_sending_cannot_be_recorded_do_not_go_until_it_can() {
         use std::os::unix::fs::PermissionsExt;
         let s = Swarm::on(LOCAL);
         s.message("m1", "t0");
@@ -1732,11 +1778,13 @@ mod tests {
         let thread = (s.rig.bridge.store().dir()).join(format!("threads/{}.jsonl", s.project.id));
         let writable = |mode| fs::set_permissions(&thread, fs::Permissions::from_mode(mode));
         writable(0o400).unwrap();
-        assert_eq!(retries(&s, 10, 10), vec![10]);
+        assert_eq!(retries(&s, 10, 10), Vec::<u64>::new());
+        assert!(tickets(&s).is_empty());
         writable(0o600).unwrap();
         assert_eq!(retry_lines(&s), Vec::<u8>::new());
         assert_eq!(retries(&s, 20, 30), vec![30]);
-        assert!(tickets(&s)[1].contains(MAYBE_SENT));
+        // It never went before.
+        assert!(!tickets(&s)[0].contains(MAYBE_SENT));
     }
 
     #[test]

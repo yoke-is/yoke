@@ -6295,7 +6295,9 @@ pub(crate) mod tests {
         for f in relayed(acks, HOST, &mut seq) {
             g.on_frame(f, now);
         }
-        assert!(matches!(&g.j.outbox[0].ack, Some(Ack::Sent { message }) if message == "C0"));
+        assert!(
+            matches!(&g.j.outbox[0].ack, Some(Ack::Sent { message }) if *message == sous.ids.borrow()[0])
+        );
         // A host that predates it refuses the field: the guest is told why, plainly.
         let old = Ack::Refused {
             error: format!("{NOT_A_MESSAGE}: unknown field `cook`"),
@@ -6363,10 +6365,13 @@ pub(crate) mod tests {
         for f in relayed(acks, HOST, &mut seq) {
             g.on_frame(f, now);
         }
-        assert!(matches!(&g.j.outbox[0].ack, Some(Ack::Sent { message }) if message == "T0"));
+        assert!(
+            matches!(&g.j.outbox[0].ack, Some(Ack::Sent { message }) if *message == sous.ids.borrow()[0])
+        );
         assert!(g.unacked().is_empty(), "acked: not sent again");
+        let id = sous.ids.borrow()[0].clone();
         let reply = Event::Reply {
-            id: "T0".into(),
+            id: id.clone(),
             at: 1,
             file: "T0.md".into(),
             seq: None,
@@ -6378,7 +6383,7 @@ pub(crate) mod tests {
             ticket: None,
             group_id: None,
             unwatched: false,
-            id: "T0".into(),
+            id: id.clone(),
             at: 0,
             text: "make the button blue".into(),
             to: "P".into(),

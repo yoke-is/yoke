@@ -96,8 +96,9 @@ export type ChatEvent =
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
   | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
-  /** What came of sending message `id`, saved before it was sent; the latest one holds. */
-  | { type: "delivery"; id: string; at: number; attempt: number; state: "queued" | "unconfirmed" | "refused"; ticket?: string };
+  /** How far sending message `id` has got, which was saved before anything was sent; the latest one
+   *  holds. `lead`: the agent it was for had left, so the project's lead, so labelled, has it. */
+  | { type: "delivery"; id: string; at: number; attempt: number; state: "saved" | "sending" | "queued" | "unconfirmed" | "refused"; ticket?: string; lead?: string };
 
 /** Who reacted: a person, as any author, or an agent by its roster name. */
 export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
@@ -269,6 +270,14 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       const asked = byId.get(e.id);
       if (asked && !e.retry) asked.askedByHand = Math.max(e.at, asked.askedByHand ?? 0);
       if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}) };
+      continue;
+    }
+    if (e.type === "delivery") {
+      const sent = byId.get(e.id);
+      if (sent && e.lead !== undefined) {
+        sent.label = e.lead;
+        delete sent.cook;
+      }
       continue;
     }
     if (e.type === "cancelled") {
@@ -767,7 +776,7 @@ function keyOf(e: ChatEvent): string {
   if (e.type === "cancelled") return `cancelled|${e.id}`;
   if (e.type === "reaction") return `reaction|${e.id}`;
   if (e.type === "asked_again") return `asked_again|${e.id}|${e.at}`;
-  if (e.type === "delivery") return `delivery|${e.id}|${e.attempt}|${e.at}`;
+  if (e.type === "delivery") return `delivery|${e.id}|${e.attempt}|${e.state}|${e.at}`;
   return `sent|${e.id}`;
 }
 

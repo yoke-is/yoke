@@ -667,12 +667,49 @@ impl Threads {
                     let _ = waiting::forget(dir, e);
                 }
                 Next::Resend => {
+                    // Saved as going again before it is, both here and in the thread, so a restart
+                    // in between never sends a third: neither this pass nor Yoke's own retries.
+                    let Ok(events) = self.load(thread) else {
+                        continue;
+                    };
+                    let earlier = super::deliver::handoff_of(&events, &e.id);
+                    let attempt = earlier.map_or(1, |h| h.attempt) + 1;
+                    let went_with = ticket_of(&events, &e.id).map(str::to_owned);
+                    let line = |state, ticket| {
+                        let line = super::deliver::delivery(&e.id, attempt, state, ticket);
+                        if let Err(err) = self.note(thread, &[line]) {
+                            note(e, &format!("its delivery wasn't recorded: {err}"));
+                            return false;
+                        }
+                        true
+                    };
+                    let sending = waiting::Entry {
+                        resent: true,
+                        ..e.clone()
+                    };
+                    if let Err(err) = waiting::keep(dir, sending) {
+                        note(e, &format!("not sent again, that couldn't be kept: {err}"));
+                        continue;
+                    }
+                    let back = || {
+                        if let Err(err) = waiting::keep(dir, e.clone()) {
+                            note(e, &format!("not sent again, and not kept to be: {err}"));
+                        }
+                    };
+                    // The copy that went before is again the one that counts.
+                    let state = earlier.map_or(Delivered::Queued, |h| h.state);
+                    if !line(Delivered::Sending, None) {
+                        back();
+                        continue;
+                    }
                     // Its file goes first, so the agent never has two copies to answer.
                     if let Err(err) = bridge.delete_waiting(&k, e) {
                         note(
                             e,
                             &format!("not sent again, its file couldn't be removed: {err}"),
                         );
+                        line(state, went_with);
+                        back();
                         continue;
                     }
                     let ticket = match bridge.resend_waiting(&project, e) {
@@ -680,6 +717,8 @@ impl Threads {
                         // Not queued: kept as it was, to go again at the next look at its ticket.
                         Err(BridgeError::NotDelivered(err)) => {
                             note(e, &format!("not sent again yet: {err}"));
+                            line(state, went_with);
+                            back();
                             continue;
                         }
                         // It may have been queued, so it isn't sent a second time.
@@ -688,7 +727,12 @@ impl Threads {
                             None
                         }
                     };
-                    // The thread doesn't record this copy, so any later one has to say so.
+                    super::deliver::step("waiting resent");
+                    match &ticket {
+                        Some(_) => line(Delivered::Queued, ticket.clone()),
+                        None => line(state, went_with),
+                    };
+                    // The thread doesn't say this copy went, so any later one has to say so.
                     self.may_have_arrived(thread, &e.id);
                     let again = waiting::Entry {
                         ticket: ticket.unwrap_or_else(|| e.ticket.clone()),
@@ -2679,6 +2723,28 @@ pub(crate) mod tests {
         assert!(sent[2].contains("Message m2 is cancelled"));
         assert!(!kept(&s).contains(&"m2".to_string()));
         assert!(!waiting_file(&s).exists());
+    }
+
+    #[test]
+    fn a_joined_message_sent_again_as_yoke_quits_isn_t_sent_a_third_time() {
+        let s = Swarm::on("box");
+        let at = about_to_go_again(&s);
+        crate::chat::deliver::crash::AT.set(Some("waiting resent"));
+        let quit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| settle(&s, at)));
+        assert!(quit.is_err());
+        assert_eq!(tickets_sent(&s).len(), 2);
+        // Started again: the ticket it went with isn't known, and the one it joined is over.
+        let t = Threads::new(s.rig.bridge.store().dir());
+        for later in [at + MINUTE, at + 3 * MINUTE, at + 6 * MINUTE] {
+            t.settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
+        }
+        // Nor by Yoke's own retries, though the swarm says the ticket it joined failed.
+        s.says(&[("sous", idle())], &[("t1", "sous", "failed")]);
+        t.ask_again_on_its_own();
+        let later = at + 60 * MINUTE;
+        t.resume_deliveries(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
+        t.retry_unanswered(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
+        assert_eq!(tickets_sent(&s).len(), 2);
     }
 
     #[test]

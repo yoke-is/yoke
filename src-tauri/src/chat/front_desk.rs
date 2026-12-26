@@ -339,7 +339,9 @@ pub(super) fn away_note(events: &[Event], desk: &str, shown: &str) -> Option<Eve
             .is_some_and(|(name, _)| name == desk)
     };
     let told = events.iter().rev().find_map(|e| match e {
-        Event::Sent { cook: Some(c), .. } if c == desk => Some(false),
+        Event::Sent {
+            id, cook: Some(c), ..
+        } if c == desk && super::deliver::went(events, id) => Some(false),
         Event::Posted { file, .. } if names(file) => Some(true),
         _ => None,
     });
@@ -2154,7 +2156,7 @@ mod tests {
         let request = handoff.text.strip_prefix(HANDOFF).unwrap();
         t.desk_handoff(&r.bridge, &p, &p.id, &id, request, &handoff)
             .unwrap();
-        assert_eq!(t.load(&p.id).unwrap().len(), 1);
+        assert_eq!(crate::chat::shown(&t.load(&p.id).unwrap()).len(), 1);
         crate::agents::set_alias(r.bridge.store(), &p.id, "fern", "New alias").unwrap();
 
         let calls = r.calls();
@@ -2182,10 +2184,10 @@ mod tests {
         )
         .unwrap();
         let restarted = Threads::new(r.bridge.store().dir());
-        let got = restarted.poll(&r.bridge, &p.id).unwrap();
-        assert_eq!(got.events.len(), 2);
+        let got = crate::chat::shown(&restarted.poll(&r.bridge, &p.id).unwrap().events);
+        assert_eq!(got.len(), 2);
         assert!(
-            matches!(&got.events[1], Event::Reply { id: original, text, is_final: false, .. }
+            matches!(&got[1], Event::Reply { id: original, text, is_final: false, .. }
             if original == &id && text.ends_with("Queued with @Fern Helper."))
         );
 
@@ -2195,7 +2197,7 @@ mod tests {
             restarted.poll(&r.bridge, &p.id).unwrap();
             other.join().unwrap();
         });
-        let events = restarted.load(&p.id).unwrap();
+        let events = crate::chat::shown(&restarted.load(&p.id).unwrap());
         assert_eq!(events.len(), 3);
         let answer = serde_json::to_value(&events[2]).unwrap();
         assert_eq!(answer["id"], id);
@@ -2210,7 +2212,8 @@ mod tests {
         );
 
         fs::write(replies.join(&file), &text).unwrap();
-        assert_eq!(t.poll(&r.bridge, &p.id).unwrap().events.len(), 3);
+        let polled = t.poll(&r.bridge, &p.id).unwrap().events;
+        assert_eq!(crate::chat::shown(&polled).len(), 3);
         assert_eq!(
             r.calls().iter().filter(|args| args[0] == "ticket").count(),
             2
@@ -2429,7 +2432,7 @@ mod tests {
             notes(),
             ["desk, the front desk, has left this project's swarm. Messages go to the project lead until desk is back or another front desk is chosen in Agents."]
         );
-        let last = t.load(&p.id).unwrap();
+        let last = crate::chat::shown(&t.load(&p.id).unwrap());
         assert!(
             matches!(&last[last.len() - 2], Event::Sent { text, .. } if text == "First question"),
             "the note follows the message it explains"

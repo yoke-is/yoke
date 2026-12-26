@@ -1138,6 +1138,25 @@ describe("oldestWaiting", () => {
   });
 });
 
+describe("how far sending a message has got", () => {
+  const sent: ChatEvent = { type: "sent", id: "m1", at: 1, text: "Hi", to: "p", label: "Desk", cook: "desk" };
+  const step = (state: "saved" | "sending" | "queued", extra: object = {}): ChatEvent => ({ type: "delivery", id: "m1", at: 2, attempt: 1, state, ...extra });
+
+  it("draws one message, still waiting, whatever step it is at", () => {
+    const [t, ...more] = turns([sent, step("saved"), step("sending"), step("queued", { ticket: "t1" })]);
+    expect(more).toEqual([]);
+    expect(t).toMatchObject({ id: "m1", text: "Hi", label: "Desk", cook: "desk", answered: false });
+  });
+  it("waits on the lead when the agent it was for had left", () => {
+    const [t] = turns([sent, step("queued", { ticket: "t1", lead: "AD" })]);
+    expect(t.label).toBe("AD");
+    expect(t.cook).toBeUndefined();
+  });
+  it("tells steps saved in the same millisecond apart", () => {
+    expect(eventKey(step("saved"))).not.toBe(eventKey(step("sending")));
+  });
+});
+
 describe("Yoke's notes that a message didn't get through", () => {
   const ask = NEEDS_ANSWER_MARKER;
   const here = new Set(["fern", "basil", "sage"]);
