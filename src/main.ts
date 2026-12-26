@@ -2,7 +2,6 @@ import { markNarrowChat } from "./chatNarrow";
 import { startPhoneInbox } from "./phoneInbox";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
-import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
 import { ownerAskBar } from "./components/ownerAsk";
 import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
@@ -17,10 +16,10 @@ import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWin
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
-import { button, h, keepingFocus, mount } from "./dom";
+import { button, focusKeyed, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
-import { agentsPanel, agentsPanelOpener } from "./components/agentsPanel";
+import { agentsPanel, agentsPanelOpener, foldedRestarts } from "./components/agentsPanel";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
@@ -40,7 +39,7 @@ import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
 import { leaveThread, threadPanel } from "./components/threadPanel";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
-import { onBoardTask, stopBoard } from "./board";
+import { leaveBoard, onBoardTask } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { arrivalBar } from "./components/inboxArrival";
@@ -70,7 +69,7 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
-import { copyLogsModal } from "./components/copyLogs";
+import { copyLogsModal, offerCopyLogs } from "./components/copyLogs";
 import { shortClipModal } from "./components/shortClip";
 import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
@@ -118,6 +117,7 @@ function guestPaneButton(pane: GuestPane, target: HTMLElement) {
       render();
     }, "guest-pane-toggle");
     toggle.setAttribute("aria-controls", target.id);
+    focusKeyed(toggle, `guest-${pane}`);
     guestPaneButtons.set(pane, toggle);
   }
   toggle.setAttribute("aria-expanded", String(guestPane === pane));
@@ -198,7 +198,8 @@ function renderWindow(came?: ReadonlySet<string>) {
   showWindowTitle(starting || inSetup() ? undefined : selectedProject());
   if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
-    keepingFocus(() => root.replaceChildren(...top, ...[welcome(start), signInOverlay()].filter((x) => x !== null)));
+    // The Sign in step stays on the page, or its error would be read out again on each redraw.
+    keepingFocus(() => mount(root, [...top, welcome(start), signInOverlay()]));
     return;
   }
   if (inSetup()) {
@@ -209,7 +210,7 @@ function renderWindow(came?: ReadonlySet<string>) {
   // each time), which blurs it, so focus is read before anything is built.
   // What is on screen is seen before the sidebar counts it, so the row being read shows no count.
   noteInboxSeen();
-  keepingFocus(() => draw(top, came));
+  keepingFocus(() => draw(top, came), drawn?.showing !== showing());
   noteSeen(chat.threads.keys());
   composerShown();
 }
@@ -297,7 +298,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     if (thread) thread.dataset.askProject = p.id;
   }
   // The board polls bd only while it's on screen.
-  if ((waiting || !main.classList.contains("board")) && !taskPanel) stopBoard();
+  if ((waiting || !main.classList.contains("board")) && !taskPanel) leaveBoard();
   if (!main.classList.contains("memory")) leaveMemory();
   if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));
@@ -311,9 +312,9 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   guestRoute = route;
   const nav = compact ? sidebar((go) => {
     dismissGuestProjects();
-    // Project and Library navigation render synchronously before focus returns to the header.
-    go();
+    // The drawer closes, so focus goes to the header's button; what `go` opens (a dialog) can take it from there.
     focusGuestPane("projects");
+    go();
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
   // The fold's button is part of the bar before it is compared with the last draw's.
   const freshBar = toolbar();
@@ -353,14 +354,16 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // Add agents opened from its Mac setup among them.
   const dialog = dialogOverlay(state.mode.kind === "settings");
   const afterDialog = [
-    allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
+    inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
     reportModal(), copyLogsModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is
   // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.
   const frame = root.querySelector<HTMLElement>(":scope > div.window") ?? h("div", {});
   frame.className = className;
-  mount(frame, [...beforeDialog, dialog, ...afterDialog]);
+  // Folded away, the panel draws no note of a failed restart, so `announceRestarts` reads these.
+  const unseen = folded && p ? foldedRestarts(p) : [];
+  mount(frame, [...beforeDialog, dialog, ...afterDialog, ...unseen]);
   mount(root, [...top, frame]);
   drawn = { showing: showing(), main, parts };
   notePlace();
@@ -412,6 +415,7 @@ function start() {
   // The browser's web app can't reach these commands (src/web/tauri.ts), so it offers none.
   if (!browserGuest) {
     offerSupportDm(clearForSupport);
+    offerCopyLogs();
     startSupportPolling(() => signedInPerson()?.user_id ?? null);
   }
   startHandsPolling();

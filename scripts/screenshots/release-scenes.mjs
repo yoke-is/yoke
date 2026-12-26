@@ -180,19 +180,6 @@ export const SCENES = {
       return { selector: ".inbox section[aria-label='Tasks that need you']", pad: 40 };
     },
   },
-  'swarm-share': {
-    alt: 'Each project’s share of the agents, and the split between them',
-    steps: [
-      { text: 'Drag a divider to give a project a bigger share of the agents.', at: '.alloc-divider' },
-      { text: 'Click a share to type it.', at: '.alloc-pct' },
-    ],
-    run: async ({ page }) => {
-      // The shares sit on the projects in the sidebar's dropdown.
-      await page.locator('nav.side .project-switch').click();
-      await page.locator('.alloc-badge').first().click();
-      return { selector: '.alloc' };
-    },
-  },
   'memory-kinds': {
     alt: 'Memory, with a label and icon for each kind of moment, filtered by kind',
     steps: [
@@ -454,18 +441,18 @@ export const SCENES = {
     },
   },
   'share-project': {
-    alt: 'Share this Project: a secret link for each role, and the people in the project',
+    alt: 'Share this Project: a secret link for the role you pick, and the links made so far',
     query: 'relay=up',
     steps: [
-      { text: 'Create a secret link for the role you want. It’s copied for you.', at: ".share-role:not(.has-link) button:text-is('Create secret link')" },
-      { text: 'Anyone who opens the link joins with that role.', at: '.share-role.has-link .share-url' },
-      { text: 'Press Revoke to stop a link working.', at: ".share-role.has-link button:text-is('Revoke')" },
+      { text: 'Pick a role and create a secret link. It’s copied for you.', at: '.share-create' },
+      { text: 'Anyone who opens the link joins with that role.', at: '.share-invite.active .share-invite-title' },
+      { text: 'Press the trash button to stop a link working.', at: '.share-invite.active .share-revoke' },
     ],
     run: async ({ page }) => {
       await page.locator('.side button.people-invite').click();
-      await page.locator('.share-role', { has: page.locator('.share-role-name', { hasText: /^Collaborator$/ }) }).getByRole('button', { name: 'Create secret link' }).click();
-      await page.locator('.share-role.has-link').waitFor();
-      return { selector: '.share-roles', pad: 60 };
+      await page.locator('.share').getByRole('button', { name: 'Create secret link' }).click();
+      await page.locator('.share-invite.active').waitFor();
+      return { selector: '.share', pad: 20 };
     },
   },
   'go-back': {
@@ -761,21 +748,21 @@ export const SCENES = {
     },
   },
   'share-copy': {
-    alt: 'Share this Project: a role’s secret link, with its copy button',
+    alt: 'Share this Project: a secret link in Invite history, with its copy button',
     query: 'relay=up',
     steps: [
-      { text: 'Press the copy button beside a link to copy it again; a check shows it worked.', at: '.share-role.has-link .share-copied, .share-role.has-link .share-copy' },
-      { text: 'The open card shows who joined with the link. Revoke stops it working.', at: ".share-role.has-link button:text-is('Revoke')" },
+      { text: 'Press the copy button beside a link to copy it again; a check shows it worked.', at: '.share-invite.active .share-copied, .share-invite.active .share-copy' },
+      { text: 'Each link shows who joined with it. The trash button stops it working.', at: '.share-invite.active .share-revoke' },
     ],
     run: async ({ page }) => {
       await page.locator('.side button.people-invite').click();
-      await page.locator('.share-role', { has: page.locator('.share-role-name', { hasText: /^Collaborator$/ }) }).getByRole('button', { name: 'Create secret link' }).click();
-      await page.locator('.share-role.has-link').waitFor();
+      await page.locator('.share').getByRole('button', { name: 'Create secret link' }).click();
+      await page.locator('.share-invite.active').waitFor();
       // Creating a link copies it: the button shows its check, then the copy icon again.
-      await page.locator('.share-role.has-link').locator('.share-copied, .share-copy').first().waitFor();
-      await settled(page, '.share-role.has-link');
+      await page.locator('.share-invite.active').locator('.share-copied, .share-copy').first().waitFor();
+      await settled(page, '.share-invite.active');
       await page.mouse.move(0, 0);
-      return { selector: '.share-roles', pad: 60 };
+      return { selector: '.share', pad: 20 };
     },
   },
   'library-guests': {
@@ -1778,6 +1765,82 @@ export const SCENES = {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
       await page.locator('.keep-improving-settings label', { hasText: 'Keep improving this project' }).waitFor();
       return { selector: '.keep-improving-settings', pad: 24 };
+    },
+  },
+  'choose-option': {
+    alt: 'A picture offered as Option B in a thread, chosen with its check mark',
+    query: 'media&calm&silent=1&update=none',
+    steps: [
+      { text: 'Point at the option you want and press the check mark. Your latest choice stays marked.', at: '.thread-panel .message-media:has(img[alt="Option B"]) [aria-label="Choose option B"]' },
+      { text: 'Or press Annotate to draw on it. Your reply names that option too.', at: '.thread-panel .message-media:has(img[alt="Option B"]) [aria-label="Annotate"]' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.locator('main.chat .thread-bar').last().click();
+      const panel = page.locator('.thread-panel');
+      const b = panel.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
+      // Option B came in a progress update, which folds into one line once the answer is in.
+      await panel.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).locator('.chat-fold-line').click();
+      await b.scrollIntoViewIfNeeded();
+      await b.hover();
+      await b.getByRole('button', { name: 'Choose option B' }).click();
+      await panel.locator('.msg.me', { hasText: 'Option B' }).last().waitFor();
+      await panel.locator('[aria-label="Choose option B"][aria-pressed="true"]').first().waitFor();
+      await b.scrollIntoViewIfNeeded();
+      await b.hover();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'keep-your-place': {
+    alt: 'The Board after coming back to it, with the same card open and an unsent message in its box',
+    query: 'calm&signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Come back to the Board, and the card you had open is open.', at: '.drawer .task-title' },
+      { text: 'The message you hadn’t sent is still in its box.', at: '.drawer .task-compose .vc-text' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'board');
+      await page.locator('main.board .card:not(.epic-card)').first().click();
+      const words = page.locator('.drawer .task-compose .vc-text');
+      await words.fill('Before you merge this, can you check it on a small screen?');
+      await view(page, 'chat');
+      await page.locator('.vc-box .vc-text').waitFor();
+      await view(page, 'board');
+      await words.waitFor();
+      await settled(page, '.drawer .task-compose');
+      if (!(await words.evaluate((box) => box.value)).startsWith('Before you merge')) throw Error('The unsent message is gone');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'epic-deploy': {
+    alt: 'An epic’s Deploy section, with the project’s previews to choose from and a deploy button',
+    query: 'site=several&epics=1&signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Choose which preview this epic goes to.', at: '.drawer .epic-deploy-section select.epic-deploy-target' },
+      { text: 'Read who can open it and what it costs, then deploy.', at: '.drawer .epic-deploy-section button.epic-deploy' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'board');
+      await page.locator('main.board .lane .card.epic-card').first().click();
+      const section = page.locator('.drawer .epic-deploy-section');
+      await section.locator('button.epic-deploy:not([disabled])').waitFor();
+      await settled(page, '.drawer .epic-deploy-section');
+      return { selector: '.drawer .epic-deploy-section', pad: 24 };
+    },
+  },
+  'paired-macs': {
+    alt: 'Paired Macs in Settings, with this Mac first and two others',
+    query: 'signedin=1&nodemacs=paired&silent=1&update=none',
+    steps: [
+      { text: 'Each Mac shows whether it’s online, or when it was last seen.', at: '.your-macs-section .your-macs li:nth-child(3) .your-macs-status' },
+      { text: 'Unpair the Mac you’re using here.', at: '.your-macs-section .your-macs-unpair' },
+    ],
+    run: async ({ page }) => {
+      await settings(page, 'Paired Macs');
+      await page.locator('.your-macs-section .your-macs li').nth(2).waitFor();
+      return { selector: '.your-macs-section', pad: 24 };
     },
   },
   'several-shared-projects': {
