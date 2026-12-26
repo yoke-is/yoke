@@ -602,6 +602,7 @@ mod tests {
                 tickets: Default::default(),
                 read: Default::default(),
                 shared: None,
+                halted: None,
             };
             // As the room gathers them: the tasks, then the agents, which use the tasks just read.
             sous.beads().unwrap();

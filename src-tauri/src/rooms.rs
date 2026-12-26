@@ -452,6 +452,7 @@ impl Rooms {
         // Under the lock `halt` takes, so a room starting as the stop lands stays stopped.
         let halted = self.halted.load(Ordering::SeqCst);
         live.stop.store(halted, Ordering::Relaxed);
+        let room_stop = Arc::clone(&stop);
         let run = move || {
             let sous = AppSous {
                 bridge: &bridge,
@@ -460,6 +461,7 @@ impl Rooms {
                 tickets: Default::default(),
                 read: Default::default(),
                 shared: Some(Arc::clone(&bridge)),
+                halted: Some(room_stop),
             };
             let changed = || {
                 if let Some(n) = &notify {
@@ -1202,6 +1204,7 @@ impl Rooms {
             tickets: Default::default(),
             read: Default::default(),
             shared: Some(Arc::clone(&self.bridge)),
+            halted: None,
         };
         let api = Api::with_token(&h.room, self.token.clone());
         let (t, frames) = f(&mut h, &sous, &api);

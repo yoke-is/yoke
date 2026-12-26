@@ -938,6 +938,7 @@ const ACCOUNTABLE_UNDO_OLD_HOST: &str =
 /// Why a guest's change of who is Accountable isn't sent while everything is stopped.
 const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
 const CANCEL_STOPPED: &str = "Everything is stopped. Resume to cancel it.";
+const READING_STOPPED: &str = "Everything is stopped. Resume to answer which reading to build.";
 const JOBS_STOPPED: &str = "Everything is stopped. Resume to change the project's jobs.";
 
 /// What the guest says when the host's Yoke predates asking an agent by name and refuses one.
@@ -1265,7 +1266,7 @@ impl GuestRoom {
         }
         use crate::room::RoomRole::{Collaborator, Lead, Owner};
         let may = match ask {
-            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } => {
+            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } | OwnerAsk::Reading { .. } => {
                 matches!(self.j.access, Owner | Lead | Collaborator)
             }
             // The host's app checks what a Team lead may invite, remove or revoke.
@@ -1291,6 +1292,9 @@ impl GuestRoom {
                     "Only an Admin or Collaborator can change who is Accountable."
                 }
                 OwnerAsk::Cancel { .. } => "Only an Admin or Collaborator can cancel a message.",
+                OwnerAsk::Reading { .. } => {
+                    "Only an Admin, Team lead or Collaborator can answer which reading to build."
+                }
                 OwnerAsk::Jobs { .. } => "Only an Admin can change the project's jobs.",
                 OwnerAsk::Hire { .. } => "Only an Admin can add agents.",
                 OwnerAsk::OfferAgent { .. } | OwnerAsk::WithdrawAgent { .. } => {
@@ -4222,6 +4226,25 @@ impl Guest {
             .map_err(|e| e.into_text(STEER_UNANSWERED))?;
         match answer {
             Answer::Steered(e) => Ok(*e),
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// Answer one-reading `card` with `choice` through the host's app, which checks who may.
+    /// None: settled. Some(name): kept as this asker's pick until `name`, the other asker, picks
+    /// the same. Asking again picks again, so an unanswered ask just says to try again.
+    pub fn answer_reading(
+        &self,
+        room: &str,
+        card: crate::readings::Card,
+        choice: crate::readings::Choice,
+    ) -> Result<Option<String>, String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(READING_STOPPED.into());
+        }
+        match self.ask_host(room, OwnerAsk::Reading { card, choice }, ASK_WAIT)? {
+            Answer::Reading { settled: true, .. } => Ok(None),
+            Answer::Reading { waits_for, .. } => Ok(Some(waits_for.unwrap_or_default())),
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -11215,6 +11238,53 @@ pub(crate) mod tests {
         };
         g.j.events.insert(99, line);
         assert_eq!(cancels(&g), 1);
+    }
+
+    #[test]
+    fn everyone_but_a_viewer_can_ask_the_hosts_app_to_settle_a_reading() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        let reading = || OwnerAsk::Reading {
+            card: crate::readings::Card {
+                message: "T9".into(),
+                card_at: 50,
+                bead: "p-x".into(),
+                a: "A".into(),
+                b: "B".into(),
+            },
+            choice: crate::readings::Choice::PickA,
+        };
+        for role in [Owner, Lead, Collaborator] {
+            let relay = people(role, Collaborator);
+            h.refresh(&relay).unwrap();
+            h.admit("m1", &sous, &relay).1.unwrap();
+            g.hello(true, None, Some(role));
+            let (id, _) = ask_with(&mut h, &mut g, &relay, reading(), &mut seq, &sous);
+            // Past both role checks: this host has no task list to find the task in.
+            assert_eq!(
+                g.answer(&id),
+                Some(Err(format!("{}.", crate::room::NO_TASKS_YET))),
+                "{role:?}"
+            );
+        }
+        // A Viewer's window doesn't ask, and the host refuses one whatever their window thinks.
+        g.hello(true, None, Some(Viewer));
+        let e = g.ask(reading()).unwrap_err();
+        assert!(
+            e.starts_with("Only an Admin, Team lead or Collaborator"),
+            "{e}"
+        );
+        g.hello(true, None, Some(Collaborator));
+        let relay = people(Viewer, Collaborator);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, reading(), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::READING_ROLE)))
+        );
     }
 
     /// A host whose room has Sam (a Collaborator) and Kim (a Viewer), and Sam's Yoke. Sam is
