@@ -58,6 +58,53 @@ try {
   assert(opened.y >= thread.y && opened.y + opened.height <= thread.y + thread.height, "the exact reply is inside the opened thread viewport");
   await page.screenshot({ path: `${out}/opened-thread-reply.png` });
   console.log("crowded search opens the matching thread reply");
+
+  // Another project's tasks arrive after the person chose a result and wheeled away from it.
+  for (const moves of [false, true]) {
+    await page.evaluate(() => {
+      const core = window.__TAURI_INTERNALS__;
+      const invoke = core.invoke;
+      let first = true;
+      core.invoke = (cmd, args, ...rest) => {
+        if (cmd !== "beads_list") return invoke(cmd, args, ...rest);
+        if (first) { first = false; return Promise.resolve(Array.from({ length: 60 }, (_, n) => ({ id: `task-${n}`, title: `Old feature ${n}`, status: "open", issue_type: "task" }))); }
+        return new Promise((done) => (window.late ??= []).push(done));
+      };
+      window.late = [];
+    });
+    await page.keyboard.press("Meta+k");
+    await page.locator('.command-palette [role="combobox"]').fill("feature");
+    await page.waitForFunction(() => document.querySelectorAll('[aria-label="Tasks"] .command-option, [aria-label="More tasks"] .command-option').length >= 60);
+    for (let n = 0; n < 2; n++) await page.keyboard.press("ArrowDown");
+    // Shown to within a pixel: the browser rounds how far it scrolls.
+    const look = () => page.evaluate(() => {
+      const list = document.querySelector(".command-results");
+      const rows = [...list.querySelectorAll(".command-option")];
+      const row = list.querySelector('[aria-selected="true"]');
+      const r = row.getBoundingClientRect(), l = list.getBoundingClientRect();
+      return { top: Math.round(list.scrollTop), chosen: row.textContent, index: rows.indexOf(row), rows: rows.length, shown: r.top >= l.top - 1 && r.bottom <= l.bottom + 1 };
+    });
+    await page.locator(".command-results").hover();
+    // The pointer's move chooses the row under it, so choose again before the wheel.
+    await page.keyboard.press("ArrowDown");
+    // The last task shown before the messages, which a better match pushes down below them.
+    if (moves) await page.keyboard.press("ArrowUp");
+    await page.mouse.wheel(0, 1200);
+    await page.waitForFunction(() => document.querySelector(".command-results").scrollTop > 900);
+    await page.waitForTimeout(200);
+    const left = await look();
+    assert.equal(left.shown, false, "the chosen result is scrolled out of view");
+    await page.evaluate((title) => { for (const [n, done] of window.late.entries()) done(n ? [] : [{ id: "late-1", title, status: "open", issue_type: "task" }]); }, moves ? "Feature" : "Zebra feature");
+    await page.waitForFunction((rows) => document.querySelectorAll(".command-results .command-option").length > rows, left.rows);
+    const now = await look();
+    console.log(JSON.stringify({ moves, left, now }));
+    assert.equal(now.chosen, left.chosen, "the same result stays chosen");
+    assert.equal(now.index !== left.index, moves, "the late task lands on the side of the chosen result this case needs");
+    if (moves) assert(now.shown, "a chosen result that moved is brought into view");
+    else assert.equal(now.top, left.top, "late tasks leave the list where the person scrolled it");
+    await page.screenshot({ path: `${out}/late-tasks-${moves ? "moved" : "kept"}.png` });
+    await page.keyboard.press("Escape");
+  }
 } finally {
   await browser.close();
 }
