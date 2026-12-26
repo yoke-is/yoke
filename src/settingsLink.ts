@@ -16,10 +16,10 @@ export const SETTINGS_SECTIONS = [
 ] as const;
 
 /** Headings that became parts of another section, by the name they had: messages, notes and docs
- *  already written still name them. */
-export const MOVED_SECTIONS: Record<string, { section: (typeof SETTINGS_SECTIONS)[number]; part: string }> = {
-  "Paired Macs": { section: "Macs", part: "Paired with your account" },
-  "Your Macs": { section: "Macs", part: "Agents and room on each Mac" },
+ *  already written still name them. Each is the part's heading now. */
+export const MOVED_SECTIONS: Record<string, string> = {
+  "Paired Macs": "Macs paired with your account",
+  "Your Macs": "Agents and room on each Mac",
 };
 
 // Longest first, so "Tool paths on this Mac" wins over a shorter heading it starts with.

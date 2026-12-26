@@ -192,7 +192,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     const label = requestedSection;
     if (label === null) return;
     const named = (el: HTMLElement, heading: string) => el.querySelector(heading)?.textContent;
-    const heading = MOVED_SECTIONS[label]?.part ?? label;
+    const heading = MOVED_SECTIONS[label] ?? label;
     const target = sections.find((section) => named(section, "h2") === heading)
       ?? sections.flatMap((section) => [...section.querySelectorAll<HTMLElement>(":scope > section")]).find((part) => named(part, ":scope > h3") === heading);
     if (!target) return;

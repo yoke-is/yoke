@@ -1,4 +1,4 @@
-// Headless check of Settings → Macs, paired with your account, in the mock: the person's Macs on Yoke's server, online or
+// Headless check of Settings → Macs, Macs paired with your account, in the mock: the person's Macs on Yoke's server, online or
 // last seen, Pair this Mac followed to its row, and Unpair back; then a list that can't be read.
 //   python3 scripts/check-ui.py -- node dev/settingsYourMacs.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
@@ -27,7 +27,7 @@ try {
   assert.equal(await section.locator('.your-macs-unpair').count(), 0, 'no Unpair for another Mac');
   const sections = await page.locator('section > h2').allTextContents();
   assert.deepEqual(sections.filter((name) => /Macs/.test(name)), ['Macs'], 'one section about Macs');
-  assert.deepEqual(await page.locator('.settings-macs > section > h3').allTextContents(), ['Agents and room on each Mac', 'Paired with your account', 'Other Macs that run agents']);
+  assert.deepEqual(await page.locator('.settings-macs > section > h3').allTextContents(), ['Agents and room on each Mac', 'Macs paired with your account', 'Other Macs that run agents']);
   assert.deepEqual(sections.filter((name, i) => sections.indexOf(name) !== i), [], 'no two sections share a name');
   await page.screenshot({ path: `${out}/your-macs-1-list.png` });
   // A link to a name one of these parts had as a section still opens at that part.

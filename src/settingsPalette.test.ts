@@ -71,8 +71,20 @@ describe("the Macs section", () => {
       const index = [...el.querySelectorAll(".settings-nav button")].map((b) => b.textContent);
       expect(index.filter((name) => /\bMacs\b/.test(name!))).toEqual(["Macs"]);
       expect([...el.querySelectorAll("#settings-macs > section > h3")].map((part) => part.textContent)).toEqual([
-        "Agents and room on each Mac", "Paired with your account", "Other Macs that run agents",
+        "Agents and room on each Mac", "Macs paired with your account", "Other Macs that run agents",
       ]);
+    } finally { close(); }
+  });
+
+  it.each([
+    ["Your Macs", "section.fleet"],
+    ["Paired Macs", "section.your-macs-section"],
+  ])("is found by a search for %s", async (name, place) => {
+    const { findSettings } = await import("./settingsSearchLogic");
+    const { el, close } = await open();
+    try {
+      const found = findSettings([el.querySelector<HTMLElement>("#settings-macs")!], name);
+      expect(found.some((item) => el.querySelector(place)!.contains(item.target))).toBe(true);
     } finally { close(); }
   });
 
