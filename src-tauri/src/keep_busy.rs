@@ -15,7 +15,7 @@
 //! (`install`); worker setup adds them to a new worker's swarm, and the Concierge's preamble keeps
 //! them on every Mac with one short command (`keep_line`).
 
-use crate::preamble::{pull_next, pull_order, ROOM_OK};
+use crate::preamble::{pull_next, pull_order, CLAIM_SETTLE, ROOM_OK};
 use crate::quote::sh_quote;
 
 pub const IDLE_CHECK: &str = "idle-check";
@@ -108,7 +108,8 @@ id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$
 
 /// The script that writes `pull-next.sh`, the two checks and `keep.sh` to `DIR`, each through a
 /// temporary file, so a schedule running meanwhile reads the old file or the new one whole.
-/// `pull-next.sh` goes first, since the idle check names it, and has no prelude: it runs in the
+/// The conflict helper goes before `pull-next.sh`, then the idle check that names it. The pull
+/// has no prelude: it runs in the
 /// agent's own environment, with the `kitchen` on that agent's PATH. `keep.sh FOLDER LEAD
 /// [SWARM ID]` then keeps both schedules, each running `sh` on its file: the run stays a short
 /// line a re-run compares exactly, and a newer check reaches a schedule with the file. With
@@ -123,6 +124,7 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
     );
     let mut out = format!("d=\"{DIR}\"; mkdir -p \"$d\" || exit 1\n[ -z \"${{YOKE_KITCHEN-}}\" ] || {{ printf '%s' \"$YOKE_KITCHEN\" > \"$d/kitchen.tmp\" && mv -f \"$d/kitchen.tmp\" \"$d/kitchen\"; }} || exit 1\n");
     for (file, body) in [
+        ("settle-claims.sh", CLAIM_SETTLE.to_owned()),
         ("pull-next.sh", format!("{}\n", pull_next())),
         (
             "idle-check.sh",
@@ -251,6 +253,10 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
             std::fs::read_to_string(file).unwrap(),
             format!("{command}\n")
         );
+        assert_eq!(
+            std::fs::read_to_string(home.path().join(".yoke/keep-busy/settle-claims.sh")).unwrap(),
+            CLAIM_SETTLE
+        );
     }
 
     /// The short line claims the first task, queues it to the agent that ran it through the
@@ -360,7 +366,7 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
         for (name, body) in [
             ("kitchen", format!("[ \"$1\" = --kitchen-id ] && [ \"$2\" = k1 ] || {{ echo \"wrong swarm: $*\" >&2; exit 9; }}; shift 2\n\
 case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s' '{status}';; *) printf '%s\\0' \"$@\"; echo; [ \"$2\" != rm ] || [ -z \"$RM_FAILS\" ];; esac")),
-            ("bd", format!("case \"$1\" in list) echo '[]';; ready) printf '%s' '{READY}';; esac")),
+            ("bd", format!("case \"$1\" in list) echo '[]';; ready) printf '%s' '{READY}';; show) echo '[{{\"status\":\"in_progress\",\"assignee\":\"nova\"}}]';; esac")),
             ("sysctl", "echo 80".into()),
             ("top", "for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, 90.0% idle'; done".into()),
             ("df", "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'".into()),
