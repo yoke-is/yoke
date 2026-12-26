@@ -449,6 +449,29 @@ describe("a member whose own list couldn't be reached as they joined", () => {
     expect(await held(p, ann)).toEqual([]);
   });
 
+  it("has their name scrubbed from the log when they are removed while that try is under way", async () => {
+    const { p, ann, failing } = await joined();
+    failing.mockRestore();
+    const proto = await runInDurableObject(directory(ann), (d) => Object.getPrototypeOf(d) as Directory);
+    const note = proto.noteProject;
+    let answers = false;
+    const noting = vi.spyOn(proto, "noteProject").mockImplementation(async function (this: Directory, room) {
+      while (!answers) await new Promise((r) => setTimeout(r, 5));
+      return note.call(this, room);
+    });
+    await sql(p, "UPDATE unlisted SET due = 0");
+    const trying = runDurableObjectAlarm(p.stub);
+    await vi.waitFor(() => expect(noting).toHaveBeenCalled());
+    expect((await p.rooms("DELETE", `/members/${ann.user}`)).status).toBe(204);
+    answers = true;
+    await trying;
+    expect(await unlisted(p)).toEqual([]);
+    // Their list forgets a project they are out of; the note for the deletion stays.
+    expect((await call(ann, "GET", "/api/projects")).body).toMatchObject({ projects: [] });
+    await deleteAccount(ann);
+    expect(await sql(p, "SELECT data FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL", ann.user)).toEqual([]);
+  });
+
   it("is tried again too when it is a connection that couldn't list them", async () => {
     const { p, ann } = await joined();
     // As a member let in before the room kept this.

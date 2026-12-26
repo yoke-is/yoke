@@ -2015,11 +2015,15 @@ export class Room extends DurableObject<RoomEnv> {
     const room = this.meta("room");
     if (!room) return true;
     // Someone taken out since is only noted for that deletion: it is no longer a project of theirs.
-    const isIn = this.sql.exec("SELECT 1 FROM members WHERE id = ?", member).toArray().length > 0;
+    const isIn = () => this.exists() && this.sql.exec("SELECT 1 FROM members WHERE id = ?", member).toArray().length > 0;
+    const wasIn = isIn();
     try {
       const directory = this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(member));
       // Only a plain no: a directory still on older code, as a deploy rolls out, answers nothing.
-      if (await (isIn ? directory.noteProject(room) : directory.noteAsked(room)) !== false) {
+      if (await (wasIn ? directory.noteProject(room) : directory.noteAsked(room)) !== false) {
+        // Taken out, or let back in, while it answered: that note is the wrong one. A row in
+        // `unlisted` stays until the right one is made.
+        if (isIn() !== wasIn) return this.listFor(member);
         // The alarm set for it goes back to what else is due. The room may have been deleted meanwhile.
         if (this.exists() && this.sql.exec("DELETE FROM unlisted WHERE id = ?", member).rowsWritten) await this.schedule();
         return true;
