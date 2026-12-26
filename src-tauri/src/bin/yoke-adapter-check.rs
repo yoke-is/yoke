@@ -209,16 +209,6 @@ const RULES: &str = "RULES-OF-THE-PROJECT";
 /// conversation that began on the runtime's. A runtime whose adapter can't do one of these has to
 /// say which.
 fn runs_bare(b: &Bench) -> Result<(), String> {
-    for file in [
-        "CLAUDE.md",
-        "AGENTS.md",
-        "../CLAUDE.md",
-        "../.claude/CLAUDE.md",
-    ] {
-        let path = b.folder.join(file);
-        std::fs::create_dir_all(path.parent().expect("in a folder")).map_err(text)?;
-        std::fs::write(path, RULES).map_err(text)?;
-    }
     let system = "SYSTEM-OF-THE-CALLER";
     let bare = |system: Option<&'static str>| {
         move |want: &mut Want| {
@@ -237,6 +227,24 @@ fn runs_bare(b: &Bench) -> Result<(), String> {
             Some(what) => Err(format!("it didn't say it can't do {what}: {said:?}")),
             None => Ok(()),
         };
+    }
+    // Saved before any of what follows exists, so nothing of it is in the conversation.
+    let a = b.start(None)?;
+    a.live.send("hello").map_err(text)?;
+    a.ends(Outcome::Completed)?;
+    let id = a.session.lock().unwrap().clone();
+    let id = id.ok_or("it gave no session id")?;
+    drop(a);
+    let id = Some(id.as_str());
+    for file in [
+        "CLAUDE.md",
+        "AGENTS.md",
+        "../CLAUDE.md",
+        "../.claude/CLAUDE.md",
+    ] {
+        let path = b.folder.join(file);
+        std::fs::create_dir_all(path.parent().expect("in a folder")).map_err(text)?;
+        std::fs::write(path, RULES).map_err(text)?;
     }
     let named = [b.folder.join("named.txt"), b.home.join("named.txt")];
     for file in &named {
@@ -258,10 +266,7 @@ fn runs_bare(b: &Bench) -> Result<(), String> {
     if let Some((what, _)) = given.iter().find(|(_, words)| !b.was_told(words)) {
         return Err(format!("an agent that isn't bare wasn't given {what}"));
     }
-    let id = a.session.lock().unwrap().clone();
-    let id = id.ok_or("it gave no session id")?;
     drop(a);
-    let id = Some(id.as_str());
     for (resume, prompt) in [(None, None), (None, Some(system)), (id, Some(system))] {
         let a = b.start_as(resume, &[], bare(prompt))?;
         b.asked.lock().unwrap().clear();
@@ -282,12 +287,9 @@ fn runs_bare(b: &Bench) -> Result<(), String> {
                 "resuming {resume:?}, it ran on another system prompt"
             ));
         }
-        // What a resumed conversation was told before stays in it.
         let told = |words: &str| last.to_string().contains(words);
         if let Some((what, _)) = given.iter().find(|(_, words)| told(words)) {
-            if resume.is_none() {
-                return Err(format!("it was given {what}"));
-            }
+            return Err(format!("resuming {resume:?}, it was given {what}"));
         }
     }
     Ok(())
