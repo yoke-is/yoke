@@ -3812,7 +3812,7 @@ pub(crate) fn resolve_args(control_dir: &Path, address: &str, alias: Option<&str
     args
 }
 
-fn ssh_hostname(host: &str) -> &str {
+pub(crate) fn ssh_hostname(host: &str) -> &str {
     host.rsplit_once('@').map_or(host, |(_, name)| name)
 }
 
@@ -3847,7 +3847,7 @@ fn bonjour_name(host: &str) -> Option<&str> {
 }
 
 /// `address` with `host`'s user, so the tailnet address logs in as the same person.
-fn with_user(host: &str, address: &str) -> String {
+pub(crate) fn with_user(host: &str, address: &str) -> String {
     match host.rsplit_once('@') {
         Some((user, _)) => format!("{user}@{address}"),
         None => address.to_string(),
