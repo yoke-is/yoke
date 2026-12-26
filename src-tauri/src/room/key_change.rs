@@ -511,9 +511,7 @@ impl HostRoom {
                 || (self.room.key_missed.iter()).any(|(member, d)| member == m && d == id)
         };
         let mut new = chains.trusted_devices();
-        new.retain(|(m, d)| {
-            !self.room.revoked.contains(m) && !self.room.taken_out.contains(m) && !has(m, &d.id())
-        });
+        new.retain(|(m, d)| !self.room.taken_out.contains(m) && !has(m, &d.id()));
         if new.is_empty() {
             return Ok(());
         }

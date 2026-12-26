@@ -1342,25 +1342,37 @@ fn a_device_released_during_a_key_change_can_read_the_new_epoch() {
 
 #[test]
 fn a_device_released_during_a_key_change_gets_no_row_once_its_member_is_removed() {
-    let d = tempfile::tempdir().unwrap();
-    let relay = Relay::default();
-    let (dev, kc) = (Kc::default(), Kc::default());
-    let (mut h, ann, bo) = two_waiting(d.path(), &relay, &dev, &kc);
-    relay.no_epoch.set(true);
-    h.revoke(CY, &relay).unwrap();
-    kc.1.store(false, SeqCst);
-    try_again(&mut h, &dev, &kc);
-    // Removed on this Mac, or taken out by a domain: the change under way goes on without them.
-    h.revoke(BO, &relay).unwrap();
-    let made = |h: &HostRoom| -> Vec<String> {
-        let rows = &h.room.key_change.as_ref().unwrap().rows;
-        rows.iter().map(|r| r.body.device.clone()).collect()
-    };
-    assert!(made(&h).contains(&ann.id()) && !made(&h).contains(&bo.id()));
-    h.room.revoked.clear();
-    h.room.taken_out = vec![BO.into()];
-    assert!(h.retry_key_change(&relay).is_err());
-    assert!(!made(&h).contains(&bo.id()));
+    // Also when the host lets them back in before that change is done.
+    for back in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Relay::default();
+        let (dev, kc) = (Kc::default(), Kc::default());
+        let (mut h, ann, bo) = two_waiting(d.path(), &relay, &dev, &kc);
+        relay.no_epoch.set(true);
+        h.revoke(CY, &relay).unwrap();
+        kc.1.store(false, SeqCst);
+        try_again(&mut h, &dev, &kc);
+        relay.rows.borrow_mut().clear();
+        let list = relay.members.borrow().clone();
+        h.revoke(BO, &relay).unwrap();
+        if back {
+            *relay.members.borrow_mut() = list;
+            h.admit(BO, &FakeSous::default(), &relay).1.unwrap();
+        }
+        assert!(h.retry_key_change(&relay).is_err());
+        let change = h.room.key_change.as_ref().unwrap();
+        let made: Vec<_> = (change.rows.iter())
+            .map(|r| r.body.device.clone())
+            .collect();
+        assert!(made.contains(&ann.id()) && !made.contains(&bo.id()));
+
+        relay.no_epoch.set(false);
+        h.retry_key_change(&relay).unwrap();
+        assert_eq!(h.key.epoch(), 3, "that change, then one without Bo");
+        assert!(!wrapped_to(&relay).contains(&bo.id()));
+        let chains = h.room.chains.as_ref().unwrap();
+        assert!(!chains.members.contains_key(BO), "let back in: {back}");
+    }
 }
 
 /// `two_waiting`, released by Cy's removal while the relay took no device chain: both are unsent.
@@ -1387,29 +1399,41 @@ fn sent_to(relay: &Relay) -> Vec<String> {
 
 #[test]
 fn someone_let_back_in_gets_no_row_of_the_chain_their_removal_ends() {
-    // With the removal's change ready to go, and with one before it still under way.
-    for under_way in [false, true] {
+    // Taken out by a domain or by the host, with the change that follows ready to go or with one
+    // before it still under way.
+    for (by_host, under_way) in [(false, false), (false, true), (true, false), (true, true)] {
         let d = tempfile::tempdir().unwrap();
         let relay = Relay::default();
+        let sous = FakeSous::default();
         let (dev, kc) = (Kc::default(), Kc::default());
         let (mut h, ann, _) = two_unsent(d.path(), &relay, &dev, &kc);
-        relay.no_epoch.set(under_way);
         if under_way {
+            relay.no_epoch.set(true);
             h.start_key_change(Why::Remove(CY.into()), 1).unwrap();
         }
         let list = relay.members.borrow().clone();
-        relay.take_out(BO);
-        let closed = Frame {
-            taken_out: Some(true),
-            ..Frame::default()
-        };
-        h.on_frame(out(1, BO, closed), &FakeSous::default(), &relay);
+        if by_host {
+            h.revoke(BO, &relay).unwrap();
+        } else {
+            relay.take_out(BO);
+            let closed = Frame {
+                taken_out: Some(true),
+                ..Frame::default()
+            };
+            h.on_frame(out(1, BO, closed), &sous, &relay);
+        }
         *relay.members.borrow_mut() = list;
+        if by_host {
+            h.admit(BO, &sous, &relay).1.unwrap();
+        }
         assert_eq!(h.retry_key_change(&relay).is_err(), under_way);
         relay.no_epoch.set(false);
         h.retry_key_change(&relay).unwrap();
-        assert_eq!(sent_to(&relay), [ann.id()], "under way: {under_way}");
-        assert_eq!(h.room.unsent_additions, []);
+        let case = format!("by the host: {by_host}, under way: {under_way}");
+        assert_eq!(sent_to(&relay), [ann.id()], "{case}");
+        assert_eq!(h.room.unsent_additions, [], "{case}");
+        let chains = h.room.chains.as_ref().unwrap();
+        assert!(!chains.members.contains_key(BO), "{case}");
     }
 }
 

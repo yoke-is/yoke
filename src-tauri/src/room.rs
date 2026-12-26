@@ -609,7 +609,8 @@ pub struct Room {
     /// another one is due.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     rekey: bool,
-    /// Members a domain took out since the last key change began, whose device chains it ends.
+    /// Members the host removed or a domain took out since the last key change began, whose
+    /// device chains it ends, also of one let back in meanwhile.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     taken_out: Vec<String>,
     /// People this room's relay has said are let in, kept once the host has device keys: only they
@@ -6229,8 +6230,9 @@ impl HostRoom {
         self.room.asking.retain(|h| h.member != member);
         self.room.key_asks.remove(member);
         self.unlist(member);
-        // In the removal's own write, so a key change follows it even after a crash.
-        self.room.rekey = self.host_keys.is_some();
+        // In the removal's own write, so a key change follows it, and ends their device chain, even
+        // after a crash or once they are let back in.
+        self.taken_out(member);
         self.drop_unowned_agents();
         self.persist();
         // A key change that fails here starts again at the next connect.
