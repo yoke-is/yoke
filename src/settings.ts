@@ -232,6 +232,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let data: SettingsData | null = null;
   let status = "";
   let pendingSweep: boolean | null = null;
+  // Counts each press and each finished save, so a read from before either doesn't undo it.
+  let movePausedEdits = 0;
   let pendingLeadAudit: boolean | null = null;
   const leadAuditSlot = h("div", { class: "lead-audit" });
   let pendingSessions: boolean | null = null;
@@ -273,7 +275,16 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
   const accounts = accountsSection(call, undefined, (list, sequence) => {
-    if (view === el) onAccountsRead?.(list, sequence);
+    if (view !== el) return;
+    onAccountsRead?.(list, sequence);
+    // Another login can turn this on by default. Only the box changes, so unsaved edits stay.
+    const edits = movePausedEdits;
+    void call<{ move_paused?: boolean } | null>("agent_last_move").then((now) => {
+      if (edits !== movePausedEdits || typeof now?.move_paused !== "boolean") return;
+      if (data) data.move_paused = now.move_paused;
+      const box = content.querySelector<HTMLInputElement>('input[name="move_paused"]');
+      if (box) box.checked = now.move_paused;
+    }, () => {});
   });
   stopMacs?.();
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) }, async (id, part) => (await import("./components/dialogs")).openAddOnMac(id, part));
@@ -583,8 +594,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     movePausedBox.checked = d?.move_paused ?? false;
     movePausedBox.addEventListener("change", () => {
       const on = movePausedBox.checked;
+      movePausedEdits++;
       void save(async () => {
-        const saved = await call<boolean>("set_move_paused", { on });
+        const saved = await call<boolean>("set_move_paused", { on }).finally(() => movePausedEdits++);
         onMovePausedSaved?.(saved);
       }, on ? "Yoke will move agents paused on a limit to another of your accounts, unless their limit resets within 15 minutes." : "Agents paused on a limit stay paused until you move or resume them.");
     });
@@ -862,7 +874,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("h2", {}, "Usage limits"),
         h("label", {}, "Move running agents to another of your accounts when theirs reaches ", switchAt),
         h("label", { class: "check" }, movePausedBox, "Also move agents already paused on a limit"),
-        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name, so a paused agent's queued tickets, however old, start again. On its own, Yoke lets an agent whose limit resets within 15 minutes wait for it instead, and resumes an agent on its own account once its limit has reset. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
+        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. With two or more Claude logins signed in this is on unless you turn it off. A replacement takes over the pending tickets and starts a new conversation under a new name, and is told to check each ticket against its pull request and the Board before acting on it, since a paused agent's queued tickets can be old. On its own, Yoke lets an agent whose limit resets within 15 minutes wait for it instead, and resumes an agent on its own account once its limit has reset. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
       ),
       yourMacs.element,
       macs.element,

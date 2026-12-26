@@ -197,7 +197,7 @@ impl Mover for Remote<'_> {
         self.live().switch_at()
     }
 
-    fn move_paused(&self) -> bool {
+    fn move_paused(&self) -> Option<bool> {
         self.live().move_paused()
     }
 
@@ -469,6 +469,7 @@ mod tests {
         let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
         let now = super::super::now_secs();
         // The watcher doesn't move paused agents (Settings), then the person keeps it paused.
+        rig.bridge.set_move_paused(false).unwrap();
         super::super::move_next(&remote, now, "auto").unwrap();
         rig.bridge.set_move_paused(true).unwrap();
         super::super::set_kept(rig.bridge.store(), &p.id, "eng1", true).unwrap();

@@ -723,3 +723,47 @@ describe("Settings: Idle agents", () => {
     }
   });
 });
+
+describe("Settings: moving paused agents", () => {
+  it("ticks once a second login is signed in, keeps unsaved edits, and never undoes a press", async () => {
+    let on = false, hold: Promise<void> | null = null;
+    const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", move_paused: on };
+      if (cmd === "accounts_list") return [];
+      if (cmd === "agent_last_move") { const move_paused = on; await hold; return { move_paused }; }
+      if (cmd === "set_move_paused") return (on = a?.on === true);
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    const box = () => el.querySelector<HTMLInputElement>('input[name="move_paused"]')!;
+    const readAccounts = async () => {
+      el.querySelector(".accounts form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+      await flush();
+    };
+    try {
+      await flush();
+      expect(box().checked).toBe(false);
+      const guidelines = el.querySelector<HTMLTextAreaElement>('textarea[name="guidelines"]')!;
+      guidelines.value = "Half typed";
+      on = true;
+      await readAccounts();
+      expect(box().checked).toBe(true);
+      expect(guidelines.value).toBe("Half typed");
+      let release!: () => void;
+      hold = new Promise((r) => (release = r));
+      await readAccounts();
+      box().click();
+      await flush();
+      release();
+      await flush();
+      expect(on).toBe(false);
+      expect(box().checked).toBe(false);
+    } finally {
+      el.remove();
+      closeSettings();
+    }
+  });
+});

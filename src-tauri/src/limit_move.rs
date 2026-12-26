@@ -146,6 +146,38 @@ pub fn is_limit_pause(reason: &str) -> bool {
     })
 }
 
+/// Why a paused agent whose account's monthly spend cap is used up is paused, in its CLI's words.
+const SPEND_PAUSE: &str = "rate_limit: You've hit your monthly spend limit";
+
+/// Plain `kitchen status` names no reason for a pause, and [`crate::bridge::parse_status`] reads
+/// one only from a used-up plan window. A monthly spend cap isn't a window, so a paused Claude
+/// agent whose account's cap is used up is read as paused on that cap: otherwise the watcher
+/// would never see it as paused on a limit, and never move it.
+fn spend_pauses(st: &mut KitchenStatus, accts: &[Listed]) {
+    for a in st.agents.iter_mut() {
+        if a.state != "paused"
+            || a.paused.is_some()
+            || a.backend.as_deref().unwrap_or("claude") != "claude"
+        {
+            continue;
+        }
+        let id = a
+            .account
+            .clone()
+            .unwrap_or_else(|| accounts::default_id("claude"));
+        let capped = accts.iter().any(|l| {
+            l.view.account.id == id
+                && l.spend
+                    .as_ref()
+                    .and_then(|s| s.used_percent)
+                    .is_some_and(|used| used >= 100.0)
+        });
+        if capped {
+            a.paused = Some(SPEND_PAUSE.into());
+        }
+    }
+}
+
 fn account_of(c: &Cook) -> String {
     c.account
         .clone()
@@ -620,6 +652,47 @@ fn same_person(a: &Who, b: &Who) -> bool {
     }
 }
 
+/// How many separate Claude logins are signed in. One login under several names counts once, by the
+/// label of its first card, signed in or not; so do two logins given one label.
+fn claude_logins<'a>(views: impl IntoIterator<Item = &'a AccountView>) -> usize {
+    let claude = |v: &&AccountView| v.account.provider == "claude";
+    let views: Vec<_> = views.into_iter().filter(claude).collect();
+    let live = |v: &&&AccountView| v.logged_in && v.sign_in != Some(SignIn::Out);
+    // This Mac's own login goes by the saved card marked as the same one, never by finding its
+    // label: another login's card can have that label too.
+    let saved = views.iter().find(|v| v.mac_login);
+    let login = |v: &&'a AccountView| {
+        let card = v.same_login_as.as_ref().and(saved).unwrap_or(v);
+        card.duplicate_of.as_ref().unwrap_or(&card.account.label)
+    };
+    let logins: BTreeSet<_> = views.iter().filter(live).map(login).collect();
+    logins.len()
+}
+
+/// Whether the watcher moves agents paused on a limit: the person's own choice in Settings,
+/// else on whenever another Claude login is signed in for them to go to.
+pub fn moves_paused_with<'a>(
+    choice: Option<bool>,
+    views: impl IntoIterator<Item = &'a AccountView>,
+) -> bool {
+    choice.unwrap_or_else(|| claude_logins(views) >= 2)
+}
+
+/// [`moves_paused_with`] for this Mac's saved choice and accounts. Accounts that can't be read
+/// count as none, so an unchosen setting reads as off then.
+pub fn moves_paused(b: &KitchenBridge) -> bool {
+    let choice = b.config().move_paused;
+    choice.unwrap_or_else(|| {
+        accounts::list(b.store(), &[]).is_ok_and(|views| moves_by_default(b.store(), views))
+    })
+}
+
+/// Whether `views` turn moving paused agents on with no choice saved, by the last live sign-in
+/// answers, which each read of the accounts refreshes: a folder keeps its email once expired.
+pub(crate) fn moves_by_default(store: &Store, views: Vec<AccountView>) -> bool {
+    accounts::check_sign_ins(store, views, false).is_ok_and(|v| moves_paused_with(None, &v))
+}
+
 /// The steps a move takes, so tests can run [`move_next`] without a kitchen.
 pub trait Mover {
     /// Whether the global Stop is on.
@@ -643,10 +716,10 @@ pub trait Mover {
     fn switch_at(&self) -> Option<f64> {
         None
     }
-    /// Whether the watcher moves agents paused on a limit (Settings; off unless the host turns
-    /// it on).
-    fn move_paused(&self) -> bool {
-        true
+    /// Whether the person chose in Settings that the watcher moves agents paused on a limit;
+    /// `None` until they choose ([`moves_paused_with`] settles that).
+    fn move_paused(&self) -> Option<bool> {
+        Some(true)
     }
     /// Agents (project, name) the person keeps paused on a limit ([`kept_agents`]).
     fn kept(&self) -> Result<BTreeSet<(String, String)>> {
@@ -730,7 +803,17 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     let (mut cooks, mut accts, me) = m.read()?;
     remember_limits(m, &cooks, &mut accts, now);
     let kept = m.kept()?;
-    let leave_paused = how == "auto" && !m.move_paused();
+    let limited = |c: &Cook| c.paused.as_deref().is_some_and(is_limit_pause);
+    let leave_paused = how == "auto"
+        && cooks.iter().any(limited)
+        && !m.move_paused().unwrap_or_else(|| {
+            let works = |v: &AccountView| matches!(m.signed_in(v), None | Some(SignIn::In));
+            let checked = accts.iter().map(|a| AccountView {
+                logged_in: a.view.logged_in && works(&a.view),
+                ..a.view.clone()
+            });
+            moves_paused_with(None, &checked.collect::<Vec<_>>())
+        });
     // The watcher lets an agent whose limit is about to reset wait; a press of Move paused agents
     // moves it anyway.
     let mut soon = BTreeMap::new();
@@ -1546,7 +1629,7 @@ pub fn handoff_text(m: &Move) -> String {
         |p| format!("had used {p}% of the usage limit of"),
     );
     format!(
-        "You take over from {cook}, which {why} account \"{from}\" and was moved to account \"{to}\". {work} Check the git worktree, beads and open PRs it was using before changing anything.",
+        "You take over from {cook}, which {why} account \"{from}\" and was moved to account \"{to}\". {work} Check the git worktree, beads and open PRs it was using before changing anything. Its tickets may be old: check each against its PR and the Board before acting on it.",
         cook = m.cook,
         from = m.from_label,
         to = m.to_label,
@@ -2068,7 +2151,7 @@ fn rehire(
             String::new()
         };
         let text = format!(
-            "{lead}Continue interrupted ticket {}{from}. Check what was already done before repeating it.\n\n{}",
+            "{lead}Continue interrupted ticket {}{from}. It may be stale: check it against its PR and the Board, and what was already done, before acting.\n\n{}",
             ticket.id, ticket.text,
         );
         h.hand_off(&name, &text, Some(&ticket.short_id)).map_err(|error| {
@@ -2295,6 +2378,8 @@ pub fn classify(
 pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
     let store = b.store();
     let me = crate::owners::current(b);
+    // The spend caps already read: the plan asks nothing of its own.
+    let accts = crate::spend::annotate(accounts::list(store, &b.cook_usage())?, true);
     let mut agents = Vec::new();
     for p in store
         .load_projects()?
@@ -2307,10 +2392,8 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
         };
         crate::hired_on::stamp(store, p, &mut st)?;
         crate::owners::stamp_mine(store, &p.id, &mut st)?;
-        agents.extend(st.agents.into_iter().map(|a| plan_input(&p.id, a)));
+        agents.extend(plan_inputs(&p.id, st, &accts));
     }
-    // The spend caps already read: the plan asks nothing of its own.
-    let accts = crate::spend::annotate(accounts::list(store, &b.cook_usage())?, true);
     let saved = accts.into_iter().map(|a| a.view.account.id).collect();
     Ok(classify(
         &agents,
@@ -2327,6 +2410,17 @@ fn lead_stays(a: &crate::bridge::AgentState) -> bool {
     a.role == "sous"
         && a.paused.as_deref().is_some_and(is_limit_pause)
         && !a.lead_cutover().is_some_and(|s| s.moving)
+}
+
+/// A project's agents as [`classify`] sees them, read as the watcher reads them: a paused one on
+/// a used-up spend cap is paused on a limit ([`spend_pauses`]), so the plan names the move the
+/// watcher or Move paused agents would make, not "not running".
+fn plan_inputs(project: &str, mut st: KitchenStatus, accts: &[Listed]) -> Vec<PlanInput> {
+    spend_pauses(&mut st, accts);
+    st.agents
+        .into_iter()
+        .map(|a| plan_input(project, a))
+        .collect()
 }
 
 /// One agent as [`classify`] sees it. The lead stays, as [`cooks_of`] leaves it out.
@@ -2363,7 +2457,7 @@ impl Mover for Live<'_> {
         self.b.config().switch_at().map(f64::from)
     }
 
-    fn move_paused(&self) -> bool {
+    fn move_paused(&self) -> Option<bool> {
         self.b.config().move_paused
     }
 
@@ -2389,11 +2483,14 @@ impl Mover for Live<'_> {
         let projects = store.load_projects()?.unwrap_or_default();
         let pending = pending_leads(&move_log(store)?);
         let mut observed = BTreeMap::new();
+        let usage = self.b.cook_usage();
+        let accts = crate::spend::annotate(accounts::list(store, &usage)?, self.stopped());
         for p in projects.iter().filter(|p| p.is_local()) {
             let Ok(mut st) = self.b.status(p) else {
                 continue;
             };
             crate::hired_on::stamp(store, p, &mut st)?;
+            spend_pauses(&mut st, &accts);
             crate::owners::stamp_mine(store, &p.id, &mut st)?;
             let lead_pending = pending.contains_key(&p.id);
             if lead_pending {
@@ -2424,8 +2521,6 @@ impl Mover for Live<'_> {
                 }
             }
         }
-        let usage = self.b.cook_usage();
-        let accts = crate::spend::annotate(accounts::list(store, &usage)?, self.stopped());
         let now = now_secs();
         for c in &mut cooks {
             let Some(name) = c.account.as_deref() else {
@@ -3284,6 +3379,77 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_plain_status_shows_paused_on_a_used_up_spend_cap_is_moved() {
+        // The installed Kitchen's plain status: paused, no reason, and no plan window used up.
+        let plain = r#"{"kitchen_id":"k","agents":[{"name":"iris","backend":"claude","role":"eng","state":"paused","queued":1,"rate_limits":{"seven_day":{"resets_at":1797998400,"used_percentage":40}}},{"name":"ada","backend":"claude","role":"eng","state":"paused","rate_limits":{}}]}"#;
+        // The account each runs on, as `hired_on::stamp` fills it in.
+        let parse = || {
+            let mut st = crate::bridge::parse_status(plain).unwrap();
+            st.agents[1].account = Some("team".into());
+            st
+        };
+        let capped = |percent| Listed {
+            spend: Some(crate::spend::Spend {
+                used_percent: Some(percent),
+                as_of: NOW,
+            }),
+            ..acct("claude-default", "This Mac's Claude login", Some(40.0))
+        };
+        let read = |accts: &[Listed]| {
+            let mut st = parse();
+            spend_pauses(&mut st, accts);
+            st.agents
+                .into_iter()
+                .map(|a| (a.name, a.paused))
+                .collect::<Vec<_>>()
+        };
+        let team = acct("team", "Team", Some(5.0));
+        assert_eq!(
+            read(&[capped(100.0), team.clone()]),
+            [
+                ("iris".to_string(), Some(SPEND_PAUSE.to_string())),
+                ("ada".to_string(), None)
+            ]
+        );
+        // A cap with room left, or a pause that already says why, is left as it is.
+        assert_eq!(read(&[capped(99.0), team.clone()])[0].1, None);
+        assert!(is_limit_pause(SPEND_PAUSE));
+        // And so read, it moves to the account with room.
+        let mut st = parse();
+        let accts = [capped(100.0), team];
+        spend_pauses(&mut st, &accts);
+        for a in &mut st.agents {
+            a.owner = Some(crate::owners::OwnerView {
+                name: me().name,
+                user_id: me().user_id,
+                this_mac: false,
+            });
+        }
+        let cooks: Vec<_> = cooks_of("p", st).collect();
+        let moved = pick_at(&cooks, &accts, Some(&me()), NOW, None).map(|m| (m.cook, m.to));
+        assert_eq!(moved, Some(("iris".to_string(), "team".to_string())));
+        // The banner's plan reads it the same way, so it doesn't say the agent stays as not running.
+        let saved = ["claude-default".to_string(), "team".to_string()].into();
+        let mut st = parse();
+        for a in &mut st.agents {
+            a.owner = Some(crate::owners::OwnerView {
+                name: me().name,
+                user_id: me().user_id,
+                this_mac: false,
+            });
+        }
+        let plan = classify(
+            &plan_inputs("p", st, &accts),
+            &saved,
+            Some(&me()),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        let iris = plan.iter().find(|p| p.cook == "iris").unwrap();
+        assert_eq!(iris.how, PlanHow::Replaced);
+    }
+
+    #[test]
     fn never_moves_an_agent_onto_its_own_login_under_the_other_name() {
         // This Mac's own login is signed in to Personal: one account under two names. The Mac's
         // view has an older, emptier reading than Personal's, as a stale tap could leave it.
@@ -3429,7 +3595,7 @@ mod tests {
         release_fails: bool,
         /// Agents it reports besides its two.
         others: Vec<Cook>,
-        move_paused: bool,
+        move_paused: Option<bool>,
         kept: BTreeSet<(String, String)>,
         /// Why its two agents are paused.
         reason: &'static str,
@@ -3441,7 +3607,7 @@ mod tests {
         fn watcher(&self) -> String {
             self.watcher.clone()
         }
-        fn move_paused(&self) -> bool {
+        fn move_paused(&self) -> Option<bool> {
             self.move_paused
         }
         fn kept(&self) -> Result<BTreeSet<(String, String)>> {
@@ -3517,7 +3683,7 @@ mod tests {
             released: RefCell::default(),
             release_fails: false,
             others: Vec::new(),
-            move_paused: true,
+            move_paused: Some(true),
             kept: BTreeSet::new(),
             reason: SPEND,
             watcher: {
@@ -3668,7 +3834,7 @@ mod tests {
             move_next(&f, later, "button").unwrap(),
             Outcome::Moved { .. }
         ));
-        f.move_paused = false;
+        f.move_paused = Some(false);
         assert_eq!(move_next(&f, later, "auto").unwrap(), Outcome::Nothing);
         assert!(f.released.borrow().is_empty());
     }
@@ -3851,7 +4017,7 @@ mod tests {
     #[test]
     fn with_moving_paused_agents_off_the_watcher_moves_none() {
         let mut f = fake(false, false);
-        f.move_paused = false;
+        f.move_paused = Some(false);
         assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
         assert!(f.applied.borrow().is_empty());
         assert!(f.logged.borrow().is_empty());
@@ -3861,6 +4027,135 @@ mod tests {
             move_next(&f, NOW, "button").unwrap(),
             Outcome::Moved { .. }
         ));
+    }
+
+    #[test]
+    fn with_no_saved_choice_the_watcher_moves_paused_agents_once_a_second_login_is_signed_in() {
+        // Two logins and no choice in Settings: the paused agent moves with no press.
+        let mut f = fake(false, false);
+        f.move_paused = None;
+        let Outcome::Moved { moved } = move_next(&f, NOW, "auto").unwrap() else {
+            panic!("a paused agent didn't move by default");
+        };
+        assert_eq!((moved.cook.as_str(), moved.to.as_str()), ("eng", "w"));
+        // An agent the person keeps paused still stays.
+        let mut f = fake(false, false);
+        f.move_paused = None;
+        f.kept = [("p", "eng"), ("p", "qa")]
+            .map(|(p, c)| (p.to_string(), c.to_string()))
+            .into();
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+        // The person's own Off wins over the default.
+        let mut f = fake(false, false);
+        f.move_paused = Some(false);
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+        assert!(f.applied.borrow().is_empty());
+        // One login: nothing changes, and no line says it stayed for want of the setting.
+        let mut f = fake(false, false);
+        f.move_paused = None;
+        f.accts.truncate(1);
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+        assert!(f.applied.borrow().is_empty());
+        assert!(f.stays.borrow().is_empty(), "{:?}", f.stays.borrow());
+        // An expired source still names its email, but only the destination is a working login.
+        let mut f = fake(false, false);
+        f.move_paused = None;
+        f.expired.insert("claude-default".into());
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+        assert!(f.applied.borrow().is_empty());
+        // Nor does that login under two names, both sharing expired cards, count as two.
+        let mut f = fake(false, false);
+        f.move_paused = None;
+        let mut again = acct("again", "Again", Some(5.0));
+        again.view.duplicate_of = Some("Older".into());
+        let mut old = acct("old", "Old", None);
+        old.view.duplicate_of = Some("Older".into());
+        old.view.mac_login = true;
+        f.accts[0].view.same_login_as = Some("Old".into());
+        f.accts = vec![f.accts[0].clone(), acct("older", "Older", None), old, again];
+        f.expired = ["older", "old"].map(String::from).into();
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+        assert!(f.applied.borrow().is_empty());
+        // Nor does an expired or unchecked card whose label a second name for that login shares.
+        for unchecked in [false, true] {
+            let mut f = fake(false, false);
+            f.move_paused = None;
+            let mut again = acct("again", "Work", Some(5.0));
+            again.view.duplicate_of = Some("Main".into());
+            f.accts.push(again);
+            let failed = if unchecked {
+                &mut f.unchecked
+            } else {
+                &mut f.expired
+            };
+            failed.insert("w".into());
+            assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+            assert!(f.stays.borrow().is_empty(), "{:?}", f.stays.borrow());
+        }
+        // A config saved before the choice was kept, with Off or nothing in it, is unchosen.
+        let old: crate::store::Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.move_paused, None);
+        let on: crate::store::Config = serde_json::from_str(r#"{"move_paused":true}"#).unwrap();
+        assert_eq!(on.move_paused, Some(true));
+    }
+
+    #[test]
+    fn a_second_name_for_one_login_or_a_signed_out_one_doesnt_turn_moves_on() {
+        let main = view("claude-default", "Main", Some(100.0));
+        let mut twin = view("personal", "Personal", Some(100.0));
+        twin.duplicate_of = Some("Main".into());
+        assert!(!moves_paused_with(None, [&main, &twin]));
+        let mut out = view("w", "Work", Some(5.0));
+        out.logged_in = false;
+        assert!(!moves_paused_with(None, [&main, &out]));
+        let mut ended = view("w", "Work", Some(5.0));
+        ended.sign_in = Some(SignIn::Out);
+        assert!(!moves_paused_with(None, [&main, &ended]));
+        let mut codex = view("c", "Codex", None);
+        codex.account.provider = "codex".into();
+        assert!(!moves_paused_with(None, [&main, &codex]));
+        let work = view("w", "Work", Some(5.0));
+        assert!(moves_paused_with(None, [&main, &work]));
+        // A signed-out card doesn't stand for the same login saved again and signed in.
+        let mut dead = view("old", "Old", None);
+        dead.logged_in = false;
+        let mut again = view("again", "Again", Some(5.0));
+        again.duplicate_of = Some("Old".into());
+        assert!(moves_paused_with(None, [&main, &dead, &again]));
+        // Nor for this Mac's own login, when that is the same one and signed in.
+        let mut mac = view("claude-default", "This Mac's Claude login", None);
+        mac.same_login_as = Some("Old".into());
+        dead.mac_login = true;
+        assert!(moves_paused_with(None, [&mac, &dead, &work]));
+        // This Mac's login and the same one saved again share the expired card: one login.
+        assert!(!moves_paused_with(None, [&mac, &dead, &again]));
+        assert!(moves_paused_with(None, [&mac, &dead, &again, &work]));
+        // As they do when that card is itself the second for the login.
+        let mut older = view("older", "Older", None);
+        older.logged_in = false;
+        dead.duplicate_of = Some("Older".into());
+        again.duplicate_of = Some("Older".into());
+        assert!(!moves_paused_with(None, [&mac, &older, &dead, &again]));
+        dead.duplicate_of = None;
+        dead.logged_in = true;
+        assert!(!moves_paused_with(None, [&mac, &dead]));
+        // A failed card doesn't stand for another login's card that has its label, in any order.
+        for sign_in in [SignIn::Out, SignIn::Unchecked] {
+            let mut failed = view("w", "Work", None);
+            (failed.logged_in, failed.sign_in) = (false, Some(sign_in));
+            let mut same = view("again", "Work", Some(5.0));
+            same.duplicate_of = Some("Main".into());
+            assert!(!moves_paused_with(None, [&main, &failed, &same]));
+            assert!(!moves_paused_with(None, [&failed, &main, &same]));
+            assert!(!moves_paused_with(None, [&main, &same, &failed]));
+            // Nor when this Mac's own login is the one signed in to that card.
+            same.mac_login = true;
+            mac.same_login_as = Some("Work".into());
+            assert!(!moves_paused_with(None, [&mac, &main, &failed, &same]));
+            assert!(!moves_paused_with(None, [&mac, &main, &same, &failed]));
+        }
+        assert!(!moves_paused_with(Some(false), [&main, &work]));
+        assert!(moves_paused_with(Some(true), [&main]));
     }
 
     #[test]
@@ -5044,6 +5339,11 @@ mod tests {
         assert_eq!(tickets.len(), 1, "{tickets:?}");
         assert!(
             tickets[0].contains("Continue interrupted ticket now"),
+            "{}",
+            tickets[0]
+        );
+        assert!(
+            tickets[0].contains("It may be stale: check it against its PR and the Board, and what was already done, before acting."),
             "{}",
             tickets[0]
         );
@@ -6281,6 +6581,9 @@ mod tests {
         assert_eq!(v["to_label"], "Work");
         assert_eq!(v["undo"], "move eng back to Main");
         assert!(handoff_text(&m).contains("Its open ticket was t1"));
+        assert!(handoff_text(&m).ends_with(
+            "Its tickets may be old: check each against its PR and the Board before acting on it."
+        ));
     }
 
     #[test]
@@ -6462,8 +6765,8 @@ mod tests {
             fn stopped(&self) -> bool {
                 false
             }
-            fn move_paused(&self) -> bool {
-                false
+            fn move_paused(&self) -> Option<bool> {
+                Some(false)
             }
             fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
                 self.0.read()
