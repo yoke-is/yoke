@@ -4,8 +4,10 @@ use crate::private_image::move_in::{
     copy_in, copy_until, direct_sources, project_sources, take_out, take_out_until, Roots, Source,
     Step,
 };
+use crate::private_image::second::{copy_twice, Which};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 const M1: &str = "01M1AAAAAAAAAAAAAAAAAAAAAA";
 const M2: &str = "01M2AAAAAAAAAAAAAAAAAAAAAA";
@@ -455,6 +457,58 @@ fn taking_a_projects_part_out_leaves_every_other_line_and_every_whole_file() {
     // Again there is nothing to take, and nothing changes.
     take_out(&p, &disk, &listed(d.path())).unwrap();
     assert_eq!(contents(d.path()), after);
+}
+
+/// Adds a line of `project`'s to a shared file on the Mac.
+fn add_reading(dir: &Path, project: &str) {
+    use std::io::Write;
+    let at = dir.join("mac/data/readings.jsonl");
+    let mut file = std::fs::OpenOptions::new().append(true).open(at).unwrap();
+    writeln!(file, "{}", json!({"project": project, "comment": "new"})).unwrap();
+}
+
+#[test]
+fn the_second_copy_has_the_same_part_of_each_shared_file_and_keeps_it_once_its_taken_out() {
+    let (d, keys, disk, p) = stand_ins();
+    let sources = a_mac(d.path());
+    // Another project's line that comes between the two copies is no change to this one's part.
+    let both = copy_twice(&p, &keys, &disk, "p-1", &sources, &|w, s| {
+        if (w, s) == (Which::Second, Step::Cleared) {
+            add_reading(d.path(), "p-2");
+        }
+        Ok(())
+    })
+    .unwrap();
+    both.keep_from(SystemTime::now()).unwrap();
+    drop(both);
+    put_in_use(&p);
+    take_out(&p, &disk, &sources).unwrap();
+    let second = p.second();
+    open(&second, &keys, &disk).unwrap();
+    let image = read(&second.at.join("incoming/p-1"));
+    for (path, (mine, _)) in parts() {
+        assert_eq!(meaning(path, &image[&held(path)]), mine, "{path}");
+    }
+    assert_eq!(image, read(&p.at.join("files")));
+    let readings = std::fs::read(d.path().join("mac/data/readings.jsonl")).unwrap();
+    let readings = String::from_utf8(readings).unwrap();
+    assert!(!readings.contains("one's words") && readings.contains("\"new\""));
+}
+
+#[test]
+fn a_line_of_the_projects_own_that_comes_between_the_copies_fails_by_name() {
+    let (d, keys, disk, p) = stand_ins();
+    let sources = a_mac(d.path());
+    let done = copy_twice(&p, &keys, &disk, "p-1", &sources, &|w, s| {
+        if (w, s) == (Which::Second, Step::Cleared) {
+            add_reading(d.path(), "p-1");
+        }
+        Ok(())
+    });
+    assert_eq!(
+        done.unwrap_err(),
+        "the second copy: app/readings.jsonl changed between the copies"
+    );
 }
 
 #[test]
