@@ -23,6 +23,7 @@ function job(event, body, { repo = "yoke-is/yoke", env = {}, cancel = [] } = {})
   if (body !== null) writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body));
   const child = spawn("/bin/sh", ["-c", `/bin/sh -c 'echo $$ >&3; exec /bin/bash -e ${HOOK}'; echo "hook $?"; echo always-step`], {
     stdio: ["ignore", "pipe", "inherit", "pipe"],
+    detached: true, // A process group of its own, for SIGINT below.
     env: { PATH: "/usr/bin:/bin", GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: file, ...env },
   });
   let out = "";
@@ -30,7 +31,9 @@ function job(event, body, { repo = "yoke-is/yoke", env = {}, cancel = [] } = {})
   child.stdio[3].on("data", (chunk) => (pid += chunk));
   child.stdout.on("data", (chunk) => {
     out += chunk;
-    if (out.includes("Refused: ")) for (const signal of cancel.splice(0)) process.kill(Number(pid), signal);
+    // Bash drops a SIGINT that reaches it alone while it waits for `sleep`, so that one goes to both.
+    if (out.includes("Refused: "))
+      for (const signal of cancel.splice(0)) process.kill(signal === "SIGINT" ? -child.pid : Number(pid), signal);
   });
   return new Promise((done) => child.on("close", (_code, signal) => done({ out, signal })));
 }
