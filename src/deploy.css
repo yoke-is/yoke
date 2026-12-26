@@ -29,6 +29,12 @@
 .deploy-pulls li { display: grid; gap: 4px; border-top: 1px solid var(--rule); padding: 10px 0; }
 .deploy-pulls li a { color: var(--ink); overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 2px; }
 .deploy-pull-meta { display: flex; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.deploy-queue-intro { margin: 0 0 8px; color: var(--muted); }
+.deploy-queue ul li { grid-template-columns: 2.2em minmax(0, 1fr) auto; gap: 4px 10px; align-items: start; }
+.deploy-queue-place { color: var(--muted); font-variant-numeric: tabular-nums; }
+.deploy-queue-what { display: grid; gap: 4px; min-width: 0; }
+.deploy-queue-name { overflow-wrap: anywhere; }
+.deploy-queue-said { margin: 0; font-size: 12px; }
 .deploy-kw { margin-top: 20px; }
 .deploy-kw > ul { list-style: none; padding: 0; margin: 0; }
 .deploy-kw > ul > li { border-top: 1px solid var(--rule); padding: 14px 0; }

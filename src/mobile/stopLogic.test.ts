@@ -99,6 +99,17 @@ describe("the phone's Stop", () => {
     expect(line(blind)).toBe("imac got the stop but couldn't check its swarms. Check on the Mac that they stopped.");
   });
 
+  it("names what else the stop waits for after what it says of the swarms, and never blames them for it", () => {
+    const finishing = ["a pull request's move to the front of the merge queue"];
+    const waits = "When it answered, Stop was still waiting for a pull request's move to the front of the merge queue to end. Check on the Mac.";
+    const says = (r: Parameters<typeof report>[0]) => line(afterState(received, "c1", report({ finishing, ...r })));
+    expect(says({})).toBe(`imac stopped every swarm. Only the Mac can start them again. ${waits}`);
+    expect(says({ not_stopped: [{ name: "b", host: "box" }] })).toBe(`imac couldn't stop b on box. Stop it on the Mac. ${waits}`);
+    expect(says({ settled: false, stopping: [{ name: "c", host: null }] })).toBe(`imac is still stopping c. Check on the Mac that it stops. ${waits}`);
+    expect(says({ checked: false })).toBe(`imac got the stop but couldn't check its swarms. Check on the Mac that they stopped. ${waits}`);
+    expect(says({ finishing: [] })).toBe("imac stopped every swarm. Only the Mac can start them again.");
+  });
+
   it("stops waiting for a report that doesn't come", () => {
     const late = afterWait(received, "c1");
     expect(late).toEqual({ ...received, late: true });

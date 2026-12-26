@@ -18,12 +18,13 @@ export interface Features {
 const HOST: Features = { deploy: true, shipped: true, people: true, library: true, memory: true, invite: true, addAgents: true };
 
 /** An Owner gets what the host gets. Their Memory is what the host's Memory found, read from the
- *  host's app over the room; an Owner's new agent is started by the host's app, on the host's Mac. */
+ *  host's app over the room; an Owner's new agent is started by the host's app, on the host's Mac.
+ *  Everyone gets Deploy for the merge queue; only the host and Owners can change it there. */
 const FEATURES: Record<Access, Features> = {
   host: HOST,
   owner: HOST,
-  collaborator: { deploy: false, shipped: false, people: false, library: true, memory: false, invite: false, addAgents: false },
-  viewer: { deploy: false, shipped: false, people: false, library: true, memory: false, invite: false, addAgents: false },
+  collaborator: { deploy: true, shipped: false, people: false, library: true, memory: false, invite: false, addAgents: false },
+  viewer: { deploy: true, shipped: false, people: false, library: true, memory: false, invite: false, addAgents: false },
 };
 
 /** A project on the server has its chat, channels and Board there; the rest is kept on a Mac so far. */

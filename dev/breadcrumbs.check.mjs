@@ -41,8 +41,8 @@ const screens = {
     ['settings', 'Yoke › Settings', { mode: 'settings' }],
     ['add-project', 'Yoke › Add project', { mode: 'add' }],
   ],
-  collaborator: [['memory', chat, { view: 'memory' }]],
-  viewer: [['memory', chat, { view: 'memory' }]],
+  collaborator: [['memory', chat, { view: 'memory' }], ['deploy', 'P › Ship, Ship pressed', { view: 'deploy' }]],
+  viewer: [['memory', chat, { view: 'memory' }], ['deploy', 'P › Ship, Ship pressed', { view: 'deploy' }]],
 };
 
 function readBar() {

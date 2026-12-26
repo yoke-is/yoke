@@ -367,6 +367,8 @@ pub struct KitchenBridge {
     /// This Mac only joins a room as a guest: it runs no tools and never looks
     /// for them (spec D2).
     guest: AtomicBool,
+    /// Each project's GitHub merge queue, as last read, and its jump.
+    pub(crate) merge_queues: Arc<crate::merge_queue::Queues>,
     /// Held across every canvas write, so a scene and a picture never interleave
     /// in this app. It serializes all of them; each is one file copy with the
     /// call timeout.
@@ -447,6 +449,7 @@ impl KitchenBridge {
             persist,
             last_lookup: Mutex::new(None),
             guest: AtomicBool::new(false),
+            merge_queues: Default::default(),
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
             pinned_names: Mutex::new(HashMap::new()),

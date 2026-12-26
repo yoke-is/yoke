@@ -6,6 +6,7 @@ vi.mock("./sitePreview", () => ({ sitePreview: vi.fn(() => null), reloadPreview:
 vi.mock("./starterCi", () => ({ starterCi: () => null, reloadCi: vi.fn() }));
 vi.mock("./knightwatchAsk", () => ({ knightwatchAsk: () => null, reloadAsk: vi.fn() }));
 vi.mock("./shippingStats", () => ({ shippingSection: () => null, reloadShipping: vi.fn() }));
+vi.mock("./mergeQueue", () => ({ mergeQueueSection: () => null, queuedNumbers: () => new Set() }));
 import { conciergeReply, discoveryView, deployView, knightwatchSection, NOTE_POLL_MS } from "./deployView";
 import { call, render, setView, swarmPreparing } from "../app";
 import { sendMessage, threadTurns } from "../chat";

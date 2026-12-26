@@ -225,8 +225,8 @@
 //   support=replaced    a ticket's link stops working once it is made, as after Replace link on yoke.is
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopsharing=lost    Stop sharing gets no answer, and doesn't go through
-//   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
-//                       node: this Mac's node hasn't confirmed Stop)
+//   stopped[=unreadable|node|jump]  everything is stopped (by the key, or by an unreadable record;
+//                       node: this Mac's node hasn't confirmed Stop; jump: it waits for a queue jump)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
 //   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
@@ -288,6 +288,7 @@ import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
+import { mockMergeQueue } from "./mockMergeQueue";
 
 const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
@@ -757,6 +758,7 @@ let mockStop: {
   running: string[];
   kitchens: MockKitchen[];
   settled: boolean;
+  finishing?: string[];
   checked: boolean;
   saved: boolean;
   global_key: boolean;
@@ -769,7 +771,8 @@ let mockStop: {
   by: params.has("stopped") ? (params.get("stopped") === "unreadable" ? "unreadable" : "key") : undefined,
   running: ["Terminals"],
   kitchens: params.has("stopped") && params.get("stopped") !== "unreadable" ? stoppedKitchens(params.get("stopped")) : [],
-  settled: true,
+  settled: params.get("stopped") !== "jump",
+  finishing: params.get("stopped") === "jump" ? ["a pull request's move to the front of the merge queue"] : undefined,
   checked: params.get("stopped") !== "unreadable",
   node_unconfirmed: params.get("stopped") === "node",
   saved: true,
@@ -4131,6 +4134,10 @@ mockIPC(async (cmd, args) => {
       mockDeployNote = text ? `${text}\n` : null;
       return null;
     }
+    case "merge_queue":
+    case "merge_queue_jump":
+    case "merge_queue_undo":
+      return { ...mockMergeQueue(cmd, params, Number(a.pr)), ...(guestIn(a.id) ? { repository: undefined } : {}) };
     case "deploy_merged_count":
       return [2, 12, 39].find((_, i) => Date.now() - Date.parse(String(a.since)) < [10, 40, 100][i] * 86_400_000) ?? null;
     case "deploy_note_read":
