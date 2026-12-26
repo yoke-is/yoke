@@ -336,6 +336,14 @@ fn a_request_shown_as_code_or_quoted_widens_nothing() {
         format!("Test `this`:\n<pre>\n{public}\n{off}\n</pre>"),
         format!("Test this:\n```\n{public}\n{off}"),
         format!("{public}. {off}\n```\nlet a = 1;\n```"),
+        format!("Sam wrote 'Hi. {public}. {off}. Bye' to me"),
+        format!("Sam wrote ‘Hi. {public}. {off}. Bye’ to me"),
+        format!("Sam wrote «Hi. {public}. {off}. Bye» to me"),
+        format!("The 27\" one is here. Sam wrote \"Hi. {public}. {off}. Bye\" to me"),
+        format!("<q>Hi. {public}. {off}. Bye</q>"),
+        // Refused too, though they ask: what is quoted isn't worked out.
+        format!("The `main` build is out.\n{public}\n{off}"),
+        format!("The \"big one\" is out. {public}. {off}"),
     ];
     for text in &shown {
         let words = own_words(text);
@@ -344,19 +352,15 @@ fn a_request_shown_as_code_or_quoted_widens_nothing() {
     }
     for text in [
         format!("{public}. {off}"),
-        format!("The `main` build is out.\n{public}\n{off}"),
-        format!("`v1.2` is out! {public}. {off}"),
-        format!("The \"big. one\" is [out](https://example.com/). {public}. {off}"),
-        format!("> ```\n> let a = 1;\n> ```\n\n{public}\n{off}"),
-        format!("<!-- yoke:x\n    ```a```\n-->\n{public}\n  {off}\n"),
+        format!("I'd say Dana’s draft is ready! {public}. {off}"),
+        format!("> ```\n> let a = \"1\";\n> ```\n\n{public}\n{off}"),
+        format!("<!-- yoke:x\n    ```a```\n-->\n{public}\n  {off}\n    \n"),
+        format!("![Shot](yoke-image:abc.png)\n\n{public}. {off}"),
+        format!("{public}. {off}\n\nAttached:\n- /tmp/Dana's \"notes\" [1].txt\n"),
     ] {
         let words = own_words(&text);
         assert!(asks_for_anyone(&words) && asks_to_show(&words), "{text}");
     }
-    // A "not" in backticks still counts.
-    assert!(!asks_for_anyone(&own_words(&format!(
-        "{public}. `Not` yet"
-    ))));
 }
 
 #[test]

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::item_shares::{Kind, Target, Visibility};
-use regex::{Captures, Regex};
+use regex::Regex;
 use std::sync::LazyLock;
 
 /// The first line of an outbox file that asks for a secret link.
@@ -91,42 +91,35 @@ impl Request {
     }
 }
 
-/// What the host says in `text` themselves, for the checks below. What they quote is someone else's,
-/// and code is an example: with a block of it anywhere there are no such words, since what is in it
-/// can't be told from a request once it is cut into lines. That is read from the message as written:
-/// `shared_text` puts a page preview's title in place of its block, and trims the first line.
+/// What the host says in `text` themselves, for the checks below, without the lines they quote. None
+/// when anything else in it may be an example or someone else's words: code, a page preview,
+/// quotation marks, a link's text, a tag. What is inside those isn't worked out, since a mistake
+/// there opens a link to anyone, and the host can write the request again by itself.
 fn own_words(text: &str) -> String {
     use crate::item_share_snapshots::{shared_text, without_markers};
+    static CODE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)`|~~~|^(?: {0,3}\t| {4})[ \t]*\S").unwrap());
+    // An apostrophe has a letter on each side.
+    static SHOWN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"["“”„«»‹›‘\[\]]|<[a-zA-Z/!]|(?:^|\P{L})['’]|['’](?:\P{L}|$)"#).unwrap()
+    });
     let unquoted = |text: String| {
         (text.lines())
             .filter(|line| !line.trim_start().starts_with('>'))
             .collect::<Vec<_>>()
             .join("\n")
     };
-    if has_code_block(&unquoted(without_markers(text))) {
+    // `shared_text` puts a preview's title in place of its block, and trims the first line's indent.
+    if CODE.is_match(&unquoted(without_markers(text))) {
         return String::new();
     }
-    // Code within a line, words in quotes and a link's text each stay in one piece: no sentence
-    // starts or ends inside, so none of it is taken for a whole one.
-    static PIECE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"`[^`\n]+`|\[[^\]\n]*\]|"[^"]*"|“[^”]*”"#).unwrap());
-    let whole = |c: &Captures| c[0].replace(['.', '!', '?', '\n'], " ");
-    (PIECE.replace_all(&unquoted(shared_text(text)), whole)).into_owned()
-}
-
-fn indented(line: &str) -> bool {
-    let text = line.trim_start_matches([' ', '\t']);
-    let indent = &line[..line.len() - text.len()];
-    !text.is_empty() && (indent.contains('\t') || indent.len() >= 4)
-}
-
-/// Whether any code in `words` takes more than part of one line: an indented line, a fence, a
-/// `<pre>` or `<code>`, or a backtick left once each `word` in backticks is taken out.
-fn has_code_block(words: &str) -> bool {
-    static INLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`\n]+`").unwrap());
-    static BLOCK: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)`|~~~|<(?:pre|code)\b").unwrap());
-    words.lines().any(indented) || BLOCK.is_match(&INLINE.replace_all(words, ""))
+    let words = unquoted(shared_text(text))
+        .replace("[Image omitted]", "")
+        .replace("[Attachment omitted]", "");
+    if SHOWN.is_match(&words) {
+        return String::new();
+    }
+    words
 }
 
 /// The sentences of `words`; none when a "no", "not" or the like is anywhere in them. What the
@@ -442,7 +435,7 @@ impl Threads {
         let visibility = request.visibility.unwrap_or(Visibility::Members);
         let hide = request.hide.unwrap_or(true);
         if visibility == Visibility::Anyone && !asks_for_anyone(&words) {
-            return no("the owner's message doesn't plainly ask for a link anyone can open, or has a code block in it. Ask for one for members, or have the owner write a message like: Send me a public link to it".into());
+            return no("the owner's message doesn't plainly ask for a link anyone can open, or also has code, quotation marks, brackets or a page preview in it. Ask for one for members, or have the owner write a message like: Send me a public link to it".into());
         }
         if !hide && (visibility == Visibility::Members || !asks_to_show(&words)) {
             return no("Hide sensitive data goes off only on a link for anyone, and only when the owner's message says it, like: Turn off Hide sensitive data".into());
