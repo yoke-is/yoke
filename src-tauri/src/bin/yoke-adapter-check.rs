@@ -238,26 +238,33 @@ fn runs_bare(b: &Bench) -> Result<(), String> {
             None => Ok(()),
         };
     }
-    let a = b.start(None)?;
-    b.asked.lock().unwrap().clear();
-    a.live.send("hello").map_err(text)?;
-    a.ends(Outcome::Completed)?;
-    if !b.was_told(RULES) {
-        return Err("an agent that isn't bare didn't get its folder's instructions".into());
-    }
-    let id = a.session.lock().unwrap().clone();
-    let id = id.ok_or("it gave no session id")?;
-    drop(a);
     let named = [b.folder.join("named.txt"), b.home.join("named.txt")];
     for file in &named {
         std::fs::write(file, "WORDS-OF-A-FILE").map_err(text)?;
     }
     commit(&b.folder, "SUBJECT-OF-A-COMMIT")?;
+    let hello = format!("hello @named.txt @{}", named[1].display());
+    // What a runtime puts in by itself, and the words that show it did.
+    let given = [
+        ("a file its message named", "WORDS-OF-A-FILE"),
+        ("its folder's git history", "SUBJECT-OF-A-COMMIT"),
+        ("a project's instructions", RULES),
+    ];
+    let a = b.start(None)?;
+    b.asked.lock().unwrap().clear();
+    a.live.send(&hello).map_err(text)?;
+    a.ends(Outcome::Completed)?;
+    // Otherwise a bare agent going without them would show nothing.
+    if let Some((what, _)) = given.iter().find(|(_, words)| !b.was_told(words)) {
+        return Err(format!("an agent that isn't bare wasn't given {what}"));
+    }
+    let id = a.session.lock().unwrap().clone();
+    let id = id.ok_or("it gave no session id")?;
+    drop(a);
     let id = Some(id.as_str());
     for (resume, prompt) in [(None, None), (None, Some(system)), (id, Some(system))] {
         let a = b.start_as(resume, &[], bare(prompt))?;
         b.asked.lock().unwrap().clear();
-        let hello = format!("hello @named.txt @{}", named[1].display());
         a.live.send(&hello).map_err(text)?;
         let mut pieces = String::new();
         a.ends_saying(Outcome::Completed, &mut pieces)?;
@@ -275,17 +282,12 @@ fn runs_bare(b: &Bench) -> Result<(), String> {
                 "resuming {resume:?}, it ran on another system prompt"
             ));
         }
-        for (what, words) in [
-            ("a file its message named", "WORDS-OF-A-FILE"),
-            ("its folder's git history", "SUBJECT-OF-A-COMMIT"),
-        ] {
-            if last.to_string().contains(words) {
+        // What a resumed conversation was told before stays in it.
+        let told = |words: &str| last.to_string().contains(words);
+        if let Some((what, _)) = given.iter().find(|(_, words)| told(words)) {
+            if resume.is_none() {
                 return Err(format!("it was given {what}"));
             }
-        }
-        // What a resumed conversation was told before stays in it.
-        if resume.is_none() && last.to_string().contains(RULES) {
-            return Err("it was given a project's instructions".into());
         }
     }
     Ok(())
