@@ -1,5 +1,6 @@
 // Apart from credits.ts, so a route module can open a person's account without importing what
 // credits.ts imports (deploy.ts among them).
+import { waitUntil } from "cloudflare:workers";
 import { ClerkUnavailable, secretFor, verifiedAddresses, type ClerkEnv } from "./clerk";
 import type { CreditAccount, CreditEnv } from "./credits";
 
@@ -64,10 +65,10 @@ export async function markSignupSpent(env: CreditEnv, user: string, addresses: s
 const MARK_WAIT_MS = 2_000;
 
 /** Marks the mailboxes of an account whose ledger had its grant before they were counted, once. The
- * account works whatever happens here: a try that fails or takes too long is made again later. */
+ * account works whatever happens here: a slow try goes on after the answer, and one that fails is
+ * made again later. */
 async function markOlderAccount(env: CreditEnv, person: { user: string; issuer: string }, account: DurableObjectStub<CreditAccount>): Promise<void> {
   if (!env.SIGNUP_MAILBOX_KEY || !grantsSignup(env, person.issuer) || !secretFor(env, person.issuer)) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   const mark = async () => {
     if (!(await account.trySignupMark())) return;
     const addresses = await verifiedAddresses(env, person.user, person.issuer);
@@ -75,13 +76,13 @@ async function markOlderAccount(env: CreditEnv, person: { user: string; issuer: 
     await markSignupSpent(env, person.user, addresses);
     await account.signupMarked();
   };
-  try {
-    await Promise.race([mark(), new Promise<void>((done) => { timer = setTimeout(done, MARK_WAIT_MS); })]);
-  } catch (e) {
+  const marking = mark().catch((e) => {
     console.warn("an older account's mailboxes weren't marked, trying again later:", e instanceof ClerkUnavailable ? e.message : "storage failed");
-  } finally {
-    clearTimeout(timer ?? null);
-  }
+  });
+  waitUntil(marking);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([marking, new Promise<void>((done) => { timer = setTimeout(done, MARK_WAIT_MS); })]);
+  clearTimeout(timer ?? null);
 }
 
 /** Too many tries at an account that hasn't started, each of which asks Clerk. */

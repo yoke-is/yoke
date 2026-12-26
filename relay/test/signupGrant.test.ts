@@ -219,7 +219,7 @@ describe("the sign-up grant", () => {
     expect(await balance("user_grant_old_down_again")).toBe(0);
   });
 
-  it("doesn't keep an older account waiting for a slow Clerk", async () => {
+  it("doesn't keep an older account waiting for a slow Clerk, and still counts its mailbox when Clerk answers", async () => {
     await older("user_grant_old_slow");
     addresses.user_grant_old_slow = ["jan@example.test"];
     let release!: () => void;
@@ -229,6 +229,10 @@ describe("the sign-up grant", () => {
     } finally {
       release();
     }
+    const old = env.CREDITS.get(env.CREDITS.idFromName("user_grant_old_slow"));
+    await vi.waitFor(async () => expect(await old.signupState()).toBe("settled"));
+    addresses.user_grant_old_slow_again = ["jan+2@example.test"];
+    expect(await balance("user_grant_old_slow_again")).toBe(0);
   }, 4_000);
 
   it("asks Clerk about an account that hasn't started only as often as the limit allows", async () => {
