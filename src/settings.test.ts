@@ -70,6 +70,7 @@ describe("Settings section navigation", () => {
       expect(buttons().length).toBeGreaterThan(10);
       expect(sections().map((s) => s.querySelectorAll(":scope h2 > button.help-ask").length), "one ? on each section heading").toEqual(sections().map(() => 1));
       expect(sections().every((s) => s.classList.contains("help-ask-host"))).toBe(true);
+      expect(new Set(buttons().map((b) => b.textContent)).size, "no two sections share a name").toBe(buttons().length);
       expect(buttons()[0].getAttribute("aria-current")).toBe("location");
       const agents = sections().find((s) => s.querySelector("h2")!.textContent === "Agents")!;
       const jump = vi.fn();
@@ -90,6 +91,31 @@ describe("Settings section navigation", () => {
     } finally {
       closeSettings();
       main.remove();
+    }
+  });
+});
+
+describe("Settings paired Macs", () => {
+  it("stops reading them once Settings closes", async () => {
+    vi.useFakeTimers();
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
+      if (cmd === "accounts_list" || cmd === "node_macs") return [];
+      return null;
+    });
+    const reads = () => call.mock.calls.filter(([cmd]) => cmd === "node_macs").length;
+    const { closeSettings, settingsView } = await import("./settings");
+    try {
+      closeSettings();
+      settingsView(call as never);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(reads()).toBe(2);
+      closeSettings();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(reads()).toBe(2);
+    } finally {
+      closeSettings();
+      vi.useRealTimers();
     }
   });
 });
@@ -582,6 +608,46 @@ describe("Settings switch threshold", () => {
       expect([saved, pick().value]).toEqual([0, "0"]);
       expect(onSwitchAtSaved).toHaveBeenLastCalledWith(0);
       expect(el.textContent).toContain("Yoke will move only agents already paused on a limit.");
+    } finally {
+      closeSettings();
+      el.remove();
+    }
+  });
+});
+
+describe("Settings lead audit", () => {
+  it("is off until saved on, in Autonomy, and keeps the saved choice if a change is refused", async () => {
+    let saved = false;
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, backlog_sweep: false, lead_audit: saved, guidelines: "", instructions: "" };
+      if (cmd === "set_lead_audit") {
+        if (args?.on === false) throw { kind: "stopped", message: "Everything is stopped" };
+        saved = args?.on === true;
+      }
+      if (cmd === "accounts_list") return [];
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    const box = () => el.querySelector<HTMLInputElement>('input[name="lead_audit"]')!;
+    try {
+      await flush();
+      expect(box().closest("section")?.querySelector("h2")?.textContent).toBe("Autonomy");
+      expect(box().closest("label")?.textContent).toBe("Audit the Concierge's answers to me every hour");
+      expect(box().checked).toBe(false);
+      box().click();
+      expect(box().disabled).toBe(true);
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_lead_audit", { on: true });
+      expect(box().checked).toBe(true);
+      expect(box().disabled).toBe(false);
+      box().click();
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_lead_audit", { on: false });
+      expect(box().checked).toBe(true);
+      expect(el.textContent).toContain("Everything is stopped");
     } finally {
       closeSettings();
       el.remove();

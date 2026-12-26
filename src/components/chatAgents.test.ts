@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const openLive = vi.fn();
 vi.mock("./liveView", () => ({ openLive, liveCook: () => null, liveView: () => null }));
@@ -108,6 +108,23 @@ describe("an agent's @name", () => {
   expect(pills(view.querySelector(".working.note:has(.agent-pill)")!)).toEqual(["@researcher-1"]);
   expect(pills(view.querySelector('[data-msg="m#0"], [data-msg="m#1"]')!)).toEqual(["@researcher-1"]);
   expect(view.querySelector("button.agent-pill")).toBeNull();
+ });
+
+ it("is the pill of an Owner's own agent that has the name of one that left", async () => {
+  const joined = app.state.joined;
+  app.state.joined = [{ room: "p", member: "m1", name: "Sam", outbox: [] }];
+  const left = [record("ticket", "AD", "finch"), ask("Did @finch finish?")];
+  const icons = (el: Element) => el.querySelectorAll('[data-msg="m"] .agent-pill .kind').length;
+  try {
+   expect(icons(await draw([agent("hazel")], left))).toBe(0);
+   app.state.status.set("p", { kitchen_id: "k", agents: [agent("hazel")], owner_agents: [{ member: "m-dana", owner: "Dana", name: "finch", runtime: "codex" }] });
+   const { chatView } = await import("./threadTestHelpers");
+   const view = chatView(project);
+   expect(pills(view)).toEqual(["@finch"]);
+   expect(icons(view)).toBe(1);
+  } finally {
+   app.state.joined = joined;
+  }
  });
 
  it("stays a pill by the name the agent was given, once it has left", async () => {
