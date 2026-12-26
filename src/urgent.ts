@@ -63,6 +63,7 @@ async function act(project: string, command: string, args: Record<string, unknow
   } catch (e) {
     const { kind, message } = e as UiError;
     problems.set(project, kind === "refused" || kind === "stopped" ? message : "Couldn't save that. Try again.");
+    // Part of it may have gone through, so the list is read again below.
     lookedAt.delete(project);
   } finally {
     pressed.set(project, (pressed.get(project) ?? 0) + 1);
@@ -70,6 +71,12 @@ async function act(project: string, command: string, args: Record<string, unknow
     await loadBeadIds(project);
     busy.delete(project);
   }
+  render();
+  await lookUrgent(project);
+}
+
+export function dismissUrgentProblem(project: string): void {
+  problems.delete(project);
   render();
 }
 

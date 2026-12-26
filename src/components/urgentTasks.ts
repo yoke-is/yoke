@@ -4,7 +4,7 @@ import { beadTitle } from "../chat";
 import { button, focusKeyed, h } from "../dom";
 import { isRemoteAgent } from "../logic";
 import { ownProjects } from "../role";
-import { keepUrgent, lookUrgent, lowerUrgent, undoUrgent, urgentBusy, urgentIn, urgentProblem } from "../urgent";
+import { dismissUrgentProblem, keepUrgent, lookUrgent, lowerUrgent, undoUrgent, urgentBusy, urgentIn, urgentProblem } from "../urgent";
 import { answerWords, rowWhy, type UrgentAnswer } from "../urgentLogic";
 import { beadChip } from "./beadChip";
 
@@ -48,7 +48,7 @@ function card(project: string, name: string): HTMLElement | null {
       press(one ? "Keep it Urgent" : "Keep all Urgent", () => void keepUrgent(project, ids), "link", "keep"),
       busy ? h("span", { class: "muted", role: "status" }, "Saving…") : null) : null,
     ...answers.map((a) => answered(project, a)),
-    problem ? h("p", { class: "urgent-problem", role: "alert" }, problem) : null);
+    problem ? h("p", { class: "urgent-problem", role: "alert" }, problem, " ", focusKeyed(button("Dismiss", () => dismissUrgentProblem(project), "link"), key("dismiss"), key("lower"))) : null);
 }
 
 /** The Inbox's section, for the projects `shows` lets through; null when none has anything. */

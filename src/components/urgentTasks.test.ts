@@ -76,11 +76,14 @@ it("keeps one, or all", async () => {
 
 it("says a press failed and leaves the list", async () => {
   const { section } = await shown(view(["t-1", "t-2"]));
-  world.call.mockRejectedValueOnce({ kind: "failed", message: "bd: exit 1" });
+  world.call.mockRejectedValueOnce({ kind: "failed", message: "bd: exit 1" }).mockResolvedValueOnce(view(["t-1", "t-2"]));
   press(section()!, "Keep all Urgent");
   await settled();
-  expect(section()!.querySelector("[role=alert]")!.textContent).toBe("Couldn't save that. Try again.");
+  expect(section()!.querySelector("[role=alert]")!.textContent).toBe("Couldn't save that. Try again. Dismiss");
+  expect(world.call).toHaveBeenLastCalledWith("urgent_look", { id: "p", beads: many(12).map((b) => b.id) });
   expect(section()!.textContent).toContain("Lower 2 to High");
+  press(section()!, "Dismiss");
+  expect(section()!.querySelector("[role=alert]")).toBeNull();
 });
 
 it("a look that began before a press doesn't put its list back", async () => {

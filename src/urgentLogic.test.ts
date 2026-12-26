@@ -45,9 +45,9 @@ it("says who has a row and how long it has been quiet", () => {
 });
 
 it("says what an answer did, and offers Undo only for what it can undo", () => {
-  expect(answerWords(answer({ a: "lowered", b: "lowered", c: "left" }))).toEqual({ words: "You lowered 2 tasks from Urgent to High. 1 task was left: changed since, or the change didn't go through.", unsure: [], undo: true });
-  expect(answerWords(answer({ a: "left" }))).toEqual({ words: "You lowered 0 tasks from Urgent to High. 1 task was left: changed since, or the change didn't go through.", unsure: [], undo: false });
-  expect(answerWords(answer({ a: "unsure" }))).toEqual({ words: "Yoke couldn't tell whether these were lowered. Undo checks them:", unsure: ["a"], undo: true });
+  expect(answerWords(answer({ a: "lowered", b: "lowered", c: "left" }))).toEqual({ words: "You lowered 2 tasks from Urgent to High. 1 task was left, having changed since.", unsure: [], undo: true });
+  expect(answerWords(answer({ a: "left" }))).toEqual({ words: "You lowered 0 tasks from Urgent to High. 1 task was left, having changed since.", unsure: [], undo: false });
+  expect(answerWords(answer({ a: "unsure" }))).toEqual({ words: "Yoke couldn't check whether the last change to these went through, and will look again:", unsure: ["a"], undo: true });
   expect(answerWords(answer({ a: "restored", b: "lowered" })).words).toBe("You lowered 1 task from Urgent to High. 1 task is Urgent again; press Undo for the rest.");
   expect(answerWords(answer({}, "kept")).words).toBe("You kept 1 task Urgent. This Mac won't list it again for 7 days.");
 });

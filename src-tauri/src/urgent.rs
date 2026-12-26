@@ -41,10 +41,12 @@ pub struct Row {
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Lowered,
-    /// Saved before the change is asked for, and left when it can't be told whether it was made.
+    /// Saved before the change is asked for, until the task is read again to see if it was made.
     Unsure,
-    /// It wasn't lowered: it changed after it was listed, or the tracker refused.
+    /// It wasn't lowered: it changed after it was listed.
     Left,
+    /// Saved before an Undo asks for it to be Urgent again, until it is read again.
+    Restoring,
     /// An Undo made it Urgent again.
     Restored,
 }
@@ -113,6 +115,8 @@ pub struct Tracker<'a> {
     pub comments: &'a dyn Fn(&[Bead], &[String]) -> LastTimes,
     pub set: &'a dyn Fn(&[String], u8) -> Result<()>,
     pub now: &'a dyn Fn() -> u64,
+    /// Enters in the project's audit log that a task was lowered or made Urgent again.
+    pub log: &'a dyn Fn(&str, Outcome),
 }
 
 static WORKING: Mutex<()> = Mutex::new(());
@@ -220,8 +224,7 @@ fn view(t: &Tracker, all: &[Bead], saved: &Saved) -> View {
 /// holds for no other reason: those that have been quiet long enough and weren't kept lately.
 pub fn look(dir: &Path, project: &str, ids: &[String], t: &Tracker) -> Result<View> {
     let _working = working();
-    let mut saved = load(dir, project)?;
-    let all = (t.list)()?;
+    let (mut saved, all) = open(dir, project, t)?;
     let now = (t.now)();
     let urgent = all.iter().filter(|b| is_urgent(b, now)).count();
     if urgent > MANY && saved.listed_at.is_none_or(|at| past(at, DAY, now)) {
@@ -253,7 +256,7 @@ pub fn look(dir: &Path, project: &str, ids: &[String], t: &Tracker) -> Result<Vi
 /// Keep `ids` Urgent as the host: they leave the list, and aren't listed again for `KEEP`.
 pub fn keep(dir: &Path, project: &str, ids: &[String], t: &Tracker) -> Result<View> {
     let _working = working();
-    let mut saved = load(dir, project)?;
+    let (mut saved, all) = open(dir, project, t)?;
     let now = (t.now)();
     let (kept, rest): (Vec<Row>, Vec<Row>) =
         saved.rows.drain(..).partition(|r| ids.contains(&r.id));
@@ -264,7 +267,7 @@ pub fn keep(dir: &Path, project: &str, ids: &[String], t: &Tracker) -> Result<Vi
         }
         saved.answered(Kind::Kept, now, kept, BTreeMap::new());
     }
-    let v = view(t, &(t.list)()?, &saved);
+    let v = view(t, &all, &saved);
     if v.rows.is_empty() {
         saved.answered_at = Some(now);
     }
@@ -272,15 +275,59 @@ pub fn keep(dir: &Path, project: &str, ids: &[String], t: &Tracker) -> Result<Vi
     Ok(v)
 }
 
-/// What a change that was asked for did, by the tasks as they were read after it.
-fn settle(all: &[Bead], tasks: &mut BTreeMap<String, Outcome>) {
-    for (id, outcome) in tasks.iter_mut().filter(|(_, o)| **o == Outcome::Unsure) {
-        match all.iter().find(|b| b.id == *id).and_then(|b| b.priority) {
-            Some(1) => *outcome = Outcome::Lowered,
-            Some(_) => *outcome = Outcome::Left,
-            None => {}
-        }
+/// Find out from the tasks as just read what each change still in doubt did: log those made, and
+/// list again a task that is Urgent still. Says whether anything was in doubt.
+fn settle(saved: &mut Saved, all: &[Bead], t: &Tracker) -> bool {
+    let mut settled = false;
+    let mut back = Vec::new();
+    for answer in &mut saved.answers {
+        let rows = &answer.rows;
+        answer.tasks.retain(|id, outcome| {
+            let restoring = *outcome == Outcome::Restoring;
+            if !restoring && *outcome != Outcome::Unsure {
+                return true;
+            }
+            let Some(priority) = all.iter().find(|b| b.id == *id).and_then(|b| b.priority) else {
+                return true;
+            };
+            settled = true;
+            *outcome = match (priority, restoring) {
+                (0, false) => {
+                    back.extend(rows.iter().find(|r| r.id == *id).cloned());
+                    return false;
+                }
+                (0, true) => {
+                    saved.kept.insert(id.clone(), (t.now)());
+                    Outcome::Restored
+                }
+                (1, _) => Outcome::Lowered,
+                _ => Outcome::Left,
+            };
+            if *outcome == Outcome::Restored || (*outcome == Outcome::Lowered && !restoring) {
+                (t.log)(id, *outcome);
+            }
+            true
+        });
     }
+    // An answer goes once nothing of it is left to say or undo.
+    saved
+        .answers
+        .retain(|a| a.kind == Kind::Kept || a.tasks.values().any(|o| *o != Outcome::Restored));
+    if !back.is_empty() {
+        saved.rows.append(&mut back);
+        saved.answered_at = None;
+    }
+    settled
+}
+
+/// The project's saved list and its tasks, with every change that was in doubt settled.
+fn open(dir: &Path, project: &str, t: &Tracker) -> Result<(Saved, Vec<Bead>)> {
+    let mut saved = load(dir, project)?;
+    let all = (t.list)()?;
+    if settle(&mut saved, &all, t) {
+        save(dir, project, &saved)?;
+    }
+    Ok((saved, all))
 }
 
 fn with(tasks: &BTreeMap<String, Outcome>, outcome: Outcome) -> Vec<String> {
@@ -288,19 +335,30 @@ fn with(tasks: &BTreeMap<String, Outcome>, outcome: Outcome) -> Vec<String> {
     named.map(|(id, _)| id.clone()).collect()
 }
 
-/// Lower the listed tasks named in `shown` to High, as the host. One that changed since it was
-/// listed is left. The tasks are saved as unsure before the change is asked for, so after a crash
-/// or a tracker that didn't answer, Undo looks at them again rather than taking them for unchanged.
-/// Returns the tasks lowered too.
-pub fn lower(
+/// Ask for `ids` to be `priority`, then read them again to settle what became of them. `saved`
+/// already says they are in doubt, so a crash or a tracker that doesn't answer leaves that saved,
+/// and the next read settles it. Returns the tasks as read after it.
+fn change(
     dir: &Path,
     project: &str,
-    shown: &[String],
+    saved: &mut Saved,
+    ids: &[String],
+    priority: u8,
     t: &Tracker,
-) -> Result<(View, Vec<String>)> {
-    let _working = working();
-    let mut saved = load(dir, project)?;
+) -> Result<Vec<Bead>> {
+    save(dir, project, saved)?;
+    let done = (t.set)(ids, priority);
     let all = (t.list)()?;
+    settle(saved, &all, t);
+    save(dir, project, saved)?;
+    done.map(|()| all)
+}
+
+/// Lower the listed tasks named in `shown` to High, as the host. One that changed since it was
+/// listed is left.
+pub fn lower(dir: &Path, project: &str, shown: &[String], t: &Tracker) -> Result<View> {
+    let _working = working();
+    let (mut saved, all) = open(dir, project, t)?;
     let (pressed, rest): (Vec<Row>, Vec<Row>) =
         saved.rows.drain(..).partition(|r| shown.contains(&r.id));
     if pressed.is_empty() {
@@ -319,74 +377,61 @@ pub fn lower(
     let to = with(&tasks, Outcome::Unsure);
     let now = (t.now)();
     saved.answered(Kind::Lowered, now, pressed, tasks);
-    save(dir, project, &saved)?;
-    if !to.is_empty() {
-        // Whether it worked is read back below, whatever it says.
-        if let Err(e) = (t.set)(&to, 1) {
-            crate::applog::write(&format!("lowering Urgent tasks in {project}: {e}"));
-        }
-    }
-    let after = (t.list)();
-    let answer = saved.answers.last_mut().expect("just added");
-    if let Ok(after) = &after {
-        settle(after, &mut answer.tasks);
-    }
-    let lowered = with(&answer.tasks, Outcome::Lowered);
-    let v = view(t, after.as_ref().unwrap_or(&all), &saved);
+    let all = if to.is_empty() {
+        all
+    } else {
+        change(dir, project, &mut saved, &to, 1, t)?
+    };
+    let v = view(t, &all, &saved);
     if v.rows.is_empty() {
         saved.answered_at = Some(now);
     }
     save(dir, project, &saved)?;
-    Ok((v, lowered))
+    Ok(v)
 }
 
 /// Take back answer `id`. Tasks it lowered that are still High are Urgent again, and aren't listed
 /// for `KEEP`; kept ones are listed again. An answer stays while a task of it couldn't be made
-/// Urgent again. Returns the tasks made Urgent again too.
-pub fn undo(dir: &Path, project: &str, id: u64, t: &Tracker) -> Result<(View, Vec<String>)> {
+/// Urgent again.
+pub fn undo(dir: &Path, project: &str, id: u64, t: &Tracker) -> Result<View> {
     let _working = working();
-    let mut saved = load(dir, project)?;
     let now = (t.now)();
-    let found = (saved.answers.iter()).position(|a| a.id == id && !past(a.at, DAY, now));
-    let Some(i) = found else {
+    let there = |saved: &Saved| {
+        let mut answers = saved.answers.iter();
+        answers.position(|a| a.id == id && !past(a.at, DAY, now))
+    };
+    if there(&load(dir, project)?).is_none() {
         return Err(BridgeError::Refused(
             "There's nothing to undo here any more.".into(),
         ));
+    }
+    let (mut saved, mut all) = open(dir, project, t)?;
+    // Settling can show that nothing was lowered after all.
+    let Some(i) = there(&saved) else {
+        return Ok(view(t, &all, &saved));
     };
-    let mut answer = saved.answers.remove(i);
-    let mut all = (t.list)()?;
-    let mut restored = Vec::new();
-    match answer.kind {
-        Kind::Kept => {
-            for r in &answer.rows {
-                saved.kept.remove(&r.id);
-            }
-            saved.rows.append(&mut answer.rows);
-            saved.answered_at = None;
+    if saved.answers[i].kind == Kind::Kept {
+        let mut answer = saved.answers.remove(i);
+        for r in &answer.rows {
+            saved.kept.remove(&r.id);
         }
-        Kind::Lowered => {
-            settle(&all, &mut answer.tasks);
-            let mut to = with(&answer.tasks, Outcome::Lowered);
-            to.retain(|id| all.iter().any(|b| b.id == *id && b.priority == Some(1)));
-            if !to.is_empty() {
-                let done = (t.set)(&to, 0);
-                all = (t.list)()?;
-                for id in to {
-                    if all.iter().any(|b| b.id == id && b.priority == Some(0)) {
-                        answer.tasks.insert(id.clone(), Outcome::Restored);
-                        saved.kept.insert(id.clone(), now);
-                        restored.push(id);
-                    }
-                }
-                if let Err(e) = done {
-                    crate::applog::write(&format!("undoing lowered tasks in {project}: {e}"));
-                    saved.answers.insert(i, answer);
-                }
-            }
+        saved.rows.append(&mut answer.rows);
+        saved.answered_at = None;
+    } else {
+        let tasks = &mut saved.answers[i].tasks;
+        let mut to = with(tasks, Outcome::Lowered);
+        // One changed again since is left as it is.
+        to.retain(|id| all.iter().any(|b| b.id == *id && b.priority == Some(1)));
+        tasks.retain(|id, _| to.contains(id));
+        if to.is_empty() {
+            saved.answers.remove(i);
+        } else {
+            tasks.values_mut().for_each(|o| *o = Outcome::Restoring);
+            all = change(dir, project, &mut saved, &to, 0, t)?;
         }
     }
     save(dir, project, &saved)?;
-    Ok((view(t, &all, &saved), restored))
+    Ok(view(t, &all, &saved))
 }
 
 /// Forget a removed project's list and what was kept.
@@ -427,6 +472,15 @@ pub fn at<T>(
         comments: &|all, ids| crate::beads::last_comments_in(b, project, all, ids),
         set: &|ids, priority| crate::beads::set_priorities(b, project, ids, priority),
         now: &crate::chat::now_ms,
+        log: &|task, outcome| {
+            let what = if outcome == Outcome::Lowered {
+                "lowered a task from Urgent to High"
+            } else {
+                "made a task Urgent again, undoing its change to High"
+            };
+            let (dir, at) = (b.store().dir(), crate::chat::now_ms());
+            crate::audit::host_did_to_task(dir, &project.id, task, what, at);
+        },
     };
     f(b.store().dir(), &tracker).map(Some)
 }
@@ -450,10 +504,14 @@ mod tests {
         beads: RefCell<Vec<Bead>>,
         comments: RefCell<LastTimes>,
         writes: RefCell<Vec<(Vec<String>, u8)>>,
+        log: RefCell<Vec<(String, Outcome)>>,
         now: Cell<u64>,
         /// How many of the tasks in a write it makes before it fails; every one when none.
         stops_after: Cell<Option<usize>>,
+        /// Whether the tasks can't be read once a write is asked for.
         blind: Cell<bool>,
+        /// The writes made before `blind` was set.
+        seen: Cell<usize>,
     }
 
     impl Fake {
@@ -471,9 +529,11 @@ mod tests {
                 beads: RefCell::new(beads.collect()),
                 comments: Default::default(),
                 writes: Default::default(),
+                log: Default::default(),
                 now: Cell::new(NOW),
                 stops_after: Cell::new(None),
                 blind: Cell::new(false),
+                seen: Cell::new(0),
             }
         }
         fn with<T>(&self, f: impl FnOnce(&Path, &Tracker) -> T) -> T {
@@ -495,7 +555,7 @@ mod tests {
                 self.dir.path(),
                 &Tracker {
                     list: &|| {
-                        if self.blind.get() && !self.writes.borrow().is_empty() {
+                        if self.blind.get() && self.writes.borrow().len() > self.seen.get() {
                             return Err(BridgeError::Timeout("bd".into()));
                         }
                         Ok(self.beads.borrow().clone())
@@ -503,6 +563,7 @@ mod tests {
                     comments: &|_, _| self.comments.borrow().clone(),
                     set: &set,
                     now: &|| self.now.get(),
+                    log: &|id, o| self.log.borrow_mut().push((id.to_string(), o)),
                 },
             )
         }
@@ -514,6 +575,15 @@ mod tests {
                 .find(|b| b.id == id)
                 .unwrap());
         }
+        fn go_blind(&self) {
+            self.seen.set(self.writes.borrow().len());
+            self.blind.set(true);
+        }
+        fn logged(&self, outcome: Outcome) -> Vec<String> {
+            let log = self.log.borrow();
+            let named = log.iter().filter(|(_, o)| *o == outcome);
+            named.map(|(id, _)| id.clone()).collect()
+        }
         fn later(&self, ms: u64) {
             self.now.set(self.now.get() + ms);
         }
@@ -524,7 +594,7 @@ mod tests {
         fn read(&self) -> View {
             self.with(|d, t| look(d, "p", &[], t)).unwrap()
         }
-        fn lower(&self, ids: &[&str]) -> Result<(View, Vec<String>)> {
+        fn lower(&self, ids: &[&str]) -> Result<View> {
             let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
             self.with(|d, t| lower(d, "p", &ids, t))
         }
@@ -533,7 +603,7 @@ mod tests {
             self.with(|d, t| keep(d, "p", &ids, t)).unwrap()
         }
         /// Undo the newest answer.
-        fn undo(&self) -> Result<(View, Vec<String>)> {
+        fn undo(&self) -> Result<View> {
             let id = self
                 .with(|d, _| load(d, "p"))
                 .unwrap()
@@ -614,8 +684,8 @@ mod tests {
         f.offer(&["t-1", "t-2", "t-3", "t-4"]);
         f.edit("t-2", |b| b.assignee = Some("wren".into()));
         // t-9 was never listed, and t-4 wasn't on the card pressed.
-        let (v, lowered) = f.lower(&["t-1", "t-2", "t-3", "t-9"]).unwrap();
-        assert_eq!(lowered, ["t-1", "t-3"]);
+        let v = f.lower(&["t-1", "t-2", "t-3", "t-9"]).unwrap();
+        assert_eq!(f.logged(Outcome::Lowered), ["t-1", "t-3"]);
         assert_eq!(
             *f.writes.borrow(),
             [(vec!["t-1".to_string(), "t-3".into()], 1)]
@@ -624,31 +694,64 @@ mod tests {
         assert_eq!(f.priority("t-9"), Some(0));
         // One changed since is left as it is.
         f.edit("t-3", |b| b.priority = Some(2));
-        let (_, restored) = f.undo().unwrap();
-        assert_eq!(restored, ["t-1"]);
+        f.undo().unwrap();
+        assert_eq!(f.logged(Outcome::Restored), ["t-1"]);
         assert_eq!((f.priority("t-1"), f.priority("t-3")), (Some(0), Some(2)));
         assert!(f.undo().is_err(), "once");
     }
 
     #[test]
-    fn a_change_that_stops_partway_is_undone_as_far_as_it_got() {
-        let f = Fake::new(12);
-        f.offer(&["t-1", "t-2", "t-3"]);
-        f.stops_after.set(Some(1));
-        let (v, lowered) = f.lower(&["t-1", "t-2", "t-3"]).unwrap();
-        assert_eq!(lowered, ["t-1"]);
-        assert_eq!(v.answers[0].tasks["t-2"], Outcome::Left);
-
-        // The tracker made it but can't be read back: nobody is told it went, and Undo finds out.
+    fn a_change_that_fails_leaves_its_tasks_listed() {
         let f = Fake::new(12);
         f.offer(&["t-1", "t-2"]);
-        f.blind.set(true);
-        let (v, lowered) = f.lower(&["t-1", "t-2"]).unwrap();
-        assert!(lowered.is_empty());
-        assert_eq!(v.answers[0].tasks["t-1"], Outcome::Unsure);
+        f.stops_after.set(Some(0));
+        assert!(f.lower(&["t-1", "t-2"]).is_err());
+        let v = f.read();
+        assert_eq!(super::ids(&v.rows), ["t-1", "t-2"]);
+        assert!(v.answers.is_empty() && f.log.borrow().is_empty());
+
+        // As far as it got, it can be undone; the rest can be pressed again.
+        let f = Fake::new(13);
+        f.offer(&["t-1", "t-2"]);
+        f.stops_after.set(Some(1));
+        assert!(f.lower(&["t-1", "t-2"]).is_err());
+        let v = f.read();
+        assert_eq!(super::ids(&v.rows), ["t-2"]);
+        assert_eq!(
+            v.answers[0].tasks,
+            [("t-1".to_string(), Outcome::Lowered)].into()
+        );
+        f.stops_after.set(None);
+        assert_eq!(f.lower(&["t-2"]).unwrap().answers.len(), 2);
+    }
+
+    #[test]
+    fn a_change_that_couldnt_be_read_back_is_settled_and_logged_by_the_next_look() {
+        let f = Fake::new(13);
+        f.offer(&["t-1"]);
+        f.go_blind();
+        assert!(f.lower(&["t-1"]).is_err());
+        let saved = f.with(|d, _| load(d, "p")).unwrap();
+        assert_eq!(saved.answers[0].tasks["t-1"], Outcome::Unsure);
+        assert!(f.log.borrow().is_empty());
         f.blind.set(false);
-        assert_eq!(f.undo().unwrap().1, ["t-1", "t-2"]);
+        assert_eq!(f.read().answers[0].tasks["t-1"], Outcome::Lowered);
+        f.read();
+        assert_eq!(f.logged(Outcome::Lowered), ["t-1"], "once");
+
+        // Its Undo the same way.
+        f.go_blind();
+        assert!(f.undo().is_err());
+        f.blind.set(false);
+        assert!(f.read().answers.is_empty());
+        assert_eq!(f.logged(Outcome::Restored), ["t-1"]);
         assert_eq!(f.priority("t-1"), Some(0));
+        f.later(2 * DAY);
+        assert_eq!(
+            f.offer(&["t-1"]),
+            [""; 0],
+            "it isn't listed again for a week"
+        );
     }
 
     #[test]
@@ -657,11 +760,12 @@ mod tests {
         f.offer(&["t-1", "t-2"]);
         f.lower(&["t-1", "t-2"]).unwrap();
         f.stops_after.set(Some(1));
-        let (v, restored) = f.undo().unwrap();
-        assert_eq!(restored, ["t-1"]);
-        assert_eq!(v.answers[0].tasks["t-2"], Outcome::Lowered);
+        assert!(f.undo().is_err());
+        assert_eq!(f.read().answers[0].tasks["t-2"], Outcome::Lowered);
         f.stops_after.set(None);
-        assert_eq!(f.undo().unwrap().1, ["t-2"]);
+        assert!(f.undo().unwrap().answers.is_empty());
+        assert_eq!(f.logged(Outcome::Restored), ["t-1", "t-2"]);
+        assert_eq!(f.logged(Outcome::Lowered), ["t-1", "t-2"], "each once");
         assert_eq!(f.priority("t-2"), Some(0));
     }
 
@@ -670,13 +774,13 @@ mod tests {
         let f = Fake::new(12);
         f.offer(&["t-1", "t-2", "t-3"]);
         f.keep(&["t-1"]);
-        let (v, _) = f.lower(&["t-2", "t-3"]).unwrap();
+        let v = f.lower(&["t-2", "t-3"]).unwrap();
         assert_eq!(v.answers.len(), 2);
         let first = v.answers[0].id;
-        let (v, _) = f.with(|d, t| undo(d, "p", first, t)).unwrap();
+        let v = f.with(|d, t| undo(d, "p", first, t)).unwrap();
         assert_eq!(super::ids(&v.rows), [""; 0], "ten are Urgent now");
         assert_eq!(v.answers[0].kind, Kind::Lowered);
-        assert_eq!(super::ids(&f.undo().unwrap().0.rows), ["t-1"]);
+        assert_eq!(super::ids(&f.undo().unwrap().rows), ["t-1"]);
     }
 
     #[test]
@@ -707,7 +811,7 @@ mod tests {
         // Undo lists it again at once, and with it kept the list was answered.
         f.keep(&["t-1", "t-2"]);
         assert!(f.read().rows.is_empty());
-        assert_eq!(f.undo().unwrap().0.rows.len(), 2);
+        assert_eq!(f.undo().unwrap().rows.len(), 2);
     }
 
     #[test]
@@ -808,5 +912,11 @@ mod tests {
 
         let there = rig.project("box", "chef", folder);
         assert_eq!(look(&there).unwrap(), None);
+
+        // Nor one whose tasks moved to a server, where this Mac's bd is only a copy.
+        let beads = Path::new(folder).join(".beads");
+        std::fs::create_dir_all(&beads).unwrap();
+        std::fs::write(beads.join("config.yaml"), crate::project_tasks::LOCK).unwrap();
+        assert_eq!(look(&here).unwrap(), None);
     }
 }

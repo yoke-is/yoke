@@ -6,7 +6,7 @@ import { claimableNow, isEpic, type Bead } from "./boardLogic";
 export const MANY_URGENT = 10;
 
 export interface UrgentRow { id: string; assignee: string | null; quiet_since: number }
-export type UrgentOutcome = "lowered" | "unsure" | "left" | "restored";
+export type UrgentOutcome = "lowered" | "unsure" | "left" | "restoring" | "restored";
 export interface UrgentAnswer {
   id: number;
   kind: "lowered" | "kept";
@@ -54,12 +54,13 @@ export function rowWhy(row: UrgentRow, now = Date.now()): string {
 export function answerWords(a: UrgentAnswer): { words: string; unsure: string[]; undo: boolean } {
   if (a.kind === "kept") return { words: `You kept ${tasksWord(a.rows.length)} Urgent. This Mac won't list ${a.rows.length === 1 ? "it" : "them"} again for 7 days.`, unsure: [], undo: true };
   const of = (o: UrgentOutcome) => Object.keys(a.tasks).filter((id) => a.tasks[id] === o);
-  const [lowered, unsure, left, restored] = [of("lowered"), of("unsure"), of("left"), of("restored")];
+  const [lowered, left, restored] = [of("lowered"), of("left"), of("restored")];
+  const unsure = [...of("unsure"), ...of("restoring")];
   const words = [
     lowered.length || !(unsure.length || restored.length) ? `You lowered ${tasksWord(lowered.length)} from Urgent to High.` : "",
-    left.length ? `${tasksWord(left.length)} ${left.length === 1 ? "was" : "were"} left: changed since, or the change didn't go through.` : "",
+    left.length ? `${tasksWord(left.length)} ${left.length === 1 ? "was" : "were"} left, having changed since.` : "",
     restored.length && lowered.length ? `${tasksWord(restored.length)} ${restored.length === 1 ? "is" : "are"} Urgent again; press Undo for the rest.` : "",
-    unsure.length ? "Yoke couldn't tell whether these were lowered. Undo checks them:" : "",
+    unsure.length ? "Yoke couldn't check whether the last change to these went through, and will look again:" : "",
   ].filter(Boolean).join(" ");
   return { words, unsure, undo: lowered.length + unsure.length > 0 };
 }

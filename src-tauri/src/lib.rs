@@ -5008,12 +5008,7 @@ async fn urgent_lower(
     beads: Vec<String>,
 ) -> R<Option<urgent::View>> {
     at_urgent(b, id, true, move |dir, project, t| {
-        let (view, lowered) = urgent::lower(dir, project, &beads, t)?;
-        for task in &lowered {
-            let what = "lowered a task from Urgent to High";
-            audit::host_did_to_task(dir, project, task, what, chat::now_ms());
-        }
-        Ok(view)
+        urgent::lower(dir, project, &beads, t)
     })
     .await
 }
@@ -5035,12 +5030,7 @@ async fn urgent_keep(
 #[tauri::command]
 async fn urgent_undo(b: State<'_, Bridge>, id: String, answer: u64) -> R<Option<urgent::View>> {
     at_urgent(b, id, true, move |dir, project, t| {
-        let (view, restored) = urgent::undo(dir, project, answer, t)?;
-        for task in &restored {
-            let what = "made a task Urgent again, undoing its change to High";
-            audit::host_did_to_task(dir, project, task, what, chat::now_ms());
-        }
-        Ok(view)
+        urgent::undo(dir, project, answer, t)
     })
     .await
 }
