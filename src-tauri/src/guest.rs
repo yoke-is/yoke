@@ -2928,10 +2928,9 @@ impl GuestRoom {
         (!host.name.is_empty()).then_some(host)
     }
 
-    /// The thread as the window draws it: every message, steer and interrupt went to this room, and the host's own
-    /// go by the name they share now, not the one each was sent under. What was said in a channel
-    /// this person can't read any more is left out, rather than shown as said in General.
-    pub fn thread(&self) -> Vec<Event> {
+    /// `lines` without their numbers, pictures in full: the window's copy is `Guest::window_thread`.
+    #[cfg(test)]
+    pub(crate) fn thread(&self) -> Vec<Event> {
         self.lines().into_iter().map(|(_, e)| e).collect()
     }
 
@@ -2946,7 +2945,7 @@ impl GuestRoom {
     }
 
     /// The data URL behind an image reference in the window's copy of this thread
-    /// (`Guest::window_thread`). It reads only what `thread` shows of this room: a message here can
+    /// (`Guest::window_thread`). It reads only what `lines` shows of this room: a message here can
     /// name any thread on this Mac, or a channel this person can't read.
     fn image(&self, reference: &str) -> Option<String> {
         let (thread, at, n) = crate::chat::image_place(reference)?;
@@ -2956,8 +2955,11 @@ impl GuestRoom {
             .flatten()
     }
 
-    /// `thread`, each event with the number the host gave it, which names its images. A cancel the
-    /// host hasn't sent back yet has none, and no images either.
+    /// The thread as the window draws it: every message, steer and interrupt went to this room, and the host's own
+    /// go by the name they share now, not the one each was sent under. What was said in a channel
+    /// this person can't read any more is left out, rather than shown as said in General.
+    /// Each event comes with the number the host gave it, which names its images. A cancel the host
+    /// hasn't sent back yet has none, and no images either.
     fn lines(&self) -> Vec<crate::chat::Line> {
         let host = self.shared_host();
         let closed = self.closed();
