@@ -156,6 +156,9 @@ app="$(cd "$repo" && pwd -P)"
 check "the export step runs yoke-website's exporter on this checkout, with the tag and the notes" \
   "$app http://127.0.0.1:1/dev/mock.html $app/node_modules/playwright-core/index.mjs $tmp/site/tools/export-release-visuals.mjs vX.Y.Z $tmp/notes.md" \
   "$(cd "$app" && step export-release-visuals.mjs | sed "s|YOKE_WEBSITE_CHECKOUT|$tmp/site|" | PATH="$tmp/fake:$PATH" /bin/bash)"
+check "between the export and the merge, it says to list the pictures in yoke-website's release-changes.js" "export list merge" \
+  "$(grep -oE 'export-release-visuals.mjs|pictured item of vX.Y.Z in yoke-website.s src/release-changes.js|^Merge it' "$tmp/out" \
+    | sed 's/^export.*/export/; s/^pictured.*/list/; s/^Merge.*/merge/' | paste -sd ' ' -)"
 tip=0123456789abcdef0123456789abcdef01234567
 stub "$tmp/fake/gh" 'if [ "$1" = api ]; then echo '"$tip"'; fi'
 : > "$log"; step 'gh workflow run' | PATH="$tmp/fake:$PATH" /bin/bash
