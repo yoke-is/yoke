@@ -1,0 +1,10 @@
+/* The demo, and the button that opens it from the unpaired screen. */
+.demo-offer { margin-top: 20px; text-align: center; }
+.demo-open { min-height: 44px; padding: 0 16px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.demo-leave { flex-shrink: 0; min-height: 44px; padding: 0 14px; border-radius: 6px; background: var(--ink); color: var(--white); font-size: 15px; font-weight: 600; }
+.demo-row { display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 44px; text-align: left; }
+.demo-back { min-height: 44px; margin-top: -12px; font-size: 15px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.demo-chat { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.demo-chat p { margin: 2px 0 0; overflow-wrap: anywhere; }
+.demo-who { font-size: 13px; font-weight: 600; }
+.demo-note { margin: 24px 0 0; font-size: 13px; color: var(--muted); }

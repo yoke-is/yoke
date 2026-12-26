@@ -1,7 +1,7 @@
 name: iOS
 
-# Yoke for iPhone (src-tauri-ios/, src/mobile/): build it for the simulator, unsigned, launch it
-# there and keep a screenshot; then build it for a device in Release, unsigned, and check it carries
+# Yoke for iPhone (src-tauri-ios/, src/mobile/): build it for the simulator, launch it there,
+# keep screenshots and tap through the demo; then build it for a device in Release, unsigned, and check it carries
 # the production APNs settings and a build number. Signing and TestFlight upload come later.
 # Not part of ci-gate on purpose: a slow or flaky simulator must not hold up the merge queue
 # for the desktop app. A red run here still shows on the PR.
@@ -86,9 +86,11 @@ jobs:
           scripts/ios-project.sh
       # The Xcode project's Rust build phase calls back into the running Tauri CLI, so the build
       # goes through it rather than straight to xcodebuild.
-      - name: Build for the simulator, unsigned
+      # Signed ad hoc (signing.yml), which needs no certificate: an unsigned app can't read the
+      # Keychain, so it would open on "Can't reach your Mac" instead of its first screen.
+      - name: Build for the simulator
         run: |
-          npx tauri ios build --target aarch64-sim --debug --no-sign --ci
+          npx tauri ios build --target aarch64-sim --debug --ci
           # Every .app this project's build left (gen/apple is named yoke-ios), then the simulator one.
           apps=$(find src-tauri-ios/gen/apple ~/Library/Developer/Xcode/DerivedData/yoke-ios-* -name '*.app' -type d -prune 2>/dev/null || true)
           echo "$apps"
@@ -120,6 +122,20 @@ jobs:
           xcrun simctl io "$udid" screenshot evidence/ios/simulator-shell.png
           # Still running 20 s after launch: it didn't crash on start.
           xcrun simctl spawn "$udid" launchctl list | grep -q is.yoke.ios
+      # A fresh install, then real taps: the demo is one tap from the first screen.
+      - name: Open the demo on the simulator
+        run: |
+          xcrun simctl uninstall "$SIMULATOR_UDID" is.yoke.ios
+          xcrun simctl install "$SIMULATOR_UDID" "$APP"
+          cd src-tauri-ios/ui-tests
+          xcodegen --quiet
+          results="$RUNNER_TEMP/demo.xcresult"
+          xcodebuild -project YokeUITests.xcodeproj -scheme YokeUITests -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -resultBundlePath "$results" test CODE_SIGNING_ALLOWED=NO || failed=1
+          # Each screenshot goes by the name the test gave it.
+          xcrun xcresulttool export attachments --path "$results" --output-path "$RUNNER_TEMP/demo-shots"
+          node -e 'const fs=require("fs"); const [dir,out]=process.argv.slice(1); for (const t of JSON.parse(fs.readFileSync(dir+"/manifest.json","utf8"))) for (const a of t.attachments) if (/^demo-/.test(a.suggestedHumanReadableName)) fs.copyFileSync(dir+"/"+a.exportedFileName, out+"/"+a.suggestedHumanReadableName.replace(/_\d+_[0-9A-F-]+(?=\.)/, ""))' "$RUNNER_TEMP/demo-shots" "$GITHUB_WORKSPACE/evidence/ios"
+          test -z "${failed:-}"
+          test -f "$GITHUB_WORKSPACE/evidence/ios/demo-projects.png"
       # The build a TestFlight upload starts from, without signing: production APNs, and a build
       # number that rises with every run.
       - name: Build for a device in Release, unsigned

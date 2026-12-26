@@ -1,0 +1,22 @@
+# UI tests that tap the installed app on a simulator (.github/workflows/ios.yml). They find it by
+# its bundle id, so this project builds only the tests, never the app.
+name: YokeUITests
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  YokeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [DemoTests.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: is.yoke.ios.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  YokeUITests:
+    build:
+      targets:
+        YokeUITests: [test]
+    test:
+      targets: [YokeUITests]
