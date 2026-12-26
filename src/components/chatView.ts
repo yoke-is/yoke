@@ -22,9 +22,12 @@ import { markIcon } from "./beadMark";
 import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
+import { messageGrip } from "../drag/messageDrag";
 import { isSelectionBlock } from "../drag/selection";
+import { messageTask } from "../messageTask";
+import { makeMessageTask } from "./makeMessageTask";
 import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
-import { splitChannelTags } from "../channelsLogic";
+import { channelOf, splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
@@ -50,7 +53,7 @@ import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
 import { sessionNames } from "./sessionMembers";
-import { agentFace, asFace, ownSpeaker, ownSpeakerKey } from "./messageFace";
+import { agentFace, asFace, ownName, ownSpeaker, ownSpeakerKey } from "./messageFace";
 import { helpCard, helpFace, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
@@ -1052,7 +1055,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     [...chat.beadReadPending].sort(),
     [...chat.beadsUnread].map(([project, messages]) => [project, ...messages.keys()]),
     identity(savedMemoryList(p.id)),
-    channelsOf(p.id).channels.map((c) => [c.id, c.name]),
+    channelsOf(p.id).channels.map((c) => [c.id, c.name, !!c.people]),
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
     readingsVersion(),
@@ -1563,6 +1566,17 @@ const hostOnlyRow = (project: string, key: string): boolean => hostOnlyIds(chat.
 const keepRow: typeof keepMessageAction = (project, key, text, title) =>
   hostOnlyRow(project, key) ? null : keepMessageAction(project, key, text, title);
 
+/** Row `key`, said by `who`, as a task: the grip that drags it to the Board and the menu's way to
+ *  make it one. Null where the viewer can't, or for a row that not everyone in the project sees, as
+ *  everyone sees its tasks (`from_message` in beads.rs). */
+function taskOf(p: Project, key: string, who: string, text: () => string): { grip: HTMLElement; make: () => void } | null {
+  if (browserGuest || roleIn(p.id) !== "host" || !mayShare(p, key.split("#")[0]) || hostOnlyRow(p.id, key)) return null;
+  const view = channelsOf(p.id);
+  if (view.channels.find((c) => c.id === channelOf({ id: key.split("#")[0]! }, view))?.people) return null;
+  const read = () => messageTask(key, who, text());
+  return { grip: messageGrip(p.id, read), make: () => void makeMessageTask(p.id, read()) };
+}
+
 function messageSecretLink(p: Project, id: string, author: string, read: () => string): HTMLButtonElement | null {
   // The core refuses a link to a message only the host sees (`shared_message`).
   if (!mayShare(p, id.split("#")[0])) return null;
@@ -1660,9 +1674,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       const ids = new Set(group.map((x) => x.id));
       return threadTurns(p.id).filter((x) => ids.has(x.id));
     };
-    const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
+    const asTask = taskOf(p, t.id, (mine && ownName(t.author)) || authorName(t.author), sentText);
+    const sentTools = [asTask?.grip ?? null, copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepRow(p.id, t.id, sentText, "Message"),
+      makeTask: asTask?.make,
       remove: mine ? {
         allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
         run: () => void deleteMessage(p, sends()),
@@ -1714,6 +1730,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // proposal. Only for this project's own work, whose asks are in this thread.
     const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : []) : null;
     const agent = agentFor(target ?? p, t, r.from);
+    const asTask = taskOf(p, replyKey, who, () => copyableReply(r.text));
     const msg = h(
       "div",
       { class: `msg spoken${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
@@ -1728,11 +1745,13 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         reviewBadge(r.review),
         h("div", { class: "who-tools" },
           r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
+          asTask?.grip ?? null,
           reactionAdd(p, replyKey),
           copyButton(copyReply, "Copy message"),
           ...replyActions(replyKey, copyReply, replies, {
             share: messageSecretLink(p, replyKey, who, () => display),
             addToLibrary: keepRow(p.id, replyKey, () => copyableReply(r.text)),
+            makeTask: asTask?.make,
           }))),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),

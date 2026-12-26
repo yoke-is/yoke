@@ -16,7 +16,7 @@ export function asFace(el: HTMLElement): HTMLElement {
 }
 
 /** The viewer's name as the project knows it, from their sign-in when there is one; empty when neither says. */
-const ownName = (author: Author): string => signedInPerson()?.name.trim() || author.name.trim();
+export const ownName = (author: Author): string => signedInPerson()?.name.trim() || author.name.trim();
 
 /** The viewer's own picture and name, with "you" beside it so their messages can be told apart in words. */
 export function ownSpeaker(author: Author): Child[] {

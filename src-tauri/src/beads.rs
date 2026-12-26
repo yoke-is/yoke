@@ -1617,6 +1617,45 @@ fn memory_server(
     moved_to(b, project, servers)
 }
 
+/// Adds an open task called `title` for chat message `message`, which `words` quote, as the host;
+/// returns its id. Everyone in the project sees its tasks, so a message only the host sees, or
+/// written for the people of a private channel, makes none.
+pub fn from_message(
+    b: &KitchenBridge,
+    threads: &crate::chat::Threads,
+    project: &Project,
+    title: &str,
+    words: &str,
+    message: &str,
+) -> Result<String> {
+    let title = title.trim();
+    if title.is_empty() || title.contains(['\n', '\r']) {
+        return Err(BridgeError::Invalid(
+            "a task's title is one line of text".into(),
+        ));
+    }
+    if threads.stays_with_host(&project.id, message)? {
+        return Err(BridgeError::Refused(
+            "Only you see this message, and everyone in the project sees its tasks.".into(),
+        ));
+    }
+    let events = threads.load(&project.id)?;
+    // Read after the thread: a message is in its channel before it is in the thread.
+    let dir = b.store().dir();
+    let view = crate::channels::view(dir, &project.id)?;
+    let written = crate::channels::written(dir, &project.id)?;
+    let id = message.split('#').next().unwrap_or_default();
+    if events.iter().enumerate().any(|(at, e)| {
+        crate::channels::message_of(e) == Some(id)
+            && crate::channels::private_at(&view, &written, at, e).is_some()
+    }) {
+        return Err(BridgeError::Refused(
+            "This message was written in a private channel, and everyone in the project sees its tasks.".into(),
+        ));
+    }
+    add_labelled(b, project, title, words.trim(), &[], &b.host_author().name)
+}
+
 /// Adds an open task called `title`, described by `words`, that carries `labels` from the start, so
 /// no reader sees it without them. Returns its id. An add that may have happened without saying so
 /// is `Unconfirmed`: asking again could add a second.
@@ -1644,7 +1683,12 @@ fn add_labelled_with(
 ) -> Result<String> {
     if TaskStore::for_project(b.store(), &project.id)?.is_some() {
         return Err(BridgeError::Refused(
-            "Yoke can't add ideas where this project keeps its tasks.".into(),
+            if labels.is_empty() {
+                "Yoke can't add tasks where this project keeps them."
+            } else {
+                "Yoke can't add ideas where this project keeps its tasks."
+            }
+            .into(),
         ));
     }
     if let Some(server) = moved_to(b, project, moved.servers)? {
@@ -1653,18 +1697,13 @@ fn add_labelled_with(
         return Ok(id);
     }
     // `=` keeps text that starts with `-` the flag's value.
-    let args = [
-        "create",
-        &format!("--title={title}"),
-        &format!("--description={words}"),
-        "--type",
-        "task",
-        "--labels",
-        &labels.join(","),
-        "--silent",
-        "--actor",
-        actor,
-    ];
+    let (title, words) = (format!("--title={title}"), format!("--description={words}"));
+    let labels = labels.join(",");
+    let mut args = vec!["create", &title, &words, "--type", "task"];
+    if !labels.is_empty() {
+        args.extend(["--labels", &labels]);
+    }
+    args.extend(["--silent", "--actor", actor]);
     let said = bd(b, project, &args).map_err(|e| match e {
         BridgeError::Timeout(why) | BridgeError::Unreachable(why) => BridgeError::Unconfirmed(why),
         e => e,
@@ -4433,6 +4472,59 @@ mod tests {
         server.refuse("viewer");
         assert!(matches!(add(), Err(BridgeError::Refused(_))));
         assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+    }
+
+    #[test]
+    fn a_chat_message_makes_an_open_task_unless_only_the_host_sees_it() {
+        let (rig, p, _) = on_server(false);
+        rig.kitchen_cases("  create) echo p-9 ;;");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sent = |id: &str, text: &str| {
+            let e = serde_json::json!({"type": "sent", "id": id, "at": 1, "text": text, "to": p.id, "label": "AD"});
+            format!("{e}\n")
+        };
+        let own = "<!-- yoke:imessage from 1 -->\nPick up milk";
+        let lines = [
+            sent("own", own),
+            sent("plain", "Water the plants"),
+            sent("private", "Plan the party"),
+        ];
+        let kept = rig.bridge.store().dir().join("threads");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join(format!("{}.jsonl", p.id)), lines.concat()).unwrap();
+        let dir = rig.bridge.store().dir();
+        let (channel, _) =
+            crate::channels::add(dir, &p.id, "Plans", None, Some(vec!["m1".into()]), "Ana")
+                .unwrap();
+        crate::channels::place(dir, &p.id, "private", &channel.id).unwrap();
+        let make = |title: &str, message: &str| {
+            from_message(&rig.bridge, &threads, &p, title, "> W\n", message)
+        };
+        for id in ["own", "own#0", "private", "private#0"] {
+            assert!(
+                matches!(make("Milk", id), Err(BridgeError::Refused(_))),
+                "{id}"
+            );
+        }
+        for title in [" ", "Two\nlines"] {
+            assert!(matches!(make(title, "plain"), Err(BridgeError::Invalid(_))));
+        }
+        assert!(rig.calls().is_empty(), "bd was asked: {:?}", rig.calls());
+        assert_eq!(make("-Water", "plain#0").unwrap(), "p-9");
+        let host = rig.bridge.host_author().name;
+        assert_eq!(
+            rig.calls(),
+            [[
+                "create",
+                "--title=-Water",
+                "--description=> W",
+                "--type",
+                "task",
+                "--silent",
+                "--actor",
+                &host
+            ]]
+        );
     }
 
     #[test]

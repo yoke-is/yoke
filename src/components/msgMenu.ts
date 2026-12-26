@@ -1,5 +1,5 @@
 // A message's "More" menu contains Library, Delete and desktop draft actions.
-import { Ellipsis, Library, Trash2 } from "lucide";
+import { Ellipsis, Library, SquareCheckBig, Trash2 } from "lucide";
 import { call } from "../app";
 import { button, h } from "../dom";
 import { openInApp, type DesktopApp } from "../openInApp";
@@ -27,7 +27,7 @@ export interface MessageMenuDelete {
   run: () => void;
 }
 
-export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null): HTMLElement {
+export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null, makeTask?: (() => void) | null): HTMLElement {
   const item = (app: DesktopApp) => {
     const b = button(MENU_NAME[app], () => (close(), void openIn(app, text())), "item");
     b.dataset.app = app;
@@ -58,6 +58,11 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
         del.setAttribute("role", "menuitem");
         del.title = "Deletes this message for everyone in the project, and stops the agent answering it.";
         items.prepend(del);
+      }
+      if (makeTask) {
+        const task = button([icon(SquareCheckBig, 14), "Make a task"], () => { close(); makeTask(); }, "item");
+        task.setAttribute("role", "menuitem");
+        items.prepend(task);
       }
       if (addToLibrary) {
         const library = button([icon(Library, 14), "Add to Library"], () => { close(); addToLibrary(); }, "item");
