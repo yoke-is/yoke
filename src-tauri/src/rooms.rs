@@ -3071,6 +3071,31 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_waits_until_the_new_room_has_taken_the_old_ones_place() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, _) = about_to_move(d.path());
+        r.halted.store(true, Ordering::SeqCst);
+        let (old, _, _) = r.live("Test").unwrap();
+        std::thread::scope(|s| {
+            let busy = old.lock().unwrap();
+            let moving = s.spawn(|| r.swap("Test", &old, (ROOM, "org_1"), "user_host"));
+            // Until the change waits for the old room.
+            while r.live.try_lock().is_ok() && !moving.is_finished() {
+                std::thread::yield_now();
+            }
+            assert!(r.ending.try_lock().is_err());
+            drop(busy);
+            // The first moment a Stop could go on.
+            drop(r.end("Test"));
+            let now = r
+                .live("Test")
+                .map(|l| l.0.lock().unwrap().room.room.clone());
+            assert_eq!(now.as_deref(), Some(ROOM));
+            moving.join().unwrap().unwrap();
+        });
+    }
+
+    #[test]
     fn a_stop_that_ends_leaves_another_of_the_same_project_under_way() {
         let d = tempfile::tempdir().unwrap();
         let r = rooms(d.path());
@@ -3141,7 +3166,7 @@ mod tests {
                     false => r.close("Test", false, &shares).map(|()| None),
                 });
                 // Until Stop waits for the change to finish.
-                while Arc::strong_count(&r.ending) == before {
+                while Arc::strong_count(&r.ending) == before && !stop.is_finished() {
                     std::thread::yield_now();
                 }
                 r.live.lock().unwrap().remove("Test");
