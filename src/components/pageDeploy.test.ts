@@ -88,7 +88,7 @@ it("tells other copies of the preview to read it again when a deploy fails", asy
     void deployPage(project, page);
     await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
     button("Deploy and share").click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("connection reset"));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("The preview wasn't deployed. Try again."));
     // It may have reached the relay before the answer was lost.
     expect(changed).toEqual(["p"]);
   } finally { stop(); }
