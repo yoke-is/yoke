@@ -3,7 +3,9 @@
 //! staff (its own, or another one by @-mention); replies are appended as they
 //! are polled, then their files are moved aside on the sous's machine.
 
-use crate::bridge::{BridgeError, KitchenBridge, OutboxNote, Outgoing, Reply, Result};
+use crate::bridge::{
+    BridgeError, KitchenBridge, OutboxNote, Outgoing, Reply, Result, CHIEF_OF_STAFF,
+};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -16,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod activity;
 mod ask_again;
 pub(crate) use activity::OBSERVED_NOTE;
-pub(crate) use front_desk::HANDOFF;
+pub(crate) use front_desk::{open_handoffs, HANDOFF};
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::{chief as lead_name, slug as project_handle, uncertain_request};
@@ -2266,6 +2268,7 @@ impl Threads {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             self.append(thread, std::slice::from_ref(&e))?;
         }
+        front_desk::forget_follow_up(bridge, message);
         Ok(())
     }
 
@@ -3004,6 +3007,15 @@ impl Threads {
                     }
                 }
                 continue;
+            }
+            // Only the lead's answer to a message sent to it records handoffs.
+            if reply.is_final
+                && self.load(thread)?.iter().any(|e| {
+                    matches!(e, Event::Sent { id: asked, cook, .. }
+                        if asked == id && front_desk::sent_to(cook.as_deref(), CHIEF_OF_STAFF))
+                })
+            {
+                reply.text = front_desk::take_records(bridge, &project, &reply.text);
             }
             reply.text = crate::reply_review::without_attention_markers(&reply.text);
             replies.push(reply);
