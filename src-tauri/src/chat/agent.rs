@@ -881,25 +881,33 @@ impl Threads {
         if unsent.is_empty() || !deliver() {
             return Ok(());
         }
-        let events = self.load(&source.id)?;
+        let lines = self.outbox_index(&source.id, |seen| seen.answers(&unsent))?;
         let mut failed = None;
-        for event in &events {
+        for (line, request_line) in lines {
+            if !deliver() {
+                break;
+            }
+            let Some(event) = self.event_at(&source.id, line)? else {
+                continue;
+            };
             let Event::AgentChat {
                 id,
                 reply_to: Some(request),
                 is_final,
                 ..
-            } = event
+            } = &event
             else {
                 continue;
             };
+            // A file replaced since holds other lines there; the next read finds the new ones.
             if !unsent.contains_key(id) {
                 continue;
             }
-            if !deliver() {
-                break;
-            }
-            let asked = events.iter().find_map(|e| match e {
+            let asked = match request_line {
+                Some(line) => self.event_at(&source.id, line)?,
+                None => None,
+            };
+            let asked = asked.as_ref().and_then(|e| match e {
                 Event::AgentChat { id, text, .. } if id == request => Some(text.as_str()),
                 _ => None,
             });
@@ -3084,6 +3092,36 @@ mod tests {
         read("the same handoff again", true, 0);
         fs::write(dir.join("plow.md"), "<!-- yoke:plow missing -->\nmore").unwrap();
         read("another handoff under a used name", true, 1);
+    }
+
+    #[test]
+    fn leaving_an_answer_for_a_session_reads_only_its_lines_of_the_thread() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let long = Event::Posted {
+            id: "01LONG".into(),
+            at: 1,
+            file: "long.md".into(),
+            text: "word ".repeat(400_000),
+            by_concierge: false,
+        };
+        t.append(&source.id, &[long]).unwrap();
+        request(&rig, &source, "ask.md", "Dragon", "@AP is it green?");
+        let cursor = t.outbox(&rig.bridge, &source.id).unwrap().cursor;
+        let asked = last_message(&t, &source.id);
+        answer(&rig, &format!("{asked}.md"), "Green.");
+        t.poll(&rig.bridge, &source.id).unwrap();
+        t.read.swap(0, std::sync::atomic::Ordering::Relaxed);
+        t.outbox_since(&rig.bridge, &source.id, &|| true, cursor)
+            .unwrap();
+        let bytes = t.read.swap(0, std::sync::atomic::Ordering::Relaxed);
+        assert!(bytes < 32 * 1024, "read {bytes} bytes of the thread");
+        let waiting = inbox(&rig, &source, "Dragon");
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].1["text"], "Green.");
+        assert_eq!(waiting[0].1["request"], "@AP is it green?");
     }
 
     #[test]

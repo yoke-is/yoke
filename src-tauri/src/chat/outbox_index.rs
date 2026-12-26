@@ -16,6 +16,8 @@ pub(super) struct OutboxIndex {
     posts: HashMap<(String, [u8; 32]), String>,
     /// The copies of thread posts, whose answers are part of the thread's history.
     copies: HashSet<String>,
+    /// Where the line of each message to or from a connected session starts, by id.
+    session_lines: HashMap<String, u64>,
 }
 
 fn post_key(file: &str, text: &str) -> (String, [u8; 32]) {
@@ -29,7 +31,22 @@ impl OutboxIndex {
         self.posts.get(&post_key(file, text)).map(String::as_str)
     }
 
-    fn add(&mut self, mut event: Event) {
+    /// Where the lines of the answers in `ids` start, oldest first, each with where the request it
+    /// answers does.
+    pub(super) fn answers(&self, ids: &HashMap<String, String>) -> Vec<(u64, Option<u64>)> {
+        let line = |id: &str| self.session_lines.get(id).copied();
+        let answers = self.events.iter().filter_map(|e| match e {
+            Event::AgentChat {
+                id,
+                reply_to: Some(request),
+                ..
+            } if ids.contains_key(id) => Some((line(id)?, line(request))),
+            _ => None,
+        });
+        answers.collect()
+    }
+
+    fn add(&mut self, at: u64, mut event: Event) {
         match &mut event {
             Event::Reaction { .. } | Event::Delivery { .. } | Event::Interrupted { .. } => return,
             // What an agent was seen doing: no one sent it, so nothing answers or repeats it.
@@ -45,8 +62,13 @@ impl OutboxIndex {
                 text,
                 reply_to,
                 thread,
+                from,
+                to,
                 ..
             } => {
+                if from.session || to.session {
+                    self.session_lines.insert(id.clone(), at);
+                }
                 let answers_copy = reply_to.as_ref().is_some_and(|r| self.copies.contains(r));
                 if thread.is_some() {
                     self.copies.insert(id.clone());
@@ -89,8 +111,21 @@ impl Threads {
         if full {
             *index = OutboxIndex::default();
         }
-        lines.into_iter().for_each(|(_, e)| index.add(e));
+        lines.into_iter().for_each(|(at, e)| index.add(at, e));
         index.read = read;
         Ok(get(index))
+    }
+
+    /// The event whose line starts at byte `at` of the thread's file, or None when that line isn't
+    /// one.
+    pub(super) fn event_at(&self, thread: &str, at: u64) -> io::Result<Option<Event>> {
+        check_name(thread)?;
+        let mut f = io::BufReader::new(fs::File::open(self.path(thread))?);
+        f.seek(SeekFrom::Start(at))?;
+        let mut line = Vec::new();
+        io::BufRead::read_until(&mut f, b'\n', &mut line)?;
+        #[cfg(test)]
+        self.count_read(line.len());
+        Ok(serde_json::from_str(String::from_utf8_lossy(&line).trim_end()).ok())
     }
 }
