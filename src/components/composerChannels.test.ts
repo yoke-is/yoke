@@ -1394,6 +1394,31 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     }
   });
 
+  it("a picture for the Library of an attached sketch says the channel it was drawn in, once the chat has moved", async () => {
+    const answer = call.getMockImplementation()!;
+    const id = "01JF0000000000000000000001";
+    call.mockImplementation(async (cmd, a) => (cmd === "drawing_save" ? `/tmp/Sketch-${id}.png` : cmd === "sketch_scene" ? scene : answer(cmd, a)));
+    try {
+      panel.choose("p", "c1");
+      draw();
+      await canvas();
+      change({ text: scene, empty: false });
+      await attach();
+      panel.showChannel("p", "general");
+      draw();
+      const { editSketch } = await import("./attachments");
+      await editSketch(p as never, id, "Map");
+      await flush();
+      expect(await kept()).toEqual({ drawn: { channel: "c1" }, message: undefined });
+      change({ text: scene, empty: false });
+      [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch-actions button")].find((b) => b.textContent === "Keep draft")!.click();
+      await flush();
+      expect(keptSketch).toMatchObject({ channel: "c1" });
+    } finally {
+      call.mockImplementation(answer);
+    }
+  });
+
   it("a new version of an attached sketch whose channel nobody knows asks too, in its place", async () => {
     pastSketches = [{ id: "h1", name: "Secret plan", kind: "attached", at: 1, thumb: null }];
     const saved = ["01JF0000000000000000000001", "01JF0000000000000000000002"].map((id) => `/tmp/Sketch-${id}.png`);

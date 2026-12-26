@@ -36,8 +36,9 @@ const attached = (id: string) => files.get(id) ?? [];
  *  as, so a message sent before that paste still clears it. */
 const firstAttached = new WeakMap<DraftAttachment, DraftAttachment>();
 const first = (f: DraftAttachment) => firstAttached.get(f) ?? f;
-/** The chat row an attached sketch was first drawn over or taken from, while its message isn't sent. */
-const drawnFrom = new WeakMap<DraftAttachment, string>();
+/** The channel an attached sketch was drawn in and the chat row it started from, while its message
+ *  isn't sent. */
+const drawnFrom = new WeakMap<DraftAttachment, { channel: string; message?: string }>();
 /** Attached sketches whose channel nobody knows: an older kept draft, or one from the history. */
 const unplaced = new WeakSet<DraftAttachment>();
 const unplacedTracker = {
@@ -333,7 +334,8 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       else seed = { scene: start, note: from?.note ?? "" };
       // A new version of a sketch whose channel nobody knows is one too.
       const old = seed && from ? attached(heldAt(p.id, to.thread)).filter((f) => isSketch(f, from.sketch)).map(first) : [];
-      if (seed) drewIn(p.id, old.some((f) => unplaced.has(f)) ? UNPLACED : to.channel, message ?? old.map((f) => drawnFrom.get(f)).find(Boolean));
+      const origin = old.map((f) => drawnFrom.get(f)).find(Boolean);
+      if (seed) drewIn(p.id, old.some((f) => unplaced.has(f)) ? UNPLACED : (origin?.channel ?? to.channel), message ?? origin?.message);
     }
     /** The attached sketch the next Attach takes the place of: only the one this editor opened on. */
     let replaces = seed ? from?.sketch : undefined;
@@ -383,8 +385,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
         image.name = sketchName(draft);
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
         if (unknown) [image, editable].forEach((f) => unplaced.add(f));
-        const source = drawnIn.message;
-        if (source) [image, editable].forEach((f) => drawnFrom.set(f, source));
+        [image, editable].forEach((f) => drawnFrom.set(f, { channel: drawnIn.channel, message: drawnIn.message }));
         const id = holding(p, { ...writtenIn(), thread: sketchPlace(p.id) });
         const old = (f: DraftAttachment) => !!replaces && isSketch(f, replaces);
         const at = attached(id).findIndex(old);
