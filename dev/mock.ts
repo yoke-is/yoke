@@ -2844,7 +2844,7 @@ mockIPC(async (cmd, args) => {
     case "report_send":
       keepHelpTicket((args as { help?: string }).help);
       await new Promise((r) => setTimeout(r, 600));
-      return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
+      return { url: "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef", diagnostics_dropped: false };
     // Support on yoke.is: a ticket's number, link and conversation, and the customer success group.
     // Each answer of yours gets support's reply on the next read.
     case "support_ticket_create": {

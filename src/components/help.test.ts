@@ -2,6 +2,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const preview = { version: "0.1.3", os: "macos 15.1 aarch64", diagnostics: "Yoke 0.1.3\nmacos 15.1 aarch64\n\nRecent log (1 lines, secrets removed):\nyoke: token «redacted»" };
+/** Whether yoke.is had no room for the ticket's diagnostics. */
+let dropped = false;
 const LINK = "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
 /** As help-tickets.json on this Mac; `keeps` false when it can't be written. */
 let kept: Record<string, string[]> = {};
@@ -13,7 +15,7 @@ const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
   if (cmd === "report_send") {
     const { help } = _a as { help?: string };
     if (help && keeps) kept[help] = [...(kept[help] ?? []), LINK];
-    return LINK;
+    return { url: LINK, diagnostics_dropped: dropped };
   }
   if (cmd === "help_tickets") {
     if (unreadable) throw { kind: "unreadable", message: "bad file" };
@@ -82,6 +84,7 @@ describe("@help in chat", () => {
   beforeEach(() => {
     vi.resetModules();
     call.mockClear();
+    dropped = false;
     store.clear();
     kept = {};
     keeps = true;
@@ -352,6 +355,23 @@ describe("@help in chat", () => {
     answer();
     await new Promise((r) => setTimeout(r));
     expect(m.draw().querySelector(".help-ticket a")!.getAttribute("data-href")).toBe(LINK);
+  });
+
+  it("Help says when the ticket was kept without its diagnostics, and still knows it was filed after a restart", async () => {
+    dropped = true;
+    const after = await fileIt(await withTicket());
+    const thread = recorded();
+    expect(thread[0].text).toBe("Filed. The Yoke team replies by email and on the ticket's page. There was no room for the diagnostics, so only your message was kept.");
+    expect(after.querySelector(".help-ticket a")!.getAttribute("data-href")).toBe(LINK);
+    expect(after.querySelector(".help-card")).toBeNull();
+    // The line alone says it was filed: with its link lost, the person is told where to find it.
+    kept = {};
+    vi.resetModules();
+    const m = await load();
+    m.chat.threads.set("p", [...asked, ...thread] as never);
+    m.draw();
+    await vi.waitFor(() => expect(m.draw().querySelector(".help-ticket")?.textContent).toContain("doesn't have this ticket's link"));
+    expect(m.draw().querySelector(".help-card")).toBeNull();
   });
 
   it("unticking diagnostics previews and sends none", async () => {
