@@ -459,6 +459,10 @@ pub fn words(app_dir: &Path, threads: &Threads, project: &str, entry: &str) -> i
     let is_it = |e: &Event| match (on.as_slice(), e) {
         (["reply", _, f], Event::Reply { id: r, file, .. }) => r == id && file == f,
         (["posted", _], Event::Posted { id: p, .. }) => p == id,
+        // Entries for Yoke's notes that a message may not have arrived were once a post's.
+        ([], Event::Posted { id: p, text, .. }) if kind == "posted" => {
+            p == id && entry.output.as_deref() == Some(hash(text).as_str())
+        }
         ([], e) if entry.output.is_some() => {
             let f = from_event(e);
             f.link == entry.link && f.output == entry.output
@@ -584,6 +588,21 @@ pub fn from_event(e: &Event) -> Fact {
             f.requester = Some(from.name.clone());
             f.link = Some(format!("agent:{id}"));
             f.output = Some(hash(text));
+            f
+        }
+        Event::Posted { at, file, .. } if crate::chat::unconfirmed_id(file).is_some() => {
+            let mut f = Fact::new(
+                *at,
+                "delivery",
+                "Yoke couldn't confirm that a message arrived".into(),
+                Actor {
+                    name: "Yoke".into(),
+                    kind: "yoke".into(),
+                    id: None,
+                },
+            );
+            // The message it is about, which `words` finds by its id.
+            f.link = crate::chat::unconfirmed_id(file).map(|id| format!("message:{id}"));
             f
         }
         Event::Posted { id, at, text, .. } => {
@@ -862,6 +881,43 @@ mod tests {
                 text("Review m1"),
                 text("Ship it"),
                 Words::Missing,
+            ]
+        );
+    }
+
+    #[test]
+    fn yokes_note_that_a_message_may_not_have_arrived_is_yokes_and_leads_to_the_message() {
+        let note = "Yoke couldn't confirm that AD got this message. It may have arrived: check before sending it again.";
+        let thread = events(&[
+            serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": "Ship it", "to": "p", "label": "AD"}),
+            serde_json::json!({"type": "posted", "id": "n1", "at": 2, "file": "send-unconfirmed-m1.md", "text": note}),
+            serde_json::json!({"type": "posted", "id": "o1", "at": 3, "file": "a.md", "text": "Main is green"}),
+        ]);
+        let f = from_event(&thread[1]);
+        assert_eq!(f.action, "Yoke couldn't confirm that a message arrived");
+        assert_eq!(
+            (f.actor.name.as_str(), f.actor.kind.as_str()),
+            ("Yoke", "yoke")
+        );
+        assert_eq!(f.agent, None);
+        assert_eq!(f.link.as_deref(), Some("message:m1"));
+        assert_eq!(from_event(&thread[2]).action, "Concierge posted unasked");
+        // One entered before the log told these notes from posts.
+        let mut old = Fact::new(
+            2,
+            "post",
+            "Concierge posted unasked".into(),
+            Actor::agent("Concierge"),
+        );
+        old.link = Some("posted:n1".into());
+        old.output = Some(hash(note));
+        assert_eq!(
+            words_of(&thread, &[old]),
+            [
+                text("Ship it"),
+                text("Ship it"),
+                text("Main is green"),
+                text(note)
             ]
         );
     }

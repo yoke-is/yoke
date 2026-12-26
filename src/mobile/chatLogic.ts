@@ -1,7 +1,7 @@
 // A project's chat on the phone: the Mac's thread as lines to draw, and the phone's own messages
 // until the Mac's thread has them.
 
-import { authorName, eventKey, isRoomConversation, stripMarkers, turns, type ChatEvent, type Turn } from "../thread";
+import { authorName, deliveryDetail, eventKey, isRoomConversation, SLOW_MS, stripMarkers, turns, waitState, type ChatEvent, type Turn } from "../thread";
 import type { CommandState, Phase } from "./stopLogic";
 
 /** One bubble in the chat. */
@@ -17,6 +17,10 @@ export interface Line {
   /** Milliseconds, by the Mac's clock. */
   at: number;
   cancelled?: boolean;
+  /** For each agent it may not have reached, and that hasn't answered: that, in words. */
+  unconfirmed?: string[];
+  /** When the next of those will have gone unanswered for 10 minutes. */
+  due?: number;
 }
 
 /** The thread as the Mac sent it, each event once: a Mac that lost its place sends its latest again. */
@@ -38,17 +42,27 @@ function withParents(events: ChatEvent[]): ChatEvent[] {
 
 const agentName = (t: Turn) => (t.cook ? t.label || t.cook : t.bot ? t.label : "Concierge");
 
-/** The chat's lines, oldest first. */
-export function chatLines(events: unknown[]): Line[] {
+/** The chat's lines at `now`, oldest first. */
+export function chatLines(events: unknown[], now: number): Line[] {
   const out: Line[] = [];
-  const groups = new Set<string>();
-  for (const t of turns(withParents(once(events)))) {
+  const groups = new Map<string, Line | undefined>();
+  const thread = withParents(once(events));
+  for (const t of turns(thread)) {
     // A message to several agents is one turn for each: its words show once.
+    let line = t.group_id ? groups.get(t.group_id) : undefined;
     const repeat = !!t.group_id && groups.has(t.group_id);
-    if (t.group_id) groups.add(t.group_id);
     if (!t.posted && !t.interrupted && !repeat && t.text.trim()) {
       const mine = t.author.role === "host";
-      out.push({ key: `turn|${t.id}`, who: mine ? "You" : authorName(t.author), mine, agent: false, text: t.text, at: t.at, ...(t.cancelled ? { cancelled: true } : {}) });
+      line = { key: `turn|${t.id}`, who: mine ? "You" : authorName(t.author), mine, agent: false, text: t.text, at: t.at, ...(t.cancelled ? { cancelled: true } : {}) };
+      out.push(line);
+    }
+    if (t.group_id && !repeat) groups.set(t.group_id, line);
+    const doubt = deliveryDetail(thread, t, agentName(t));
+    if (line && doubt) {
+      const slow = waitState(t, now) === "slow";
+      (line.unconfirmed ??= []).push(slow ? `No answer from ${agentName(t)} after 10 minutes. ${doubt}` : doubt);
+      // Each copy of a message to several agents has the time it was sent, a little after the first's.
+      if (!slow) line.due = Math.min(line.due ?? Infinity, t.at + SLOW_MS);
     }
     for (const r of t.replies) {
       if (isRoomConversation(r.text)) continue;
@@ -58,6 +72,12 @@ export function chatLines(events: unknown[]): Line[] {
   }
   // Array.sort is stable, so lines of the same moment keep the thread's order.
   return out.sort((a, b) => a.at - b.at);
+}
+
+/** When a line of `lines` next changes with time alone, to say no answer came; null when none does. */
+export function nextChange(lines: Line[]): number | null {
+  const due = lines.flatMap((l) => l.due ?? []);
+  return due.length ? Math.min(...due) : null;
 }
 
 /** A message sent from this phone that the Mac's thread doesn't show yet. */
