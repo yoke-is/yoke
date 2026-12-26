@@ -48,6 +48,7 @@ it("lists a card's post as Sending… while it is handed over, once when it went
     await vi.waitFor(() => expect(sent.text).toContain("And green?"));
     handOver.reject({ kind: "failed", message: "the swarm is not open" });
     await vi.waitFor(() => expect(el.querySelector(".drawer .vc-banner")?.textContent).toContain("the swarm is not open"));
+    expect(cardBox(el)!.value).toBe("And green?");
     expect(lines()).toEqual([["Is it blue yet?", false, true]]);
   } finally {
     stopBoard();

@@ -1226,6 +1226,22 @@ describe("remote agents", () => {
       await draw();
     });
 
+    it("is announced once while the panel is folded away, and not again when it is opened", async () => {
+      const { foldedRestarts } = await import("./agentsPanel");
+      const { announceRestarts } = await import("./kitchenRestart");
+      const root = document.querySelector("#root")!;
+      const folded = () => { root.replaceChildren(...foldedRestarts(p as never)); announceRestarts(root); };
+      folded();
+      const said = heard();
+      failed();
+      folded();
+      folded();
+      expect(said()).toEqual([says]);
+      expect([...root.children].every((x) => x.hasAttribute("hidden")), "nothing of it shows").toBe(true);
+      await draw();
+      expect(said(), "the panel opened again").toEqual([says]);
+    });
+
     it("is announced once, and again when it is new", async () => {
       const said = heard();
       failed();

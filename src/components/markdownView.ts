@@ -46,7 +46,9 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
       const page = pageMedia(b);
       const id = project ?? state.selected;
       const guest = roleIn(id) !== "host";
-      return page ? pagePreview(page, { ...pageDeployAccess(id, guest), scope: `${scope || state.selected || "window"}:${index}`, guest, running: () => connectionsRunning(), open: url => call("open_url", { url }), frame: url => call<string>("page_preview_open", { id: id ?? "", url }) }) : h("p", { class: "notice" }, pageSummary(b));
+      // The Ship tab names no scope for its note or for the agent's reply under it, and both can hold the same page.
+      const place = scope || `${state.selected || "window"}${agent ? ":agent" : ""}`;
+      return page ? pagePreview(page, { ...pageDeployAccess(id, guest), scope: `${place}:${index}`, guest, running: () => connectionsRunning(), open: url => call("open_url", { url }), frame: url => call<string>("page_preview_open", { id: id ?? "", url }) }) : h("p", { class: "notice" }, pageSummary(b));
     }
     if (b.kind === "code") return codeBlock(b.text, codeAction?.(b.text, b.lang));
     const items = b.items.map((it) => h("li", {}, ...inl(it)));
