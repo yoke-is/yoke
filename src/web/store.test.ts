@@ -153,6 +153,12 @@ describe('what a refresh reads', () => {
     expect(out).toBeDefined(); await out;
     expect([...(here as unknown as { kept: Map<string, unknown> }).kept.keys()]).toEqual([]);
   });
+  it('a project left here and joined again in an older tab', async () => {
+    const { here, there } = await tabs();
+    await there.removeRoom('A', saved('one'));
+    await oldTab(there, rooms => { rooms.put({ ...saved('one', 'joined again'), join_id: 'again' }); });
+    expect(await texts(here)).toEqual({ one: 'joined again', two: 'hello' });
+  });
   it('gives each caller its own copy, so changing one changes nothing kept', async () => {
     const { here } = await tabs();
     const [mine] = await here.rooms('A');
