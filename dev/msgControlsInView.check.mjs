@@ -20,6 +20,7 @@ const events = [
   posted('tall', 60, Array.from({ length: 14 }, (_, i) => `Part ${i}. ${words(4)}`).join('\n\n')),
 ];
 const failed = [];
+let ranAtRest = 0;
 
 /** In the page: each message with enough in view to point at, and the middle of that part. */
 const onScreen = (list) => {
@@ -123,6 +124,16 @@ async function run(engine, width) {
     await chat.locator('.thread-bar').first().evaluate((bar) => bar.click());
     const thread = page.locator('.thread-panel .thread-list');
     await thread.locator('[data-msg="ask#0"]').waitFor();
+    // Its first message starts right under the list's top, with its actions in view: they stay there.
+    await thread.evaluate((t) => { t.scrollTop = 0; });
+    await page.waitForTimeout(300);
+    const first = thread.locator('[data-msg="ask"]');
+    const place = () => first.locator(':scope > .who > .who-tools').evaluate((t) => t.getBoundingClientRect().top - t.closest('.thread-list').getBoundingClientRect().top);
+    const [rest, m] = [await place(), await first.boundingBox()];
+    await page.mouse.move(m.x + m.width / 2, m.y + m.height / 2);
+    await page.waitForTimeout(250);
+    if (rest >= 0 && await place() !== rest) failed.push(`${name}: actions in view moved from ${rest} to ${await place()}`);
+    ranAtRest += rest >= 0 && rest < 24 ? 1 : 0;
     await thread.evaluate((t) => { t.scrollTop = t.scrollHeight; });
     await pointAt(thread, 'in a thread');
     await page.locator('.composer-wrap .vc-text').first().press('Escape');
@@ -136,5 +147,6 @@ async function run(engine, width) {
   } finally { await browser.close(); }
 }
 await Promise.all([chromium, webkit].flatMap((engine) => [1440, 800].map((width) => run(engine, width))));
+assert.ok(ranAtRest > 0, 'a message had its actions in view, near the top');
 assert.equal(failed.length, 0, `${failed.length} times a message's actions didn't show on screen:\n${failed.join('\n')}`);
 console.log('ok');

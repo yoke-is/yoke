@@ -1,7 +1,7 @@
 // A message's actions sit at its top right. While its top is scrolled out of view, pointing at the
 // message shows them at the top of the part in view instead.
 
-/** Between the actions and the top of the chat, in px: room for a button's tooltip. */
+/** Between moved actions and the top of the chat, in px: room for a button's tooltip. */
 const GAP_PX = 24;
 let pointed: HTMLElement | null = null;
 /** How far down each message's actions are, and the animation that holds them there. An animation,
@@ -22,14 +22,17 @@ function place(msg: HTMLElement) {
   if (!tools || !view) return;
   const was = held.get(tools)?.down ?? 0;
   const at = tools.getBoundingClientRect();
+  const own = at.top - was;
+  const top = view.getBoundingClientRect().top;
+  if (own >= top) return release(tools);
   // Never past the message's end, where they would take the pointer from the next one.
   const lowest = msg.getBoundingClientRect().bottom - at.height;
-  const down = Math.min(view.getBoundingClientRect().top + GAP_PX, lowest) - (at.top - was);
+  const down = Math.min(top + GAP_PX, lowest) - own;
   if (down <= 0) return release(tools);
   if (down === was) return;
-  const top = (parseFloat(getComputedStyle(tools).top) || 0) - was + down;
+  const to = (parseFloat(getComputedStyle(tools).top) || 0) - was + down;
   // Above the code and pictures they lie over, as an open menu of theirs is.
-  const by = tools.animate({ top: `${top}px`, zIndex: 6 }, { fill: "forwards" });
+  const by = tools.animate({ top: `${to}px`, zIndex: 6 }, { fill: "forwards" });
   held.get(tools)?.by.cancel();
   held.set(tools, { down, by });
 }
