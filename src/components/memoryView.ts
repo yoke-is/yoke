@@ -353,18 +353,14 @@ function changeProvider(p: Project, apply: () => Promise<void>) {
   });
 }
 
-/** Read the saved list again after a write; a failed read leaves the old list and says so. */
-async function reloadSaved(p: Project, what: string, reads: Reads) {
+/** Read the saved list again after a write; a failed read leaves the old list and says so. `waiting`
+ *  is whoever's own read the write made useless: this one is all they get. */
+async function reloadSaved(p: Project, what: string, reads: Reads, waiting = reads) {
+  const turn = ++listReads;
+  readAfterWrite.set(p.id, turn);
+  const overtaken = (got: Loaded) => turn < (got.listRead ?? 0);
   try {
-    const turn = ++listReads;
-    readAfterWrite.set(p.id, turn);
-    const overtaken = (got: Loaded | undefined) => turn < (got?.listRead ?? 0);
-    const saved = await call<SavedMemory[]>("memories_list", { id: p.id }).catch((e) => {
-      // A later read already shows the write, so there is nothing to say.
-      if (overtaken(reads.loaded.get(p.id))) return null;
-      throw e;
-    });
-    if (!saved) return;
+    const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
     givePills(p.id, saved, turn);
     // The list is the project's, so everyone's copy takes it, except one from a later read.
     for (const { loaded } of byAccount.values()) {
@@ -377,8 +373,13 @@ async function reloadSaved(p: Project, what: string, reads: Reads) {
       }
     }
   } catch (e) {
+    // For someone whose later read already shows the write, there is nothing to say.
     const got = reads.loaded.get(p.id);
-    if (got) got.stale = `${what}, but couldn't reload the list: ${(e as UiError).message}`;
+    if (got && !overtaken(got)) got.stale = `${what}, but couldn't reload the list: ${(e as UiError).message}`;
+    const other = waiting === reads ? undefined : waiting.loaded.get(p.id);
+    if (!other || overtaken(other)) return;
+    if (Array.isArray(other.saved)) other.stale ??= couldntRefresh(e as UiError);
+    else other.saved = e as UiError;
   }
 }
 
@@ -503,7 +504,8 @@ function keep(p: Project, it: Item): Promise<void> {
     const focused = document.activeElement as HTMLElement | null;
     if ([`mem-keep-${it.id}`, `mem-row-${it.id}`].includes(focused?.dataset.focusKey ?? "")) focused!.dataset.focusFallback = `mem-row-mem:${key}`;
     // A list being read now may lack it, for whoever kept it or is signed in since, and is dropped.
-    if ([reads, myReads()].some(({ loaded }) => loaded.get(p.id)?.refreshing)) await reloadSaved(p, "Kept", reads);
+    const onScreen = myReads();
+    if ([reads, onScreen].some(({ loaded }) => loaded.get(p.id)?.refreshing)) await reloadSaved(p, "Kept", reads, onScreen);
   }).finally(() => { keeping.delete(id); render(); });
 }
 

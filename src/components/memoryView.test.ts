@@ -748,6 +748,44 @@ describe("the Memory view", () => {
         expect(savedRow()).not.toBeNull();
       });
 
+      it.each([["had no list yet", null], ["had one from an earlier launch", "Cap it at 9x"]])("says why to Ben, who %s, when the read after it fails", async (_, last) => {
+        await anaKeeps();
+        heldLists = [];
+        kept = last === null ? null : [{ key: "crawl-cap", text: last, priority: 2, said: null }];
+        try {
+          memoryView(p);
+          await flush();
+          land();
+          await flush();
+          heldLists[0]();
+          heldLists[1](true);
+          await flush();
+          const text = memoryView(p).textContent;
+          expect(text).toContain("bd is busy");
+          expect(text).not.toContain("Loading…");
+          expect(text).not.toContain("Kept, but");
+          if (last) expect(text).toContain(last);
+        } finally { kept = null; }
+      });
+
+      it("says nothing to Ben, whose later read has it, when the read after it fails", async () => {
+        await anaKeeps();
+        heldLists = [];
+        memoryView(p);
+        await flush();
+        land();
+        await flush();
+        leaveMemory();
+        memoryView(p);
+        await flush();
+        heldLists[2]();
+        await flush();
+        heldLists[1](true);
+        await flush();
+        expect(savedRow()).not.toBeNull();
+        expect(memoryView(p).textContent).not.toContain("bd is busy");
+      });
+
       it("shows in the list Ana had, before it is read again", async () => {
         await anaKeeps();
         await drawn();
