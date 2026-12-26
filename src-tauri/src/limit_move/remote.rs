@@ -1179,9 +1179,11 @@ mod tests {
     fn a_stop_pressed_while_the_new_agent_checks_in_leaves_the_old_one_its_work() {
         let (rig, _) = remote_rig(true);
         ready_after_hire(&rig);
-        // The new agent never reports ready.
-        let new = |state: &str| format!(r#""name":"eng1-moved","role":"eng","state":"{state}""#);
-        answer_instead(&rig, &new("idle"), &new("starting"));
+        // The new agent is ready, but its kitchen says so only once Stop is on.
+        let d = rig.dir.path().to_str().unwrap();
+        let hired_answer = format!("elif [ -e {d}/hired ]; then");
+        let wait = format!("{hired_answer} while [ ! -e {d}/go ]; do sleep 0.02; done;");
+        answer_instead(&rig, &hired_answer, &wait);
         let stop = std::sync::Arc::new(stop(&rig));
         let hired = rig.dir.path().join("hired");
         std::thread::scope(|s| {
@@ -1194,6 +1196,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
             stop.stop("test");
+            fs::write(rig.dir.path().join("go"), "").unwrap();
             assert!(run.join().unwrap());
         });
         assert_eq!(hires(&rig).len(), 1);

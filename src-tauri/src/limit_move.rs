@@ -2690,30 +2690,31 @@ fn replace(
     let before = interrupted_tickets(&full, &m.cook, &[])?;
     let pending = pending_tickets(&full, &m.cook, &handed_over(b.store(), &m.project)?)?;
     let (folder, mut profile) = rehire_profile(&full, &m.cook, &p.folder);
-    // A swarm that doesn't answer mustn't start the new agent on other instructions.
-    let own = crate::instructions::get(b, p, &m.cook).map_err(|e| {
-        eprintln!("yoke: couldn't read {}'s own instructions: {e}", m.cook);
-        failed("its own instructions couldn't be read")
-    })?;
-    // `kitchen hire` takes a role or own instructions, not both. Its own text wins, except where
-    // Yoke picks agents by their role: a replacement without it would get none of that work.
     let picked = matches!(
         profile.role.as_deref(),
         Some("reviewer" | crate::autoscale::RESEARCHER)
     );
-    let own = Some(own).filter(|i| i.own);
-    // On this Mac such an agent is replaced on its role, as the banner's plan says.
-    if let Some(own) = own.filter(|_| !(picked && p.is_local())) {
-        if let Some(role) = profile.role.as_deref().filter(|_| picked) {
-            let key = agent_key(b.store(), &m.project, &m.cook);
-            ROLE_AND_TEXT
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(key, (role.to_string(), std::time::Instant::now()));
-            return Ok(Applied::Stays(StayWhy::RoleAndText(role.to_string())));
+    // `kitchen hire` takes a role or own instructions, not both. Its own text wins, except where
+    // Yoke picks agents by their role: a replacement without it would get none of that work. On
+    // this Mac such an agent is replaced on its role, as the banner's plan says.
+    if !(picked && p.is_local()) {
+        // A swarm that doesn't answer mustn't start the new agent on other instructions.
+        let own = crate::instructions::get(b, p, &m.cook).map_err(|e| {
+            eprintln!("yoke: couldn't read {}'s own instructions: {e}", m.cook);
+            failed("its own instructions couldn't be read")
+        })?;
+        if own.own {
+            if let Some(role) = profile.role.as_deref().filter(|_| picked) {
+                let key = agent_key(b.store(), &m.project, &m.cook);
+                ROLE_AND_TEXT
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key, (role.to_string(), std::time::Instant::now()));
+                return Ok(Applied::Stays(StayWhy::RoleAndText(role.to_string())));
+            }
+            profile.instructions = Some(own.text);
+            profile.role = None;
         }
-        profile.instructions = Some(own.text);
-        profile.role = None;
     }
     let hands = LiveHands {
         b,
@@ -5243,7 +5244,7 @@ mod tests {
     }
 
     /// A hire takes a role or own instructions: Yoke picks a reviewer by its role, so it keeps that.
-    /// None starts when its own can't be read.
+    /// None starts when its own can't be read, unless it wouldn't get them.
     #[test]
     fn an_agent_here_with_a_role_keeps_its_own_instructions_and_a_reviewer_its_role() {
         use crate::bridge::tests::Rig;
@@ -5252,6 +5253,7 @@ mod tests {
             ("eng", false, true),
             ("reviewer", true, true),
             ("eng", false, false),
+            ("reviewer", true, false),
         ] {
             let rig = Rig::with_status(
                 r#"{"agents":[{"name":"eng","role":"eng","state":"idle","queued":0}],"tickets":[],"reports":[]}"#,
@@ -5287,7 +5289,7 @@ mod tests {
             };
             let said = live.apply(&m, "button");
             let calls = rig.calls();
-            if !reads {
+            if !reads && !keeps_role {
                 let e = said.err().unwrap().to_string();
                 assert!(e.contains("its own instructions couldn't be read"), "{e}");
                 assert!(calls.iter().all(|c| c[0] != "hire" && c[0] != "clock-out"));
