@@ -70,6 +70,8 @@ import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { answersInThread, groupTurns, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { closeThreadList, dropThread, openThread, setThread, threadsListed, threadUnread } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
+import { mustMatch } from "../keptCheck";
+import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { imageTools } from "./imageFeedback";
@@ -922,7 +924,7 @@ function answererOf(p: Project, t: Turn): string {
   return isHelpTurn(t) ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
 }
 
-const mayShare = (p: Project, id: string) => !privateIds(chat.threads.get(p.id) ?? []).has(id);
+const mayShare = (p: Project, id: string) => read(() => !privateIds(chat.threads.get(p.id) ?? []).has(id));
 
 /** The secret link to the whole thread under `root`, as it is when pressed, without what only the
  *  host may see. None for a thread that hangs from such a message. */
@@ -945,16 +947,18 @@ export function threadSecretLink(p: Project, root: string): HTMLButtonElement | 
   }) : null;
 }
 
-/** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs). */
-export const keepTurns = { on: true };
+/** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs).
+ *  `made` counts the turns drawn. `check`, in tests, draws each kept turn again too, and throws when it
+ *  comes out otherwise: it read something neither the thread's reads nor `worldKey` cover. */
+export const keepTurns = { on: true, made: 0, check: import.meta.env.MODE === "test" || import.meta.env.VITE_CHECK_KEPT === "1" };
 
 /** Whether what `t` quotes is in the thread it is drawn in, so the quote says nothing new, or is
  *  Yoke's note that a message may not have arrived, which is no message. One of a single image still
  *  says which. */
 function quotesItsThread(p: Project, t: Turn): boolean {
   const ref = decodeReply(t.context);
-  if (ref?.text.startsWith("Yoke couldn't confirm that ") && (chat.threads.get(p.id) ?? []).some((e) => e.id === ref.id && unconfirmedSend(e) !== undefined)) return true;
-  return !!ref && ref.image === undefined && drawing?.project === p.id && drawing.threads.top(t.id) !== t.id && drawing.threads.top(ref.id) === drawing.threads.top(t.id);
+  if (ref?.text.startsWith("Yoke couldn't confirm that ") && read(() => (chat.threads.get(p.id) ?? []).some((e) => e.id === ref.id && unconfirmedSend(e) !== undefined))) return true;
+  return !!ref && ref.image === undefined && read(() => drawing?.project === p.id && drawing.threads.top(t.id) !== t.id && drawing.threads.top(ref.id) === drawing.threads.top(t.id));
 }
 
 /** The threads of the messages being drawn. */
@@ -962,47 +966,55 @@ let drawing: { project: string; threads: Threads } | null = null;
 
 /** What a turn's build did besides making nodes, done again each draw it is kept. */
 type Replay = (prompts: RailPrompt[]) => void;
-/** A turn's nodes from a draw. `key` is null for a turn still changing, which is drawn anew. */
-interface Kept { key: string | null; nodes: Node[]; after: Replay[] }
-/** Each project's turns from its last draw, by turn id, and the world they were drawn in. A settled
- *  turn is kept without being drawn while it and its world are the same (agent pill colours and
- *  whether a person pill's panel is open are repainted); any other turn is drawn, and keeps its old
- *  nodes when it comes out the same. */
-const kept = new Map<string, { world: string; turns: Map<string, Kept> }>();
+/** A turn's nodes from a draw, and what they were made from: the turn, the sends of its message, and
+ *  what they read (`keeps` is false for a turn still changing, which is drawn anew). */
+interface Kept { t: Turn; sends: unknown; made: Made; nodes: Node[]; after: Replay[] }
+/** Each project's turns from its last draw, by turn id, the thread's events then, and the world
+ *  they were drawn in. A settled turn is kept without being drawn while it, what it read of the thread
+ *  (messageReads.ts) and its world are the same (agent pill colours and whether a person pill's panel
+ *  is open are repainted); any other turn is drawn, and keeps its old nodes when it comes out the same. */
+const kept = new Map<string, { world: string; events: ChatEvent[] | undefined; turns: Map<string, Kept> }>();
 
 /** Draws the turns of one redraw of `place` (a project's channel or its open thread), keeping the
  *  nodes of each that comes out as it was. `done` keeps what was drawn for the next redraw. */
 function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Turn, group: TurnGroup) => Kept; done: () => void } {
   const roster = rosterOf(p);
-  // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
-  const world = `${identity(chat.threads.get(p.id))} ${worldKey(p, known, roster)}`;
+  const world = worldKey(p, known, roster);
+  // Each change to the thread sets a new array.
+  const events = chat.threads.get(p.id);
   // Anything else changed: every turn is drawn anew, and one that comes out as it was keeps its nodes.
   const drawn = kept.get(place);
   const last = drawn?.world === world ? drawn.turns : undefined;
   const now = new Map<string, Kept>();
   return {
     draw(t, group) {
-      const key = keepTurns.on && settled(t) ? JSON.stringify(t) : null;
-      let k = key === null ? undefined : last?.get(t.id);
-      if (k && k.key === key) {
+      const keeps = keepTurns.on && settled(t);
+      // Which of its agents this one is, and what each is called, shows on the message.
+      const sends = group.map((x) => [x.id, x.label, x.to, x.cook]);
+      let k = keeps ? last?.get(t.id) : undefined;
+      if (k?.made.keeps && same(k.t, t) && same(k.sends, sends) && stillTrue(k.made) && (drawn!.events === events || eventCame(k.made))) {
         repaintAgentPills(p, k.nodes, roster, projectRoster);
         repaintPersonPills(p, k.nodes);
+        if (import.meta.env.DEV && keepTurns.check) mustMatch(t.id, k.nodes, [...turn(p, t, known, [], group).childNodes]);
       } else {
         const after: Replay[] = [];
-        const fresh = turn(p, t, known, after, group);
+        keepTurns.made++;
+        const { value: fresh, made } = noting(keeps, () => turn(p, t, known, after, group));
         // The channel can show this message too: its page cards' buttons are told apart by place.
         if (place !== p.id) for (const b of fresh.querySelectorAll<HTMLElement>(".page-preview [data-focus-key]")) b.dataset.focusKey = `${place} ${b.dataset.focusKey}`;
         const nodes = [...fresh.childNodes];
         const was = drawn?.turns.get(t.id);
         // Drawn the same as last time: the nodes on the page stay, so the message being read is never
-        // replaced, and with them the replays that point at them.
-        k = was && sameNodes(was.nodes, nodes) ? { key, nodes: was.nodes, after: was.after } : { key, nodes, after };
+        // replaced, and with them what points at them.
+        k = was && sameNodes(was.nodes, nodes)
+          ? { t, sends, made: { ...made, later: was.made.later }, nodes: was.nodes, after: was.after }
+          : { t, sends, made, nodes, after };
       }
       now.set(t.id, k);
       return k;
     },
     done() {
-      kept.set(place, { world, turns: now });
+      kept.set(place, { world, events, turns: now });
       for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id.split("|")[0])) kept.delete(id);
     },
   };
@@ -1058,11 +1070,12 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     roleIn(p.id),
     state.projects,
     Object.keys(chat.bots.aliases),
-    known.map((m) => m.handle),
-    roster.map((a) => [a.name, a.role, a.backend]),
+    known.map((m) => [m.handle, m.label]),
+    // Every project's: a message can name another's agent, or have gone to its Concierge.
+    state.projects.map((x) => (x.id === p.id ? roster : rosterOf(x)).map((a) => [a.name, a.role, a.backend])),
     readyHelpOffers().map((o) => o.key),
     helpTicketsVersion(),
-    agents.aliases[p.id] ?? null,
+    agents.aliases,
     state.projects.map((x) => beadMaps.map((m) => identity(m.get(x.id)))),
     [...chat.beadReadPending].sort(),
     [...chat.beadsUnread].map(([project, messages]) => [project, ...messages.keys()]),
@@ -1074,6 +1087,8 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     joinedIn(p.id)?.host,
+    // Whether they may add a message to the Library.
+    joinedIn(p.id)?.access,
     // The other people's names and photos, on their messages to the host or an invited Owner;
     // each photo loads after those are first drawn.
     isGuestIn(p.id) ? rosterKey(p.id) : photoKey(roomMembers(p) ?? []),
@@ -1590,7 +1605,7 @@ export function time(at: number, hour: "numeric" | "2-digit" = "numeric"): strin
 }
 
 /** Whether only the host sees row `key`: a message's id, or its reply's `id#n`. */
-const hostOnlyRow = (project: string, key: string): boolean => hostOnlyIds(chat.threads.get(project) ?? []).has(key.split("#")[0]!);
+const hostOnlyRow = (project: string, key: string): boolean => read(() => hostOnlyIds(chat.threads.get(project) ?? []).has(key.split("#")[0]!));
 
 /** Keeps a row's words in the Library, but for a row only the host sees, which the core refuses
  *  (`add_here`), since the project's people see the Library. */
@@ -1641,7 +1656,7 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
 /** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
   const f = turnNodes(p, t, known, after, group);
-  const why = deliveryDetail(chat.threads.get(p.id) ?? [], t, answererOf(p, t));
+  const why = read(() => deliveryDetail(chat.threads.get(p.id) ?? [], t, answererOf(p, t)));
   for (const el of f.children) if (el.classList.contains("working")) {
     el.setAttribute("data-for", t.id);
     if (why && !el.hasAttribute("title")) el.setAttribute("title", why);
@@ -1667,7 +1682,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // Help's greeting is a bot line with no project, but it answers here.
   const elsewhere = !t.posted && t.to !== p.id && t.bot !== "help";
   const mine = isMine(t, viewerIn(p.id));
-  const only: Record<string, string> = hostOnlyIds(chat.threads.get(p.id) ?? []).has(t.id) ? { [HOST_ONLY]: "" } : {};
+  const only: Record<string, string> = hostOnlyRow(p.id, t.id) ? { [HOST_ONLY]: "" } : {};
   // Drag context names someone else with their role, so a guest called "me" isn't read as the viewer.
   const author = mine ? "me" : `${authorName(t.author)} (${authorPlace(t.author)})`;
   const grouped = group.length > 1;
@@ -1746,7 +1761,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     // The Concierge's word that two people's asks need one reading: both asks show above its
     // proposal. Only for this project's own work, whose asks are in this thread.
-    const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : []) : null;
+    const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? read(() => readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : [])) : null;
     const agent = agentFor(target ?? p, t, r.from);
     const msg = h(
       "div",
@@ -1776,7 +1791,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     );
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
-    const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
+    const settledBy = r.isFinal && needsAnswer(r.text) ? read(() => settledAsks(chat.threads.get(p.id) ?? []).get(r.key)) : undefined;
     if (settledBy !== undefined) out.push(settledNote(p, settledBy));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => (msg.isConnected ? msg : inThreadPanel(replyKey) ?? msg).querySelector(":scope > .reply-body"), readAloudVoice));
     return out;
@@ -1842,7 +1857,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
   if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
-    const line = t.cook ? requestLine(server.requests[t.id], name, t.answered) : null;
+    const line = t.cook ? requestLine(read(() => onServer(p.id)?.requests[t.id]), name, t.answered) : null;
     if (line) f.append(h("div", { class: "working note" }, line));
   } else if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
@@ -1920,7 +1935,7 @@ function updatesFold(keys: string[], names: string[], senders: (AgentState | und
   const kinds = [...new Map(senders.flatMap((a) => { const k = kindOf(a?.backend); return k ? [[k.key, k] as const] : []; })).values()];
   const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), h("span", {}, foldLabel(names))), `chat-fold:${key}`);
   const box = h("details", { class: "chat-fold", "data-fold": key }, summary, h("div", { class: "chat-fold-body" }, ...nodes)) as HTMLDetailsElement;
-  box.open = keys.some((k) => openFolds.has(k));
+  box.open = read(() => keys.some((k) => openFolds.has(k)));
   const keep = (open: boolean) => void (open ? openFolds.add(key) : keys.forEach((k) => openFolds.delete(k)));
   // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
   summary.addEventListener("click", (e) => void (e.defaultPrevented || keep(!box.open)));
@@ -2124,10 +2139,13 @@ function channelRuns(p: Project, text: string): (Node | string)[] {
 function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
-  let names: string[] | undefined;
-  const had = () => (names ??= [...seenAgents(p.id, chat.threads.get(p.id) ?? [])].flatMap((name) => [...new Set([name, displayName(name, agents.aliases[p.id])])]));
+  // Only those named here, or an agent new to the project would have every message with an @ made again.
+  const had = (run: string) => {
+    const written = run.toLowerCase();
+    return read(() => [...seenAgents(p.id, chat.threads.get(p.id) ?? [])].flatMap((name) => [...new Set([name, displayName(name, agents.aliases[p.id])])]).filter((name) => written.includes(`@${name.toLowerCase()}`)));
+  };
   return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
-    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel, run.includes("@") ? had() : []) : [run]);
+    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel, run.includes("@") ? had(run) : []) : [run]);
 }
 
 /** Text an agent wrote, with each @-mention the chat knows drawn as a typed message draws it:

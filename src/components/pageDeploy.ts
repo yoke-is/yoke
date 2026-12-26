@@ -4,6 +4,7 @@ import { chat, replaceThread } from "../chat";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { PageMedia } from "../pageMediaLogic";
+import { read } from "../messageReads";
 import { publishedPages } from "../pagePublicationLogic";
 import { connectionsRunning, connectionPauseReason, onStop } from "../stopSignal";
 import type { ChatEvent } from "../thread";
@@ -13,7 +14,7 @@ import type { PageAccess } from "./pagePreview";
 
 export function pageDeployAccess(id: string | null, guest: boolean): Pick<PageAccess, "deploy" | "publications"> {
   if (!id) return {};
-  const publications = publishedPages(chat.threads.get(id) ?? []);
+  const publications = read(() => publishedPages(chat.threads.get(id) ?? []));
   const project = state.projects?.find(p => p.id === id);
   return { publications, ...(!guest && roleIn(id) === "host" && project?.kitchen.host === "local"
     ? { deploy: (page: PageMedia) => deployPage(project, page) } : {}) };

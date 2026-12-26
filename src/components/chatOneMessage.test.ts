@@ -1,0 +1,209 @@
+// @vitest-environment happy-dom
+// What a new event changes: only the messages that show it are made again (../messageReads).
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { h } from "../dom";
+import { observeStop } from "../stopSignal";
+
+const answers: Record<string, (args: Record<string, unknown>) => unknown> = {};
+const app = { call: vi.fn(async (cmd: string, args: Record<string, unknown> = {}) => answers[cmd]?.(args) ?? null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+vi.mock("../app", () => app);
+vi.mock("./promptRail", () => ({ promptRail: () => ({ el: document.createElement("div"), update: () => {}, layout: () => {}, back: () => {} }) }));
+
+const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const asked = (id: string, at: number, text: string, more = {}) => ({ type: "sent", id, at, text, to: "p", label: "AD", ...more });
+const answer = (id: string, at: number, text: string) => ({ type: "reply", id, at, file: `${id}.md`, seq: null, is_final: true, text });
+const posted = (id: string, at: number, text: string) => ({ type: "posted", id, at, file: `${id}.md`, text });
+const pixel = "data:image/png;base64,iVBORw0KGgo=";
+
+type Loaded = [typeof import("../chat"), typeof import("./chatView"), typeof import("../chatImages")];
+let loaded: Loaded;
+beforeAll(async () => { loaded = await Promise.all([import("../chat"), import("./chatView"), import("../chatImages")]); }, 60_000);
+beforeEach(() => {
+  observeStop(false);
+  app.state.projects = [project];
+  app.state.status.set("p", { kitchen_id: "k", agents: [] });
+});
+afterEach(() => {
+  const [{ chat }, { chatView, keepTurns }, { forgetImages }] = loaded;
+  chat.threads.set("p", []);
+  chatView(project as never);
+  keepTurns.check = true;
+  for (const k of Object.keys(answers)) delete answers[k];
+  forgetImages();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+/** The chat over `events`, and what one more event does to it. `open`: the thread shown beside it. */
+function chatOf(open: string | null, ...events: object[]) {
+  const [{ chat }, { chatView, threadMessages, keepTurns }] = loaded;
+  chat.threads.set("p", events as never);
+  const draw = () => {
+    const before = keepTurns.made;
+    const el = chatView(project as never);
+    const beside = open && threadMessages(project as never, open);
+    if (beside) el.append(h("div", {}, ...beside.top, ...beside.replies));
+    return { el, made: keepTurns.made - before };
+  };
+  draw();
+  const msg = (key: string, el = draw().el) => el.querySelector<HTMLElement>(`[data-msg="${key}"]`)!;
+  /** Adds an event, and says how many messages that made again. */
+  const add = (...more: object[]) => {
+    chat.threads.set("p", [...chat.threads.get("p")!, ...more] as never);
+    return draw().made;
+  };
+  return { draw, msg, add };
+}
+
+it("makes one message again for a reaction, with 3,000 events drawn", () => {
+  const [, { keepTurns }] = loaded;
+  // The check draws every message again, which this counts.
+  keepTurns.check = false;
+  const turns = 1500;
+  const c = chatOf(null, ...Array.from({ length: turns }, (_, i) => [asked(`t${i}`, i * 2, `Question ${i}`), answer(`t${i}`, i * 2 + 1, `Answer ${i} from @AD`)]).flat());
+  for (let press = 0; press < 20; press++) {
+    [...c.draw().el.querySelectorAll("button")].find((b) => /^Show \d+ earlier/.test(b.textContent!))?.click();
+  }
+  const { el } = c.draw();
+  expect(el.querySelectorAll(".msg.me")).toHaveLength(turns);
+  const other = c.msg("t9", el);
+  expect(c.add({ type: "reaction", id: "r", at: 9999, target: "message|t700", emoji: "👍", on: true })).toBe(1);
+  expect(c.msg("t700").querySelector(".reactions")?.textContent).toContain("👍");
+  expect(c.msg("t9") === other).toBe(true);
+  expect(c.draw().made).toBe(0);
+}, 60_000);
+
+it("shows a reaction to a picture, and the option chosen, on that message alone", async () => {
+  const c = chatOf("a", asked("a", 1, "Which logo?"), answer("a", 2, `![Option A](${pixel})`), posted("b", 4, "Sure"));
+  const { encodeReply } = await import("../replyLogic");
+  const { imageReference, REACTION_TEXT, choiceText } = await import("../imageFeedbackLogic");
+  const { sourceAt } = await import("../replySources");
+  const ref = imageReference(sourceAt(loaded[0].chat.threads.get("p")!, "a#0")!, 1, "Option A");
+  const pressed = (name: string) => c.msg("a#0").querySelector(`[aria-label="${name}"]`)?.getAttribute("aria-pressed");
+  expect([pressed("Thumbs up"), pressed("Choose option A")]).toEqual(["false", "false"]);
+  const kept = c.msg("b#0");
+  c.add(asked("up", 5, REACTION_TEXT.up, { context: encodeReply(ref) }), asked("pick", 6, choiceText("A"), { context: encodeReply(ref) }));
+  expect([pressed("Thumbs up"), pressed("Choose option A")]).toEqual(["true", "true"]);
+  expect(c.msg("b#0") === kept).toBe(true);
+});
+
+it("says a question is settled once a later message settles it", () => {
+  const c = chatOf("a", asked("a", 1, "Ship it?"), answer("a", 2, "<!-- yoke:needs-answer -->\nWhich day?"), asked("b", 3, "Friday"));
+  expect(c.draw().el.textContent).not.toContain("Settled in");
+  c.add(answer("b", 4, "<!-- yoke:resolved msg-a -->\nFriday it is."));
+  expect(c.draw().el.textContent).toContain("Settled in");
+});
+
+it("shows a reviewer's edit, which is another event, in the message it rewords", () => {
+  const c = chatOf(null, posted("a", 1, "_Shown before review._\n\nThe old words."), posted("b", 2, "Something else"));
+  const other = c.msg("b#0");
+  expect(c.msg("a#0").textContent).toContain("The old words.");
+  c.add(posted("e", 3, "_Reviewer edit: wrong_\n\nThe new words.\n\nReply check for msg-a."));
+  expect(c.msg("a#0").textContent).toContain("The new words.");
+  expect(c.msg("b#0") === other).toBe(true);
+});
+
+it("shows a second answer to a message already answered", () => {
+  const c = chatOf("a", asked("a", 1, "Ship it?"), answer("a", 2, "Yes"), posted("b", 3, "Something else"));
+  const other = c.msg("b#0");
+  c.add({ ...answer("a", 4, "Shipped."), file: "a-2.md" });
+  expect(c.msg("a#1").textContent).toContain("Shipped.");
+  expect(c.msg("b#0") === other).toBe(true);
+});
+
+it("lets a quote open its message once that message is loaded", async () => {
+  const { encodeReply } = await import("../replyLogic");
+  const context = encodeReply({ id: "old", source: "message|old", from: "Sam", text: "The first words" });
+  const c = chatOf("a", asked("a", 2, "About this", { context }), answer("a", 3, "Yes"));
+  expect(c.msg("a").textContent).toContain("Original unavailable");
+  c.add(asked("old", 1, "The first words"), answer("old", 1, "Hi"));
+  expect(c.msg("a")?.textContent ?? "").not.toContain("Original unavailable");
+});
+
+it("makes an agent's @name a pill once the thread shows the project had that agent", () => {
+  const c = chatOf("a", asked("a", 1, "Ask @cx-h"), answer("a", 2, "Will do"), asked("b", 3, "And @sam"), answer("b", 4, "Yes"));
+  const other = c.msg("b");
+  expect(c.msg("a").querySelector(".agent-pill")).toBeNull();
+  c.add(asked("s", 5, "Hello", { cook: "cx-h", label: "cx-h" }));
+  expect(c.msg("a").querySelector(".agent-pill")?.textContent).toContain("cx-h");
+  expect(c.msg("b") === other).toBe(true);
+});
+
+it("opens the published copy of a page once one is shared", () => {
+  const local = "http://127.0.0.1:4173/";
+  const fence = (page: object) => `\`\`\`preview\n${JSON.stringify(page)}\n\`\`\``;
+  const page = { id: "home", url: local, title: "Home page", revision: "1" };
+  const c = chatOf("a", asked("a", 1, "Show me"), answer("a", 2, `Here:\n\n${fence(page)}`));
+  const origin = () => c.msg("a#0").querySelector(".page-origin")?.textContent;
+  expect(origin()).toBe("http://127.0.0.1:4173");
+  c.add({ type: "posted", id: "pub", at: 3, file: "yoke-preview/pub", text: fence({ ...page, url: "https://home.example.test/", publishedFrom: local }) });
+  expect(origin()).toBe("https://home.example.test");
+});
+
+it("shows that a pull request merged, on a message kept since it was open", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  let state = "open";
+  answers.pull_request = ({ number }) => ({ repo: "team/app", url: `https://github.com/team/app/pull/${number}`, state });
+  const c = chatOf("a", asked("a", 1, "Review PR #326"), answer("a", 2, "Done"));
+  document.body.append(c.draw().el);
+  await vi.advanceTimersByTimeAsync(10);
+  const pill = c.msg("a").querySelector<HTMLElement>(".pr-pill")!;
+  expect(pill.dataset.state).toBe("open");
+  state = "merged";
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(c.add(posted("n", 3, "Something else"))).toBe(1);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(c.msg("a").querySelector(".pr-pill") === pill).toBe(true);
+  expect(pill.dataset.state).toBe("merged");
+});
+
+it("makes a number a pull request's pill once there is one, and keeps that pill up to date", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  let state: string | null = null;
+  answers.pull_request = ({ number }) => (state ? { repo: "team/app", url: `https://github.com/team/app/pull/${number}`, state } : null);
+  const c = chatOf("a", asked("a", 1, "Is it up?"), answer("a", 2, "Opening #412 now"));
+  document.body.append(c.draw().el);
+  // Yoke's own two tries are over before the pull request is there.
+  await vi.advanceTimersByTimeAsync(300_000);
+  const pill = () => c.msg("a#0").querySelector<HTMLElement>(".pr-pill");
+  expect(pill()).toBeNull();
+  for (const [i, now] of ["open", "merged"].entries()) {
+    state = now;
+    c.add(posted(`n${i}`, 3 + i, "Something else"));
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(pill()?.dataset.state).toBe(now);
+  }
+});
+
+it("tries a picture that failed to load again on the next event", async () => {
+  // Loaded at once, without waiting to come near the view.
+  vi.stubGlobal("IntersectionObserver", undefined);
+  let fails = true;
+  answers.chat_image = () => { if (fails) throw new Error("busy"); return pixel; };
+  const c = chatOf("a", asked("a", 1, "Show me"), answer("a", 2, "![Shot](yoke-image:p.1.0.34.90.20)"));
+  await vi.waitFor(() => expect(c.msg("a#0").textContent).toContain("This image can't be shown."));
+  fails = false;
+  c.add(posted("n", 3, "Something else"));
+  await vi.waitFor(() => expect(c.msg("a#0").querySelector("img")?.getAttribute("src")).toBe(pixel));
+  expect(c.msg("a#0").textContent).not.toContain("This image can't be shown.");
+});
+
+it("names a Library item once the list is read", async () => {
+  let list = (_: unknown) => {};
+  answers.library_list = () => new Promise((r) => (list = r));
+  const c = chatOf("a", asked("a", 1, "Which notes?"), answer("a", 2, "See lib-01ARZ3NDEKTSV4RRFFQ69G5FAV"));
+  const pill = () => c.msg("a#0").querySelector(".lib-pill")?.textContent;
+  expect(pill()).toBe("Library item");
+  list([{ id: "01ARZ3NDEKTSV4RRFFQ69G5FAV", kind: "text", title: "Harbour lamp notes", added_at: 1, added_by: "Sam", size: 4 }]);
+  await vi.waitFor(() => expect(pill()).toBe("Harbour lamp notes"));
+});
+
+it("marks another project's Concierge once that project's agents are read", () => {
+  app.state.projects = [project, { ...project, id: "q", name: "Site", chief: "Nell" }];
+  const c = chatOf("a", asked("a", 1, "Hello", { to: "q", label: "Nell" }), answer("a", 2, "Hi"));
+  const mark = () => c.msg("a#0").querySelector(".msg-face")?.getAttribute("aria-label");
+  const before = mark();
+  app.state.status.set("q", { kitchen_id: "k2", agents: [{ name: "nell", role: "sous", backend: "codex", state: "idle", active: null }] });
+  expect(mark()).not.toBe(before);
+  app.state.status.delete("q");
+});

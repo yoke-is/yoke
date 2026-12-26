@@ -1,5 +1,6 @@
 // A long paste shown as a pill: in the message box before sending, and in the thread after.
 // Clicking it opens the whole text, with Show as regular text and Copy.
+import { read } from "../messageReads";
 import { ClipboardList, Copy, X } from "lucide";
 import { h } from "../dom";
 import { lineCount, summarize } from "../pasteLogic";
@@ -82,7 +83,7 @@ const expanded = new Set<string>();
 export function sentPaste(text: string, n: number, scope: string): HTMLElement {
   const key = scope ? `${scope}#${n}` : null;
   let open = false;
-  const isOpen = () => (key ? expanded.has(key) : open);
+  const isOpen = () => (key ? read(() => expanded.has(key)) : open);
   const setOpen = (on: boolean) => {
     if (!key) open = on;
     else if (on) expanded.add(key);

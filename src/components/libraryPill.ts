@@ -3,12 +3,13 @@
 import { Library } from "lucide";
 import { button, h } from "../dom";
 import { kindWord } from "../libraryLogic";
+import { read } from "../messageReads";
 import { libraryRef, splitLibraryRefs } from "../libraryRefLogic";
 import { icon } from "./icons";
 import { KIND_ICON, libraryItem, openLibraryItem } from "./libraryView";
 
 export function libraryPill(project: string, id: string): HTMLElement {
-  const item = libraryItem(project, id);
+  const item = read(() => libraryItem(project, id));
   if (item === null) {
     const gone = h("span", { class: "chip lib-pill gone" }, icon(Library, 13), "Not in this Library");
     gone.title = `${libraryRef(id)} isn't in this Library: it was removed, or belongs to another project.`;
