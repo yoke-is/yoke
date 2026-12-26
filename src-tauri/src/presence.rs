@@ -3377,6 +3377,22 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     }
 
     #[test]
+    fn away_an_answer_to_an_imessage_that_asks_another_agent_stays_in_yoke() {
+        let s = setup();
+        route(&s);
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        imessage(&s, IMSG, 2_000, "cht_me");
+        answer(&s, IMSG, 4_000, "@all-agents, should we hold #12?");
+        tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty(), "{:?}", sends(&s.plow));
+        answer(&s, IMSG, 6_000, "Yes, it shipped.");
+        tick(&s, 7_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].1.contains("Yes, it shipped."), "{sent:?}");
+    }
+
+    #[test]
     fn away_a_long_answer_with_five_screenshots_carries_its_link_in_the_last_message_only() {
         let s = setup();
         route(&s);
