@@ -847,3 +847,48 @@ describe('projects on the server', () => {
     } finally { f.end(); }
   });
 });
+
+describe("a joined project's pictures", () => {
+  const GIF = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+  const said = (id: string, text: string) => ({ type: 'sent', id, at: 1, text, to: 'P', label: 'Yoke' });
+  async function opened(events: Record<string, unknown>, more: object = {}) {
+    const store = await BrowserStore.open(new IDBFactory()); const sub = 'A', room = 'a'.repeat(32), other = 'b'.repeat(32);
+    await store.signIn({ sub, name: sub, signedIn: true });
+    await store.write(sub, { room: other, relay: 'https://yoke.is', key: 'key', member: 'm', name: 'A', events: { e1: said('x', `![secret](${GIF})`) } });
+    await store.write(sub, { room, relay: 'https://yoke.is', key: 'key', member: 'm', name: 'A', events, ...more });
+    const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as unknown as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+    await bridge.invoke('guest_open', { room });
+    return { bridge, store, sub, room, other, image: (reference: string, id = room) => bridge.invoke('chat_image', { id, reference }) };
+  }
+
+  it('stay out of every read of a 64-picture chat until the window asks for one', async () => {
+    const picture = (n: number) => `data:image/png;base64,${btoa('\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x06\x40\0\0\x03\x84' + String.fromCharCode(n).repeat(97_476))}`;
+    const events = Object.fromEntries(Array.from({ length: 64 }, (_, n) => [`e${n + 5}`, said(`s${n}`, `Shot ${n}\n![shot](${picture(n)})`)]));
+    const f = await opened(events);
+    try {
+      expect(JSON.stringify(events).length).toBeGreaterThan(8_000_000);
+      for (const cmd of ['chat_history', 'chat_poll', 'chat_outbox', 'chat_poll']) {
+        const read = JSON.stringify(await f.bridge.invoke(cmd, { id: f.room }));
+        expect(read.length).toBeLessThan(20_000);
+        expect(read).not.toContain('base64');
+        for (const n of [0, 9, 63]) expect(read).toContain(`![shot](yoke-image:${f.room}.${n + 5}.0.${picture(n).length}.1600.900)`);
+      }
+      for (const n of [0, 9, 63]) expect(await f.image(`yoke-image:${f.room}.${n + 5}.0.${picture(n).length}.1600.900`)).toBe(picture(n));
+      // What is saved stays as it was.
+      expect((await f.store.rooms(f.sub)).find(r => r.room === f.room)!.events).toEqual(events);
+    } finally { f.bridge.dispose(); }
+  });
+
+  it('come only from what that project shows', async () => {
+    const shared = { channels: [{ id: 'open', name: 'open', at: 1 }], names: {}, placed: { hidden: 'plans' } };
+    const f = await opened({ e1: said('shown', `![a](${GIF})`), e2: said('hidden', `![b](${GIF})`), e3: said('names', `![c](yoke-image:${'b'.repeat(32)}.1.0.1)`) }, { shared });
+    try {
+      expect(await f.image(`yoke-image:${f.room}.1.0.1`)).toBe(GIF);
+      expect(await f.image(`yoke-image:${f.other}.1.0.1`, f.other)).toBe(GIF);
+      for (const refused of [`yoke-image:${f.other}.1.0.1`, `yoke-image:${f.room}.2.0.1`, `yoke-image:${f.room}.1.1.1`, `yoke-image:${f.room}.3.0.1`, `yoke-image:${f.room}.9.0.1`, `${f.room}.1.0.1`]) {
+        await expect(f.image(refused), refused).rejects.toMatchObject({ kind: 'invalid' });
+      }
+      await expect(f.image(`yoke-image:${f.room}.1.0.1`, 'c'.repeat(32))).rejects.toMatchObject({ kind: 'invalid' });
+    } finally { f.bridge.dispose(); }
+  });
+});
