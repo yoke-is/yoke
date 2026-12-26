@@ -62,6 +62,27 @@ it("refreshes pill status colors from the same task and live state as the agents
  expect(color()).toContain("mark-gray");
 });
 
+it("colours an agent red while its prompt waits on the person, one not taking tickets included", async () => {
+  const { prompts } = await import("../agentPrompts");
+  const { markColor } = await import("./agentColor");
+  const stalled = { name: "app", role: "cook" as const, state: "idle" as const, active: null, blocked: { reason: "Claude stopped picking up tickets; restart the cook." } };
+  const mark = (prompt: object | null, a: object = stalled) => {
+    if (prompt) prompts.open.set("p", [{ id: "p1", project: "p", agent: "app", question: "Do you want to proceed?", ...prompt }]);
+    else prompts.open.delete("p");
+    return markColor(project as never, a as never);
+  };
+  try {
+    expect(mark(null)).toEqual({ color: "amber", why: "not taking tickets" });
+    expect(mark({ route: { at: "escalated", doing: "Buy it.", why: "Money.", recommendation: "Yes." } })).toEqual({ color: "red", why: "not taking tickets, waiting on your answer" });
+    expect(mark({})).toEqual({ color: "red", why: "not taking tickets, waiting on your answer" });
+    expect(mark({ route: { at: "lead" } })).toEqual({ color: "amber", why: "not taking tickets" });
+    expect(mark({ optional: true })).toEqual({ color: "amber", why: "not taking tickets" });
+    expect(mark({}, { ...stalled, state: "stopped" }).color).toBe("gray");
+  } finally {
+    prompts.open.delete("p");
+  }
+});
+
 it("colours a remote row's mark by the task it borrows from the panel's board", async () => {
   const { chat } = await import("../chat");
   const { markColor } = await import("./agentColor");

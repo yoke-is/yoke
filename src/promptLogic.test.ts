@@ -5,7 +5,7 @@ import { agentColor, colorWhy, heldLine, statusLight } from "./agentLogic";
 const a = (name: string, role: string, state: string, blocked: unknown = null) => ({ name, role, state, blocked });
 
 describe("agent prompts", () => {
-  it("reads held agents and a working Concierge, not idle or merely busy cooks", () => {
+  it("reads held agents, one not taking tickets included, and a working Concierge, not idle or merely busy cooks", () => {
     expect(
       promptCandidates([
         a("sous", "sous", "busy"),
@@ -14,7 +14,7 @@ describe("agent prompts", () => {
         a("eng3", "eng", "idle"),
         a("eng4", "eng", "idle", "Claude stopped picking up tickets; ticket requeued"),
       ]),
-    ).toEqual(["sous", "eng1"]);
+    ).toEqual(["sous", "eng1", "eng4"]);
     expect(promptCandidates([a("sous", "sous", "idle")])).toEqual([]);
     expect(promptCandidates([a("sous", "sous", "idle", "needs approval")])).toEqual(["sous"]);
   });
