@@ -100,6 +100,13 @@ describe("the rail", () => {
   };
   const pointer = (el: HTMLElement, type: string, y: number) => el.dispatchEvent(new PointerEvent(type, { clientY: y, bubbles: true }));
 
+  it("previews a prompt's words without its Markdown marks", () => {
+    prompts[0].text = "## Testing (ignore)\n> **A. The agent**";
+    const el = mount();
+    pointer(el, "pointermove", 0);
+    expect(document.querySelector(".rail-text")?.textContent).toBe("Testing (ignore)\nA. The agent");
+  });
+
   it("draws each tick in its writer's colour, and an equal length of each where writers share one", () => {
     // 100 messages on 400 px: every tick stands for two, 4 px apart.
     prompts = prompts.map((p, i) => ({ ...p, colour: i < 2 ? "#7c3aed" : i === 2 ? "#0284c7" : i === 3 ? "var(--ok)" : undefined }));
