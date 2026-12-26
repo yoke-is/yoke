@@ -1070,8 +1070,10 @@ mod tests {
             .collect();
         let named = ["p-1".to_string(), "p-2".into()];
         let seen = |p: &Project| {
-            let mut saved = Saved::default();
-            saved.free = named.iter().map(|id| (id.clone(), 0)).collect();
+            let saved = Saved {
+                free: named.iter().map(|id| (id.clone(), 0)).collect(),
+                ..Default::default()
+            };
             save(rig.bridge.store().dir(), &p.id, &saved).unwrap();
         };
         std::fs::write(
