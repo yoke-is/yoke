@@ -402,6 +402,7 @@ const HOST_ONLY: &[&str] = &[
     "jobs_start_over",
     "kitchens_overview",
     "last_project_action",
+    "lead_concierges",
     "list_kitchens",
     "list_plow_chats",
     "machine_pair",
@@ -455,6 +456,7 @@ const HOST_ONLY: &[&str] = &[
     "set_environment",
     "set_front_desk",
     "set_improving",
+    "set_lead_concierge",
     "set_plow_home",
     "set_tool_path",
     "setup_install",
@@ -1983,6 +1985,20 @@ async fn set_chief(b: State<'_, Bridge>, id: String, chief: String) -> R<Project
     blocking(&b, move |b| {
         let p = b.store().get_project(&id)?;
         Ok(agents::rename_concierge(b, &p, &chief)?)
+    })
+    .await
+}
+
+#[tauri::command]
+fn lead_concierges(b: State<'_, Bridge>) -> std::collections::BTreeMap<String, String> {
+    b.config().lead_concierges
+}
+
+#[tauri::command]
+async fn set_lead_concierge(b: State<'_, Bridge>, id: String, lead: Option<String>) -> R<()> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(b.set_lead_concierge(&project, lead.as_deref())?)
     })
     .await
 }
@@ -10699,11 +10715,13 @@ pub fn run() {
             attention::set_theme,
             attention::set_title,
             attention::notify,
+            lead_concierges,
             list_projects,
             add_project,
             change_memory_provider,
             set_environment,
             open_local_web,
+            set_lead_concierge,
             sync_project_tasks,
             change_task_tracker,
             ensure_project_swarms,

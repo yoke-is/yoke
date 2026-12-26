@@ -51,9 +51,10 @@ try {
   ]);
   assert.equal(await panel.getByText('Remote', { exact: true }).count(), 0, 'no Remote section');
   assert.equal(await panel.locator('.owner-head', { hasText: 'example.com' }).count(), 0, 'no login as a header');
-  // Both leads are drawn by the same row: the kind's mark inside the caret pill.
+  // Both leads are drawn by the same row: the kind's mark inside the caret pill. Only this Mac's carries the fleet's Lead badge.
   const leadShape = (sel) => panel.locator(sel).evaluate((el) => [...el.querySelector('.caret').children].map((c) => c.className.baseVal ?? c.className).join(' '));
-  assert.equal(await leadShape('.agent:not(.remote-cook):has(.name:text-is("AD"))'), await leadShape('.remote-cook[data-cook="sous"]'));
+  const [here, there] = [await leadShape('.agent:not(.remote-cook):has(.name:text-is("AD"))'), await leadShape('.remote-cook[data-cook="sous"]')];
+  assert.deepEqual([here, there], ['kind icon name lead-badge fleet-lead', 'kind icon name lead-badge']);
 
   // Where the window is: the header's project, the panel's heading, and this Mac under DROdio.
   const where = async () => [

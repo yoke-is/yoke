@@ -1,10 +1,11 @@
 import "../agents.css";
+import { leadBadge, leadOf } from "../leadConciergeLogic";
 import { render, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { restartNote, restartUnseen } from "./kitchenRestart";
 import { macRestartSays, restartOf } from "../kitchenRestartLogic";
-import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
+import { agents, autoRetire, chooseLeadConcierge, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
 import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
@@ -15,7 +16,7 @@ import { conciergeOff, exitedConcierge } from "../kitchenRestartLogic";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
-import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
+import { agentRow, isRemote, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
@@ -116,6 +117,7 @@ function swarmAgents(p: Project): HTMLElement {
         if (mac && (!personShut || shown.length)) ul.append(mac);
         const rows = shown.map((a) => {
           const agent = row(p, a);
+          if (a.role === "sous") markLead(agent, p, p.id);
           if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
           if (onMacs) agent.classList.add("on-mac");
           return withContext(agent, agentContext(p, a));
@@ -123,7 +125,7 @@ function swarmAgents(p: Project): HTMLElement {
         ul.append(...rows);
         // Each other Mac is counted once, for its own row and for the person's.
         const macCount = new Map((g.you && !only ? macs : []).map((r) => [r.id, macCounts(r, p.id)]));
-        const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCount.get(r.id) ?? macCounts(r, p.id)), macFold(p, personShut, `person:${g.key}`)) : [];
+        const others = g.you && !only ? macRows(p, (r, a) => fleetRow(p, r, a), (r) => countsBadge(macCount.get(r.id) ?? macCounts(r, p.id)), macFold(p, personShut, `person:${g.key}`)) : [];
         ul.append(...others);
         // Each Mac's row counts its own agents; the person's row counts them all, across their Macs.
         const counts = agentCounts(p, g.agents);
@@ -138,15 +140,16 @@ function swarmAgents(p: Project): HTMLElement {
     const led = ordered[0]?.role === "sous";
     const leadsRow = (a: AgentState) => {
       const agent = row(p, a);
+      if (a.role === "sous") markLead(agent, p, p.id);
       if (led && a.role !== "sous") agent.classList.add("agent-child");
       return withContext(agent, agentContext(p, a));
     };
-    const ul = only ? (ordered.length ? everyone() : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false))) ?? everyone();
+    const ul = only ? (ordered.length ? everyone() : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => fleetRow(p, r, a), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false))) ?? everyone();
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
     listed = true;
   }
   // While this project's own agents can't be listed, the person's other Macs still are.
-  const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false));
+  const macsAlone = listed || only ? [] : macRows(p, (r, a) => fleetRow(p, r, a), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false));
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
   const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent"), "panel-add-agent") : null;
@@ -155,7 +158,7 @@ function swarmAgents(p: Project): HTMLElement {
   const total = agentsTotal(p);
   const counts = total ? countsBadge(total) : null;
   if (counts) head.append(counts);
-  return withHelpAsk(h("aside", { class: "panel" }, head, makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
+  return withHelpAsk(h("aside", { class: "panel" }, head, makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), only ? null : leadPicker(p), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
 }
 
 /** The agents panel's band: its fold button and heading on one line, which the panel's own buttons
@@ -341,6 +344,35 @@ function macFold(p: Project, personShut: boolean, person?: string): MacFold {
  *  a Concierge that exited, so a folded person still shows it. `remote` and `panel` as for `row`. */
 function needsPerson(p: Project, a: AgentState, remote = false, panel: string | null = null): boolean {
   return (exitedConcierge(a) && !isGuestIn(p.id)) || agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color === "red";
+}
+
+/** Another Mac's agent row in `here`'s panel, its Concierge marked as that Mac's lead or the fleet's. */
+function fleetRow(here: Project, r: Project, a: AgentState): HTMLElement {
+  const agent = remoteAgentRow(r, a, here.id);
+  if (a.role === "sous") markLead(agent, here, r.id);
+  return agent;
+}
+
+/** Puts the Lead or Mac lead badge after the name of project `of`'s Concierge row in `here`'s panel. */
+function markLead(agent: HTMLElement, here: Project, of: string) {
+  if (isGuestIn(here.id) || isRemote(here.kitchen.host)) return;
+  const badge = leadBadge(here.id, of, otherMacs(here).map((m) => m.id), agents.leadConcierges[here.id]);
+  if (badge) agent.querySelector(".name")?.after(h("span", { class: `lead-badge${badge === "Lead" ? " fleet-lead" : ""}` }, badge));
+}
+
+/** Which Concierge leads the project's fleet: its own, or one on another of the person's Macs. Shown
+ *  only when there is another Mac to choose. */
+function leadPicker(p: Project): HTMLElement | null {
+  const macs = otherMacs(p);
+  if (!macs.length || isGuestIn(p.id) || isRemote(p.kitchen.host)) return null;
+  const picker = h("select", { class: "lead-concierge-picker", "aria-label": "Lead concierge" },
+    h("option", { value: p.id }, `${conciergeName(p)} on this Mac`),
+    ...macs.map((m) => h("option", { value: m.id }, `${conciergeName(m)} on ${m.kitchen.host}`)),
+  ) as HTMLSelectElement;
+  picker.value = leadOf(p.id, macs.map((m) => m.id), agents.leadConcierges[p.id]);
+  picker.disabled = agents.choosingLead.has(p.id);
+  picker.addEventListener("change", () => void chooseLeadConcierge(p.id, picker.value));
+  return h("label", { class: "lead-concierge" }, "Lead concierge", picker);
 }
 
 /** A Front desk an earlier version saved still takes the project's chat first: say so, with the way back

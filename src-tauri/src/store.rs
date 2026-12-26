@@ -49,6 +49,36 @@ pub struct Project {
     pub improving: bool,
 }
 
+impl Project {
+    /// One of the person's other Macs, whose agents work for every project here, as the window
+    /// lists them (`isRemoteAgent` in src/logic.ts): a swarm on another Mac, in a Plow agent home
+    /// unless the person said otherwise.
+    pub fn is_remote_agent(&self) -> bool {
+        if !self.is_elsewhere() {
+            return false;
+        }
+        self.remote_agent.unwrap_or_else(|| {
+            let folder = self.folder.strip_suffix('/').unwrap_or(&self.folder);
+            folder
+                .rsplit_once('/')
+                .is_some_and(|(parent, name)| !name.is_empty() && parent.ends_with("/Plow/agents"))
+        })
+    }
+
+    /// The project's swarm runs on another Mac, by the rule the rest of the core uses.
+    pub fn is_elsewhere(&self) -> bool {
+        self.kitchen.host != LOCAL
+    }
+
+    /// What people call this project's Concierge.
+    pub fn concierge_name(&self) -> &str {
+        match self.chief.trim() {
+            "" => "Concierge",
+            name => name,
+        }
+    }
+}
+
 /// The split of agents across projects that earlier versions kept, as much of it as is still
 /// read.
 #[derive(Default, Deserialize)]
@@ -150,6 +180,10 @@ pub struct Config {
     /// Project id to the existing cook the owner picked to handle incoming chat.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub front_desks: BTreeMap<String, String>,
+    /// Project id to the id of the Mac's project whose Concierge leads that project's fleet: one
+    /// of the person's other Macs. Unlisted, the project's own Concierge leads.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lead_concierges: BTreeMap<String, String>,
     /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_projects: Vec<String>,
@@ -1253,6 +1287,32 @@ mod tests {
         assert_eq!(reopened.get_project(&a.id).unwrap().chief, "AD");
         assert_eq!(s.set_chief(&a.id, " ").unwrap().chief, "");
         assert!(s.set_chief("nope", "AD").is_err());
+    }
+
+    #[test]
+    fn the_other_macs_are_the_ones_the_window_lists() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/other-macs.json")).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let p = Project {
+                id: "p".into(),
+                name: "P".into(),
+                folder: case["folder"].as_str().unwrap().into(),
+                kitchen: KitchenRef {
+                    host: case["host"].as_str().unwrap().into(),
+                    name: "k".into(),
+                },
+                chief: String::new(),
+                subtitle: String::new(),
+                remote_agent: case["remote_agent"].as_bool(),
+                improving: false,
+            };
+            assert_eq!(
+                p.is_remote_agent(),
+                case["other_mac"].as_bool().unwrap(),
+                "{case}"
+            );
+        }
     }
 
     #[test]

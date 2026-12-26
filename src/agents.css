@@ -167,7 +167,7 @@
 .agent-child, .remote-cooks { margin-inline-start: 16px; }
 .remote-cook-state { margin: 6px 0 10px; }
 .remote-switch { margin: -4px 0 10px; }
-.keep-improving { display: flex; gap: 6px; align-items: center; margin: -4px 0 10px; font-size: 12px; color: var(--muted); cursor: pointer; }
+.keep-improving, .lead-concierge { display: flex; gap: 6px; align-items: center; margin: -4px 0 10px; font-size: 12px; color: var(--muted); cursor: pointer; }
 /* ⋯ shows on a hovered or focused row, and while its menu is open, so at rest the name keeps the room. */
 /* An agent row's ⋯ isn't displayed until then, so `getByRole` skips it. A headless check waits for it `attached`,
    selects `button.more-btn[aria-label="More for NAME"]` and presses it with
@@ -281,3 +281,6 @@
 .restart-failed .restart-retry { margin-bottom: 8px; }
 .restart-details summary { cursor: pointer; color: var(--muted); }
 .restart-details p { margin: 6px 0 0; overflow-wrap: anywhere; }
+
+.lead-badge { font-style: normal; margin-left: 6px; padding: 0 5px; border: 1px solid var(--rule); border-radius: 4px; color: var(--muted); font-size: 11px; }
+.lead-badge.fleet-lead { border-color: var(--ink); color: var(--ink); }

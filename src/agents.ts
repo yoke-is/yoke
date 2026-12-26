@@ -18,6 +18,9 @@ export const agents = {
   /** Project id → cook → display name. */
   aliases: {} as Record<string, Record<string, string>>,
   frontDesks: {} as Record<string, string>,
+  /** Project id → id of the Mac project whose Concierge leads its fleet; unlisted, its own. */
+  leadConcierges: {} as Record<string, string>,
+  choosingLead: new Set<string>(),
   clearingFrontDesk: new Set<string>(),
   briefs: new Map<string, Brief>(),
 };
@@ -28,6 +31,32 @@ export async function loadAliases() {
     render();
   } catch (e) {
     console.warn("yoke: agent names", e);
+  }
+}
+
+export async function loadLeadConcierges() {
+  try {
+    agents.leadConcierges = (await call<Record<string, string> | null>("lead_concierges")) ?? {};
+    render();
+  } catch {
+    // Without the saved picks each project's own Concierge shows as its lead.
+  }
+}
+
+/** Has the Concierge of the Mac project `lead` lead `project`'s fleet; `project` itself gives it back. */
+export async function chooseLeadConcierge(project: string, lead: string) {
+  if (agents.choosingLead.has(project)) return;
+  agents.choosingLead.add(project);
+  render();
+  try {
+    await call("set_lead_concierge", { id: project, lead: lead === project ? null : lead });
+    if (lead === project) delete agents.leadConcierges[project];
+    else agents.leadConcierges[project] = lead;
+  } catch (e) {
+    showNotice((e as UiError).message);
+  } finally {
+    agents.choosingLead.delete(project);
+    render();
   }
 }
 

@@ -604,6 +604,34 @@ impl KitchenBridge {
             .cloned()
     }
 
+    /// Has the Concierge of the Mac project `lead` lead `project`'s fleet; None, or the project's
+    /// own id, gives the lead back to the project's own Concierge.
+    pub(crate) fn set_lead_concierge(&self, project: &Project, lead: Option<&str>) -> Result<()> {
+        let lead = lead.filter(|l| *l != project.id);
+        if let Some(lead) = lead {
+            if project.is_elsewhere() {
+                return Err(BridgeError::Refused(
+                    "Choose the lead Concierge in a project on this Mac.".into(),
+                ));
+            }
+            let projects = self.store.load_projects()?.unwrap_or_default();
+            if !projects.iter().any(|p| p.id == lead && p.is_remote_agent()) {
+                return Err(BridgeError::Refused(
+                    "Choose this project's Concierge or one on another of your Macs.".into(),
+                ));
+            }
+        }
+        let mut current = self.config.lock().unwrap();
+        let mut next = current.clone();
+        match lead {
+            Some(lead) => next.lead_concierges.insert(project.id.clone(), lead.into()),
+            None => next.lead_concierges.remove(&project.id),
+        };
+        self.save_config(&next)?;
+        *current = next;
+        Ok(())
+    }
+
     pub(crate) fn set_front_desk(&self, project: &Project, cook: Option<&str>) -> Result<()> {
         if let Some(cook) = cook {
             crate::agents::check_cook(cook)?;
@@ -2646,6 +2674,8 @@ impl KitchenBridge {
             }
         };
         let mut scope = scope_of(project, &projects);
+        let leads = self.config.lock().unwrap().lead_concierges.clone();
+        scope.lead = preamble::lead_brief(&projects, &leads, &scope.id);
         // The concierge's sous on this Mac can message the Plow-chat agents itself.
         let concierge = projects.first().is_some_and(|c| c.id == scope.id);
         if concierge && project.kitchen.host == LOCAL {
@@ -3327,6 +3357,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         jobs: None,
         storage: Default::default(),
         asked: Vec::new(),
+        lead: None,
         waiting: None,
         hand_off: false,
         owner: false,
@@ -7467,6 +7498,90 @@ esac
             remote_agent: None,
             improving: false,
         }
+    }
+
+    #[test]
+    fn each_concierge_learns_who_leads_its_fleet() {
+        let mut home = proj("yoke", LOCAL, "yoke", "/Users/me/yoke");
+        home.chief = "Dragon".into();
+        let mut imac = proj("imac", "pool-imac", "ap", "/Users/me/Plow/agents/ap");
+        imac.chief = "AP".into();
+        let mini = proj("mini", "pool-mini", "c", "/Users/me/Plow/agents/c");
+        let projects = vec![home, imac, mini];
+        let mut leads = std::collections::BTreeMap::new();
+        // By default the project's own Concierge leads, and names the Macs it coordinates.
+        let own = preamble::lead_brief(&projects, &leads, "yoke").unwrap();
+        assert!(own.contains("YOKE: this swarm's Concierge leads"), "{own}");
+        assert!(
+            own.contains("AP on pool-imac, Concierge on pool-mini"),
+            "{own}"
+        );
+        let other = preamble::lead_brief(&projects, &leads, "mini").unwrap();
+        assert!(
+            other.contains("YOKE: Dragon on the host's Mac leads"),
+            "{other}"
+        );
+        // Picking another Mac's Concierge moves the lead there, for every reader.
+        leads.insert("yoke".into(), "imac".into());
+        let picked = preamble::lead_brief(&projects, &leads, "imac").unwrap();
+        assert!(picked.contains("this swarm's Concierge leads"), "{picked}");
+        assert!(
+            picked.contains("Dragon on the host's Mac, Concierge on pool-mini"),
+            "{picked}"
+        );
+        let host = preamble::lead_brief(&projects, &leads, "yoke").unwrap();
+        assert!(host.contains("YOKE: AP on pool-imac leads"), "{host}");
+        // A pick that is no longer one of the Macs falls back to the project's own Concierge.
+        leads.insert("yoke".into(), "gone".into());
+        let back = preamble::lead_brief(&projects, &leads, "mini").unwrap();
+        assert!(back.contains("Dragon on the host's Mac leads"), "{back}");
+        // A project whose swarm runs on another Mac, but isn't one of the Macs, heads no fleet and
+        // changes nothing for the others.
+        let mut with_elsewhere = projects.clone();
+        with_elsewhere.push(proj("site", "pool-imac", "site", "/Users/me/site"));
+        assert_eq!(preamble::lead_brief(&with_elsewhere, &leads, "site"), None);
+        assert_eq!(
+            preamble::lead_brief(&with_elsewhere, &leads, "mini"),
+            preamble::lead_brief(&projects, &leads, "mini")
+        );
+        // With no other Mac there is no fleet to lead.
+        assert_eq!(preamble::lead_brief(&projects[..1], &leads, "yoke"), None);
+    }
+
+    #[test]
+    fn the_lead_concierge_is_this_projects_or_another_macs_and_is_kept() {
+        let rig = Rig::new();
+        let here = rig.project(LOCAL, "yoke", "/Users/me/yoke");
+        let mac = rig.project("pool-imac", "ap", "/Users/me/Plow/agents/ap");
+        let elsewhere = rig.project("pool-imac", "site", "/Users/me/site");
+        let refused = rig
+            .bridge
+            .set_lead_concierge(&here, Some(&elsewhere.id))
+            .unwrap_err();
+        assert!(matches!(refused, BridgeError::Refused(_)), "{refused}");
+        rig.bridge.set_lead_concierge(&here, Some(&mac.id)).unwrap();
+        assert_eq!(
+            rig.bridge.config().lead_concierges.get(&here.id),
+            Some(&mac.id)
+        );
+        // The pick is written to config.json and read back from it.
+        let file = rig.bridge.store().dir().join("config.json");
+        let saved: crate::store::Config =
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(saved.lead_concierges.get(&here.id), Some(&mac.id));
+        // Another Mac's own project takes no pick, but clearing one is always allowed.
+        assert!(matches!(
+            rig.bridge
+                .set_lead_concierge(&mac, Some(&here.id))
+                .unwrap_err(),
+            BridgeError::Refused(_)
+        ));
+        rig.bridge.set_lead_concierge(&mac, None).unwrap();
+        // Choosing the project's own Concierge again removes the pick.
+        rig.bridge
+            .set_lead_concierge(&here, Some(&here.id))
+            .unwrap();
+        assert!(rig.bridge.config().lead_concierges.is_empty());
     }
 
     fn named_project(rig: &Rig, name: &str, host: &str, kitchen: &str, folder: &str) -> Project {

@@ -1,3 +1,4 @@
+import otherMacs from "../test-fixtures/other-macs.json";
 import { describe, expect, it } from "vitest";
 import {
   refusedWhilePreparing,
@@ -127,6 +128,13 @@ describe("errors", () => {
     expect(toUiError("boom")).toEqual({ kind: "failed", message: "boom" });
     expect(isUnreachable(toUiError("boom"))).toBe(false);
   });
+});
+
+it("counts the same projects as the person's other Macs as the Rust core does", () => {
+  for (const c of otherMacs.cases) {
+    const project = { id: "p", name: "P", folder: c.folder, kitchen: { host: c.host, name: "k" }, ...(c.remote_agent === null ? {} : { remote_agent: c.remote_agent }) };
+    expect(isRemoteAgent(project as never), JSON.stringify(c)).toBe(c.other_mac);
+  }
 });
 
 it("only call's refusal while a swarm is being prepared counts as not read yet", () => {
