@@ -27,6 +27,8 @@ interface Row {
   box: HTMLTextAreaElement | null;
   /** The note already on the task, so trying again doesn't post it twice. */
   posted: string;
+  /** Who the comments are from, as the tracker names the person. */
+  by: string;
   /** The comment that may or may not have been saved: looked for before it is written again. */
   unsure: string;
   /** Why the task was closed, which reopening clears; null until this row found it closed, so Undo
@@ -95,7 +97,7 @@ export function endShippedAnswers() {
 
 function rowOf(ask: FinishedAsk): Row {
   const key = askKey(ask);
-  const r = rows.get(key) ?? { ask, now: "asking", busy: false, problem: "", box: null, posted: "", unsure: "", reason: null, seen: false };
+  const r = rows.get(key) ?? { ask, now: "asking", busy: false, problem: "", box: null, posted: "", by: "", unsure: "", reason: null, seen: false };
   rows.set(key, r);
   return r;
 }
@@ -108,9 +110,9 @@ const maybeMade = (e: unknown) => isUnconfirmed(e) || toUiError(e).kind === "tim
 
 /** Say `text` on the task, unless it is what an earlier try of this row turns out to have saved. */
 async function comment(r: Row, text: string) {
-  if (r.unsure === text && (await detail(r.ask)).comments.at(-1)?.text.trim() === text) return void (r.unsure = "");
+  const last = r.unsure === text ? (await detail(r.ask)).comments.at(-1) : undefined;
   try {
-    await write(r.ask, { kind: "comment", text });
+    r.by = last?.text.trim() === text ? last.author : await write(r.ask, { kind: "comment", text });
     r.unsure = "";
   } catch (e) {
     if (maybeMade(e)) r.unsure = text;
@@ -170,7 +172,7 @@ const notYet = (r: Row) => run(r, async () => {
   Object.assign(r, { now: "reopened", box: null });
   if (r.reason === null) return "Someone had already reopened the task. Your note is on it.";
   const others = ask.tasks.filter((id) => id !== ask.last.id);
-  const ticket = `${commentTicket(task, "The host", text)}\n\n${task.id} is open again. It came from msg-${ask.message}${others.length ? `, as did ${others.join(", ")}: if the note is about one of those, reopen that one instead` : ""}.`;
+  const ticket = `${commentTicket(task, r.by, text)}\n\n${task.id} is open again. It came from msg-${ask.message}${others.length ? `, as did ${others.join(", ")}: if the note is about one of those, reopen that one instead` : ""}.`;
   const p = state.projects.find((x) => x.id === ask.project);
   const told = !!p && (await tellConcierge(p, ticket).catch(() => false));
   return told ? "" : "The task is open again with your note, but the Concierge wasn't told.";
@@ -187,7 +189,7 @@ const undoNotYet = (r: Row) => run(r, async () => {
   const undone = "Took back “Not yet”. The task is closed again.";
   await write(r.ask, { kind: "comment", text: undone }).catch(() => "");
   r.now = "closed";
-  if (!p || !(await tellConcierge(p, commentTicket(task, "The host", undone)).catch(() => false))) return "The Concierge wasn't told, so an agent may still start on it.";
+  if (!p || !(await tellConcierge(p, commentTicket(task, r.by, undone)).catch(() => false))) return "The Concierge wasn't told, so an agent may still start on it.";
   return "";
 });
 

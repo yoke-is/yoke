@@ -144,7 +144,7 @@ it("Not yet puts the note on the task before reopening it, then tells the Concie
   await writeNote("It is still green");
   expect(writes).toEqual([{ kind: "comment", text: "Not yet, now that it's out: It is still green" }, { kind: "status", status: "open" }]);
   expect(chat.tell).toHaveBeenCalledTimes(1);
-  expect(chat.tell.mock.calls[0][1]).toContain("It is still green");
+  expect(chat.tell.mock.calls[0][1]).toContain("Dan commented on t-1 “Blue button”:\n\nNot yet, now that it's out: It is still green");
   expect(chat.tell.mock.calls[0][1]).toContain(`t-1 is open again. It came from msg-${MSG}.`);
   expect(text()).toBe("Reopened with your note. “Make the button blue”Undo");
 });
