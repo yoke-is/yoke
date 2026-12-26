@@ -247,7 +247,9 @@ done
 capture_case workflow_dispatch "" true
 capture_case schedule "" true
 
+# Comments are left out: YAML takes one at any indent, so it doesn't end the job.
 web_job=$(awk '
+  /^ *#/ { next }
   /^  web-project:/ { job = 1; print; next }
   job && /^  [^ ]/ { exit }
   job { print }
@@ -307,13 +309,36 @@ web_leg "runs the web project check in the project leg" "      - name: Web proje
 web_leg "names each leg's artifact for the leg, as two of one name fail the upload" \
   "          name: queue-web-project-\${{ matrix.part }}-\${{ github.sha }}"
 # Any other condition could leave a step out of both legs, and the job would pass without it. YAML
-# reads a quoted key as the same key.
-if [ "$(grep -cE "^ +(- )?['\"]?(if|continue-on-error)['\"]? *:" <<<"$web_job")" = 4 ] && grep -qxF '        if: failure()' <<<"$web_job"; then
+# reads a quoted key as the same key, takes any space after a step's dash, and allows a step in braces.
+if [ "$(grep -cE "(^ +(-[[:space:]]+)?|[{,][[:space:]]*)['\"]?(if|continue-on-error)['\"]?[[:space:]]*:" <<<"$web_job")" = 4 ] && grep -qxF '        if: failure()' <<<"$web_job"; then
   echo "ok   web-project has no other condition"
 else
   echo "FAIL web-project may have only its own if, one for each part and failure() on the upload"
   fail=1
 fi
+# Run the project leg's step with its check passing and failing: the step must end as the check does.
+project_check=$(awk '
+  /^      - / { step = 0 }
+  /^      - name: Web project check$/ { step = 1; next }
+  step && /^        run: [^|>]/ { sub(/^        run: /, ""); print; next }
+  step && /^          / { sub(/^          /, ""); print }
+' <<<"$web_job")
+for want in 0 1; do
+  : > "$output"
+  (
+    node() { grep -oE 'webProject\.check' <<<"$*" >> "$output"; return "$want"; }
+    export -f node
+    export output want RUNNER_TEMP=/nowhere
+    bash -e -c "$project_check"
+  ) > /dev/null
+  got=$?
+  if [ "$got" = "$want" ] && [ "$(cat "$output")" = webProject.check ]; then
+    echo "ok   web project check exiting $want: its step exits $want"
+  else
+    echo "FAIL the web project step must run its check once and exit as it does ($want), ran [$(cat "$output")] and exited $got"
+    fail=1
+  fi
+done
 
 # The web project check (the web app against the relay under wrangler dev) runs in a merge group
 # that touches the web app, the relay or the check, and ci-gate requires it then.
