@@ -4,7 +4,7 @@ import type { SparkleEnv } from "./sparkle";
 import { catalogId, setUpMoments, type Setup } from "./sparkleMoments";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { DEPLOYS_PER_DAY, LIVE_PREVIEWS } from "./deploy";
-import { creditAccount } from "./creditAccount";
+import { creditAccount, StartLimited } from "./creditAccount";
 
 /** Millionths of a credit keep per-second prices exact without floating point money. */
 export const UNITS_PER_CREDIT = 1_000_000;
@@ -35,6 +35,8 @@ type SpeechLease = {
 /** The catalog last put in `organization`; with `retry`, it isn't all there and is tried again then. */
 type MomentSetup = { catalog: string; organization: string; retry?: number };
 const MOMENTS_RETRY_MS = 10 * 60_000;
+/** How long after a try at marking an older account's mailboxes the next one may be made. */
+const SIGNUP_MARK_RETRY_MS = 60 * 60_000;
 const SPEECH_DAILY_CHARS = 20_000;
 const SPEECH_LEASE_MS = 60_000;
 
@@ -397,6 +399,27 @@ export class CreditAccount extends DurableObject {
     return this.latest() !== undefined;
   }
 
+  /** Where the sign-up grant stands: `undecided` before the ledger starts, `unmarked` when it had a
+   * grant and its mailboxes aren't known to be marked (`signupMarker`), else `settled`. */
+  async signupState(): Promise<"undecided" | "unmarked" | "settled"> {
+    if (!this.latest()) return "undecided";
+    return (await this.hadSignupGrant()) && (await this.ctx.storage.get("signup_mark")) !== "done" ? "unmarked" : "settled";
+  }
+
+  /** Whether to mark an `unmarked` ledger's mailboxes now. True at most once per SIGNUP_MARK_RETRY_MS,
+   * so a Clerk that fails isn't asked on every request. */
+  async trySignupMark(): Promise<boolean> {
+    const last = await this.ctx.storage.get<number | "done">("signup_mark");
+    if (last === "done" || (last !== undefined && Date.now() < last + SIGNUP_MARK_RETRY_MS)) return false;
+    await this.ctx.storage.put("signup_mark", Date.now());
+    return true;
+  }
+
+  /** Records that the mailboxes of this ledger's grant are marked. */
+  async signupMarked(): Promise<void> {
+    await this.ctx.storage.put("signup_mark", "done");
+  }
+
   /** Whether the ledger started with a sign-up grant of more than nothing. */
   async hadSignupGrant(): Promise<boolean> {
     const first = this.ctx.storage.sql.exec<{ delta_units: number }>("SELECT delta_units FROM entries WHERE operation = 'signup' LIMIT 1").toArray()[0];
@@ -421,8 +444,10 @@ export class CreditAccount extends DurableObject {
     if ((await this.ctx.storage.get<string>("signup_owner")) === user) await this.ctx.storage.delete("signup_owner");
   }
 
-  /** Starts the ledger with the sign-up grant, or without it; one already started keeps what it has. */
-  async open(grant: boolean): Promise<void> {
+  /** Starts the ledger with the sign-up grant, or without it; one already started keeps what it has.
+   * `marked` when the grant's mailboxes are marked already. */
+  async open(grant: boolean, marked = false): Promise<void> {
+    if (grant && marked && !this.latest()) void this.ctx.storage.put("signup_mark", "done");
     this.ctx.storage.transactionSync(() => {
       if (!this.latest()) this.append("signup", grant ? SIGNUP_UNITS : 0, grant ? SIGNUP_UNITS : 0, "signup");
     });
@@ -595,6 +620,7 @@ export interface CreditEnv extends ClerkEnv {
   /** Worker secret keying the HMAC that names each mailbox's sign-up record (`signupMarker`).
    * Without it, where Clerk can be read, no new account gets the sign-up grant. */
   SIGNUP_MAILBOX_KEY?: string;
+  ROOMS_RL?: { limit(options: { key: string }): Promise<{ success: boolean }> };
 }
 
 /** Identity comes only from Clerk, never a query parameter or request body. */
@@ -610,7 +636,8 @@ export async function credits(request: Request, env: CreditEnv): Promise<Respons
   let account: Awaited<ReturnType<typeof creditAccount>>;
   try {
     account = await creditAccount(env, token);
-  } catch {
+  } catch (e) {
+    if (e instanceof StartLimited) return respond({ error: "rate_limited" }, 429);
     return respond({ error: "credits_unavailable" }, 503);
   }
   return respond(await account.account(before === null ? undefined : Number(before)));

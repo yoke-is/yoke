@@ -188,7 +188,7 @@ it("refunds a journaled clip when stop arrives before it can be enqueued", async
       const stub = env.CREDITS.get(id);
       return {
         open: (...args: Parameters<typeof stub.open>) => stub.open(...args),
-        started: () => stub.started(),
+        signupState: () => stub.signupState(),
         reserveSpeech: (...args: Parameters<typeof stub.reserveSpeech>) => stub.reserveSpeech(...args),
         finishSpeech: (...args: Parameters<typeof stub.finishSpeech>) => stub.finishSpeech(...args),
         spendSpeechBudget: (...args: Parameters<typeof stub.spendSpeechBudget>) => stub.spendSpeechBudget(...args),
