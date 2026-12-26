@@ -349,6 +349,10 @@ pub struct Held {
     /// the request goes on its own once the agent takes more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<Approval>,
+    /// For a canvas waiting for the host's window: the day's place it took, given back if it
+    /// never goes to the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spent: Option<Spent>,
 }
 
 /// An Owner's new agent waiting for the host's Approve.
@@ -1717,6 +1721,9 @@ pub struct HostRoom {
     missing: Vec<(String, u64)>,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
+    /// Places in the day of canvases that never went, given back by the next save that works:
+    /// earlier, a quit would leave the canvas on disk, to be given back again or sent uncounted.
+    owed: std::cell::RefCell<Vec<Spent>>,
     /// The app's data folder, which holds the project's Library.
     store_dir: PathBuf,
     /// Guests' Library asks, until their last part is in.
@@ -1918,6 +1925,7 @@ impl HostRoom {
             dropped_waiting: Vec::new(),
             missing: Vec::new(),
             offered: std::collections::HashMap::new(),
+            owed: Default::default(),
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
             library_unicast: false,
@@ -1974,8 +1982,16 @@ impl HostRoom {
             return Ok(());
         }
         write_room(&self.path, &self.room)?;
+        self.settle();
         self.publish_owners();
         Ok(())
+    }
+
+    /// Give back what is `owed`, now that no record holds those canvases.
+    fn settle(&self) {
+        for spent in self.owed.take() {
+            self.refund(Some(spent));
+        }
     }
 
     /// The invited Owners whose place here is certain: let in, on the relay's member list as read
@@ -2015,6 +2031,20 @@ impl HostRoom {
         self.closed = true;
     }
 
+    /// `retire`, giving the room that takes this one's place (`Room::moved_to`) as things are
+    /// now: from an earlier copy it could offer, or give back, what was answered since.
+    pub(crate) fn retire_into(
+        &mut self,
+        relay: &str,
+        room: &str,
+        org: &str,
+        host: &str,
+        at: u64,
+    ) -> Room {
+        self.retire();
+        self.room.moved_to(relay, room, org, host, at)
+    }
+
     /// Stop handling anything and forget the record (token and key).
     pub fn close(&mut self) -> io::Result<()> {
         // Closed already: the file at this path may now be a newer room's for the same project.
@@ -2028,9 +2058,14 @@ impl HostRoom {
         }
         owners(|o| o.remove(&self.path));
         match std::fs::remove_file(&self.path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
+        // Canvases still waiting for the window never go now.
+        let waiting = std::mem::take(&mut self.room.asking);
+        (self.owed.borrow_mut()).extend(waiting.into_iter().filter_map(|h| h.spent));
+        self.settle();
+        Ok(())
     }
 
     fn note_facts(&self) {
@@ -2521,6 +2556,7 @@ impl HostRoom {
                 held_at: None,
                 capped: None,
                 approved: None,
+                spent: None,
             };
             if !self.post_host_reply(&reply, sous, true) {
                 self.room.host_replies.push(reply);
@@ -2751,6 +2787,7 @@ impl HostRoom {
             held_at: Some(crate::chat::now_ms()),
             capped: None,
             approved: None,
+            spent: None,
         };
         held.in_private = self.in_private(&held);
         held.spell = self.spell(&held);
@@ -2790,6 +2827,7 @@ impl HostRoom {
             self.room.held.push(held);
             return vec![self.ack(&id, &Ack::Held { error: capped })];
         }
+        held.spent = spent.clone();
         match self.deliver(&m, &held, sous, false) {
             Ok(f) => f.into_iter().collect(),
             Err(e) => {
@@ -2862,6 +2900,7 @@ impl HostRoom {
             held_at: None,
             capped: None,
             approved: None,
+            spent: None,
         }
     }
 
@@ -3204,6 +3243,7 @@ impl HostRoom {
                         held_at: None,
                         capped: None,
                         approved: None,
+                        spent: None,
                     };
                     let refused = match sous.on_server() {
                         true => Some(CHAT_MOVED.to_string()),
@@ -3547,6 +3587,7 @@ impl HostRoom {
             held_at: Some(crate::chat::now_ms()),
             capped: None,
             approved: None,
+            spent: None,
         };
         self.enter(&held, &Approval::Pending)
             .map_err(|()| NOT_LOGGED.to_string())?;
@@ -3641,6 +3682,7 @@ impl HostRoom {
             held_at: Some(crate::chat::now_ms()),
             capped: None,
             approved: None,
+            spent: None,
         };
         self.enter(&held, &Approval::Pending)
             .map_err(|()| NOT_LOGGED.to_string())?;
@@ -4390,6 +4432,12 @@ impl HostRoom {
                 Err("that Send to agents was already answered".into()),
             );
         };
+        let mut spent = self.room.asking[at].spent.take();
+        if answer.is_ok() && spent.is_some() {
+            // Saved as counted for good before it goes: after a quit here it is offered again,
+            // and that must not give back the place of one that went.
+            self.persist();
+        }
         let h = self.room.asking.remove(at);
         self.offered.remove(&(h.member.clone(), h.id.clone()));
         let (frames, result) = match (answer, self.member(member).cloned()) {
@@ -4415,8 +4463,15 @@ impl HostRoom {
                     ..h
                 };
                 match self.deliver(&m, &ticket, sous, true) {
-                    Ok(f) => (f.into_iter().collect(), Ok(())),
+                    Ok(f) => {
+                        spent = None;
+                        (f.into_iter().collect(), Ok(()))
+                    }
                     Err(e) => {
+                        // It may have gone, so it stays counted.
+                        if matches!(e, Undelivered::Unsure(_)) {
+                            spent = None;
+                        }
                         let why = match e.why() {
                             CHAT_MOVED => "this project's chat moved to its server",
                             why => why,
@@ -4430,8 +4485,19 @@ impl HostRoom {
                 }
             }
         };
+        self.owed.borrow_mut().extend(spent);
         self.persist();
         (frames, result)
+    }
+
+    /// Forget the canvases `member` sent that the window hasn't answered: they never go, so
+    /// the next save gives back their places in the day.
+    fn drop_asking(&mut self, member: &str) {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.room.asking)
+            .into_iter()
+            .partition(|h| h.member == member);
+        self.room.asking = kept;
+        (self.owed.borrow_mut()).extend(gone.into_iter().filter_map(|h| h.spent));
     }
 
     /// The host's own cursor, sealed for every guest.
@@ -5646,7 +5712,8 @@ impl HostRoom {
             None => take(dir, project, &cook, role, &day),
         };
         match taken.map_err(unread)? {
-            Take::Go => Ok(Some(Spent { cook, role, day })),
+            Take::Go => Ok(None),
+            Take::Counted(role) => Ok(Some(Spent { cook, role, day })),
             Take::Full { limit, from } => Err(full_note(agent, &sous.host_name(), limit, from)),
         }
     }
@@ -5657,7 +5724,8 @@ impl HostRoom {
     }
 
     /// Give back a request `cap` counted that then didn't go: its entry or its place in a
-    /// channel couldn't be written, so it stays held or is refused, and may be tried again.
+    /// channel couldn't be written, or a canvas never got from the host's window to the agent. It
+    /// stays held, is refused, or went with its sender.
     fn refund(&self, spent: Option<Spent>) {
         let Some(s) = spent else { return };
         let (dir, project) = (&self.store_dir, &self.room.project);
@@ -5896,6 +5964,10 @@ impl HostRoom {
                 frames.extend(self.release_offer(&m, &h, x));
                 continue;
             }
+            let h = Held {
+                spent: spent.clone(),
+                ..h
+            };
             match self.deliver(&m, &h, sous, false) {
                 Ok(f) => frames.extend(f),
                 Err(e) => {
@@ -6273,7 +6345,7 @@ impl HostRoom {
         }
         self.room.members.retain(|m| m.id != id);
         self.room.held.retain(|h| h.member != id);
-        self.room.asking.retain(|h| h.member != id);
+        self.drop_asking(id);
         self.room.key_asks.remove(id);
         self.drop_unowned_agents();
     }
@@ -6315,7 +6387,7 @@ impl HostRoom {
         self.room.returned.retain(|r| r != member);
         self.room.members.retain(|m| m.id != member);
         self.room.held.retain(|h| h.member != member);
-        self.room.asking.retain(|h| h.member != member);
+        self.drop_asking(member);
         self.room.key_asks.remove(member);
         self.unlist(member);
         // In the removal's own write, so a key change follows it even after a crash.
@@ -7684,9 +7756,11 @@ impl Shut {
 }
 
 /// A request counted against `cook`'s requests from other people on `day`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Spent {
     cook: String,
-    role: RoomRole,
+    /// Its sender's, when that role's own count was raised too.
+    role: Option<RoomRole>,
     day: String,
 }
 
@@ -8048,6 +8122,8 @@ pub(crate) mod tests {
         pub host: RefCell<Option<String>>,
         /// Set: `send` fails with this.
         pub fail: RefCell<Option<String>>,
+        /// Set: what happens as `send` sends.
+        pub sending: RefCell<Option<Box<dyn Fn()>>>,
         /// Each steer: its cook, text and author.
         pub steered: RefCell<Vec<(String, String, Author)>>,
         /// Each cancel: the message and the member who asked.
@@ -8225,6 +8301,9 @@ pub(crate) mod tests {
         ) -> Result<Event, Undelivered> {
             if let Some(e) = self.fail.borrow().clone() {
                 return Err(Undelivered::Unsure(e));
+            }
+            if let Some(f) = &*self.sending.borrow() {
+                f();
             }
             self.contexts.borrow_mut().push(context.map(str::to_string));
             let n = self.sent.borrow().len();
@@ -9803,6 +9882,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_request_that_didnt_go_gives_back_only_the_counts_it_raised() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let changes = std::cell::Cell::new(0);
+        let limit_collaborators = |collaborators| {
+            let limit = crate::request_cap::Limit {
+                per_day: Some(10),
+                collaborators,
+                ..Default::default()
+            };
+            crate::request_cap::set(d.path(), "P", limit, "Dan", changes.get()).unwrap();
+            changes.set(changes.get() + 1);
+        };
+        let full = || {
+            let role = RoomRole::Collaborator;
+            crate::request_cap::full(d.path(), "P", "app", role, "2026-12-20")
+        };
+        // Refused before it is sent, as the audit log can't be written.
+        let refused = |h: &mut HostRoom, n, id| {
+            let (audit, aside) = (d.path().join("audit"), d.path().join("aside"));
+            std::fs::rename(&audit, &aside).unwrap();
+            std::fs::write(&audit, "").unwrap();
+            let error = NOT_LOGGED.into();
+            assert_eq!(ask_app(h, n, id, &sous), [Ack::Refused { error }]);
+            std::fs::remove_file(&audit).unwrap();
+            std::fs::rename(&aside, &audit).unwrap();
+        };
+        limit_collaborators(Some(1));
+        let told = ask_app(&mut h, 1, "c1", &sous);
+        assert!(matches!(told[..], [Ack::Sent { .. }]), "{told:?}");
+        // Counted with everyone's only, while Collaborators have no limit of their own.
+        limit_collaborators(None);
+        refused(&mut h, 2, "c2");
+        limit_collaborators(Some(1));
+        assert!(full(), "their one request of the day still counts");
+        // Counted with Collaborators' too, so their count gets it back.
+        limit_collaborators(Some(2));
+        refused(&mut h, 3, "c3");
+        let told = ask_app(&mut h, 4, "c4", &sous);
+        assert!(matches!(told[..], [Ack::Sent { .. }]), "{told:?}");
+        assert!(full());
+    }
+
+    #[test]
     fn a_held_request_names_the_limit_its_senders_new_role_is_at() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -10710,6 +10834,18 @@ pub(crate) mod tests {
             ]
         );
         assert!(h.is_closed() && h.room.held.is_empty());
+
+        // A canvas still with the window never goes, so it gives back its place in the day.
+        let d = tempfile::tempdir().unwrap();
+        let mut h = canvas_at_the_limit(d.path(), &FakeSous::default(), false);
+        h.shut(&Lost, false).unwrap();
+        assert_eq!(places_left(d.path()), 1);
+        // The same when the relay deleted the room, and for a saved one that isn't running.
+        let d = tempfile::tempdir().unwrap();
+        canvas_at_the_limit(d.path(), &FakeSous::default(), false);
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        h.close().unwrap();
+        assert_eq!(places_left(d.path()), 1);
     }
 
     /// A key-less invite made in `h`, as the host's app makes one: its token.
@@ -14839,6 +14975,263 @@ pub(crate) mod tests {
             h.take_canvas().asks.is_empty(),
             "answered: not offered again"
         );
+    }
+
+    /// Sam's canvas on the way to the Concierge, with the host's window still to answer: approved
+    /// from Hold, or let through at once. It took the last of the day's two places.
+    fn canvas_at_the_limit(dir: &Path, sous: &FakeSous, hold: bool) -> HostRoom {
+        let mut h = with_board(dir, sous);
+        limit_of(dir, 2, 0);
+        assert!(!is_full(&take_one(dir, "2026-12-20")));
+        h.room.auto_approve = !hold;
+        h.on_frame(ask(&h, 1, "a1", "b-1"), sous, &sam());
+        if hold {
+            h.approve("m1", "a1", sous).1.unwrap();
+        }
+        assert_eq!(h.take_canvas().asks.len(), 1);
+        assert_eq!(places_left(dir), 0);
+        h
+    }
+
+    /// One more request from a Collaborator, as Sam is, to the Concierge on `day`.
+    fn take_one(dir: &Path, day: &str) -> crate::request_cap::Take {
+        crate::request_cap::take(dir, "P", "sous", RoomRole::Collaborator, day).unwrap()
+    }
+
+    fn is_full(take: &crate::request_cap::Take) -> bool {
+        matches!(take, crate::request_cap::Take::Full { .. })
+    }
+
+    /// How many of the Concierge's places for the day are left, by taking them.
+    fn places_left(dir: &Path) -> usize {
+        let day = "2026-12-20";
+        (0..9).take_while(|_| !is_full(&take_one(dir, day))).count()
+    }
+
+    #[test]
+    fn a_canvas_send_that_never_went_gives_back_its_place_in_the_day() {
+        type Stop = fn(&mut HostRoom, &FakeSous);
+        let cases: [(&str, Stop); 3] = [
+            ("no snapshot", |_, _| {}),
+            ("a Viewer now", |h, _| {
+                h.room.members[0].role = RoomRole::Viewer
+            }),
+            ("moved", |_, sous| sous.moved.set(true)),
+        ];
+        for (name, stop) in cases {
+            for (hold, restart) in [(false, false), (true, false), (false, true), (true, true)] {
+                let d = tempfile::tempdir().unwrap();
+                let sous = FakeSous::default();
+                let mut h = canvas_at_the_limit(d.path(), &sous, hold);
+                if restart {
+                    h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+                }
+                stop(&mut h, &sous);
+                let answer = match name {
+                    "no snapshot" => Err("nothing on it".into()),
+                    _ => Ok(("sends/S-1".into(), false)),
+                };
+                let (out, _) = h.canvas_answered("m1", "a1", answer, &sous);
+                assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { .. }]));
+                assert!(sous.sent.borrow().is_empty());
+                assert_eq!(
+                    places_left(d.path()),
+                    1,
+                    "{name}, hold {hold}, restart {restart}: nothing went, so its place is back"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_canvas_send_that_went_or_may_have_stays_counted() {
+        for fail in [None, Some("kitchen is down".to_string())] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = canvas_at_the_limit(d.path(), &sous, false);
+            *sous.fail.borrow_mut() = fail.clone();
+            let (out, _) = h.canvas_answered("m1", "a1", Ok(("s".into(), false)), &sous);
+            match &acks(&h, &out)[..] {
+                [Ack::Sent { .. }] => assert!(fail.is_none()),
+                [Ack::Failed { .. }] => assert!(fail.is_some()),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(places_left(d.path()), 0, "{fail:?}");
+        }
+    }
+
+    #[test]
+    fn a_canvas_send_gives_back_only_what_it_took_itself() {
+        // Counted one day and answered the next, when someone else has taken a place.
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = canvas_at_the_limit(d.path(), &sous, false);
+        let next = "2026-12-21";
+        *sous.day.borrow_mut() = Some(next.into());
+        for _ in 0..2 {
+            take_one(d.path(), next);
+        }
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert!(crate::request_cap::full(
+            d.path(),
+            "P",
+            "sous",
+            RoomRole::Collaborator,
+            next
+        ));
+
+        // Sent with no limit set, so never counted, and answered once there is one.
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        h.on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam());
+        limit_of(d.path(), 1, 0);
+        take_one(d.path(), "2026-12-20");
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert_eq!(places_left(d.path()), 0);
+    }
+
+    #[test]
+    fn a_canvas_send_gives_its_place_back_to_the_role_it_was_counted_for() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        let limit = crate::request_cap::Limit {
+            collaborators: Some(1),
+            ..Default::default()
+        };
+        crate::request_cap::set(d.path(), "P", limit, "Dan", 0).unwrap();
+        h.on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam());
+        assert_eq!(h.take_canvas().asks.len(), 1);
+        assert_eq!(places_left(d.path()), 0);
+        // Counted as a Collaborator's, and its sender is a Lead by the time it fails.
+        h.room.members[0].role = RoomRole::Lead;
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert_eq!(places_left(d.path()), 1);
+    }
+
+    #[test]
+    fn a_canvas_send_isnt_given_back_to_a_role_limit_set_since() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        limit_of(d.path(), 9, 0);
+        h.on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam());
+        assert_eq!(h.take_canvas().asks.len(), 1);
+        // While it waits, Collaborators get a limit of their own, and someone else takes it.
+        let limit = crate::request_cap::Limit {
+            per_day: Some(9),
+            collaborators: Some(1),
+            ..Default::default()
+        };
+        crate::request_cap::set(d.path(), "P", limit, "Dan", 1).unwrap();
+        assert_eq!(places_left(d.path()), 1);
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert_eq!(places_left(d.path()), 0);
+    }
+
+    #[test]
+    fn a_canvas_send_that_went_as_yoke_quit_stays_counted_when_its_second_try_fails() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = canvas_at_the_limit(d.path(), &sous, false);
+        // What is on disk as it goes is what a quit right then leaves.
+        let (file, quit) = (path(d.path(), "P"), d.path().join("quit"));
+        let copy = (file.clone(), quit.clone());
+        *sous.sending.borrow_mut() = Some(Box::new(move || {
+            std::fs::copy(&copy.0, &copy.1).unwrap();
+        }));
+        h.canvas_answered("m1", "a1", Ok(("s".into(), false)), &sous)
+            .1
+            .unwrap();
+        std::fs::rename(&quit, &file).unwrap();
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert_eq!(h.take_canvas().asks.len(), 1, "offered again");
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert_eq!(places_left(d.path()), 0);
+    }
+
+    #[test]
+    fn a_canvas_send_answered_while_its_room_moves_gives_back_its_place_once() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = canvas_at_the_limit(d.path(), &sous, false);
+        // Another, which the window hasn't answered, moves with the room.
+        h.room.asking.push(Held {
+            id: "a2".into(),
+            ..h.room.asking[0].clone()
+        });
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert_eq!(places_left(d.path()), 1);
+        let moved = h.retire_into("https://new.example", "r2", "org_1", "host", 0);
+        let h = HostRoom::new(d.path(), moved).unwrap();
+        let waiting: Vec<_> = h.room.asking.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(waiting, ["a2"]);
+        assert!(h.room.asking[0].spent.is_some());
+    }
+
+    #[test]
+    fn a_canvas_send_dropped_with_its_sender_gives_back_its_place_in_the_day() {
+        type Drop = fn(&mut HostRoom);
+        let ways: [(&str, Drop); 2] = [
+            ("removed", |h| h.revoke("m1", &sam()).unwrap()),
+            ("left", |h| {
+                h.drop_member("m1");
+                h.persist();
+            }),
+        ];
+        for (name, drop) in ways {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = canvas_at_the_limit(d.path(), &sous, false);
+            // Someone else's, still with the window, stays there.
+            h.room.asking.push(Held {
+                member: "m2".into(),
+                ..h.room.asking[0].clone()
+            });
+            drop(&mut h);
+            let left: Vec<_> = h.room.asking.iter().map(|a| a.member.as_str()).collect();
+            assert_eq!(left, ["m2"], "{name}");
+            // Sam's place alone.
+            assert_eq!(places_left(d.path()), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_canvas_send_gives_back_its_place_only_once_the_room_is_saved_without_it() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = canvas_at_the_limit(d.path(), &sous, false);
+        // A folder where the room's file goes: it can't be saved.
+        let (file, aside) = (path(d.path(), "P"), d.path().join("aside"));
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        h.canvas_answered("m1", "a1", Err("no".into()), &sous)
+            .1
+            .unwrap_err();
+        assert!(crate::request_cap::full(
+            d.path(),
+            "P",
+            "sous",
+            RoomRole::Collaborator,
+            "2026-12-20"
+        ));
+        std::fs::remove_dir(&file).unwrap();
+        h.persist();
+        h.persist();
+        assert_eq!(places_left(d.path()), 1);
     }
 
     #[test]
