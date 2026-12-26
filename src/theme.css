@@ -27,6 +27,14 @@
   --epic-edge: #c1d4ea;
   --epic-edge-strong: #94b3d6;
   --risk: #7c3aed;
+  /* A person's own colour, around their face (ringLogic.ts). */
+  --ring-violet: #7c3aed;
+  --ring-sky: #0284c7;
+  --ring-fuchsia: #c026d3;
+  --ring-brown: #92400e;
+  --ring-slate: #475569;
+  --ring-pink: #be185d;
+  --ring-indigo: #4338ca;
   --toast: #15140f;
   --toast-ink: #ffffff;
   /* The same in both themes. Paper a drawing, a web page or a QR code sits on, and the ink on it
@@ -82,6 +90,13 @@
   --epic-edge: #34506f;
   --epic-edge-strong: #5479a3;
   --risk: #a78bfa;
+  --ring-violet: #a78bfa;
+  --ring-sky: #38bdf8;
+  --ring-fuchsia: #e879f9;
+  --ring-brown: #c69472;
+  --ring-slate: #94a3b8;
+  --ring-pink: #f472b6;
+  --ring-indigo: #818cf8;
   --toast: #37342f;
   --toast-ink: #efece4;
 }

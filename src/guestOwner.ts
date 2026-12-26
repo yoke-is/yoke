@@ -12,6 +12,7 @@ import type { UiError } from "./logic";
 import { initials } from "./memberAvatarsLogic";
 import { askMembers } from "./ownerRoster";
 import { memberAvatar, photoAt } from "./photos";
+import { ringFor } from "./ringLogic";
 import { joinedIn } from "./role";
 import { ROLES, type Member, type RoomRole } from "./room";
 import { ASKED_AGAIN, LINK_LASTS, ROLE_CARDS, joinedText, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, type LinkView } from "./shareLogic";
@@ -126,14 +127,14 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
     "div",
     { class: "room" },
     controls,
-    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photo(host.photo), null), ` ${host.name} · Owner · runs this project`) : null,
+    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photo(host.photo), null, ringFor({ id: joinedIn(at.room)?.host_id, name: host.name })), ` ${host.name} · Owner · runs this project`) : null,
     ...(people ?? [])
       .filter((m) => m.id !== me)
       .map((m) => {
         const row = h(
           "div",
           {},
-          memberAvatar(initials(m.name), m.name, photo(m.photo), null),
+          memberAvatar(initials(m.name), m.name, photo(m.photo), null, ringFor(m)),
           ` ${m.name} · ${label(m.role)}${m.admitted ? "" : m.asked_again ? ` · ${ASKED_AGAIN.toLowerCase()}` : " · waiting"}`,
         );
         if (readOnly) return row;

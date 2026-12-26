@@ -15,6 +15,7 @@ import type { ChatEvent } from "./thread";
 import { awaitsSignIn, signInAgain, signedIn, signedInPerson } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
+import { ringFor } from "./ringLogic";
 import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, alreadyMade, inviteMade, inviteRows, inviteState, inviteTitle, joinedNote, lastsChangeable, lastsFrom, lastsValue, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { placeArrivals } from "./components/channelsPanel";
@@ -305,7 +306,7 @@ function requestRows(p: Project, r: RoomView): HTMLElement[] {
     h(
       "div",
       { class: "share-person request" },
-      memberAvatar(initials(x.name), x.name, photoAt(x.photo), null),
+      memberAvatar(initials(x.name), x.name, photoAt(x.photo), null, ringFor({ id: x.member, name: x.name })),
       h("span", { class: "share-person-name" }, x.name, h("span", { class: "share-person-email" }, x.email)),
       h("span", { class: "share-person-role" }, requestFrom(x)),
       x.returning ? h("span", { class: "share-person-role", title: "You removed them before" }, "Removed before") : null,
@@ -1034,7 +1035,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
             h(
               "div",
               { class: "share-person" },
-              memberAvatar(initials(m.name), m.name, photoAt(m.photo), null),
+              memberAvatar(initials(m.name), m.name, photoAt(m.photo), null, ringFor(m)),
               h("span", { class: "share-person-name" }, m.name),
               h("span", { class: "share-person-role" }, roleLabel(m.role)),
               !m.admitted && m.asked_again ? h("span", { class: "share-person-role", title: ASKED_AGAIN_CHECK }, ASKED_AGAIN) : null,
@@ -1046,7 +1047,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
             h(
               "div",
               { class: "share-person left" },
-              memberAvatar(initials(x.name), x.name, photoAt(x.photo), null),
+              memberAvatar(initials(x.name), x.name, photoAt(x.photo), null, ringFor(x)),
               h("span", { class: "share-person-name" }, x.name),
               h("span", { class: "share-person-role" }, `Left ${x.domain}`),
             ),
@@ -1151,7 +1152,7 @@ export function waitingCards(p: Project): HTMLElement[] {
     h(
       "section",
       { class: "agent-prompt", "aria-label": `${x.name} asked to join` },
-      h("h3", {}, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null), `${x.name} asked to join`),
+      h("h3", {}, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null, ringFor({ id: x.member, name: x.name })), `${x.name} asked to join`),
       h("p", { class: "question" }, `${x.email}. ${requestFrom(x)}. Admit sends them a Viewer invite. ${x.returning ? "You removed them before, so once they use it they wait for your Admit again." : "They're let in when they use it."}`),
       h(
         "div",
@@ -1165,7 +1166,7 @@ export function waitingCards(p: Project): HTMLElement[] {
     h(
       "section",
       { class: "agent-prompt", "aria-label": waitingTitle(m) },
-      h("h3", {}, memberAvatar(initials(m.name), m.name, photoAt(m.photo), null), waitingTitle(m)),
+      h("h3", {}, memberAvatar(initials(m.name), m.name, photoAt(m.photo), null, ringFor(m)), waitingTitle(m)),
       // A Viewer can't send, so there are no messages to wait.
       h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : " Their messages wait until you admit them, then for your Approve."}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
       h(
@@ -1279,8 +1280,9 @@ export function isShared(id: string): boolean {
 
 /** A member's circle as a button that opens their panel; its face moves in from `memberAvatar`, photo and all. */
 function avatarButton(m: Member, pick: AvatarPick): HTMLElement {
-  const face = memberAvatar(initials(m.name), m.name, photoAt(m.photo), null);
-  const b = button([...face.childNodes], () => pick.open(m), "member-avatar member-avatar-open");
+  const face = memberAvatar(initials(m.name), m.name, photoAt(m.photo), null, ringFor(m));
+  const b = button([...face.childNodes], () => pick.open(m), `${face.className} member-avatar-open`);
+  b.style.cssText = face.style.cssText;
   b.setAttribute("title", `About ${m.name}`);
   b.setAttribute("aria-label", m.name);
   b.setAttribute("aria-pressed", String(pick.pressed(m)));
@@ -1311,7 +1313,7 @@ export function memberAvatars(p: Project, pick?: AvatarPick): HTMLElement | null
   return h(
     "span",
     { class: "member-avatars", role: "group", "aria-label": "People in this project", title: [...shown.map((m) => m.name), ...more].join(", ") },
-    ...shown.map((m) => (pick ? avatarButton(m, pick) : memberAvatar(initials(m.name), m.name, photoAt(m.photo)))),
+    ...shown.map((m) => (pick ? avatarButton(m, pick) : memberAvatar(initials(m.name), m.name, photoAt(m.photo), m.name, ringFor(m)))),
     more.length ? memberAvatar(`+${more.length}`, more.join(", "), null, `${more.length} more: ${more.join(", ")}`) : null,
   );
 }

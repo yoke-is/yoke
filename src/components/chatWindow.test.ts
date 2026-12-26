@@ -57,6 +57,18 @@ beforeEach(() => {
   document.body.replaceChildren();
 });
 
+it("gives a person's message their colour, and Yoke's own notice none", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, dropScrollers } = await import("./chatView");
+  dropScrollers(new Set());
+  const from = (id: string, author: object) => ({ type: "sent", id, at: 1, to: "w", label: "AD", text: "Hello", author });
+  chat.threads.set("w", [from("kim", { id: "m2", name: "Kim", role: "guest" }), from("told", { name: "Yoke", role: "notice" })] as never);
+  const view = chatView(p as never);
+  const ring = (id: string) => view.querySelector<HTMLElement>(`[data-msg="${id}"] > .who .member-avatar`)!.style.getPropertyValue("--ring");
+  expect(ring("kim")).toMatch(/^var\(--ring-/);
+  expect(ring("told")).toBe("");
+});
+
 it("draws a bounded window of a long thread, so a redraw costs the same at 1,000 turns as at 30", async () => {
   const { chat } = await import("../chat");
   const { chatView, dropScrollers } = await import("./chatView");
@@ -723,13 +735,13 @@ describe("while the reader scrolls", () => {
   it("waits to draw what arrives, and leaves the rail's marks as they are until then", async () => {
     const { box, landed } = await shown(5);
     const marks = () => box.parentElement!.querySelector<HTMLElement>(".rail-line i")!.title;
-    expect(marks()).toBe("5 prompts");
+    expect(marks()).toBe("5 messages");
     box.dispatchEvent(new Event("wheel"));
     expect(await landed()).toBe(false);
-    expect(marks()).toBe("5 prompts");
+    expect(marks()).toBe("5 messages");
     now += 300;
     expect(await landed()).toBe(true);
-    expect(marks()).toBe("7 prompts");
+    expect(marks()).toBe("7 messages");
   });
 
   it("draws Show earlier at once, pressed right after a wheel step or with Space", async () => {

@@ -44,6 +44,8 @@ import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "..
 import { initials } from "../memberAvatarsLogic";
 import { photoKey, rosterKey } from "../ownerRoster";
 import { memberAvatar, photoAt } from "../photos";
+import { ownRing } from "../ownRing";
+import { AGENT_COLOUR, ringFor } from "../ringLogic";
 import { ownPhoto } from "../profile";
 import { signedInPerson } from "../signin";
 import { composer, replyTo, writeDecisionChange } from "./composer";
@@ -290,7 +292,7 @@ showMessagesWith((project, key) => showInChat(project, key));
  *  takes no room. In a project this Mac runs, it opens their side panel, as their name on a message does, and
  *  pressed again closes it; one with no panel to open (`mentionAuthor`) doesn't press. */
 function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
-  const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
+  const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null, m.person.ring);
   const name = written.replace(/^@/, "");
   const words = h("span", { class: "person-name" }, ...(name !== written ? [h("span", { class: "mention-at" }, "@")] : []), name);
   const who = mentionAuthor(m.person, isGuestIn(p.id));
@@ -848,7 +850,7 @@ function participantFace(p: Project, who: ThreadSummary["who"][number]): HTMLEle
     const self = who.person.role === viewer.role && (viewer.role === "host" || who.person.id === viewer.id) ? signedInPerson() : null;
     const face = factsIn(p, who.person);
     const name = self?.name || face.name;
-    const el = memberAvatar(initials(name), name, self ? ownPhoto() : photoAt(face.photo), null);
+    const el = memberAvatar(initials(name), name, self ? ownPhoto() : photoAt(face.photo), null, self ? ownRing() : ringFor(face));
     el.title = name;
     return el;
   }
@@ -1071,6 +1073,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     joinedIn(p.id)?.host,
+    joinedIn(p.id)?.host_id,
     // The other people's names and photos, on their messages to the host or an invited Owner;
     // each photo loads after those are first drawn.
     isGuestIn(p.id) ? rosterKey(p.id) : photoKey(roomMembers(p) ?? []),
@@ -1665,6 +1668,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     };
     // Each other person's message carries their photo, or their initials.
     const face = mine ? null : factsIn(p, t.author);
+    // Yoke's own notices are no one's.
+    const colour = mine ? ownRing() : t.author.role === "notice" ? undefined : ringFor(face!);
     const copySent = () => withImages(p.id, withoutImessageMark(t.text));
     const sentText = () => sentWithFiles(withoutImessageMark(t.text));
     // The message as the thread has it now: a kept row outlives the turns it was drawn from.
@@ -1683,7 +1688,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sent = h(
       "div",
       { class: `msg spoken ${mine ? "me" : "them"}`, "data-msg": t.id, ...only },
-      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
+      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null, colour)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -1699,7 +1704,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       ),
       reactionRow(p, t.id),
     );
-    after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) }));
+    after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author), colour }));
     const recipients = group.map((member) => member.label).join(", ");
     f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: recipients, text: t.text }));
   }
@@ -1756,6 +1761,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     out.push(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
     const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     if (settledBy !== undefined) out.push(settledNote(p, settledBy));
+    // One shown in its message's thread has no place on the channel's rail. A person may have written
+    // a Plow chat's answer, so it isn't in the agents' green.
+    if (r.isFinal) after.push((prompts) => void (inThread.has(msg) || prompts.push({ el: msg, text: display, at: r.at, who, colour: t.bot && !help ? undefined : AGENT_COLOUR, answer: true })));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => (msg.isConnected ? msg : inThreadPanel(replyKey) ?? msg).querySelector(":scope > .reply-body"), readAloudVoice));
     return out;
   };

@@ -3,6 +3,7 @@
 import { h, type Child } from "../dom";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar } from "../photos";
+import { ownRing } from "../ownRing";
 import { ownPhoto } from "../profile";
 import { signedInPerson } from "../signin";
 import type { Author } from "../thread";
@@ -22,14 +23,14 @@ const ownName = (author: Author): string => signedInPerson()?.name.trim() || aut
 export function ownSpeaker(author: Author): Child[] {
   const name = ownName(author);
   return [
-    asFace(memberAvatar(initials(name || "You"), name || "You", ownPhoto(), null)),
+    asFace(memberAvatar(initials(name || "You"), name || "You", ownPhoto(), null, ownRing())),
     h("b", {}, name || "You"),
     name ? h("span", { class: "who-you" }, "you") : null,
   ];
 }
 
 /** What `ownSpeaker` draws from, for a message kept between redraws: the photo loads after the first. */
-export const ownSpeakerKey = (author: Author) => [ownName(author), ownPhoto()];
+export const ownSpeakerKey = (author: Author) => [ownName(author), ownPhoto(), ownRing()];
 
 /** An agent's mark: what runs it, or a dot when that isn't known (it has left, or Yoke has no mark for it). */
 export function agentFace(kind: Kind | null | undefined): HTMLElement {

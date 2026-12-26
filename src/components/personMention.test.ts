@@ -305,6 +305,28 @@ describe("@-mentioning the project's people", () => {
     expect([...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"))).toEqual(["Ana Lee", "Mark Smith", "Sam You"]);
   });
 
+  it("gives a guest's other people the colour of their account, where the host's app says which that is", async () => {
+    app.state.role = "guest";
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, host_id: "u1", access: "collaborator", admitted: true }];
+    const answer = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => (cmd === "room_accountable"
+      ? { host: "Ana Lee", people: ["Ana Lee", "Mark Smith", "Mary", "Bo", "Wren"], choices: ["Ana Lee", { id: "m1", name: "Mark Smith" }, { id: "m2", name: "Bo" }, { id: "m3", name: "Bo" }, "Wren"] }
+      : answer(cmd, a)));
+    try {
+      const { peopleMentions } = await import("../people");
+      const { ringFor } = await import("../ringLogic");
+      peopleMentions(p as never, []);
+      await settle();
+      const rings = new Map(peopleMentions(p as never, []).map((m) => [m.label, m.person.ring]));
+      expect(rings.get("Mark Smith")).toBe(ringFor({ id: "m1", name: "" }));
+      expect(rings.get("Ana Lee")).toBe(ringFor({ id: "u1", name: "" }));
+      // A name two people have, and names without an account, can't say whose colour it is.
+      expect(["Mary", "Bo", "Wren"].map((n) => rings.get(n))).toEqual([undefined, undefined, undefined]);
+    } finally {
+      call.mockImplementation(answer);
+    }
+  });
+
   const offered = () => [...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"));
 
   it("offers everyone the room's view names in the browser, where the host's own name may not have come yet", async () => {
