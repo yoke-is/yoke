@@ -167,13 +167,13 @@ impl LogLinks {
             .collect())
     }
 
-    /// Upload exactly the text the last copy produced, as the person `sign_in` gives a token for,
-    /// and keep the link and its delete token. With no sign-in, or one yoke.is refuses, the error
+    /// Upload exactly the text the last copy produced, as the person `sign_in` gives the site's
+    /// token for, and keep the link and its delete token. With no sign-in, or one yoke.is refuses, the error
     /// is `auth::SIGNED_OUT`, which the window answers with the Sign in step. Renewing the sign-in
     /// can take seconds, so `may_send` is asked after it: a Stop pressed meanwhile sends nothing.
     pub fn make(
         &self,
-        sign_in: impl FnOnce() -> Result<String, AuthError>,
+        sign_in: impl FnOnce(&str) -> Result<String, AuthError>,
         may_send: impl Fn() -> bool,
     ) -> Result<LinkView, String> {
         let text = self
@@ -184,9 +184,10 @@ impl LogLinks {
             .clone()
             .ok_or_else(|| NOTHING_COPIED.to_string())?;
         self.load().map_err(|_| UNREADABLE.to_string())?;
-        let token = sign_in().map_err(|e| match e {
+        let token = sign_in(&self.site).map_err(|e| match e {
             AuthError::SignedOut => SIGNED_OUT.to_string(),
             AuthError::NotConfigured(_) => NO_SIGN_IN.to_string(),
+            AuthError::NotCovered(_) => e.to_string(),
             _ => UNCHECKED.to_string(),
         })?;
         if !may_send() {
@@ -288,22 +289,21 @@ mod tests {
     use std::io::{BufRead, BufReader, Read};
     use std::net::TcpListener;
 
-    fn ann() -> Result<String, AuthError> {
+    fn ann(_: &str) -> Result<String, AuthError> {
         Ok("ann-token".into())
     }
 
     /// A stand-in for yoke.is: answers each request in turn with the next (status, body), and
     /// hands back what it was sent.
     fn site(answers: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        site_at("http://127.0.0.1:0", answers)
+        site_at(TcpListener::bind("127.0.0.1:0").unwrap(), answers)
     }
 
-    /// As `site`, at `base` (a port picked earlier, so answers can name the site's own links).
+    /// As `site`, on `listener` (bound earlier, so answers can name the site's own links).
     fn site_at(
-        base: &str,
+        listener: TcpListener,
         answers: Vec<(u16, String)>,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind(base.trim_start_matches("http://")).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         // one-shot: the test's stand-in site, ended once it answered its requests
         let handle = std::thread::spawn(move || {
@@ -365,8 +365,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
-        let (base, server) = site_at(&base, vec![(200, made(&base)), (200, "Deleted.\n".into())]);
+        let (base, server) = site_at(
+            listener,
+            vec![(200, made(&base)), (200, "Deleted.\n".into())],
+        );
         let links = LogLinks::at(d.path().to_path_buf(), &base);
         let copy = "Yoke 1\nmac\n\nyoke: project-1 said \"[quoted]\"";
         links.copy(|| Ok(copy.into())).unwrap();
@@ -438,9 +440,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
         let (base, server) = site_at(
-            &base,
+            listener,
             vec![
                 (200, made(&base)),
                 (404, "No logs here.\n".into()),
@@ -464,9 +465,8 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
-            drop(listener);
             let (base, server) = site_at(
-                &base,
+                listener,
                 vec![(200, made(&base)), (answer, "An answer.\n".into())],
             );
             let links = LogLinks::at(d.path().to_path_buf(), &base);
@@ -522,7 +522,7 @@ mod tests {
         let links = LogLinks::at(d.path().to_path_buf(), "http://127.0.0.1:9");
         // With nothing copied, the sign-in isn't even asked for.
         assert_eq!(
-            links.make(|| panic!("asked"), || true).unwrap_err(),
+            links.make(|_| panic!("asked"), || true).unwrap_err(),
             NOTHING_COPIED
         );
         links.copy(|| Ok("Yoke 1".into())).unwrap();
@@ -531,13 +531,20 @@ mod tests {
             (AuthError::NotConfigured("no client id".into()), NO_SIGN_IN),
             (AuthError::Failed("offline".into()), UNCHECKED),
         ] {
-            assert_eq!(links.make(|| Err(why), || true).unwrap_err(), says);
+            assert_eq!(links.make(|_| Err(why), || true).unwrap_err(), says);
         }
+        // The token asked for is the site's own, and a sign-in that isn't for it says so.
+        let refused = links.make(|site| Err(AuthError::NotCovered(site.into())), || true);
+        let said = refused.unwrap_err();
+        assert!(
+            said.starts_with("This Mac's sign-in isn't for http://127.0.0.1:9, "),
+            "{said}"
+        );
         // A Stop pressed while the sign-in is renewed.
         let running = std::cell::Cell::new(true);
-        let renewed = || {
+        let renewed = |site: &str| {
             running.set(false);
-            ann()
+            ann(site)
         };
         assert_eq!(links.make(renewed, || running.get()).unwrap_err(), STOPPED);
     }

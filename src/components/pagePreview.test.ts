@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { pagePreview } from "./pagePreview";
+import { keepingFocus } from "../dom";
 import { stopped } from "../stopSignal";
 import type { PageMedia } from "../pageMediaLogic";
 const page: PageMedia={kind:"page",id:"landing",src:"https://example.test/work",alt:"Landing page",snapshot:"data:image/png;base64,YQ=="};
@@ -59,7 +60,7 @@ it("loads only after requesting a scoped wrapper, then returns to its still",asy
 it("never connects guests to a host-only server",async()=>{
  const io={...access(),guest:true};const root=pagePreview({...page,src:"http://localhost:3000/"},io);document.body.append(root);
  action(root,"Load live page").click();action(root,"Reload").click();action(root,"Open externally").click();await flush();
- expect(root.textContent).toContain("Host only");expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();expect(io.open).not.toHaveBeenCalled();expect(io.frame).not.toHaveBeenCalled();
+ expect(root.textContent).toContain("Owner only");expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();expect(io.open).not.toHaveBeenCalled();expect(io.frame).not.toHaveBeenCalled();
 });
 it("removes frames on Stop and requires another explicit load after Resume",async()=>{
  let running=true;const root=pagePreview(page,{...access(),running:()=>running});document.body.append(root);
@@ -118,4 +119,20 @@ it("keeps a live browsing context through message redraws",async()=>{
  expect(action(app,"Load live page").hidden).toBe(true);
  await vi.waitFor(()=>expect(action(app,"Load live page").hidden).toBe(true));
  expect(document.querySelector(".page-live-layer iframe")).toBe(frame);expect(io.frame).toHaveBeenCalledTimes(1);
+});
+
+it("gives focus back to the same button of the same card once redrawn, also when the page was just published",()=>{
+ const local={...page,src:"http://localhost:3000/",source:{task:"t",message:"m1#2"}};
+ const io={...access(),deploy:vi.fn(async()=>{}),show:vi.fn(),scope:"second"};
+ const other={...io,scope:"first"};
+ document.body.append(pagePreview(local,other),pagePreview(local,io));
+ const buttons=()=>[...document.querySelectorAll<HTMLButtonElement>(".page-preview:last-child button")];
+ expect(buttons()).toHaveLength(7);
+ const published=[{...local,src:"https://published.example.test/",publishedFrom:local.src}];
+ for(const publications of [[],published])for(let i=0;i<buttons().length;i++){
+   const was=buttons()[i];was.focus();
+   keepingFocus(()=>document.body.replaceChildren(pagePreview(local,other),pagePreview(local,{...io,publications})));
+   expect(was.isConnected).toBe(false);
+   expect(document.activeElement).toBe(buttons()[i]);
+ }
 });

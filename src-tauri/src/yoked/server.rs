@@ -38,6 +38,7 @@ const OTHERS: &[&str] = &[
     "node.status",
     "node.replace",
     "agent.list",
+    "agent.answer",
     "node.follow",
 ];
 /// What a stopped node still takes.
@@ -51,6 +52,7 @@ const WHILE_STOPPED: &[&str] = &[
     "node.replace",
     "agent.stop",
     "agent.list",
+    "agent.answer",
     "node.unpaired",
     "node.follow",
 ];
@@ -543,6 +545,10 @@ impl Server {
                 reply(Message::ok(id, json!({"replacing": idle})))
             }
             "agent.list" => reply(Message::ok(id, json!({"agents": self.agents.list()}))),
+            "agent.answer" => {
+                let agent = params.get("agent").and_then(Value::as_str).unwrap_or("");
+                reply(Message::ok(id, self.answer_of(agent)?))
+            }
             "node.follow" => {
                 let projects: Option<Vec<String>> = params
                     .get("projects")
@@ -599,7 +605,11 @@ impl Server {
                         params.clone(),
                     ))
                     .map_err(|_| "agent.start sends name, project, folder and prompt".to_string())
-                    .and_then(|s| s.check());
+                    .and_then(|s| {
+                        s.check()?;
+                        // Not in `check`, which an agent already running under it wakes through.
+                        crate::preamble::refuse_help(&s.name).map_err(|e| e.to_string())
+                    });
                     if let Err(e) = start {
                         return reply(Message::error(id, &e));
                     }
@@ -712,6 +722,25 @@ impl Server {
             return no(&why);
         }
         Ok(a.id.clone())
+    }
+
+    /// What the run `agent` (the id of the request that started or woke it) answered: `working`
+    /// until it ended, then `done` with its turn's outcome and words, or `ended` when it has none.
+    fn answer_of(&self, agent: &str) -> io::Result<Value> {
+        let starting =
+            self.starting.contains_key(agent) || self.waking.values().any(|by| by == agent);
+        if starting || self.agents.may_still_run(agent) {
+            return Ok(json!({"state": "working"}));
+        }
+        let log = self.log.since(0)?;
+        let said = |kind: &str| {
+            (log.iter().rev().map(|(_, e)| e)).find(|e| e["kind"] == kind && e["agent"] == agent)
+        };
+        Ok(match (said("agent.turn"), said("agent.broken")) {
+            (Some(t), _) => json!({"state": "done", "outcome": t["outcome"], "text": t["text"]}),
+            (None, Some(b)) => json!({"state": "ended", "text": b["text"]}),
+            (None, None) => json!({"state": "ended"}),
+        })
     }
 
     /// Record how a request ended; its response, which also goes to each connection waiting
