@@ -59,7 +59,8 @@ pub struct Shared {
     pub path: String,
     /// How long a stopped agent's processes get to exit before they are killed.
     pub grace: Duration,
-    /// The person's Touch ID or password confirm, asked before pairing and raising an agent.
+    /// The person's Touch ID or password confirm, asked before pairing, raising an agent, and
+    /// starting or waking one above the level they confirmed.
     pub confirm: Arc<dyn confirm::Confirm>,
     /// Makes and keeps a new node key in place of the old: [`key::NodeKey::replace`].
     pub new_key: fn() -> Result<key::NodeKey, key::KeyError>,
@@ -168,13 +169,7 @@ pub fn run(
     params: &Map<String, Value>,
 ) -> (State, String) {
     match method {
-        "agent.start" => match serde_json::from_value(Value::Object(params.clone())) {
-            Ok(start) => start_agent(shared, id, start, None),
-            Err(_) => (
-                State::Failed,
-                "agent.start sends name, project, folder and prompt".into(),
-            ),
-        },
+        "agent.start" => start_agent(shared, id, params, None),
         "agent.message" => wake_agent(shared, id, params),
         "node.pair" | "node.paired" | "node.unpaired" => {
             match node_pairing(shared, method, params) {
@@ -411,6 +406,10 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
     s.agents
         .set_autonomy(id, to)
         .map_err(|e| format!("couldn't save the agent: {e}"))?;
+    if Some(to) < now {
+        let scope = confirm::Scope::new(&a.project, &a.folder, a.role);
+        s.confirmed.lower(&scope, to);
+    }
     let from = now.map(Autonomy::name);
     let _ = s.record(
         json!({"kind": "agent.autonomy", "agent": id, "name": a.name,
@@ -464,6 +463,10 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     let found = {
         let mut s = shared.lock();
         let found = s.agents.get(id).cloned();
+        // Its start isn't saved yet: it starts nothing, whatever the person then answers.
+        if found.is_none() && s.cancel_start(id) {
+            return (State::Done, "cancelled".into());
+        }
         // Not spawned yet: its start sees it stopped once it has spawned it, and ends it then.
         if found.as_ref().is_some_and(|a| a.life == Life::Starting) {
             if let Err(e) = s.agents.set(id, Life::Stopped, None, None) {
@@ -572,26 +575,114 @@ fn stopped_text(text: String, stopped: usize, left: &[&str]) -> (bool, String) {
 }
 
 /// Why a start fails whose agent was stopped while it started.
-const CANCELLED: &str = "It was stopped while it was starting.";
+pub(crate) const CANCELLED: &str = "It was stopped while it was starting.";
 /// Why a start fails when everything was stopped after it was asked for, resumed since or not.
-const ALL_STOPPED: &str =
+pub(crate) const ALL_STOPPED: &str =
     "Everything was stopped while this agent was starting, so it isn't running.";
 
+/// Why a Concierge's start fails above the level its person confirmed for it.
+const ABOVE_CONCIERGE: &str =
+    "A Concierge can't start an agent above the autonomy level its person confirmed for it.";
+
+/// Whether start `id` may go on: it wasn't stopped since it was asked for, even if everything was
+/// resumed.
+fn not_stopped(s: &Server, id: &str) -> Result<(), String> {
+    if s.start_stopped(id) {
+        Err(ALL_STOPPED.into())
+    } else if s.start_cancelled(id) {
+        Err(CANCELLED.into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Save the agent `start` asks for as starting, as request `id`, once its level is allowed: where
+/// its output goes, and its tag. One a person starts above the level they have confirmed asks
+/// them, with the node unlocked while they answer; no yes saves nothing, nor does a Stop meanwhile,
+/// which takes the prompt away. One the Concierge `by` starts never asks, and may not be above that
+/// Concierge's own level now. With `from`, an agent that ended, it is that agent woken by a message,
+/// which asks as a start does.
+fn begin_start(
+    shared: &Shared,
+    id: &str,
+    start: &Start,
+    place: &agents::Place,
+    by: Option<&str>,
+    from: Option<&Agent>,
+) -> Result<(std::path::PathBuf, String), String> {
+    let level = start.autonomy.ok_or("An agent starts with a level.")?;
+    let scope = confirm::Scope::new(&start.project, &start.folder, start.role);
+    let ask = {
+        let s = shared.lock();
+        // Stopped while the runtime was checked: nobody is asked.
+        not_stopped(&s, id)?;
+        by.is_none() && !s.confirmed.cover(&scope, level)
+    };
+    if ask {
+        let reason = confirm::start_reason(start, level);
+        let wanted = || not_stopped(&shared.lock(), id).is_ok();
+        let answer = shared.confirm.confirm_while(&reason, &wanted);
+        // A Stop takes the prompt away: the start says so, not that they didn't confirm.
+        not_stopped(&shared.lock(), id)?;
+        answer?;
+    }
+    agents::folder_stays(place)?;
+    let mut s = shared.lock();
+    not_stopped(&s, id)?;
+    if ask {
+        s.confirmed.raise(scope, level);
+    }
+    if let Some(by) = by {
+        // Read here, as the person may have lowered it since the Concierge asked.
+        let upto = s.agents.get(by).and_then(|c| c.autonomy);
+        if upto.is_none_or(|upto| level > upto) {
+            return Err(ABOVE_CONCIERGE.into());
+        }
+    }
+    let tag = match from {
+        Some(from) => s.agents.wake(id, start, from),
+        None => s.agents.begin(id, start),
+    }
+    .map_err(|e| format!("couldn't save the agent: {e}"))?;
+    Ok((s.agents.output(id), tag))
+}
+
 /// `agent.start`: spawn the agent as its request `id`, with its per-agent connection served on a
-/// thread of its own and its exit recorded when it comes. With `from`, an agent that ended, it is
-/// that agent started again, going on with its conversation.
+/// thread of its own and its exit recorded when it comes. `by` is the Concierge that asked for it,
+/// none when a person did.
 fn start_agent(
     shared: &Arc<Shared>,
     id: &str,
-    start: Start,
+    params: &Map<String, Value>,
+    by: Option<&str>,
+) -> (State, String) {
+    match serde_json::from_value(Value::Object(params.clone())) {
+        Ok(start) => run_agent(shared, id, start, by, None),
+        Err(_) => (
+            State::Failed,
+            "agent.start sends name, project, folder and prompt".into(),
+        ),
+    }
+}
+
+/// [`start_agent`], once its request is read. With `from`, an agent that ended, it is that agent
+/// started again, going on with its conversation.
+fn run_agent(
+    shared: &Arc<Shared>,
+    id: &str,
+    mut start: Start,
+    by: Option<&str>,
     from: Option<Agent>,
 ) -> (State, String) {
-    // A Stop of one agent also ends the message that was waking it.
-    let all_stopped = if from.is_some() {
-        CANCELLED
-    } else {
-        ALL_STOPPED
+    let place = match agents::real_folder(&start.folder) {
+        // A saved agent's folder was a real path when it started; one that is a link now isn't it.
+        Ok(f) if (by.is_some() || from.is_some()) && f.path != start.folder => {
+            return (State::Failed, agents::FOLDER_MOVED.into())
+        }
+        Ok(f) => f,
+        Err(e) => return (State::Failed, e),
     };
+    start.folder = place.path.clone();
     let Some(adapter) = adapters::adapter(&start.runtime) else {
         return (
             State::Failed,
@@ -611,21 +702,9 @@ fn start_agent(
     if let Err(e) = adapter.check(&shared.path) {
         return (State::Failed, e);
     }
-    let (output, tag) = {
-        let mut s = shared.lock();
-        // The sign-in check can take long enough for a Stop and a Resume.
-        if s.start_stopped(id) {
-            return (State::Failed, all_stopped.into());
-        }
-        let begun = match &from {
-            Some(from) => s.agents.wake(id, &start, from),
-            None => s.agents.begin(id, &start),
-        };
-        let tag = match begun {
-            Ok(tag) => tag,
-            Err(e) => return (State::Failed, format!("couldn't save the agent: {e}")),
-        };
-        (s.agents.output(id), tag)
+    let (output, tag) = match begin_start(shared, id, &start, &place, by, from.as_ref()) {
+        Ok(begun) => begun,
+        Err(why) => return (State::Failed, why),
     };
     let resume = from.as_ref().and_then(|from| from.session.as_deref());
     let want = start.want(id, resume);
@@ -636,6 +715,10 @@ fn start_agent(
             return (State::Failed, e);
         }
     };
+    if let Err(e) = agents::folder_stays(&place) {
+        let _ = shared.lock().agents.set(id, Life::Exited, None, None);
+        return (State::Failed, e);
+    }
     let spawned = agents::spawn(
         &launch,
         Path::new(&start.folder),
@@ -655,7 +738,8 @@ fn start_agent(
         }
     };
     let pid = sp.child.id() as i32;
-    let cancelled = s.agents.get(id).is_some_and(|a| a.life == Life::Stopped);
+    let cancelled =
+        s.start_cancelled(id) || s.agents.get(id).is_some_and(|a| a.life == Life::Stopped);
     if let Err(e) = s.agents.set(id, Life::Running, Some(pid), None) {
         eprintln!("yoked: couldn't save agent {id}: {e}");
     }
@@ -673,7 +757,7 @@ fn start_agent(
         let _ = sp.child.wait();
         let why = match ended {
             State::Failed => return (State::Failed, left),
-            _ if late => all_stopped,
+            _ if late => ALL_STOPPED,
             _ => CANCELLED,
         };
         return (State::Failed, why.into());
@@ -740,7 +824,7 @@ fn wake_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (S
     let Some(from) = shared.lock().agents.get(&wake.agent).cloned() else {
         return gone();
     };
-    start_agent(shared, id, wake.start(&from), Some(from))
+    run_agent(shared, id, wake.start(&from), None, Some(from))
 }
 
 /// Record what an agent's runtime said, for every attached client, with any secret it quotes
@@ -861,8 +945,8 @@ impl agents::Tools for NodeTools {
             }
         };
         let answer = match step {
-            Step::Run { id, method, params } => {
-                let (state, text) = run(&self.0, &id, &method, &params);
+            Step::Run { id, params, .. } => {
+                let (state, text) = start_agent(&self.0, &id, &params, Some(&by.id));
                 self.0
                     .lock()
                     .finish(&id, state, text)

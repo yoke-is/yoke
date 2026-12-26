@@ -48,6 +48,9 @@ pub(super) struct HeldAsk {
     told: bool,
     #[serde(skip)]
     silent: u8,
+    /// The node hasn't answered it yet, so its prompt may be open.
+    #[serde(skip)]
+    unanswered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -102,6 +105,8 @@ pub enum Taken {
     Yes,
     /// The agent is at work, or the node can't be asked now: send the same message again.
     Later,
+    /// The node hasn't answered yet, as while it asks this person: send the same message again soon.
+    Waiting,
     No(String),
 }
 
@@ -278,6 +283,7 @@ impl GuestRoom {
             halt: false,
             told: false,
             silent: 0,
+            unanswered: false,
         });
         if let Err(e) = self.save() {
             eprintln!("yoke: keeping a message for an agent: {e}");
@@ -547,11 +553,15 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
     let mut done = Done::default();
     let mut busy: HashSet<String> = HashSet::new();
+    // The message this person may be at a prompt for: no other goes until it is answered, so one
+    // prompt is open at a time.
+    let mut asking: Option<String>;
     let ids: Vec<String> = {
         let r = lock();
         let open = || r.j.asks.iter().filter(|a| !a.step.ended());
         let running = |a: &&HeldAsk| matches!(a.step, Step::Running { .. });
         busy.extend(open().filter(running).map(|a| a.ask.agent.clone()));
+        asking = open().find(|a| a.unanswered).map(|a| a.ask.id.clone());
         open().map(|a| a.ask.id.clone()).collect()
     };
     for id in ids {
@@ -651,6 +661,9 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
         if at == Step::Queued && !busy.insert(a.ask.agent.clone()) {
             continue;
         }
+        if asking.as_ref().is_some_and(|other| *other != id) {
+            continue;
+        }
         let level = match node.level(&found.project, &offer.name) {
             Ok(l) => l,
             Err(why) => {
@@ -664,18 +677,24 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
             continue;
         }
         done.changed |= at == Step::Queued;
-        let next = match node.message(
+        let taken = node.message(
             &run,
             &found.id,
             &for_agent(&a, &owner, &project),
             level,
             go_on,
-        ) {
+        );
+        asking = (taken == Taken::Waiting).then(|| id.clone());
+        if let Some(a) = lock().j.asks.iter_mut().find(|a| a.ask.id == id) {
+            a.unanswered = asking.is_some();
+        }
+        let next = match taken {
             Taken::Yes => Step::Running { taken: true },
             Taken::Later => {
                 done.troubled = true;
                 continue;
             }
+            Taken::Waiting => continue,
             Taken::No(why) => Step::failed(why),
         };
         let what = if next.ended() { "refuse" } else { "woke" };

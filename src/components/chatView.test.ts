@@ -66,9 +66,9 @@ describe("a message to an Owner's own agent", () => {
     };
     const asked = line("me", 1, "@finch check the page");
     const waits = line("note", 2, "Waiting for Dana to approve this for finch.");
-    const has = line("note", 3, "finch has this and will answer here.");
+    const has = line("note", 3, "Dana's Mac has this for finch. The answer comes here.");
     expect(show(asked, waits)).toEqual(["Waiting for Dana to approve this for finch."]);
-    expect(show(asked, waits, has)).toEqual(["finch has this and will answer here."]);
+    expect(show(asked, waits, has)).toEqual(["Dana's Mac has this for finch. The answer comes here."]);
     expect(show(asked, waits, has, line("bot", 4, "It works."))).toEqual([]);
   });
 });

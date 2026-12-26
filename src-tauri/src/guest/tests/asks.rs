@@ -222,7 +222,10 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
     t.trade();
     assert_eq!(
         t.last(),
-        pair_of("note", "scout has this and will answer here.")
+        pair_of(
+            "note",
+            "Sam's Mac has this for scout. The answer comes here."
+        )
     );
     node.answers("It is green.");
     t.step(&node);
@@ -234,7 +237,7 @@ fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() 
             (
                 "note".into(),
                 "scout (Sam's agent)".into(),
-                "scout has this and will answer here.".to_string()
+                "Sam's Mac has this for scout. The answer comes here.".to_string()
             ),
             (
                 "bot".into(),
@@ -288,7 +291,7 @@ fn a_message_waits_for_the_agents_owner_who_approves_or_declines_it() {
     assert_eq!(t.last(), pair_of("note", "Sam declined this for scout."));
     let under_way = |t: &Two| {
         (t.thread().iter())
-            .filter(|l| l.2 == "scout has this and will answer here.")
+            .filter(|l| l.2 == "Sam's Mac has this for scout. The answer comes here.")
             .count()
     };
     assert_eq!(under_way(&t), 1, "Approve says it started");
@@ -502,6 +505,65 @@ fn the_hosts_stop_ends_what_the_project_has_the_agent_doing_and_drops_the_rest()
         std::fs::read_to_string(t.d.path().join("host").join("room-owner-actions.jsonl"))
     });
     assert!(log.unwrap().contains("\"do\":\"stop_owner_agent\""));
+}
+
+#[test]
+fn the_hosts_stop_reaches_a_message_its_owner_is_still_asked_about() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    *node.taken.borrow_mut() = Taken::Waiting;
+    t.kim_asks("one", None).unwrap();
+    // Looked at again soon, not as late as a node that can't be asked.
+    assert!(!t.step(&node).troubled);
+    t.trade();
+    // Sam may still say no, so it doesn't say that scout has it.
+    assert_eq!(
+        t.last(),
+        pair_of(
+            "note",
+            "Sam's Mac has this for scout. The answer comes here."
+        )
+    );
+    let frames = t.h.stop_owner_agent("m1", "Scout", &t.sous).unwrap();
+    t.deliver(frames);
+    t.step(&node);
+    let run = node.messages.borrow()[0].0.clone();
+    assert_eq!(*node.stopped.borrow(), [run]);
+    assert_eq!(node.words(), ["one"], "it was sent again after the Stop");
+}
+
+#[test]
+fn an_owner_is_asked_about_one_message_at_a_time() {
+    let mut t = Two::new();
+    let node = FakeNode::new(true);
+    {
+        let mut g = t.g.lock().unwrap();
+        g.offer("rover", &[("rover".into(), "claude".into())])
+            .unwrap();
+        g.pin_offer("rover", Some("node-2".into()));
+    }
+    t.trade();
+    *node.taken.borrow_mut() = Taken::Waiting;
+    t.kim_asks("one", None).unwrap();
+    let rover = OwnerAgentRef {
+        name: "rover".into(),
+        ..scout()
+    };
+    let kim = Author::guest("m2", "Kim");
+    let (_, frames) =
+        t.h.ask_owner_agent(&kim, Some("m2"), &rover, "two", None, None, &t.sous)
+            .unwrap();
+    t.deliver(frames);
+    t.step(&node);
+    t.step(&node);
+    assert_eq!(
+        node.words(),
+        ["one", "one"],
+        "rover's opened a second prompt"
+    );
+    *node.taken.borrow_mut() = Taken::Yes;
+    t.step(&node);
+    assert_eq!(node.words(), ["one", "one", "one", "two"]);
 }
 
 #[test]
@@ -927,7 +989,10 @@ fn an_agent_that_cant_answer_says_why_without_its_macs_details() {
         t.trade();
         assert_eq!(
             t.last(),
-            pair_of("note", "scout has this and will answer here.")
+            pair_of(
+                "note",
+                "Sam's Mac has this for scout. The answer comes here."
+            )
         );
     }
     t.step(&node);

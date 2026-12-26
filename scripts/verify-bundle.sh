@@ -44,6 +44,11 @@ for binary in tmux yoke-session yoked; do
   grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\(.*runtime' <<<"$binary_info" || fail "$binary is not signed with the hardened runtime"
   ok "$binary signed by team $team with the hardened runtime"
 done
+# What a development build of the node says instead of asking for Touch ID (yoked/confirm.rs).
+rc=0
+grep -qaF 'This development build of Yoke never asks for Touch ID or a password.' "$app/Contents/MacOS/yoked" || rc=$?
+[ "$rc" = 1 ] || fail "yoked is a development build, which never asks for Touch ID, or can't be read"
+ok "yoked is a release build, which asks for Touch ID"
 
 if [ -n "$dmg" ]; then
   codesign --verify --verbose=2 "$dmg" || fail "codesign --verify on $dmg"
