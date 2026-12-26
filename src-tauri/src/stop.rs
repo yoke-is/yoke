@@ -775,8 +775,10 @@ impl Stop {
         let Some(info) = info else {
             if named.is_some_and(|i| i.running) {
                 // Not the one this stop knows, so not its to suspend, nor to call stopped.
-                let why = format!("other agents with this name run on {} now", m.host);
-                self.record(m, None, None, Outcome::Running, Some(why));
+                // The next stop starts without an id, so it goes by the name again.
+                let why =
+                    "other agents with this name run there now; Resume, then Stop, to stop them";
+                self.record(m, None, None, Outcome::Running, Some(why.into()));
                 return;
             }
             // Nothing of it on its host: nothing of it runs.
@@ -3250,6 +3252,12 @@ mod tests {
             };
             assert_eq!(row.result, expected);
             assert!(!row.reopens());
+            // Resume, then Stop, stops them, as the row says.
+            s.resume(&[]).unwrap();
+            s.stop("key");
+            until("the new stop ended", || s.state().settled);
+            let calls: &[&str] = if running { &["suspend mini k2"] } else { &[] };
+            assert_eq!(fake.calls(), calls);
         }
     }
 
