@@ -116,8 +116,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'guest_leave': {
         const { removed, revoked } = p.view();
         if (!removed) await p.write('POST', '/leave', {});
-        // One the person was taken out of is cleared away on its own: each tab finds that out itself and says so.
-        if (!revoked) channel?.postMessage({ project: p.id, person: p.sub });
+        channel?.postMessage({ project: p.id, person: p.sub, revoked });
         if (server === p) server = null;
         p.stop(); mine = null;
         return undefined;
@@ -154,8 +153,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       recoveries.delete(source.record.room); source.stop(); emit('guest-changed');
     },
   });
-  /** The person left a server project in another tab. */
-  const leftElsewhere = (id: string) => {
+  /** The person left a server project in another tab, or that tab cleared away one they were taken out of (`revoked`). */
+  const leftElsewhere = (id: string, revoked: boolean) => {
+    // With it open, this tab finds out for itself and says why it's gone.
+    if (revoked && server?.id === id) return;
     // A copy this tab has open from when the project was on a Mac isn't the one left.
     if (room?.record.room === id) return;
     if (server?.id === id) { server.stop(); server = null; }
@@ -211,7 +212,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (person === sub()) verifyRooms(records);
   }
   if (channel) channel.onmessage = ({ data }) => {
-    if (typeof data?.project === 'string') { if (data.person && data.person === sub()) leftElsewhere(data.project); return; }
+    if (typeof data?.project === 'string') { if (data.person && data.person === sub()) leftElsewhere(data.project, data.revoked === true); return; }
     if (typeof data?.room !== 'string' || (data.join_id !== undefined && typeof data.join_id !== 'string')) return;
     const person = sub();
     void store.rooms(person).then(records => {

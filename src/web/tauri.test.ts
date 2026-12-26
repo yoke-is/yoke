@@ -726,7 +726,7 @@ describe('projects on the server', () => {
       } finally { end(); }
     });
 
-    it('is left for this tab to find out about when the person was taken out of it', async () => {
+    it('is left for this tab to find out about when the person was taken out of it with it open here', async () => {
       const { first, second, told, end } = await tabs();
       try {
         await second.bridge.invoke('guest_open', { room: garden.project });
@@ -739,6 +739,18 @@ describe('projects on the server', () => {
         await vi.waitFor(() => expect(told).toHaveBeenCalled());
         expect(told.mock.calls).toEqual([[{ payload: { room: shed.project } }]]);
         expect(await second.bridge.invoke('guest_view', {})).toMatchObject({ room: garden.project, removed: false });
+      } finally { end(); }
+    });
+
+    it('is forgotten here when the person was taken out of it, while another project is open', async () => {
+      const { first, second, told, end } = await tabs();
+      try {
+        await second.bridge.invoke('guest_open', { room: shed.project });
+        await vi.waitFor(() => expect(first.net.socket?.onclose).toBeTruthy());
+        first.net.socket!.onclose!({ code: 4003 } as CloseEvent);
+        await first.bridge.invoke('guest_leave', { id: garden.project });
+        await vi.waitFor(() => expect(told).toHaveBeenCalledWith({ payload: { room: garden.project } }));
+        expect(await second.bridge.invoke('guest_view', {})).toMatchObject({ room: shed.project });
       } finally { end(); }
     });
 
