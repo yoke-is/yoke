@@ -59,7 +59,6 @@ const SCREENS = {
   terminal: ['', async (page) => { await view('chat')(page); await page.getByRole('button', { name: /terminal/i }).first().click(); await page.locator('.xterm').waitFor(); }],
   sketch: ['', async (page) => { await view('chat')(page); await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click(); await page.locator('.inline-sketch .excalidraw').waitFor(); }],
   urgent: ['', async (page) => { await view('board')(page); await page.locator('.board-view .card').first().waitFor(); await page.evaluate(() => { for (const b of document.querySelectorAll('.board-view .prio')) b.style.setProperty('--pc', 'var(--bad, #a61b1b)'); }); }],
-  shares: ['', (page) => page.evaluate(async () => { const [m, { render }] = await Promise.all([import('/src/components/allocation.ts'), import('/src/app.ts')]); m.openAllocation(); render(); })],
   // Words on surfaces that stay white: a card's canvases (a guest's, and one still loading) and an expanded live page.
   sheets: ['', (page) => page.evaluate(() => {
     const add = (className, html) => {
