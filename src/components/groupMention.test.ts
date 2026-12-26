@@ -169,3 +169,40 @@ describe("@all, @all-people and @all-agents", () => {
     app.state.mode = { kind: "view" };
   });
 });
+
+it("gives no banner to a question for an agent by any name it answers to here, and one to a question for the host", async () => {
+  vi.resetModules();
+  app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
+  const before = call.getMockImplementation()!;
+  call.mockImplementation(async (cmd: string, a?: Record<string, unknown>) => (cmd === "session_members" ? [{ name: "laptop", by: "Ana", at: 1 }] : before(cmd, a)));
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  app.state.mode = { kind: "settings" };
+  try {
+    const { agents } = await import("../agents");
+    agents.aliases.p = { marble: "Fern" };
+    const { chat } = await import("../chat");
+    chat.bots.aliases.grok = "cht_grok";
+    const view = await import("./chatView");
+    const { sessionGroup } = await import("./sessionMembers");
+    const { noteThread } = await import("../attention");
+    for (let i = 0; i < 3; i++) {
+      document.body.replaceChildren(view.chatView(p as never), ...[sessionGroup(p as never, () => {})].flat().filter((n) => !!n) as Node[]);
+      await settle();
+    }
+    const host = { name: "", role: "host" } as const;
+    const post = (id: string, text: string) => ({ type: "posted", id, at: Date.now(), file: `${id}.md`, text });
+    const told = () => call.mock.calls.some(([cmd]) => cmd === "notify");
+    noteThread("p", [], host);
+    call.mockClear();
+    const events = ["For AD: is #12 yours?", ...["marble", "Fern", "laptop", "grok", "yoke"].map((n) => `@${n} can you rebase #12?`)].map((text, i) => post(`q${i}`, text));
+    for (let i = 1; i <= events.length; i++) {
+      noteThread("p", events.slice(0, i) as never, host);
+      expect(told(), events[i - 1].text).toBe(false);
+    }
+    noteThread("p", [...events, post("mine", "For Ana Lee: should I ship it?")] as never, host);
+    expect(told()).toBe(true);
+  } finally {
+    call.mockImplementation(before);
+    app.state.mode = { kind: "view" };
+  }
+});

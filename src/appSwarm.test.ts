@@ -157,6 +157,13 @@ it("draws a project once when it's selected, without waiting for any read of it"
  expect(invoke).toHaveBeenCalledWith("kitchen_status",{id:"next"});
 });
 
+it("hands the window Kitchen's error as plain words, with Kitchen's own apart",async()=>{
+ const raw="command failed: kitchen ticket on local: ERR_KITCHEN supervisor unavailable: kitchen p is not open; run kitchen open --resume in /p";
+ invoke.mockImplementation(async()=>{throw {kind:"failed",message:raw};});
+ await expect((await import("./app")).call("rename_project",{id:"p"})).rejects.toEqual({kind:"failed",message:"This project's agents aren't running.",details:raw});
+ expect(invoke).toHaveBeenCalledWith("log_ui",{line:`the window left out: failed: ${raw}`});
+});
+
 it("keeps where a project's tasks are when a swarm report or a Concierge's new name answers without it",async()=>{
  let n=0;
  for (const report of [(b:unknown[])=>b,(b:unknown[])=>({projects:b,ready:b,failed:[],blocked:[],message:null})]) {
