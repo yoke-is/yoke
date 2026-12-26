@@ -50,13 +50,14 @@ it("draws a reference alone in backticks as its pill, in prose, bold, lists, quo
  const { chatTask } = await import("./chatTaskPanel");
  noteBeads("p", [bead("yoke-7o4cy", "epic"), bead("yoke-7o4cy.23")]);
  const want = "task-7o4cy.23 P1 S";
- for (const text of ["Claimed `task-7o4cy.23`, next.", "Claimed `yoke-7o4cy.23`.", "**`yoke-7o4cy.23`**", "**Claimed `task-7o4cy.23` now**", "- one\n- ` task-7o4cy.23 `", "> `task-7o4cy.23`", "| Task |\n|---|\n| `task-7o4cy.23` |"]) {
+ for (const text of ["Claimed `task-7o4cy.23`, next.", "Claimed `yoke-7o4cy.23`.", "**`yoke-7o4cy.23`**", "**Claimed `task-7o4cy.23` now**", "- one\n- ` task-7o4cy.23 `", "> `task-7o4cy.23`", "## Next: `task-7o4cy.23`", "| Task |\n|---|\n| `task-7o4cy.23` |"]) {
   const el = await reply(text);
   expect(pillsIn(el), text).toEqual([want]);
   expect(el.querySelector("code, .code-copy"), text).toBeNull();
  }
  expect((await reply("**Filed (`task-7o4cy.23`) now**")).textContent).toMatch(/^Filed task-7o4cy\.23 ?P1 ?S now$/);
  expect(pillsIn(await reply("Under `yoke-7o4cy`"))).toEqual(["epic-7o4cy P1 S"]);
+ expect(pillsIn((await reply("## Filed (`task-7o4cy.23`)")).querySelector("h4.md-heading")!)).toEqual([want]);
  const el = await reply("Filed (`task-7o4cy.23`), see (`npm test`).");
  expect(el.textContent).toMatch(/^Filed task-7o4cy\.23 ?P1 ?S, see \(npm test\)\.$/);
  el.querySelector<HTMLButtonElement>(".bead-pill .pill-open")!.click();
