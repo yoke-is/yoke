@@ -1,6 +1,7 @@
 // Headless check: messages from a room member that @-mention the host get blue marks on the chat's
 // scroll rail, beside the red ones for messages waiting on an answer. Opening one from its mark clears
 // it, and it stays cleared after a reload; reading the other on screen with Yoke in front clears it too.
+// With another Ana in the project, the host's whole name written with a space still marks the message.
 //   python3 scripts/check-ui.py -- node dev/mentionMarks.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -60,6 +61,21 @@ try {
 
   await page.evaluate(() => { window.__front = true; window.dispatchEvent(new Event('focus')); });
   await page.waitForFunction(() => !document.querySelector('.rail-answer.mention'), null, { timeout: 5000 });
+
+  await page.evaluate(() => { window.__front = false; localStorage.clear(); });
+  await page.goto(`${url}&namesakes`);
+  await page.locator('html[data-mock-ready]').waitFor();
+  await page.locator('.msg', { hasText: 'the launch date moved' }).first().waitFor();
+  await page.evaluate(() => { window.__mentionNow('@Ana Ortiz can you book the room?'); });
+  await page.waitForTimeout(5);
+  await page.evaluate(() => { window.__mentionNow('@Ana Lee can you check the invoice?'); });
+  await page.locator('.msg', { hasText: 'check the invoice' }).first().waitFor();
+  await page.waitForTimeout(300);
+  const shared = (await marks()).filter((m) => m.mention).map((m) => m.label);
+  console.log('shared first name', shared);
+  assert.equal(shared.length, 1, 'only the message that names the host by whole name is marked');
+  assert.match(shared[0], /Ana Lee can you check the invoice/);
+  await page.locator('.thread-box').screenshot({ path: `${out}/mention-marks${tag}-shared-name.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { out });
 } finally {

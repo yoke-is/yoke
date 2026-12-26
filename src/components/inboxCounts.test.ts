@@ -28,7 +28,7 @@ vi.mock("../chat", () => ({
   beadPriority: (_p: string, id: string) => (world.beads as Bead[]).find((b) => b.id === id)?.priority,
 }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => (p === "p" ? (world.beads as Bead[]).filter((b) => b.labels.includes("needs-you")).map((b) => b.id) : []) }));
-vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
+vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [], mentionedPeople: () => [] }));
 vi.mock("./inboxCard", () => ({ openInboxCard: vi.fn() }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
 vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: (p: { id: string }) => (world.red && p.id === "q" ? { color: "red", why: "Can't reach imac" } : null) }));

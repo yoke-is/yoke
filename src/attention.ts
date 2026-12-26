@@ -7,7 +7,7 @@ import { speaksToAgent, type AgentNames } from "./addressedLogic";
 import { conciergeName } from "./agentLogic";
 import { GENERAL } from "./channelsLogic";
 import { toast } from "./components/toast";
-import { mentionsAny } from "./peopleMentionLogic";
+import { mentionsAny, namesKey, type PersonMention } from "./peopleMentionLogic";
 import type { Project } from "./logic";
 import { drawnPlaces } from "./thread";
 import { readingMarker } from "./readingLogic";
@@ -50,8 +50,9 @@ const asksUnmarked = (text: string) =>
 /** Another person's message, what the Concierge posted unasked when it needs the viewer or
  *  @-mentions them (its routine updates only show in the chat), and each answer to one of the
  *  viewer's own (not progress notes, not room conversation). `me`: the handles that mention the
- *  viewer. `known`: the names that tell a question for another agent, marked `forAgent`. */
-export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = [], known: AgentNames = NO_AGENTS): Item[] {
+ *  viewer. `people`: the project's people (see `mentionsAny`). `known`: the names that tell a
+ *  question for another agent, marked `forAgent`. */
+export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = [], people: readonly PersonMention[] = [], known: AgentNames = NO_AGENTS): Item[] {
   const { talk } = talkIn(events);
   const quiet = (e: ChatEvent) => ["reply", "posted", "agent_chat"].includes(e.type) && "text" in e && readOnce(e, e.text, "quiet", isQuiet);
   const whole = talk;
@@ -60,9 +61,9 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   const all = turns(events);
   const mine = new Map(all.filter((t) => isMine(t, viewer)).map((t) => [t.id, t]));
   const byId = new Map(all.map((t) => [t.id, t]));
-  // Kept per message, for these handles.
-  const names = `names ${JSON.stringify(me)}`;
-  const namesMe = (text: string) => mentionsAny(text, me);
+  // Kept per message, for these handles and people.
+  const names = `names ${JSON.stringify(me)} ${namesKey(people)}`;
+  const namesMe = (text: string) => mentionsAny(text, me, people);
   const mention = (named: boolean, message: string) => ({ message, ...(named ? { mentionsYou: true } : {}) });
   const asks = (s: string) => needsPerson(s) || asksUnmarked(s);
   // Kept per message, for these names.
@@ -142,8 +143,8 @@ export class Attention {
    * a mention shows there, and one that doesn't is told as one elsewhere is. While it answers undefined (not
    * known yet) the mention stays new, for the next look.
    */
-  observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string; me?: readonly string[]; known?: AgentNames; onScreen?: OnScreen }): Banner | null {
-    const items = itemsIn(events, viewer, o.concierge, o.me, o.known);
+  observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string; me?: readonly string[]; people?: readonly PersonMention[]; known?: AgentNames; onScreen?: OnScreen }): Banner | null {
+    const items = itemsIn(events, viewer, o.concierge, o.me, o.people, o.known);
     const seen = this.seen.get(thread);
     if (!seen) {
       this.seen.set(thread, new Set(items.map((i) => i.key)));
@@ -223,10 +224,12 @@ function showBadge() {
 }
 
 let ownHandles: (p: Project) => string[] = () => [];
-/** How to find the handles that @-mention the viewer in a project: the chat, which knows them,
- *  says when it loads. */
-export function mentionHandlesFrom(f: (p: Project) => string[]) {
+let mentionedPeople: (p: Project) => PersonMention[] = () => [];
+/** How to find the handles that @-mention the viewer in a project, and its people: the chat, which
+ *  knows them, says when it loads. */
+export function mentionHandlesFrom(f: (p: Project) => string[], people: (p: Project) => PersonMention[] = () => []) {
   ownHandles = f;
+  mentionedPeople = people;
 }
 
 let agentNames: (p: Project) => AgentNames = () => NO_AGENTS;
@@ -310,12 +313,13 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   const project = state.projects.find((p) => p.id === thread);
   const concierge = project ? conciergeName(project) : undefined;
   const me = project ? ownHandles(project) : [];
+  const people = project ? mentionedPeople(project) : [];
   const known = project ? agentNames(project) : undefined;
   const looks = looking(thread);
   const unplaced = new Set<string>();
   let place: string | undefined;
   const sees = onScreen(thread);
-  const banner = attention.observe(thread, events, viewer, { looking: looks, inFront: inFront(), now: Date.now(), concierge, me, known, onScreen: (i) => {
+  const banner = attention.observe(thread, events, viewer, { looking: looks, inFront: inFront(), now: Date.now(), concierge, me, people, known, onScreen: (i) => {
     const shown = sees(i);
     // Told from elsewhere, it is asked for even while the chat has no channels, which may come before it is opened.
     if (shown === undefined || (!looks && channels && placeOf(thread, i) === undefined)) unplaced.add(idOf(i));

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { addedBy, asksFor, authorOf, sentBy } from "./personPanelLogic";
 import type { LibraryItem } from "./libraryLogic";
+import { personMentions } from "./peopleMentionLogic";
 import { NEEDS_ANSWER_MARKER, type Author, type ChatEvent, type Turn } from "./thread";
 
 const sam: Author = { id: "g1", name: "Sam", role: "guest" };
@@ -60,6 +61,12 @@ describe("asksFor", () => {
   ] as unknown as ChatEvent[];
   it("gives an invited person the answers to their own messages and the lines that name them", () => {
     expect(asksFor(events, sam, new Set(["ap"]), ["Sam"], false).map((e) => e.at)).toEqual([5, 3]);
+  });
+  it("gives a line that names someone by whole name with a space to them, not to who shares their first name", () => {
+    const people = personMentions("p", [{ name: "Sam Rivera" }, { name: "Sam Lee" }], []);
+    const line = [{ type: "posted", id: "m4", at: 6, text: ask("@Sam Rivera, can you check the copy?") }] as unknown as ChatEvent[];
+    expect(asksFor(line, sam, new Set(["ap"]), ["Sam-Rivera"], false, people).map((e) => e.at)).toEqual([6]);
+    expect(asksFor(line, sam, new Set(["ap"]), ["Sam-Lee"], false, people)).toEqual([]);
   });
   it("gives the owner in their own window every question the Inbox says waits on their answer", () => {
     expect(asksFor(events, host, new Set(["ap"]), [], true).map((e) => e.at)).toEqual([5, 4, 3]);

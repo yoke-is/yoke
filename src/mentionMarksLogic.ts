@@ -2,7 +2,7 @@
 // opens each one. Red marks (messages waiting on the viewer's answer) take precedence.
 
 import type { Inbox, InboxItem } from "./inboxLogic";
-import { mentionsAny } from "./peopleMentionLogic";
+import { mentionsAny, type PersonMention } from "./peopleMentionLogic";
 import { authorName, isMine, type Author, type Turn } from "./thread";
 
 /** A message sent to several recipients is one mention: its deliveries share a group id. */
@@ -15,8 +15,9 @@ export const MARK_DAYS = 7;
 /** The turns to mark blue, first delivery of each, in thread order: written in the last
  *  `MARK_DAYS` before `now`, mentioning one of `me` (the viewer's handles), not opened yet and not
  *  already marked red. The viewer's own message counts only when it names one of `self`, their own
- *  name: a reminder to themself, not an @all-people they wrote to everyone. */
-export function mentionMarks(turns: readonly Turn[], viewer: Author, me: readonly string[], opened: ReadonlySet<string>, red: ReadonlySet<string>, now: number, self: readonly string[]): Turn[] {
+ *  name: a reminder to themself, not an @all-people they wrote to everyone. `people`: the project's
+ *  people (see `mentionsAny`). */
+export function mentionMarks(turns: readonly Turn[], viewer: Author, me: readonly string[], opened: ReadonlySet<string>, red: ReadonlySet<string>, now: number, self: readonly string[], people: readonly PersonMention[] = []): Turn[] {
   const since = now - MARK_DAYS * 86_400_000;
   // Any delivery waiting on the viewer's answer makes the whole message red.
   const redKeys = new Set(turns.filter((t) => red.has(t.id)).map(mentionKey));
@@ -25,7 +26,7 @@ export function mentionMarks(turns: readonly Turn[], viewer: Author, me: readonl
     const key = mentionKey(t);
     if (seen.has(key)) return false;
     seen.add(key);
-    return t.at >= since && !t.posted && !t.cancelled && !opened.has(key) && !redKeys.has(key) && mentionsAny(t.text, isMine(t, viewer) ? self : me);
+    return t.at >= since && !t.posted && !t.cancelled && !opened.has(key) && !redKeys.has(key) && mentionsAny(t.text, isMine(t, viewer) ? self : me, people);
   });
 }
 

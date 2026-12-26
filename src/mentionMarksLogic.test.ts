@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { KEPT, MARK_DAYS, markOpened, mentionMarks, openedIn, withMentionMarks } from "./mentionMarksLogic";
 import type { Inbox, InboxItem } from "./inboxLogic";
+import { personMentions } from "./peopleMentionLogic";
 import { HOST, type Author, type Turn } from "./thread";
 
 const mark: Author = { id: "u-mark", name: "Mark Lee", role: "guest" };
@@ -25,6 +26,12 @@ describe("mentionMarks", () => {
     expect(mentionMarks(turns, HOST, handles, new Set(), new Set(), NOW, ["dan"]).map((t) => t.id)).toEqual(["r", "o"]);
     // Opened, it is done with, as any mention.
     expect(mentionMarks(turns, HOST, handles, new Set(["r"]), new Set(), NOW, ["dan"]).map((t) => t.id)).toEqual(["o"]);
+  });
+
+  it("marks a whole name written with a space for that person, not for who shares their first name", () => {
+    const people = personMentions("p", [{ name: "Sam Rivera", self: true }, { name: "Sam Lee" }], []);
+    const turns = [turn("mine", "@Sam Rivera can you look?"), turn("other", "@Sam Lee can you look?")];
+    expect(mentionMarks(turns, HOST, ["Sam-Rivera"], new Set(), new Set(), NOW, [], people).map((t) => t.id)).toEqual(["mine"]);
   });
 
   it("drops a mention once opened, and leaves it red when it also waits on the viewer's answer", () => {

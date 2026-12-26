@@ -251,7 +251,9 @@ function handlesOf(p: Project, own: (m: Mentionable) => boolean): string[] {
   const known = knownMentions(p);
   return [...known.filter(own).map((m) => m.handle), ...accountHandles(p, known.map((m) => m.handle))];
 }
-mentionHandlesFrom(ownHandles);
+/** The project's people by the handles the chat marks them by, none where an agent has the name. */
+export const mentionedPeople = (p: Project) => knownMentions(p).filter(isPersonMention);
+mentionHandlesFrom(ownHandles, mentionedPeople);
 agentNamesFrom((p) => {
   const projects = isGuestIn(p.id) ? [p] : ownProjects();
   return {
@@ -457,7 +459,7 @@ export function chatView(p: Project): HTMLElement {
     if (root) wanted.push(root);
   }
   // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
-  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
+  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p), mentionedPeople(p));
   for (const t of mentioned) wanted.push(threads.top(t.id));
   // The place New messages left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
@@ -596,7 +598,7 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
 }
 
 const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>
-  mentionMarks(turns, viewerIn(p.id), ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
+  mentionMarks(turns, viewerIn(p.id), ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p), mentionedPeople(p));
 
 /** The threads the viewer is in as last worked out, kept while no message, channel or name changed. */
 let inThreads: { events: unknown; view: unknown; key: string; threads: MyThread[] } | null = null;
