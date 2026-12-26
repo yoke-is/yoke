@@ -1280,3 +1280,55 @@ fn a_decline_a_key_change_released_reaches_the_device_that_sends_its_revocation_
         matches!(&again[..], [c] if matches!(&c.body.counted, Counted::Decline { target, .. } if *target == two.id()))
     );
 }
+
+#[test]
+fn what_waits_to_be_sent_goes_under_the_new_key_after_a_change() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let sous = FakeSous::default();
+    let mut h = room(d.path(), &relay);
+    let sealed = |h: &HostRoom, kind: &str| Frame {
+        v: 1,
+        kind: kind.into(),
+        to: Some(ANN.into()),
+        body: Some(h.key.seal(Sender::Host, kind, "r1", "x1", b"hi")),
+        ..Frame::default()
+    };
+    let zero = sealed(&h, "event");
+    h.use_device_keys(keys(&Kc::default(), &Kc::default()), 1);
+    h.on_frame(hello(), &sous, &relay);
+    let one = sealed(&h, crate::dm::KIND);
+    let own = sealed(&h, crate::room::CHANNEL);
+    assert!(h.resealed(&one).is_none(), "the newest already");
+    h.revoke(BO, &relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    for f in [&zero, &one] {
+        let now = h.resealed(f).unwrap();
+        assert_eq!((&now.kind, &now.to), (&f.kind, &f.to));
+        let body = now.body.as_deref().unwrap();
+        let opened = h.key.open(Sender::Host, &f.kind, "r1", body).unwrap();
+        assert_eq!(opened, ("x1".to_string(), b"hi".to_vec()));
+    }
+    // A private channel's key is its own, whatever its number, and an announcement has none.
+    assert!(h.resealed(&own).is_none());
+    let told = Frame {
+        body: Some(h.room.announcement.as_ref().unwrap().wire()),
+        ..sealed(&h, crate::room::EPOCH)
+    };
+    assert!(h.resealed(&told).is_none());
+}
+
+#[test]
+fn the_tasks_go_again_right_after_a_key_change() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let mut h = room(d.path(), &relay);
+    h.use_device_keys(keys(&Kc::default(), &Kc::default()), 1);
+    h.on_frame(hello(), &FakeSous::default(), &relay);
+    let tasks = serde_json::json!([{"id": "t1"}]);
+    assert!(h.snapshot("beads", &tasks).is_some());
+    assert!(h.snapshot("beads", &tasks).is_none(), "unchanged");
+    h.revoke(BO, &relay).unwrap();
+    let again = h.snapshot("beads", &tasks).unwrap();
+    assert_eq!(crate::seal::epoch_of(again.body.as_deref().unwrap()), Ok(2));
+}

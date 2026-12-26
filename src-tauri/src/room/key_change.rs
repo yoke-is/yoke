@@ -11,11 +11,11 @@
 //! Nothing in the app hands them over yet: until members' devices can enroll (K4) and fetch
 //! their rows, a new epoch would shut every member out of the room for good.
 
-use super::{EpochKey, HostRoom, Member, Members, RoomRole, SecretLink};
+use super::{EpochKey, Frame, HostRoom, Member, Members, RoomRole, SecretLink};
 use crate::device::epochs::{Announcement, KeyRow};
 use crate::device::numbers::{Halt, RoomNumbers};
 use crate::device::{Countersign, DeviceKey, HostChains, Vault};
-use crate::seal::RoomKey;
+use crate::seal::{RoomKey, Sender};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -163,6 +163,32 @@ impl HostRoom {
             // Tried again at the next launch: the announcement still names the old key.
             Err(h) => self.key_failed = Some(h.message().into()),
         }
+    }
+
+    /// `f`, which waited to be sent, under the room's newest key when an older one sealed it; None
+    /// when it can go as it is. The host's frames then never go back to an older key, which is how
+    /// members' devices tell where one ends (`DeviceKeys::begins`).
+    pub(crate) fn resealed(&self, f: &Frame) -> Option<Frame> {
+        // A private channel's epochs are its own.
+        if f.kind == super::CHANNEL {
+            return None;
+        }
+        let body = f.body.as_deref()?;
+        let epoch = crate::seal::epoch_of(body).ok()?;
+        if epoch >= self.key.epoch() {
+            return None;
+        }
+        let old = match epoch {
+            0 => &self.room.key,
+            e => &self.room.keys.iter().find(|k| k.epoch == e)?.key,
+        };
+        let old = RoomKey::decode(old)?.at(epoch);
+        let room = &self.room.room;
+        let (id, plain) = old.open(Sender::Host, &f.kind, room, body).ok()?;
+        Some(Frame {
+            body: Some(self.key.seal(Sender::Host, &f.kind, room, &id, &plain)),
+            ..f.clone()
+        })
     }
 
     /// At migration, the room waits for its key change.
@@ -497,6 +523,9 @@ impl HostRoom {
             // Before the save, so a save that fails leaves the room sealing with the key its
             // record holds; the next start reads the file again, which redoes the switch.
             self.key = key;
+            // Sent again under the new key, so members' devices soon see its frames begin and
+            // read nothing more under the old one.
+            self.room.snapshots.clear();
             self.save().map_err(|e| e.to_string())?;
         }
         while let Some((old, role)) = c.links.first().cloned() {

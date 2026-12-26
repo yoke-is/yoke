@@ -2110,8 +2110,9 @@ fn session(
         }
         if greeted {
             while let Some(f) = out.next() {
+                let fresh = lock().resealed(f);
                 if let Err(e) = ws.send(Message::text(
-                    serde_json::to_string(f).expect("serializable"),
+                    serde_json::to_string(fresh.as_ref().unwrap_or(f)).expect("serializable"),
                 )) {
                     return end(greeted, Err(e.to_string()));
                 }
@@ -4149,6 +4150,62 @@ mod tests {
             }
         }
         got
+    }
+
+    #[test]
+    fn a_frame_that_waited_over_a_key_change_leaves_under_the_new_key() {
+        use crate::room::key_change_tests::{hello, keys, Kc, Relay};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        let body = (h.sealing_with()).seal(crate::seal::Sender::Host, "ack", "r1", "c1", b"{}");
+        let waited = Frame {
+            v: 1,
+            kind: "ack".into(),
+            body: Some(body),
+            ..Frame::default()
+        };
+        h.use_device_keys(keys(&Kc::default(), &Kc::default()), 1);
+        h.on_frame(hello(), &sous, &Relay::default());
+        let new = h.sealing_with();
+        assert_eq!(new.epoch(), 1);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (tx, rx) = mpsc::channel();
+        tx.send(waited).unwrap();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let nobody = crate::room::tests::FakeMembers(Vec::new());
+        let got = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                let got = serve(&l, "host-1", 0, &[], 1);
+                stop.store(true, Ordering::Relaxed);
+                got
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &nobody,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            relay.join().unwrap()
+        });
+        let ack = got.iter().find(|f| f.kind == "ack").unwrap();
+        let opened = new.open(
+            crate::seal::Sender::Host,
+            "ack",
+            "r1",
+            ack.body.as_deref().unwrap(),
+        );
+        assert_eq!(opened, Ok(("c1".to_string(), b"{}".to_vec())));
     }
 
     #[test]
