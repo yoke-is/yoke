@@ -153,10 +153,19 @@ impl HostRoom {
             failed: change
                 .and_then(|c| c.failed.clone())
                 .or_else(|| self.key_failed.clone()),
-            missed: self.room.key_missed.clone(),
+            missed: self.missed(),
             without_device: self.without_device(),
             halt: self.halt.as_ref().map(Halt::message),
         }
+    }
+
+    /// `key_missed`, but for those of members who aren't in the room now: they may come back. The
+    /// host isn't among the members, and until the relay's `hello` nothing says who the host is.
+    fn missed(&self) -> Vec<(String, String)> {
+        let host = |m: &String| self.me.as_ref().is_none_or(|me| me == m);
+        let mut all = self.room.key_missed.clone();
+        all.retain(|(m, _)| host(m) || self.let_in(m));
+        all
     }
 
     /// The names of admitted members with no device the host trusts in this room.
@@ -191,11 +200,14 @@ impl HostRoom {
         self.room.rekey = true;
     }
 
-    /// The relay said `member` is out while the room is frozen, and says how again after.
+    /// The relay doesn't have `member` let in, or a frame the frozen room can't take yet says so.
+    /// Saved with the change under way: they may be back on the list before anything says why.
     pub(super) fn note_away(&mut self, member: &str) {
         if let Some(c) = &mut self.room.key_change {
-            c.away.push(member.into());
-            self.persist();
+            if !c.away.iter().any(|m| m == member) {
+                c.away.push(member.into());
+                self.persist();
+            }
         }
     }
 
@@ -220,10 +232,11 @@ impl HostRoom {
         if self.host_keys.is_none() {
             return;
         }
-        for id in &self.room.listed {
-            let here = (list.iter()).any(|m| m.id == *id && m.admitted && !m.returning);
-            if !here && !self.missing.iter().any(|(m, _)| m == id) {
-                self.missing.push((id.clone(), now));
+        for id in self.room.listed.clone() {
+            let here = (list.iter()).any(|m| m.id == id && m.admitted && !m.returning);
+            if !here && !self.missing.iter().any(|(m, _)| *m == id) {
+                self.note_away(&id);
+                self.missing.push((id, now));
             }
         }
         for m in list {
@@ -356,7 +369,7 @@ impl HostRoom {
             why,
             rows: rows.rows,
             sent: Vec::new(),
-            away: Vec::new(),
+            away: self.missing.iter().map(|(m, _)| m.clone()).collect(),
             announcement: None,
             announced: false,
             links: self
@@ -543,17 +556,17 @@ impl HostRoom {
     /// `trusted_now`, but for those of members who may be out: change `c` sends them no row.
     fn may_get_rows(&self, c: &KeyChange) -> Vec<(String, DevicePublic)> {
         let mut all = self.trusted_now();
-        all.retain(|(m, _)| !c.away.contains(m) && !self.missing.iter().any(|(id, _)| id == m));
+        all.retain(|(m, _)| !c.away.contains(m));
         all
     }
 
-    /// Change `c` is done. A device it held back from, whose member turned out to be in the room
-    /// after all, can't read the new epoch: it is named with those the change missed.
+    /// Change `c` is done. A trusted device it sent no row, whose member was away meanwhile, can't
+    /// read the new epoch: it is kept with those the change missed.
     fn note_missed(&mut self, c: &KeyChange) {
         for (m, d) in self.trusted_now() {
             let device = (m, d.id());
             let known = c.sent.contains(&device) || self.room.key_missed.contains(&device);
-            if !known && self.let_in(&device.0) {
+            if !known {
                 self.room.key_missed.push(device);
             }
         }

@@ -1474,13 +1474,15 @@ fn someone_who_may_have_been_taken_out_gets_no_more_rows_from_a_key_change() {
         ..Frame::default()
     };
     // The host learns it from a frame while the room is frozen, from the list it reads to send the
-    // rows, or from the list it reads as it connects, with the change's first rows sent or not.
+    // rows, or from the list it reads as it connects, with the change's first rows sent or not or
+    // before the change begins. It is restarted before the next try.
     for (how, unsent) in [
         ("frame", false),
         ("frame", true),
         ("rows", true),
         ("connect", false),
         ("connect", true),
+        ("before", true),
     ] {
         let d = tempfile::tempdir().unwrap();
         let relay = Relay::default();
@@ -1489,8 +1491,13 @@ fn someone_who_may_have_been_taken_out_gets_no_more_rows_from_a_key_change() {
         let (mut h, ann, bo) = two_waiting(d.path(), &relay, &dev, &kc);
         relay.no_rows.set(unsent);
         relay.no_epoch.set(true);
+        let mut list = relay.members.borrow().clone();
+        if how == "before" {
+            relay.take_out(BO);
+            h.merge_read(relay.list().unwrap(), h.changes());
+        }
         h.revoke(CY, &relay).unwrap();
-        let list = relay.members.borrow().clone();
+        list.retain(|m| m.id != CY);
         relay.take_out(BO);
         relay.rows.borrow_mut().clear();
         match how {
@@ -1504,14 +1511,19 @@ fn someone_who_may_have_been_taken_out_gets_no_more_rows_from_a_key_change() {
                 relay.no_rows.set(false);
                 assert!(h.retry_key_change(&relay).is_err());
             }
-            _ => {
+            "connect" => {
                 h.merge_read(relay.list().unwrap(), h.changes());
             }
+            _ => {}
         }
         // Back through a link, and then a Mac of each is released.
         *relay.members.borrow_mut() = list;
         relay.no_rows.set(false);
         kc.1.store(false, SeqCst);
+        let me = h.me.clone();
+        h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        h.use_device_keys(keys(&dev, &kc), 2);
+        h.me = me;
         try_again(&mut h, &dev, &kc);
         assert!(h.retry_key_change(&relay).is_err());
         let to = wrapped_to(&relay);
@@ -1541,11 +1553,46 @@ fn a_device_held_back_from_while_its_member_was_away_is_named_as_missed() {
     assert_eq!(epoch_read(&h, &relay, &dev, &ann), Some(2));
     assert!(!wrapped_to(&relay).contains(&bo.id()));
     assert_eq!(h.key_state().missed, [(BO.to_string(), bo.id())]);
+    // Bo leaves again: while they aren't in the room, nobody is missed.
+    let sous = FakeSous::default();
+    let list = relay.members.borrow().clone();
+    relay.take_out(BO);
+    h.on_frame(out(1, BO, Frame::default()), &sous, &relay);
+    assert!(!h.let_in(BO));
+    assert_eq!(h.key_state().missed, []);
+    *relay.members.borrow_mut() = list;
+    h.merge_read(relay.list().unwrap(), h.changes());
+    h.admit(BO, &FakeSous::default(), &relay).1.unwrap();
+    assert_eq!(h.key_state().missed, [(BO.to_string(), bo.id())]);
     // The next change reaches it.
     h.start_key_change(Why::Remove(CY.into()), 9).unwrap();
     h.retry_key_change(&relay).unwrap();
     assert!(wrapped_to(&relay).contains(&bo.id()));
     assert_eq!(h.key_state().missed, []);
+}
+
+#[test]
+fn someone_who_left_before_a_key_change_and_is_back_after_it_is_named_as_missed() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    let bos: Vec<_> = (h.trusted_now().into_iter())
+        .filter(|(m, _)| m == BO)
+        .map(|(m, d)| (m, d.id()))
+        .collect();
+    assert_eq!(bos.len(), 1);
+    let list = relay.members.borrow().clone();
+    relay.take_out(BO);
+    h.on_frame(out(1, BO, Frame::default()), &FakeSous::default(), &relay);
+    h.start_key_change(Why::Remove(CY.into()), 9).unwrap();
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    assert_eq!(h.key_state().missed, []);
+    *relay.members.borrow_mut() = list;
+    h.merge_read(relay.list().unwrap(), h.changes());
+    h.admit(BO, &FakeSous::default(), &relay).1.unwrap();
+    assert_eq!(h.key_state().missed, bos);
 }
 
 /// `two_waiting`, released by Cy's removal while the relay took no device chain: both are unsent.
