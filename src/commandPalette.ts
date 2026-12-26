@@ -165,6 +165,7 @@ export function closeCommandPalette(restore = true) {
 
 function draw(current: Palette, keepSelection = true) {
   const previousFirst = current.results[0]?.id;
+  const previousSelected = current.selected;
   const selectedId = keepSelection && current.explicitSelection ? current.results[current.selected]?.id : undefined;
   const ranked = byKind(paletteMatches(current.entries, current.input.value));
   const messages = messageResults(current.input.value);
@@ -193,7 +194,8 @@ function draw(current: Palette, keepSelection = true) {
     container.append(row);
   }
   highlight(current);
-  if (!keepSelection || selectedId !== undefined || current.results[0]?.id !== previousFirst) {
+  // A chosen result that kept its place leaves the list where the person scrolled it.
+  if (!keepSelection || (selectedId !== undefined ? selected !== previousSelected : current.results[0]?.id !== previousFirst)) {
     if (current.selected === 0) current.list.scrollTop = 0;
     else current.list.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
