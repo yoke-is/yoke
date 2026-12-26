@@ -58,7 +58,8 @@ export function jumpLine(jump: QueueJump, queue: Queued[], now: number, left: nu
   if (jump.step === "out") return listed || age > SHOWN_IF_LOST ? null
     : say(`#${jump.number} is out of the merge queue: GitHub wouldn't move it or take it back. Add it again on GitHub.`);
   if (jump.step === "unsure") return age > SHOWN_IF_LOST ? null
-    : say(`Yoke couldn't confirm that #${jump.number} moved to the front. Check it on GitHub.`);
+    : say(listed ? "Couldn't confirm the move. Check the queue."
+      : `Couldn't confirm the move, and #${jump.number} isn't in the queue now. If it should be, add it again on GitHub.`);
   if (age > SHOWN) return null;
   if (jump.step === "refused") return say(`#${jump.number} wasn't moved. ${jump.why ?? ""}`.trim());
   // Merged since, most likely: the row it was about is gone.

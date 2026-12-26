@@ -1,4 +1,4 @@
-// The mock page's merge queue: none unless the address has `?queue=1`; `queue=refused|out|absent|error` show those.
+// The mock page's merge queue: none unless the address has `?queue=1`; `queue=refused|out|unsure|absent|error` show those.
 import type { MergeQueue, Queued, QueueJump } from "../src/components/mergeQueueLogic";
 
 const rows: Omit<Queued, "place">[] = [
@@ -22,8 +22,9 @@ export function mockMergeQueue(cmd: string, params: URLSearchParams, pr: number)
     if (mode === "refused") jump = { ...jump, at: Date.now(), step: "refused", why: "It has new commits since Jump queue was pressed, so nothing changed." };
     else {
       const [row] = rows.splice(i, 1);
-      if (mode !== "out") rows.unshift({ ...row, state: "checking" });
-      jump = { ...jump, at: Date.now(), step: mode === "out" ? "out" : "front" };
+      const lost = mode === "out" || mode === "unsure" ? mode : null;
+      if (!lost) rows.unshift({ ...row, state: "checking" });
+      jump = { ...jump, at: Date.now(), step: lost ?? "front" };
     }
   }
   return { repository: "hooli/search", absent: false, failed: false,

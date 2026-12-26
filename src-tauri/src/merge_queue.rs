@@ -3,8 +3,8 @@
 //!
 //! GitHub has no call that moves a queued pull request. It is taken out and added back with
 //! `jump`, so a failure in between can leave it out of the queue. `act` therefore checks everything
-//! first, keeps a record on disk before it takes anything out, and always says where the pull
-//! request ended up. Nothing goes to GitHub until `WAIT` has passed without an Undo or a Stop.
+//! first, keeps a record on disk before it takes anything out, and says where the pull request ended
+//! up, or that it couldn't confirm it. Nothing goes to GitHub until `WAIT` has passed without an Undo or a Stop.
 //!
 //! Reads and moves are slow, so they run on their own threads; `Queues::view` answers at once with
 //! what is known, which also lets a shared project's room ask while it is locked.
@@ -83,7 +83,7 @@ pub enum Step {
     Out,
     /// Nothing changed; `why` says why.
     Refused,
-    /// Yoke couldn't tell where it ended up.
+    /// Yoke couldn't tell where it ended up, or whether Yoke is what took it out of the queue.
     Unsure,
 }
 
@@ -441,7 +441,7 @@ impl Queues {
         let Some(jump) = jump else { return };
         let keep = || {
             save(at, &jump).and_then(|()| {
-                log(at, &jump, "asked for")
+                log(at, &jump, "asked for by")
                     .map_err(|e| eprintln!("yoke: logging a queue jump: {e}"))
             })
         };
@@ -677,7 +677,8 @@ fn read_pull(gh: &Run, repo: &str, number: u64) -> Result<Pull, ()> {
 
 /// Move `number` to the front. `keep` writes Yoke's own record and must work before the pull
 /// request is taken out. `halt` says why it may no longer go ahead (Stop, or the asker's role); after
-/// the pull request is out, the rest runs regardless, since stopping there would leave it out of the queue.
+/// Yoke has taken the pull request out, the rest runs regardless, since stopping there would leave it out
+/// of the queue. When Yoke can't confirm it took it out, nothing more is done.
 fn act(
     gh: &Run,
     number: u64,
@@ -733,12 +734,12 @@ fn act(
         return refused(why);
     }
     if graphql(gh, DEQUEUE, &[("id", &pull.id)], &[]).is_err() {
-        // The answer may be what was lost, not the call.
+        // Out of the queue now, it may be Yoke's doing with the answer lost, or someone else's: it
+        // is never put back over their choice.
         match read_pull(gh, &repo, number) {
             Ok(p) if p.entry.is_some() => return refused(DEQUEUE_REFUSED),
             Ok(p) if !p.open => return refused(NOT_OPEN),
-            Ok(_) => {}
-            Err(()) => return (Step::Unsure, None),
+            Ok(_) | Err(()) => return (Step::Unsure, None),
         }
     }
     let add = |jump: &str| {
