@@ -2,7 +2,7 @@ import { call, refreshProject, showNotice, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project } from "../logic";
-import { RESTART_FAILED, RESTART_STARTING, restartOf, type Restart } from "../kitchenRestartLogic";
+import { NOT_RUNNING, RESTART_FAILED, RESTART_STARTING, restartOf, type Restart } from "../kitchenRestartLogic";
 
 /** The failures whose Details the person opened. */
 const detailsOpen = new Set<string>();
@@ -25,17 +25,22 @@ export function announceRestarts(root: ParentNode) {
     line.remove();
     said.delete(failure);
   }
-  for (const note of root.querySelectorAll<HTMLElement>(".restart-failed")) {
+  for (const note of root.querySelectorAll<HTMLElement>(".restart-failed, .restart-unseen")) {
     const failure = note.dataset.failure!;
     if (!said.has(failure)) said.set(failure, live.appendChild(h("p", {}, note.firstElementChild!.textContent!)));
   }
 }
 
+/** A failed restart where its note isn't drawn, for `announceRestarts` alone: nothing of it shows. */
+export const restartUnseen = (p: Project, r: Restart & { state: "failed" }, says = RESTART_FAILED): HTMLElement =>
+  h("div", { class: "restart-unseen", hidden: "", "data-failure": failureKey(p.id, r.details) }, h("p", {}, says));
+
 /** The agents panel's note while Yoke starts a project's agents again, or after it couldn't: plain
- *  words, a Try again, and kitchen's own error only under Details. `says` words it for agents that
+ *  words, a Try again, and kitchen's own error only under Details; or that they aren't running. `says` words it for agents that
  *  aren't the panel's own project's. */
-export function restartNote(p: Project, r: Restart, says = r.state === "starting" ? RESTART_STARTING : RESTART_FAILED): HTMLElement {
+export function restartNote(p: Project, r: Restart, says = r.state === "starting" ? RESTART_STARTING : r.state === "off" ? NOT_RUNNING : RESTART_FAILED): HTMLElement {
   if (r.state === "starting") return h("p", { class: "note restart-note", role: "status" }, says);
+  if (r.state === "off") return h("p", { class: "note restart-off" }, says);
   const failure = failureKey(p.id, r.details);
   const retry = withContext(
     button("Try again", () => void tryAgain(p), "btn restart-retry"),
