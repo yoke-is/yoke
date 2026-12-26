@@ -16,6 +16,8 @@ export type SecretLinkTarget = {
   project: string;
   kind: "message" | "task" | "epic";
   id: string;
+  /** The id an answer's link may be saved under from before `answerLinkId`, when it is surely this one's. */
+  was?: string;
   title: string;
   text: string;
   /** Who sent a message, for its link's card when the host turns its preview on. */

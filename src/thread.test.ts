@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey, drawnPlaces, goneFrom } from "./thread";
+import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey, drawnPlaces, goneFrom, answerLinkId, answerRow } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -1243,5 +1243,27 @@ describe("an earlier version's notice that no reviewer came, after the viewer an
     expect(waitingAsks(events, HOST, new Set())).toEqual([]);
     // Without the answer it still waits, once.
     expect(waitingAsks(events.filter((e) => e.id !== "yes"), HOST, new Set())).toHaveLength(1);
+  });
+});
+
+describe("an answer's link id", () => {
+  const sent: ChatEvent = { type: "sent", id: "m", at: 1, text: "Is it out?", to: "p", label: "Concierge" };
+  const reply = (file: string, at: number, is_final: boolean): ChatEvent => ({ type: "reply", id: "m", at, file, seq: null, is_final, text: file });
+
+  it("finds the row its answer has now, wherever that is", () => {
+    const [t] = turns([sent, reply("m.md", 3, true)]);
+    const id = answerLinkId(t, t.replies[0]);
+    expect(answerRow([t], id)).toBe("m#0");
+    const later = turns([sent, reply("m.md", 3, true), reply("m.1.md", 4, false)]);
+    expect(later[0].replies.map((r) => r.text)).toEqual(["m.1.md", "m.md"]);
+    expect(answerRow(later, id)).toBe("m#1");
+  });
+
+  it("finds nothing for an answer that is gone, and leaves other ids as they are", () => {
+    const [t] = turns([sent, reply("m.md", 3, true)]);
+    const id = answerLinkId(t, t.replies[0]);
+    expect(answerRow(turns([sent, reply("m.1.md", 4, false)]), id)).toBeNull();
+    expect(answerRow([], id)).toBeNull();
+    for (const other of ["m", "m#0", "m#7", "thread-m"]) expect(answerRow([t], other)).toBe(other);
   });
 });

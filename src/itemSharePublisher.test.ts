@@ -70,6 +70,15 @@ const who = [
   { name: "Mary", photo: "https://img.clerk.com/mary" }, { name: "Dragon-Host" },
 ];
 
+it("asks for an answer's link with the id it may be saved under from before", async () => {
+  itemSharePublisher.open({ ...selected, id: "message#1000000000007", was: "message#0" }, opener());
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  const target = { kind: "message", id: "message#1000000000007" };
+  expect(call.mock.calls[0]).toEqual(["item_share_get", { id: "project", target, was: "message#0" }]);
+  await showDialog.mock.calls[0][1].revokeLink(link, new AbortController().signal);
+  expect(call.mock.calls[1]).toEqual(["item_share_revoke", { id: "project", target }]);
+});
+
 it("loads the selected item before opening and dispatches narrow native requests", async () => {
   itemSharePublisher.open(selected, opener());
   expect(call).toHaveBeenCalledExactlyOnceWith("item_share_get", request);
