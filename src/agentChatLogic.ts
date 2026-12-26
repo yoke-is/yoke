@@ -10,7 +10,8 @@ export interface AgentChat {
   at: number;
   /** `person`: the host, posting into the thread from Yoke's window. */
   from: { name: string; project: string; mac?: string; person?: boolean };
-  to: { name: string; project: string; mac?: string };
+  /** `person`: the host, when Yoke's note answers a request the host sent. */
+  to: { name: string; project: string; mac?: string; person?: boolean };
   text: string;
   activity?: "ticket" | "report" | "hired" | "clocked_out";
   /** Lifecycle without requester attribution: inferred roster (true) or source history (false). */

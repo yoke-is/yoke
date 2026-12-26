@@ -1223,6 +1223,19 @@ describe("Yoke's notes that a message didn't get through", () => {
   });
 });
 
+describe("Yoke's note that an agent request wasn't delivered", () => {
+  const note = (to: { name: string; project: string; person?: boolean }): ChatEvent => ({
+    type: "agent_chat", id: "not-delivered-r1", at: 2, from: { name: "Yoke", project: "p" }, to, reply_to: "r1", is_final: true,
+    text: `${NEEDS_ANSWER_MARKER}\nAgent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically.`,
+  });
+  it("waits on no one when an agent sent the request, even saved marked before the upgrade", () => {
+    expect(waitingAsks([note({ name: "Dragon", project: "p" })], HOST, new Set(["Dragon"]))).toEqual([]);
+  });
+  it("still waits on the person when the person sent it", () => {
+    expect(waitingAsks([note({ name: "DROdio", project: "p", person: true })], HOST, new Set()).map((e) => e.id)).toEqual(["not-delivered-r1"]);
+  });
+});
+
 describe("an earlier version's notice that no reviewer came, after the viewer answered", () => {
   const gone = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.";
   const question = `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nMerge it?`;

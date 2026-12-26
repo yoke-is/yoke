@@ -803,6 +803,10 @@ export const isUrgent = (text: string) => leadingMarkers(text).markers.includes(
 export const isQuiet = (text: string) => { const markers = leadingMarkers(text).markers; return markers.includes(QUIET_MARKER) && !markers.includes(URGENT_MARKER) && !markers.includes(NEEDS_ANSWER_MARKER); };
 export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
 export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
+/** Whether `e` waits on the person's answer. Yoke's note that an agent's own request wasn't
+ *  delivered never does: its sender handles it, also for a note saved marked before that changed.
+ *  `text` is what is drawn in place of `e`'s own words. */
+export const asksPerson = (e: ChatEvent, text = "text" in e ? e.text : "") => "text" in e && eventAsks(e, text) && !(e.type === "agent_chat" && e.id.startsWith("not-delivered-") && !e.to.person);
 // Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
 /** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
 export const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
@@ -953,7 +957,7 @@ function movedPast(all: Turn[], id: string): boolean {
 /** Whether the last word on message `id` is Yoke's, that its agent isn't known to be on it. */
 export function pickupDoubted(events: ChatEvent[], id: string): boolean {
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
-  return last?.type === "agent_chat" && !last.file && needsAnswer(last.text);
+  return last?.type === "agent_chat" && !last.file && asksPerson(last);
 }
 
 /**
@@ -1061,7 +1065,7 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
     const { key, place, edit } = places[i];
     if (place !== i && edit && open) openEdits.add(key);
     // Asks as the chat draws it, after any reviewer's edit; settled as settledAsks reads it.
-    const asked = place === i && "text" in e && !gone(e) && eventAsks(e, shown?.text ?? e.text);
+    const asked = place === i && !gone(e) && asksPerson(e, shown?.text);
     const ids = [shown?.id ?? e.id, ...(foldedIds.get(key) ?? [])];
     if ((open || openEdits.has(key)) && asked && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
       asks.push({ ask: shown && "text" in e && shown.text !== e.text ? { ...e, text: shown.text } : e, at: i });

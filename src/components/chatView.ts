@@ -84,7 +84,7 @@ import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
-import { currentInbox } from "./inboxView";
+import { currentInbox, openInboxFor } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { agentNamesFrom, firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
@@ -1127,8 +1127,15 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   const copyText = () => withImages(p.id, text);
   const tools = () => [copyButton(copyText, "Copy message"), msgMenu(copyText, undefined, keepRow(p.id, e.id, () => text, "Message"))];
   if (needsYou) {
+    // It waits on the person reading it, whichever agent it was written to; its card says what's
+    // needed, why, the recommended action, and offers Approve or Discuss.
+    // Loaded on use: the card's module reaches back into this one.
+    const card = () => void import("./inboxCard").then(({ openInboxCard }) => {
+      openInboxFor(p.id);
+      openInboxCard({ kind: "ask", item: { project: p.id, projectName: p.name, key: e.id, at: e.at, who: e.from.name, asker: e.from.name, text: e.text, agent: true }, discuss: () => showInChat(p.id, e.id) });
+    }).catch(() => showInChat(p.id, e.id));
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id, ...only },
-      h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
+      h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, "→"), h("span", { class: "chat-agent-pill" }, "you")), button("Open card", card, "agent-needs-card")),
       h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
