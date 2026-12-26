@@ -62,7 +62,7 @@ export function conciergeModelSection(call: Call): HTMLElement | null {
     try {
       await call("set_concierge_model", { id: p.id, pick });
       chosen = pick;
-      note.textContent = `Saved for ${p.name}.`;
+      note.textContent = `Saved for ${p.name}. Its Concierge doesn't switch to it yet.`;
     } catch (e) {
       select.value = chosen;
       note.textContent = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't save that." });
@@ -76,10 +76,10 @@ export function conciergeModelSection(call: Call): HTMLElement | null {
     "section",
     { class: "concierge-model-settings" },
     h("h2", {}, "Concierge"),
-    h("label", {}, "Runs on ", select),
+    h("label", {}, "Model ", select),
     note,
     again,
     shared,
-    settingsHelp(`For ${p.name}. Each project keeps its own choice. What can't run on the project's Mac is greyed out, with the reason.`),
+    settingsHelp(`The model you want for ${p.name}'s Concierge. Yoke only saves the choice for now: the Concierge keeps running as it is. Each project keeps its own choice. What can't run on the project's Mac is greyed out, with the reason.`),
   );
 }

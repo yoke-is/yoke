@@ -99,7 +99,11 @@ pub fn offer(b: &KitchenBridge, project: &Project) -> Result<Offer> {
             continue;
         }
         let reason = if LEADS.contains(&backend) {
-            crate::agents::cant_run(b, &project.kitchen.host, backend, place)?
+            // A check that fails says nothing about the runtime, and saving needs no other Mac.
+            crate::agents::cant_run(b, &project.kitchen.host, backend, place).unwrap_or_else(|e| {
+                eprintln!("yoke: couldn't check whether {backend} can run on {place}: {e}");
+                None
+            })
         } else {
             Some("can't run a Concierge yet".into())
         };

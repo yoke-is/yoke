@@ -59,7 +59,7 @@ it("saves a pick for the open project and keeps the keyboard's place", async () 
   const { select, status } = await loaded();
   select.focus();
   pick(select, "fable");
-  await vi.waitFor(() => expect(status.textContent).toBe("Saved for Site."));
+  await vi.waitFor(() => expect(status.textContent).toBe("Saved for Site. Its Concierge doesn't switch to it yet."));
   expect(call).toHaveBeenLastCalledWith("set_concierge_model", { id: "site", pick: "fable" });
   expect(select.value).toBe("fable");
   expect(document.activeElement).toBe(select);

@@ -2129,9 +2129,13 @@ mod tests {
         std::fs::write(rig.dir.path().join("signed-out"), "").unwrap();
         let out = Some("not signed in on this Mac");
         assert_eq!(unavailable(), with_codex(claude(out)));
-        // A runtime that can't say where it stands isn't greyed out.
+        // A runtime that can't say where it stands isn't greyed out, nor is one on a Mac that
+        // can't be reached: the pick is saved here.
         std::fs::write(rig.dir.path().join("old-cli"), "").unwrap();
         assert_eq!(unavailable(), with_codex(claude(None)));
+        let away = rig.project("down", "chef", "/work/chef");
+        let offer = crate::concierge_model::offer(&rig.bridge, &away).unwrap();
+        assert!(offer.picks[..3].iter().all(|x| x.unavailable.is_none()));
     }
 
     /// The last kitchen call, a hire, with its instructions file's temporary path as `FILE`.

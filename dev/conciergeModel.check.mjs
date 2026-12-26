@@ -13,7 +13,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   const start = async (query) => {
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent=1&update=none${query}`);
-    await page.locator('html[data-mock-ready]').waitFor();
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   };
   /** Leaves Settings and opens it again on the project at `index`, back at its Concierge section. */
   const settingsOf = async (index) => {
