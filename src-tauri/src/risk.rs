@@ -102,7 +102,9 @@ pub struct Definitions {
     pub instructions: Option<String>,
 }
 
-const VERY_HIGH: &str = "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as the owner with third parties.";
+/// The very high default before it said "the owner". Copies of it are saved on people's Macs, so it
+/// never changes.
+const FIRST_VERY_HIGH: &str = "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.";
 
 impl Default for Definitions {
     fn default() -> Self {
@@ -117,7 +119,7 @@ impl Default for Definitions {
             low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.".into(),
             medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.".into(),
             high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.".into(),
-            very_high: VERY_HIGH.into(),
+            very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as the owner with third parties.".into(),
         }
     }
 }
@@ -260,10 +262,10 @@ pub fn load(dir: &Path) -> io::Result<Definitions> {
             let mut definitions: Definitions =
                 serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             definitions.validate()?;
-            // Any change in Settings saves all four definitions, so an install can hold the first
-            // default, which named DROdio where the owner is meant, without anyone having written it.
-            if definitions.very_high == VERY_HIGH.replace("the owner", "DROdio") {
-                definitions.very_high = VERY_HIGH.into();
+            // Any change in Settings saves all four definitions, so a file can hold this without
+            // anyone having written it.
+            if definitions.very_high == FIRST_VERY_HIGH {
+                definitions.very_high = Definitions::default().very_high;
             }
             Ok(definitions)
         }
@@ -623,14 +625,12 @@ mod tests {
     #[test]
     fn a_saved_copy_of_the_first_default_no_longer_names_a_person() {
         let dir = tempfile::tempdir().unwrap();
-        let named = |text: &str| text.replace("the owner with third", "DROdio with third");
         let saved = Definitions {
             autonomy: Some(Autonomy::Yolo),
             low: "Edited".into(),
-            very_high: named(&Definitions::default().very_high),
+            very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.".into(),
             ..Definitions::default()
         };
-        assert!(saved.very_high.contains("DROdio"));
         save(dir.path(), &saved).unwrap();
         let read = load(dir.path()).unwrap();
         let very_high = Definitions::default().very_high;
