@@ -1,6 +1,7 @@
 // Headless check: a redraw leaves keyboard focus on the page card's button that had it, in the same
-// copy of the card: a message's card is in the chat and in its open thread, and in the Ship tab the
-// note and the Concierge's reply can show the same page. In Chromium and WebKit.
+// copy of the card: a message's card is in the chat and in its open thread, an agent's question is in
+// the chat and in the agent log, and in the Ship tab the note and the Concierge's reply can show the
+// same page. In Chromium and WebKit.
 //   python3 scripts/check-ui.py -- node dev/pageCardFocus.check.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -35,7 +36,7 @@ async function each(page, place, redraw) {
     await page.waitForFunction((el) => !el.isConnected, was);
     await page.waitForTimeout(60);
     if (!await buttons().nth(i).evaluate((el) => document.activeElement === el)) {
-      lost.push(`${name} (focus is on ${await page.evaluate(() => document.activeElement.closest('.thread-panel, .deploy-reply, .deploy-note, .thread')?.className ?? document.activeElement.tagName)})`);
+      lost.push(`${name} (focus is on ${await page.evaluate(() => document.activeElement.closest('.agent-chat-log, .thread-panel, .deploy-reply, .deploy-note, .thread')?.className ?? document.activeElement.tagName)})`);
     }
   }
   return lost.map((l) => `${place}: ${l}`);
@@ -62,6 +63,17 @@ async function run(type) {
     assert.equal(await page.locator('.thread .page-preview').count(), 1, 'the card is in the chat too');
     lost.push(...await each(page, '.thread', react), ...await each(page, '.thread-panel', react));
 
+    const asked = await open(browser, [{ type: 'agent_chat', id: 'a', at: now, from: { name: 'app', project: ID }, to: { name: 'AP', project: ID }, text: `<!-- yoke:needs-answer -->\nWhich page?\n\n${card}`, activity: 'report' }]);
+    await asked.evaluate(async (id) => {
+      const [app, log] = await Promise.all([import('/src/app.ts'), import('/src/components/agentChatLogPanel.ts')]);
+      app.select(id);
+      await app.setView('chat');
+      log.openAgentChatLog(id);
+      app.render();
+    }, ID);
+    await asked.locator('.thread .page-preview').waitFor(); // the question is in the chat too
+    lost.push(...await each(asked, '.agent-chat-log', () => asked.evaluate(async () => (await import('/src/app.ts')).render())));
+
     const ship = await open(browser, [
       { type: 'sent', id: 'd', at: now, to: ID, label: 'Concierge', text: REQUEST },
       { type: 'reply', id: 'd', at: now + 1, file: 'd.md', seq: null, is_final: true, text: card },
@@ -83,4 +95,4 @@ async function run(type) {
 
 await run(chromium);
 await run(webkit);
-console.log(`ok: a redraw leaves focus on each of the page card's ${BUTTONS.length} buttons, in the chat, a thread, the note and the Concierge's reply`);
+console.log(`ok: a redraw leaves focus on each of the page card's ${BUTTONS.length} buttons, in the chat, a thread, the agent log, the note and the Concierge's reply`);
