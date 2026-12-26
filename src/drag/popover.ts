@@ -10,10 +10,11 @@ import { channelGone, channelName, currentChannel, whereLine } from "../componen
 import { sentAttachmentStrip } from "../components/attachmentTile";
 import { parkComposer, unparkComposer } from "../components/composer";
 import { h } from "../dom";
+import { topLayer } from "../components/modal";
 import { reviewBadge } from "../components/reviewBadge";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
-import { chiefLabel, elapsed, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
+import { chiefLabel, deliveryDetail, elapsed, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
 import { withoutTicket } from "../help";
 import { SEND_FAILED } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
@@ -60,7 +61,11 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     where,
     slot,
   );
-  document.body.append(el);
+  const layer = topLayer();
+  layer.append(el);
+  // A dialog it sits in takes it along when it closes: the mic goes back to the main composer then too.
+  const layerClosed = () => void close();
+  layer.addEventListener("close", layerClosed);
   // Until the composer arrives its slot holds one line: room for it is kept from the start, so the
   // popover doesn't move once it does.
   let composerRoom = COMPOSER_ROOM;
@@ -85,13 +90,14 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   let shown = "";
 
   // The main view re-renders on its own schedule; this only redraws when its turns change.
+  const unsure = (t: Turn) => deliveryDetail(chat.threads.get(p.id) ?? [], t, t.label);
   const mine = (): Turn[] => threadTurns(p.id).filter((t) => t.context === block);
   function refresh() {
     const turns = mine();
-    const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered, t.cancelled]));
+    const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered, t.cancelled, unsure(t)]));
     if (key !== shown) {
       shown = key;
-      thread.replaceChildren(...turns.map((t) => turnEl(p, t)));
+      thread.replaceChildren(...turns.map((t) => turnEl(p, t, unsure(t))));
       thread.hidden = turns.length === 0;
       thread.scrollTop = thread.scrollHeight;
     }
@@ -182,7 +188,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     // While this composer has the mic, the project's marked answers are counted here.
     restoreRoomHandler = chat.onRoomConversation;
     chat.onRoomConversation = (id) => {
-      if (id === p.id) vc?.controller.noteRoomConversation();
+      if (id === p.id) vc?.noteRoomConversation();
     };
     composerRoom = 0;
     slot.replaceChildren(vc.el);
@@ -192,6 +198,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   async function close() {
     if (closed) return;
     closed = true;
+    layer.removeEventListener("close", layerClosed);
     window.clearTimeout(openingTimer);
     if (restoreRoomHandler !== undefined) chat.onRoomConversation = restoreRoomHandler;
     window.clearInterval(timer);
@@ -213,7 +220,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   return { el, close };
 }
 
-function turnEl(p: Project, t: Turn): HTMLElement {
+function turnEl(p: Project, t: Turn, unsure: string | null): HTMLElement {
   const parts: HTMLElement[] = [];
   if (!t.posted) {
     const attached = sentAttachments(t.text);
@@ -227,7 +234,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
       h(
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
-        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text, r.review)),
+        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.review)),
         ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`, undefined, p.id, undefined, /* agent */ true),
       ),
     );
@@ -237,7 +244,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
     parts.push(
       h(
         "div",
-        { class: "working" },
+        { class: "working", ...(unsure ? { title: unsure } : {}) },
         h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {})),
         h("span", {}, `Waiting for ${t.label}, `, h("span", { "data-since": String(t.at) }, elapsed(Date.now() - t.at))),
       ),

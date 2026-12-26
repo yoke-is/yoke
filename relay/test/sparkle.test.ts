@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
+import { signedUp } from "./signedUp";
 
 const partner = "spk_test_fake_partner";
 const raw = "spk_test_fake_device";
@@ -14,6 +15,7 @@ beforeEach(async () => {
   settings = { ...env, SPARKLE_PARTNER_KEY: partner, SPARKLE_API_URL: "https://sparkle.test/public/v1", ROOMS_RL: { limit: async () => ({ success: true }) } } as Env;
   seen.length = 0;
   upstreamStatus = 200;
+  await signedUp("user_owner");
   bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject("user_owner").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
@@ -39,6 +41,17 @@ function call(path: string, method: string, body?: unknown, auth = bearer) {
 }
 
 describe("Sparkle provisioning through the relay", () => {
+  it("revokes keys and purges Memory for a person whose credits never started, without starting them", async () => {
+    // The fetch stub refuses any host but Sparkle's, so this also shows Clerk isn't asked.
+    const fresh = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
+      .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+      .setSubject("user_unstarted").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
+      .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+    expect((await call("/keys", "DELETE", undefined, fresh)).status).toBe(204);
+    expect((await call("/member", "DELETE", undefined, fresh)).status).toBe(204);
+    expect(await env.CREDITS.get(env.CREDITS.idFromName("user_unstarted")).started()).toBe(false);
+  });
+
   it("refuses legacy unmetered key minting and unsigned callers without an upstream call", async () => {
     expect((await call("/keys", "POST", { device: "device_a" })).status).toBe(410);
     expect((await call("/authorize", "POST", { operation: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }, "forged")).status).toBe(401);
@@ -52,6 +65,7 @@ describe("Sparkle provisioning through the relay", () => {
       seen.push({ path: new URL(String(input)).pathname, method: init?.method ?? "GET", headers: new Headers(init?.headers), body });
       if (init?.method === "PUT") return Response.json({ organization_id: "org_member", total_seconds: body.total_seconds, used_seconds: 0 });
       if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      if (String(input).includes("/moments")) return new Response(partner, { status: 503 });
       return Response.json({ raw_key: raw, api_key: { id: "key_device" } });
     });
     const operation = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -59,7 +73,12 @@ describe("Sparkle provisioning through the relay", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toMatchObject({ raw_key: raw, operation, seconds: 2000 });
-    expect(seen.every((r) => r.path.startsWith("/public/v1/partner/members/user_owner"))).toBe(true);
+    // Setting up the person's moments comes after the funded key, and failing it doesn't fail the read.
+    expect(seen.filter((r) => !r.path.startsWith("/public/v1/partner/members/user_owner")).map((r) => [r.method, r.path])).toEqual([["GET", "/public/v1/moments"]]);
+    expect(seen.filter((r) => r.path.endsWith("/keys") && r.method === "POST").map((r) => (r.body as { scopes: string[] }).scopes)).toEqual([
+      ["conversation:view", "conversation:create", "conversation:edit", "custom_moment:view"],
+      ["custom_moment:view", "custom_moment:create", "custom_moment:edit"],
+    ]);
     expect(seen.filter((r) => r.method === "PUT").map((r) => r.body)).toEqual([
       { total_seconds: 0 }, { total_seconds: 2000 },
     ]);

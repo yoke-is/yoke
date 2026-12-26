@@ -7,7 +7,7 @@ import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 
 const ID = '01SEEDLOCAL';
-const GREEN = 'rgb(42, 143, 82)';
+const GREEN = { light: 'rgb(42, 143, 82)', dark: 'rgb(76, 182, 121)' };
 const out = process.argv[2] ?? null;
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
 
@@ -25,19 +25,23 @@ function events(now) {
   ask('d', 40, 'Is the headset covered?', priya, 'Yes, two of them.');
   ask('e', 30, 'What about a noisy room?', sam, 'It keeps up in a café. In a loud one it asks people to say it again.');
   ask('f', 20, '@Priya can you try it on your laptop today?', null, 'I will remind Priya at three.');
+  // One an agent posts unasked stays in the channel; the answers above are in their messages' threads.
+  list.push({ type: 'posted', id: 'g', at: now - 10 * 60_000, file: 'g.md', text: 'The release notes are up, with the picture of the countdown.' });
   return list;
 }
 
-async function run(engine, view) {
-  const name = `${engine.name()}-${view}`;
+async function run(engine, view, theme = 'light') {
+  const green = GREEN[theme];
+  const name = `${engine.name()}-${view}${theme === 'dark' ? '-dark' : ''}`;
   const browser = await engine.launch({ headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
     page.setDefaultTimeout(30_000);
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
+    await page.addInitScript((t) => localStorage.setItem('yoke.theme', t), theme);
     await page.addInitScript(([key, list]) => localStorage.setItem(key, JSON.stringify(list)), [`yoke-mock-thread-${ID}`, events(Date.now())]);
-    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none&relay=up&members=3&photos${view === 'guest' ? '&mode=guest' : ''}`);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none&relay=up&members=3&photos${view === 'guest' ? '&mode=guest&guestnames' : ''}`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.locator('.thread [data-msg="f"]').waitFor({ state: 'attached' });
     await page.waitForTimeout(800);
@@ -45,7 +49,7 @@ async function run(engine, view) {
     await page.evaluate(async (id) => {
       const { chat } = await import('/src/chat.ts');
       const { render } = await import('/src/app.ts');
-      chat.threads.set(id, chat.threads.get(id).filter((e) => /^[a-f]$/.test(e.id)));
+      chat.threads.set(id, chat.threads.get(id).filter((e) => /^[a-g]$/.test(e.id)));
       render();
     }, ID);
     await page.waitForTimeout(500);
@@ -64,6 +68,7 @@ async function run(engine, view) {
         bar: [...document.querySelectorAll('.app-bar .member-avatars > .ringed')].map((e) => [e.getAttribute('title') ?? '', ring(e)]),
         mention: ring(document.querySelector('.thread [data-msg="f"] .person-mention .member-avatar')),
         own: ring(document.querySelector('.account .avatar')),
+        mine: ring(face('c')),
         ticks: [...document.querySelectorAll('.rail-line:not(.rail-answers) i')].map((e) => ({ cur: e.classList.contains('cur'), colour: getComputedStyle(e).backgroundColor })),
         sizes: [...document.querySelectorAll('.thread .who .ringed')].map((e) => [e.offsetWidth, e.offsetHeight]),
       };
@@ -72,22 +77,22 @@ async function run(engine, view) {
     const [priya, sam] = [seen.priya[0], seen.sam[0]];
     assert.ok(priya && sam && priya !== sam, 'each person has a ring of their own');
     assert.deepEqual([seen.priya[1], seen.sam[1]], [priya, sam], 'the same on every message');
-    assert.ok(![priya, sam, seen.own].includes(GREEN), 'no person is green');
-    assert.ok(seen.sizes.every(([w, h]) => w === 34 && h === 34), 'a ring keeps the face its size');
+    assert.ok(![priya, sam, seen.own].includes(green), 'no person is green');
+    assert.ok(seen.sizes.every(([w, h]) => w === 36 && h === 36), 'a ring keeps the face its size');
+    assert.equal(seen.mention, priya, 'and on a mention');
     if (view === 'host') {
       assert.equal(seen.bar.find(([t]) => t.includes('Priya'))?.[1], priya, 'the same in the top bar');
-      assert.equal(seen.mention, priya, 'and on a mention');
       assert.ok(seen.own, 'the person at this window has one');
+      assert.equal(seen.mine, seen.own, 'on their own messages too');
       // Pointed at, a face in the bar is marked inside its ring, which stays.
       const face = page.locator('.app-bar .member-avatar-open[title*="Priya"]');
       await face.hover();
       assert.deepEqual(await face.evaluate((e) => { const c = getComputedStyle(e); return [c.borderTopColor, c.outlineStyle]; }), [priya, 'solid'], 'pointed at in the top bar');
       if (out) await page.screenshot({ path: `${out}/hover-${name}${tag}.png`, clip: { x: 520, y: 0, width: 160, height: 50 } });
     }
-    // Every ask is followed by an agent's answer, so the ticks alternate; the message being read
-    // shows as the amber dot.
+    // A tick for each message the channel shows; the one being read shows as the amber dot.
     const mine = view === 'host' ? seen.own : null;
-    const want = [priya, GREEN, sam, GREEN, mine, GREEN, priya, GREEN, sam, GREEN, mine, GREEN];
+    const want = [priya, sam, mine, priya, sam, mine, green];
     assert.equal(seen.ticks.length, want.length, 'a tick per message');
     seen.ticks.forEach((t, i) => { if (!t.cur && want[i]) assert.equal(t.colour, want[i], `tick ${i}`); });
     assert.deepEqual(errors, []);
@@ -97,4 +102,5 @@ async function run(engine, view) {
 }
 
 for (const engine of [chromium, webkit]) for (const view of ['host', 'guest']) await run(engine, view);
+await run(chromium, 'host', 'dark');
 console.log('ok');

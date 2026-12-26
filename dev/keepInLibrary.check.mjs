@@ -3,6 +3,7 @@
 //   python3 scripts/check-ui.py -- node dev/keepInLibrary.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -25,7 +26,8 @@ try {
   const keep = tile.locator('.attach-actions-slot .lib-keep');
   await keep.waitFor();
   assert.match(await keep.getAttribute('aria-label'), /^Keep .+ in the Library$/);
-  await sent.screenshot({ path: `${out}/1-keep-on-a-sent-picture.png` });
+  // Of the page, not the message: the chat may redraw it while an element's screenshot waits on it.
+  await page.screenshot({ path: `${out}/1-keep-on-a-sent-picture.png`, clip: await sent.boundingBox() });
   await keep.click();
   await page.getByText(/^Kept .+ in the Library\.$/).first().waitFor();
 
@@ -51,7 +53,7 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   // The app reopens the view it was on: back to the chat.
   await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
-  const reply = page.locator('.msg:has(> .reply-body)').first();
+  const reply = (await openReplies(page, 'The map is ready for a look.')).locator('.msg:has(> .reply-body)').first();
   assert.equal(await reply.locator('.reply-keep').count(), 0, 'the standalone control is gone');
   await reply.locator('.msg-menu > summary').click();
   const add = reply.getByRole('menuitem', { name: 'Add to Library', exact: true });

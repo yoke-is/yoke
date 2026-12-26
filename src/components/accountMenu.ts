@@ -1,18 +1,19 @@
 // The sidebar's bottom row: who is signed in (or Sign up or log in), and a menu above it with
-// Settings, Help, Sign out and Yoke's version and updates.
+// Settings, Sign out and Yoke's version and updates.
 import { ChevronDown, ChevronRight, CloudOff, LogIn } from "lucide";
 import { call, render, setMode, state } from "../app";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { avatar } from "../photos";
 import { openProfile, ownPhoto } from "../profile";
 import { ownRing } from "../ownRing";
-import { clearWelcome, openAccount, recheckSignIn, shownName, signedInPerson, signInUnchecked, signOut, startSignIn, welcomeLine, type Person } from "../signin";
-import { openHelp } from "./helpCard";
+import { clearWelcome, openAccount, askSignOut, recheckSignIn, shownName, signedInPerson, signInUnchecked, startSignIn, welcomeLine, type Person } from "../signin";
 import { icon, iconButton } from "./icons";
 import { updateMenuItems, updateReady } from "./versionLabel";
-import { menuFocusKey } from "./menuFocus";
+import { menuFocusKey, menuKey } from "./menuFocus";
 import { closeOnPressOutside } from "./pressOutside";
 import { browserGuest } from "../platform";
+import { guestWindow } from "../role";
+import { themeChoices } from "../theme";
 import { askForNotifications, mayAskForNotifications } from "../web/attention";
 
 let open = false;
@@ -62,7 +63,7 @@ export function escapeAccountMenu(): boolean {
   return true;
 }
 
-/** For tests: a closed menu and no listener. */
+/** Close the menu without a redraw: while one is under way, or between tests. */
 export function resetAccountMenu() {
   open = accountShown = false;
   outside?.abort();
@@ -102,16 +103,16 @@ function menu(p: Person | null): HTMLElement {
       : null,
     p ? item("Edit profile", then(openProfile)) : null,
     // Settings (bots, tool paths) are the host's (D9).
-    state.role === "guest" ? null : item("Settings", then(() => setMode({ kind: "settings" }))),
+    guestWindow() ? null : item("Settings", then(() => setMode({ kind: "settings" }))),
+    guestWindow() ? h("div", { class: "menu-theme" }, h("span", {}, "Theme"), themeChoices()) : null,
     // The browser's banners need the person's yes, which the browser asks only from a click.
     browserGuest && mayAskForNotifications() ? item("Turn on notifications", then(() => void askForNotifications().then(render))) : null,
-    item("Help", then(openHelp)),
-    p ? item("Sign out", then(() => void (browserGuest ? call("auth_sign_out") : signOut()))) : null,
+    p ? item("Sign out", then(() => void (browserGuest ? call("auth_sign_out") : askSignOut(p.user_id)))) : null,
     updates.length ? h("hr", { role: "separator" }) : null,
     ...updates,
   );
   el.addEventListener("keydown", arrows);
-  return el;
+  return menuKey(el);
 }
 
 /** The account row and, while open, its menu. */
@@ -121,23 +122,32 @@ export function accountMenu(): HTMLElement {
   // afresh. Reading it is also how the app learns the address it shares with people invited.
   const photo = ownPhoto();
   const caret = icon(ChevronDown, 16);
+  // The web app has no version or updates, so signed out there can be nothing to choose from:
+  // then there is no caret, and a menu open until now closes.
+  const empty = !p && browserGuest && state.role === "guest" && !mayAskForNotifications();
+  if (empty) {
+    // What had focus there goes with it, so the redraw (dom.ts keepingFocus) hands focus to the sign-in button.
+    const had = document.activeElement;
+    if (had instanceof HTMLElement && had.closest(".account-menu, .account-more")) had.dataset.focusFallback = "account-sign-in";
+    resetAccountMenu();
+  }
   let row: HTMLElement;
   if (p) {
-    const b = button([avatar(shownName(p), photo, ownRing()), h("span", { class: "name" }, shownName(p)), caret], () => {
+    const b = focusKeyed(button([avatar(shownName(p), photo, ownRing()), h("span", { class: "name" }, shownName(p)), caret], () => {
       clearWelcome();
       setOpen(!open);
-    }, "account-row");
+    }, "account-row"), "account-sign-in");
     b.setAttribute("aria-haspopup", "menu");
     b.setAttribute("aria-expanded", String(open));
     row = b;
   } else {
-    const more = iconButton(ChevronDown, "Settings and updates", () => setOpen(!open), "account-more");
-    more.setAttribute("aria-haspopup", "menu");
-    more.setAttribute("aria-expanded", String(open));
+    const more = empty ? null : iconButton(ChevronDown, browserGuest ? "More" : "Settings and updates", () => setOpen(!open), "account-more");
+    more?.setAttribute("aria-haspopup", "menu");
+    more?.setAttribute("aria-expanded", String(open));
     // The saved sign-in couldn't be checked: it may well still work, so this doesn't offer a new one.
     const main = signInUnchecked()
       ? withTitle(button([icon(CloudOff), h("span", { class: "label" }, "Couldn't reach sign-in")], () => { close(); void recheckSignIn(); }, "btn sign-in-unchecked"), "Try again")
-      : button([icon(LogIn), h("span", { class: "label" }, "Sign up or log in")], () => { close(); startSignIn(); }, "btn sign-in");
+      : focusKeyed(button([icon(LogIn), h("span", { class: "label" }, "Sign up or log in")], () => { close(); startSignIn(); }, "btn sign-in"), "account-sign-in");
     row = h("div", { class: "account-row signed-out" }, main, more);
   }
   // A ready update marks the row, so it is seen without opening the menu.

@@ -2,6 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
+import { signupMarker } from "../src/creditAccount";
 import { LOG_SCHEMA, logTables } from "../src/projectLog";
 import logSource from "../src/projectLog.ts?raw";
 
@@ -12,6 +13,9 @@ let bearer: string;
 let sparkleStatus = 204;
 let clerkStatus = 200;
 let cfStatus = 200;
+let clerkReadable = true;
+let mailDomain = "example.test";
+let clerkBanned = false;
 const seen: { url: string; method: string; headers: Headers }[] = [];
 
 beforeEach(async () => {
@@ -19,11 +23,17 @@ beforeEach(async () => {
   sparkleStatus = 204;
   clerkStatus = 200;
   cfStatus = 200;
+  clerkReadable = true;
+  mailDomain = "example.test";
+  clerkBanned = false;
   seen.length = 0;
   // Durable Object storage outlives a test here; each starts with no previews.
   const me = env.CREDITS.get(env.CREDITS.idFromName("user_me"));
   await me.clearDeploys();
   await me.setDeployBlocked(false);
+  // Started with the sign-up grant, as every route but deletion starts it, so deletion reads Clerk
+  // for the mailboxes to claim whichever test runs first.
+  await me.open(true);
   bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject("user_me").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
@@ -33,6 +43,16 @@ beforeEach(async () => {
     seen.push({ url: url.href, method: init?.method ?? "GET", headers: new Headers(init?.headers) });
     // Cloudflare's API is the deploy code's own client; the checks below are for Sparkle and Clerk.
     if (url.origin === "https://cf.test") return cfStatus === 200 ? Response.json({ success: true, result: null }) : new Response(null, { status: cfStatus });
+    // Clerk's read of the person (`profile`, as every route reads it), for the mailboxes their
+    // sign-up grant is marked against.
+    if (url.origin === "https://api.clerk.test" && (init?.method ?? "GET") === "GET" && url.pathname.startsWith("/v1/users/")) {
+      const id = decodeURIComponent(url.pathname.slice("/v1/users/".length));
+      if (!clerkReadable) return new Response(null, { status: 503 });
+      return clerkStatus === 404 ? new Response(null, { status: 404 }) : Response.json({
+        id, primary_email_address_id: "e1", banned: clerkBanned,
+        email_addresses: [{ id: "e1", email_address: `${id}@${mailDomain}`, verification: { status: "verified" } }],
+      });
+    }
     expect(new Request(input, init).redirect).toBe("manual");
     const status = url.origin === "https://sparkle.test" ? sparkleStatus : url.origin === "https://api.clerk.test" ? clerkStatus : 599;
     // Upstream bodies carry both secrets, so a leak shows up in the response text.
@@ -64,7 +84,7 @@ describe("DELETE /api/account", () => {
     const account = await withPreviews();
     expect((await call()).status).toBe(204);
     const order = seen.map((r) => `${r.method} ${new URL(r.url).origin}`);
-    expect(order).toEqual(["DELETE https://sparkle.test", "DELETE https://cf.test", "DELETE https://cf.test", "DELETE https://api.clerk.test"]);
+    expect(order).toEqual(["DELETE https://sparkle.test", "DELETE https://cf.test", "DELETE https://cf.test", "GET https://api.clerk.test", "DELETE https://api.clerk.test"]);
     expect(await account.liveDeploys()).toEqual([]);
     expect(await runInDurableObject(account, (_, state) => state.storage.get("deploys_today")), "the day's count is forgotten").toBeUndefined();
     expect(await account.reserveDeploy("site-c", "2026-12-15"), "deploys stay blocked after deletion").toEqual({ ok: false, error: "blocked" });
@@ -75,6 +95,50 @@ describe("DELETE /api/account", () => {
     await runInDurableObject(hub, (_, state) => void state.storage.sql.exec("INSERT INTO nodes (id, key, machine, name, paired) VALUES ('n-0000000000000001', 'k', 'mac-000000000001', 'Mac', 1)"));
     expect((await call()).status).toBe(204);
     expect((await hub.list()).map((n) => n.revoked?.reason)).toEqual(["account_deleted"]);
+  });
+
+  const owner = async (address: string) => runInDurableObject(
+    env.CREDITS.get(env.CREDITS.idFromName(await signupMarker(env, address))),
+    (_, state) => state.storage.get<string>("signup_owner"),
+  );
+
+  it("claims the mailboxes of a ledger granted before grants were claimed, so a new account there gets none", async () => {
+    mailDomain = "claimed.test";
+    expect(await owner("user_me@claimed.test")).toBeUndefined();
+    expect((await call()).status).toBe(204);
+    expect(await owner("user_me@claimed.test")).toBe("user_me");
+  });
+
+  it("claims them for a banned or locked person too", async () => {
+    mailDomain = "banned.test";
+    clerkBanned = true;
+    expect((await call()).status).toBe(204);
+    expect(await owner("user_me@banned.test")).toBe("user_me");
+  });
+
+  it("claims nothing for a ledger that had no sign-up grant, and doesn't ask Clerk for it", async () => {
+    await env.CREDITS.get(env.CREDITS.idFromName("user_ungranted")).open(false);
+    const ungranted = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
+      .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+      .setSubject("user_ungranted").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
+      .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+    expect((await call(ungranted)).status).toBe(204);
+    expect(await owner("user_ungranted@example.test")).toBeUndefined();
+    expect(seen.filter((r) => r.url.startsWith("https://api.clerk.test")).map((r) => r.method)).toEqual(["DELETE"]);
+  });
+
+  it("still deletes the account when the relay has no key to name their mailboxes' records by, and says so", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    settings = { ...settings, SIGNUP_MAILBOX_KEY: undefined } as Env;
+    expect((await call()).status).toBe(204);
+    expect(seen.filter((r) => r.url.startsWith("https://api.clerk.test")).map((r) => r.method)).toEqual(["DELETE"]);
+    expect(logged).toHaveBeenCalledWith("account deletion: SIGNUP_MAILBOX_KEY is not set, so no sign-up mark is kept for its mailboxes");
+  });
+
+  it("keeps the Clerk user when Clerk can't say which mailboxes are theirs", async () => {
+    clerkReadable = false;
+    expect(await (await call()).text()).toBe('{"error":"account_deletion_failed"}');
+    expect(seen.filter((r) => r.url.startsWith("https://api.clerk.test")).map((r) => r.method)).toEqual(["GET"]);
   });
 
   it("keeps the Clerk user when previews are live but deploys aren't configured", async () => {
@@ -108,10 +172,12 @@ describe("DELETE /api/account", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(seen.map((r) => [r.method, r.url])).toEqual([
       ["DELETE", "https://sparkle.test/public/v1/partner/members/user_me"],
+      ["GET", "https://api.clerk.test/v1/users/user_me"],
       ["DELETE", "https://api.clerk.test/v1/users/user_me"],
     ]);
     expect(seen[0].headers.get("x-api-key")).toBe(partner);
     expect(seen[1].headers.get("authorization")).toBe(`Bearer ${secret}`);
+    expect(seen[2].headers.get("authorization")).toBe(`Bearer ${secret}`);
   });
 
   it("refuses forged tokens, other methods and exhausted quotas without calling anyone", async () => {
@@ -122,15 +188,66 @@ describe("DELETE /api/account", () => {
     expect(seen).toHaveLength(0);
   });
 
-  it("is unavailable without the Clerk secret or the Sparkle partner key", async () => {
+  it("is unavailable without the Clerk secret", async () => {
     settings.CLERK_SECRET_KEY = undefined;
-    expect((await call()).status).toBe(503);
-    settings.CLERK_SECRET_KEY = secret;
-    settings.SPARKLE_PARTNER_KEY = undefined;
     const response = await call();
     expect(response.status).toBe(503);
     expect(await response.text()).toBe('{"error":"account_deletion_unavailable"}');
     expect(seen).toHaveLength(0);
+  });
+
+  describe("without the Sparkle partner key", () => {
+    const operation = "01JZZZZZZZZZZZZZZZZZZZZZZZ";
+    /** A signed-in person of the test's own, since a credit ledger outlives a test here. */
+    const personOf = async (user: string) => {
+      const token = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
+        .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+        .setSubject(user).setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
+        .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+      // Opened with the signup grant, as creditAccount.ts does; an account nothing opened has no credits.
+      const credits = env.CREDITS.get(env.CREDITS.idFromName(user));
+      await credits.open(true);
+      return { token, credits, nodes: env.NODES.get(env.NODES.idFromName(user)) };
+    };
+    const pair = (nodes: ReturnType<typeof env.NODES.get>) => runInDurableObject(nodes, (_, state) => void state.storage.sql.exec("INSERT INTO nodes (id, key, machine, name, paired) VALUES ('n-0000000000000001', 'k', 'mac-000000000001', 'Mac', 1)"));
+    beforeEach(() => { settings.SPARKLE_PARTNER_KEY = undefined; });
+
+    it("deletes a person whose Memory was never funded, and asks Sparkle nothing", async () => {
+      const { token, credits, nodes } = await personOf("user_never_funded");
+      // Other credit spending isn't Memory: the signup grant and a read-aloud charge are in the ledger.
+      expect((await credits.debit({ operation: "speech:1", amount_units: 1, feature: "read_aloud" })).ok).toBe(true);
+      await pair(nodes);
+      expect((await call(token)).status).toBe(204);
+      // Clerk is read for the mailboxes their sign-up grant is marked against, then deletes them.
+      expect(seen.map((r) => `${r.method} ${r.url}`)).toEqual(["GET https://api.clerk.test/v1/users/user_never_funded", "DELETE https://api.clerk.test/v1/users/user_never_funded"]);
+      expect(await owner("user_never_funded@example.test")).toBe("user_never_funded");
+      expect((await nodes.list()).map((n) => n.revoked?.reason), "the rest is still deleted").toEqual(["account_deleted"]);
+    });
+
+    it("refuses when the credit ledger can't be read, before deleting anything", async () => {
+      const { token, nodes } = await personOf("user_unread_ledger");
+      await pair(nodes);
+      settings.CREDITS = { idFromName: () => "id", get: () => ({ memoryEverFunded: async () => { throw new Error("unavailable"); } }) } as never;
+      const response = await call(token);
+      expect(response.status).toBe(503);
+      expect(await response.text()).toBe('{"error":"account_deletion_unavailable"}');
+      expect(seen).toHaveLength(0);
+      expect((await nodes.list()).map((n) => n.revoked), "nothing was deleted").toEqual([undefined]);
+    });
+
+    it("refuses a person whose Memory was ever funded, before deleting anything", async () => {
+      const { token, credits, nodes } = await personOf("user_funded");
+      await pair(nodes);
+      // Sparkle fails, so the authorization stops after its hold: a member may exist there already.
+      sparkleStatus = 500;
+      expect(await credits.authorizeMemory("user_funded", operation, 20)).toEqual({ error: "memory_unavailable" });
+      seen.length = 0;
+      const response = await call(token);
+      expect(response.status).toBe(503);
+      expect(await response.text()).toBe('{"error":"account_deletion_unavailable"}');
+      expect(seen).toHaveLength(0);
+      expect((await nodes.list()).map((n) => n.revoked), "nothing was deleted").toEqual([undefined]);
+    });
   });
 
   it.each([500, 307])("leaves the Clerk user alone when the Memory purge returns HTTP %i, and redacts the upstream body", async (status) => {
@@ -149,14 +266,14 @@ describe("DELETE /api/account", () => {
     clerkStatus = 404;
     expect((await call()).status).toBe(204);
     expect(seen.map((r) => new URL(r.url).origin)).toEqual([
-      "https://sparkle.test", "https://api.clerk.test", "https://sparkle.test", "https://api.clerk.test",
+      "https://sparkle.test", "https://api.clerk.test", "https://api.clerk.test", "https://sparkle.test", "https://api.clerk.test", "https://api.clerk.test",
     ]);
   });
 
   it("treats a Sparkle member that is already gone as purged, first time or on a retry", async () => {
     sparkleStatus = 404;
     expect((await call()).status).toBe(204);
-    expect(seen.map((r) => new URL(r.url).origin)).toEqual(["https://sparkle.test", "https://api.clerk.test"]);
+    expect(seen.map((r) => new URL(r.url).origin)).toEqual(["https://sparkle.test", "https://api.clerk.test", "https://api.clerk.test"]);
     // A retry after Clerk failed finds the member it already removed.
     seen.length = 0;
     sparkleStatus = 204;
@@ -166,7 +283,7 @@ describe("DELETE /api/account", () => {
     clerkStatus = 200;
     expect((await call()).status).toBe(204);
     expect(seen.map((r) => new URL(r.url).origin)).toEqual([
-      "https://sparkle.test", "https://api.clerk.test", "https://sparkle.test", "https://api.clerk.test",
+      "https://sparkle.test", "https://api.clerk.test", "https://api.clerk.test", "https://sparkle.test", "https://api.clerk.test", "https://api.clerk.test",
     ]);
   });
 
@@ -203,6 +320,72 @@ describe("DELETE /api/account", () => {
       state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name != 'sqlite_sequence'").toArray().map((t) => t.name).sort());
     /** The log's tables the room has. */
     const tables = async (r: { stub: DurableObjectStub }) => (await all(r)).filter((t) => logTables().includes(t));
+
+    const keyTables = ["room_keys", "epochs", "device_chain", "chain_revocations", "chain_domains"] as const;
+    const keyCounts = (r: { stub: DurableObjectStub }) => runInDurableObject(r.stub, (_, state) =>
+      keyTables.map((table) => state.storage.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n));
+    const seedKeys = async (r: { stub: DurableObjectStub }, member = "user_me") => {
+      await runInDurableObject(r.stub, (_, state) => {
+        // Optional metadata schema from PR #2786; current rooms need not have it.
+        state.storage.sql.exec("CREATE TABLE IF NOT EXISTS chain_domains (member TEXT PRIMARY KEY, domain TEXT NOT NULL)");
+        state.storage.sql.exec("INSERT INTO chain_domains VALUES (?, 'example.com')", member);
+        state.storage.sql.exec("INSERT INTO room_keys VALUES (0, ?, 'device', 'wrapped', 'signer', 'signature', 0, 1)", member);
+        state.storage.sql.exec("INSERT INTO epochs VALUES (0, 'announcement', 0)");
+        state.storage.sql.exec("INSERT INTO device_chain VALUES (?, 'device', 'statement', 'signature', 'signer', NULL, 0, 1)", member);
+        state.storage.sql.exec("INSERT INTO chain_revocations VALUES (?, 'device', 'revocation', 0)", member);
+      });
+      expect(await keyCounts(r), "the room holds every kind of key data").toEqual([1, 1, 1, 1, 1]);
+    };
+    const keyRead = (r: { stub: DurableObjectStub }, path: string) => r.stub.fetch(`https://relay.test${path}`, {
+      headers: { authorization: `Bearer ${bearer}` },
+    });
+
+    it("erase every room key table when its owner deletes their account", async () => {
+      const r = await owned();
+      await seedKeys(r);
+      for (const path of ["/keys", "/epochs", "/chain"]) expect((await keyRead(r, path)).status).toBe(200);
+      expect((await call()).status).toBe(204);
+      expect(await keyCounts(r)).toEqual([0, 0, 0, 0, 0]);
+      for (const path of ["/keys", "/epochs", "/chain"]) {
+        const res = await keyRead(r, path);
+        expect(res.status, path).toBe(404);
+        expect(await res.json()).toEqual({ error: "not_found" });
+      }
+    });
+
+    it("erase room key data lazily when the deleted owner's directory never listed the room", async () => {
+      const r = await owned({ claim: false });
+      await seedKeys(r);
+      expect((await call()).status).toBe(204);
+      expect(await keyCounts(r), "the deletion did not reach the unlisted room yet").toEqual([1, 1, 1, 1, 1]);
+      expect((await keyRead(r, "/keys")).status).toBe(404);
+      expect(await keyCounts(r)).toEqual([0, 0, 0, 0, 0]);
+    });
+
+    it.each(["/keys", "/epochs", "/chain"])("erase leftover room key data on %s in a room closed before cleanup existed", async (path) => {
+      const r = await owned();
+      await seedKeys(r);
+      await runInDurableObject(r.stub, (_, state) => void state.storage.sql.exec("INSERT INTO meta VALUES ('shares_closed', '1')"));
+      const res = await keyRead(r, path);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "not_found" });
+      expect(await keyCounts(r)).toEqual([0, 0, 0, 0, 0]);
+    });
+
+    it("delete a video's chunks at once, in a room the directory doesn't list too", async () => {
+      const r = await owned({ claim: false });
+      const at = `https://relay.test/videos/${"d".repeat(32)}`;
+      const headers = { authorization: `Bearer ${bearer}` };
+      const sent = (sub: string, method: string, body: BodyInit) => r.stub.fetch(at + sub, { method, headers, body }).then((res) => res.status);
+      expect(await sent("", "POST", JSON.stringify({ visibility: "anyone", sealed: "A".repeat(40), bytes: 5 }))).toBe(201);
+      expect(await sent("/chunks/0", "PUT", new Uint8Array(33))).toBe(204);
+      const stored = async () => (await env.VIDEOS.list({ prefix: `videos/${r.stub.id}/` })).objects.length;
+      expect(await stored()).toBe(1);
+      expect((await directory().rooms()).some(({ room }) => room === r.room), "the directory doesn't list it").toBe(false);
+      expect((await call()).status).toBe(204);
+      expect(await stored()).toBe(0);
+      expect(await directory().videoRooms()).toEqual([]);
+    });
 
     it("erase the project's server log before the Clerk user is deleted, and it isn't made again", async () => {
       const r = await owned();
@@ -375,9 +558,11 @@ describe("DELETE /api/account", () => {
       const other = env.ROOMS.get(env.ROOMS.idFromName(theirs));
       await other.init("org_me", "user_other", { role: "org:admin", name: "Other", email: "other@example.com", issuer: env.CLERK_ISSUER }, "project", theirs, true);
       await runInDurableObject(other, (_, state) => void state.storage.sql.exec("CREATE TABLE events (seq INTEGER PRIMARY KEY)"));
+      await seedKeys({ stub: other }, "user_other");
       await other.closeItemShares("user_me");
       expect((await call()).status).toBe(204);
       expect(await tables({ stub: other })).toEqual(["events"]);
+      expect(await keyCounts({ stub: other })).toEqual([1, 1, 1, 1, 1]);
     });
 
     it("are turned off before the Clerk user is deleted, and no new one can be made", async () => {
@@ -610,6 +795,6 @@ describe("DELETE /api/account", () => {
     expect((await call()).status).toBe(502);
     sparkleStatus = 204;
     expect((await call()).status).toBe(204);
-    expect(seen.filter((r) => r.url.startsWith("https://api.clerk.test"))).toHaveLength(1);
+    expect(seen.filter((r) => r.url.startsWith("https://api.clerk.test")).map((r) => r.method)).toEqual(["GET", "DELETE"]);
   });
 });

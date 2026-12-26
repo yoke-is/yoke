@@ -2,7 +2,7 @@ import "../deploy.css";
 import { call, render, setView, swarmPreparing } from "../app";
 import { sendMessage, threadTurns } from "../chat";
 import { stop } from "../stop";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { isRoomConversation, stripMarkers, type Turn } from "../thread";
 import { markdown } from "./markdownView";
 import { plainSentence, type Project } from "../logic";
@@ -83,7 +83,7 @@ function pullRow(pull: Pull, saved: KnightwatchReview | undefined, ask: Ask): HT
     : pull.review === "failed" && !current ? ["failed", KW_LABEL.failed]
     : saved ? savedState(saved) : ["none", "No verdict"];
   const sending = ask.asking === pull.number;
-  const go = !busy && !current && ask.mode !== "off" && ask.setup?.ready
+  const go = !pull.refused && !busy && !current && ask.mode !== "off" && ask.setup?.ready
     ? button(sending ? "Asking…" : saved || pull.review === "failed" ? "Review again" : "Review now", () => ask.review(pull.number), "deploy-kw-review") : null;
   if (go) { go.disabled = ask.asking !== null; go.setAttribute("aria-label", `${go.textContent} PR #${pull.number}`); }
   return h("li", { "data-pr": String(pull.number) },
@@ -91,7 +91,8 @@ function pullRow(pull: Pull, saved: KnightwatchReview | undefined, ask: Ask): HT
     ...(pull.review === "running" ? [h("p", { role: "status" }, "Reviewing on this Mac. This usually takes a few minutes.")]
       : pull.review === "pending" ? [h("p", { role: "status" }, ask.setup && !ask.setup.ready ? "Starts once setup is done." : "Waiting for its turn. Reviews run one at a time.")]
       : pull.review === "failed" && !current ? [h("p", {}, "The last review of this commit didn't finish, so there is no verdict.")]
-      : saved ? verdict(saved) : [h("p", {}, `No saved review was found. The pull request is at ${short(pull.head)}.`)]));
+      : saved ? verdict(saved) : pull.refused ? [] : [h("p", {}, `No saved review was found. The pull request is at ${short(pull.head)}.`)]),
+    pull.refused ? h("p", {}, pull.refused) : null);
 }
 
 function askNotes(ask: Ask): (HTMLElement | null)[] {
@@ -102,7 +103,7 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
   const install = button(ask.installing ? "Installing…" : "Install Knightwatch", ask.install, "deploy-kw-install");
   install.disabled = ask.installing;
   return [
-    h("p", {}, `${ask.mode === "automatic" ? "New commits are reviewed on their own." : "Reviews run only when you ask."} ${COST} Nothing is posted to GitHub.`),
+    h("p", {}, `${ask.mode === "automatic" ? "New commits are reviewed on their own, except on pull requests from forks." : "Reviews run only when you ask."} ${COST} Nothing is posted to GitHub.`),
     setup && !setup.ready ? h("div", { class: "deploy-warning" }, h("strong", {}, "Setup needed"), h("ul", {}, ...setup.missing.map(m => h("li", {}, m))), setup.installed ? null : install) : null,
     !setup && !error ? h("p", { role: "status" }, "Checking setup…") : null,
     error,
@@ -248,7 +249,7 @@ async function refresh(p: Project, state: Loaded) {
 export function deployView(p: Project): HTMLElement {
   // Each section draws as it starts to read, and a read is refused until the swarm is ready: started
   // now, they would restart each other without end. The app draws again once it is ready.
-  if (swarmPreparing(p.id)) return h("main", { class: "deploy-view", "aria-label": "Deploy" }, h("p", { role: "status" }, "Getting this project's swarm ready…"));
+  if (swarmPreparing(p.id)) return h("main", { class: "deploy-view", "aria-label": "Ship" }, h("p", { role: "status" }, "Getting this project's swarm ready…"));
   let state = loaded.get(p.id);
   if (!state) {
     state = { loading: true, sending: false, sent: false };
@@ -264,6 +265,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   const value = state.value;
   const reviews = knightwatchAsk(p, refresh);
   const retry = button(state.loading ? "Inspecting…" : "Refresh", refresh, "deploy-refresh");
+  focusKeyed(retry, "deploy-refresh");
   retry.disabled = state.loading || state.sending;
   const ask = button(state.sending ? "Sending…" : "Ask Concierge to document deployment", () => {
     if (state.sent || state.sending || state.loading) return;
@@ -283,7 +285,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   ask.disabled = state.sending || state.loading;
   const showAsk = value?.needs_instructions && !state.sent;
   const reply = conciergeReply(threadTurns(p.id), p.id);
-  return h("main", { class: "deploy-view", "aria-label": "Deploy" },
+  return h("main", { class: "deploy-view", "aria-label": "Ship" },
     h("header", { class: "deploy-title" },
       h("div", { class: "deploy-title-row" },
         h("h2", {}, showAsk ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),

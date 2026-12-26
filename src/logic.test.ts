@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
+import { kitchenWorded } from "./kitchenWords";
+import { 
   refusedWhilePreparing,
   agentRow,
   beadsLabel,
@@ -14,6 +15,8 @@ import {
   type AgentState,
   type Project,
 } from "./logic";
+import { enterFailed } from "./agentLogic";
+import { answerFailed, pressedTooLate } from "./promptLogic";
 
 const form = { name: "P", folder: "/p", host: "local", kitchen: "k" };
 
@@ -31,7 +34,7 @@ describe("validateNewProject", () => {
   });
   it("rejects relative folders and hosts with spaces", () => {
     expect(validateNewProject({ ...form, folder: "rel/p" })).toEqual(["The folder must be an absolute path."]);
-    expect(validateNewProject({ ...form, host: "my mac" })).toEqual(["A host name has no spaces."]);
+    expect(validateNewProject({ ...form, host: "my mac" })).toEqual(["A Mac's address has no spaces."]);
   });
 });
 
@@ -132,4 +135,41 @@ describe("errors", () => {
 it("only call's refusal while a swarm is being prepared counts as not read yet", () => {
   expect(refusedWhilePreparing({ kind: "preparing", message: "This project's swarm is being prepared." })).toBe(true);
   for (const e of [{ kind: "swarm_unresolved", message: "" }, new Error("preparing"), "preparing", null, undefined]) expect(refusedWhilePreparing(e)).toBe(false);
+});
+
+describe("kitchenWorded", () => {
+  const cmd = "command failed: kitchen ticket on local: ";
+  it.each([
+    ["failed", "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /x", "This project's agents aren't running."],
+    ["failed", "ERR_KITCHEN unknown cook fern", "That agent isn't in this project any more."],
+    ["unconfirmed", "ERR_KITCHEN supervisor unavailable: timed out", "Yoke couldn't confirm that the agent got it. Check before sending it again."],
+    ["failed", "ERR_USAGE unexpected argument", "Yoke couldn't get an answer from this project's agents."],
+    ["failed", "ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8", "Yoke couldn't get an answer from this project's agents."],
+  ])("keeps Kitchen's words for a %s error out of the message: %s", (kind, raw, message) => {
+    expect(kitchenWorded({ kind, message: cmd + raw })).toEqual({ kind, message, details: cmd + raw });
+  });
+  it("keeps the words Yoke put around Kitchen's error", () => {
+    const said = (message: string) => kitchenWorded({ kind: "refused", message }).message;
+    expect(said("command failed: Escape may not have reached Fern (command failed: kitchen press on local: ERR_KITCHEN expected (text) not found). Open its live view to see whether it stopped."))
+      .toBe("Escape may not have reached Fern. Open its live view to see whether it stopped.");
+    expect(said("Couldn't read the projects: command failed: kitchen ls on local: ERR_KITCHEN supervisor unavailable")).toBe("Couldn't read the projects: Yoke couldn't get an answer from this project's agents.");
+  });
+  it("takes nothing of Kitchen's for Yoke's words, with no prefix ahead of it", () => {
+    expect(kitchenWorded({ kind: "not_delivered", message: "kitchen ticket on local: ERR_KITCHEN unknown cook fern" }).message).toBe("That agent isn't in this project any more.");
+    expect(kitchenWorded({ kind: "failed", message: "command failed: kitchen open on imac (attempt 2): ERR_KITCHEN busy (locked)" }).message).toBe("Yoke couldn't get an answer from this project's agents.");
+  });
+  it("leaves every other error as it is, and one already worded", () => {
+    const ssh = { kind: "unreachable", message: "can't reach imac: kitchen didn't answer" };
+    expect(kitchenWorded(ssh)).toBe(ssh);
+    const once = kitchenWorded({ kind: "failed", message: "ERR_KITCHEN x" });
+    expect(kitchenWorded(once)).toBe(once);
+  });
+  it("still lets a refused press be told from any other failure", () => {
+    const e = kitchenWorded({ kind: "failed", message: "ERR_KITCHEN expected text is not on screen" });
+    expect(answerFailed(e.kind, e.message, "Fern")).toBe(pressedTooLate("Fern"));
+    expect(enterFailed(e.kind, e.message).text).toMatch(/^Enter wasn't pressed/);
+    const other = kitchenWorded({ kind: "failed", message: "ERR_KITCHEN busy" });
+    expect(enterFailed(other.kind, other.message).text).toBe("Enter didn't go through (Yoke couldn't get an answer from this project's agents).");
+    expect(answerFailed(other.kind, other.message, "Fern")).toBe("Couldn't answer Fern (Yoke couldn't get an answer from this project's agents).");
+  });
 });

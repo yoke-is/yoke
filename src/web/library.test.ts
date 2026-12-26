@@ -26,7 +26,7 @@ async function guest(access = 'viewer', admitted = true) {
     asked.push({ ...part, ask: JSON.parse(atob(part.data).trim()) });
   });
   const socket = { send, close: vi.fn(), readyState: 1 } as unknown as WebSocket;
-  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => socket,
+  const bridge = createGuestBridge(store, { fetch: async () => Response.json({ projects: [], invites: [] }), token: async () => 'test', socket: () => socket,
     persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => person, relay, [relay]);
   await bridge.invoke('guest_open', { room });
   const frame = (data: object) => socket.onmessage!({ data: JSON.stringify(data) } as MessageEvent);
@@ -82,10 +82,10 @@ it('gives the host\'s refusal as a sentence', async () => {
 it('asks nothing of a host whose Yoke can\'t answer privately, or before the host lets them in', async () => {
   g = await guest();
   g.presence('host', { host: 'online' });
-  await expect(g.bridge.invoke('library_list', { id: room })).rejects.toThrow('Ask the host to update Yoke');
+  await expect(g.bridge.invoke('library_list', { id: room })).rejects.toThrow('Ask the owner to update Yoke');
   g.done();
   g = await guest('viewer', false);
-  await expect(g.bridge.invoke('library_list', { id: room })).rejects.toThrow('Wait for the host to let you in first.');
+  await expect(g.bridge.invoke('library_list', { id: room })).rejects.toThrow('Wait for the owner to let you in first.');
   expect(g.asked).toEqual([]);
 });
 

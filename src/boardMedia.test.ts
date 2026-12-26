@@ -2,6 +2,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
 import { room, beads } from "./boardTestFixtures";
+import { publishedPages } from "./pagePublicationLogic";
+import { taskMedia } from "./taskMediaLogic";
+import { turns, type ChatEvent } from "./thread";
 
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
@@ -19,6 +22,31 @@ it("switches an unchanged task's local page to a newly shared build", async () =
   expect(el.querySelector<HTMLButtonElement>(".page-load")!.disabled).toBe(false);
 });
 
+it("shows a page in the description and in a related chat once, before and after it is published", async () => {
+  const fence = (data: object) => "```preview\n" + JSON.stringify(data) + "\n```";
+  const page = { id: "landing", url: "http://localhost:3000/", title: "Landing", revision: "r1" };
+  const bead = { ...beads[0], description: fence(page) };
+  let events: ChatEvent[] = [
+    { type: "sent", id: "m1", at: 1, to: "p", label: "Concierge", text: "Review demo-1" },
+    { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: fence(page) },
+  ];
+  const links = {
+    mentions: () => [], show: vi.fn(),
+    media: (id: string, sources: string[]) => taskMedia(turns(events), id, sources),
+    pageAccess: () => ({ publications: publishedPages(events) }),
+  };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [] }) as never;
+  const el = boardView({ ...room, folder: "/work" }, call, false, undefined, undefined, links); document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull()); await openBead("demo-1");
+  const origins = () => [...el.querySelectorAll(".task-media .page-origin")].map((o) => o.textContent);
+  expect(origins()).toEqual(["http://localhost:3000"]);
+  events = [...events, { type: "posted", id: "published", at: 3, file: "yoke-preview/one.json", text: fence({ ...page, url: "https://built.example.test/", publishedFrom: page.url }) }];
+  boardView({ ...room, folder: "/work" }, call, false, undefined, undefined, links);
+  expect(origins()).toEqual(["https://built.example.test"]);
+  // The one kept is the chat's, which can take the person to its message.
+  expect(el.querySelector(".task-media .page-preview .msg-pill")).not.toBeNull();
+});
+
 it("shows task media above the discussion, enlarges it, and refreshes on chat-only updates", async () => {
   let images = [{ kind: "image" as const, src: "data:image/png;base64,YQ==", alt: "A" }];
   const links = { mentions: () => [], show: vi.fn(), media: () => images };
@@ -30,7 +58,7 @@ it("shows task media above the discussion, enlarges it, and refreshes on chat-on
   const section = el.querySelector(".task-media")!;
   expect(section).not.toBeNull();
   expect(section.querySelector(".media-caption")?.textContent).toBe("A");
-  expect(section.nextElementSibling?.classList.contains("card-discussion")).toBe(true);
+  expect(section.compareDocumentPosition(el.querySelector(".card-discussion")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   section.querySelector<HTMLButtonElement>(".message-image")!.click();
   expect(document.querySelector(".image-dialog img")?.getAttribute("alt")).toBe("A");
   document.querySelector<HTMLButtonElement>(".image-dialog button")!.click();
@@ -95,4 +123,23 @@ it("renders a Markdown table in a description that also carries pictures", async
   expect([...el.querySelectorAll(".desc th")].map((c) => c.textContent)).toEqual(["Moment", "Live"]);
   expect([...el.querySelectorAll(".desc td")].map((c) => c.textContent)).toEqual(["Standup", "yes"]);
   expect(el.querySelector(".desc")?.textContent).not.toContain("|");
+});
+
+it.each([false, true])("draws a link to a document in a task's words (guest: %s)", async (guest) => {
+  const bead = { ...beads[0], description: "See [the plan](docs/plan.md)\n\n![A](data:image/png;base64,YQ==)" };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" || cmd === "room_beads" ? [bead] : cmd === "document_read" ? { name: "plan.md", text: "# Plan" } : { bead, comments: [] }) as never;
+  const el = boardView({ ...room, folder: "/work" }, call, guest);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  const desc = el.querySelector(".desc")!;
+  if (guest) {
+    expect(desc.textContent).toBe("See the plan (not shared with you)");
+    expect(desc.querySelector("a")).toBeNull();
+    return;
+  }
+  expect(desc.textContent).toBe("See the plan");
+  desc.querySelector<HTMLElement>("a")!.click();
+  expect(call).toHaveBeenCalledWith("document_read", { id: "r1", path: "docs/plan.md" });
+  document.querySelector<HTMLElement>(".doc-close")!.click();
 });

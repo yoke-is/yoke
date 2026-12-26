@@ -90,6 +90,7 @@ fn message(event: Event) -> Option<Value> {
         Event::Reply { at, text, from, .. } => {
             Some(json!({"at":at,"name":from.as_deref().unwrap_or("Concierge"),"body":text}))
         }
+        Event::Posted { file, .. } if crate::chat::is_unconfirmed_file(&file) => None,
         Event::Posted { at, text, .. } => Some(json!({"at":at,"name":"Concierge","body":text})),
         Event::Bot { at, text, from, .. } => Some(json!({"at":at,"name":from,"body":text})),
         _ => None,
@@ -99,7 +100,7 @@ fn message(event: Event) -> Option<Value> {
 /// The thread without the messages the host deleted, nor their answers, as the app's window shows
 /// it (`turns` in `src/thread.ts`). A message to several agents goes only once every send of it is
 /// deleted. A delete read from a moved project's server is recorded here the same way.
-fn undeleted(events: Vec<Event>) -> Vec<Event> {
+pub(crate) fn undeleted(events: Vec<Event>) -> Vec<Event> {
     let deleted: HashSet<String> = (events.iter())
         .filter_map(|e| match e {
             Event::Cancelled {
@@ -127,18 +128,18 @@ fn undeleted(events: Vec<Event>) -> Vec<Event> {
                 let kept = group_id.as_ref().is_some_and(|g| kept_groups.contains(g));
                 (!kept).then(|| id.clone())
             }
-            Event::Posted { id, .. } | Event::Bot { id, .. } if deleted.contains(id) => {
-                Some(id.clone())
-            }
+            Event::Bot { id, .. } if deleted.contains(id) => Some(id.clone()),
             _ => None,
         })
         .collect();
+    let ids: HashSet<&str> = deleted.iter().map(String::as_str).collect();
     (events.into_iter())
         .filter(|e| match e {
-            Event::Sent { id, .. }
-            | Event::Reply { id, .. }
-            | Event::Posted { id, .. }
-            | Event::Bot { id, .. } => !gone.contains(id),
+            Event::Reply { id, file, text, .. } => {
+                !gone.contains(id) && !crate::project_chat::reply_gone(id, file, text, &ids)
+            }
+            Event::Posted { id, text, .. } => !crate::project_chat::post_gone(id, text, &ids),
+            Event::Sent { id, .. } | Event::Bot { id, .. } => !gone.contains(id),
             _ => true,
         })
         .collect()
@@ -180,7 +181,7 @@ impl Host {
         }
         let p = store.get_project(id)?;
         match cmd {
-            "tasks" => Ok(json!(beads::recent(b, &p, beads::READ_TIMEOUT)?)),
+            "tasks" => Ok(crate::ideas::board_list(b, &p, None)?),
             "memory" => Ok(json!(beads::memories(b, &p)?)),
             "chat" => {
                 let mut chat: Vec<_> = undeleted(self.threads.history(id)?)
@@ -242,7 +243,7 @@ fn connect(host: &Host, browsers: &mut Browsers, browser: &str, req: Request) {
         &json!({"code":code}).to_string(),
     );
     host.app.dialog().message(format!(
-        "Only allow this if your browser shows {code}.\n\nAnyone using this browser profile can view all projects hosted on this Mac, sync tasks, and read and send Plow messages. Use Forget browser in local web to disconnect."
+        "Only allow this if your browser shows {code}.\n\nAnyone using this browser profile can view all projects kept on this Mac, sync tasks, and read and send Plow messages. Use Forget browser in local web to disconnect."
     )).title("Remember this browser?").buttons(MessageDialogButtons::OkCancelCustom("Allow".into(),"Cancel".into()))
         .show(move |yes| {let _=answer.set(yes);});
 }
@@ -531,6 +532,32 @@ mod tests {
     }
 
     #[test]
+    fn the_page_leaves_out_what_was_deleted_on_the_projects_server_and_its_edit() {
+        let post = |id: &str, text: &str| Event::Posted {
+            id: id.into(),
+            at: 2,
+            file: format!("{id}.md"),
+            text: text.into(),
+            by_concierge: true,
+            answers: None,
+        };
+        let mut edit = reply("m1", "the secret\n\n<!-- yoke:reviews r.md -->");
+        if let Event::Reply { file, .. } = &mut edit {
+            *file = "r2.md".into();
+        }
+        let events = vec![
+            sent("m1", "ask", None),
+            reply("m1", "a secret"),
+            edit,
+            gone("m1/r.md"),
+            post("p", "a key"),
+            post("e", "the key\n\nReply check for msg-p."),
+            gone("p"),
+        ];
+        assert_eq!(bodies(events), ["ask"]);
+    }
+
+    #[test]
     fn a_cancel_that_kept_the_message_still_shows_it() {
         let cancelled = Event::Cancelled {
             id: "m1".into(),
@@ -569,6 +596,7 @@ mod tests {
             file: "c1.md".into(),
             text: "Concierge note".into(),
             by_concierge: true,
+            answers: None,
         };
         let theirs = format!("{}abc", crate::project_chat::FROM_SERVER);
         let thread = vec![
@@ -578,5 +606,24 @@ mod tests {
             gone("c1"),
         ];
         assert!(bodies(thread).is_empty());
+    }
+
+    #[test]
+    fn the_page_leaves_out_yokes_note_that_a_message_may_not_have_arrived() {
+        let posted = |id: &str, file: String, text: &str| Event::Posted {
+            id: id.into(),
+            at: 2,
+            file,
+            text: text.into(),
+            by_concierge: false,
+            answers: None,
+        };
+        let note = crate::chat::unconfirmed_note("AD");
+        let thread = vec![
+            sent("m1", "Fix the login page", None),
+            posted("n1", crate::chat::unconfirmed_file("m1"), &note),
+            posted("c1", "c1.md".into(), "Backup done"),
+        ];
+        assert_eq!(bodies(thread), ["Fix the login page", "Backup done"]);
     }
 }

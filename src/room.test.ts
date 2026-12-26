@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 
-const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), awaitsSignIn: () => false }));
+const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), awaitsSignIn: () => false, signedInPerson: () => null }));
 vi.mock("./signin", () => auth);
 
 const { watchRelay, prepareInvite, roomFacts, memberAvatars, waitingCards, liveServerMove, liveServerMoveKey, PEEK_RETRY_MS } = await import("./room");
@@ -349,6 +349,6 @@ it("someone asking to join has the colour they keep once they're in", async () =
   app.state.relayUp = true;
   const cards = await vi.waitFor(() => { const c = waitingCards(p); if (c.length < 2) throw new Error("not read yet"); return c; });
   const [asks, waits] = cards.map((c) => c.querySelector<HTMLElement>("h3 .member-avatar")!.style.getPropertyValue("--ring"));
-  expect(asks).toMatch(/^#/);
+  expect(asks).toMatch(/^var\(--ring-/);
   expect(asks).toBe(waits);
 });

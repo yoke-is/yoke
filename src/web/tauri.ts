@@ -4,11 +4,14 @@ import { newSecret } from './keywrap';
 import { itemContent, listedItems } from './library';
 import { ApiError, ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, type Listed, type MyProjects } from './project';
 import { notAtDomain } from '../serverProjectLogic';
+import { namesHelp } from '../help';
 
 /** sessionStorage: the server project this tab last had open, for a reload. */
 const LAST = 'yoke.web.project';
 const LIST_FRESH = 30_000;
 const LIST_WAIT = 3_000;
+/** The longest a leave waits for the relay to hear of it. */
+const LEAVE_WAIT = 2_000;
 import { readableEvents } from './channels';
 import { showBanner, type WebBanner } from './attention';
 /** The transport boundary; the shell injects sign-in and confirmation UI. A command reaches it last:
@@ -28,24 +31,46 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
    *  holds up the window for longer than LIST_WAIT: the projects kept in this browser open without it. */
   async function listMine(person: string): Promise<MyProjects & { failed?: boolean }> {
     if (!person) return { projects: [], invites: [] };
-    const kept = () => (mine?.person === person ? mine.list : { projects: [], invites: [] });
-    if (mine?.person === person && env.now() - mine.at < LIST_FRESH) return kept();
+    const asked = askMine(person);
+    if (!asked) return kept(person);
+    const { done, until } = asked;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ok = await Promise.race([done, new Promise<false>(r => { timer = setTimeout(() => r(false), Math.max(0, until - Date.now())); })]);
+    clearTimeout(timer);
+    return sub() === person ? { ...kept(person), ...((!ok || mine?.list.incomplete) && { failed: true }) } : { projects: [], invites: [] };
+  }
+  const kept = (person: string): MyProjects => (mine?.person === person ? mine.list : { projects: [], invites: [] });
+  /** The request for the list, started or already under way; null while the one held is fresh. */
+  function askMine(person: string) {
+    if (mine?.person === person && env.now() - mine.at < LIST_FRESH) return null;
     if (asking?.person !== person) {
       const ask = asking = { person, until: Date.now() + LIST_WAIT, done: api.mine().then(list => {
         // Asked before a join or a sign-out since: what it says is out of date.
         if (asking !== ask || !Array.isArray(list.projects) || !Array.isArray(list.invites)) return false;
         // A project that couldn't answer keeps the line it had.
-        const had = list.incomplete ? kept().projects.filter(p => !list.projects.some(x => x.project === p.project)) : [];
+        const had = list.incomplete ? kept(person).projects.filter(p => !list.projects.some(x => x.project === p.project)) : [];
         mine = { person, at: env.now(), list: { ...list, projects: [...list.projects, ...had] } };
         return true;
       }).catch(() => false).finally(() => { if (asking === ask) asking = null; }) };
     }
-    const { done, until } = asking;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const ok = await Promise.race([done, new Promise<false>(r => { timer = setTimeout(() => r(false), Math.max(0, until - Date.now())); })]);
-    clearTimeout(timer);
-    return sub() === person ? { ...kept(), ...((!ok || mine?.list.incomplete) && { failed: true }) } : { projects: [], invites: [] };
+    return asking;
   }
+  /** The name of the person whose Mac `id` is on: as their Yoke shares it with the agents, else as the
+   *  server lists the project, since a Yoke whose swarm isn't open sends no agents. */
+  const ownerOf = (record: RoomRecord | undefined): string => {
+    const sent = (record?.agents as { host?: { name?: unknown } } | undefined)?.host?.name;
+    if (typeof sent === 'string' && sent.trim()) return sent;
+    return (record && mine?.person === sub() && mine.list.projects.find(p => p.project === record.room)?.host?.trim()) || '';
+  };
+  /** A joined project that knows its owner by the listed name until their Yoke shares it. */
+  class JoinedRoom extends GuestRoom {
+    sharedHost() { const name = ownerOf(this.record); return super.sharedHost() ?? (name ? { name, photo: null } : null); }
+  }
+  /** Reads the list again for the owner of a project just opened, and draws it once it is in. */
+  const learnOwner = (r: GuestRoom) => {
+    if (ownerOf(r.record)) return;
+    void askMine(r.sub)?.done.then(() => { if (room === r && ownerOf(r.record)) emit('guest-changed'); });
+  };
   let opening = 0;
   async function openServer(listed: Listed, person: string) {
     if (server?.id === listed.project && server.sub === person && !server.view().removed) return server;
@@ -87,11 +112,14 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'server_withdraw': await p.call('DELETE', `/invites/${args.invite}`); return undefined;
       case 'server_admit': await p.admit(args.member); return undefined;
       case 'server_remove': await p.remove(args.member); return undefined;
+      case 'server_stop_task': return p.lease(args.bead, 'stop');
+      case 'server_allow_task': await p.lease(args.bead, 'allow'); return undefined;
       case 'room_task_changes': return null;
       case 'guest_leave':
         if (!p.view().removed) await p.write('POST', '/leave', {});
         if (server === p) server = null;
         p.stop(); mine = null;
+        await dropSaved(p.sub, p.id);
         return undefined;
       default: throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
     }
@@ -113,6 +141,20 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     emit('guest-forgotten', { room: id });
     emit('guest-changed');
   };
+  /** Removes the copy kept here from when a project was on a Mac, or it would be listed again once
+   *  the server stops listing it. */
+  async function dropSaved(person: string, id: string) {
+    const saved = (await store.rooms(person)).find(r => r.room === id);
+    if (!saved) return;
+    recoveries.get(id)?.stop(); recoveries.delete(id);
+    try {
+      const { room, join_id } = await store.removeRoom(person, saved);
+      channel?.postMessage({ room, join_id });
+    } catch (error) {
+      // Another tab removed it first, or joined again since: that one stays.
+      if (!(error instanceof RoomChangedError)) throw error;
+    }
+  }
   const roomEnv = (person: string): GuestEnv => ({
     ...env,
     changed: () => { env.changed(); emit('guest-changed'); },
@@ -128,18 +170,18 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   const thread = (record: RoomRecord | undefined) => readableEvents(record)
     .map(value => {
       const event = value as { type?: string; to?: string; author?: { role?: string; name?: string } };
-      const name = (record?.agents as { host?: { name?: unknown } } | undefined)?.host?.name;
-      const named = event.author?.role === 'host' && typeof name === 'string' && name.trim() ? { ...event, author: { ...event.author, name } } : event;
+      const name = ownerOf(record);
+      const named = event.author?.role === 'host' && name ? { ...event, author: { ...event.author, name } } : event;
       return named.type === 'sent' ? { ...named, to: record?.room } : named;
     });
   const drop = () => { server?.stop(); server = null; mine = null; asking = null; room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); emit('guest-changed'); };
   async function openStored(record: GuestRoom['record'], person: string, select = true, wait = true) {
-    if (!trusted.includes(record.relay)) throw new Error('This project uses an untrusted server. Ask the host for a new link.');
+    if (!trusted.includes(record.relay)) throw new Error('This project uses an untrusted server. Ask the owner for a new link.');
     if (room && room.sub === person && sameJoin(room.record, record)) return room;
     let opened = recoveries.get(record.room);
     if (opened && !sameJoin(opened.record, record)) { opened.stop(); recoveries.delete(record.room); opened = undefined; }
     const fresh = !opened;
-    if (!opened) { opened = new GuestRoom(store, person, record, roomEnv(person)); recoveries.set(record.room, opened); }
+    if (!opened) { opened = new JoinedRoom(store, person, record, roomEnv(person)); recoveries.set(record.room, opened); }
     if (select) {
       if (room?.record.secret) recoveries.set(room.record.room, room); else room?.stop();
       ++opening; server?.stop(); server = null;
@@ -153,9 +195,11 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     const person = sub();
     for (const record of await store.rooms(person)) if (record.secret && trusted.includes(record.relay)) await openStored(record, person, !room, false);
   }
+  /** The relay takes out someone still waiting, or let in to a project on the server. For one let in to
+   *  a project on its owner's Mac it changes nothing. */
   async function notifyLeave(person: string, record: RoomRecord) {
-    const { relay, room, member, admitted } = record;
-    if (!member || admitted || sub() !== person) return;
+    const { relay, room, member } = record;
+    if (!member || sub() !== person) return;
     const token = await env.token();
     if (!await store.valid(person) || sub() !== person) return;
     await env.fetch(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, keepalive: true });
@@ -203,23 +247,24 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       if (snapshot === undefined) throw { kind: 'not_ready', message: `This project hasn't sent its ${kind} to this browser yet.` };
       return snapshot;
     };
-    const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'web_create_project', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify'];
+    const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'web_create_project', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify', 'set_title'];
     if (server && !global.includes(cmd) && (args.id == null || args.id === server.id)) return await onServer(server, cmd, args) as T;
     switch (cmd) {
       case 'app_mode': {
-        // As the Mac app does, open on a project: the one this tab had open, else the first. An invite waiting shows first.
+        // As the Mac app does, open on a project: the one this tab had open, else the first. An invite waiting shows above it.
         if (!room && !server && !args.stay) {
-          const { projects, invites } = await listMine(person);
+          const { projects } = await listMine(person);
           const last = typeof sessionStorage === 'undefined' ? null : sessionStorage.getItem(LAST);
           const here = projects.filter(p => p.onServer !== false);
-          const first = here.find(p => p.project === last) ?? (invites.length ? undefined : here.find(p => p.admitted));
+          const first = here.find(p => p.project === last) ?? here.find(p => p.admitted);
           if (first) await openServer(first, person).catch(() => {});
         }
-        result = { mode: 'guest', room: server?.view() ?? room?.view() ?? null }; break;
+        const open = server?.view() ?? room?.view();
+        result = { mode: 'guest', rooms: open ? [open] : [] }; break;
       }
       case 'web_invites': {
-        const { invites, failed } = await listMine(person);
-        result = { invites, failed: !!failed }; break;
+        const { invites, failed, uncounted } = await listMine(person);
+        result = { invites, failed: !!failed, ...(uncounted && { uncounted }) }; break;
       }
       case 'web_accept_invite': {
         const { invites, failed } = await listMine(person);
@@ -242,6 +287,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const name = String(args.name ?? '').trim();
         if (!person) throw { kind: 'auth', message: 'Sign in to make a project on yoke.is.' };
         if (!name) throw { kind: 'project', message: 'Give the project a name.' };
+        if (namesHelp(name)) throw { kind: 'project', message: `${name} is used by Yoke's Help: choose another name.` };
         const made = await api.create(name, creating?.person === person ? creating.room : undefined, room => { creating = { person, room }; });
         creating = null;
         if (sub() !== person) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
@@ -256,14 +302,17 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const { record, existing } = await store.stageJoin(person, { ...link, ...(link.key_token ? { key_ask: newSecret() } : {}), name: String(args.name ?? '') });
         if (existing) {
           // A pending POST may have landed: hello recovers it before any retry of the invite.
-          result = (await openStored(record, person)).view(); break;
+          const opened = await openStored(record, person);
+          // A list read while the join was pending doesn't have the project yet.
+          asking = null; if (mine) mine.at = -Infinity;
+          learnOwner(opened); result = opened.view(); break;
         }
-        const joined = new GuestRoom(store, person, record, roomEnv(person));
+        const joined = new JoinedRoom(store, person, record, roomEnv(person));
         // Redeem without touching an existing room or its live connection on refusal.
         await joined.redeem();
         if (person !== sub()) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
         drop(); room = joined;
-        await room.connect(); result = room.view(); break;
+        await room.connect(); learnOwner(joined); result = joined.view(); break;
       }
       case 'guest_open': {
         const record = records.find(r => r.room === args.room && r.member && !r.secret);
@@ -271,8 +320,9 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const listed = (record && mine?.person === person ? mine.list : record ? null : await listMine(person))?.projects.find(p => p.project === args.room);
         if (listed && listed.onServer !== false) { result = (await openServer(listed, person)).view(); break; }
         if (listed && !keyHere(listed.project)) throw { kind: 'project', message: `This project is still on ${onMacOf(listed.host)}. It opens fully here once it moves to Yoke's server.` };
-        if (!record) throw new Error('This browser no longer has the key to this project. Ask the host for a new link.');
-        result = (await openStored(record, person)).view(); break;
+        if (!record) throw new Error('This browser no longer has the key to this project. Ask the owner for a new link.');
+        const opened = await openStored(record, person);
+        learnOwner(opened); result = opened.view(); break;
       }
       case 'guest_view': result = room?.view() ?? null; break;
       case 'guest_canvas_take': {
@@ -296,7 +346,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = [...projects.map(p => p.onServer === false
             ? { id: p.project, name: p.name || `Project on ${onMacOf(p.host)}`, folder: '', kitchen: { host: onMacOf(p.host), name: 'kitchen' }, chief: '', subtitle: OPENS_LATER, remote_agent: null, improving: false, on_mac: true as const }
             : { id: p.project, name: (server?.id === p.project ? server.listed.name : p.name) || UNNAMED, folder: '', kitchen: { host: 'the server', name: 'kitchen' }, chief: '', subtitle: p.host ? `${p.host}'s project` : '', remote_agent: null, improving: false }),
-          ...records.filter(r => r.member && !r.secret && !here.has(r.room) && trusted.includes(r.relay)).map(r => ({ id: r.room, name: r.projectName || 'Shared project', folder: '', kitchen: { host: "the host's Mac", name: 'kitchen' }, chief: (r.agents as any)?.chief ?? '', subtitle: '', remote_agent: null, improving: false }))]; break;
+          ...records.filter(r => r.member && !r.secret && !here.has(r.room) && trusted.includes(r.relay)).map(r => ({ id: r.room, name: r.projectName || 'Shared project', folder: '', kitchen: { host: ownerOf(r) ? onMacOf(ownerOf(r)) : "the owner's Mac", name: 'kitchen' }, chief: (r.agents as any)?.chief ?? '', subtitle: '', remote_agent: null, improving: false }))]; break;
       }
       case 'guest_leave': {
         const leaving = commandRoom(args.id);
@@ -305,7 +355,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
           const record = await store.removeRoom(leaving.sub, leaving.record);
           channel?.postMessage({ room: record.room, join_id: record.join_id });
           if (room === leaving) { room = null; leaving.stop(); emit('guest-changed'); }
-          void notifyLeave(leaving.sub, record).catch(() => {});
+          // The window reloads once this returns, which would drop a request still waiting for its sign-in token.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([notifyLeave(leaving.sub, record).catch(() => {}), new Promise<void>(r => { timer = setTimeout(r, LEAVE_WAIT); })]);
+          clearTimeout(timer);
         } catch (error) {
           if (!(error instanceof RoomChangedError)) throw error;
           forgotten(leaving.record.room, leaving.record.join_id);
@@ -321,11 +374,25 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = null;
         break;
       }
+      case 'owner_agent_ask': {
+        const destination = commandRoom(args.id);
+        if (!destination) throw new Error('Open a project first.');
+        await destination.send(args.text, undefined, undefined, args.channel, { member: String(args.member), name: String(args.agent) });
+        result = null;
+        break;
+      }
       case 'guest_members': {
         if (args.act !== 'list') throw { kind: 'not_in_browser', message: 'Change who can join from Yoke for Mac.' };
         const destination = commandRoom(args.id);
         if (!destination) throw new Error('Open a project first.');
         result = await destination.listMembers();
+        break;
+      }
+      case 'guest_channel_join': {
+        const destination = commandRoom(args.id);
+        if (!destination) throw new Error('Open a project first.');
+        await destination.setJoined(args.channel, args.join === true);
+        result = null;
         break;
       }
       case 'library_list': case 'library_content': {
@@ -342,7 +409,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'has_beads': result = need<unknown[]>((requested?.beads as any)?.beads, 'task list').length > 0; break;
       // A first look records the boundary; later alerts wait until the person is at this tab.
       case 'room_task_changes': result = matchesRoom(args.id) && room?.record.beads && (args.first || document.hasFocus()) ? [...((room.record.beads as any).changes ?? []), ...((room.record.beads as any).added ?? [])] : null; break;
-      case 'kitchen_status': result = need(requested?.agents, 'agent activity'); break;
+      case 'kitchen_status': result = need(requested?.agents, 'list of agents'); break;
       case 'guest_dismiss': {
         const destination = commandRoom(args.id);
         if (destination) await destination.dismiss(args.msg);
@@ -354,6 +421,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'stop_state': result = { stopped: false, running: [], kitchens: [], settled: true }; break;
       case 'agent_aliases': result = []; break;
       case 'log_ui': break;
+      // The tab stays "Yoke": a browser keeps its tabs' titles in its history, past a sign-out.
+      case 'set_title': break;
       case 'notify': if (typeof window !== 'undefined') showBanner(args as WebBanner, payload => emit('attention://open', payload)); break;
       default: throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
     }

@@ -53,7 +53,7 @@ async function checkNarrowTaskHeader(browser) {
     await page.route('**/dev/beads.local.json*', route => route.fulfill({ json: [task] }));
     await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.getByRole('button', { name: 'Board', exact: true }).click();
+    await page.locator('.view-toggle button[aria-label^="Build"]').click();
     await page.getByRole('button', { name: task.title, exact: true }).click();
     const drawer = page.locator('.drawer');
     const header = drawer.locator('.drawer-head');
@@ -129,7 +129,7 @@ try {
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(`${process.env.YOKE_MOCK_URL}?media=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.getByText('Board', { exact: true }).first().click();
+    await page.locator('.view-toggle button[aria-label^="Build"]').click();
     const card = page.locator('.board-view .card', { hasText: 'Ask for microphone access' });
     await card.waitFor();
     const shot = name => page.screenshot({ path: `${out}/${tag}${name}-${width}.png` });
@@ -149,19 +149,23 @@ try {
       assert.equal(await drawer.locator('details:not(.task-audit)').count(), 0, 'only the audit log collapses');
       const audit = drawer.locator('details.task-audit');
       assert.equal(await audit.evaluate((d) => d.open), false, 'audit log starts closed');
-      assert.equal(await drawer.locator('[data-task-section]').last().getAttribute('data-task-section'), 'audit log');
+      assert.deepEqual((await drawer.locator('[data-task-section]').evaluateAll((all) => all.map((n) => n.dataset.taskSection))).slice(-2), ['audit log', 'discussion']);
       await audit.locator('summary').click();
       await audit.locator('.audit-list li').first().waitFor();
       assert.match(await audit.textContent(), /Mic prompt wired behind the Talk button/);
       await audit.locator('.audit-list li').last().scrollIntoViewIfNeeded();
       await shot('audit');
-      const risk = drawer.locator('[data-task-section="details"] .risk-pill');
-      assert.equal(await risk.textContent(), 'High', 'the Details row names the level beside its Risk label');
+      const risk = drawer.locator('.task-labels .risk-pill');
+      assert.equal(await risk.textContent(), 'High', 'the panel names the level');
       assert.match(await risk.getAttribute('title'), /^High risk: Auth, API keys/);
-      const titleBox = await title.boundingBox();
-      const row = await drawer.locator('.task-assignee').boundingBox();
-      const gap = row.y - (titleBox.y + titleBox.height);
-      assert.ok(gap >= 0 && gap <= 14, `assignee row ${gap}px under the title`);
+      await drawer.locator('.task-meta').evaluate((el) => { el.scrollTop = 0; });
+      // The status row right under the title, and what the task is about right under that.
+      const boxes = [title, drawer.locator('.task-top > .task-state'), drawer.locator('.task-meta > :first-child')];
+      const [titleBox, state, about] = await Promise.all(boxes.map((b) => b.boundingBox()));
+      for (const [above, below, what] of [[titleBox, state, 'the status row'], [state, about, 'what the task is about']]) {
+        const gap = below.y - (above.y + above.height);
+        assert.ok(gap >= 0 && gap <= 14, `${what} is ${gap}px under what is above it`);
+      }
     }
 
     await title.fill(longTitle);
@@ -224,7 +228,7 @@ try {
       await canvas.waitFor({ state: 'hidden' });
     }
 
-    await page.getByText('Chat', { exact: true }).first().click();
+    await page.locator('.view-toggle button[aria-label="Discuss"]').click();
     const chat = page.locator('main.chat');
     const taskPill = chat.locator('.bead-pill[data-bead-id="yoke-7k2.4"] .pill-open').first();
     await taskPill.waitFor();

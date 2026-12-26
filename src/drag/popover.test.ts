@@ -17,7 +17,8 @@ vi.mock("../voice/composer", () => ({
     focus: () => {},
     refresh: () => {},
     destroy: () => {},
-    controller: { noteRoomConversation: noted, release: async () => {}, holdSend: () => {} },
+    noteRoomConversation: noted,
+    controller: { release: async () => {}, holdSend: () => {} },
   }),
 }));
 
@@ -53,6 +54,20 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("says as a detail of its wait that a question may not have arrived, also once the note comes later", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const asked = { type: "sent", id: "u1", at: Date.now() + 1000, text: "What is this?", to: "p", label: "Concierge", context: "[Selected] u" } as const;
+    chat.threads.set("p", [asked]);
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] u", () => {});
+    const wait = () => pop.el.querySelector<HTMLElement>(".working")!.title;
+    expect(wait()).toBe("");
+    chat.threads.set("p", [asked, { type: "posted", id: "un", at: asked.at, file: "send-unconfirmed-u1.md", text: "x" }]);
+    await vi.waitFor(() => expect(wait()).toMatch(/^Yoke couldn't confirm that Concierge got this message\./), { timeout: 2000 });
+    await pop.close();
+  });
+
   it("counts its project's room-conversation answers while open, and hides the marker", async () => {
     const { chat } = await import("../chat");
     const { ROOM_MARKER } = await import("../thread");
@@ -75,7 +90,7 @@ describe("selection popover", () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(pop.el.textContent).toContain("Room talk; leaving it.");
     expect(pop.el.innerHTML).not.toContain("yoke:room-conversation");
-    expect(pop.el.querySelector(".review-badge")?.textContent).toBe("Unreviewed");
+    expect(pop.el.textContent).not.toMatch(/review/i);
 
     chat.threads.set("p", [
       { type: "sent", id: "m2", at, text: "@help why is this offline?", to: "p", label: "Concierge", context: "[Selected] x" },
@@ -87,6 +102,25 @@ describe("selection popover", () => {
 
     await pop.close();
     expect(chat.onRoomConversation).toBe(main);
+  });
+
+  it("opens inside a dialog that is up, and closes with it, asking nothing", async () => {
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    const dialog = document.createElement("dialog");
+    document.body.append(dialog);
+    dialog.showModal();
+    vi.useFakeTimers();
+    const closed = vi.fn();
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] over a dialog", closed);
+    expect(pop.el.parentElement).toBe(dialog);
+    dialog.close();
+    await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS + 1);
+    expect(closed).toHaveBeenCalledOnce();
+    expect(pop.el.isConnected).toBe(false);
+    expect(sent).not.toHaveBeenCalled();
+    dialog.remove();
   });
 
   it("asks the opening question with the selection after a short grace, and keeps the box for follow-ups", async () => {
@@ -187,13 +221,13 @@ describe("selection popover", () => {
     app.state.projects = [p];
     const general = { id: "general", name: "General", at: 0 };
     const joined = (channels: unknown[]) => ({ room: "p", member: "sam", outbox: [], host: { name: "Dan" }, channels: { channels, placed: {}, names: {} } });
-    Object.assign(app.state, { view: "chat", role: "guest", joined: joined([general, { id: "c1", name: "secret", at: 1 }]) });
+    Object.assign(app.state, { view: "chat", role: "guest", joined: [joined([general, { id: "c1", name: "secret", at: 1 }])] });
     try {
       choose(p.id, "c1");
       sent.mockClear();
       const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] secret", () => {});
       await vi.waitFor(() => expect(composerSend).not.toBeNull());
-      Object.assign(app.state, { joined: joined([general]) });
+      Object.assign(app.state, { joined: [joined([general])] });
       await expect(composerSend!("What is this?")).rejects.toMatchObject({ message: "secret is gone, or you’re not in it any more." });
       expect(sent).not.toHaveBeenCalled();
       expect(pop.el.querySelector(".words-for-said")?.textContent).toContain("secret is gone");
@@ -204,7 +238,7 @@ describe("selection popover", () => {
       await pop.close();
     } finally {
       choose(p.id, "general");
-      Object.assign(app.state, { view: undefined, role: "host", joined: undefined });
+      Object.assign(app.state, { view: undefined, role: "host", joined: [] });
     }
   });
 
@@ -214,13 +248,13 @@ describe("selection popover", () => {
     app.state.projects = [p];
     const general = { id: "general", name: "General", at: 0 };
     const joined = (channels: unknown[]) => ({ room: "p", member: "sam", outbox: [], host: { name: "Dan" }, channels: { channels, placed: {}, names: {} } });
-    Object.assign(app.state, { view: "chat", role: "guest", joined: joined([general, { id: "c1", name: "secret", at: 1 }]) });
+    Object.assign(app.state, { view: "chat", role: "guest", joined: [joined([general, { id: "c1", name: "secret", at: 1 }])] });
     choose(p.id, "c1");
     sent.mockClear();
     vi.useFakeTimers();
     try {
       const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] our secret", () => {});
-      Object.assign(app.state, { joined: joined([general]) });
+      Object.assign(app.state, { joined: [joined([general])] });
       await vi.advanceTimersByTimeAsync(600);
       pop.el.querySelector<HTMLButtonElement>('.words-for [data-to="general"]')!.click();
       await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS * 4);
@@ -228,7 +262,7 @@ describe("selection popover", () => {
       await pop.close();
     } finally {
       choose(p.id, "general");
-      Object.assign(app.state, { view: undefined, role: "host", joined: undefined });
+      Object.assign(app.state, { view: undefined, role: "host", joined: [] });
     }
   });
 

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openThread } from "../threadOpen";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../thread";
 
 const p = { id: "w", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
@@ -12,6 +13,10 @@ const thread = (n: number) => Array.from({ length: n }, (_, i) => [
   { type: "sent" as const, id: `t${i}`, at: i * 10 + 1, to: "w", label: "AD", text: `Question **${i}**` },
   { type: "reply" as const, id: `t${i}`, at: i * 10 + 2, file: `t${i}.md`, seq: null, is_final: true, text: `Answer ${i}` },
 ]).flat();
+
+/** The first draw asks for the project's channels, and a jump from elsewhere waits for that read:
+ *  the mocked call answers at once, so the read is done once the next task runs. */
+const channelsRead = () => new Promise((done) => setTimeout(done, 0));
 
 const turnIds = (view: HTMLElement) => [...new Set([...view.querySelectorAll<HTMLElement>("[data-msg]")].map((n) => n.dataset.msg!.split("#")[0]))];
 
@@ -36,8 +41,10 @@ it("marks exactly the saved Inbox questions and jumps to the newest marked reply
   const ticks = [...view.querySelectorAll<HTMLButtonElement>(".rail-answer")];
   expect(currentInbox().answer.map((item) => item.key)).toEqual(["agent", "post", "t0"]);
   expect(ticks).toHaveLength(3);
+  expect([...view.querySelectorAll<HTMLElement>(".thread-bar:has(.thread-waiting)")].map((bar) => bar.dataset.thread)).toEqual(["t0"]);
   ticks.find((tick) => tick.getAttribute("aria-label")?.includes("Which account?"))!.click();
-  expect(chatView(p as never).querySelector('[data-msg="t0#2"].shown')?.textContent).toContain("Which account?");
+  expect(chatView(p as never).querySelector('[data-msg="t0"].shown')).not.toBeNull();
+  expect(openThread(p.id)).toMatchObject({ root: "t0", show: "t0#2" });
   replaceThread(p.id, [...events, { type: "sent", id: "answer", at: 1, to: p.id, label: "AD", text: "Here are the choices." }]);
   expect(currentInbox().answer).toHaveLength(0);
   expect(chatView(p as never).querySelectorAll(".rail-answer")).toHaveLength(0);
@@ -58,7 +65,7 @@ it("gives a person's message their colour, and Yoke's own notice none", async ()
   chat.threads.set("w", [from("kim", { id: "m2", name: "Kim", role: "guest" }), from("told", { name: "Yoke", role: "notice" })] as never);
   const view = chatView(p as never);
   const ring = (id: string) => view.querySelector<HTMLElement>(`[data-msg="${id}"] > .who .member-avatar`)!.style.getPropertyValue("--ring");
-  expect(ring("kim")).toMatch(/^#/);
+  expect(ring("kim")).toMatch(/^var\(--ring-/);
   expect(ring("told")).toBe("");
 });
 
@@ -129,14 +136,62 @@ it("reaches back to an old message shown from elsewhere", async () => {
   dropScrollers(new Set());
   chat.threads.set("w", thread(500));
   chatView(p as never);
+  await channelsRead();
   showInChat("w", "t3#0");
   const view = chatView(p as never);
-  expect(view.querySelector('[data-msg="t3#0"]')?.classList.contains("shown")).toBe(true);
+  expect(view.querySelector('[data-msg="t3"]')?.classList.contains("shown")).toBe(true);
+  expect(openThread("w")).toMatchObject({ root: "t3", show: "t3#0" });
   // A page around it, not every message from it to the end.
   const { CHAT_PAGE } = await import("./chatView");
   expect(turnIds(view)[0]).toBe("t0");
   expect(turnIds(view)).toHaveLength(CHAT_PAGE);
   expect(view.querySelector(".chat-later")?.textContent).toBe(`Show ${CHAT_PAGE} later (${500 - CHAT_PAGE} more)`);
+});
+
+it("shows an agent's question in the channel on screen, which draws it", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, showInChat, dropScrollers } = await import("./chatView");
+  const { choose, currentChannel } = await import("./channelsPanel");
+  dropScrollers(new Set());
+  const own = { ...p, id: "lines" };
+  app.call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "launch", at: 1 }], placed: { t1: "c1" } } : null)) as never);
+  chat.threads.set("lines", [...thread(3), { type: "agent_chat", id: "line", at: 90, from: { name: "eng", project: "lines" }, to: { name: "ops", project: "lines" }, text: `${NEEDS_ANSWER_MARKER}\nWhich owner?` } as ChatEvent]);
+  chatView(own as never);
+  await new Promise((done) => setTimeout(done));
+  choose("lines", "c1");
+  expect(turnIds(chatView(own as never))).toEqual(["t1", "line"]);
+  showInChat("lines", "line");
+  const view = chatView(own as never);
+  expect(currentChannel("lines")).toBe("c1");
+  expect(view.querySelector('[data-msg="line"].shown')).not.toBeNull();
+  app.call.mockImplementation(async () => null);
+});
+
+it("takes a shown message's highlight away after two seconds, and does nothing once the page is gone", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, showInChat, dropScrollers } = await import("./chatView");
+  dropScrollers(new Set());
+  chat.threads.set("w", thread(3));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const highlit = () => chatView(p as never).querySelector('[data-msg="t1"]')!.classList.contains("shown");
+    chatView(p as never);
+    // A message is shown only once the project's channels are read.
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    showInChat("w", "t1");
+    expect(highlit()).toBe(true);
+    vi.advanceTimersByTime(2000);
+    expect(highlit()).toBe(false);
+    showInChat("w", "t1");
+    expect(highlit()).toBe(true);
+    // As a test file's environment is torn down: what was scheduled still runs, with no page to look at.
+    vi.stubGlobal("document", undefined);
+    vi.stubGlobal("CSS", undefined);
+    expect(() => vi.advanceTimersByTime(2000)).not.toThrow();
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });
 
 it("keeps grouped recipients together at the page edge and follows each recipient's links", async () => {
@@ -151,15 +206,17 @@ it("keeps grouped recipients together at the page edge and follows each recipien
   const atEdge = chatView(p as never);
   expect(atEdge.querySelector('.msg.me[data-msg="handoff-first"]')).not.toBeNull();
   expect(atEdge.querySelector('.msg.me[data-msg="handoff-second"]')).toBeNull();
-  expect(atEdge.querySelector('[data-msg="handoff-second#0"]')).not.toBeNull();
+  expect(atEdge.querySelector('.thread-bar[data-thread="handoff-first"]')?.textContent).toContain("1 reply");
   expect(atEdge.querySelector(".chat-earlier")).toBeNull();
 
   chat.threads.set("w", [first, second, reply, ...thread(500)]);
   chatView(p as never);
+  await channelsRead();
   showInChat("w", second.id);
   expect(chatView(p as never).querySelector('[data-msg="handoff-first"].shown')).not.toBeNull();
   showInChat("w", `${second.id}#0`);
-  expect(chatView(p as never).querySelector('[data-msg="handoff-second#0"].shown')).not.toBeNull();
+  expect(chatView(p as never).querySelector('[data-msg="handoff-first"].shown')).not.toBeNull();
+  expect(openThread("w")).toMatchObject({ root: "handoff-first", show: "handoff-second#0" });
 });
 
 it("grows a window around an old message downward, and offers the newest when the person sends", async () => {
@@ -168,6 +225,7 @@ it("grows a window around an old message downward, and offers the newest when th
   dropScrollers(new Set());
   chat.threads.set("w", thread(500));
   chatView(p as never);
+  await channelsRead();
   showInChat("w", "t200");
   let view = chatView(p as never);
   expect(turnIds(view)).toEqual(Array.from({ length: CHAT_PAGE }, (_, i) => `t${195 + i}`));
@@ -516,6 +574,91 @@ describe("following the end", () => {
     app.call.mockImplementation(async () => null);
   });
 
+  it("keeps the reader's place in each channel, and offers what came in while they were in another", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { choose } = await import("./channelsPanel");
+    const r = { ...p, id: "r" };
+    app.call.mockImplementation(((cmd: string) => Promise.resolve(cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c-launch", name: "launch", at: 2 }], placed: { l1: "c-launch" } } : null)) as never);
+    const events: ChatEvent[] = [...thread(60), { type: "sent", id: "l1", at: 700, to: "r", label: "AD", text: "Launch" }];
+    chat.threads.set("r", events);
+    document.body.replaceChildren(chatView(r as never));
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    const box = document.querySelector<HTMLElement>(".thread")!;
+    Object.defineProperty(box, "scrollHeight", { get: () => 1000 });
+    Object.defineProperty(box, "clientHeight", { get: () => 100 });
+    // The browser scrolls no further than the end.
+    box.scrollBy = ((o: ScrollToOptions) => { box.scrollTop = Math.min(900, box.scrollTop + (o.top ?? 0)); }) as typeof box.scrollBy;
+    const show = async (channel: string) => {
+      app.render.mockImplementationOnce(() => { chatView(r as never); });
+      choose("r", channel);
+      await Promise.resolve();
+      return box.scrollTop;
+    };
+    const read = (top: number) => {
+      box.scrollTop = top;
+      box.dispatchEvent(new Event("scroll"));
+    };
+    const pill = () => document.querySelector<HTMLButtonElement>(".chat-new-messages")!;
+    read(400);
+    expect(await show("c-launch")).toBe(900);
+    read(250);
+    expect(await show("general")).toBe(400);
+    expect(pill().hidden).toBe(true);
+    expect(await show("c-launch")).toBe(250);
+    // Left at its end, a channel follows its end.
+    read(900);
+    chat.threads.set("r", [...events, { type: "posted", id: "g1", at: 800, file: "g1.md", text: "Came in meanwhile" }]);
+    expect(await show("general")).toBe(400);
+    expect(pill().hidden).toBe(false);
+    expect(await show("c-launch")).toBe(900);
+    expect(pill().hidden).toBe(true);
+    // Each channel has its own New messages, and one left at its very top opens there.
+    read(0);
+    expect(await show("general")).toBe(400);
+    expect(pill().hidden).toBe(false);
+    expect(await show("c-launch")).toBe(0);
+    expect(pill().hidden).toBe(true);
+    app.call.mockImplementation(async () => null);
+  });
+
+  it("brings a thread back by the message being read when it returns at another width", async () => {
+    const { box, size } = await setup();
+    const { chatView } = await import("./chatView");
+    let row = 100;
+    const messages = () => [...box.querySelectorAll<HTMLElement>("[data-msg]")];
+    size.height = messages().length * row;
+    box.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+    // Rows are kept across redraws and tests, so each has its own stand-in, taken off at the end.
+    const rows = messages();
+    rows.forEach((m, at) => { m.getBoundingClientRect = () => new DOMRect(0, at * row - box.scrollTop, 100, row); });
+    box.scrollBy = ((o: ScrollToOptions) => { box.scrollTop += o.top ?? 0; }) as typeof box.scrollBy;
+    const back = async () => {
+      document.body.replaceChildren();
+      box.scrollTop = 0;
+      document.body.replaceChildren(chatView(p as never));
+      await Promise.resolve();
+      return box.scrollTop;
+    };
+    try {
+      box.scrollTop = 300;
+      box.dispatchEvent(new Event("scroll"));
+      // The place is read once the thread has been still.
+      await new Promise((r) => setTimeout(r, 200));
+      row = 50;
+      expect(await back()).toBe(150);
+      // A redraw that hears of a scroll before its event drops the place kept from before it.
+      row = 100;
+      box.scrollTop = 400;
+      box.dispatchEvent(new Event("wheel"));
+      chatView(p as never);
+      box.dispatchEvent(new Event("scroll"));
+      expect(await back()).toBe(400);
+    } finally {
+      for (const m of rows) delete (m as Partial<HTMLElement>).getBoundingClientRect;
+    }
+  });
+
   it("leaves a scroll under way alone when a redraw keeps the thread on the page", async () => {
     const { box } = await setup();
     const { chatView } = await import("./chatView");
@@ -566,7 +709,7 @@ describe("while the reader scrolls", () => {
     dropScrollers(new Set());
     chat.threads.set("w", thread(n));
     document.body.replaceChildren(chatView(p as never));
-    await Promise.resolve();
+    await channelsRead();
     const box = document.querySelector<HTMLElement>(".thread")!;
     const size = { height: 1000 };
     Object.defineProperty(box, "scrollHeight", { get: () => size.height });
@@ -592,13 +735,13 @@ describe("while the reader scrolls", () => {
   it("waits to draw what arrives, and leaves the rail's marks as they are until then", async () => {
     const { box, landed } = await shown(5);
     const marks = () => box.parentElement!.querySelector<HTMLElement>(".rail-line i")!.title;
-    expect(marks()).toBe("10 messages");
+    expect(marks()).toBe("5 messages");
     box.dispatchEvent(new Event("wheel"));
     expect(await landed()).toBe(false);
-    expect(marks()).toBe("10 messages");
+    expect(marks()).toBe("5 messages");
     now += 300;
     expect(await landed()).toBe(true);
-    expect(marks()).toBe("12 messages");
+    expect(marks()).toBe("7 messages");
   });
 
   it("draws Show earlier at once, pressed right after a wheel step or with Space", async () => {
@@ -746,6 +889,84 @@ describe("after a slow redraw", () => {
   });
   const pass = (ms: number) => { now += ms; vi.advanceTimersByTime(ms); };
 
+  it("draws at once when the channels move a message on screen to another one", async () => {
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    const { dropThread } = await import("../threadOpen");
+    dropScrollers(new Set());
+    dropThread();
+    const joined = { room: "w", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] };
+    const channels = (placed: Record<string, string>) => ({ channels: [{ id: "general", name: "General" }, { id: "c-launch", name: "launch" }], placed, names: {} });
+    const state = app.state as Record<string, unknown>;
+    try {
+      state.joined = [joined];
+      chat.threads.set("w", thread(3));
+      document.body.replaceChildren(chatView(p as never));
+      await Promise.resolve();
+      const box = document.querySelector<HTMLElement>(".thread")!;
+      expect(turnIds(box)).toEqual(["t0", "t1", "t2"]);
+      // The host's channels arrive: the list and the messages change in one piece of work.
+      state.joined = [{ ...joined, channels: channels({ t1: "c-launch" }) }];
+      const view = chatView(p as never);
+      expect(view.querySelector('[data-channel="c-launch"]')).not.toBeNull();
+      expect(turnIds(box)).toEqual(["t0", "t2"]);
+      await Promise.resolve();
+      // Nothing on screen moves: a later change waits for a still page, as any redraw does.
+      state.joined = [{ ...joined, channels: channels({ t1: "c-launch", t9: "c-launch" }) }];
+      chat.threads.set("w", [...thread(3), { type: "sent", id: "new", at: 90_000, to: "w", label: "AD", text: "New" }]);
+      chatView(p as never);
+      expect(turnIds(box)).toEqual(["t0", "t2"]);
+      await Promise.resolve();
+      pass(60);
+      expect(turnIds(box)).toEqual(["t0", "t2", "new"]);
+    } finally {
+      state.joined = [];
+      dropScrollers(new Set());
+    }
+  });
+
+  it("takes a channel's messages off at once when the person is taken out of it, instead of moving them to General", async () => {
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    const { dropThread } = await import("../threadOpen");
+    const { showChannel } = await import("./channelsPanel");
+    dropScrollers(new Set());
+    dropThread();
+    const general = { id: "general", name: "General" };
+    const joined = (channels: object[], placed: Record<string, string>) => ({ room: "w", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [], channels: { channels, placed, names: {} } });
+    const state = app.state as Record<string, unknown>;
+    try {
+      // The last message names them, so its channel's row would count it.
+      const said = [...thread(3), { type: "sent" as const, id: "t9", at: Date.now(), to: "w", label: "AD", text: "@Sam the plans?" }];
+      state.joined = [joined([general, { id: "c-launch", name: "launch" }], {})];
+      chat.threads.set("w", said);
+      document.body.replaceChildren(chatView(p as never));
+      await Promise.resolve();
+      const box = document.querySelector<HTMLElement>(".thread")!;
+      expect(turnIds(box)).toEqual(["t0", "t1", "t2", "t9"]);
+      const generalRow = () => {
+        showChannel("w", "c-launch");
+        const words = chatView(p as never).querySelector('[data-channel="general"]')!.textContent;
+        showChannel("w", "general");
+        chatView(p as never);
+        return words;
+      };
+      expect(generalRow()).toBe("#General@");
+      await Promise.resolve();
+      // The thread was read before they were taken out of plans, the channels after.
+      state.joined = [joined([general, { id: "c-launch", name: "launch" }], { t1: "c-plans", t9: "c-plans" })];
+      chatView(p as never);
+      expect(turnIds(box)).toEqual(["t0", "t2"]);
+      await Promise.resolve();
+      // From another channel, General's row counts nothing of it either.
+      expect(generalRow()).toBe("#General");
+    } finally {
+      showChannel("w", "general");
+      state.joined = [];
+      dropScrollers(new Set());
+    }
+  });
+
   /** A thread of 5 turns, the reader at the end; `freeze` redraws it with a new message, taking
    *  `ms`, while the reader scrolls to `to`, which the page hears only `after` it. */
   const shown = async (turns = 5) => {
@@ -786,6 +1007,124 @@ describe("after a slow redraw", () => {
     expect(box.scrollTop).toBe(300);
     expect(writes).toEqual([]);
     expect(document.querySelector<HTMLElement>(".chat-new-messages")!.hidden).toBe(false);
+  });
+
+  /** Each message is 100 px tall, below `above()` px of something else. */
+  const layOut = (box: HTMLElement, above = () => 0) => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const at = [...box.querySelectorAll("[data-msg]")].indexOf(this);
+      const top = at < 0 ? 0 : above() + at * 100 - box.scrollTop;
+      return { top, bottom: top + 100, height: 100 } as DOMRect;
+    });
+    box.scrollBy = ((by: ScrollToOptions) => { box.scrollTop += by.top!; }) as typeof box.scrollBy;
+  };
+
+  it("leaves a reader where they went when a redraw reads their new place before its scroll event", async () => {
+    const { box, lands, redraw, reader } = await shown();
+    layOut(box);
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    pass(200); // Still for long enough that this place is kept for them.
+    reader(300);
+    await redraw(0);
+    box.dispatchEvent(new Event("scroll"));
+    pass(100);
+    expect(lands()).toBe(true);
+    expect(box.scrollTop).toBe(300);
+  });
+
+  it("puts right a picture that grew above the reader while the page was too busy to at once", async () => {
+    const { box, lands, redraw, reader } = await shown();
+    let picture = 0;
+    layOut(box, () => picture);
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    pass(200);
+    await redraw(1500);
+    pass(50);
+    expect(lands()).toBe(true);
+    // The step's own scroll event comes, then the picture's height, and each pause is held up.
+    box.dispatchEvent(new Event("scroll"));
+    picture = 200;
+    box.dispatchEvent(new Event("load"));
+    for (let i = 0; i < 4; i++) {
+      now += 150;
+      vi.advanceTimersByTime(50);
+    }
+    expect(box.scrollTop).toBe(400);
+    pass(50);
+    expect(box.scrollTop).toBe(600);
+  });
+
+  it("waits before it puts right a picture that grew above the reader just after a slow switch back to their channel", async () => {
+    const { chatView } = await import("./chatView");
+    const { choose } = await import("./channelsPanel");
+    const { box, reader } = await shown();
+    let picture = 0;
+    layOut(box, () => picture);
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    pass(200);
+    const show = async (channel: string) => {
+      app.render.mockImplementationOnce(() => { chatView(p as never); now += 1500; });
+      choose(p.id, channel);
+      await Promise.resolve();
+    };
+    await show("c-launch");
+    expect(turnIds(box)).toEqual([]);
+    await show("general");
+    expect(box.scrollTop).toBe(400);
+    // The page was too busy to hear whether the reader scrolls: it pauses to find out first.
+    picture = 200;
+    box.dispatchEvent(new Event("load"));
+    expect(box.scrollTop).toBe(400);
+    pass(50);
+    pass(50);
+    expect(box.scrollTop).toBe(600);
+  });
+
+  it("reads a new place when the message kept for the reader is gone", async () => {
+    const { chat } = await import("../chat");
+    const { box, lands, redraw, reader } = await shown();
+    let picture = 0;
+    layOut(box, () => picture);
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    pass(200);
+    // The message at the top of the view, taken away by the redraw.
+    const kept = box.querySelectorAll<HTMLElement>("[data-msg]")[4].dataset.msg!.split("#")[0];
+    await redraw(0);
+    chat.threads.set("w", chat.threads.get("w")!.filter((e) => e.id !== kept));
+    const { chatView } = await import("./chatView");
+    chatView(p as never);
+    await Promise.resolve();
+    pass(100);
+    expect(lands()).toBe(true);
+    expect(box.querySelector(`[data-msg="${kept}"]`)).toBeNull();
+    pass(200);
+    picture = 200;
+    box.dispatchEvent(new Event("load"));
+    expect(box.scrollTop).toBe(600);
+  });
+
+  it("goes by the distance from the end when Show earlier's redraw takes away the message being read", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { box, size, reader } = await shown(40);
+    layOut(box);
+    // The older turns make it 2000 px taller as they are drawn.
+    Object.defineProperty(size, "height", { get: () => (turnIds(box).length > 30 ? 8000 : 6000) });
+    reader(400);
+    box.dispatchEvent(new Event("scroll"));
+    const kept = box.querySelectorAll<HTMLElement>("[data-msg]")[4].dataset.msg!.split("#")[0];
+    box.querySelector<HTMLButtonElement>(".chat-earlier")!.click();
+    chat.threads.set("w", chat.threads.get("w")!.filter((e) => e.id !== kept));
+    chatView(p as never);
+    await Promise.resolve();
+    pass(100);
+    expect(box.querySelector(`[data-msg="${kept}"]`)).toBeNull();
+    expect(box.querySelector('[data-msg="t0"]')).not.toBeNull();
+    expect(box.scrollTop).toBe(2400);
   });
 
   it("follows the end for a reader who stayed there", async () => {
@@ -926,9 +1265,8 @@ describe("after a slow redraw", () => {
       const { chatView } = await import("./chatView");
       const notice = () => box.querySelector('[data-msg="new#0"] .listen-button + .listen-notice')?.textContent;
       // Still changing, so every redraw makes its Listen button anew.
-      const reply = { type: "reply" as const, id: "new", at: 90_001, file: "new.md", seq: null, is_final: true, text: "Answer" };
       const draw = async (text: string) => {
-        chat.threads.set("w", [...thread(5), { type: "sent", id: "new", at: 90_000, to: "w", label: "AD", text }, reply]);
+        chat.threads.set("w", [...thread(5), { type: "posted", id: "new", at: 90_000, file: "new.md", text }]);
         chatView(p as never);
         await Promise.resolve();
         pass(50);
@@ -950,6 +1288,10 @@ describe("after a slow redraw", () => {
   });
 
   it("keeps the project's details whole until the new ones are on the page", async () => {
+    // The details read who is Accountable as they are first drawn, and show what that read found
+    // from the next draw: draw them once and let the read answer, so both draws below agree.
+    (await import("./chatView")).chatView(p as never);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
     const { box, redraw } = await shown();
     const fields = () => box.querySelector(".project-facts")!.querySelectorAll("*").length;
     const was = fields();
@@ -1001,4 +1343,61 @@ it("keeps the reader's place after Show earlier once pictures above finish decod
   } finally {
     decode.mockRestore();
   }
+});
+
+describe("the message box taking room from the chat", () => {
+  const setup = async () => {
+    const watched = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      on = new Set<Element>();
+      constructor(private cb: () => void) {}
+      observe(el: Element) { this.on.add(el); watched.set(el, this.cb); }
+      disconnect() { for (const el of this.on) watched.delete(el); this.on.clear(); }
+    });
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    dropScrollers(new Set());
+    chat.threads.set("w", thread(5));
+    const draw = () => document.body.replaceChildren(chatView(p as never));
+    draw();
+    const box = document.querySelector<HTMLElement>(".thread")!;
+    const size = { view: 500 };
+    Object.defineProperty(box, "scrollHeight", { get: () => 2000 });
+    Object.defineProperty(box, "clientHeight", { get: () => size.view });
+    draw();
+    await Promise.resolve();
+    expect(box.scrollTop).toBe(1500);
+    return { box, draw, shrink: (by: number) => { size.view -= by; watched.get(box)?.(); } };
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps the newest message in view, and a reader further up where they are", async () => {
+    const { box, shrink } = await setup();
+    shrink(21);
+    expect(box.scrollTop).toBe(1521);
+    box.scrollTop = 900;
+    box.dispatchEvent(new Event("scroll"));
+    shrink(21);
+    expect(box.scrollTop).toBe(900);
+  });
+
+  it("puts back a reader whom the redraw's own layout moved up, but not one who is scrolling", async () => {
+    const { STILL } = await import("../scrollStill");
+    const { box, draw } = await setup();
+    const ms = STILL.ms;
+    STILL.ms = 50;
+    try {
+      draw();
+      box.scrollTop = 1422;
+      await Promise.resolve();
+      expect(box.scrollTop).toBe(1500);
+      box.dispatchEvent(new Event("wheel"));
+      draw();
+      box.scrollTop = 1422;
+      await Promise.resolve();
+      expect(box.scrollTop).toBe(1422);
+    } finally {
+      STILL.ms = ms;
+    }
+  });
 });

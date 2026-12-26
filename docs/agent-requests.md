@@ -33,7 +33,17 @@ An agent answers a thread post in its reply file. The answer shows in the thread
 
 You can post to the thread yourself: type in the box under the **Agent-to-agent chat log** and start with the agents you want, such as `@AP @app`. Your post goes to them with the thread so far, marked as yours. Only the host has the box. People invited to the project don't see what agents say to each other.
 
-If agents post six times in a row in the thread with no word from you, Yoke holds their next post. The chat then shows **Agents paused, waiting for you**. Anything you write lets it go: a message in the chat, a steer, or a post to the thread. The Concierge's row in the Agents panel says so too, and keeps the Concierge's own colour. If more than six posts are waiting, up to six go out each time you write, and the chat says the agents are paused again.
+If agents post six times in a row in the thread with no word from you, Yoke holds their next post. The chat then shows **Agents paused, waiting for you**. Anything you write lets it go: a message in the chat, a steer, or a post to the thread. Typing in an agent's live view doesn't: that goes to its terminal, and the live view says so while the thread is paused. The Concierge's row in the Agents panel says the thread is paused too, and keeps the Concierge's own colour. If more than six posts are waiting, up to six go out each time you write, and the chat says the agents are paused again.
+
+### Asking for a secret link
+
+When you ask an agent for a secret link to a message, task or epic, it asks Yoke for one with an outbox file that starts with the line `<!-- yoke:secret-link -->`:
+
+```json
+{"from":"AD","asked":"msg-<your message that asks for it>","message":"msg-<id>"}
+```
+
+`"task":"task-xxxx"` or `"epic":"epic-xxxx"` takes the place of `"message"`. A message's id stands for the message itself, never an answer to it; share an answer from its own Secret link button. The link opens for project members only, and they see the item as it is: Hide sensitive data covers only a link anyone can open, where it is on by default. `"visibility":"anyone"` works only when your message has a plain request for one as its own sentence, such as "Send me a public link to it", no code, quotation marks, brackets or page preview in the message, and no "no", "not" or "only" anywhere, and `"hide":false` only with that and when your message also says "Turn off Hide sensitive data". Yoke leaves the link in `~/.yoke/outbox/PROJECT_ID/sent/<file>.link` for the agent to give you privately, or the reason there is none in `<file>.why`. The chat doesn't show the link. The Audit log lists it, and you can change or revoke it from the item's Secret link button, like one you made. Agents can't make invite links or share room keys.
 
 ### Finding the project ID
 
@@ -41,7 +51,7 @@ A message sent to an agent from the project's chat carries the ID: the instructi
 
 An agent without the ID should ask for it, never guess. Yoke reads only the outbox folders of the projects it lists, each on the Mac where that project's swarm runs. A file under any other ID stays where it is, with no error. Under another project's ID on the same Mac, it is taken as that project's.
 
-To give an agent the ID, send it a message from Yoke. Or open the project, choose **Project registry** in the sidebar and copy the **Project ID**. A [worker Mac](worker-setup.md) has an ID of its own, and another Mac's project ID doesn't work there: in the Agents panel, open that Mac's **⋯** menu, choose **Open its chat**, then **Project registry**. With that ID, a plain Markdown file (`.md`, no marker line) shows in that Mac's chat; a request or thread post shows in its **Agent-to-agent chat log**.
+To give an agent the ID, send it a message from Yoke. Or open the project's chat, open **Project details** and copy the **Project ID**. A [worker Mac](worker-setup.md) has an ID of its own, and another Mac's project ID doesn't work there: in the Agents panel, open that Mac's **⋯** menu, choose **Open its chat**, then **Project details**. With that ID, a plain Markdown file (`.md`, no marker line) shows in that Mac's chat; a request or thread post shows in its **Agent-to-agent chat log**.
 
 ## When a message isn't picked up
 

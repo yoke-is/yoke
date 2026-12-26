@@ -3,7 +3,7 @@
 
 use crate::bridge::KitchenBridge;
 use crate::chat::Threads;
-use crate::relay::{self, Api};
+use crate::relay::{self, Api, RoomError, RoomErrorKind};
 use crate::room::{self, AppSous, Frame, Held, HostRoom, Member};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -189,6 +189,8 @@ struct Live {
     online: Arc<AtomicBool>,
     /// What the room's links room last listed, shared by its poll and the host's answers.
     links_seen: LinksSeen,
+    /// Shares the connection the room's loop keeps for its reads, so signing out can drop it.
+    reads: Api,
 }
 
 /// A single-use invite the host asked Yoke to email.
@@ -305,13 +307,27 @@ pub struct OwnedRoomView {
     pub old_room: bool,
 }
 
+/// A server whose rooms couldn't be read, and why.
+#[derive(Debug, Serialize)]
+pub struct Unlisted {
+    pub relay: String,
+    /// What a person calls it.
+    pub server: &'static str,
+    pub kind: relay::RoomErrorKind,
+    pub message: String,
+}
+
 /// The host's project rooms, oldest first, and how many they may have on this app's server
-/// (none when it couldn't be read). `unlisted` says which servers couldn't be read, and why.
+/// (none when it couldn't be read). `account` is whose sign-in every server was asked with, none
+/// when no server has one. `asked` is every server the list covers, `unlisted` those of them that couldn't
+/// be read.
 #[derive(Debug, Serialize)]
 pub struct OwnedRoomsView {
     pub rooms: Vec<OwnedRoomView>,
+    pub account: Option<String>,
     pub quota: Option<u32>,
-    pub unlisted: Vec<String>,
+    pub asked: Vec<String>,
+    pub unlisted: Vec<Unlisted>,
 }
 
 impl Rooms {
@@ -404,8 +420,9 @@ impl Rooms {
         let url = relay::socket_url(&h.room);
         let token = relay::clerk_token();
         let links_seen = LinksSeen::default();
+        let reads = Api::new(&h.room);
         let api = JoinRooms::new(
-            Api::new(&h.room),
+            reads.clone(),
             &self.dir,
             &project,
             &self.relay,
@@ -419,6 +436,7 @@ impl Rooms {
             stop: Arc::default(),
             online: Arc::default(),
             links_seen,
+            reads,
         };
         let (room, stop, online) = (
             Arc::clone(&live.room),
@@ -732,6 +750,15 @@ impl Rooms {
         }
     }
 
+    /// Rooms on the relay at `relay`, asked with a stand-in sign-in.
+    #[cfg(test)]
+    pub(crate) fn at(dir: &Path, bridge: Arc<KitchenBridge>, relay: &str) -> Rooms {
+        let mut r = Rooms::new(dir.to_path_buf(), bridge, Arc::new(Threads::new(dir)));
+        r.relay = relay.into();
+        r.token = Arc::new(|_| Ok("host-token".into()));
+        r
+    }
+
     /// The project's own room when it is on another relay, so its new links go elsewhere.
     /// Links made there earlier still work: they are refreshed and revoked there too.
     pub(crate) fn earlier_item_share_room(&self, project: &str) -> Option<(room::Room, Api)> {
@@ -773,7 +800,7 @@ impl Rooms {
     /// with the project here it serves. A moved project's old room is left out while its new one
     /// is listed: that row's Stop sharing ends both, unless the server keeps the project. A server that can't be read is named in
     /// `unlisted`, and the others are listed still.
-    pub fn owned(&self) -> Result<OwnedRoomsView, String> {
+    pub fn owned(&self) -> OwnedRoomsView {
         let here = self.here();
         let shared = self.shared_here();
         let mut servers = vec![self.relay.clone()];
@@ -784,22 +811,33 @@ impl Rooms {
                 }
             }
         }
+        // Each server is sent only the sign-in given for it, and all of them are read first: when
+        // the account changes meanwhile, a server whose sign-in is another account's isn't asked.
+        let tokens: Vec<_> = servers.iter().map(|s| (self.token)(s)).collect();
+        let account = (tokens.iter().flatten().next()).and_then(|t| crate::auth::sub_claim(t));
         let (mut listed, mut quota, mut unlisted) = (Vec::new(), None, Vec::new());
-        for server in &servers {
-            match relay::owned_rooms(server, &self.token) {
+        for (server, signed_in) in servers.iter().zip(tokens) {
+            let other = (signed_in.as_deref()).is_ok_and(|t| crate::auth::sub_claim(t) != account);
+            let token: relay::Token = Arc::new(move |_| signed_in.clone());
+            let list = if other {
+                let kind = relay::RoomErrorKind::Passing;
+                Err(RoomError::new(kind, relay::SHARING_FAILED))
+            } else {
+                relay::owned_rooms(server, &token)
+            };
+            match list {
                 Ok(list) => {
                     quota = quota.or((server == &self.relay).then_some(list.quota));
                     let project = list.rooms.into_iter().filter(|r| r.kind == "project");
                     listed.extend(project.map(|r| (server.clone(), r)));
                 }
-                Err(e) => unlisted.push(format!(
-                    "Projects shared on {} aren't listed: {e}",
-                    self.server_name(server)
-                )),
+                Err(e) => unlisted.push(Unlisted {
+                    relay: server.clone(),
+                    server: self.server_name(server),
+                    kind: e.kind,
+                    message: e.message,
+                }),
             }
-        }
-        if listed.is_empty() && unlisted.len() == servers.len() {
-            return Err(unlisted.join(" "));
         }
         // One kept on the server has no Stop sharing, so the room it moved from keeps its own.
         let (kept, ids): (Vec<_>, Vec<_>) = (listed.iter())
@@ -843,21 +881,25 @@ impl Rooms {
                 }
             })
             .collect();
-        Ok(OwnedRoomsView {
+        OwnedRoomsView {
             rooms,
+            account,
             quota,
+            asked: servers,
             unlisted,
-        })
+        }
     }
 
     /// Stop sharing through the host's room `room` on `server` for good (its guests are cut off
     /// and its links stop working), then forget it here: its project can open a new room. For a
     /// moved project, either of its rooms ends both, the old one first, so nothing still lets
-    /// people in when the new one can't be deleted. What ended: only the old one when that
-    /// was asked for and the server keeps the project in the new one.
-    pub fn delete(&self, room: &str, server: &str) -> Result<Ended, String> {
+    /// people in when the new one can't be deleted. What ended: only the old one when the server
+    /// keeps the project in the new one.
+    pub fn delete(&self, room: &str, server: &str) -> Result<Ended, RoomError> {
         if !self.trusts(server) {
-            return Err("That project is shared on a server Yoke doesn't know.".into());
+            return Err(RoomError::refused(
+                "That project is shared on a server Yoke doesn't know.",
+            ));
         }
         let here = self
             .shared_here()
@@ -879,18 +921,25 @@ impl Rooms {
             });
         };
         if !same_relay(&on, server) || !self.trusts(&relay) {
-            return Err("That project is no longer shared on that server.".into());
+            return Err(RoomError::refused(
+                "That project is no longer shared on that server.",
+            ));
         }
-        if let Some(f) = from.as_ref().filter(|f| self.trusts(&f.relay)) {
-            relay::delete_room(&f.relay, &self.token, &f.room).map_err(|e| {
-                eprintln!("yoke: deleting the room a project moved from: {e}");
-                OLD_ROOM_KEPT.to_string()
+        let old = from.as_ref().filter(|f| self.trusts(&f.relay));
+        if let Some(f) = old {
+            relay::delete_room(&f.relay, &self.token, &f.room).map_err(|e| match e.kind {
+                // Never sent, so why the sign-in failed is all there is to say.
+                RoomErrorKind::SignedOut | RoomErrorKind::SignInUnreachable => e,
+                _ => {
+                    eprintln!("yoke: deleting the room a project moved from: {e}");
+                    RoomError::new(RoomErrorKind::OldRoomKept, OLD_ROOM_KEPT)
+                }
             })?;
         }
         match relay::delete_room(&relay, &self.token, &now) {
-            Err(e) if e == relay::KEPT_ON_SERVER && now != room => {
+            Err(e) if e.message == relay::KEPT_ON_SERVER && old.is_some() => {
                 return Ok(Ended {
-                    rooms: vec![room.to_string()],
+                    rooms: old.map(|f| f.room.clone()).into_iter().collect(),
                     still_shared: true,
                 });
             }
@@ -964,7 +1013,7 @@ impl Rooms {
                 if let Ok(Some(h)) = HostRoom::load(&self.dir, p) {
                     if h.room.room == room {
                         room::forget_members(&self.dir, p);
-                        if let Err(e) = std::fs::remove_file(room::path(&self.dir, p)) {
+                        if let Err(e) = room::remove_file(&self.dir, p) {
                             eprintln!("yoke: forgetting a deleted room: {e}");
                         }
                     }
@@ -1106,6 +1155,23 @@ impl Rooms {
         self.with(project, |h, _, _| match h.dm_again(to, id) {
             Ok(f) => (Ok(()), vec![f]),
             Err(e) => (Err(e), Vec::new()),
+        })
+    }
+
+    /// Send the host's `text` to the invited Owner's own agent `to`, in `channel` of `project`.
+    pub fn ask_owner_agent(
+        &self,
+        project: &str,
+        to: &crate::room::OwnerAgentRef,
+        text: &str,
+        channel: Option<&str>,
+    ) -> Result<(), String> {
+        let author = self.bridge.host_author();
+        self.with(project, |h, sous, _| {
+            match h.ask_owner_agent(&author, None, to, text, None, channel, sous) {
+                Ok((_, frames)) => (Ok(()), frames),
+                Err(e) => (Err(e), Vec::new()),
+            }
         })
     }
 
@@ -1272,11 +1338,19 @@ impl Rooms {
     /// Revoke one of the project room's secret links, or withdraw an invite to it, and log it.
     /// True for an invite someone had already used: this doesn't take them out.
     pub fn revoke_link(&self, project: &str, id: &str) -> Result<bool, String> {
-        let (link, withdrew) = self.with(project, |h, _, api| {
-            let gone = h.revoke_link(id, api);
-            let gone = gone.and_then(|link| Ok((link, h.withdraw(id, api)?)));
+        let (link, withdrew, dropped) = self.with(project, |h, _, api| {
+            let gone = h.revoke_link(id, api).and_then(|link| {
+                let withdrew = h.withdraw(id, api)?;
+                // The history lists every invite the relay holds, one this room has no record of
+                // too: that one is dropped on the relay, or it would still let people in.
+                let unknown = link.is_none() && withdrew.is_none();
+                Ok((link, withdrew, unknown && !api.drop_invite(id)?))
+            });
             (gone, Vec::new())
         })?;
+        if dropped {
+            self.log_link(project, "revoke", id, None, "create a new link");
+        }
         if withdrew.is_some() {
             self.log_link(project, "withdraw", id, None, "invite them again");
         }
@@ -1391,6 +1465,16 @@ impl Rooms {
             self.token.clone(),
             seen,
         )
+    }
+
+    /// Run `leave`, which signs this Mac out, then drop the connection each room keeps to the
+    /// relay. Also when it fails: the sign-in can be gone here though the server never heard.
+    pub fn signing_out<T>(&self, leave: impl FnOnce() -> T) -> T {
+        let left = leave();
+        for l in self.live.lock().unwrap().values() {
+            room::Members::fresh_connection(&l.reads);
+        }
+        left
     }
 
     /// The live room's record of its links room's requests. Read before taking the room's lock:
@@ -1568,8 +1652,7 @@ impl Rooms {
                                     FORGOT_ROOM,
                                 )?;
                                 room::forget_members(&self.dir, project);
-                                std::fs::remove_file(room::path(&self.dir, project))
-                                    .map_err(|e| e.to_string())
+                                room::remove_file(&self.dir, project).map_err(|e| e.to_string())
                             }
                         };
                     }
@@ -1859,7 +1942,7 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
         h.shut(&Api::new(&h.room), true)
     } else {
         room::forget_members(dir, &h.room.project);
-        match std::fs::remove_file(room::path(dir, &h.room.project)) {
+        match room::remove_file(dir, &h.room.project) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
         }
@@ -2036,6 +2119,7 @@ mod tests {
             user_id: "user_1".into(),
             name: "Ada".into(),
             email: "ada@example.com".into(),
+            email_verified: false,
             photo: None,
             org: org.map(String::from),
             org_name: None,
@@ -2310,7 +2394,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
         r.relay = base.clone();
-        r.token = Arc::new(|| Ok("host-token".into()));
+        r.token = Arc::new(|_| Ok("host-token".into()));
         r.bridge.store().save_projects(&[project("p")]).unwrap();
         HostRoom::new(
             d.path(),
@@ -2485,7 +2569,7 @@ mod tests {
         let mut r = rooms(dir);
         r.relay = own.into();
         r.servers = vec![test.into()];
-        r.token = Arc::new(|| Ok("fake-clerk-token".into()));
+        r.token = Arc::new(|_| Ok("fake-clerk-token".into()));
         r.bridge
             .store()
             .save_projects(&[project("Here"), project("Test"), project("Moved")])
@@ -2501,10 +2585,58 @@ mod tests {
     }
 
     fn listed(r: &Rooms) -> Vec<(String, String, Option<String>)> {
-        let v = r.owned().unwrap();
+        let v = r.owned();
         (v.rooms.into_iter())
             .map(|o| (o.room, o.relay, o.name))
             .collect()
+    }
+
+    #[test]
+    fn settings_says_which_account_every_server_was_asked_with() {
+        let d = tempfile::tempdir().unwrap();
+        let down: Arc<AtomicBool> = Arc::default();
+        let (own, _) = server(&[ROOM], &Arc::default());
+        let (test, _) = server(&[TEST_ROOM], &down);
+        let mut r = on_servers(d.path(), &own, &test);
+        HostRoom::new(
+            d.path(),
+            room::new_room("Test", &test, TEST_ROOM, "org_1", 0),
+        )
+        .unwrap();
+        let user = |name: &'static str| crate::site_deploy::tests::token_for(name, 1);
+        r.token = Arc::new(move |_| Ok(user("user_1")));
+        let v = r.owned();
+        assert_eq!((v.asked.len(), v.rooms.len()), (2, 2));
+        assert_eq!(v.account.as_deref(), Some("user_1"));
+        // The account is named also when a server can't be read.
+        down.store(true, Ordering::SeqCst);
+        let v = r.owned();
+        assert_eq!(v.unlisted.len(), 1);
+        assert_eq!(v.account.as_deref(), Some("user_1"));
+        down.store(false, Ordering::SeqCst);
+
+        // Another account signs in between the two servers: its sign-in isn't used.
+        let at = own.clone();
+        r.token = Arc::new(move |s| Ok(user(if s == at { "user_1" } else { "user_2" })));
+        let v = r.owned();
+        assert_eq!(v.account.as_deref(), Some("user_1"));
+        assert_eq!((v.rooms.len(), v.unlisted.len()), (1, 1));
+        assert_eq!((&v.rooms[0].relay, &v.unlisted[0].relay), (&own, &test));
+
+        // A server the sign-in isn't for is named, and the other's is still used.
+        let at = own.clone();
+        r.token = Arc::new(move |s| match s == at {
+            true => Err(crate::auth::AuthError::NotCovered(s.into()).to_string()),
+            false => Ok(user("user_1")),
+        });
+        let v = r.owned();
+        assert_eq!(v.account.as_deref(), Some("user_1"));
+        assert_eq!((v.rooms.len(), v.unlisted.len()), (1, 1));
+        assert!(v.unlisted[0].message.contains(&own), "{:?}", v.unlisted[0]);
+
+        r.token = Arc::new(|_| Err("signed out; sign in again".into()));
+        let v = r.owned();
+        assert_eq!((v.account, v.unlisted.len()), (None, 2));
     }
 
     #[test]
@@ -2532,9 +2664,10 @@ mod tests {
             room::new_room("Moved", &unknown, OLD_ROOM, "org_1", 0),
         )
         .unwrap();
-        let both = r.owned().unwrap();
+        let both = r.owned();
         assert_eq!(both.quota, Some(50));
         assert!(both.unlisted.is_empty());
+        assert_eq!(both.asked, [own.clone(), test.clone()]);
         assert_eq!(
             listed(&r),
             [
@@ -2552,23 +2685,26 @@ mod tests {
         );
 
         test_down.store(true, Ordering::SeqCst);
-        let v = r.owned().unwrap();
+        let v = r.owned();
         assert_eq!(v.rooms.len(), 1);
         assert_eq!(v.rooms[0].room, ROOM);
         assert_eq!(v.unlisted.len(), 1);
-        assert!(v.unlisted[0]
-            .starts_with("Projects shared on another of Yoke's servers aren't listed: "));
+        assert_eq!(v.unlisted[0].relay, test);
+        assert_eq!(v.unlisted[0].server, "another of Yoke's servers");
+        assert_eq!(v.unlisted[0].kind, RoomErrorKind::Passing);
 
         test_down.store(false, Ordering::SeqCst);
         own_down.store(true, Ordering::SeqCst);
-        let v = r.owned().unwrap();
+        let v = r.owned();
         assert_eq!(v.rooms.len(), 1);
         assert_eq!(v.rooms[0].room, TEST_ROOM);
         assert_eq!(v.quota, None);
-        assert!(v.unlisted[0].starts_with("Projects shared on Yoke's server aren't listed: "));
+        assert_eq!(v.unlisted[0].relay, own);
+        assert_eq!(v.unlisted[0].server, "Yoke's server");
 
         test_down.store(true, Ordering::SeqCst);
-        assert!(r.owned().is_err(), "nothing could be read: no empty list");
+        let v = r.owned();
+        assert_eq!((v.rooms.len(), v.unlisted.len(), v.asked.len()), (0, 2, 2));
     }
 
     #[test]
@@ -2585,13 +2721,13 @@ mod tests {
         });
         std::thread::spawn(move || seen.into_iter().for_each(drop));
         let r = on_servers(d.path(), &own, NOWHERE);
-        let rooms = r.owned().unwrap().rooms;
+        let rooms = r.owned().rooms;
         let shown: Vec<_> = (rooms.iter())
             .map(|o| (o.name.as_deref(), o.on_server))
             .collect();
         assert_eq!(shown, [(Some("Launch plan"), true), (None, false)]);
         let refused = r.delete(ROOM, &own).unwrap_err();
-        assert_eq!(refused, relay::KEPT_ON_SERVER);
+        assert_eq!(refused, RoomError::refused(relay::KEPT_ON_SERVER));
     }
 
     #[test]
@@ -2620,9 +2756,7 @@ mod tests {
                 (ROOM.to_string(), own.clone(), name),
             ]
         );
-        let old: Vec<bool> = (r.owned().unwrap().rooms.iter())
-            .map(|o| o.old_room)
-            .collect();
+        let old: Vec<bool> = (r.owned().rooms.iter()).map(|o| o.old_room).collect();
         assert_eq!(old, [true, false], "ending the old one leaves it shared");
         assert_eq!(r.delete(OLD_ROOM, &test).unwrap(), ended(&[OLD_ROOM], true));
         assert!(test_held.lock().unwrap().is_empty());
@@ -2631,6 +2765,30 @@ mod tests {
             "still shared from the server"
         );
         assert_eq!(listed(&r).len(), 1);
+    }
+
+    #[test]
+    fn stop_sharing_a_server_kept_project_says_its_old_room_ended() {
+        let d = tempfile::tempdir().unwrap();
+        let (own, seen) = relay_routes(|line| {
+            if line.starts_with("GET /api/rooms ") {
+                let body = format!(
+                    r#"{{"rooms":[{{"room":"{ROOM}","org":"o","kind":"project","created":9,"on_server":true}}],"quota":50}}"#
+                );
+                return json_reply("200 OK", &body);
+            }
+            json_reply("409 Conflict", r#"{"error":"tasks_on_server"}"#)
+        });
+        std::thread::spawn(move || seen.into_iter().for_each(drop));
+        let (test, test_held) = server(&[OLD_ROOM], &Arc::default());
+        let r = on_servers(d.path(), &own, &test);
+        let old = room::new_room("Moved", &test, OLD_ROOM, "org_1", 0);
+        HostRoom::new(d.path(), old.moved_to(&own, ROOM, "org_1", "host", 0)).unwrap();
+
+        // The new room was listed before the server kept the project, so it still had the button.
+        assert_eq!(r.delete(ROOM, &own).unwrap(), ended(&[OLD_ROOM], true));
+        assert!(test_held.lock().unwrap().is_empty());
+        assert!(room::path(d.path(), "Moved").exists());
     }
 
     #[test]
@@ -2648,7 +2806,7 @@ mod tests {
 
         assert_eq!(
             r.delete(TEST_ROOM, &own).unwrap_err(),
-            "That project is no longer shared on that server."
+            RoomError::refused("That project is no longer shared on that server.")
         );
         let (unknown, l) = old_relay();
         assert!(r.delete(TEST_ROOM, &unknown).is_err());
@@ -2707,7 +2865,16 @@ mod tests {
         own_down.store(false, Ordering::SeqCst);
 
         test_down.store(true, Ordering::SeqCst);
-        assert_eq!(r.delete(ROOM, &own).unwrap_err(), OLD_ROOM_KEPT);
+        assert_eq!(
+            r.delete(ROOM, &own).unwrap_err(),
+            RoomError::new(RoomErrorKind::OldRoomKept, OLD_ROOM_KEPT)
+        );
+        let mut out = on_servers(d.path(), &own, &test);
+        out.token = Arc::new(|_| Err(crate::auth::SIGNED_OUT.into()));
+        assert_eq!(
+            out.delete(ROOM, &own).unwrap_err().kind,
+            RoomErrorKind::SignedOut
+        );
         assert_eq!(
             *own_held.lock().unwrap(),
             [ROOM],
@@ -2753,7 +2920,7 @@ mod tests {
         const ITEM_ROOM: &str = "fedcba9876543210fedcba9876543210";
         let (base, opened, rx) = relay::keep_alive_relay();
         let d = tempfile::tempdir().unwrap();
-        let token: relay::Token = Arc::new(|| Ok("host-token".into()));
+        let token: relay::Token = Arc::new(|_| Ok("host-token".into()));
         let own = room::new_room("p", &base, ROOM, "org_1", 0);
         let mut item = room::new_room("p", &base, ITEM_ROOM, "org_1", 0);
         item.item_shares_only = true;
@@ -2781,6 +2948,64 @@ mod tests {
         members.fresh_connection();
         assert_eq!(members.join_requests(), Ok(Vec::new()));
         assert_eq!(opened.load(Ordering::SeqCst), 2);
+    }
+
+    /// A stand-in relay that answers one request, keeps the connection open, and says when the
+    /// other end closes it.
+    fn relay_that_hears_the_close() -> (String, mpsc::Receiver<()>) {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, closed) = mpsc::channel();
+        // one-shot: one connection of a test's stand-in relay
+        std::thread::spawn(move || {
+            let (mut conn, _) = l.accept().unwrap();
+            let mut lines = BufReader::new(conn.try_clone().unwrap());
+            let mut line = String::new();
+            while lines.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let body = r#"{"requests":[]}"#;
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            line.clear();
+            if lines.read_line(&mut line).unwrap_or(0) == 0 {
+                let _ = tx.send(());
+            }
+        });
+        (base, closed)
+    }
+
+    #[test]
+    fn signing_out_closes_each_rooms_kept_connection_even_when_it_reports_an_error() {
+        for left in [Ok(()), Err("the server couldn't be reached")] {
+            let (base, closed) = relay_that_hears_the_close();
+            let d = tempfile::tempdir().unwrap();
+            let r = rooms(d.path());
+            let room = room::new_room("p", &base, ROOM, "org_1", 0);
+            // Halted, so the room's own loop makes no reads: this one stands in, over its connection.
+            r.halted.store(true, Ordering::SeqCst);
+            r.start(HostRoom::new(d.path(), room.clone()).unwrap());
+            let token: relay::Token = Arc::new(|_| Ok("host-token".into()));
+            let reads = r.live.lock().unwrap()["p"].reads.alongside(&room, token);
+            assert_eq!(room::Members::join_requests(&reads), Ok(Vec::new()));
+            assert!(
+                closed
+                    .recv_timeout(std::time::Duration::from_millis(200))
+                    .is_err(),
+                "the connection is kept after a read"
+            );
+            assert_eq!(r.signing_out(|| left), left);
+            assert_eq!(
+                closed.recv_timeout(std::time::Duration::from_secs(5)),
+                Ok(()),
+                "signing out left the connection open"
+            );
+        }
     }
 
     #[test]
@@ -2820,7 +3045,7 @@ mod tests {
             }
         });
         let d = tempfile::tempdir().unwrap();
-        let token: relay::Token = Arc::new(|| Ok("host-token".into()));
+        let token: relay::Token = Arc::new(|_| Ok("host-token".into()));
         let own = room::new_room("p", &base, ROOM, "org_1", 0);
         let mut h = HostRoom::new(d.path(), own.clone()).unwrap();
         let rooms = JoinRooms::new(
@@ -2966,7 +3191,7 @@ mod tests {
         });
         let mut r = rooms(d.path());
         r.relay = base.clone();
-        r.token = Arc::new(|| Ok("host-token".into()));
+        r.token = Arc::new(|_| Ok("host-token".into()));
         let mut item = room::new_room("p", &base, ITEM_ROOM, "org_1", 0);
         item.item_shares_only = true;
         save_item_room(d.path(), &item).unwrap();
@@ -3011,7 +3236,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
         r.relay = base.clone();
-        r.token = Arc::new(move || Ok(host_token.clone()));
+        r.token = Arc::new(move |_| Ok(host_token.clone()));
         r.bridge.store().save_projects(&[project("p")]).unwrap();
         let (room, api) = r
             .item_share_room_with("p", true, &|| true, || Ok(Some(org)))
@@ -3147,7 +3372,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
         r.relay = relay::STAGING_RELAY.into();
-        r.token = Arc::new(move || Ok(token.clone()));
+        r.token = Arc::new(move |_| Ok(token.clone()));
         r.bridge.store().save_projects(&[project("p")]).unwrap();
         let (room, api) = r
             .item_share_room_with("p", true, &|| true, || Ok(Some(org)))
@@ -3248,7 +3473,7 @@ mod tests {
         let mut r = rooms(d.path());
         r.relay = base.into();
         let host_token = host.token.clone();
-        r.token = Arc::new(move || Ok(host_token.clone()));
+        r.token = Arc::new(move |_| Ok(host_token.clone()));
         r.bridge.store().save_projects(&[project("p")]).unwrap();
         let (room, api) = r
             .item_share_room_with("p", true, &|| true, || Ok(Some(host.org)))
@@ -3453,6 +3678,12 @@ mod tests {
                 let reply = if request.contains("/invites HTTP") {
                     let made = serde_json::json!({"id": "i1", "secret": "s3cret", "role": "owner", "email": email});
                     json_reply("201 Created", &made.to_string())
+                } else if request.starts_with("DELETE ")
+                    && kept.lock().unwrap().iter().any(|q| {
+                        q.starts_with("DELETE ") && q.lines().next() == request.lines().next()
+                    })
+                {
+                    json_reply("404 Not Found", r#"{"error":"no_invite"}"#)
                 } else {
                     json_reply(sent, &format!(r#"{{"sent":{}}}"#, sent == SENT))
                 };
@@ -3467,7 +3698,7 @@ mod tests {
     fn hosting(dir: &Path, base: &str) -> Rooms {
         let mut r = rooms(dir);
         r.relay = base.into();
-        r.token = Arc::new(|| Ok("fake-clerk-token".into()));
+        r.token = Arc::new(|_| Ok("fake-clerk-token".into()));
         r.halted.store(true, Ordering::SeqCst);
         HostRoom::new(dir, room::new_room("p", base, ROOM, "org_1", 0)).unwrap();
         r.create("p").unwrap();
@@ -3737,10 +3968,10 @@ mod tests {
             .invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", || false)
             .unwrap();
         assert!(!r.revoke_link("p", &i.id).unwrap(), "nobody had used it");
-        // One already withdrawn: nothing to ask the relay, and nothing to log.
+        // One already withdrawn: the relay says it's gone, and there is nothing to log.
         r.revoke_link("p", &i.id).unwrap();
         let asked = asked.lock().unwrap();
-        assert_eq!(asked.len(), 3);
+        assert_eq!(asked.len(), 4);
         assert!(asked[2].starts_with(&format!("DELETE /api/rooms/{ROOM}/invites/i1 HTTP")));
         let lines = link_log(d.path()).0;
         assert_eq!(lines.len(), 2);
@@ -3753,6 +3984,21 @@ mod tests {
             })
             .unwrap();
         assert_eq!(tokens, 0, "its link's token is forgotten");
+    }
+
+    #[test]
+    fn revoking_a_listed_link_the_room_has_no_record_of_drops_it_on_the_relay() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, asked) = mailing_relay(true.into(), SENT);
+        let r = hosting(d.path(), &base);
+        assert!(!r.revoke_link("p", "stray").unwrap());
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].starts_with(&format!("DELETE /api/rooms/{ROOM}/invites/stray HTTP")));
+        let lines = link_log(d.path()).0;
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["action"], "revoke");
+        assert_eq!(lines[0]["link"], "stray");
     }
 
     #[test]
@@ -3964,7 +4210,7 @@ mod tests {
         });
         let mut r = rooms(d.path());
         r.relay = base.clone();
-        r.token = Arc::new(|| Ok("fake-clerk-token".into()));
+        r.token = Arc::new(|_| Ok("fake-clerk-token".into()));
         let room = room::new_room("P", &base, ROOM, "org_1", 0);
         let task = Target {
             kind: Kind::Task,

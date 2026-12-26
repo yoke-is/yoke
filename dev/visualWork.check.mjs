@@ -12,9 +12,11 @@ const browser=await (engine==='chromium'?chromium.launch({headless:true,executab
  args:['--disable-features=LocalNetworkAccessChecks']}):webkit.launch({headless:true}));
 try{
  const page=await browser.newPage({viewport:{width:1440,height:1100}});page.setDefaultTimeout(15000);const errors=[];
- // The first visit seeds the thread and reloads; WebKit reports the mock poll that reload cancels as a page error.
- let seeding=true;const seedPoll=/\/dev\/beads\.local\.json due to access control checks\.$/;
- page.on('pageerror',error=>{if(!(seeding&&engine==='webkit'&&seedPoll.test(error.message)))errors.push(error.message);});
+ // The first visit seeds the thread and reloads. WebKit reports a mock poll (with or without ?t=) that a
+ // reload cancels as a page error, though the mock catches it. An answer that CORS really refuses gives
+ // the same message with an empty stack, so it still counts.
+ const cancelledPoll=/^Fetch API cannot load \S+\/dev\/beads\.local\.json(\?t=\d+)? due to access control checks\.\n/;
+ page.on('pageerror',error=>{if(!(engine==='webkit'&&cancelledPoll.test(error.stack)))errors.push(error.message);});
  const csp=JSON.parse(await readFile('src-tauri/tauri.conf.json','utf8')).app.security.csp;
  await page.route('**/dev/mock.html*',async route=>{const response=await route.fetch();await route.fulfill({response,headers:{...response.headers(),'content-security-policy':csp}});});
  // The fixture uses the built-in board, independently of any developer's optional local dump.
@@ -32,7 +34,6 @@ try{
  await page.locator('html[data-mock-ready]').waitFor({state:'attached'});
  const card=page.locator('.page-preview').first();
  try{await card.waitFor({timeout:30000});}catch(error){console.log('PAGE ERRORS',errors);console.log((await page.locator('body').innerText()).slice(0,7000));await page.screenshot({path:out+'/debug.png'});throw error;}
- seeding=false;
  assert.equal(await page.locator('.image-choices .message-image').count(),3);
  assert.equal(await card.locator('iframe').count(),0);
  await page.screenshot({path:out+'/'+engine+'-conversation.png'});
@@ -90,7 +91,7 @@ try{
  // A sent picture shows as a tile in the message's attachment strip.
  await sent.locator('.attach-image img.attach-thumb').waitFor();
  console.log(engine+': draft, matching attachments and normal Send passed; task media');
- await page.getByRole('button',{name:/^Board(?:,|$)/}).click();
+ await page.locator('.view-toggle button[aria-label^="Build"]').click();
  await page.locator('[data-bead="yoke-7k2.6"] button.t').click();
  const media=page.locator('.task-media');await media.waitFor();
  assert.equal(await media.locator('.message-image').count(),4,'three seeded alternatives plus the sent sketch');assert.equal(await media.locator('.page-preview').count(),1);

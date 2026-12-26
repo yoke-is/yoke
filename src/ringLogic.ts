@@ -11,9 +11,10 @@ export interface Ringed {
   name: string;
 }
 
-/** The colours people start with. Each is at least 3:1 on white and on the sidebar's gray, and none
- *  is the agents' green, or the red, amber or mention blue that mark what needs attention. */
-export const RING_COLOURS = ["#7c3aed", "#0284c7", "#c026d3", "#92400e", "#475569", "#be185d", "#4338ca"] as const;
+/** The colours people start with, whose values for each theme are in theme.css. Each is at least 3:1
+ *  on the page and on the sidebar, and none is the agents' green, or the red, amber or mention blue
+ *  that mark what needs attention. */
+export const RING_COLOURS = ["violet", "sky", "fuchsia", "brown", "slate", "pink", "indigo"].map((c) => `var(--ring-${c})`);
 
 /** `who`'s colour, the same in every window and after each start: it comes from their account's id,
  *  or from their name where that is all that's known. */
