@@ -14114,6 +14114,21 @@ pub(crate) mod tests {
             self.give(out);
         }
 
+        /// `round`, as the app looks: how many sealed lines went.
+        fn look(&mut self) -> usize {
+            let sous = FakeSous::default();
+            *sous.events.borrow_mut() = crate::chat::Threads::new(&self.dir()).load("P").unwrap();
+            let shown = self.h.shown();
+            let mut found = crate::room::gather(&sous, false, &|_| Vec::new());
+            let again = self.h.going_again(found.events().unwrap());
+            found.shrink(shown, &again, &|| false);
+            let out = self.h.apply(found);
+            let sealed = out.iter().filter(|f| f.kind == crate::room::CHANNEL);
+            let sealed = sealed.count();
+            self.give(out);
+            sealed
+        }
+
         fn give(&mut self, out: Vec<Frame>) {
             for (m, g, seq) in &mut self.guests {
                 for f in delivered_to(out.clone(), m, seq) {
@@ -14277,6 +14292,34 @@ pub(crate) mod tests {
         t.make_for(&[&[]]);
         t.round();
         assert_eq!(t.readers("first"), ["m2"]);
+    }
+
+    #[test]
+    fn a_late_answer_missed_while_waiting_for_admit_again_goes_once_admitted() {
+        // The channel is open since its message was written, or private for others.
+        let turns: [&[&[&str]]; 2] = [&[&[]], &[&[], &["m2"]]];
+        for since in turns {
+            let mut t = Trio::new(&["m1"]);
+            t.placed("first");
+            t.arrives("first");
+            t.look();
+            t.make_for(since);
+            let admit = |t: &mut Trio, yes| {
+                let sam = t.h.room.members.iter_mut().find(|m| m.id == "m1");
+                sam.unwrap().admitted = yes;
+            };
+            admit(&mut t, false);
+            t.answered("first", "answer");
+            assert_eq!(t.look(), 1, "sealed for no one yet, {since:?}");
+            assert_eq!(t.look(), 0, "it waits for them, {since:?}");
+            admit(&mut t, true);
+            assert_eq!(t.look(), 1, "it goes again, {since:?}");
+            assert_eq!(t.look(), 0, "once, {since:?}");
+            // Sam's window shows the channel again once it is open.
+            t.make_for(&[&[]]);
+            t.look();
+            assert_eq!(t.readers("answer"), ["m1"], "{since:?}");
+        }
     }
 
     #[test]

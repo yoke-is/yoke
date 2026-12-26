@@ -6476,7 +6476,10 @@ impl HostRoom {
         let view = crate::channels::view(&self.store_dir, &self.room.project);
         let written = crate::channels::written(&self.store_dir, &self.room.project);
         match (view, written) {
-            (Ok(view), Ok(written)) => self.missed_now(events, &view, &written),
+            (Ok(view), Ok(written)) => {
+                let written = written.through(&view, events);
+                self.missed_now(events, &view, &written)
+            }
             _ => BTreeSet::new(),
         }
     }

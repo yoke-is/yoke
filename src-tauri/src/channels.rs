@@ -309,10 +309,7 @@ impl Private {
                 let there: BTreeSet<&str> = events.iter().filter_map(says).collect();
                 let list = self.earlier.before.len();
                 for m in placed.filter(|m| !there.contains(m.as_str())) {
-                    // One of an earlier time is that time's.
-                    if self.wrote(m).is_none_or(|nth| nth == self.last()) {
-                        self.earlier.late.entry(m.clone()).or_insert(list);
-                    }
+                    self.earlier.late.entry(m.clone()).or_insert(list);
                 }
                 let last = std::mem::take(&mut self.people);
                 self.earlier.before.push((events.len(), last));
