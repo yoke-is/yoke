@@ -110,6 +110,32 @@ export function resumeParam(search) {
   return query.get('resume') ?? query.get('redirect_url');
 }
 
+/** What the address says after its #: `log-in`, `invited=NAME`, or both. */
+const marksIn = (hash) => hash.slice(1).split('&').filter(Boolean);
+
+/** The project an invite is for, as the web app's `#invited=` names it: "" when it has no name to
+ *  show, null when nobody was invited. Only words for this page: they choose nothing here. */
+export function invitedTo(hash) {
+  const mark = 'invited=', said = marksIn(hash).find((part) => part.startsWith(mark));
+  if (said === undefined) return null;
+  let name = '';
+  try { name = decodeURIComponent(said.slice(mark.length)).replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '').trim(); } catch { /* unreadable: no name */ }
+  const letters = [...name], seen = /[^\p{C}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/u;
+  if (!seen.test(letters.slice(0, 60).join(''))) return ''; // nothing in it to see
+  return letters.length > 60 ? `${letters.slice(0, 60).join('')}…` : name;
+}
+
+/** Say above the form that the person was invited, and what to do about it. */
+function sayInvited(root, words) {
+  const name = invitedTo(location.hash), line = root.querySelector('.invited');
+  if (name === null || !line) return;
+  // The name is whatever the address says, so it stands apart from the page's own words.
+  const shown = root.createElement(name ? 'b' : 'span');
+  shown.textContent = name || 'a project';
+  line.replaceChildren("You're invited to ", shown, `. ${words}`);
+  line.hidden = false;
+}
+
 /** Clerk's account portal for an issuer: <app>.accounts.dev for a development instance, accounts.<domain> otherwise. */
 function accountPortal(issuer) {
   const host = new URL(issuer).hostname;
@@ -274,6 +300,7 @@ export function mountExistingSession(clerk, config, root = document) {
   const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
   const who = clerk.user.firstName || clerk.user.fullName || clerk.user.primaryEmailAddress?.emailAddress;
   root.querySelector('h1').textContent = `Continue as ${who || 'your signed-in account'}`;
+  sayInvited(root, 'Continue to join it with this account.');
   const previousToggle = root.querySelector('.switch'), toggle = previousToggle.cloneNode(false);
   toggle.textContent = 'Use a different account'; previousToggle.replaceWith(toggle);
   const error = root.querySelector('[role="alert"]');
@@ -315,8 +342,12 @@ export function mountEmailPage(clerk, config, root = document) {
   const protect = { container: root.querySelector('#clerk-protect-check') };
   // A link that says #log-in opens on Log in; the page opens on Sign up otherwise. The mark is read
   // once, so the toggle's reload opens on Sign up, as its label says.
-  let flow = null, result = null, busy = false, signingUp = location.hash !== '#log-in', names = false;
-  if (!signingUp) history.replaceState(history.state, '', location.pathname + location.search);
+  let flow = null, result = null, busy = false, signingUp = !marksIn(location.hash).includes('log-in'), names = false;
+  sayInvited(root, 'Sign up or log in to join: use your email address, whether or not you have an account.');
+  if (!signingUp) {
+    const rest = marksIn(location.hash).filter((part) => part !== 'log-in').join('&');
+    history.replaceState(history.state, '', location.pathname + location.search + (rest && `#${rest}`));
+  }
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac, config.web);
   const button = () => form.querySelector('button[type="submit"]');
   const field = (text, name, attrs = {}) => {
@@ -376,6 +407,7 @@ export function mountEmailPage(clerk, config, root = document) {
       } else {
         flow = await beginEmail(clerk, String(data.get('email')).trim(), protect);
         heading.textContent = 'Check your email';
+        root.querySelector('.invited')?.setAttribute('hidden', '');
         form.replaceChildren(field('Verification code', 'code', { inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' }), submit('Continue'));
         toggle.textContent = 'Use another email'; form.querySelector('input')?.focus();
       }

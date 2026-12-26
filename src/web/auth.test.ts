@@ -61,6 +61,20 @@ async function signIn(s: ReturnType<typeof setup>, code = "code-1") {
   return s.auth.finishSignIn(new URL(`${cfg.redirect}?code=${code}&state=${state}`));
 }
 
+it.each([
+  ["no network", () => { throw new TypeError("Load failed"); }, "unreachable", "Yoke's sign-in service can't be reached right now. Try again in a minute."],
+  ["a failing server", () => new Response("bad gateway", { status: 502 }), "failed", "Yoke's sign-in service isn't working right now. Try again in a minute."],
+  ["a failing server that names an OAuth error", () => json(503, { error: "temporarily_unavailable" }), "failed", "Yoke's sign-in service isn't working right now. Try again in a minute."],
+  ["an OAuth refusal", () => json(400, { error: "invalid_client" }), "auth", "Yoke couldn't check your sign-in. Log in again."],
+])("says %s in plain words, keeping the sign-in", async (_what, answer, kind, message) => {
+  const s = setup();
+  await signIn(s);
+  s.tick(3_600_000);
+  s.c.fetch.mockImplementationOnce(async () => answer());
+  await expect(s.auth.getAccessToken()).rejects.toMatchObject({ kind, message });
+  expect(s.env.session.getItem("yoke.refresh")).toBe("rt-1");
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -405,5 +419,7 @@ it('goes by the username when the name is one others are never shown, such as an
 it('keeps sign-in successful when userinfo cannot be read', async () => {
   const c = clerk();
   const s = setup({ fetch: (async (url, init) => String(url).endsWith('/oauth/userinfo') ? new Response('', { status: 503 }) : c.fetch(String(url), init)) as typeof fetch });
-  expect(await signIn(s)).toMatchObject({ user_id: 'user_1', name: 'another person' });
+  const person = await signIn(s);
+  expect(person).toMatchObject({ user_id: 'user_1', name: 'another person' });
+  expect(needsName(person as { name: string }), 'a name that could not be read is not a missing one').toBe(false);
 });

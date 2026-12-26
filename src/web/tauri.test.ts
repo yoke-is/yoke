@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { NAME_NEEDED } from '../joinNameLogic';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
@@ -479,6 +480,27 @@ it('joins on the first click when a pending room with a refused invite gets a ne
   } finally { bridge.dispose(); store.db.close(); }
 });
 
+it('says a name is needed before a link is used, keeps no join waiting, and joins with the same link after', async () => {
+  const { encode } = await import('./seal');
+  const store = await BrowserStore.open(new IDBFactory()); const sub = 'A', room = 'c'.repeat(32), key = encode(new Uint8Array(32));
+  await store.signIn({ sub, name: sub, signedIn: true });
+  let named = false;
+  const sent: object[] = [];
+  const fetch = (async (_url: string, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)));
+    return named ? Response.json({ member: 'member-A', name: 'Sam', role: 'viewer', admitted: true }, { status: 201 }) : Response.json({ error: 'name_needed' }, { status: 409 });
+  }) as unknown as typeof globalThis.fetch;
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {}, send: () => {} }) as unknown as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  const link = `https://yoke.is/join/${room}#k=${key}&i=one-use`;
+  try {
+    await expect(bridge.invoke('guest_join', { link, name: '' })).rejects.toMatchObject({ kind: 'name_needed', message: NAME_NEEDED });
+    expect(await store.rooms(sub)).toEqual([]);
+    named = true;
+    expect(await bridge.invoke('guest_join', { link, name: 'Sam' })).toMatchObject({ room, member: 'member-A' });
+    expect(sent).toMatchObject([{ invite: 'one-use', asks_name: true }, { invite: 'one-use', asks_name: true }]);
+  } finally { bridge.dispose(); store.db.close(); }
+});
+
 it('recovers membership from the old invite before using a newer link for the same pending room', async () => {
   const { encode } = await import('./seal');
   const store = await BrowserStore.open(new IDBFactory()); const sub = 'A', room = 'f'.repeat(32), key = encode(new Uint8Array(32));
@@ -602,8 +624,22 @@ describe('projects on the server', () => {
       await expect(f.bridge.invoke('web_accept_invite', { project: garden.project })).rejects.toThrow('This project is for people at ibm.com. Log in with your ibm.com email.');
       f.net.join = 201;
       await f.bridge.invoke('web_accept_invite', { project: garden.project });
-      expect(f.net.asked).toEqual([{ id: expect.any(String), domain: 'ibm.com' }, { id: expect.any(String), domain: 'ibm.com' }]);
+      expect(f.net.asked).toEqual(Array(2).fill({ id: expect.any(String), asks_name: true, domain: 'ibm.com' }));
       expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: garden.project, name: 'Garden' }]);
+    } finally { f.end(); }
+  });
+
+  it.each([['an email invite', garden], ['a domain', { ...garden, domain: 'ibm.com' }]])('says a name is needed before joining by %s, and the same join works after', async (_how, invite) => {
+    const f = await serverBridge();
+    try {
+      f.net.list = async () => ({ projects: [], invites: [invite] });
+      f.net.join = 409;
+      f.net.refusal = 'name_needed';
+      await expect(f.bridge.invoke('web_accept_invite', { project: garden.project })).rejects.toEqual({ kind: 'name_needed', message: NAME_NEEDED });
+      expect(await f.bridge.invoke('web_invites', {}), 'the invite still waits').toMatchObject({ invites: [invite] });
+      f.net.join = 201;
+      expect(await f.bridge.invoke('web_accept_invite', { project: garden.project })).toMatchObject({ room: garden.project, admitted: true });
+      expect(f.net.asked).toMatchObject([{ asks_name: true }, { asks_name: true }]);
     } finally { f.end(); }
   });
 

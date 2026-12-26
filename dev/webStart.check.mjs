@@ -1,6 +1,6 @@
 // The web app's start page: Create project and Join project, and each path to its end (the Mac
-// download, a project made on a stand-in project server, the invite box, sign-in), in Chromium and
-// WebKit at desktop and phone width.
+// download, a project made on a stand-in project server, the invite box, sign-in), and the question
+// for a name an account doesn't have, in Chromium and WebKit at desktop and phone width.
 //   npm run build:web && node dev/webStart.check.mjs [OUT_DIR]
 // It serves dist-web through the web worker, as app.yoke.is does. Every request to the relay and the
 // sign-in service is answered here; nothing reaches the network.
@@ -37,17 +37,23 @@ const jwt = `${b64({ alg: 'none' })}.${b64({ sub: 'user_check', exp: Math.floor(
 const ROOM = 'c'.repeat(32);
 const cors = { 'access-control-allow-origin': origin, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, PATCH, DELETE' };
 
-/** A stand-in for the relay and the sign-in service. `made` records what the page asked to make. */
-async function standIn(page, signedIn) {
+/** A stand-in for the relay and the sign-in service. `made` records what the page asked to make.
+ *  `nameless`: the account has no name, and Hana's Garden is one it is in already (`in: true`), or
+ *  has an invite to, by email or through `domain`. As the relay does, a join that `asks_name` is
+ *  refused until the account has a name, and one that doesn't is let in without. */
+async function standIn(page, signedIn, nameless) {
   const made = [];
   let named = null;
+  let account = nameless ? '' : 'Sam Rivera';
+  let isIn = !!nameless?.in;
+  const garden = { project: ROOM, name: 'Garden', role: 'collaborator', host: 'Hana' };
   if (signedIn) await page.addInitScript(() => sessionStorage.setItem('yoke.refresh', 'check-refresh'));
   await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
   await page.route(`${issuer}/**`, async (route) => {
     const url = new URL(route.request().url());
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     if (url.pathname === '/oauth/token') return route.fulfill({ headers: cors, json: { access_token: jwt, expires_in: 3600, refresh_token: 'check-refresh' } });
-    if (url.pathname === '/oauth/userinfo') return route.fulfill({ headers: cors, json: { name: 'Sam Rivera', email: 'sam@example.com' } });
+    if (url.pathname === '/oauth/userinfo') return route.fulfill({ headers: cors, json: { ...(account && { name: account }), email: 'sam@example.com' } });
     return route.fulfill({ status: 404, headers: cors, json: {} });
   });
   await page.route(`${relay}/**`, async (route) => {
@@ -63,6 +69,16 @@ async function standIn(page, signedIn) {
     if (req.method() !== 'GET') made.push(`${req.method()} ${url.pathname}${idNote} ${JSON.stringify(rest)}`);
     if (url.pathname === '/api/orgs/own') return send({ org: 'org_check', name: 'Sam Rivera' });
     if (url.pathname === '/api/rooms') return send({ room: ROOM, org: 'org_check', kind: 'project' }, 201);
+    if (url.pathname === '/api/account' && req.method() === 'PATCH') { account = body.name; return send({ name: account }); }
+    if (nameless) {
+      if (url.pathname === '/api/projects') return send({ projects: isIn ? [{ ...garden, admitted: true }] : [], invites: isIn ? [] : [{ ...garden, ...(nameless.domain && { domain: nameless.domain }) }] });
+      if (url.pathname === `/api/projects/${ROOM}/join`) {
+        if (!account && body.asks_name === true) return send({ error: 'name_needed' }, 409);
+        isIn = true;
+        return send({ role: garden.role, admitted: true }, 201);
+      }
+      if (url.pathname === `/api/projects/${ROOM}/members`) return send({ seq: 2, host: 'user_hana', members: [{ id: 'user_hana', name: 'Hana', role: 'owner', admitted: true }, { id: 'user_check', name: account, role: garden.role, admitted: true }] });
+    }
     if (url.pathname === '/api/projects') return send({ projects: named ? [{ project: ROOM, name: named, role: 'owner', admitted: true, host: 'Sam Rivera' }] : [], invites: [] });
     const p = `/api/projects/${ROOM}`;
     if (url.pathname === `${p}/import`) return send({ tasks: 0, comments: 0, memories: 0, import: 'run-check' });
@@ -92,12 +108,12 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
   try {
     for (const [width, viewport, phone] of [['desktop', { width: 1280, height: 800 }, false], ['phone', { width: 390, height: 844 }, true]]) {
       const where = `${engineName} ${width}`;
-      const fresh = async (signedIn = false) => {
+      const fresh = async (signedIn = false, nameless) => {
         const context = await browser.newContext({ viewport, isMobile: phone && engineName === 'chromium', hasTouch: phone, deviceScaleFactor: 2 });
         const page = await context.newPage();
         const errors = [];
         collectErrors(page, errors);
-        const relayed = await standIn(page, signedIn);
+        const relayed = await standIn(page, signedIn, nameless);
         await page.goto(`${origin}/`);
         await page.locator('.web-welcome').waitFor();
         return { page, context, errors, ...relayed };
@@ -181,6 +197,90 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         assert.deepEqual(errors, [], `${where}: page errors`);
         await context.close();
       }
+
+      // An account with no name: asked before an invite by email or through a domain lets it in.
+      for (const [how, nameless] of [['email', {}], ['domain', { domain: 'example.com' }]]) {
+        const { page, context, errors, made } = await fresh(true, nameless);
+        const at = `${where}, ${how} invite`;
+        const join = page.locator('.web-invites').getByRole('button', { name: 'Join Garden' });
+        const dialog = page.locator('dialog.join-name');
+        const joining = `POST /api/projects/${ROOM}/join +id ${JSON.stringify({ asks_name: true, ...nameless })}`;
+        await join.click();
+        await dialog.getByRole('heading', { name: 'Add your name to join' }).waitFor();
+        await shot(page, `${engineName}-${width}-name-${how}`);
+        await dialog.getByRole('button', { name: 'Cancel' }).click();
+        await dialog.waitFor({ state: 'detached' });
+        assert.deepEqual(made, [joining], `${at}: closing the question joins nothing`);
+        await join.click();
+        await dialog.locator('input[name=name]').fill('Sam Rivera');
+        await dialog.getByRole('button', { name: 'Save and join' }).click();
+        await page.locator('.web-welcome').waitFor({ state: 'detached' });
+        assert.deepEqual(made.slice(1, 4), [joining, 'PATCH /api/account {"name":"Sam Rivera"}', joining], `${at}: the same join, once named`);
+        await page.getByText('Garden').first().waitFor();
+        await page.waitForTimeout(1000);
+        assert.equal(await dialog.count(), 0, `${at}: asked once`);
+        assert.deepEqual(errors, [], `${at}: page errors`);
+        await context.close();
+      }
+
+      // Someone already in with no name keeps their project, and is asked each time they open it.
+      {
+        const { page, context, errors, made } = await fresh(false, { in: true });
+        // Through the sign-in itself, which a reload keeps.
+        await press(page, 'Join project');
+        await page.locator('.web-invited button', { hasText: 'Sign up or log in' }).click();
+        await Promise.all([page.waitForURL(`${relay}/sign-in**`), page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click()]);
+        const state = new URL(new URL(page.url()).searchParams.get('resume')).searchParams.get('state');
+        await page.goto(`${origin}/oauth/callback?${new URLSearchParams({ code: 'check-code', state })}`);
+        const dialog = page.locator('dialog.join-name');
+        const at = `${where}, already in`;
+        for (const when of ['first open', 'opened again']) {
+          await dialog.getByRole('heading', { name: 'Add your name', exact: true }).waitFor().catch(() => assert.fail(`${at}: not asked, ${when}`));
+          if (when === 'first open') await shot(page, `${engineName}-${width}-name-member`);
+          await dialog.getByRole('button', { name: 'Not now' }).click();
+          await dialog.waitFor({ state: 'detached' });
+          await page.getByText('Garden').first().waitFor();
+          await page.waitForTimeout(1000);
+          assert.equal(await dialog.count(), 0, `${at}: asked once, ${when}`);
+          if (when === 'first open') await page.reload();
+        }
+        assert.ok(!made.some((m) => m.includes('/join') || m.includes('/api/account')), `${at}: Not now changes nothing`);
+        assert.deepEqual(errors, [], `${at}: page errors`);
+        await context.close();
+      }
+
+      // A join saved by an earlier visit needs a name: it stops, and its unused invite is in the Join form.
+      {
+        const { page, context, errors, made } = await fresh(true);
+        const at = `${where}, saved join`;
+        await page.route(`${relay}/api/rooms/${ROOM}/redeem`, (route) => {
+          if (route.request().method() === 'OPTIONS') return route.fallback();
+          made.push('redeem');
+          return route.fulfill({ status: 409, headers: cors, json: { error: 'name_needed' } });
+        });
+        await page.routeWebSocket(new RegExp(`/api/rooms/${ROOM}/ws`), (ws) => ws.onMessage(() => ws.close({ code: 4003, reason: 'not_member' })));
+        const link = await page.evaluate(async ({ room, relay }) => {
+          sessionStorage.setItem('yoke.sub', 'user_check');
+          const db = await new Promise((done, fail) => { const r = indexedDB.open('yoke-web'); r.onsuccess = () => done(r.result); r.onerror = () => fail(r.error); });
+          const key = btoa(String.fromCharCode(...new Uint8Array(32))).replace(/=+$/, '');
+          const tx = db.transaction(['browser', 'rooms'], 'readwrite');
+          tx.objectStore('browser').put({ sub: 'user_check', name: 'Sam', signedIn: true }, 'person');
+          tx.objectStore('rooms').put({ room, relay, key, name: 'Sam', secret: 'one-use', join_id: 'saved-join' });
+          await new Promise((done, fail) => { tx.oncomplete = done; tx.onerror = () => fail(tx.error); });
+          db.close();
+          return `${relay}/join/${room}#k=${key}&i=one-use`;
+        }, { room: ROOM, relay });
+        await page.reload();
+        const box = page.locator('.web-start-join textarea[name=link]');
+        await box.waitFor();
+        await page.waitForTimeout(1500);
+        assert.equal(await box.inputValue(), link, `${at}: the unused invite is in the form`);
+        assert.equal(await page.locator('.web-start-join .error').textContent(), 'Add your name to your account before you join: people in the project see it.', at);
+        await shot(page, `${engineName}-${width}-name-saved`);
+        assert.deepEqual(made, ['redeem'], `${at}: tried once, not again by itself`);
+        assert.deepEqual(errors, [], `${at}: page errors`);
+        await context.close();
+      }
       console.log(`ok: ${where}`);
     }
   } finally {
@@ -188,4 +288,4 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
   }
 }
 server.close();
-console.log('ok: the start page reaches the download, a made project, the invite box and sign-in in Chromium and WebKit at desktop and phone width');
+console.log('ok: the start page reaches the download, a made project, the invite box and sign-in, and asks an account with no name for one, in Chromium and WebKit at desktop and phone width');

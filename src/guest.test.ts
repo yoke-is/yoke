@@ -252,6 +252,50 @@ describe("the web app's window once signed in", () => {
     expect([...welcome(start).querySelectorAll(".web-choice strong")].map((b) => b.textContent)).toEqual(["Create project", "Join project"]);
   });
 
+  /** Presses Join on an invite that waits, the server wanting a name first, and answers its question. */
+  async function acceptUnnamed(answer: (dialog: HTMLDialogElement) => void) {
+    const { invitations, loadInvitations } = await import("./guest");
+    let account = { user_id: "u", name: "sam@example.com", email: "sam@example.com", org: null, org_name: null };
+    app.call.mockImplementation(async (cmd: string, args: { name?: string }) => {
+      if (cmd === "web_invites") return { invites: [{ project: "srv", name: "Garden", role: "viewer", host: "Hana" }], failed: false };
+      if (cmd === "auth_person") return account;
+      if (cmd === "auth_set_name") return (account = { ...account, name: args.name! });
+      if (cmd !== "web_accept_invite") return null;
+      if (account.name.includes("@")) throw { kind: "name_needed", message: "Add your name to your account before you join: people in the project see it." };
+      return view({ room: "srv" });
+    });
+    await (await import("./signin")).loadPerson();
+    await loadInvitations();
+    const start = vi.fn();
+    const join = () => [...invitations(start)!.querySelectorAll("button")].find((b) => b.textContent === "Join");
+    join()!.click();
+    answer(await vi.waitFor(() => {
+      const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name");
+      expect(dialog).not.toBeNull();
+      return dialog!;
+    }));
+    const calls = () => app.call.mock.calls.map(([cmd]) => cmd).filter((cmd) => cmd === "web_accept_invite" || cmd === "auth_set_name");
+    return { start, join, calls, bar: () => invitations(start)! };
+  }
+
+  it("asks for a name when the server wants one for an invite that waits, then joins by the same invite", async () => {
+    const { start, calls } = await acceptUnnamed((dialog) => {
+      dialog.querySelector<HTMLInputElement>("input[name=name]")!.value = "Sam Rivera";
+      dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    });
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    expect(calls()).toEqual(["web_accept_invite", "auth_set_name", "web_accept_invite"]);
+    expect(app.state.selected).toBe("srv");
+  });
+
+  it("joins nothing when that question is closed, and the invite can be tried again", async () => {
+    const { start, calls, join, bar } = await acceptUnnamed((dialog) => dialog.querySelector<HTMLButtonElement>(".join-name-cancel")!.click());
+    await vi.waitFor(() => expect(join()?.disabled).toBe(false));
+    expect(bar().querySelector(".error")).toBeNull();
+    expect(calls()).toEqual(["web_accept_invite"]);
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it("starts the window when the first project opens, and only then", async () => {
     const { openBrowserRoom, setBrowserStart, watchGuest } = await import("./guest");
     const start = vi.fn(() => watchGuest());
@@ -502,6 +546,9 @@ describe("a project waiting to let this person in", () => {
   it("tells someone who may write that a message can wait, only where the message box is", async () => {
     expect(await said({ access: "collaborator" })).toBe("Waiting to be let inYou've joined Rocket. The person who shared it still has to let you in. Its chat and Board show here once they do. You can write a message now: it goes once they let you in.");
     expect(await said({ access: "collaborator" }, "board")).toBe(words);
+    // The web app refuses to send until then, so it doesn't promise it.
+    platform.browser = true;
+    expect(await said({ access: "collaborator" })).toBe(words);
   });
   it("leaves what they already have, with the notice above it", async () => {
     const { chat } = await import("./chat");
@@ -529,7 +576,9 @@ describe("a project waiting to let this person in", () => {
   });
   it("says the chat is loading once they are let in, until the project's first word", async () => {
     expect(await said({ admitted: true })).toBe("Loading the chat…");
-    expect(await said({ admitted: true, host_online: false })).toBeNull();
+    for (const over of [{ host_online: false }, { connected: false }, { problem: "Expired" }, { removed: true }, { deleted: true }, { left_org: true }]) {
+      expect(await said({ admitted: true, ...over }), JSON.stringify(over)).toBeNull();
+    }
     app.state.status.set("r", { kitchen_id: "k", agents: [] } as never);
     expect(await said({ admitted: true })).toBeNull();
   });

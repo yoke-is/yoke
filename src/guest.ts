@@ -27,7 +27,7 @@ import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
 import { typingNow } from "./typing";
-import { needsName, seenByOthers } from "./joinNameLogic";
+import { NAME_NEEDED, needsName, seenByOthers } from "./joinNameLogic";
 import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
@@ -97,7 +97,8 @@ function linkField(): HTMLTextAreaElement {
   return fields.link;
 }
 
-/** An invite link Yoke was opened with goes in the Join form. Joining stays the person's click. */
+/** An invite link Yoke was opened with goes in the Join form, where joining stays the person's click.
+ *  In the web app that is one from a sign-in they left, that failed, or that they began without Join. */
 export async function takeJoinLink() {
   const link = await call<string | null>("take_join_link").catch(() => null);
   if (!link) return;
@@ -153,7 +154,7 @@ const nameOf = (room: string) => state.projects.find((p) => p.id === room)?.name
 /** Pick up the invite Yoke was opened with, and any that arrives while it runs. */
 export async function watchJoinLinks() {
   // Listening first, so a link that lands between the two isn't missed.
-  if (browserGuest) await listen<{ room: string }>("guest-forgotten", ({ payload }) => forgetBrowserRoom(payload.room));
+  if (browserGuest) await listen<{ room: string; why?: string | null; link?: string }>("guest-forgotten", ({ payload }) => forgetBrowserRoom(payload.room, payload.why, payload.link));
   await listen("join-link", () => void takeJoinLink());
   await takeJoinLink();
 }
@@ -230,7 +231,8 @@ async function accept(i: Invitation, start: () => void) {
   acceptError = null;
   render();
   try {
-    const room = await call<GuestView>("web_accept_invite", { project: i.project });
+    const room = await joinNamed(() => call<GuestView>("web_accept_invite", { project: i.project }));
+    if (!room) return;
     // An earlier project open can finish late. This one owns the selection.
     ++browserOpen;
     openingRoom = null;
@@ -297,10 +299,9 @@ export async function openBrowserRoom(id: string, start?: () => void) {
   }
 }
 
-/** Join with `invite`. The relay can still find no name it would show (one changed since this Mac
- *  read it): then ask, and use the same link once more. Null when the person closes the dialog. */
-async function redeemNamed(invite: string): Promise<GuestView | null> {
-  const join = () => call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
+/** Runs `join`. The relay can find no name it would show (one changed since the app read it): then
+ *  ask, and run the same join once more. Null when the person closes the dialog. */
+async function joinNamed(join: () => Promise<GuestView>): Promise<GuestView | null> {
   try {
     return await join();
   } catch (e) {
@@ -340,26 +341,28 @@ async function saveName(name: string): Promise<string | null> {
   try {
     const after = await call<Person>("auth_set_name", { expectedUser: owner, name });
     personEdited(after);
+    if (joinError === NAME_NEEDED && !needsName(after)) joinError = null;
     return needsName(after) ? "Your name couldn't be saved. Try another." : null;
   } catch (e) {
     return accountFailure(e);
   }
 }
 
-async function joinRoom(invite: string, joined: (room: string) => void, failed: (error: UiError) => void) {
+/** `unnamed` runs when the person closes the question for their name, so they joined nothing. */
+async function joinRoom(invite: string, joined: (room: string) => void, failed: (error: UiError) => void, unnamed?: () => void) {
   if (busy) return;
   // The host learns who joined from the account's name, so one without a name adds it first.
   if (needsName(signedInPerson())) {
     busy = true;
     const named = await askJoinName(saveName).finally(() => (busy = false));
-    if (!named) return;
+    if (!named) return unnamed?.();
   }
   busy = true;
   joinError = null;
   render();
   try {
-    const room = await redeemNamed(invite);
-    if (!room) return;
+    const room = await joinNamed(() => call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) }));
+    if (!room) return unnamed?.();
     becomeGuest(room);
     if (browserGuest) {
       // An earlier project open can finish late. This successful join owns the selection.
@@ -370,7 +373,12 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
       state.mode = { kind: "view" };
       // The invite is used: the start page, if they come back to it, starts over.
       webStep = "choose";
-      linkField().value = "";
+      // Another project's invite may have come to wait in the box meanwhile: that one stays.
+      const waiting = parseInviteLink(linkField().value)?.room.toLowerCase();
+      if (!waiting || waiting === parseInviteLink(invite)?.room.toLowerCase()) {
+        linkField().value = "";
+        joinError = null;
+      }
     }
     const card = cardOf(invite);
     if (card) {
@@ -386,11 +394,20 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
   }
 }
 
-/** The sign-in callback hands this tab the invitation it was opening. Keep it through a retry. */
+/** Join with the invite this tab was opened with, or was opening when it went to sign in. One that
+ *  fails goes in the Join form with its reason, or over an open project stays here for a retry. */
 export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () => void) {
   const status = h("p", { role: "status" }, "Opening your project…");
   const fallback = button("Open Yoke", () => void open(), "btn primary");
   const notice = h("aside", { class: "web-join-return" }, status, fallback);
+  const stopped = (why: string) => {
+    if (state.role !== "fresh") return void (status.textContent = why);
+    notice.remove();
+    linkField().value = invite;
+    joinError = why;
+    webStep = "join";
+    render();
+  };
   async function open() {
     if (busy || fallback.disabled) return;
     fallback.disabled = true;
@@ -398,9 +415,7 @@ export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () 
     await joinRoom(invite, () => {
       notice.remove();
       joined();
-    }, (error) => {
-      status.textContent = error.message;
-    });
+    }, (error) => stopped(error.message), () => stopped("Add your name to join this project."));
     fallback.disabled = false;
   }
   root.before(notice);
@@ -746,10 +761,26 @@ async function rereadRooms() {
   await Promise.all(came.map((v) => refreshGuest(v.room)));
 }
 
-async function refreshGuest(room: string) {
+async function refreshGuest(room: string): Promise<GuestView | undefined> {
   if (leavePending === room) return;
   const v = await call<GuestView | null>("guest_view", { id: room }).catch(() => undefined);
-  if (v === undefined || leavePending === room || (browserGuest && state.selected !== room)) return;
+  if (v === undefined || leavePending === room) return;
+  const was = joinedIn(room);
+  if (browserGuest && was && v?.room === room) {
+    if (!v.member) {
+      // Still joining: the window says how that goes, whatever project is on screen.
+      keepView(v);
+      return void render();
+    }
+    if (!was.member) {
+      // A join cut short has just finished: the list had no such project until now.
+      becomeGuest(v);
+      await loadProjects();
+      // More may have come while the list was read.
+      return refreshGuest(room);
+    }
+  }
+  if (browserGuest && state.selected !== room) return;
   if (!browserGuest && (v?.room !== room || !joinedIn(room))) return void rereadRooms();
   if (v?.room !== room || !joinedIn(room)) return;
   keepView(v);
@@ -1022,13 +1053,26 @@ function forgetGuestRoom(room: string) {
   state.projects = state.projects.filter(p => p.id !== room);
 }
 
-/** Another tab already removed the saved room. Forget this tab's view of that room. */
-function forgetBrowserRoom(room: string) {
+/** The saved room is gone: another tab removed it, or the join it was finishing by itself was
+ *  refused, and `why` then shows in the Join form. Forget this tab's view of it. */
+/** `link`: the refused join's invite, when it can still be used. */
+function forgetBrowserRoom(room: string, why?: string | null, link?: string) {
   if (openingRoom === room) {
     ++browserOpen;
     openingRoom = null;
   }
   const active = !!joinedIn(room);
+  if (why && (active || !state.joined.length)) {
+    joinError = why;
+    webStep = "join";
+    // Add project closes here, but not to start over: the Join form is next.
+    inAdd = false;
+  }
+  // Over another project it waits in the Join form, with its reason; a link already there stays.
+  if (link && !linkField().value.trim()) {
+    linkField().value = link;
+    joinError = why ?? null;
+  }
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   forgetGuestRoom(room);
   if (state.selected === room) state.selected = null;
