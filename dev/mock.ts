@@ -184,6 +184,8 @@
 //   realthread          the local thread is read from dev/thread.local.jsonl
 //   bigthread=N         the local thread is N made-up events (asks, progress notes and long
 //                       answers, about 3.5 KB each on average), held in memory
+//   oldmention          with bigthread: a message from 5 days back that @-mentions the viewer, not
+//                       opened yet, with well over a thousand messages after it
 //   relay=up            the relay answers, so Share and Invite people show
 //   release=VERSION     What's new shows the bundled release notes for VERSION
 //   revoked[=deleted]   the relay said the host removed the guest (mode=guest or joined), or the
@@ -1150,15 +1152,16 @@ if (params.has("realthread")) {
 // `?bigthread=N`: a thread as long as a busy project's after months, but all questions and answers,
 // the heaviest kind for the chat (a real one is mostly agents' tickets and reports): each turn is
 // an ask, two progress notes and a final answer of several paragraphs, all answered, and an hour
-// apart from the next turn back from now.
+// (with `oldmention`, 5 minutes) apart from the next turn back from now.
 if (params.has("bigthread")) {
   const n = Math.max(4, Number(params.get("bigthread")) || 30_000);
   const turns = Math.floor(n / 4);
   const paragraph = (i: number, k: number) => `Paragraph ${k} of answer ${i}. ${"The change is in, the tests pass, and the next step is written down on the task. ".repeat(8)}`;
   const events: ChatEvent[] = [];
   for (let i = 0; i < turns; i++) {
-    const at = Date.now() - (turns - i) * 3_600_000;
+    const at = Date.now() - (turns - i) * (params.has("oldmention") ? 300_000 : 3_600_000);
     const id = `big${i}`;
+    if (params.has("oldmention") && turns - i === Math.min(turns, 1_440)) events.push({ type: "sent", id: "oldmention", at: at - 1_000, to: seed[0].id, label: "Concierge", text: "@Ana @Me could you look at the harbour lights?", author: { id: "user_omar", name: "Omar Diaz", role: "guest" } });
     events.push(
       { type: "sent", id, at, to: seed[0].id, label: "Concierge", text: `Question ${i}: ${"what changed, and what is left? ".repeat(3)}` },
       { type: "reply", id, at: at + 1_000, file: `${id}.p1.md`, seq: 1, is_final: false, text: `Looking into question ${i}.` },

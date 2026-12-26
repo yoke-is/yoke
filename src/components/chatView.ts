@@ -456,9 +456,9 @@ export function chatView(p: Project): HTMLElement {
     const root = notSent(m) ? threads.goesTo(m.context) : null;
     if (root) wanted.push(root);
   }
-  // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
+  // An unopened message that @-mentions the viewer isn't: it can be thousands of messages back, and
+  // each redraw costs about as much as what it draws. Its mark waits at the rail's end (`show`).
   const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
-  for (const t of mentioned) wanted.push(threads.top(t.id));
   // The place New messages left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
   if (backId) wanted.push(threads.top(backId));
@@ -509,14 +509,26 @@ export function chatView(p: Project): HTMLElement {
       const el = near(key);
       return el ? [{ el, label: `Needs you: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
     });
+    const mentionTick = (el: RailAnswer["el"], t: Turn, more = 0): RailAnswer => ({ el, mention: true, label: `Mentions you: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => {
+      markOpened(browserStore(), p.id, mentionKey(t));
+      showInChat(p.id, t.id);
+    } });
+    const above: { at: number; t: Turn }[] = [], below: typeof above = [];
     for (const t of mentioned) {
       const el = near(t.id);
-      if (el) ticks.push({ el, mention: true, label: `Mentions you: ${firstLine(t.text, 160)}`, open: () => {
-        markOpened(browserStore(), p.id, mentionKey(t));
-        showInChat(p.id, t.id);
-      } });
+      if (el) ticks.push(mentionTick(el, t));
+      else {
+        const at = ids.indexOf(threads.top(t.id));
+        if (at >= 0) (at < start ? above : below).push({ at, t });
+      }
     }
-    ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    ticks.sort((a, b) => (a.el as HTMLElement).compareDocumentPosition(b.el as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    // One mark for all of those past an end, for the nearest: a mark each would push the others from
+    // where their messages are.
+    above.sort((a, b) => b.at - a.at);
+    below.sort((a, b) => a.at - b.at);
+    if (above.length) ticks.unshift(mentionTick("start", above[0].t, above.length - 1));
+    if (below.length) ticks.push(mentionTick("end", below[0].t, below.length - 1));
     rail.update(prompts, ticks);
     // Reading a mention clears it, as opening its mark does.
     watchMentions = () => watchMentionsRead(s.el, mentioned.flatMap((t) => {
