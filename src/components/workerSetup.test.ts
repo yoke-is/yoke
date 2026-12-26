@@ -753,4 +753,13 @@ describe('once agents run there',()=>{
   expect(buttons(await started({...running,phase:'ready'},add))).not.toContain('Connect AI providers');
   expect(buttons(await started({...running,project:undefined},add))).not.toContain('Connect AI providers');
  });
+ });
+it("lists a missing Yoke app as needed only while setup would install it, and never in the agents' way",async()=>{
+ const view=await form();const tools=[{id:'Codex',ready:true},{id:'Yoke app',ready:false}];
+ const rows=()=>[...view.querySelectorAll('.worker-tools li')].map(li=>li.textContent);
+ app.call.mockResolvedValueOnce({phase:'missing',free_gb:40,tools,detail:'x'});click(view,'Check this Mac');await flush();
+ expect(rows()).toEqual(['ReadyCodex','NeededYoke app']);
+ app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools,detail:'x'});click(view,'Set up this Mac');await flush();
+ expect(rows()).toEqual(['ReadyCodex',"OptionalYoke app · not installed; get it from yoke.is on that Mac if you want it there"]);
+ expect(buttons(view)).toContain('Sign in to Codex for fake-worker.local');
 });

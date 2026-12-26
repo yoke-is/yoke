@@ -25,6 +25,7 @@ for t in codex rustc node kitchen tmux claude bd; do
   esac
 done
 PATH=$setup_path
+if [ -n "$(yoke_app)" ]; then printf 'app=1\n'; elif yoke_app_runs; then printf 'app=0\n'; fi
 # Setup finished here within a day, so these are the latest tools it installs. A stamp from the
 # future (a clock that was ahead) says nothing.
 [ -L "$root/latest" ] || [ -z "$(find "$root/latest" -prune -type f -mmin -1440 ! -newermt '1 minute' -print 2>/dev/null)" ] || printf 'latest=1\n'
