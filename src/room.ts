@@ -23,6 +23,8 @@ import { threadLinked } from "./threadLogic";
 import { heldWords } from "./components/heldWords";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare } from "./components/domainShare";
+import { keyNotice } from "./components/roomKey";
+import { deviceNote, removeWarning, type RoomKey } from "./roomKeyLogic";
 import { ROLE_NAMES, roleName } from "./roleNames";
 import { Check, Globe, History, Link, Mail, Trash2, Users, X } from "lucide";
 
@@ -96,6 +98,8 @@ export interface RoomView {
   requests?: JoinRequest[];
   /** People a sharing domain let in whom the relay took out once their mailbox there lapsed. */
   left_domain?: { id: string; name: string; photo?: string | null; domain: string }[];
+  /** Where its key change stands; absent while projects here don't change their key. */
+  key?: RoomKey;
 }
 
 /** Each project's room; null when it has none. */
@@ -284,6 +288,37 @@ const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
     if (act === "close") void import("./canvas/live").then((m) => m.hostClosed(p.id));
     return v;
   });
+
+/** Projects whose last press on a key line failed, so the line shows the note it left. */
+const keyFailed = new Set<string>();
+/** What `p`'s key needs said, with its Try again or Stop sharing. */
+function keyLine(p: Project, r: RoomView): HTMLElement | null {
+  const press = (what: string) => async () => {
+    keyFailed.delete(p.id);
+    await act(p, what);
+    if (notes.has(p.id)) keyFailed.add(p.id);
+  };
+  return keyNotice(p, r.key, { retry: press("retry_key"), stop: press("close"), render }, keyFailed.has(p.id) ? notes.get(p.id) : undefined);
+}
+
+/** The person whose Remove waits for a second press, by project. */
+const removing = new Map<string, string>();
+/** Remove for `m`. It changes the project's key, so when that leaves others without the project
+ *  it names them and asks once more. */
+function removeControl(p: Project, r: RoomView, m: Member, cls: string): HTMLElement {
+  const go = () => (removing.delete(p.id), void act(p, "revoke", { member: m.id }));
+  const warning = removeWarning(r.key, m.id, r.members);
+  const purpose = controlContext(`Remove ${m.name} from ${p.name}`, p);
+  if (!warning || removing.get(p.id) !== m.id)
+    return withContext(button("Remove", warning ? () => (removing.set(p.id, m.id), render()) : go, cls), purpose);
+  return h(
+    "div",
+    { class: "room-remove-confirm" },
+    h("p", {}, warning),
+    withContext(button(`Remove ${m.name}`, go, cls), purpose),
+    button("Cancel", () => (removing.delete(p.id), render()), cls.replace(" danger", "")),
+  );
+}
 
 /** Requests the host just dismissed, by project, for the note's Undo until the next answer. */
 const dismissed = new Map<string, JoinRequest>();
@@ -841,6 +876,8 @@ export async function prepareInvite(p: Project) {
     return;
   }
   preparing.delete(p.id);
+  // The host can do nothing in it, so there is nothing to refresh: read where it stands.
+  if (rooms.get(p.id)?.key?.halt) return void load(p.id);
   if (rooms.get(p.id)) {
     // Opening the dialog reads who has joined, and with the room the invites, as they are now;
     // the cards keep showing the links last read until the new read answers. Opening again is
@@ -986,6 +1023,8 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         : button("Forget saved sharing…", () => (closing.add(p.id), render()), "link");
     return h("div", { class: "room" }, tag(start, "Share this project so the people you invite can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
   }
+  // Out of step, or the Keychain locked: nothing else here would work.
+  if (r.key?.halt) return h("div", { class: "room" }, keyLine(p, r));
   // Share owns the refreshes: it reads the invites when it has none yet, or when they may have
   // changed (a failed read waits for Try again).
   if (!waiting && !r.cut_off && !loadingInvites.has(p.id) && !inviteErrors.has(p.id) && (staleInvites.has(p.id) || !links.has(p.id))) void loadInvites(p);
@@ -1014,6 +1053,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     "div",
     { class: "room share" },
     r.online ? null : h("div", { class: "room-note" }, "Connecting…"),
+    keyLine(p, r),
     r.movable ? moveCard(p) : null,
     r.moved ? oldLinks(p) : null,
     section(
@@ -1037,9 +1077,10 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
               memberAvatar(initials(m.name), m.name, photoAt(m.photo), null),
               h("span", { class: "share-person-name" }, m.name),
               h("span", { class: "share-person-role" }, roleLabel(m.role)),
+              deviceNote(r.key, m.id) ? h("span", { class: "share-person-role share-person-device" }, deviceNote(r.key, m.id)) : null,
               !m.admitted && m.asked_again ? h("span", { class: "share-person-role", title: ASKED_AGAIN_CHECK }, ASKED_AGAIN) : null,
               m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Admit ${m.name} as ${roleLabel(m.role)}`),
-              button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
+              removeControl(p, r, m, "link"),
             ),
           ),
           ...leftDomain.map((x) =>
@@ -1135,19 +1176,28 @@ export function waitingToJoin(p: Project): Member[] {
   if (isGuestIn(p.id)) return [];
   const r = rooms.get(p.id);
   if (r === undefined && state.relayUp) void peek(p.id);
-  return r?.members.filter((m) => !m.admitted) ?? [];
+  return r && !r.key?.halt ? r.members.filter((m) => !m.admitted) : [];
 }
 
 /** Who asked to join `p` from a shared item and waits on the host's answer. */
 export function askingToJoin(p: Project): string[] {
   if (isGuestIn(p.id)) return [];
-  return (rooms.get(p.id)?.requests ?? []).filter((x) => x.status === "open").map((x) => x.name);
+  return openRequests(p).map((x) => x.name);
 }
 
-/** One card at the end of the host's chat for each person waiting to join, with the Share dialog's
- *  actions, and for each open request to join from a shared item, with Admit and Dismiss. */
+/** The open requests to join `p`; none while the host can't answer one. */
+const openRequests = (p: Project): JoinRequest[] => {
+  const r = rooms.get(p.id);
+  return isGuestIn(p.id) || !r || r.key?.halt ? [] : (r.requests ?? []).filter((x) => x.status === "open");
+};
+
+/** A card at the end of the host's chat for what the project's key needs, then one for each person
+ *  waiting to join, with the Share dialog's actions, and for each open request to join from a
+ *  shared item, with Admit and Dismiss. */
 export function waitingCards(p: Project): HTMLElement[] {
-  const asks = (isGuestIn(p.id) ? [] : (rooms.get(p.id)?.requests ?? [])).filter((x) => x.status === "open").map((x) =>
+  const r = isGuestIn(p.id) ? null : rooms.get(p.id);
+  const key = r ? keyLine(p, r) : null;
+  const asks = openRequests(p).map((x) =>
     h(
       "section",
       { class: "agent-prompt", "aria-label": `${x.name} asked to join` },
@@ -1161,7 +1211,8 @@ export function waitingCards(p: Project): HTMLElement[] {
       ),
     ),
   );
-  return [...asks, ...waitingToJoin(p).map((m) =>
+  const keyCard = key ? [h("section", { class: "agent-prompt", "aria-label": `Sharing ${p.name}` }, h("h3", {}, "Sharing"), key)] : [];
+  return [...keyCard, ...asks, ...waitingToJoin(p).map((m) =>
     h(
       "section",
       { class: "agent-prompt", "aria-label": waitingTitle(m) },
@@ -1172,7 +1223,7 @@ export function waitingCards(p: Project): HTMLElement[] {
         "div",
         { class: "options" },
         withContext(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "btn primary"), controlContext(`Let ${m.name} send messages to the Concierge`, p)),
-        withContext(button("Remove", () => act(p, "revoke", { member: m.id }), "btn danger"), controlContext(`Remove ${m.name} from ${p.name}`, p)),
+        removeControl(p, r!, m, "btn danger"),
       ),
     ),
   )];
@@ -1200,7 +1251,7 @@ export function heldRequests(projects: readonly Project[]): HeldRequest[] {
     if (isGuestIn(p.id)) return [];
     const r = rooms.get(p.id);
     if (r === undefined && state.relayUp) void peek(p.id);
-    if (!r) return [];
+    if (!r || r.key?.halt) return [];
     return r.held.map((held) => {
       const m = r.members.find((x) => x.id === held.member);
       return { project: p, held, who: m?.name || "Someone who joined", admitted: !!m?.admitted };

@@ -664,6 +664,13 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .room-held { color: var(--ink, inherit); }
 .room-held-since { color: var(--muted); }
 .room-note { color: var(--faint); }
+.room-key p { margin: 0 0 8px; }
+.room-key .btn { margin-right: 6px; }
+.room-key-error { color: var(--danger); }
+.share-person:has(.room-remove-confirm) { flex-wrap: wrap; }
+.share-person .room-remove-confirm { flex-basis: 100%; }
+.room-remove-confirm p { margin: 0 0 6px; }
+.room-remove-confirm button + button { margin-left: 10px; }
 /* A set height, so a redraw moves nothing while the picture is read again. */
 .room-held .message-image img, .inbox .inbox-request-text .message-image img { height: 120px; object-position: left; }
 .room-held .media-caption, .inbox .inbox-request-text .media-caption { color: var(--muted); font-size: 12px; }

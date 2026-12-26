@@ -20,6 +20,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod key_change;
+mod key_screen;
 mod owner_asks;
 
 pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};

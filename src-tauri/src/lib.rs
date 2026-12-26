@@ -7927,7 +7927,7 @@ fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
 }
 
 /// Change who can open stream `stream`. Narrowing ends exposure and may go while everything is
-/// stopped; widening may not.
+/// stopped or the host can do nothing else in the project's room; widening may not.
 #[tauri::command]
 async fn stream_set_visibility(
     r: RoomsState<'_>,
@@ -7940,10 +7940,11 @@ async fn stream_set_visibility(
 ) -> R<streams::StreamView> {
     let streams = Arc::clone(streams.inner());
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
-    on_rooms(r, move |_| {
+    on_rooms(r, move |r| {
         if !guest.hosts(&id) {
             return Err("Only the project's owner can manage its live streams.".into());
         }
+        r.may_show_to(&id, visibility)?;
         let api = stream_api(&streams, &id, &stream)?;
         streams.set_visibility(&id, &stream, visibility, &api, &|| stop.is_stopped())
     })
@@ -8245,7 +8246,9 @@ fn message_preview(
 /// Change who can open an item's link and whether it hides sensitive data. A message's link that
 /// would be sealed at another level for anyone with it is made again, from the words the window
 /// sends, and the old one revoked once the new one is published: the Mac keeps no copy of a
-/// message's text.
+/// message's text. While the host can do nothing else in the project's room this is refused
+/// whichever way it goes, since even a narrower link is sealed and sent again; revoking it still
+/// works.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn item_share_visibility(
@@ -8278,6 +8281,8 @@ async fn item_share_visibility(
         if !may_send() {
             return Err("Resume Yoke on the owner's Mac to change link visibility.".into());
         }
+        // Before anything is revoked: a message's link is made again, and a task's sealed again.
+        r.host_can_act(&id)?;
         let (room, api) = r
             .item_share_room(&id, false, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
@@ -8568,7 +8573,8 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
     Ok(path.display().to_string())
 }
 
-/// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
+/// What the host can do to a room: `refresh` members, `retry_key` for a key change or Keychain
+/// write that stopped, `admit`/`revoke` one,
 /// `approve`/`discard` (deny) a held message, `remove_agent` an Owner's approved `agent`,
 /// `stop_agent` what the project's messages have one doing, or
 /// `close` the room.
@@ -8596,6 +8602,10 @@ async fn room_act(
         }
         r.with(&id, |h, sous, api| match act.as_str() {
             "refresh" => (h.refresh(api), Vec::new()),
+            "retry_key" => {
+                h.retry_key(api);
+                (Ok(()), Vec::new())
+            }
             "admit" => {
                 let (frames, done) = h.admit(&m, sous, api);
                 (done, frames)
@@ -14467,6 +14477,24 @@ mod tests {
             }
         }
         assert_eq!(found, ["sign_out", "remove_mac", "delete_account"]);
+    }
+
+    #[test]
+    fn a_link_or_stream_is_shown_to_more_people_only_where_the_host_can_act() {
+        let before = |command: &str, ask: &str, act: &str| {
+            let src = include_str!("lib.rs");
+            let body = &src[src.find(&format!("async fn {command}(")).unwrap()..];
+            let body = &body[..body.find("\n}\n").unwrap()];
+            let asked = body
+                .find(ask)
+                .unwrap_or_else(|| panic!("{command} doesn't ask"));
+            assert!(asked < body.find(act).unwrap(), "{command} asks too late");
+        };
+        let ask = "r.host_can_act(&id)?;";
+        before("item_share_visibility", ask, "shares.replace(");
+        before("item_share_visibility", ask, "shares.set_visibility(");
+        let ask = "r.may_show_to(&id, visibility)?;";
+        before("stream_set_visibility", ask, "streams.set_visibility(");
     }
 
     #[test]

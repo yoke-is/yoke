@@ -9,14 +9,17 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
-const ANN: &str = "user_ann";
-const BO: &str = "user_bo";
+pub(in crate::room) const ANN: &str = "user_ann";
+pub(in crate::room) const BO: &str = "user_bo";
 const HOST_ID: &str = "user_host";
 
 /// A Keychain item, shared so a room loaded again reads what the first one wrote. The flag set:
 /// writes fail.
 #[derive(Clone, Default)]
-struct Kc(Arc<Mutex<Option<Vec<u8>>>>, Arc<AtomicBool>);
+pub(in crate::room) struct Kc(
+    Arc<Mutex<Option<Vec<u8>>>>,
+    pub(in crate::room) Arc<AtomicBool>,
+);
 
 impl Vault for Kc {
     fn get(&self) -> Result<Option<Vec<u8>>, String> {
@@ -32,7 +35,7 @@ impl Vault for Kc {
 }
 
 /// The host's keys as the app would load them: the device key from its own item, each time.
-fn keys(dev: &Kc, kc: &Kc) -> Arc<HostKeys> {
+pub(in crate::room) fn keys(dev: &Kc, kc: &Kc) -> Arc<HostKeys> {
     Arc::new(HostKeys {
         key: DeviceKey::load_or_make(dev).unwrap(),
         numbers: RoomNumbers::new(Box::new(kc.clone())),
@@ -41,20 +44,20 @@ fn keys(dev: &Kc, kc: &Kc) -> Arc<HostKeys> {
 
 /// The relay's member, link, key-row and epoch routes, as a stand-in that keeps what it's given.
 #[derive(Default)]
-struct Relay {
+pub(in crate::room) struct Relay {
     /// Who is let in at the relay.
     members: RefCell<Vec<Member>>,
     links: FakeLinks,
     rows: RefCell<Vec<(KeyRow, String)>>,
-    chain: RefCell<Vec<Countersign>>,
-    epochs: RefCell<Vec<(u64, Announcement)>>,
+    pub(in crate::room) chain: RefCell<Vec<Countersign>>,
+    pub(in crate::room) epochs: RefCell<Vec<(u64, Announcement)>>,
     dropped: RefCell<Vec<String>>,
     /// Set: storing a device chain fails.
-    no_chain: Cell<bool>,
+    pub(in crate::room) no_chain: Cell<bool>,
     /// The member whose device chain is full.
     full_chain: Cell<&'static str>,
     /// Set: storing an announcement fails.
-    no_epoch: Cell<bool>,
+    pub(in crate::room) no_epoch: Cell<bool>,
     /// Set: retiring a link fails.
     no_drop: Cell<bool>,
 }
@@ -150,7 +153,7 @@ fn hello() -> Frame {
 }
 
 /// A room with Ann and Bo let in, and a live Viewer link.
-fn room(dir: &std::path::Path, relay: &Relay) -> HostRoom {
+pub(in crate::room) fn room(dir: &std::path::Path, relay: &Relay) -> HostRoom {
     let mut h = host_room(dir);
     h.room.members = vec![member(ANN, "Ann"), member(BO, "Bo")];
     *relay.members.borrow_mut() = h.room.members.clone();
@@ -202,7 +205,7 @@ fn the_first_launch_changes_the_key_and_the_room_acts_on_nothing_until_it_has() 
     assert_ne!(fingerprint(&h.key), fingerprint(&old_key.at(1)));
     // No member has a device yet, so no rows; both are listed as needing one.
     assert!(relay.rows.borrow().is_empty());
-    assert_eq!(h.key_state().without_device, vec!["Ann", "Bo"]);
+    assert_eq!(h.key_state().without_device, vec![ANN, BO]);
     // The Viewer link was made again and the old one retired.
     assert_eq!(h.room.links.len(), 1);
     assert_ne!(h.room.links[0].id, old_link);
@@ -972,7 +975,7 @@ fn a_member_with_a_trusted_device_is_not_listed_as_needing_one() {
         admitted: false,
         ..member("user_cy", "Cy")
     });
-    assert_eq!(h.without_device(), vec!["Bo"]);
+    assert_eq!(h.without_device(), vec![BO]);
 }
 
 #[test]
@@ -999,7 +1002,7 @@ fn a_row_one_of_the_members_devices_signed_reads_back_as_that_devices() {
 
 /// `migrated`, its rows cleared, with a new Mac of Ann's and one of Bo's admitted while the
 /// Keychain couldn't be written.
-fn two_waiting(
+pub(in crate::room) fn two_waiting(
     dir: &std::path::Path,
     relay: &Relay,
     dev: &Kc,

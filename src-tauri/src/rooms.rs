@@ -239,6 +239,10 @@ pub struct Rooms {
     /// Set by the global stop: rooms keep their place in `live` (the window still reads
     /// them) but no connection runs until Resume.
     halted: AtomicBool,
+    /// The host's device key and room numbers, once handed over (`use_device_keys`): every room
+    /// started after changes its key, and its number goes when it does. Nothing in the app hands
+    /// them over yet (see `room::key_change`).
+    keys: OnceLock<Arc<room::HostKeys>>,
     /// Each room's connection thread, so Resume waits for a halted one to end first.
     loops: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
@@ -269,6 +273,9 @@ pub struct RoomView {
     pub left_domain: Vec<room::LeftDomain>,
     /// Requests to join from shared items that wait on the host or were answered with an invite.
     pub requests: Vec<RequestView>,
+    /// Where its key change and room number stand. None while rooms here don't change their key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<room::KeyState>,
 }
 
 /// A request to join, and the item whose shared link they asked from, when this Mac has it.
@@ -344,8 +351,15 @@ impl Rooms {
             canvas_notify: OnceLock::new(),
             creating: Mutex::new(()),
             halted: AtomicBool::new(false),
+            keys: OnceLock::new(),
             loops: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Hand every room this Mac hosts the host's device keys. Call it before `start_saved`: a room
+    /// already running doesn't get them.
+    pub fn use_device_keys(&self, keys: Arc<room::HostKeys>) {
+        let _ = self.keys.set(keys);
     }
 
     /// Connect every saved room of a known project, and finish closing the
@@ -367,6 +381,7 @@ impl Rooms {
             Ok(Some(list)) => Some(list.iter().map(|p| p.id.clone()).collect()),
             _ => None,
         };
+        self.drop_old_numbers();
         let (start, close) = saved(&self.dir, projects, &self.relay);
         // While stopped this waits for Resume, which runs it again.
         let entries = match self.halted.load(Ordering::SeqCst) {
@@ -398,10 +413,11 @@ impl Rooms {
             }
         }
         for h in close {
-            let (dir, relay) = (self.dir.clone(), self.relay.clone());
+            let (dir, relay, token) = (self.dir.clone(), self.relay.clone(), self.token.clone());
+            let keys = self.keys.get().cloned();
             // one-shot: finishes closing a removed project's room
             std::thread::spawn(move || {
-                if let Err(e) = shut_saved(&dir, &relay, h) {
+                if let Err(e) = shut_saved(&dir, &relay, &token, keys.as_deref(), h) {
                     eprintln!("yoke: closing a removed project's room: {e}");
                 }
                 crate::node_server::follow_later(dir);
@@ -410,7 +426,38 @@ impl Rooms {
         crate::node_server::follow_later(self.dir.clone());
     }
 
+    /// At launch, drop the numbers of rooms this Mac no longer lists. While a saved room can't be
+    /// read, which one it is can't be told, so every number stays.
+    fn drop_old_numbers(&self) {
+        let Some(keys) = self.keys.get() else {
+            return;
+        };
+        let files = match std::fs::read_dir(self.dir.join("rooms")) {
+            Ok(files) => files.collect::<Result<Vec<_>, _>>(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e),
+        };
+        let saved = files.is_ok_and(|files| {
+            files.iter().all(|f| {
+                let name = f.file_name().to_string_lossy().to_string();
+                (name.strip_suffix(".json")).is_none_or(|p| HostRoom::load(&self.dir, p).is_ok())
+            })
+        });
+        if !saved {
+            eprintln!("yoke: a saved room couldn't be read, so no old room's number was dropped");
+            return;
+        }
+        let here = self.here();
+        let listed: Vec<&str> = here.keys().map(String::as_str).collect();
+        if let Err(e) = keys.numbers.keep_only(&listed) {
+            eprintln!("yoke: dropping the numbers of rooms no longer here: {e}");
+        }
+    }
+
     fn start(&self, mut h: HostRoom) {
+        if let Some(keys) = self.keys.get() {
+            h.use_device_keys(Arc::clone(keys), crate::chat::now_ms() / 1000);
+        }
         let project = h.room.project.clone();
         if let Some(n) = self.canvas_notify.get().cloned() {
             let p = project.clone();
@@ -560,6 +607,9 @@ impl Rooms {
             if h.is_closed() || h.is_cut_off() {
                 return Err("this project isn't shared".into());
             }
+            if let Some(why) = h.halted() {
+                return Err(why.into());
+            }
             if !movable(&h.room, &self.relay) {
                 return Err(NOT_MOVABLE.into());
             }
@@ -671,6 +721,9 @@ impl Rooms {
             .get_project(project)
             .map_err(|e| e.to_string())?;
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        if create {
+            self.host_can_act(project)?;
+        }
         let host = if let Some(room) = load_item_room(&self.dir, project)? {
             room
         } else {
@@ -703,6 +756,40 @@ impl Rooms {
         }
         let api = Api::with_token(&host, self.token.clone());
         Ok(Some((host, api)))
+    }
+
+    /// Refuses, in the words to show, while the project's own room lets the host do nothing in it
+    /// (`HostRoom::halted`), running or only saved. What shares more of the project without going
+    /// through `with` asks this; what ends sharing (a revoke, Stop) doesn't.
+    pub(crate) fn host_can_act(&self, project: &str) -> Result<(), String> {
+        let Some(keys) = self.keys.get() else {
+            return Ok(());
+        };
+        let why = if let Some((room, _, _)) = self.live(project) {
+            room.lock().unwrap_or_else(|e| e.into_inner()).halted()
+        } else {
+            let saved = HostRoom::load(&self.dir, project).map_err(|_| UNREADABLE.to_string())?;
+            // One kept only for links never changes its key, so it has no number to be out of step.
+            let saved = saved.filter(|h| !h.room.item_shares_only);
+            saved.and_then(|mut h| {
+                h.use_device_keys(Arc::clone(keys), crate::chat::now_ms() / 1000);
+                h.halted()
+            })
+        };
+        why.map_or(Ok(()), |why| Err(why.into()))
+    }
+
+    /// Whether a live stream of the project may be shown to `who`: only to its members while the
+    /// host can do nothing else in its room, which never shows it to more people.
+    pub(crate) fn may_show_to(
+        &self,
+        project: &str,
+        who: crate::item_shares::Visibility,
+    ) -> Result<(), String> {
+        match who {
+            crate::item_shares::Visibility::Members => Ok(()),
+            crate::item_shares::Visibility::Anyone => self.host_can_act(project),
+        }
     }
 
     /// Make an item-only room on this app's relay and keep it with `save`.
@@ -1020,6 +1107,11 @@ impl Rooms {
                 }
             }
         }
+        // Last, and only once no file here holds the room: a file without its number would be
+        // trusted however old it is.
+        if let Some(keys) = self.keys.get().filter(|_| !self.here().contains_key(room)) {
+            drop_number(keys, room);
+        }
         crate::node_server::follow_later(self.dir.clone());
         if let Some(n) = self.notify.get() {
             for p in project.iter().chain(&held) {
@@ -1127,6 +1219,7 @@ impl Rooms {
             movable: movable(&h.room, &self.relay),
             moved: h.room.moved_from.is_some(),
             cut_off: h.is_cut_off(),
+            key: h.has_device_keys().then(|| h.key_state()),
             members: h.room.members.clone(),
             member_names: h.room.member_names.clone(),
             channel_readers: h.channel_readers(),
@@ -1194,6 +1287,10 @@ impl Rooms {
         // Closed while this waited for the lock.
         if h.is_closed() {
             return Err("this project isn't shared".into());
+        }
+        // Everything the host does in a room but stop sharing it comes through here.
+        if let Some(why) = h.halted() {
+            return Err(why.into());
         }
         let sous = AppSous {
             bridge: &self.bridge,
@@ -1633,7 +1730,10 @@ impl Rooms {
                     // "Forget saved room"; a removed project's is kept for a later try.
                     None => {
                         return match HostRoom::load(&self.dir, project) {
-                            Ok(Some(h)) => shut_saved(&self.dir, &self.relay, h),
+                            Ok(Some(h)) => {
+                                let keys = self.keys.get().map(Arc::as_ref);
+                                shut_saved(&self.dir, &self.relay, &self.token, keys, h)
+                            }
                             Ok(None) => Ok(()),
                             Err(e) if removed => {
                                 Err(format!("its saved sharing details couldn't be read: {e}"))
@@ -1660,8 +1760,13 @@ impl Rooms {
             }
         };
         let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
-        let api = Api::new(&h.room);
-        let told = h.shut(&api, removed);
+        let told = match self.keys.get().filter(|_| h.has_device_keys()) {
+            Some(keys) => end_room(&self.relay, &self.token, keys, &mut h),
+            None => {
+                let api = Api::new(&h.room);
+                h.shut(&api, removed)
+            }
+        };
         if h.is_closed() || removed {
             drop(h);
             let mut live = self.live.lock().unwrap();
@@ -1935,9 +2040,47 @@ fn close_item_room(
     }
 }
 
+/// End a room that has a number: delete it at the relay, then its file here, then its number, so a
+/// stop part-way leaves a room that still knows it is there. A relay this app no longer trusts
+/// isn't called.
+fn end_room(
+    relay: &str,
+    token: &relay::Token,
+    keys: &room::HostKeys,
+    h: &mut HostRoom,
+) -> Result<(), String> {
+    if h.is_closed() {
+        return Ok(());
+    }
+    if relay::trusted(&h.room.relay, relay) {
+        relay::delete_room(&h.room.relay, token, &h.room.room)
+            .map_err(|e| format!("sharing is still on: {e}"))?;
+    }
+    h.deleted().map_err(|e| e.to_string())?;
+    drop_number(keys, &h.room.room);
+    Ok(())
+}
+
+/// Forget an ended room's number. One the Keychain keeps goes at the next launch
+/// (`drop_old_numbers`).
+fn drop_number(keys: &room::HostKeys, room: &str) {
+    if let Err(e) = keys.numbers.forget(room) {
+        eprintln!("yoke: forgetting an ended room's number: {e}");
+    }
+}
+
 /// Close a saved room that isn't running. One on a relay this app no longer
 /// trusts is only forgotten here: telling that relay would send it a sign-in.
-fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
+fn shut_saved(
+    dir: &Path,
+    relay: &str,
+    token: &relay::Token,
+    keys: Option<&room::HostKeys>,
+    mut h: HostRoom,
+) -> Result<(), String> {
+    if let Some(keys) = keys {
+        return end_room(relay, token, keys, &mut h);
+    }
     if relay::trusted(&h.room.relay, relay) {
         h.shut(&Api::new(&h.room), true)
     } else {
@@ -2829,6 +2972,297 @@ mod tests {
             "the other server's room stays"
         );
         assert!(!room::path(d.path(), "Test").exists(), "forgotten here");
+    }
+
+    /// A Keychain item every clone shares.
+    #[derive(Clone, Default)]
+    struct Kc(Arc<Mutex<Option<Vec<u8>>>>);
+    impl crate::device::Vault for Kc {
+        fn get(&self) -> Result<Option<Vec<u8>>, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn set(&self, b: &[u8]) -> Result<(), String> {
+            *self.0.lock().unwrap() = Some(b.to_vec());
+            Ok(())
+        }
+    }
+    impl Kc {
+        fn numbers(&self) -> crate::device::numbers::RoomNumbers<Kc> {
+            crate::device::numbers::RoomNumbers::new(self.clone())
+        }
+        fn kept(&self) -> Vec<String> {
+            self.numbers().read().unwrap().into_keys().collect()
+        }
+    }
+
+    /// Hand `r` device keys whose room numbers are in the item returned, as the app will.
+    fn keyed(r: &Rooms) -> Kc {
+        let kc = Kc::default();
+        r.use_device_keys(Arc::new(room::HostKeys {
+            key: crate::device::DeviceKey::random(),
+            numbers: crate::device::numbers::RoomNumbers::new(Box::new(kc.clone())),
+        }));
+        kc
+    }
+
+    const OUT_OF_STEP: &str =
+        "This project's sharing record is older than this Mac's. Stop sharing, then share it again.";
+
+    #[test]
+    fn a_room_out_of_step_allows_only_stop_sharing_which_ends_it_everywhere() {
+        let d = tempfile::tempdir().unwrap();
+        let down = Arc::default();
+        let (own, held) = server(&[ROOM], &down);
+        let r = on_servers(d.path(), &own, NOWHERE);
+        let kc = keyed(&r);
+        // Its file has no number: a copy from before this Mac's Keychain had one.
+        kc.numbers().raise(ROOM, 5).unwrap();
+        HostRoom::new(d.path(), room::new_room("Here", &own, ROOM, "org_1", 0)).unwrap();
+        r.start_saved(Arc::new(|_: &str| {}), Arc::new(|_: &str| {}));
+
+        let key = r.view("Here").unwrap().key.unwrap();
+        assert_eq!((key.halt, key.stop_only), (Some(OUT_OF_STEP), true));
+        let refused = |e: Result<(), String>| assert_eq!(e.unwrap_err(), OUT_OF_STEP);
+        refused(r.dm_send("Here", "user_ann", "hi"));
+        refused(r.link("Here", RoomRole::Viewer, None).map(drop));
+        refused(r.link_lasts("Here", "lk_1", None).map(drop));
+        refused(r.sharing("Here", "Here").map(drop));
+        refused(r.move_room("Here").map(drop));
+
+        // While the relay can't delete it, everything stays, its number too.
+        down.store(true, Ordering::SeqCst);
+        assert!(r.close("Here", false, &shares(d.path())).is_err());
+        assert!(room::path(d.path(), "Here").exists());
+        assert_eq!(kc.kept(), [ROOM]);
+        assert!(r.view("Here").is_some());
+
+        down.store(false, Ordering::SeqCst);
+        r.close("Here", false, &shares(d.path())).unwrap();
+        assert!(held.lock().unwrap().is_empty(), "deleted at the relay");
+        assert!(!room::path(d.path(), "Here").exists());
+        assert!(kc.kept().is_empty());
+        assert!(r.view("Here").is_none());
+    }
+
+    #[test]
+    fn a_room_out_of_step_takes_no_new_item_link_running_or_not_but_its_links_can_be_revoked() {
+        let d = tempfile::tempdir().unwrap();
+        let r = on_servers(d.path(), NOWHERE, NOWHERE);
+        r.bridge
+            .store()
+            .save_projects(&[project("Here"), project("Well")])
+            .unwrap();
+        let kc = keyed(&r);
+        kc.numbers().raise(ROOM, 5).unwrap();
+        HostRoom::new(d.path(), room::new_room("Here", NOWHERE, ROOM, "org_1", 0)).unwrap();
+        HostRoom::new(
+            d.path(),
+            room::new_room("Well", NOWHERE, TEST_ROOM, "org_1", 0),
+        )
+        .unwrap();
+        let link = |p: &str, create| r.item_share_room(p, create, &|| true).map(|x| x.is_some());
+        let check = || {
+            assert_eq!(link("Here", true), Err(OUT_OF_STEP.to_string()));
+            assert_eq!(link("Here", false), Ok(true), "a revoke still reaches it");
+            assert_eq!(link("Well", true), Ok(true));
+            assert_eq!(r.host_can_act("Here"), Err(OUT_OF_STEP.to_string()));
+            assert_eq!(r.host_can_act("Well"), Ok(()));
+            use crate::item_shares::{Kind, Target, Visibility};
+            let out = Err(OUT_OF_STEP.to_string());
+            assert_eq!(r.may_show_to("Here", Visibility::Anyone), out);
+            assert_eq!(r.may_show_to("Here", Visibility::Members), Ok(()));
+            assert_eq!(r.may_show_to("Well", Visibility::Anyone), Ok(()));
+            let task = |p: &str| {
+                let id = "t-1".to_string();
+                let kind = Kind::Task;
+                (p.to_string(), Target { kind, id })
+            };
+            let live = vec![task("Here"), task("Well")];
+            let fresh = crate::item_share_snapshots::to_refresh(&r, live);
+            assert_eq!(fresh.map(|(p, _)| p).collect::<Vec<_>>(), ["Well"]);
+        };
+        assert!(r.view("Here").is_none());
+        check();
+        r.start_saved(Arc::new(|_: &str| {}), Arc::new(|_: &str| {}));
+        assert!(r.view("Here").is_some());
+        check();
+        // Links kept in a room of their own are the project's all the same.
+        let own = room::new_room("Here", NOWHERE, OLD_ROOM, "org_1", 0);
+        save_item_room(d.path(), &own).unwrap();
+        check();
+    }
+
+    #[test]
+    fn a_room_that_halts_during_a_refresh_pass_is_left_out_of_the_rest_of_it() {
+        use crate::item_shares::{Kind, Target};
+        let d = tempfile::tempdir().unwrap();
+        let r = on_servers(d.path(), NOWHERE, NOWHERE);
+        let kc = keyed(&r);
+        let mut live = Vec::new();
+        for (p, id) in [("A", ROOM), ("B", TEST_ROOM)] {
+            HostRoom::new(d.path(), room::new_room(p, NOWHERE, id, "org_1", 0)).unwrap();
+            let id = "t-1".to_string();
+            let kind = Kind::Task;
+            live.push((p.to_string(), Target { kind, id }));
+        }
+        let mut pass = crate::item_share_snapshots::to_refresh(&r, live);
+        assert_eq!(pass.next().map(|(p, _)| p).as_deref(), Some("A"));
+        kc.numbers().raise(TEST_ROOM, 5).unwrap();
+        assert!(pass.next().is_none());
+    }
+
+    #[test]
+    fn a_link_given_out_before_its_room_halted_isnt_sent_from_it() {
+        use crate::item_shares::{Kind, Target, Visibility};
+        use crate::stop::Halt;
+        let d = tempfile::tempdir().unwrap();
+        let (own, seen) = relay_routes(|_| json_reply("201 Created", "{}"));
+        let r = Arc::new(on_servers(d.path(), &own, NOWHERE));
+        (r.bridge.store())
+            .save_projects(&[project("Here"), project("Well")])
+            .unwrap();
+        let kc = keyed(&r);
+        let shares = Arc::new(shares(d.path()));
+        let target = Target {
+            kind: Kind::Message,
+            id: "msg-1".into(),
+        };
+        let snapshot = crate::item_share_snapshots::message_snapshot(
+            &target,
+            "A message".into(),
+            "Its words".into(),
+        )
+        .unwrap();
+        for (p, id) in [("Here", ROOM), ("Well", TEST_ROOM)] {
+            HostRoom::new(d.path(), room::new_room(p, &own, id, "org_1", 0)).unwrap();
+            let (room, api) = r.item_share_room(p, true, &|| true).unwrap().unwrap();
+            let who = Visibility::Members;
+            (shares.address(p, &target, &snapshot, who, true, &room, &api, &|| true)).unwrap();
+        }
+        // Long enough ago that the refresh loop sends them.
+        let file = d.path().join("item-shares.json");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let mut aged = 0;
+        for share in saved.as_array_mut().unwrap() {
+            for part in share.as_object_mut().unwrap().values_mut() {
+                if let Some(given) = part.get_mut("given") {
+                    *given = 1.into();
+                    aged += 1;
+                }
+            }
+        }
+        assert_eq!(aged, 2);
+        std::fs::write(&file, saved.to_string()).unwrap();
+        kc.numbers().raise(ROOM, 5).unwrap();
+
+        let loops = crate::item_share_snapshots::Refresh::new(
+            Arc::clone(&shares),
+            Arc::clone(&r),
+            Arc::clone(&r.bridge),
+            Arc::new(|| true),
+        );
+        loops.start();
+        // A pass takes them in the order they were made, so Here's turn came before this.
+        let first = seen.recv_timeout(std::time::Duration::from_secs(30));
+        loops.halt();
+        loops.settle();
+        let first = first.unwrap();
+        assert!(
+            first.starts_with("POST ") && first.contains(TEST_ROOM),
+            "{first}"
+        );
+        assert!(seen.try_iter().all(|line| !line.contains(ROOM)));
+        let waiting = shares.unsent().unwrap();
+        let waiting: Vec<_> = waiting.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(waiting, ["Here"], "kept for when the host can act again");
+    }
+
+    #[test]
+    fn stop_sharing_in_settings_forgets_the_rooms_number_last() {
+        let d = tempfile::tempdir().unwrap();
+        let (own, _) = server(&[ROOM], &Arc::default());
+        let r = on_servers(d.path(), &own, NOWHERE);
+        let kc = keyed(&r);
+        kc.numbers().raise(ROOM, 1).unwrap();
+        kc.numbers().raise(TEST_ROOM, 1).unwrap();
+        HostRoom::new(d.path(), room::new_room("Here", &own, ROOM, "org_1", 0)).unwrap();
+        r.delete(ROOM, &own).unwrap();
+        assert!(!room::path(d.path(), "Here").exists());
+        assert_eq!(kc.kept(), [TEST_ROOM], "another room keeps its own");
+
+        // A file that can't be removed is still the room: its number stays with it.
+        HostRoom::new(d.path(), room::new_room("Here", &own, ROOM, "org_1", 0)).unwrap();
+        kc.numbers().raise(ROOM, 2).unwrap();
+        let dir = d.path().join("rooms");
+        let mode = |m| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        mode(0o500);
+        r.forget(ROOM);
+        mode(0o700);
+        assert!(room::path(d.path(), "Here").exists());
+        assert!(kc.kept().contains(&ROOM.to_string()));
+    }
+
+    #[test]
+    fn a_removed_projects_room_goes_at_the_relay_then_here_then_its_number() {
+        let d = tempfile::tempdir().unwrap();
+        let down = Arc::default();
+        let (own, held) = server(&[ROOM], &down);
+        let r = on_servers(d.path(), &own, NOWHERE);
+        let kc = keyed(&r);
+        kc.numbers().raise(ROOM, 1).unwrap();
+        // Not on the project list, and never connected.
+        HostRoom::new(d.path(), room::new_room("GONE", &own, ROOM, "org_1", 0)).unwrap();
+        down.store(true, Ordering::SeqCst);
+        assert!(r.close("GONE", true, &shares(d.path())).is_err());
+        assert!(
+            room::path(d.path(), "GONE").exists(),
+            "the next launch tries again"
+        );
+        assert_eq!(kc.kept(), [ROOM]);
+        down.store(false, Ordering::SeqCst);
+        r.start_saved(Arc::new(|_: &str| {}), Arc::new(|_: &str| {}));
+        for _ in 0..250 {
+            if kc.kept().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(kc.kept().is_empty());
+        assert!(held.lock().unwrap().is_empty());
+        assert!(!room::path(d.path(), "GONE").exists());
+    }
+
+    #[test]
+    fn launch_drops_the_numbers_of_rooms_no_longer_here_unless_a_saved_room_cant_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        let kc = keyed(&r);
+        for n in [ROOM, OLD_ROOM] {
+            kc.numbers().raise(n, 3).unwrap();
+        }
+        HostRoom::new(d.path(), room::new_room("P", NOWHERE, ROOM, "org_1", 0)).unwrap();
+        let torn = room::path(d.path(), "Q");
+        std::fs::write(&torn, "{ torn").unwrap();
+        let launch = || r.start_saved(Arc::new(|_: &str| {}), Arc::new(|_: &str| {}));
+        launch();
+        assert_eq!(kc.kept(), [ROOM, OLD_ROOM], "it may be the torn file's");
+        std::fs::remove_file(torn).unwrap();
+        launch();
+        assert_eq!(kc.kept(), [ROOM]);
+    }
+
+    #[test]
+    fn a_room_without_device_keys_says_nothing_of_its_key() {
+        let d = tempfile::tempdir().unwrap();
+        let r = on_servers(d.path(), NOWHERE, NOWHERE);
+        HostRoom::new(d.path(), room::new_room("Here", NOWHERE, ROOM, "org_1", 0)).unwrap();
+        r.start_saved(Arc::new(|_: &str| {}), Arc::new(|_: &str| {}));
+        let view = serde_json::to_value(r.view("Here").unwrap()).unwrap();
+        assert!(view.get("members").is_some() && view.get("key").is_none());
     }
 
     #[test]
@@ -4378,7 +4812,8 @@ mod tests {
         // Forgotten meanwhile (the host's forget raced the launch close): still fine.
         let h = HostRoom::new(d.path(), room::new_room("GONE", &old, "r", "org_1", 0)).unwrap();
         std::fs::remove_file(room::path(d.path(), "GONE")).unwrap();
-        shut_saved(d.path(), NOWHERE, h).unwrap();
+        let token: relay::Token = Arc::new(|_| Ok("t".into()));
+        shut_saved(d.path(), NOWHERE, &token, None, h).unwrap();
     }
 
     #[test]
