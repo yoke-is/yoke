@@ -261,6 +261,8 @@ export async function sha256(s: string): Promise<string> {
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const error = (code: string, status: number) => json({ error: code }, status);
+/** The person whose links these are has none of the day's bucket requests left (VIDEO_OPS). */
+const videoDayUsed = () => error("video_day_limit", 429);
 const streamResponse = (a: StreamAnswer) => a.body ? json(a.body, a.status) : new Response(null, { status: a.status });
 
 type ShareVisibility = "anyone" | "members";
@@ -541,6 +543,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (!m) return;
     Object.assign(m, this.joinedNameless(user, m.name));
     const { photo, ...rest } = m;
+    // The log keeps each name someone has had, for what a live stream must go on hiding.
+    const role = this.access(user);
+    if (role) this.openLog()?.member(user, role, personName(m.name));
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, name: hostsName(m.name), ...(photo && { photo }), ...(this.isRemoved(user) && { returning: true }) });
     await this.schedule();
   }
@@ -612,6 +617,11 @@ export class Room extends DurableObject<RoomEnv> {
     if (ended) await this.schedule();
   }
 
+  private eraseRoomKeyData(): void {
+    for (const table of ["room_keys", "epochs", "device_chain", "chain_revocations"]) this.sql.exec(`DELETE FROM ${table}`);
+    if (this.has("SELECT 1 FROM chain_domains LIMIT 0")) this.sql.exec("DELETE FROM chain_domains");
+  }
+
   /** Account deletion: every item and video `owner` shared from this room stops being readable, and none
    *  can be shared again, as their access token may outlive the account. Throws while a video's chunks
    *  are still to delete, so the deletion is tried again; the alarm keeps at it meanwhile. */
@@ -621,6 +631,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL, preview = NULL, level = NULL, full_sealed = NULL, half = NULL");
       this.videos.end(null);
       this.setMeta("shares_closed", "1");
+      this.eraseRoomKeyData();
       endAllStreams(this.sql);
       // The project's log goes too: its tasks, chat and requests are plain text, and with its creator
       // gone no one could delete them. Nothing makes it again: every project route refuses from here.
@@ -647,8 +658,11 @@ export class Room extends DurableObject<RoomEnv> {
     const owner = this.meta("owner");
     if (!owner) return false;
     if (this.meta("shares_closed")) {
-      // A deletion from before closeItemShares erased the name left it here: it goes the next time anyone asks.
-      if (this.meta("name") !== undefined) this.sql.exec("DELETE FROM meta WHERE k = 'name'");
+      // A room closed by older code can still hold its name and key data.
+      this.ctx.storage.transactionSync(() => {
+        this.eraseRoomKeyData();
+        if (this.meta("name") !== undefined) this.sql.exec("DELETE FROM meta WHERE k = 'name'");
+      });
       return true;
     }
     if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) {
@@ -880,6 +894,8 @@ export class Room extends DurableObject<RoomEnv> {
       let video = taking();
       // A chunk is written once: one sent again after a lost answer is already here.
       if (video && video.have[part] !== "1") {
+        // Counted before the chunk is read, so nothing is waited on between `taking` and the bucket.
+        if (!await this.videos.count("write")) return videoDayUsed();
         const sealed = await bytesExactly(request, chunkSize(video.bytes, part));
         if (!sealed) return error("bad_chunk", 400);
         video = taking();
@@ -916,6 +932,7 @@ export class Room extends DurableObject<RoomEnv> {
     const made = await this.videos.create(id, visibility, sealed, bytes as number).finally(() => this.schedule());
     if (made === "used") return error("share_id_used", 409);
     if (made === "full") return error("video_quota", 403);
+    if (made === "day") return videoDayUsed();
     if (made === "ended") return error("not_found", 404);
     return new Response(null, { status: 201 });
   }
@@ -936,6 +953,7 @@ export class Room extends DurableObject<RoomEnv> {
       return json({ sealed: video.sealed, bytes: video.bytes });
     }
     if (part >= chunkCount(video.bytes)) return error("not_found", 404);
+    if (!await this.videos.count(reader.member ? "member" : "anyone")) return videoDayUsed();
     const chunk = await this.videos.read(id, part);
     if (!chunk) return error("not_found", 404);
     // The link may have been narrowed or revoked, or this member removed, while the bucket answered:
@@ -1376,17 +1394,19 @@ export class Room extends DurableObject<RoomEnv> {
     return answer;
   }
 
-  /** Someone just let in: the invites still waiting for the addresses Clerk says are theirs, as
-   *  taking an invite reads them (`profile`'s `verified`), end. Only a project on the server invites
-   *  addresses. Read from Clerk when the request that let them in didn't: when Clerk can't answer,
-   *  the invites stay, for the creator to withdraw or for them to take. */
-  private async endInvitesOnceIn(member: string, proved?: readonly string[]): Promise<void> {
+  /** Someone just let in: the invites still waiting for any address Clerk calls verified as theirs
+   *  end (`profile`'s `addresses`), as when they take one, leave or are removed: also at an address
+   *  that couldn't let them in, or the creator would see someone already here as invited. Only a
+   *  project on the server invites addresses. Read from Clerk when the request that let them in
+   *  didn't: when Clerk can't answer, the invites stay, for the creator to withdraw or for them to
+   *  take. */
+  private async endInvitesOnceIn(member: string, known?: readonly string[]): Promise<void> {
     if (!this.meta("tasks_on_server")) return;
-    let addresses = proved;
+    let addresses = known;
     if (!addresses) {
       const issuer = this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", member).toArray()[0]?.issuer;
       try {
-        addresses = (await profile(this.env, member, issuer || undefined))?.verified ?? [];
+        addresses = (await profile(this.env, member, issuer || undefined))?.addresses ?? [];
       } catch (e) {
         if (e instanceof ClerkUnavailable) return;
         throw e;
@@ -2044,7 +2064,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Key rows (`/keys`), device chains (`/chain`) and epoch announcements (`/epochs`, `/epochs/:epoch`)
    *  of a project room, for its host and admitted members. Who may write what is in `roomKeys.ts`. */
   private async keys(request: Request, pathname: string): Promise<Response> {
-    if (this.meta("kind") !== "project") return error("not_found", 404);
+    if (this.meta("kind") !== "project" || await this.ownerDeleted()) return error("not_found", 404);
     const method = request.method;
     const epochPath = /^\/epochs\/(\d{1,10})$/.exec(pathname);
     const allowed = pathname === "/keys" ? ["GET", "PUT"] : pathname === "/chain" ? ["GET", "PUT", "DELETE"] : pathname === "/epochs" ? ["GET"] : epochPath ? ["PUT"] : null;
@@ -2054,6 +2074,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     const read = method === "PUT" || method === "DELETE" ? await jsonWithin<unknown>(request, MAX_BODY) : null;
     if (read instanceof Response) return read;
+    if (await this.ownerDeleted()) return error("not_found", 404);
     // No await from here on, so a Remove that landed while Clerk answered or the body was read counts.
     const owner = this.meta("owner");
     const isHost = caller.user === owner;
@@ -2305,7 +2326,7 @@ export class Room extends DurableObject<RoomEnv> {
       await this.schedule();
     }
     await this.listFor(member);
-    if (arrived) await this.endInvitesOnceIn(member, person.verified);
+    if (arrived) await this.endInvitesOnceIn(member, person.addresses);
     return json({ member, name, email, role, admitted }, 201);
   }
 
