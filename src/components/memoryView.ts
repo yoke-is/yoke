@@ -761,11 +761,27 @@ export const savedMemoryList = (project: string): readonly SavedMemory[] | undef
 const asking = new Set<string>();
 export const PILL_MS = 30_000;
 
+/** Each list's memories by key, and by the short id a pill shows. A drawn message asks on every redraw,
+ *  and an id is a hash. */
+const byName = new WeakMap<readonly SavedMemory[], Map<string, SavedMemory>>();
+function named(project: string, list: readonly SavedMemory[]): Map<string, SavedMemory> {
+  let names = byName.get(list);
+  if (!names) {
+    byName.set(list, (names = new Map()));
+    for (const m of list) if (!names.has(m.key)) names.set(m.key, m);
+    for (const m of list) {
+      const id = memoryId({ project, source: "saved", storageId: m.key }).replace(/^mem-/, "");
+      if (!names.has(id)) names.set(id, m);
+    }
+  }
+  return names;
+}
+
 /** Saved memory `key` of `project` for a chat pill: undefined until read (the read redraws). */
 export function savedMemory(project: string, key: string): SavedMemory | undefined {
   if (isGuestIn(project)) return undefined;
   const got = forPills.get(project);
-  const hit = got?.list.find((m) => m.key === key) ?? got?.list.find((m) => memoryId({ project, source: "saved", storageId: m.key }) === `mem-${key}`);
+  const hit = got && named(project, got.list).get(key);
   if (hit || asking.has(project) || (got && Date.now() - got.read < PILL_MS)) return hit;
   asking.add(project);
   const revision = memoryRevision.get(project);
@@ -774,7 +790,8 @@ export function savedMemory(project: string, key: string): SavedMemory | undefin
     .then((list) => {
       if (revision !== memoryRevision.get(project)) return;
       // A pill naming a memory that isn't there asks again every PILL_MS: redraw only for news.
-      if (givePills(project, list, turn).list === list) render(SOON);
+      const had = forPills.get(project)?.list;
+      if (givePills(project, list, turn).list !== had) render(SOON);
     })
     // No detail is shown when the memories can't be read; the pill still opens the view.
     .catch(() => { if (revision === memoryRevision.get(project)) givePills(project, forPills.get(project)?.list ?? [], forPills.get(project)?.turn ?? 0); })
