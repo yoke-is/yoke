@@ -61,18 +61,15 @@ const OTHERS: &[Format] = &[
             "yoke ui: slow redraw: ",
             " ms, ",
             " events in the thread on screen, ",
-            " ms building it, window showing",
+            " ms building it, window ",
+            "",
         ],
-        fields: &[Field::Number, Field::Number, Field::Number],
-    },
-    Format {
-        words: &[
-            "yoke ui: slow redraw: ",
-            " ms, ",
-            " events in the thread on screen, ",
-            " ms building it, window hidden",
+        fields: &[
+            Field::Number,
+            Field::Number,
+            Field::Number,
+            Field::Words(&["showing", "hidden"]),
         ],
-        fields: &[Field::Number, Field::Number, Field::Number],
     },
 ];
 
