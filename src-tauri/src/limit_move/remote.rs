@@ -1,22 +1,41 @@
 //! The usage-limit mover for the kitchens of one other Mac, reached over SSH. Its agents can move
 //! only to accounts that Mac's own Kitchen can launch: those named in its `kitchen.json`, and its
-//! own login. How full each one is comes from what that Kitchen's agents report. No agent there
-//! moves: switched to another account in place, its conversation resumes there and Claude Code
-//! stops at "This session belongs to another account", a prompt Yoke never answers. Each one
-//! paused on a limit waits on its own account for the limit to reset, and the move log says why.
-//! It stays paused if no pass ran in the last minutes before the reset ([`super::RESETS_SOON`]).
+//! own login. How full each one is comes from what that Kitchen's agents report. A move starts a
+//! new agent there on the other account and hands it the old one's work, as on this Mac: a
+//! conversation resumed under another account stops at a prompt Yoke never answers. The lead
+//! isn't moved, as on this Mac.
 
-use super::{cook_of, failed, is_limit_pause, Applied, Cook, Live, Move, Mover, Stay, StayWhy};
+use super::{
+    cook_of, failed, is_limit_pause, replace, same_person, Applied, Cook, Live, Move, Mover, Stay,
+    StayWhy, MOVE, TRIED,
+};
 use crate::accounts::{self, Account, AccountView, SignIn};
-use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::agents::{self, Profile};
+use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result};
 use crate::owners::Who;
 use crate::spend::Listed;
+use crate::store::{KitchenRef, Project};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// How long a sign-in check on the other Mac may take.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long what a kitchen said about starting agents on other accounts stands: one is updated rarely, and
+/// asking costs a call over SSH on every pass of the watcher.
+const CAN_SWITCH_FOR: Duration = Duration::from_secs(600);
+
+/// Whether each kitchen, by Yoke data folder, host and name, can start an agent on another
+/// account, and when it said so.
+type Said = BTreeMap<(std::path::PathBuf, String, String), (bool, Instant)>;
+static CAN_SWITCH: Mutex<Said> = Mutex::new(BTreeMap::new());
+
+#[cfg(test)]
+fn clear_can_switch() {
+    CAN_SWITCH.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
 
 /// Reads that Mac's Kitchen config, where the accounts it can launch are named.
 const KITCHEN_JSON: &str =
@@ -116,6 +135,10 @@ pub struct Remote<'a> {
     /// As [`Live::threads`].
     pub threads: Option<&'a crate::chat::Threads>,
     launchers: RefCell<BTreeMap<String, Vec<String>>>,
+    /// The projects whose kitchen there can't start an agent on another account, as last read.
+    stuck: RefCell<BTreeSet<String>>,
+    /// The projects whose swarm the last read couldn't check, and why. Their agents are left out.
+    unread: RefCell<BTreeMap<String, String>>,
 }
 
 impl<'a> Remote<'a> {
@@ -132,6 +155,8 @@ impl<'a> Remote<'a> {
             me,
             threads: None,
             launchers: RefCell::default(),
+            stuck: RefCell::default(),
+            unread: RefCell::default(),
         }
     }
 
@@ -143,12 +168,53 @@ impl<'a> Remote<'a> {
         }
     }
 
+    /// Why the last read couldn't check `project`'s swarm, if it couldn't.
+    pub(super) fn unread(&self, project: &str) -> Option<String> {
+        self.unread.borrow().get(project).cloned()
+    }
+
+    /// `p`'s agents and the raw status they came in.
+    fn status_of(&self, p: &Project) -> Result<(KitchenRef, String, KitchenStatus)> {
+        let k = self.b.kitchen_of(p)?;
+        let raw = self.b.kitchen_call(&k.host, &k.name, &["status"])?;
+        let st = crate::bridge::parse_status(&raw)?;
+        Ok((k, raw, st))
+    }
+
     fn live(&self) -> Live<'a> {
         Live {
             b: self.b,
             stop: self.stop,
             threads: self.threads,
         }
+    }
+
+    /// Whether `kitchen` on that Mac can start an agent on an account its `kitchen.json` names
+    /// (`kitchen hire --account`); an error when it couldn't be asked.
+    fn can_switch(&self, kitchen: &str) -> Result<bool> {
+        let key = (
+            self.b.store().dir().to_path_buf(),
+            self.host.clone(),
+            kitchen.to_string(),
+        );
+        let fresh = |said: &Said| {
+            said.get(&key)
+                .filter(|(_, at)| at.elapsed() < CAN_SWITCH_FOR)
+                .map(|(can, _)| *can)
+        };
+        if let Some(can) = fresh(&CAN_SWITCH.lock().unwrap_or_else(|e| e.into_inner())) {
+            return Ok(can);
+        }
+        // Only an answer counts: a call that failed is asked again on the next pass.
+        let help = self
+            .b
+            .kitchen_call(&self.host, kitchen, &["hire", "--help"])?;
+        let can = help.contains("--account");
+        CAN_SWITCH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (can, Instant::now()));
+        Ok(can)
     }
 
     fn sh(&self, script: String, timeout: Duration) -> Result<crate::exec::Output> {
@@ -176,6 +242,56 @@ fn named_by_kitchen(st: &mut crate::bridge::KitchenStatus) {
     }
 }
 
+/// Start `name` in `folder` on `project`'s swarm on another Mac, on `to`, an account that swarm
+/// names in its own `kitchen.json` (none for that Mac's own login), with `profile`'s role, model,
+/// effort and instructions. Says why when the name is already someone's in the project. A Stop
+/// pressed while that Mac answers a question sends it no hire.
+pub(super) fn hire_there(
+    b: &KitchenBridge,
+    project: &Project,
+    name: &str,
+    folder: &str,
+    to: &str,
+    profile: &Profile,
+    stop: &crate::stop::Stop,
+) -> Result<Option<String>> {
+    let may_hire = || match stop.is_stopped() {
+        true => Err(failed("Stop is on")),
+        false => Ok(()),
+    };
+    let roster = b.status(project)?;
+    if agents::name_taken(b.store(), project, &roster.agents, name)? {
+        return Ok(Some(agents::name_taken_text(name)));
+    }
+    let k = b.kitchen_of(project)?;
+    let mut args = vec!["hire", "--cwd", folder];
+    if let Some(model) = &profile.model {
+        args.extend(["--model", model]);
+    }
+    if let Some(effort) = &profile.effort {
+        args.extend(["--effort", effort]);
+    }
+    if let Some(id) = accounts::saved_id(Some(to)) {
+        args.extend(["--account", id]);
+    }
+    match &profile.role {
+        Some(role) => {
+            args.extend(["--role", role, "--", name]);
+            may_hire()?;
+            b.kitchen_call(&k.host, &k.name, &args)?;
+        }
+        None => {
+            args.extend(["--", name]);
+            let text = match &profile.instructions {
+                Some(own) => own.clone(),
+                None => crate::instructions::default_text(b.store())?,
+            };
+            crate::instructions::hire(b, &k, name, &args, &text, &may_hire)?;
+        }
+    }
+    Ok(None)
+}
+
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
@@ -191,6 +307,10 @@ impl Mover for Remote<'_> {
 
     fn held(&self) -> Result<BTreeSet<(String, String)>> {
         self.live().held()
+    }
+
+    fn just_moved(&self) -> Result<BTreeSet<(String, String)>> {
+        self.live().just_moved()
     }
 
     fn switch_at(&self) -> Option<f64> {
@@ -217,24 +337,45 @@ impl Mover for Remote<'_> {
     /// lead paused on a limit counts its account as paused, and stays.
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
         let store = self.b.store();
+        let mut projects = store.load_projects()?.unwrap_or_default();
+        projects.retain(|p| p.kitchen.host == self.host);
+        self.unread.borrow_mut().clear();
         // Read first: a Mac that doesn't answer costs one timeout, not one per project.
-        let config = self.sh(KITCHEN_JSON.into(), crate::bridge::CALL_TIMEOUT)?;
+        let config = self
+            .sh(KITCHEN_JSON.into(), crate::bridge::CALL_TIMEOUT)
+            .inspect_err(|e| {
+                let each = projects.iter().map(|p| (p.id.clone(), e.to_string()));
+                self.unread.borrow_mut().extend(each);
+            })?;
         let mut cooks = Vec::new();
+        let mut stuck = BTreeSet::new();
         let mut statuses = Vec::new();
-        let projects = store.load_projects()?.unwrap_or_default();
-        for p in projects.iter().filter(|p| p.kitchen.host == self.host) {
-            let Ok(k) = self.b.kitchen_of(p) else {
-                continue;
+        for p in &projects {
+            let skip = |e: BridgeError| {
+                self.unread.borrow_mut().insert(p.id.clone(), e.to_string());
             };
-            let Ok(raw) = self.b.kitchen_call(&k.host, &k.name, &["status"]) else {
-                continue;
-            };
-            let Ok(mut st) = crate::bridge::parse_status(&raw) else {
-                continue;
+            let (k, raw, mut st) = match self.status_of(p) {
+                Ok(read) => read,
+                Err(e) => {
+                    skip(e);
+                    continue;
+                }
             };
             crate::owners::stamp_mine(store, &p.id, &mut st)?;
             named_by_kitchen(&mut st);
             statuses.push(raw);
+            match self.can_switch(&k.name) {
+                Ok(true) => {}
+                Ok(false) => {
+                    stuck.insert(p.id.clone());
+                }
+                // Not known this pass: its agents are left out, so none moves or is said to wait
+                // for its runtime; their readings still count.
+                Err(e) => {
+                    skip(e);
+                    continue;
+                }
+            }
             for a in st.agents {
                 let lead = a.role == "sous";
                 let paused = a.paused.as_deref().is_some_and(is_limit_pause);
@@ -250,15 +391,77 @@ impl Mover for Remote<'_> {
         let (accts, launchers) =
             remote_accounts(&self.host, &config.stdout, &statuses, super::now_secs());
         *self.launchers.borrow_mut() = launchers;
+        *self.stuck.borrow_mut() = stuck;
         Ok((cooks, accts, self.me.clone()))
     }
 
-    /// Never switches an agent's account there ([`Remote::cant_switch`]), however it is asked.
-    fn apply(&self, _m: &Move, _how: &str) -> Result<Applied> {
-        Err(failed(&format!(
-            "an agent on {} keeps its account until its limit resets",
-            self.host
-        )))
+    fn apply(&self, m: &Move, _how: &str) -> Result<Applied> {
+        if self.stopped() {
+            return Err(failed("Stop is on"));
+        }
+        let _move = MOVE.lock().unwrap_or_else(|e| e.into_inner());
+        // Another move can hold the lock for minutes.
+        if self.stopped() {
+            return Err(failed("Stop is on"));
+        }
+        TRIED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(m.project.clone(), m.cook.clone()));
+        let (b, store) = (self.b, self.b.store());
+        let p = store.get_project(&m.project)?;
+        if p.kitchen.host != self.host {
+            return Err(failed("the project moved to another Mac"));
+        }
+        let k = b.kitchen_of(&p)?;
+        let mut status =
+            crate::bridge::parse_status(&b.kitchen_call(&k.host, &k.name, &["status"])?)?;
+        crate::owners::stamp_mine(store, &p.id, &mut status)?;
+        named_by_kitchen(&mut status);
+        let source = status
+            .agents
+            .iter()
+            .find(|a| a.name == m.cook)
+            .ok_or_else(|| failed("the agent changed"))?;
+        let me = self
+            .me
+            .as_ref()
+            .ok_or_else(|| failed("the current owner couldn't be read"))?;
+        let theirs = source.owner.as_ref().is_some_and(|o| {
+            same_person(
+                &Who {
+                    name: o.name.clone(),
+                    user_id: o.user_id.clone(),
+                },
+                me,
+            )
+        });
+        if source.backend.as_deref().unwrap_or("claude") != "claude" || !theirs {
+            return Err(failed("the agent's owner or runtime changed"));
+        }
+        if source.role == "sous" || source.name == "sous" {
+            return Err(failed("the lead keeps its account"));
+        }
+        if source.account.as_deref() != accounts::saved_id(Some(&m.from)) {
+            return Err(failed("the agent's account changed"));
+        }
+        if m.at_percent.is_some()
+            && !matches!(source.state.as_str(), "idle" | "busy")
+            && !source.paused.as_deref().is_some_and(is_limit_pause)
+        {
+            return Err(failed("the agent's state changed"));
+        }
+        let help = b
+            .kitchen_call(&k.host, &k.name, &["hire", "--help"])
+            .map_err(|e| super::unchecked(&self.host, &e.to_string()))?;
+        if !help.contains("--account") {
+            return Err(failed(&format!(
+                "Kitchen on {} can't start an agent on another account; update Kitchen there",
+                self.host
+            )));
+        }
+        // A fresh agent, never this one's conversation resumed under the other account.
+        replace(b, self.stop, &p, &k, m, source, me.clone())
     }
 
     fn log(&self, m: &Move, how: &str) -> Result<()> {
@@ -288,9 +491,11 @@ impl Mover for Remote<'_> {
         self.live().log_stay(stay)
     }
 
-    /// Every agent there: its conversation can't follow it to another account.
-    fn cant_switch(&self, _c: &Cook) -> Option<StayWhy> {
-        Some(StayWhy::CantSwitch(self.host.clone()))
+    fn cant_switch(&self, c: &Cook) -> Option<StayWhy> {
+        let stuck = self.stuck.borrow().contains(&c.project);
+        stuck
+            .then(|| StayWhy::CantSwitch(self.host.clone()))
+            .or_else(|| super::role_and_text(self.b.store(), c))
     }
 
     fn release(&self, c: &Cook) -> Result<()> {
@@ -321,7 +526,9 @@ mod tests {
              "rate_limits": {"seven_day": {"used_percentage": 100, "resets_at": resets}}},
             {"name": "eng2", "role": "eng", "state": "idle", "active": null, "account": "spare",
              "rate_limits": {"seven_day": {"used_percentage": 20, "resets_at": resets}}},
-        ]})
+        ], "tickets": [
+            {"id": "t1", "cook": "eng1", "status": "queued", "from": "sous", "text": "Fix the login page"},
+        ], "reports": []})
         .to_string()
     }
 
@@ -355,6 +562,12 @@ mod tests {
         remote_rig_with(signed_in, &status(super::super::now_secs() + 3600))
     }
 
+    /// The project's tasks: one `eng1` has open, one it finished and one that is `eng2`'s.
+    const TASKS: &str = r#"[
+        {"id":"r-1","title":"Login","status":"in_progress","issue_type":"task","assignee":"eng1"},
+        {"id":"r-2","title":"Done","status":"closed","issue_type":"task","assignee":"eng1"},
+        {"id":"r-3","title":"Other","status":"open","issue_type":"task","assignee":"eng2"}]"#;
+
     /// [`remote_rig`], its Kitchen answering `status`.
     fn remote_rig_with(signed_in: bool, status: &str) -> (Rig, crate::store::Project) {
         use std::os::unix::fs::PermissionsExt;
@@ -372,9 +585,13 @@ mod tests {
             "work": {"launcher": ["/nowhere/claude-work"]},
             "spare": {"launcher": [claude.to_str().unwrap()]}}});
         fs::write(d.join(".kitchen/kitchen.json"), config.to_string()).unwrap();
-        // Its Kitchen could switch an agent's account in place: Yoke still doesn't ask it to.
+        // Its Kitchen could switch an agent's account in place too: Yoke never asks it to.
         fs::write(d.join("kitchen-move"), "").unwrap();
-        let p = rig.project("box", "chef", "/work/chef");
+        fs::write(d.join("kitchen-accounts"), "").unwrap();
+        let folder = d.join("work");
+        fs::create_dir_all(folder.join(".beads")).unwrap();
+        fs::write(d.join("list.json"), TASKS).unwrap();
+        let p = rig.project("box", "chef", folder.to_str().unwrap());
         let mut st = crate::bridge::parse_status(status).unwrap();
         crate::owners::stamp(rig.bridge.store(), &p.id, &mut st, || Some(me())).unwrap();
         (rig, p)
@@ -389,55 +606,641 @@ mod tests {
             .collect()
     }
 
-    /// Whether any Kitchen call asked to move an agent.
-    fn asked_to_move(rig: &Rig) -> bool {
-        rig.calls()
-            .iter()
-            .any(|c| c.iter().any(|a| a == "move" || a == "--account"))
+    /// The kitchen answers as one whose `hire` and `clock-out` work: after a hire the roster has
+    /// `eng1-moved` ready on `spare`, and after `eng1` is clocked out its ticket is reported
+    /// interrupted. A `hire-help-fails` file makes `kitchen hire --help` fail, and an
+    /// `instructions-fail` one makes reading an agent's instructions fail.
+    fn ready_after_hire(rig: &Rig) {
+        ready_after_hire_of(rig, "eng");
     }
 
-    /// Switched in place, its conversation would resume on the other account and stop at Claude
-    /// Code's "This session belongs to another account", which Yoke never answers.
-    #[test]
-    fn a_remote_agent_paused_on_its_limit_keeps_its_account_and_the_log_says_why() {
-        // `spare` has room and is signed in: only the conversation keeps the agent where it is.
-        let (rig, p) = remote_rig(true);
-        rig.bridge.set_move_paused(true).unwrap();
-        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+    /// [`ready_after_hire`], `eng1` having the kitchen role `role`.
+    fn ready_after_hire_of(rig: &Rig, role: &str) {
+        let mut st: serde_json::Value =
+            serde_json::from_str(&status(super::super::now_secs() + 3600)).unwrap();
+        st["agents"].as_array_mut().unwrap().push(serde_json::json!(
+            {"name": "eng1-moved", "role": "eng", "state": "idle", "active": null, "account": "spare"}
+        ));
+        // `status --full` nests each agent, with how it was hired.
+        let full = |st: &serde_json::Value| {
+            let mut full = st.clone();
+            for a in full["agents"].as_array_mut().unwrap() {
+                let mut agent = a.clone();
+                if a["name"] == "eng1" {
+                    agent["role"] = role.into();
+                    agent["cwd"] = "/work/tree".into();
+                    agent["model"] = "opus".into();
+                    agent["effort"] = "high".into();
+                }
+                *a = serde_json::json!({ "agent": agent });
+            }
+            crate::quote::sh_quote(&full.to_string())
+        };
+        let hired = crate::quote::sh_quote(&st.to_string());
+        let hired_full = full(&st);
+        st["agents"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|a| a["name"] != "eng1");
+        st["tickets"][0]["status"] = "interrupted".into();
+        st["reports"] = serde_json::json!([
+            {"cook": "eng1", "ticket": "t1", "outcome": "interrupted", "text": "cook clocked out"}
+        ]);
+        let retired = crate::quote::sh_quote(&st.to_string());
+        let retired_full = full(&st);
+        let d = rig.dir.path().to_str().unwrap();
+        rig.kitchen_cases(&format!(
+            r#"  hire) case "$*" in
+      *--help*) [ -e {d}/hire-help-fails ] && exit 1; exit 99 ;;
+      *) : > {d}/hired ;;
+    esac ;;
+  instructions) [ -e {d}/instructions-fail ] && exit 1; exit 99 ;;
+  clock-out) : > {d}/retired ;;
+  status) case "$*" in *--full*) full=1 ;; *) full= ;; esac
+    if [ -n "$full" ]; then
+      if [ -e {d}/retired ]; then printf '%s\n' {retired_full}; else printf '%s\n' {hired_full}; fi
+    elif [ -e {d}/retired ]; then printf '%s\n' {retired}
+    elif [ -e {d}/hired ]; then printf '%s\n' {hired}
+    else exit 99; fi ;;"#
+        ));
+    }
+
+    /// The hires asked for, without the questions about what `hire` takes.
+    fn hires(rig: &Rig) -> Vec<Vec<String>> {
+        rig.calls()
+            .into_iter()
+            .filter(|c| c[0] == "hire" && !c.contains(&"--help".to_string()))
+            .collect()
+    }
+
+    fn after<'a>(call: &'a [String], flag: &str) -> &'a str {
+        &call[call.iter().position(|a| a == flag).unwrap() + 1]
+    }
+
+    fn stop(rig: &Rig) -> crate::stop::Stop {
+        crate::stop::Stop::load(&rig.dir.path().join("stop"))
+    }
+
+    fn next(rig: &Rig, how: &str) -> super::super::Outcome {
+        let stop = stop(rig);
         let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
-        // Its waits are its own, apart from this Mac's pass (whose watcher is "").
-        assert_eq!(Mover::watcher(&remote), "box");
-        let now = super::super::now_secs();
-        let pressed = super::super::move_next(&remote, now, "button").unwrap();
-        assert_eq!(pressed, super::super::Outcome::Nothing);
-        let out = super::super::move_next(&remote, now, "auto").unwrap();
-        assert_eq!(out, super::super::Outcome::Nothing);
-        assert!(!asked_to_move(&rig), "{:?}", rig.calls());
-        let lines = log_lines(&rig);
-        let stays: Vec<_> = lines.iter().filter(|l| l["cook"] == "eng1").collect();
-        assert_eq!(stays.len(), 1, "{lines:?}");
+        super::super::move_next(&remote, super::super::now_secs(), how).unwrap()
+    }
+
+    fn moved(out: super::super::Outcome) -> Move {
+        match out {
+            super::super::Outcome::Moved { moved } => moved,
+            other => panic!("not moved: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_remote_agent_paused_on_its_limit_is_replaced_on_an_account_with_room_there() {
+        let (rig, p) = remote_rig(true);
+        ready_after_hire(&rig);
+        let m = moved(next(&rig, "button"));
         assert_eq!(
+            (m.project.as_str(), m.cook.as_str(), m.from.as_str()),
+            (p.id.as_str(), "eng1", "work")
+        );
+        assert_eq!(
+            (m.to.as_str(), m.to_label.as_str(), m.renamed.as_deref()),
+            ("spare", "box: spare", Some("eng1-moved"))
+        );
+        let calls = rig.calls();
+        // Never its conversation resumed under the other account: a new agent starts there.
+        assert!(calls.iter().all(|c| c[0] != "move"), "{calls:?}");
+        let hires = hires(&rig);
+        assert_eq!(hires.len(), 1, "{hires:?}");
+        assert_eq!(after(&hires[0], "--account"), "spare");
+        assert_eq!(after(&hires[0], "--cwd"), "/work/tree");
+        assert_eq!(after(&hires[0], "--role"), "eng");
+        assert_eq!(after(&hires[0], "--model"), "opus");
+        assert_eq!(after(&hires[0], "--effort"), "high");
+        assert_eq!(hires[0].last().unwrap(), "eng1-moved");
+        // Only then is the old one retired, its open task given over, and its ticket sent on.
+        let at = |what: &str, found: &dyn Fn(&Vec<String>) -> bool| {
+            calls
+                .iter()
+                .position(found)
+                .unwrap_or_else(|| panic!("no {what}: {calls:?}"))
+        };
+        let hired = at("hire", &|c| *c == hires[0]);
+        let retired = at("clock-out", &|c| {
+            c[0] == "clock-out" && c.last().unwrap() == "eng1"
+        });
+        let given = at("task handover", &|c| c[0] == "update");
+        let ticket = at("ticket", &|c| c[0] == "ticket");
+        assert!(
+            hired < retired && retired < given && given < ticket,
+            "{calls:?}"
+        );
+        assert_eq!(
+            calls[given][..3],
+            ["update", "r-1", "--assignee=eng1-moved"]
+        );
+        let [.., to, brief] = &calls[ticket][..] else {
+            panic!("{calls:?}");
+        };
+        assert_eq!(to, "eng1-moved");
+        assert!(brief.contains("You take over from eng1"), "{brief}");
+        assert!(brief.contains("(bd id r-1)"), "{brief}");
+        assert!(brief.contains("Fix the login page"), "{brief}");
+        let line = log_lines(&rig).pop().unwrap();
+        assert_eq!(
+            (&line["how"], &line["cook"], &line["to"], &line["renamed"]),
             (
-                &stays[0]["how"],
-                &stays[0]["why"],
-                &stays[0]["project"],
-                &stays[0]["outcome"]
-            ),
-            (
-                &"refused".into(),
-                &"cant_switch".into(),
-                &p.id.as_str().into(),
-                &"eng1 stayed paused on box: work: an agent on box keeps its account, as its \
-                   conversation can't follow it to another one. It waits there for its limit to reset."
-                    .into()
+                &"button".into(),
+                &"eng1".into(),
+                &"spare".into(),
+                &"eng1-moved".into()
             )
+        );
+        // The new agent is recorded as the person's own, so a later limit can move it too.
+        let mut st = rig.bridge.status(&p).unwrap();
+        crate::owners::stamp_mine(rig.bridge.store(), &p.id, &mut st).unwrap();
+        let new = st.agents.iter().find(|a| a.name == "eng1-moved").unwrap();
+        assert_eq!(
+            new.owner.as_ref().unwrap().user_id.as_deref(),
+            Some("user_pat")
         );
     }
 
     #[test]
-    fn asked_to_move_an_agent_there_directly_it_refuses_before_any_kitchen_call() {
+    fn a_running_remote_agent_just_moved_stays_while_its_usage_settles() {
         let (rig, p) = remote_rig(true);
-        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let m = Move {
+            project: p.id.clone(),
+            cook: "eng0".into(),
+            from: "claude-default".into(),
+            from_label: "box: own login".into(),
+            to: "work".into(),
+            to_label: "box: work".into(),
+            active: None,
+            renamed: Some("eng1".into()),
+            at_percent: None,
+        };
+        let stop = stop(&rig);
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        assert!(remote.just_moved().unwrap().is_empty());
+        remote.log(&m, "auto").unwrap();
+        assert_eq!(
+            remote.just_moved().unwrap(),
+            [(p.id.clone(), "eng1".to_string())].into()
+        );
+    }
+
+    #[test]
+    fn move_back_of_an_agent_on_another_mac_replaces_it_there_on_the_account_it_left() {
+        let (rig, p) = remote_rig(true);
+        ready_after_hire(&rig);
+        moved(next(&rig, "button"));
+        // The signed-in person, as the app knows them.
+        crate::owners::tests::sign_in_again(rig.bridge.store(), &p.id, "eng1-moved", "other");
+        // Its roster once the agent has moved back: `eng1` is free again.
+        let d = rig.dir.path();
+        fs::remove_file(d.join("kitchen-hook")).unwrap();
+        let on = |names: [(&str, &str); 1]| {
+            let agents: Vec<_> = (names.iter())
+                .map(|(n, a)| {
+                    serde_json::json!({"name": n, "role": "eng", "state": "idle",
+                        "active": null, "account": a})
+                })
+                .collect();
+            serde_json::json!({"kitchen_id": "i1", "agents": agents, "tickets": [], "reports": []})
+        };
+        let before = on([("eng1-moved", "spare")]);
+        let mut both = before.clone();
+        both["agents"]
+            .as_array_mut()
+            .unwrap()
+            .push(on([("eng1", "work")])["agents"][0].clone());
+        let quote = |v: &serde_json::Value| crate::quote::sh_quote(&v.to_string());
+        let (before, both, dir) = (quote(&before), quote(&both), d.to_str().unwrap());
+        rig.kitchen_cases(&format!(
+            r#"  hire) case "$*" in *--help*) exit 99 ;; *) : > {dir}/back ;; esac ;;
+  status) if [ -e {dir}/back ]; then printf '%s\n' {both}; else printf '%s\n' {before}; fi ;;"#
+        ));
+        let out = super::super::undo_last(&rig.bridge, &stop(&rig), &p.id, "eng1").unwrap();
+        let back = moved(out);
+        assert_eq!(
+            (back.cook.as_str(), back.from.as_str(), back.to.as_str()),
+            ("eng1-moved", "spare", "work")
+        );
+        let hires = hires(&rig);
+        assert_eq!(hires.len(), 2, "{hires:?}");
+        assert_eq!(after(&hires[1], "--account"), "work");
+        assert!(rig.calls().iter().all(|c| c[0] != "move"));
+        assert_eq!(log_lines(&rig).pop().unwrap()["how"], "undo");
+    }
+
+    #[test]
+    fn a_remote_agent_whose_own_instructions_cant_be_read_isnt_replaced_without_them() {
+        let now = super::super::now_secs();
+        for role in ["_default", "eng"] {
+            let (rig, _) = remote_rig(true);
+            ready_after_hire_of(&rig, role);
+            fs::write(rig.dir.path().join("instructions-fail"), "").unwrap();
+            let stop = stop(&rig);
+            let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+            let e = super::super::move_next(&remote, now, "button").unwrap_err();
+            assert!(
+                e.to_string().contains("its own instructions"),
+                "{role}: {e}"
+            );
+            assert!(hires(&rig).is_empty(), "{role}");
+            assert!(rig.calls().iter().all(|c| c[0] != "clock-out"), "{role}");
+        }
+    }
+
+    #[test]
+    fn a_remote_agent_with_a_role_and_its_own_instructions_keeps_its_own() {
+        let (rig, _) = remote_rig(true);
+        ready_after_hire_of(&rig, "eng");
+        let own = r#"{"name":"eng1","role":"eng","instructions":"Only docs.\n"}"#;
+        fs::write(rig.dir.path().join("instructions.json"), own).unwrap();
+        moved(next(&rig, "button"));
+        let hire = &hires(&rig)[0];
+        assert!(hire.iter().any(|a| a == "--instructions"), "{hire:?}");
+        assert!(hire.iter().all(|a| a != "--role"), "{hire:?}");
+        let sent = fs::read_to_string(rig.dir.path().join("instructions.seen")).unwrap();
+        assert_eq!(sent, "Only docs.\n");
+    }
+
+    #[test]
+    fn a_reviewer_or_researcher_with_its_own_instructions_stays_and_the_next_agent_moves() {
+        let own = r#"{"name":"eng1","instructions":"Only docs.\n"}"#;
+        for role in ["reviewer", "researcher"] {
+            // `eng1` has the role; `eng3`, paused behind it on the same account, is an `eng`.
+            let resets = super::super::now_secs() + 3600;
+            let mut st: serde_json::Value = serde_json::from_str(&status(resets)).unwrap();
+            let agents = st["agents"].as_array_mut().unwrap();
+            let mut eng3 = agents[1].clone();
+            eng3["name"] = "eng3".into();
+            eng3["active"] = serde_json::Value::Null;
+            agents.push(eng3);
+            agents[1]["role"] = role.into();
+            let (rig, _) = remote_rig_with(true, &st.to_string());
+            let d = rig.dir.path();
+            fs::write(d.join("instructions.json"), own).unwrap();
+            let answers = |st: &serde_json::Value| {
+                let mut full = st.clone();
+                for a in full["agents"].as_array_mut().unwrap() {
+                    *a = serde_json::json!({ "agent": a.clone() });
+                }
+                let quote = |v: &serde_json::Value| crate::quote::sh_quote(&v.to_string());
+                format!(
+                    "case \"$*\" in *--full*) printf '%s\\n' {};; *) printf '%s\\n' {};; esac",
+                    quote(&full),
+                    quote(st)
+                )
+            };
+            let before = answers(&st);
+            let agents = st["agents"].as_array_mut().unwrap();
+            agents.push(
+                serde_json::json!({"name": "eng3-moved", "role": "eng", "state": "idle",
+                "active": null, "account": "spare"}),
+            );
+            let both = answers(&st);
+            let dir = d.to_str().unwrap();
+            rig.kitchen_cases(&format!(
+                r#"  hire) case "$*" in *--help*) exit 99 ;; *) : > {dir}/hired ;; esac ;;
+  status) if [ -e {dir}/hired ]; then {both}; else {before}; fi ;;"#
+            ));
+            assert_eq!(moved(next(&rig, "button")).cook, "eng3", "{role}");
+            let hires = hires(&rig);
+            assert_eq!(hires.len(), 1, "{hires:?}");
+            assert_eq!(hires[0].last().unwrap(), "eng3-moved");
+            let lines = log_lines(&rig);
+            let stays: Vec<_> = lines.iter().filter(|l| l["cook"] == "eng1").collect();
+            assert_eq!(stays.len(), 1, "{lines:?}");
+            assert_eq!(
+                (&stays[0]["how"], &stays[0]["why"]),
+                (&"refused".into(), &"role_and_text".into())
+            );
+            assert_eq!(
+                stays[0]["outcome"],
+                format!("eng1 stayed paused on box: work: it is a {role} with its own instructions, and a new agent can't be given both. It waits for its limit to reset.")
+            );
+        }
+    }
+
+    #[test]
+    fn move_back_of_a_reviewer_with_its_own_instructions_says_why_it_stays_and_logs_no_stay() {
+        let (rig, p) = remote_rig(true);
+        ready_after_hire_of(&rig, "reviewer");
+        let own = r#"{"name":"eng1","instructions":"Only docs.\n"}"#;
+        fs::write(rig.dir.path().join("instructions.json"), own).unwrap();
+        let m = Move {
+            project: p.id.clone(),
+            cook: "eng0".into(),
+            from: "spare".into(),
+            from_label: "box: spare".into(),
+            to: "work".into(),
+            to_label: "box: work".into(),
+            active: None,
+            renamed: Some("eng1".into()),
+            at_percent: None,
+        };
+        let stop = stop(&rig);
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        let e = super::super::move_back(&remote, &m).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "command failed: Yoke couldn't move the agent: it is a reviewer with its own instructions, and a new agent can't be given both."
+        );
+        assert!(hires(&rig).is_empty());
+        assert!(log_lines(&rig).is_empty(), "{:?}", log_lines(&rig));
+    }
+
+    #[test]
+    fn a_reviewer_on_its_roles_instructions_moves_and_keeps_the_role() {
+        let (rig, _) = remote_rig(true);
+        ready_after_hire_of(&rig, "reviewer");
+        moved(next(&rig, "button"));
+        assert_eq!(after(&hires(&rig)[0], "--role"), "reviewer");
+    }
+
+    /// Presses Stop while that Mac is still answering the call `arm` handles, and returns the
+    /// hires it was sent and what [`hire_there`] said.
+    fn stopped_during(arm: &str, role: Option<&str>) -> (Vec<Vec<String>>, String) {
+        let (rig, p) = remote_rig(true);
+        let d = rig.dir.path();
+        let wait = format!(
+            ": > {0}/asked; while [ ! -e {0}/go ]; do sleep 0.02; done",
+            d.to_str().unwrap()
+        );
+        rig.kitchen_cases(&arm.replace("WAIT", &wait));
+        let stop = std::sync::Arc::new(stop(&rig));
+        let profile = Profile {
+            role: role.map(str::to_string),
+            ..Profile::default()
+        };
+        let said = std::thread::scope(|s| {
+            let hiring = s.spawn(|| {
+                hire_there(
+                    &rig.bridge,
+                    &p,
+                    "eng1-moved",
+                    &p.folder,
+                    "spare",
+                    &profile,
+                    &stop,
+                )
+            });
+            let until = Instant::now() + Duration::from_secs(10);
+            while !d.join("asked").exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            stop.stop("test");
+            fs::write(d.join("go"), "").unwrap();
+            hiring.join().unwrap()
+        });
+        (hires(&rig), said.unwrap_err().to_string())
+    }
+
+    #[test]
+    fn a_stop_pressed_while_that_mac_answers_sends_it_no_hire() {
+        for role in [Some("eng"), None] {
+            let (hires, said) = stopped_during("  status) WAIT; exit 99 ;;", role);
+            assert!(hires.is_empty(), "{hires:?}");
+            assert!(said.contains("Stop is on"), "{said}");
+        }
+        // An older Kitchen refuses the first command and would be sent a second.
+        let refuses =
+            "  hire) WAIT; echo \"unexpected argument '--instructions' found\" >&2; exit 2 ;;";
+        let (hires, said) = stopped_during(refuses, None);
+        assert_eq!(hires.len(), 1, "{hires:?}");
+        assert!(said.contains("Stop is on"), "{said}");
+    }
+
+    #[test]
+    fn a_replacement_there_never_takes_a_name_someone_in_the_project_has() {
+        let (rig, p) = remote_rig(true);
+        crate::agents::set_alias(rig.bridge.store(), &p.id, "eng2", "eng1-moved").unwrap();
+        let said = hire_there(
+            &rig.bridge,
+            &p,
+            "eng1-moved",
+            &p.folder,
+            "spare",
+            &Profile::default(),
+            &stop(&rig),
+        );
+        assert!(said.unwrap().unwrap().contains("already used"));
+        assert!(hires(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_kitchen_that_doesnt_answer_isnt_said_to_have_lost_the_agent_or_to_need_an_update() {
+        let (rig, p) = remote_rig(true);
+        ready_after_hire(&rig);
+        let last = moved(next(&rig, "button"));
+        crate::owners::tests::sign_in_again(rig.bridge.store(), &p.id, "eng1-moved", "other");
+        rig.kitchen_cases("  status) exit 1 ;;");
+        let stop = stop(&rig);
+        let e = super::super::undo_last(&rig.bridge, &stop, &p.id, "eng1").unwrap_err();
+        assert!(
+            e.to_string().contains("couldn't check the swarm on box"),
+            "{e}"
+        );
+        // Nor when it stops answering between the read and the move.
+        fs::remove_file(rig.dir.path().join("retired")).unwrap();
+        fs::remove_file(rig.dir.path().join("hired")).unwrap();
+        ready_after_hire(&rig);
+        fs::write(rig.dir.path().join("hire-help-fails"), "").unwrap();
+        crate::owners::hired(rig.bridge.store(), &p.id, "eng1", Some(me())).unwrap();
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        let Err(e) = remote.apply(&last, "button") else {
+            panic!("moved without an answer");
+        };
+        assert!(
+            e.to_string().contains("couldn't check the swarm on box"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn move_back_on_a_mac_that_cant_be_reached_says_it_couldnt_check() {
+        let (rig, _) = remote_rig(true);
+        let p = rig.project("down", "chef", "/work/away");
+        let m = Move {
+            project: p.id.clone(),
+            cook: "eng1".into(),
+            from: "work".into(),
+            from_label: "down: work".into(),
+            to: "spare".into(),
+            to_label: "down: spare".into(),
+            active: None,
+            renamed: Some("eng1-moved".into()),
+            at_percent: None,
+        };
+        super::super::log_move(rig.bridge.store(), &m, "auto", NOW).unwrap();
+        let e = super::super::undo_last(&rig.bridge, &stop(&rig), &p.id, "eng1").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "command failed: Yoke couldn't move the agent: it couldn't check the swarm on down."
+        );
+    }
+
+    #[test]
+    fn a_stop_pressed_while_another_move_runs_asks_that_mac_nothing() {
+        let (rig, p) = remote_rig(true);
+        let stop = std::sync::Arc::new(stop(&rig));
+        let m = Move {
+            project: p.id.clone(),
+            cook: "eng1".into(),
+            from: "work".into(),
+            from_label: "box: work".into(),
+            to: "spare".into(),
+            to_label: "box: spare".into(),
+            active: None,
+            renamed: None,
+            at_percent: None,
+        };
+        let other_move = MOVE.lock().unwrap_or_else(|e| e.into_inner());
+        let said = std::thread::scope(|s| {
+            let waiting = s.spawn(|| {
+                let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+                remote.apply(&m, "button").err().map(|e| e.to_string())
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            stop.stop("test");
+            drop(other_move);
+            waiting.join().unwrap()
+        });
+        assert!(said.unwrap().contains("Stop is on"));
+        assert!(rig.calls().is_empty(), "{:?}", rig.calls());
+    }
+
+    #[test]
+    fn names_and_text_with_quotes_and_commands_in_them_reach_that_kitchen_unchanged() {
+        let (rig, p) = remote_rig(true);
+        ready_after_hire(&rig);
+        let d = rig.dir.path().to_str().unwrap();
+        let folder = format!("/work/it's $(touch {d}/ran1) `touch {d}/ran2`; \"x\"");
+        let model = format!("o'p$(touch {d}/ran3)");
+        let text = format!("Be 'good' $(touch {d}/ran4)\n`x`");
+        for role in [Some("e'n g;true"), None] {
+            let profile = Profile {
+                role: role.map(str::to_string),
+                model: Some(model.clone()),
+                effort: Some("hi'gh $X".into()),
+                instructions: Some(text.clone()),
+            };
+            let to = "sp'are; echo $HOME";
+            let said = hire_there(&rig.bridge, &p, "eng9", &folder, to, &profile, &stop(&rig));
+            assert!(said.unwrap().is_none());
+            let hire = hires(&rig).pop().unwrap();
+            assert_eq!(after(&hire, "--cwd"), folder);
+            assert_eq!(after(&hire, "--model"), model);
+            assert_eq!(after(&hire, "--effort"), "hi'gh $X");
+            assert_eq!(after(&hire, "--account"), to);
+            if let Some(role) = role {
+                assert_eq!(after(&hire, "--role"), role);
+            }
+        }
+        assert_eq!(hires(&rig).len(), 2);
+        let sent = fs::read_to_string(rig.dir.path().join("instructions.seen")).unwrap();
+        assert_eq!(sent, text);
+        for ran in ["ran1", "ran2", "ran3", "ran4"] {
+            assert!(!rig.dir.path().join(ran).exists(), "{ran}");
+        }
+    }
+
+    /// Changes `from` to `to` in what [`ready_after_hire`] made the kitchen answer.
+    fn answer_instead(rig: &Rig, from: &str, to: &str) {
+        let hook = rig.dir.path().join("kitchen-hook");
+        let text = fs::read_to_string(&hook).unwrap();
+        assert!(text.contains(from), "{from}");
+        fs::write(&hook, text.replace(from, to)).unwrap();
+    }
+
+    fn handed_nothing_over(rig: &Rig) -> bool {
+        (rig.calls().iter()).all(|c| c[0] != "clock-out" && c[0] != "ticket")
+    }
+
+    #[test]
+    fn a_hire_whose_answer_was_lost_starts_no_second_agent_and_retires_none() {
+        let (rig, _) = remote_rig(true);
+        ready_after_hire(&rig);
+        let hired = format!(": > {}/hired", rig.dir.path().to_str().unwrap());
+        answer_instead(&rig, &format!("{hired} ;;"), &format!("{hired}; exit 1 ;;"));
+        let stop = stop(&rig);
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        for _ in 0..2 {
+            super::super::move_next(&remote, super::super::now_secs(), "button").unwrap_err();
+        }
+        assert_eq!(hires(&rig).len(), 1);
+        assert!(handed_nothing_over(&rig));
+    }
+
+    #[test]
+    fn a_stop_pressed_while_the_new_agent_checks_in_leaves_the_old_one_its_work() {
+        let (rig, _) = remote_rig(true);
+        ready_after_hire(&rig);
+        // The new agent is ready, but its kitchen says so only once Stop is on.
+        let d = rig.dir.path().to_str().unwrap();
+        let hired_answer = format!("elif [ -e {d}/hired ]; then");
+        let wait = format!("{hired_answer} while [ ! -e {d}/go ]; do sleep 0.02; done;");
+        answer_instead(&rig, &hired_answer, &wait);
+        let stop = std::sync::Arc::new(stop(&rig));
+        let hired = rig.dir.path().join("hired");
+        std::thread::scope(|s| {
+            let run = s.spawn(|| {
+                let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+                super::super::move_next(&remote, super::super::now_secs(), "button").is_err()
+            });
+            let until = Instant::now() + Duration::from_secs(10);
+            while !hired.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop.stop("test");
+            fs::write(rig.dir.path().join("go"), "").unwrap();
+            assert!(run.join().unwrap());
+        });
+        assert_eq!(hires(&rig).len(), 1);
+        assert!(handed_nothing_over(&rig));
+    }
+
+    /// `remote_rig` on a Mac whose runtime can't start an agent on another account.
+    fn stuck_rig() -> (Rig, crate::store::Project) {
+        let (rig, p) = remote_rig(true);
+        ready_after_hire(&rig);
+        fs::remove_file(rig.dir.path().join("kitchen-accounts")).unwrap();
+        (rig, p)
+    }
+
+    #[test]
+    fn a_remote_kitchen_that_cant_start_agents_on_accounts_leaves_its_agent_paused_and_says_why() {
+        let (rig, _) = stuck_rig();
+        rig.bridge.set_move_paused(true).unwrap();
+        assert_eq!(next(&rig, "auto"), super::super::Outcome::Nothing);
+        assert!(hires(&rig).is_empty());
+        let lines = log_lines(&rig);
+        let stays: Vec<_> = lines.iter().filter(|l| l["cook"] == "eng1").collect();
+        assert_eq!(stays.len(), 1, "{lines:?}");
+        assert_eq!(
+            (&stays[0]["how"], &stays[0]["why"], &stays[0]["outcome"]),
+            (
+                &"refused".into(),
+                &"cant_switch".into(),
+                &"eng1 stayed paused on box: work: the swarm runtime on box can't start an agent on \
+                   another account yet. Updating it there lets Yoke move it. It waits there for its limit to reset."
+                    .into()
+            )
+        );
+        // The button doesn't move it either, and no stay holds it: once that Mac can, it moves.
+        assert_eq!(next(&rig, "button"), super::super::Outcome::Nothing);
+        fs::write(rig.dir.path().join("kitchen-accounts"), "").unwrap();
+        clear_can_switch();
+        moved(next(&rig, "auto"));
+    }
+
+    #[test]
+    fn asked_to_move_an_agent_directly_a_runtime_that_cant_is_left_alone() {
+        let (rig, p) = stuck_rig();
+        let stop = stop(&rig);
         let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
         let m = Move {
             project: p.id.clone(),
@@ -450,106 +1253,121 @@ mod tests {
             renamed: None,
             at_percent: None,
         };
-        let before = rig.calls().len();
         let Err(e) = remote.apply(&m, "button") else {
-            panic!("an agent on another Mac was moved");
+            panic!("moved on a runtime that can't");
         };
-        assert_eq!(
-            e.to_string(),
-            "command failed: Yoke couldn't move the agent: an agent on box keeps its account until its limit resets."
-        );
-        assert_eq!(rig.calls().len(), before, "{:?}", rig.calls());
+        assert!(e.to_string().contains("Kitchen on box can't start"), "{e}");
+        assert!(hires(&rig).is_empty());
     }
 
     #[test]
-    fn an_agent_left_paused_for_another_reason_isnt_said_to_keep_its_account_for_its_conversation()
-    {
-        let (rig, p) = remote_rig(true);
-        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
-        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
-        let now = super::super::now_secs();
+    fn a_kitchen_that_doesnt_answer_what_it_can_do_moves_nothing_and_says_nothing() {
+        let (rig, _) = stuck_rig();
+        rig.bridge.set_move_paused(true).unwrap();
+        fs::write(rig.dir.path().join("kitchen-accounts"), "").unwrap();
+        fs::write(rig.dir.path().join("hire-help-fails"), "").unwrap();
+        assert_eq!(next(&rig, "auto"), super::super::Outcome::Nothing);
+        let lines = log_lines(&rig);
+        assert!(lines.iter().all(|l| l["cook"] != "eng1"), "{lines:?}");
+        // Its answer isn't kept: once it answers, the agent moves.
+        fs::remove_file(rig.dir.path().join("hire-help-fails")).unwrap();
+        moved(next(&rig, "auto"));
+    }
+
+    #[test]
+    fn an_agent_left_paused_for_another_reason_isnt_said_to_wait_for_its_runtime() {
+        let (rig, p) = stuck_rig();
         // The watcher doesn't move paused agents (Settings), then the person keeps it paused.
-        super::super::move_next(&remote, now, "auto").unwrap();
+        next(&rig, "auto");
         rig.bridge.set_move_paused(true).unwrap();
         super::super::set_kept(rig.bridge.store(), &p.id, "eng1", true).unwrap();
-        super::super::move_next(&remote, now, "auto").unwrap();
+        next(&rig, "auto");
         let lines = log_lines(&rig);
         assert!(lines.iter().all(|l| l["why"] != "cant_switch"), "{lines:?}");
     }
 
-    /// Accounts there have room, and the planner would move the agent as the person's own: only
-    /// that it runs on another Mac keeps it on its account.
     #[test]
-    fn a_running_agent_on_a_full_account_stays_there_after_its_owner_signs_in_under_a_new_id() {
-        let now = super::super::now_secs();
-        let running = status(now + 3600)
+    fn a_remote_account_whose_sign_in_expired_takes_no_agent() {
+        let (rig, _) = remote_rig(false);
+        assert_eq!(next(&rig, "button"), super::super::Outcome::Nothing);
+        assert!(hires(&rig).is_empty());
+    }
+
+    #[test]
+    fn stop_keeps_a_remote_agent_where_it_is() {
+        let (rig, p) = remote_rig(true);
+        ready_after_hire(&rig);
+        let stop = std::sync::Arc::new(stop(&rig));
+        stop.stop("test");
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        let out = super::super::move_next(&remote, super::super::now_secs(), "button").unwrap();
+        assert_eq!(out, super::super::Outcome::Stopped);
+        assert!(rig.calls().is_empty(), "{:?} {}", rig.calls(), p.id);
+    }
+
+    /// [`status`], `eng1` still working on its full account.
+    fn running_status(resets: i64) -> String {
+        let running = status(resets)
             .replace(r#""state":"paused""#, r#""state":"busy""#)
             .replace(
                 r#""paused":"rate_limit: weekly limit reached""#,
                 r#""paused":null"#,
             );
         assert!(!running.contains("rate_limit:"));
-        let (rig, p) = remote_rig_with(true, &running);
-        let q = rig.project("box", "chef2", "/work/chef2");
-        let projects = [p.id.as_str(), q.id.as_str()];
-        let store = rig.bridge.store();
-        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
-        let sign_in = |before: &str, other: &str| {
-            let [_, me] = projects
-                .map(|project| crate::owners::tests::sign_in_again(store, project, before, other));
-            Remote::new(&rig.bridge, &stop, "box", Some(me))
-        };
-        // What the planner would move in each project, were the agents on this Mac.
-        let planned = |remote: &Remote| {
-            let (cooks, accts, me) = remote.read().unwrap();
-            projects.map(|project| {
-                let own: Vec<_> = (cooks.iter().filter(|c| c.project == project))
-                    .cloned()
-                    .collect();
-                super::super::pick_at(&own, &accts, me.as_ref(), now, Some(90.0))
-                    .map(|m| (m.cook, m.at_percent))
-            })
-        };
-        let eng1 = || Some(("eng1".to_string(), Some(100)));
-        let stays = |remote: &Remote| {
-            assert_eq!(remote.switch_at(), Some(90.0));
-            for how in ["auto", "button"] {
-                let out = super::super::move_next(remote, now, how).unwrap();
-                assert_eq!(out, super::super::Outcome::Nothing, "{how}");
-            }
-            assert!(!asked_to_move(&rig), "{:?}", rig.calls());
-        };
-
-        let remote = sign_in("eng1", "eng2");
-        assert_eq!(planned(&remote), [eng1(), eng1()]);
-        stays(&remote);
-        // Under an account that only goes by the person's address it isn't theirs, until they say so.
-        let remote = sign_in("eng2", "eng1");
-        for (yours, want) in [
-            (None, [None, None]),
-            (Some(false), [None, None]),
-            (None, [None, None]),
-            (Some(true), [eng1(), eng1()]),
-        ] {
-            crate::owners::claim(store, "user_now", "user_other", yours).unwrap();
-            assert_eq!(planned(&remote), want, "{yours:?}");
-            stays(&remote);
-        }
+        running
     }
 
     #[test]
-    fn a_paused_agent_recorded_under_an_earlier_id_is_said_to_keep_its_account_as_yours() {
-        let (rig, p) = remote_rig(true);
-        rig.bridge.set_move_paused(true).unwrap();
+    fn a_running_agent_whose_swarm_cant_start_one_elsewhere_stays_and_the_log_says_why() {
+        let now = super::super::now_secs();
+        let (rig, _) = remote_rig_with(true, &running_status(now + 3600));
+        fs::remove_file(rig.dir.path().join("kitchen-accounts")).unwrap();
+        assert_eq!(next(&rig, "auto"), super::super::Outcome::Nothing);
+        assert!(hires(&rig).is_empty());
+        let lines = log_lines(&rig);
+        let whys: Vec<_> = (lines.iter())
+            .map(|l| (&l["cook"], &l["why"], &l["at_percent"]))
+            .collect();
+        assert_eq!(whys, [(&"eng1".into(), &"cant_switch".into(), &100.into())]);
+        let said = lines[0]["outcome"].as_str().unwrap();
+        assert!(
+            said.ends_with("Updating it there lets Yoke move it."),
+            "{said}"
+        );
+    }
+
+    /// A running agent on a full account moves as the person's own, and not while its account only
+    /// goes by the person's address, until they say it is theirs.
+    #[test]
+    fn a_running_agent_on_a_full_account_moves_there_only_as_its_owners() {
+        let now = super::super::now_secs();
+        let running = running_status(now + 3600);
+        let (rig, p) = remote_rig_with(true, &running);
+        ready_after_hire(&rig);
         let store = rig.bridge.store();
-        let me = crate::owners::tests::sign_in_again(store, &p.id, "eng1", "eng2");
-        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let stop = stop(&rig);
+        let who = crate::owners::tests::sign_in_again(store, &p.id, "eng2", "eng1");
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(who));
+        for yours in [None, Some(false), None] {
+            crate::owners::claim(store, "user_now", "user_other", yours).unwrap();
+            let out = super::super::move_next(&remote, now, "auto").unwrap();
+            assert_eq!(out, super::super::Outcome::Nothing, "{yours:?}");
+            assert!(hires(&rig).is_empty(), "{yours:?}");
+        }
+        crate::owners::claim(store, "user_now", "user_other", Some(true)).unwrap();
+        let m = moved(super::super::move_next(&remote, now, "auto").unwrap());
+        assert_eq!((m.cook.as_str(), m.at_percent), ("eng1", Some(100)));
+    }
+
+    #[test]
+    fn a_paused_agent_recorded_under_an_earlier_id_moves_as_yours() {
+        let (rig, p) = remote_rig(true);
+        ready_after_hire(&rig);
+        rig.bridge.set_move_paused(true).unwrap();
+        let me = crate::owners::tests::sign_in_again(rig.bridge.store(), &p.id, "eng1", "eng2");
+        let stop = stop(&rig);
         let remote = Remote::new(&rig.bridge, &stop, "box", Some(me));
         let out = super::super::move_next(&remote, super::super::now_secs(), "auto").unwrap();
-        assert_eq!(out, super::super::Outcome::Nothing);
-        assert!(!asked_to_move(&rig), "{:?}", rig.calls());
-        let lines = log_lines(&rig);
-        let whys: Vec<_> = lines.iter().map(|l| (&l["cook"], &l["why"])).collect();
-        assert_eq!(whys, [(&"eng1".into(), &"cant_switch".into())]);
+        assert_eq!(moved(out).cook, "eng1");
     }
 }

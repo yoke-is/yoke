@@ -439,9 +439,10 @@ pub enum StayWhy {
     NoRoom(Vec<String>),
     /// Its limit resets in this many seconds ([`RESETS_SOON`]).
     ResetsSoon(i64),
-    /// It runs on this other Mac, where it keeps its account: moved there in place, its
-    /// conversation would stop at a prompt Yoke never answers.
+    /// The swarm runtime on this other Mac can't start an agent on another account.
     CantSwitch(String),
+    /// It has this role, which Yoke picks agents by, and instructions of its own ([`replace`]).
+    RoleAndText(String),
 }
 
 impl StayWhy {
@@ -456,6 +457,7 @@ impl StayWhy {
             StayWhy::NoRoom(_) => "no_room",
             StayWhy::ResetsSoon(_) => "resets_soon",
             StayWhy::CantSwitch(_) => "cant_switch",
+            StayWhy::RoleAndText(_) => "role_and_text",
         }
     }
 
@@ -500,11 +502,19 @@ impl StayWhy {
             }
             StayWhy::NoRoom(each) => format!("no other account can take it: {}", each.join("; ")),
             StayWhy::CantSwitch(host) => format!(
-                "an agent on {host} keeps its account, as its conversation can't follow it to another one{}",
+                "the swarm runtime on {host} can't start an agent on another account yet. Updating it there lets Yoke move it{}",
                 if running {
                     ""
                 } else {
                     ". It waits there for its limit to reset"
+                }
+            ),
+            StayWhy::RoleAndText(role) => format!(
+                "it is a {role} with its own instructions, and a new agent can't be given both{}",
+                if running {
+                    ""
+                } else {
+                    ". It waits for its limit to reset"
                 }
             ),
             StayWhy::ResetsSoon(secs) => {
@@ -680,8 +690,8 @@ pub trait Mover {
     fn log_stay(&self, _stay: &Stay) -> Result<()> {
         Ok(())
     }
-    /// Why `c` can't move however much room another account has: its conversation can't follow
-    /// it to another account where it runs. Such an agent stays where it is, and its account still counts as full.
+    /// Why `c` can't move however much room another account has: its swarm runtime can't start an
+    /// agent on one, or not one like it ([`StayWhy::RoleAndText`]). Such an agent stays where it is, and its account still counts as full.
     fn cant_switch(&self, _c: &Cook) -> Option<StayWhy> {
         None
     }
@@ -696,6 +706,8 @@ pub enum Applied {
     LeadPending,
     /// A busy agent waits for its turn to end; the next check tries again.
     Waits,
+    /// It can't move, which only the move itself found out. [`Mover::cant_switch`] says so next.
+    Stays(StayWhy),
 }
 
 /// What [`move_next`] came to.
@@ -887,7 +899,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         }
     }
     match mv {
-        Some(mv) => attempt(m, mv, how),
+        Some(mv) => attempt(m, mv, how, now),
         None => Ok(Outcome::Nothing),
     }
 }
@@ -993,7 +1005,7 @@ fn set_full_until(store: &Store, host: &str, until: &BTreeMap<String, i64>) -> R
 
 /// Apply `mv`; a failure is logged, so the watcher leaves that agent alone for a while
 /// ([`held_agents`]).
-fn attempt(m: &dyn Mover, mut mv: Move, how: &str) -> Result<Outcome> {
+fn attempt(m: &dyn Mover, mut mv: Move, how: &str, now: i64) -> Result<Outcome> {
     match m.apply(&mv, how) {
         Ok(Applied::Moved(renamed)) => {
             mv.renamed = renamed;
@@ -1002,6 +1014,23 @@ fn attempt(m: &dyn Mover, mut mv: Move, how: &str) -> Result<Outcome> {
         }
         Ok(Applied::LeadPending) => Ok(Outcome::LeadPending),
         Ok(Applied::Waits) => Ok(Outcome::Nothing),
+        // The person hears why at once; the agent may not be at a limit at all.
+        Ok(Applied::Stays(why)) if how == "undo" => Err(failed(&why.words(None, None, true))),
+        Ok(Applied::Stays(why)) => {
+            let stay = Stay {
+                project: mv.project,
+                cook: mv.cook,
+                from: mv.from,
+                from_label: mv.from_label,
+                why,
+                at_percent: mv.at_percent,
+            };
+            if let Err(e) = m.log_stay(&stay) {
+                eprintln!("yoke: couldn't log why {} stays: {e}", stay.cook);
+            }
+            // The next agent has its turn: this one is left out from here on.
+            move_next(m, now, how)
+        }
         Err(e) => {
             if let Err(le) = m.log_failure(&mv, &e) {
                 eprintln!("yoke: couldn't log a failed move of {}: {le}", mv.cook);
@@ -1523,7 +1552,42 @@ pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
     if m.stopped() {
         return Ok(Outcome::Stopped);
     }
-    attempt(m, back, "undo")
+    attempt(m, back, "undo", now_secs())
+}
+
+/// [`move_back`] of the log's latest move, if it is still `cook`'s in `project`, through the mover
+/// of the Mac that project's swarm runs on.
+pub fn undo_last(
+    b: &KitchenBridge,
+    stop: &crate::stop::Stop,
+    project: &str,
+    cook: &str,
+) -> Result<Outcome> {
+    let last = last_move(b.store())?
+        .filter(|l| l.moved.project == project && l.moved.cook == cook)
+        .ok_or_else(|| failed("that move isn't the latest one any more"))?;
+    let p = b.store().get_project(project)?;
+    if p.is_local() {
+        let live = Live {
+            b,
+            stop,
+            threads: None,
+        };
+        return move_back(&live, &last.moved);
+    }
+    let there = Remote::new(b, stop, &p.kitchen.host, crate::owners::current(b));
+    let out = move_back(&there, &last.moved);
+    // An agent it couldn't read about isn't one that left its account.
+    match there.unread(project) {
+        Some(why) if out.is_err() => Err(unchecked(&p.kitchen.host, &why)),
+        _ => out,
+    }
+}
+
+/// The error for a swarm on another Mac that couldn't be read; why goes to the app's log.
+fn unchecked(host: &str, why: &str) -> BridgeError {
+    eprintln!("yoke: couldn't check the swarm on {host} to move an agent: {why}");
+    failed(&format!("it couldn't check the swarm on {host}"))
 }
 
 /// Where a move that didn't happen leaves its agent.
@@ -2507,36 +2571,7 @@ impl Mover for Live<'_> {
         // one login: `pick_at` never picks the source's other name ([`twin`]).
         // A busy agent finishes its turn first, unless that turn could run its account out:
         // replaced mid-turn, its half-done work (tickets sent, a push) could be done twice.
-        let busy = source.state == "busy" || source.active.is_some();
-        if busy && source.paused.is_none() && m.at_percent.is_some_and(|p| p < REPLACE_BUSY_AT) {
-            return Ok(Applied::Waits);
-        }
-        let full = b.kitchen_call(&k.host, &k.name, &["status", "--full"])?;
-        let before = interrupted_tickets(&full, &m.cook, &[])?;
-        let pending = pending_tickets(&full, &m.cook, &handed_over(store, &m.project)?)?;
-        let (folder, mut profile) = rehire_profile(&full, &m.cook, &p.folder);
-        // An agent on Yoke's own instructions keeps its text; one on a kitchen role has the role's.
-        if profile.role.is_none() {
-            profile.instructions = crate::instructions::get(b, &p, &m.cook)
-                .ok()
-                .filter(|i| i.own)
-                .map(|i| i.text);
-        }
-        let hands = LiveHands {
-            b,
-            cook: &m.cook,
-            project: &p,
-            kitchen: &k,
-            folder,
-            profile,
-            to: &m.to,
-            owner: Some(owner),
-            stop: self.stop,
-        };
-        rehire(&hands, m, &before, &pending).map(|name| match name {
-            Some(name) => Applied::Moved(Some(name)),
-            None => Applied::Waits,
-        })
+        replace(b, self.stop, &p, &k, m, source, owner)
     }
 
     fn log(&self, m: &Move, how: &str) -> Result<()> {
@@ -2609,6 +2644,93 @@ impl Mover for Live<'_> {
             .remove(&(m.project.clone(), m.cook.clone()));
         log_failed(self.b.store(), m, error, tried.as_deref(), now_secs())
     }
+}
+
+/// An agent, by Yoke data folder, project and name.
+type AgentKey = (std::path::PathBuf, String, String);
+
+/// The agents a move found with both a role Yoke picks agents by and instructions of their own:
+/// that role, and when. Asking about every agent on every pass would cost a call each.
+static ROLE_AND_TEXT: std::sync::Mutex<BTreeMap<AgentKey, (String, std::time::Instant)>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// How long that stands: both can be changed.
+const ROLE_AND_TEXT_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn agent_key(store: &Store, project: &str, cook: &str) -> AgentKey {
+    (store.dir().to_path_buf(), project.into(), cook.into())
+}
+
+fn role_and_text(store: &Store, c: &Cook) -> Option<StayWhy> {
+    let found = ROLE_AND_TEXT.lock().unwrap_or_else(|e| e.into_inner());
+    found
+        .get(&agent_key(store, &c.project, &c.name))
+        .filter(|(_, at)| at.elapsed() < ROLE_AND_TEXT_FOR)
+        .map(|(role, _)| StayWhy::RoleAndText(role.clone()))
+}
+
+/// Replace `source`, the agent `m` moves, with a new agent on `m.to` in the same folder and with
+/// the same role, model and instructions, then hand it the old one's work ([`rehire`]). A busy
+/// agent below [`REPLACE_BUSY_AT`] finishes its turn first. On another Mac's swarm,
+/// `m.to` is an account that swarm names itself.
+fn replace(
+    b: &KitchenBridge,
+    stop: &crate::stop::Stop,
+    p: &crate::store::Project,
+    k: &crate::store::KitchenRef,
+    m: &Move,
+    source: &crate::bridge::AgentState,
+    owner: Who,
+) -> Result<Applied> {
+    let busy = source.state == "busy" || source.active.is_some();
+    if busy && source.paused.is_none() && m.at_percent.is_some_and(|p| p < REPLACE_BUSY_AT) {
+        return Ok(Applied::Waits);
+    }
+    let full = b.kitchen_call(&k.host, &k.name, &["status", "--full"])?;
+    let before = interrupted_tickets(&full, &m.cook, &[])?;
+    let pending = pending_tickets(&full, &m.cook, &handed_over(b.store(), &m.project)?)?;
+    let (folder, mut profile) = rehire_profile(&full, &m.cook, &p.folder);
+    let picked = matches!(
+        profile.role.as_deref(),
+        Some("reviewer" | crate::autoscale::RESEARCHER)
+    );
+    // `kitchen hire` takes a role or own instructions, not both. Its own text wins, except where
+    // Yoke picks agents by their role: a replacement without it would get none of that work. On
+    // this Mac such an agent is replaced on its role, as the banner's plan says.
+    if !(picked && p.is_local()) {
+        // A swarm that doesn't answer mustn't start the new agent on other instructions.
+        let own = crate::instructions::get(b, p, &m.cook).map_err(|e| {
+            eprintln!("yoke: couldn't read {}'s own instructions: {e}", m.cook);
+            failed("its own instructions couldn't be read")
+        })?;
+        if own.own {
+            if let Some(role) = profile.role.as_deref().filter(|_| picked) {
+                let key = agent_key(b.store(), &m.project, &m.cook);
+                ROLE_AND_TEXT
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key, (role.to_string(), std::time::Instant::now()));
+                return Ok(Applied::Stays(StayWhy::RoleAndText(role.to_string())));
+            }
+            profile.instructions = Some(own.text);
+            profile.role = None;
+        }
+    }
+    let hands = LiveHands {
+        b,
+        cook: &m.cook,
+        project: p,
+        kitchen: k,
+        folder,
+        profile,
+        to: &m.to,
+        owner: Some(owner),
+        stop,
+    };
+    rehire(&hands, m, &before, &pending).map(|name| match name {
+        Some(name) => Applied::Moved(Some(name)),
+        None => Applied::Waits,
+    })
 }
 
 /// Log a move that `error` ended, with the name of the new agent it tried to hire, if any. A failed
@@ -2688,6 +2810,21 @@ impl Hands for LiveHands<'_> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((id.clone(), self.cook.to_string()), name.to_string());
+        if !self.project.is_local() {
+            let problem = remote::hire_there(
+                b,
+                self.project,
+                name,
+                &self.folder,
+                self.to,
+                &self.profile,
+                self.stop,
+            )?;
+            if problem.is_none() {
+                crate::owners::hired(store, id, name, self.owner.clone())?;
+            }
+            return Ok(problem);
+        }
         match crate::agents::hire_as(b, self.project, name, &self.folder, account, &self.profile)? {
             crate::agents::Hire::Problem { message, .. } => Ok(Some(message)),
             crate::agents::Hire::Hired => {
@@ -4097,7 +4234,7 @@ mod tests {
         // One still working on another Mac isn't waiting for a reset.
         let there = StayWhy::CantSwitch("box".into());
         let keeps =
-            "an agent on box keeps its account, as its conversation can't follow it to another one";
+            "the swarm runtime on box can't start an agent on another account yet. Updating it there lets Yoke move it";
         assert_eq!(there.words(None, None, true), keeps);
         assert_eq!(
             there.words(None, None, false),
@@ -5103,6 +5240,67 @@ mod tests {
             let hired = rig.calls().iter().any(|c| c[0] == "hire");
             assert_eq!(matches!(result, Ok(Applied::Waits)), waits, "{percent}%");
             assert_eq!(hired, !waits, "{percent}%");
+        }
+    }
+
+    /// A hire takes a role or own instructions: Yoke picks a reviewer by its role, so it keeps that.
+    /// None starts when its own can't be read, unless it wouldn't get them.
+    #[test]
+    fn an_agent_here_with_a_role_keeps_its_own_instructions_and_a_reviewer_its_role() {
+        use crate::bridge::tests::Rig;
+        use crate::store::LOCAL;
+        for (role, keeps_role, reads) in [
+            ("eng", false, true),
+            ("reviewer", true, true),
+            ("eng", false, false),
+            ("reviewer", true, false),
+        ] {
+            let rig = Rig::with_status(
+                r#"{"agents":[{"name":"eng","role":"eng","state":"idle","queued":0}],"tickets":[],"reports":[]}"#,
+            );
+            signed_in_claude(&rig);
+            rig.kitchen_cases(&format!(
+                r#"  status) case "$*" in *--full*) echo '{{"agents":[{{"agent":{{"name":"eng","role":"{role}"}}}}],"tickets":[],"reports":[]}}' ;; *) exit 99 ;; esac ;;"#
+            ));
+            let own = if reads {
+                r#"{"name":"eng","instructions":"Only docs.\n"}"#
+            } else {
+                "no answer"
+            };
+            std::fs::write(rig.dir.path().join("instructions.json"), own).unwrap();
+            let store = rig.bridge.store();
+            let chef = rig.project(LOCAL, "chef", rig.dir.path().to_str().unwrap());
+            let owner = crate::owners::current(&rig.bridge).unwrap();
+            crate::owners::hired(store, &chef.id, "eng", Some(owner)).unwrap();
+            crate::hired_on::hired(store, &chef.id, "eng", Some("work")).unwrap();
+            let stop = crate::stop::Stop::load(store.dir());
+            let live = Live {
+                b: &rig.bridge,
+                stop: &stop,
+                threads: None,
+            };
+            let m = Move {
+                project: chef.id.clone(),
+                from: "work".into(),
+                from_label: "Work".into(),
+                to: "claude-default".into(),
+                to_label: "This Mac".into(),
+                ..eng_to_work()
+            };
+            let said = live.apply(&m, "button");
+            let calls = rig.calls();
+            if !reads && !keeps_role {
+                let e = said.err().unwrap().to_string();
+                assert!(e.contains("its own instructions couldn't be read"), "{e}");
+                assert!(calls.iter().all(|c| c[0] != "hire" && c[0] != "clock-out"));
+                continue;
+            }
+            let hire = (calls.iter())
+                .find(|c| c[0] == "hire" && c.last().unwrap() == "eng-moved")
+                .unwrap();
+            let has = |flag: &str| hire.iter().any(|a| a == flag);
+            let sent = (has("--role"), has("--instructions"));
+            assert_eq!(sent, (keeps_role, !keeps_role), "{role}: {hire:?}");
         }
     }
 
