@@ -152,6 +152,19 @@ afterEach(async () => {
 });
 
 describe("the Memory view", () => {
+  it("calls the owner by name to someone they invited", async () => {
+    const { state } = await import("../app");
+    Object.assign(state, { role: "guest", joined: [{ room: "p1", host: { name: "Dana Ito" } }] });
+    memory = { state: "ready", moments: [] };
+    try {
+      const el = await drawn();
+      expect(el.querySelector(".mem-host-note")!.textContent).toBe("What Dana Ito's Memory has found in this chat. Saved memories, and dismissing a find, stay on Dana Ito's Mac.");
+      expect(el.querySelector(".mem-note")!.textContent).toBe("Dana Ito's Memory hasn't found anything in this chat yet.");
+    } finally {
+      Object.assign(state, { role: "host", joined: undefined });
+    }
+  });
+
   it("never sends an invited Owner to a Settings switch that is the host's", async () => {
     const { state } = await import("../app");
     (state as { role: string }).role = "guest";
