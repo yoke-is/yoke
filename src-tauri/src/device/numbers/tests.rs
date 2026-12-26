@@ -1,5 +1,5 @@
 use super::*;
-use crate::device::{Accepted, Body, Claim, MemberView, Refusal, Statement};
+use crate::device::{Accepted, Body, Claim, Confirmation, MemberView, Refusal, Statement};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
@@ -682,4 +682,59 @@ fn a_lost_revocation_still_stands_while_the_readmission_waits() {
     h.try_again(&host, &n, disk.save(&kc)).unwrap();
     let late = take(&mut h, &host, &n, &disk, &kc, &gone);
     assert_eq!(late.value, Err(Refusal::Settled));
+}
+
+#[test]
+fn a_lost_revocation_undoes_no_readmission_that_waits() {
+    let (kc, disk, host, a, b, c) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    for (by, new) in [(&a, &b), (&b, &c)] {
+        let s = adds(&h, by, new);
+        take(&mut h, &host, &n, &disk, &kc, &s);
+    }
+    let gone = Statement::sign(
+        &a,
+        Body {
+            room: ROOM.into(),
+            member: ANN.into(),
+            chain: h.chain_of(ANN).unwrap().into(),
+            claim: Claim::Revoke {
+                target: b.id(),
+                keep: vec![],
+                listed: vec![c.id()],
+                at: 6,
+            },
+        },
+    );
+    // The host confirms it: both are out, and that is lost. c is let back in, and b's readmission
+    // waits.
+    take(&mut h, &host, &n, &disk, &kc, &gone);
+    h.change(&host, &n, disk.save(&kc), 0, |h, host| {
+        h.countersign_revocation(host, &gone, Some(Confirmation::default()))
+            .unwrap()
+    })
+    .unwrap();
+    assert_eq!(h.trusted_devices().len(), 1);
+    admit(&mut h, &host, &n, &disk, &kc, &c);
+    kc.no_write.store(true, SeqCst);
+    admit(&mut h, &host, &n, &disk, &kc, &b);
+    take(&mut h, &host, &n, &disk, &kc, &gone);
+    kc.no_write.store(false, SeqCst);
+    h.try_again(&host, &n, disk.save(&kc)).unwrap();
+    let mut trusted: Vec<_> = (h.trusted_devices().into_iter())
+        .map(|(_, d)| d.id())
+        .collect();
+    trusted.sort();
+    let mut all = vec![a.id(), b.id(), c.id()];
+    all.sort();
+    assert_eq!(trusted, all);
 }

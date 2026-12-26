@@ -413,18 +413,18 @@ impl HostRoom {
             let list = members.list()?;
             let me = self.me.as_deref();
             // Nor does a device get one that was revoked, or whose member was removed, since its row
-            // was made: let back in, that member's earlier devices are trusted no more.
+            // was made: let back in, that member's earlier devices are trusted no more. A device
+            // trusted again later gets a new row (`add_missing_rows`).
             let trusted = self.trusted_now();
-            let still = |r: &&KeyRow| {
+            c.rows.retain(|r| {
                 (trusted.iter()).any(|(m, d)| *m == r.body.member && d.id() == r.body.device)
-            };
-            let due: Vec<&KeyRow> = c.rows.iter().filter(still).collect();
-            let rows: Vec<KeyRow> = (due.iter())
+            });
+            let rows: Vec<KeyRow> = (c.rows.iter())
                 .filter(|r| on_relay(&list, me, &r.body.member))
-                .map(|r| (*r).clone())
+                .cloned()
                 .collect();
             // The host's own devices aren't on the list, and only its `hello` says who the host is.
-            if me.is_none() && rows.len() < due.len() {
+            if me.is_none() && rows.len() < c.rows.len() {
                 return Err("not connected to the relay yet".into());
             }
             for part in rows.chunks(ROWS_PER_WRITE) {

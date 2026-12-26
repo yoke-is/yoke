@@ -631,13 +631,14 @@ impl HostChains {
             return None;
         };
         // One whose readmission still waits for the Keychain isn't back yet.
-        let is_out = |id: &&String| self.released_addition(mc, id).is_none();
-        let still: Vec<String> = revoked.iter().filter(is_out).cloned().collect();
+        if (revoked.iter()).all(|id| self.released_addition(mc, id).is_none()) {
+            return Some(self.counted_again(host, member, at));
+        }
+        // But a new revocation would come after that readmission and undo it, so it isn't named.
+        let is_revoked = |id: &&String| mc.devices.get(*id).is_some_and(|r| r.revoked.is_some());
+        let still: Vec<String> = revoked.iter().filter(is_revoked).cloned().collect();
         if still.is_empty() {
             return None;
-        }
-        if still.len() == revoked.len() {
-            return Some(self.counted_again(host, member, at));
         }
         let (statement, kept) = (l.statement.clone(), kept.clone());
         let counted = Counted::Revoke {

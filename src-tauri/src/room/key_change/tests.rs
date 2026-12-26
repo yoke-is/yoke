@@ -1432,6 +1432,42 @@ fn a_row_made_before_its_device_was_out_is_not_sent_after() {
     }
 }
 
+#[test]
+fn a_device_revoked_and_let_back_in_during_a_key_change_can_read_the_new_epoch() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let (mut h, ann, _) = two_waiting(d.path(), &relay, &dev, &kc);
+    kc.1.store(false, SeqCst);
+    relay.no_rows.set(true);
+    h.revoke(CY, &relay).unwrap();
+    let k = keys(&dev, &kc);
+    let mut change = |h: &mut HostRoom, op: &dyn Fn(&mut HostChains, &DeviceKey)| {
+        let mut chains = h.room.chains.clone().unwrap();
+        chains
+            .change(&k.key, &k.numbers, |_| Ok(()), 6, |c, host| op(c, host))
+            .unwrap();
+        h.room.chains = Some(chains);
+        h.persist();
+    };
+    change(&mut h, &|c, host| {
+        c.host_revoke(host, ANN, &ann.id(), vec![], 6).unwrap();
+    });
+    // The rows go without hers, and the change stops at its next step.
+    relay.no_rows.set(false);
+    relay.no_epoch.set(true);
+    assert!(h.retry_key_change(&relay).is_err());
+    assert!(!wrapped_to(&relay).is_empty() && !wrapped_to(&relay).contains(&ann.id()));
+    change(&mut h, &|c, host| {
+        c.admit_device(host, ANN, ann.public(), "A new Mac", 7)
+            .unwrap();
+    });
+    relay.no_epoch.set(false);
+    h.retry_key_change(&relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    assert_eq!(epoch_read(&h, &relay, &dev, &ann), Some(2));
+}
+
 /// `two_waiting`, released by Cy's removal while the relay took no device chain: both are unsent.
 fn two_unsent(
     dir: &std::path::Path,
