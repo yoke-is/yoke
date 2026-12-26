@@ -2,9 +2,9 @@ import { DurableObject } from "cloudflare:workers";
 import { SparkleBudget, MEMORY_UNITS_PER_SECOND, MEMORY_LEASE_MS, type Lease } from "./sparkleBudget";
 import type { SparkleEnv } from "./sparkle";
 import { catalogId, setUpMoments, type Setup } from "./sparkleMoments";
-import { verifyToken, type ClerkEnv } from "./clerk";
+import { ClerkUnavailable, verifiedAddresses, verifyToken, type ClerkEnv } from "./clerk";
 import { DEPLOYS_PER_DAY, LIVE_PREVIEWS } from "./deploy";
-import { creditAccount, StartLimited } from "./creditAccount";
+import { creditAccount, markSignupSpent, StartLimited } from "./creditAccount";
 
 /** Millionths of a credit keep per-second prices exact without floating point money. */
 export const UNITS_PER_CREDIT = 1_000_000;
@@ -37,6 +37,8 @@ type MomentSetup = { catalog: string; organization: string; retry?: number };
 const MOMENTS_RETRY_MS = 10 * 60_000;
 /** How long after a try at marking an older account's mailboxes the next one may be made. */
 const SIGNUP_MARK_RETRY_MS = 60 * 60_000;
+/** How long a request waits for that: the app gives a whole credits request 5 s. */
+const SIGNUP_MARK_WAIT_MS = 2_000;
 const SPEECH_DAILY_CHARS = 20_000;
 const SPEECH_LEASE_MS = 60_000;
 
@@ -406,18 +408,25 @@ export class CreditAccount extends DurableObject {
     return (await this.hadSignupGrant()) && (await this.ctx.storage.get("signup_mark")) !== "done" ? "unmarked" : "settled";
   }
 
-  /** Whether to mark an `unmarked` ledger's mailboxes now. True at most once per SIGNUP_MARK_RETRY_MS,
-   * so a Clerk that fails isn't asked on every request. */
-  async trySignupMark(): Promise<boolean> {
+  /** Marks the mailboxes of an `unmarked` ledger, whose account is `person`'s, at most one try per
+   * SIGNUP_MARK_RETRY_MS. Waits SIGNUP_MARK_WAIT_MS at most; a slower try goes on after that. */
+  async markSignupMailboxes(person: { user: string; issuer: string }): Promise<void> {
     const last = await this.ctx.storage.get<number | "done">("signup_mark");
-    if (last === "done" || (last !== undefined && Date.now() < last + SIGNUP_MARK_RETRY_MS)) return false;
+    if (last === "done" || (last !== undefined && Date.now() < last + SIGNUP_MARK_RETRY_MS)) return;
     await this.ctx.storage.put("signup_mark", Date.now());
-    return true;
-  }
-
-  /** Records that the mailboxes of this ledger's grant are marked. */
-  async signupMarked(): Promise<void> {
-    await this.ctx.storage.put("signup_mark", "done");
+    const mark = async () => {
+      const addresses = await verifiedAddresses(this.budgetEnv, person.user, person.issuer);
+      if (!addresses.length) return;
+      await markSignupSpent(this.budgetEnv, person.user, addresses);
+      await this.ctx.storage.put("signup_mark", "done");
+    };
+    const marking = mark().catch((e) => {
+      console.warn("an older account's mailboxes weren't marked, trying again later:", e instanceof ClerkUnavailable ? e.message : "storage failed");
+    });
+    this.ctx.waitUntil(marking);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([marking, new Promise<void>((done) => { timer = setTimeout(done, SIGNUP_MARK_WAIT_MS); })]);
+    clearTimeout(timer ?? null);
   }
 
   /** Whether the ledger started with a sign-up grant of more than nothing. */

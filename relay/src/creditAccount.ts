@@ -1,8 +1,7 @@
 // Apart from credits.ts, so a route module can open a person's account without importing what
 // credits.ts imports (deploy.ts among them).
-import { waitUntil } from "cloudflare:workers";
 import { ClerkUnavailable, secretFor, verifiedAddresses, type ClerkEnv } from "./clerk";
-import type { CreditAccount, CreditEnv } from "./credits";
+import type { CreditEnv } from "./credits";
 
 /** Whether a new account gets the sign-up grant: only for a sign-in from the server's main instance. */
 export function grantsSignup(env: ClerkEnv, issuer: string | undefined): boolean {
@@ -60,31 +59,6 @@ export async function markSignupSpent(env: CreditEnv, user: string, addresses: s
   await Promise.all(addresses.map(async (a) => (await markerOf(env, a)).claimSignup(user)));
 }
 
-/** How long a request for an account already started waits for its mailboxes to be marked: the app
- * gives a whole credits request 5 s. */
-const MARK_WAIT_MS = 2_000;
-
-/** Marks the mailboxes of an account whose ledger had its grant before they were counted, once. The
- * account works whatever happens here: a slow try goes on after the answer, and one that fails is
- * made again later. */
-async function markOlderAccount(env: CreditEnv, person: { user: string; issuer: string }, account: DurableObjectStub<CreditAccount>): Promise<void> {
-  if (!env.SIGNUP_MAILBOX_KEY || !grantsSignup(env, person.issuer) || !secretFor(env, person.issuer)) return;
-  const mark = async () => {
-    if (!(await account.trySignupMark())) return;
-    const addresses = await verifiedAddresses(env, person.user, person.issuer);
-    if (!addresses.length) return;
-    await markSignupSpent(env, person.user, addresses);
-    await account.signupMarked();
-  };
-  const marking = mark().catch((e) => {
-    console.warn("an older account's mailboxes weren't marked, trying again later:", e instanceof ClerkUnavailable ? e.message : "storage failed");
-  });
-  waitUntil(marking);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([marking, new Promise<void>((done) => { timer = setTimeout(done, MARK_WAIT_MS); })]);
-  clearTimeout(timer ?? null);
-}
-
 /** Too many tries at an account that hasn't started, each of which asks Clerk. */
 export class StartLimited extends Error {}
 
@@ -99,7 +73,10 @@ export async function creditAccount(env: CreditEnv, person: { user: string; issu
   const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
   const state = await account.signupState();
   if (state !== "undecided") {
-    if (state === "unmarked") await markOlderAccount(env, person, account);
+    // Its grant came before mailboxes were marked. The account works whatever comes of this.
+    if (state === "unmarked" && env.SIGNUP_MAILBOX_KEY && grantsSignup(env, person.issuer) && secretFor(env, person.issuer)) {
+      await account.markSignupMailboxes(person).catch(() => {});
+    }
     return account;
   }
   if (!grantsSignup(env, person.issuer) || !secretFor(env, person.issuer)) {
