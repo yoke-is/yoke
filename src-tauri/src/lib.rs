@@ -203,6 +203,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
     "agent_sessions",
+    "autoscale_announced",
     "autoscale_kept",
     "autoscale_set",
     "autoscale_state",
@@ -5225,6 +5226,14 @@ async fn autoscale_kept(
     .await
 }
 #[tauri::command]
+async fn autoscale_announced(b: State<'_, Bridge>, r: State<'_, Arc<autoscale::Runner>>) -> R<()> {
+    let r = Arc::clone(r.inner());
+    blocking(&b, move |_| {
+        r.announced().map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+#[tauri::command]
 async fn autoscale_set(
     b: State<'_, Bridge>,
     r: State<'_, Arc<autoscale::Runner>>,
@@ -10196,7 +10205,7 @@ pub fn run() {
     // Away copies and automatic Away tick here rather than on the window's timer, which a
     // hidden or napping window throttles. A failing tick is logged once until its error changes.
     // Moves one agent paused on a usage limit per tick to another account of the same person.
-    let autoscaler = Arc::new(autoscale::Runner::new(bridge.store().dir()));
+    let autoscaler = Arc::new(autoscale::Runner::launch(bridge.store().dir()));
     let autoscale_watch = {
         let (b, s, g, r) = (
             Arc::clone(&bridge),
@@ -10942,6 +10951,7 @@ pub fn run() {
             autoscale_state,
             autoscale_set,
             autoscale_kept,
+            autoscale_announced,
             autoscale_undo,
             ai_status,
             set_ai_enabled,

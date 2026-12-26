@@ -6,7 +6,7 @@
 //!   (`PULL_LINE`), which claims the first task it can take and queues it to that agent.
 //! - `backlog-drain`, every 30 minutes: while the work order has a task and the Mac has room, the
 //!   Concierge gets one ticket with the counts and the held agents, to route what the claim leaves
-//!   to it. It starts no agents: adding them is automatic staffing's, when the person turned it on.
+//!   to it. It starts no agents: adding them is automatic staffing's, unless the person turned it off.
 //!
 //! Both read only `bd` and the swarm's status, and exit 0 when they have news, since the swarm
 //! pauses a command schedule after three failures in a row, and say nothing when the Mac has no
@@ -54,7 +54,7 @@ lead=$(printf %s \"$k\" | jq -r 'first(.agents[] | select(.role == \"sous\") | .
 free=$(printf %s \"$k\" | jq '[.agents[] | select({FREE})] | length') || exit 2; \
 held=$(printf %s \"$k\" | jq -r '[.agents[] | select(.blocked != null or .paused != null or .state == \"blocked\" or .state == \"exited\") | .name] | if length == 0 then \"none\" else join(\", \") end') || exit 2; \
 n=$(printf '%s\\n' \"$order\" | grep -c .); \
-{kitchen} ticket \"$lead\" \"Scheduled backlog check from Yoke, not a person: the work order has $n tasks and this Mac has room. Idle agents: $free (the idle check gives each the claim command). Held agents: $held. Route what the claim leaves to you: unblock or re-ticket held agents, and do or assign tasks labelled needs-access. Start no new agents for this: automatic staffing adds them when the person turned it on. {ahead}\" || exit 2",
+{kitchen} ticket \"$lead\" \"Scheduled backlog check from Yoke, not a person: the work order has $n tasks and this Mac has room. Idle agents: $free (the idle check gives each the claim command). Held agents: $held. Route what the claim leaves to you: unblock or re-ticket held agents, and do or assign tasks labelled needs-access. Start no new agents for this: automatic staffing adds them unless the person turned it off. {ahead}\" || exit 2",
         order = pull_order(),
         ahead = crate::waiting::ahead_in_script(),
     )
@@ -328,7 +328,7 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
             tickets(&out),
             [(
                 "sous".to_string(),
-                "Scheduled backlog check from Yoke, not a person: the work order has 2 tasks and this Mac has room. Idle agents: 2 (the idle check gives each the claim command). Held agents: wren. Route what the claim leaves to you: unblock or re-ticket held agents, and do or assign tasks labelled needs-access. Start no new agents for this: automatic staffing adds them when the person turned it on. People's messages come first: before this, answer any .md files in the waiting folder that Yoke's messages to you name (it is under ~/.yoke/waiting/ on your machine), as they say.>\n".to_string()
+                "Scheduled backlog check from Yoke, not a person: the work order has 2 tasks and this Mac has room. Idle agents: 2 (the idle check gives each the claim command). Held agents: wren. Route what the claim leaves to you: unblock or re-ticket held agents, and do or assign tasks labelled needs-access. Start no new agents for this: automatic staffing adds them unless the person turned it off. People's messages come first: before this, answer any .md files in the waiting folder that Yoke's messages to you name (it is under ~/.yoke/waiting/ on your machine), as they say.>\n".to_string()
             )]
         );
         assert_eq!(

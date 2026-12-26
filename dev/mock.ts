@@ -228,6 +228,7 @@
 //   stopsharing=lost    Stop sharing gets no answer, and doesn't go through
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
 //                       node: this Mac's node hasn't confirmed Stop)
+//   staffingnote        an update turned automatic staffing on: the note says so until it is closed
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
 //   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
@@ -3609,11 +3610,16 @@ mockIPC(async (cmd, args) => {
     case "autoscale_state":
     case "autoscale_set": {
       if (cmd === "autoscale_set") localStorage.setItem("yoke-mock-autoscale", String(a.enabled));
-      const enabled = localStorage.getItem("yoke-mock-autoscale") === "true";
+      const enabled = localStorage.getItem("yoke-mock-autoscale") !== "false";
       // As the backend: staffing that is on but paused by Stop says so.
       const note = enabled && mockStop.stopped ? "Automatic staffing is on, paused while everything is stopped." : "";
-      return { enabled, note, last: null, pending: null, managed: [] };
+      if (cmd === "autoscale_set") localStorage.setItem("yoke-mock-staffing-announced", "1");
+      const announce = params.has("staffingnote") && !localStorage.getItem("yoke-mock-staffing-announced");
+      return { enabled, announce, note, last: null, pending: null, managed: [] };
     }
+    case "autoscale_announced":
+      localStorage.setItem("yoke-mock-staffing-announced", "1");
+      return null;
     case "autoscale_undo":
       localStorage.setItem("yoke-mock-autoscale", "false");
       return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
