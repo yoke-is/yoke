@@ -1225,6 +1225,20 @@ fn an_end_still_to_send_goes_only_under_its_own_account() {
     assert!(m.new.done());
     assert_eq!(m.sent("end"), 0);
     assert_eq!(m.overs().0, Some(Over::Mismatch));
+
+    // The same on the old Mac.
+    let relay = Relay::default();
+    let mut m = Macs::started(&relay, 1);
+    m.old_line.offline.set(true);
+    m.on_old(|o, c| o.mismatch(c));
+    m.on_old(|o, c| o.tick(c));
+    assert!(!m.old.done());
+    m.old_line.offline.set(false);
+    m.old_rooms = LinkedRooms::new(&m.dir.path().join("old"), "user_bob").unwrap();
+    m.on_old(|o, c| o.tick(c));
+    assert!(m.old.done());
+    assert_eq!(m.sent("end"), 0);
+    assert_eq!(m.overs().1, Some(Over::Mismatch));
 }
 
 #[test]
