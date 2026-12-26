@@ -4,7 +4,9 @@ import type { Env } from "./index";
 import { signInPage } from "./sign-in";
 import previewScript from "./preview-open-client.js";
 
-export type DeployAccess = "public" | "permissioned";
+/** `permissioned` is the project's people; `admins` only its owner and Admins (the stored role `owner`). */
+export const DEPLOY_ACCESS = ["public", "permissioned", "admins"] as const;
+export type DeployAccess = (typeof DEPLOY_ACCESS)[number];
 export const GRANT_MS = 5 * 60 * 1000;
 export const PREVIEW_SESSION_MS = 8 * 60 * 60 * 1000;
 /** How long a link for one person can wait to be used; once used, it lasts until it is removed. */

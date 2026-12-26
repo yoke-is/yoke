@@ -1143,6 +1143,10 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
       expect((await call("PUT", `${docs}/access`, { access: "public" })).status).toBe(200);
       expect(await (await call("GET", `${own}/access`)).json()).toEqual({ access: "permissioned" });
       expect(await (await call("GET", `${docs}/access`)).json()).toEqual({ access: "public" });
+      expect(await (await call("PUT", `${docs}/access`, { access: "admins" })).json()).toEqual({ access: "admins", before: "public" });
+      expect(await (await call("GET", `${docs}/access`)).json()).toEqual({ access: "admins" });
+      expect((await call("PUT", `${docs}/access`, { access: "Admins" })).status).toBe(400);
+      expect(await (await call("GET", `${docs}/access`)).json()).toEqual({ access: "admins" });
       expect(await (await call("POST", `${docs}/grant`)).json()).toMatchObject({ name: await scriptName(subject, docs) });
       deployments = ["v2", "v1"].map((v, i) => ({ id: v, created_on: `2026-12-15T0${2 - i}:00:00Z`, versions: [{ version_id: v, percentage: 100 }] }));
       calls = [];

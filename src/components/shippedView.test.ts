@@ -66,6 +66,7 @@ const accessSet = () => app.call.mock.calls.filter(([cmd]) => cmd === "site_acce
 it("shows who can open a product as the relay answers, and what can't be switched now", async () => {
   const cases: [Partial<Product>, string[], string, string][] = [
     [{ visibility: "private" }, ["Private pressed", "Public"], "Signed-in project members", ""],
+    [{ visibility: "private", admins_only: true }, ["Private pressed", "Public"], "The project's owner and signed-in Admins", ""],
     [{ visibility: "public" }, ["Private", "Public pressed"], "Anyone with the link", ""],
     // Deployed before previews had a sign-in gate: it is public until it's deployed again.
     [{ visibility: "public", can_switch: false }, ["Private off", "Public pressed off"], "Anyone with the link", "Deploy again to change this"],

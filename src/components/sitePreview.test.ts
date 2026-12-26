@@ -41,6 +41,22 @@ it("goes back to Permissioned without asking", () => {
   expect(changed).toHaveBeenCalledExactlyOnceWith("permissioned");
 });
 
+it("offers Admins only without asking, says who that is, and still asks before Public", () => {
+  const changed = vi.fn();
+  const s: Preview = { loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: "permissioned" } };
+  const draw = () => previewSection(s, vi.fn(), vi.fn(), null, vi.fn(), changed)!;
+  expect([...draw().querySelectorAll("option")].map((o) => o.textContent)).toEqual(["Permissioned", "Admins only", "Public"]);
+  pick(draw(), "admins");
+  expect(changed).toHaveBeenCalledExactlyOnceWith("admins");
+  s.value = { ...s.value!, access: "admins" };
+  const view = draw();
+  expect(view.querySelector<HTMLSelectElement>("select")!.selectedOptions[0].textContent).toBe("Admins only");
+  expect(view.textContent).toContain("Admins only: only the project's owner and Admins, signed in, and anyone who used a link from Use, can open it.");
+  pick(view, "public");
+  expect(changed).toHaveBeenCalledOnce();
+  expect(draw().querySelector(".ask-public")!.textContent).toContain("Once public, anyone with the link can open it.");
+});
+
 it("calls a preview from before the sign-in gate public, and says how to change that", () => {
   const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: "ungated" } }, vi.fn(), vi.fn())!;
   expect(view.textContent).toContain("Public: anyone with the address can open it. Deploy again to make it Permissioned.");

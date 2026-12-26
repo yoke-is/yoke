@@ -876,7 +876,10 @@ pub fn deploy_at(
     }
 }
 
-/// Who can open the caller's preview, as the relay answers: `public`, `permissioned`, or `ungated`
+/// What a preview's access can be set to: anyone, the project's people, or only its owner and Admins.
+const ACCESS: [&str; 3] = ["public", "permissioned", "admins"];
+
+/// Who can open the caller's preview, as the relay answers: one of `ACCESS`, or `ungated`
 /// for one uploaded before previews had a sign-in gate, which anyone with its address can open.
 pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/access")).ok()?;
@@ -897,7 +900,7 @@ pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
             .map(|_| "ungated".into()),
         access => access
             .as_str()
-            .filter(|v| ["public", "permissioned"].contains(v))
+            .filter(|v| ACCESS.contains(v))
             .map(str::to_owned),
     }
 }
@@ -909,8 +912,8 @@ pub fn set_access_at(
     access: &str,
     room: Option<&str>,
 ) -> Result<String, String> {
-    if !["public", "permissioned"].contains(&access) {
-        return Err("Choose Public or Permissioned.".into());
+    if !ACCESS.contains(&access) {
+        return Err("Choose Public, Permissioned or Admins only.".into());
     }
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/access"))
         .map_err(|_| "Untrusted server address.")?;
@@ -941,7 +944,7 @@ pub fn set_access_at(
     value
         .get("before")
         .and_then(|v| v.as_str())
-        .filter(|v| ["public", "permissioned"].contains(v))
+        .filter(|v| ACCESS.contains(v))
         .map(str::to_owned)
         .ok_or_else(|| "Couldn't read the access change receipt.".into())
 }
@@ -1032,8 +1035,8 @@ pub fn log_access(
     )
 }
 
-/// Every change to who can open a preview: Public or Permissioned (`log_access`), and each link
-/// made or removed (`product_links`).
+/// Every change to who can open a preview: Public, Permissioned or Admins only (`log_access`), and
+/// each link made or removed (`product_links`).
 pub const ACCESS_LOG: &str = "deploy-access.jsonl";
 
 pub fn append_access(store: &Store, line: &serde_json::Value) -> Result<(), String> {
@@ -1785,6 +1788,20 @@ pub(crate) mod tests {
             serde_json::json!({"access":"public", "room":"0123456789abcdef0123456789abcdef"})
         );
         assert!(set_access_at(&base, &token(), "p", "unknown", None).is_err());
+    }
+
+    #[test]
+    fn sets_a_preview_to_admins_only_and_reads_it_back() {
+        let (base, seen) = relay(vec![
+            ("200 OK", r#"{"access":"admins","before":"permissioned"}"#),
+            ("200 OK", r#"{"access":"admins"}"#),
+            ("200 OK", r#"{"access":"public","before":"admins"}"#),
+        ]);
+        let set = |access| set_access_at(&base, &token(), "p", access, None);
+        assert_eq!(set("admins").unwrap(), "permissioned");
+        assert_eq!(access_at(&base, &token(), "p").as_deref(), Some("admins"));
+        assert_eq!(set("public").unwrap(), "admins");
+        assert_eq!(seen.lock().unwrap()[0].1, r#"{"access":"admins"}"#);
     }
 
     #[test]
