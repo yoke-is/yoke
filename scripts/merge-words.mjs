@@ -39,8 +39,10 @@ function read(text) {
 /** Whether word `i` starts a list item, heading, table row or paragraph. */
 const startsEntry = ({ words, space }, i) =>
   /\n\s*\n/.test(space[i]) || (space[i].includes("\n") && /^([-+*>|]|#+|\d+[.)]|```.*|~~~.*)$/.test(words[i]));
+/** Whether a word ends a sentence. */
+const isEnd = (word) => /[.!?][)"'*_`\]]*$/.test(word);
 /** Whether a sentence ends just before word `i`. */
-const endsBefore = (t, i) => i <= 0 || i >= t.words.length || /[.!?][)"'*_`\]]*$/.test(t.words[i - 1]) || startsEntry(t, i);
+const endsBefore = (t, i) => i <= 0 || i >= t.words.length || isEnd(t.words[i - 1]) || startsEntry(t, i);
 
 /** What `side` changes in `base`: base words `from` to `to` become side words `at` to `end`. */
 function changesIn(dir, base, side, name) {
@@ -150,8 +152,9 @@ function merge(baseText, oursText, theirsText) {
     else if (p.lo === p.hi && endsBefore(base, p.lo) && endsBefore(ours, p.ours[1]) && endsBefore(theirs, p.theirs[1])) {
       // An addition that carries on the entry before goes ahead of one that starts a new entry.
       p.take = startsEntry(theirs, p.theirs[0]) && !startsEntry(ours, p.ours[0]) ? ["ours", "theirs"] : ["theirs", "ours"];
-      // Theirs may finish the entry and then start another: yours still belongs to the first.
-      const next = startsEntry(ours, p.ours[0]) ? -1 : theirs.words.slice(0, p.theirs[1]).findIndex((_, i) => i > p.theirs[0] && startsEntry(theirs, i));
+      // Theirs may finish the entry and then start another: yours still belongs to the first. A quote's
+      // wrapped line looks like a new entry too, so the sentence before it must be over.
+      const next = startsEntry(ours, p.ours[0]) ? -1 : theirs.words.slice(0, p.theirs[1]).findIndex((_, i) => i > p.theirs[0] && startsEntry(theirs, i) && isEnd(theirs.words[i - 1]));
       if (next > 0 && !startsEntry(theirs, p.theirs[0])) p.split = next;
       p.both = true;
     } else p.clash = true;
@@ -219,7 +222,6 @@ function merge(baseText, oursText, theirsText) {
       clashes.push(out.slice(0, out.lastIndexOf("<<<<<<< yours")).split("\n").length);
       marked = true;
     } else {
-      const at = line;
       const [name] = p.take, [from, to] = p[name], side = sides[name];
       const other = name === "ours" ? theirs : ours, was = base.space[p.lo];
       const others = other.space[p[name === "ours" ? "theirs" : "ours"][0]];
@@ -233,8 +235,12 @@ function merge(baseText, oursText, theirsText) {
         else if (first === was) first = others;
       }
       const runs = p.split ? [["theirs", from, p.split], ["ours", ...p.ours], ["theirs", p.split, to]] : p.take.map((n) => [n, ...p[n]]);
-      for (const [n, lo, hi] of runs) for (let i = lo; i < hi; i++) add((n === name && i === from ? first : sides[n].space[i]) + sides[n].words[i]);
-      if (p.both) notes.push([at + (at < line ? 1 : 0), `both sides added here; kept ${p.take[0] === "ours" ? "yours, then theirs" : "theirs, then yours"}`]);
+      let begins;
+      for (const [n, lo, hi] of runs) for (let i = lo; i < hi; i++) {
+        add((n === name && i === from ? first : sides[n].space[i]) + sides[n].words[i]);
+        begins ??= line;
+      }
+      if (p.both) notes.push([begins, `both sides added here; kept ${p.take[0] === "ours" ? "yours, then theirs" : "theirs, then yours"}`]);
     }
     b = p.hi; o = p.ours[1]; t = p.theirs[1];
   }

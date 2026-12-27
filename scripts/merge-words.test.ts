@@ -208,7 +208,21 @@ it("keeps a sentence added to an entry in that entry when main adds to it and st
   const { run, file } = merged(base, "- A link opens once. Then it is spent.\n", "- A link opens once. It can be sent again.\n- A room keeps its members. They stay.\n");
   expect(run.status, run.stdout).toBe(0);
   expect(file).toBe("- A link opens once. It can be sent again. Then it is spent.\n- A room keeps its members. They stay.\n");
-  expect(run.stdout).toContain("both sides added here");
+  expect(run.stdout).toContain("line 1: both sides added here");
+});
+
+it("doesn't put an added sentence inside one that main wrapped in a quote", () => {
+  const base = "> A link opens once.\n";
+  const { run, file } = merged(base, "> A link opens once. Then it is spent.\n", "> A link opens once. It can be sent\n> again later.\n");
+  expect(run.status, run.stdout).toBe(0);
+  expect(file).toBe("> A link opens once. It can be sent\n> again later. Then it is spent.\n");
+});
+
+it("names the line of two added entries that a blank line sets apart", () => {
+  const base = "- A link opens once.\n";
+  const { run, file } = merged(base, `${base}\n- Yours.\n`, `${base}\n- Theirs.\n`);
+  expect(file).toBe(`${base}\n- Theirs.\n\n- Yours.\n`);
+  expect(run.stdout).toContain("line 3: both sides added here");
 });
 
 it("refuses a file that isn't Markdown", () => {
