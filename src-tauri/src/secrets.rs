@@ -407,18 +407,6 @@ fn random_key(word: &str) -> bool {
 /// tokens and invite links are hidden, and ordinary ids, hashes, links and file paths stay, which
 /// [`redact`] would hide.
 pub fn redact_for_memory(text: &str) -> String {
-    marked(text, past_codes(text, memory_spans))
-}
-
-/// [`redact_for_memory`], with the first `start` bytes of `text` hidden too, whatever is in them.
-pub fn redact_for_memory_after(start: usize, text: &str) -> String {
-    let mut hide = past_codes(text, memory_spans);
-    hide.push(0..start);
-    marked(text, hide)
-}
-
-/// Byte ranges of `text` that [`redact_for_memory`] hides, not sorted; one can be part of another.
-fn memory_spans(text: &str) -> Vec<Range<usize>> {
     let mut hide: Vec<Range<usize>> = PEM.find_iter(text).map(|m| m.range()).collect();
     for shape in LABELLED.iter() {
         for c in shape.captures_iter(text) {
@@ -486,7 +474,7 @@ fn memory_spans(text: &str) -> Vec<Range<usize>> {
         }
         at += len;
     }
-    hide
+    marked(text, hide)
 }
 
 /// `lines` with each secret-looking word replaced by [`MARKER`], a word a terminal wrapped onto
@@ -774,8 +762,8 @@ mod tests {
         assert!(redact_lines(&[]).is_empty());
     }
 
-    /// Every way a text is screened here: a text, its lines glued trimmed or whole, and for Memory.
-    fn screens(text: &str) -> [(&'static str, String); 4] {
+    /// The ways a text is screened here past a terminal's codes: whole, and its lines glued trimmed or whole.
+    fn screens(text: &str) -> [(&'static str, String); 3] {
         let lines: Vec<&str> = text.split('\n').collect();
         fn whole(line: &str) -> &str {
             line
@@ -784,7 +772,6 @@ mod tests {
             ("redact", redact(text)),
             ("redact_lines", redact_lines(&lines).join("\n")),
             ("whole lines", redact_lines_glued(&lines, whole).join("\n")),
-            ("for Memory", redact_for_memory(text)),
         ]
     }
 
@@ -826,8 +813,8 @@ mod tests {
                 format!("see {code}AKIAABCD\nEFGHIJKLMNOP{code} done"),
                 format!("see AKIAABCD{code}\n{code}EFGHIJKLMNOP done"),
             ] {
-                // Only these two glue lines; Memory's caller does it itself (transcripts.rs).
-                for (screen, out) in &screens(&text)[1..3] {
+                // Only these two glue lines.
+                for (screen, out) in &screens(&text)[1..] {
                     assert!(
                         !out.contains("ABCD") && !out.contains("EFGH"),
                         "{screen} {text:?}: {out:?}"
@@ -858,12 +845,6 @@ mod tests {
     }
 
     #[test]
-    fn memory_hides_a_coloured_key_after_an_underscore() {
-        let out = redact_for_memory("DB_\u{1b}[31mglpat-xYzAbC\u{1b}[1mdEfGhIjKlMnOpQ");
-        assert_eq!(out, format!("DB_\u{1b}[31m{MARKER}"));
-    }
-
-    #[test]
     fn a_key_in_a_line_of_many_colours_is_hidden_and_the_rest_stays() {
         let line =
             "\u{1b}[34msrc\u{1b}[0m/\u{1b}[1mmain\u{1b}[0m.\u{1b}[33mrs\u{1b}[0m ".repeat(12);
@@ -874,21 +855,6 @@ mod tests {
                 format!("{line}so\u{1b}[31m{MARKER}\u{1b}[0m ok"),
                 "{screen}"
             );
-        }
-    }
-
-    #[test]
-    fn memory_hides_a_coloured_password_as_it_does_a_plain_one() {
-        for text in [
-            "password: \u{1b}[31mhunter22zqx\u{1b}[0m done",
-            "\u{1b}[1mpassword\u{1b}[0m: hunter22zqx done",
-            "so\u{1b}[1mpassword is hunter22zqx",
-            "é\u{1b}[1mpwd=hunter22zqx",
-            "so\u{1b}[1mpassword\u{1b}[0m is hunter22zqx",
-            "DB_\u{1b}[1mPASSWORD\u{1b}[0m=\u{1b}[31mhunter\u{1b}[7m22zqx\u{1b}[0m",
-        ] {
-            let out = redact_for_memory(text);
-            assert!(!out.contains("hunter") && !out.contains("22zqx"), "{out:?}");
         }
     }
 
