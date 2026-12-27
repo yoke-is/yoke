@@ -278,12 +278,15 @@
 
 /* The agents panel while Yoke starts a project's agents again, after it couldn't, or when they aren't running. */
 .restart-failed p, .restart-off p { margin: 0 0 8px; }
-.restart-unsafe .link { padding: 0; font: inherit; }
+/* Side by side even in the narrow panel, where the longer label takes two lines. */
+.restart-acts { display: flex; gap: 8px; margin: 0 0 8px; }
+.restart-acts .btn { padding: 4px 10px; line-height: 1.3; }
+.restart-acts .btn.primary { flex: none; }
 /* The same above the chat: a strip across it. */
 .restart-chat { flex: none; padding: 9px 20px; border-bottom: 1px solid var(--line); background: rgb(var(--tint) / 0.04); }
 .restart-chat .note { margin: 0; }
 .restart-chat .restart-off, .restart-chat .restart-failed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-.restart-chat p { margin: 0; }
+.restart-chat p, .restart-chat .restart-acts { margin: 0; }
 .restart-chat .restart-details[open] { flex-basis: 100%; }
 .restart-details summary { cursor: pointer; color: var(--muted); }
 .restart-details p { margin: 6px 0 0; overflow-wrap: anywhere; }

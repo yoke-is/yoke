@@ -1160,9 +1160,32 @@ describe("remote agents", () => {
       expect([details.open, details.querySelector("p")!.textContent]).toEqual([false, "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume"]);
       details.remove();
       // Stopped, Resume is what brings them back.
-      expect(note.textContent).toBe(stopped ? says : `${says}This version of Yoke can't restart them safely yet. Report a problem`);
+      expect(note.textContent).toBe(stopped ? says : `${says}This version of Yoke can't restart them safely yet.File a ticketTroubleshoot in Claude Code`);
       expect(panel.textContent).not.toMatch(/ERR_KITCHEN|No Concierge in swarm|Couldn't read agents/);
       expect([...panel.querySelectorAll("button")].map((b) => b.textContent).filter((t) => /^(Start|Try again)/.test(t!))).toEqual([]);
+    }
+  });
+
+  it.each([
+    { id: "p", kind: "not_running", at: ".restart-off", says: "My project's agents aren't running," },
+    { id: "p", kind: "restart_failed", at: ".restart-failed", says: "Yoke couldn't start my project's agents again," },
+    { id: "ph", kind: "restart_failed", at: ".remote-cooks .restart-failed", says: "Yoke couldn't start my project's agents on this Mac again," },
+  ])("Troubleshoot in Claude Code says what is wrong: $id $kind", async ({ id, kind, at, says }) => {
+    const { observeStop } = await import("../stopSignal");
+    const { agentsPanel } = await import("./agentsPanel");
+    observeStop(false);
+    app.state.status.set(id, { kind, message: "down" });
+    const open = [...agentsPanel(p as never).querySelectorAll<HTMLButtonElement>(`${at} button`)].find((b) => b.textContent === "Troubleshoot in Claude Code")!;
+    // By command: the panel's own reads call too, whenever they get to it.
+    const was = app.call.getMockImplementation()!;
+    app.call.mockImplementation((async (cmd: string, ...rest: never[]) => (cmd === "report_preview" ? { diagnostics: "Yoke 0.1.3" } : (was as (...a: unknown[]) => unknown)(cmd, ...rest))) as never);
+    try {
+      open.click();
+      const dialog = document.querySelector<HTMLElement>(".troubleshoot")!;
+      await vi.waitFor(() => expect(dialog.querySelector("pre")!.textContent).toContain(says));
+      dialog.querySelector<HTMLButtonElement>(".dialog-x")!.click();
+    } finally {
+      app.call.mockImplementation(was);
     }
   });
 
