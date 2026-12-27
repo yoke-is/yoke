@@ -69,7 +69,8 @@ impl HostRoom {
     }
 
     /// `ask_owner_agent`, for a message written the `spell` time `channel` was private, or when its
-    /// writer didn't say, the time it is private now, if it is: it stays that time's people's, and goes only if its sender and the agent's person are two.
+    /// writer didn't say, the time it is private now, if it is: it stays that time's
+    /// people's, and goes only if its sender and the agent's person are two.
     #[allow(clippy::too_many_arguments)]
     fn ask_written(
         &mut self,

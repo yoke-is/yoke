@@ -3166,12 +3166,15 @@ impl HostRoom {
         self.private_now(h.channel.as_deref()).ok().flatten()
     }
 
-    /// Which time `channel` is private now, if it is.
+    /// Which time `channel` is private now, if it is. General never is.
     fn private_now(&self, channel: Option<&str>) -> crate::bridge::Result<Option<usize>> {
+        let Some(id) = channel.filter(|c| *c != crate::channels::GENERAL) else {
+            return Ok(None);
+        };
         let (dir, project) = (&self.store_dir, &self.room.project);
         let view = crate::channels::view(dir, project)?;
         let written = crate::channels::written(dir, project)?;
-        let c = (view.channels.iter()).find(|c| Some(c.id.as_str()) == channel);
+        let c = (view.channels.iter()).find(|c| c.id == id);
         Ok(c.and_then(|c| written.now(c)).map(|s| s.nth))
     }
 

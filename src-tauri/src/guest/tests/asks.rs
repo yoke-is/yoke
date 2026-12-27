@@ -932,6 +932,20 @@ fn a_message_written_in_private_reaches_an_owners_agent_only_as_that_times_peopl
 }
 
 #[test]
+fn unread_channels_hold_up_a_message_in_a_channel_and_none_in_general() {
+    let mut t = Two::new();
+    let host = t.d.path().join("host");
+    let both = vec!["m1".to_string(), "m2".into()];
+    let (c, _) = crate::channels::add(&host, "P", "Plans", None, Some(both), "Dan").unwrap();
+    std::fs::write(host.join("channels/P.json"), "not json").unwrap();
+    assert!(t.kim_asks("in Plans", Some(&c.id)).is_err());
+    for general in [None, Some(crate::channels::GENERAL)] {
+        t.kim_asks("in General", general).unwrap();
+    }
+    assert_eq!(t.thread().len(), 2);
+}
+
+#[test]
 fn a_private_message_isnt_sent_again_to_an_agent_whose_person_was_taken_out_since() {
     // Kim's, with a note of which time it was written and from a Yoke that adds none; the host's.
     let noted = crate::room::to_people(None);
