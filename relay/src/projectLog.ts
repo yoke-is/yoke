@@ -421,7 +421,7 @@ export class ProjectLog {
     return Math.min(at === null ? Infinity : at + limits(this.env).wait, this.work.next() ?? Infinity, this.output.due());
   }
 
-  /** Adds a channel, or changes one its author can read. `members` is everyone in the project, those
+  /** Adds a channel, or changes one its author can read and answers what it `was`, for an Undo. `members` is everyone in the project, those
    *  waiting for Admit included. */
   setChannel(author: Author, id: string | null, body: Fields, members: string[]): Answer {
     const changes = checked(body, CHANNEL_FIELDS) as Partial<Channel>;
@@ -446,7 +446,7 @@ export class ProjectLog {
     if (was && now.people) {
       for (const member of was.people ?? members) if (member !== this.host && !now.people.includes(member)) this.append(author, "channel_left", ref, { member });
     }
-    return { status: was ? 200 : 201, body: { id: ref, seq } };
+    return { status: was ? 200 : 201, body: { id: ref, seq, ...(was && { was }) } };
   }
 
   /** Runs a change to one of the project's live streams and, in the same transaction, records what
@@ -465,7 +465,7 @@ export class ProjectLog {
     return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
   }
 
-  /** Removes a channel nothing was said in, which undoes adding it. A deleted message was said: an
+  /** Removes a channel nothing was said in, which undoes adding it, and answers what it `was`. A deleted message was said: an
    *  agent that took it can still finish. */
   deleteChannel(author: Author, id: string, body: Fields, members: string[]): Answer {
     checked(body, {});
@@ -475,16 +475,20 @@ export class ProjectLog {
     this.sql.exec("DELETE FROM channels WHERE id = ?", id);
     let seq = 0;
     for (const member of new Set([this.host, ...(was.people ?? members)])) seq = this.append(author, "channel_left", id, { member });
-    return { status: 200, body: { id, seq } };
+    return { status: 200, body: { id, seq, was } };
   }
 
   /** Records that someone's role in the project is now `role`, or that they are no longer let in; and
    *  a name they have taken since, so a live stream goes on hiding the one they had. */
   member(id: string, role: string | null, name: string | undefined) {
+    this.commit(() => this.place(id, role, name));
+  }
+
+  private place(id: string, role: string | null, name: string | undefined) {
     const last = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq DESC LIMIT 1", id).toArray()[0];
     const named = this.sql.exec<{ name: string }>("SELECT json_extract(data, '$.name') AS name FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL ORDER BY seq DESC LIMIT 1", id).toArray()[0];
     if (last && JSON.parse(last.data).role === role && (!name || name === named?.name)) return;
-    this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
+    this.append(SERVER, "member", id, { role, ...(name && { name }) });
   }
 
   /** Records that the creator opened the project to `domain` at `role`, or closed it (`role` null),
@@ -799,8 +803,9 @@ export class ProjectLog {
 
   /** Makes a compared import the project's tasks and memories. It names the import its batches started,
    *  and the counts are what the sender compared: were a batch lost or added since, nothing moves. Its
-   *  events aren't told one by one: clients page through them. */
-  finishImport(author: Author, body: Fields): Answer {
+   *  events aren't told one by one: clients page through them. `members` are those let in by then, whose
+   *  names the log keeps from here on. */
+  finishImport(author: Author, body: Fields, members: { id: string; role: string; name: string | undefined }[] = []): Answer {
     const run = this.importRun();
     if (!run || body.import !== run) throw new Refused("import_unknown", 409);
     const held = this.staged();
@@ -817,6 +822,7 @@ export class ProjectLog {
       this.fresh = [];
     }
     for (const { key, text } of this.sql.exec<{ key: string; text: string }>("SELECT key, text FROM import_memories ORDER BY key").toArray()) this.remember(author, { key, text });
+    for (const m of members) this.place(m.id, m.role, m.name);
     this.fresh = [];
     this.dropStaged();
     return { status: 200, body: { ...held, seq: this.head() } };
