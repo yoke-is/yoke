@@ -1012,8 +1012,8 @@ function card(p: Project, i: LibraryItem): HTMLElement {
   if (e?.id === i.id) return h("li", { class: "lib-item editing", "data-kind": i.kind }, editor(p, i, e));
   const on = focused?.project === p.id && focused.item === i.id;
   // Dragged by its head (not the previews, whose controls need the pointer) into the message
-  // box or a memory's text, the item goes in as its reference.
-  const head = h("div", { class: "lib-item-head", draggable: "true" }, icon(KIND_ICON(i)), title, actions(p, i));
+  // box or a memory's text, the item goes in as its reference. `data-drag` keeps drag-to-ask off it.
+  const head = h("div", { class: "lib-item-head", draggable: "true", "data-drag": "" }, icon(KIND_ICON(i)), title, actions(p, i));
   head.addEventListener("dragstart", (ev) => ev.dataTransfer?.setData("text/plain", libraryRef(i.id)));
   const localFile = density !== "compact" && i.kind === "file" && roleIn(p.id) === "host";
   const local = localFile ? localThumbnailKind(i) : null;
