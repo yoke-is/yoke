@@ -1275,7 +1275,15 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .copy-logs h3 { margin: 12px 0 0; font-size: 13px; }
 .copy-logs .btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 .report .diagnostics { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgb(var(--tint) / 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.troubleshoot-text { position: relative; }
+.troubleshoot .diagnostics { max-height: 320px; padding-right: 40px; }
+.troubleshoot .copy { position: absolute; top: 12px; right: 14px; display: inline-flex; padding: 5px; border-radius: 5px; background: var(--white); color: var(--ink); }
+.troubleshoot .copy:disabled { opacity: 0.55; }
+.troubleshoot .copy.copied { color: var(--ok-text); }
+.troubleshoot .copy.failed { color: var(--danger); }
 .report .status.error { color: var(--danger); }
+.report.sent .status { margin: 0; padding-right: 28px; font-size: 15px; line-height: 1.5; }
+.report.sent .status:focus { outline: none; }
 .report .status .link { padding: 0; font: inherit; text-decoration: underline; }
 .short-clip .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
 .short-clip .short-clip-length { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
