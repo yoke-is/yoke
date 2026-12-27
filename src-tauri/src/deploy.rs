@@ -351,7 +351,6 @@ fn discover(
         "remote.origin.url",
     ];
     let no_origin = remote.is_err() && read(&setting).is_ok_and(|url| url.trim().is_empty());
-    out.unread |= remote.is_err() && !no_origin;
     out.repository = remote.as_deref().ok().and_then(github_repo);
     if let Some(repo) = out.repository.clone() {
         // Samples are bounded: absence in recent history is not evidence of no deployment process.
@@ -411,6 +410,10 @@ fn discover(
             out.knightwatch = crate::knightwatch_reviews::parse(&saved, heads.as_ref());
         }
         out.unread = !out.warnings.is_empty() || out.open_pulls.is_none();
+    } else if remote.is_err() && !no_origin {
+        out.unread = true;
+        out.warnings
+            .push("Could not check for a GitHub.com origin. Refresh to try again.".into());
     } else {
         out.warnings.push(
             "No GitHub.com origin was detected. Other hosts and folders can use a deployment note."
@@ -891,7 +894,16 @@ mod tests {
         assert!(out.warnings.len() == 1 && !out.unread);
         assert!(discover(&no_origin, Err("read failed".into())).unread);
         assert!(discover(&no_origin, Ok("a".repeat(NOTE_MAX + 1))).unread);
-        assert!(discover(&|_| Err("timed out".into()), note()).unread);
+        let unchecked = ["Could not check for a GitHub.com origin. Refresh to try again."];
+        let out = discover(&|_| Err("timed out".into()), note());
+        assert!(out.unread && out.warnings == unchecked);
+        // Only the first of the two reads was lost.
+        let lost_one = |a: &[&str]| match a.last() {
+            Some(&"remote.origin.url") => Ok("git@github.com:team/repo.git\n".into()),
+            _ => Err("dropped".into()),
+        };
+        let out = discover(&lost_one, note());
+        assert!(out.unread && out.warnings == unchecked);
     }
     #[test]
     fn a_failed_read_of_saved_reviews_is_a_warning_not_an_empty_section() {
