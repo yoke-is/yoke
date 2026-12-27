@@ -473,7 +473,7 @@ export class CanvasRoom {
   /** Host: the messages for canvases that may open soon, taken in once each does, so what guests
    *  drew meanwhile isn't lost. At most SHARED_MAX of them: more are lost. */
   private held = new Map<string, [Message, Part | Incoming][]>();
-  /** Host: canvases that lost some of what guests drew, until a Send of one has been refused for it. */
+  /** Host: canvases that lost some of what guests drew, until Sends of one have been refused for it. */
   readonly lost = new Set<string>();
 
   private hold(m: Message, p: Part | Incoming) {
@@ -509,7 +509,9 @@ export class CanvasRoom {
           continue;
         }
         const canvas = await this.open(m.doc).catch((e) => {
-          if (this.role === "host" && mayOpenSoon(e)) this.hold(m, p);
+          if (this.role !== "host") return null;
+          if (mayOpenSoon(e)) this.hold(m, p);
+          else if (m.op !== "sync1") this.lost.add(m.doc);
           return null;
         });
         if (canvas) this.takeIn(canvas, m, p);

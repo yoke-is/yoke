@@ -387,13 +387,15 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
     /** The canvas opens from now on, and its pictures are drawn until `took` is done. */
     const back = async (took: Promise<void>) => {
       mac.away = null;
-      await vi.advanceTimersByTimeAsync(20_000);
-      vi.useRealTimers();
-      const drawingAll = setInterval(() => {
+      let done = false;
+      void took.then(() => (done = true));
+      while (!done) {
+        await vi.advanceTimersByTimeAsync(500);
+        // Hashes and pictures take real time.
+        await new Promise((next) => setImmediate(next));
         for (const go of drawing.held.values()) go();
         drawing.held.clear();
-      }, 5);
-      await took.finally(() => clearInterval(drawingAll));
+      }
     };
     return { live, mac, call, answers, scenes, saved, posted, back };
   }
@@ -439,25 +441,26 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
     expect((JSON.parse(scenes[0]) as { elements: El[] }).elements.map((e) => e.id).sort()).toEqual(["x", "y"]);
   });
 
-  it("is refused once when edits past the limit were lost, and guests are asked for them", async () => {
+  it("is refused, with any beside it, when edits past the limit were lost, and guests are asked for them", async () => {
     const { live, mac, call, answers, scenes, posted, back } = await away("unreachable");
     const { SHARED_MAX } = await import("./canvasSync");
     const big = { doc: "yoke-1/c1", op: "update", id: "big", part: 0, parts: 1, data: btoa("x".repeat(SHARED_MAX + 1)), from: "m1", role: "collaborator" };
     mac.parts = [...(await drew("y")).slice(1), big];
+    mac.asks = [ask, { ...ask, id: "b1" }];
     const took = live.hostTake("far", call);
     await vi.advanceTimersByTimeAsync(1_000);
     await back(took);
-    expect([answers, scenes]).toEqual([["room_canvas_refuse a1"], []]);
+    expect([answers.splice(0).sort(), scenes]).toEqual([["room_canvas_refuse a1", "room_canvas_refuse b1"], []]);
     expect(posted).toContain("sync1");
-    vi.useFakeTimers();
+    await vi.advanceTimersByTimeAsync(15_000);
     mac.asks = [{ ...ask, id: "a2" }];
     await back(live.hostTake("far", call));
-    expect(answers).toEqual(["room_canvas_refuse a1", "room_canvas_send_for a2"]);
+    expect(answers).toEqual(["room_canvas_send_for a2"]);
     expect((JSON.parse(scenes[0]) as { elements: El[] }).elements.map((e) => e.id).sort()).toEqual(["x", "y"]);
   });
 
-  it("is refused once when a canvas that had edits waiting couldn't be read at all for a moment", async () => {
-    const { live, mac, call, answers, saved, back } = await away("unreachable");
+  for (const kind of ["unreachable", "failed"]) it(`is refused once an edit was lost to a failed read (${kind} when it came)`, async () => {
+    const { live, mac, call, answers, saved, back } = await away(kind);
     mac.parts = await drew("y");
     mac.asks = [];
     await live.hostTake("far", call);
