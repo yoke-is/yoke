@@ -4544,7 +4544,7 @@ pub(crate) mod tests {
     mod asks;
 
     use super::*;
-    use crate::room::tests::{host_room, sam, FakeSous};
+    use crate::room::tests::{host_room, sam, sam_back, FakeMembers, FakeSous};
     use crate::room::{invite_link, secret_link, HostRoom, RoomRole};
     use std::sync::mpsc;
 
@@ -14043,6 +14043,19 @@ pub(crate) mod tests {
         }
     }
 
+    /// The relay's `member` frame about Sam.
+    fn relays_word_on_sam(seq: u64) -> Frame {
+        Frame {
+            kind: "member".into(),
+            from: Some("relay".into()),
+            member: Some("m1".into()),
+            name: Some("Sam".into()),
+            body: Some(String::new()),
+            seq: Some(seq),
+            ..Frame::default()
+        }
+    }
+
     /// A host with a private channel, and Sam (`m1`), Bo (`m2`) and Cy (`m3`), each with a Yoke.
     struct Trio {
         d: tempfile::TempDir,
@@ -14147,6 +14160,59 @@ pub(crate) mod tests {
                 .filter(|(_, g, _)| lines(g).iter().any(|t| t == text))
                 .map(|(m, ..)| *m)
                 .collect()
+        }
+
+        /// The time and the list of people a message held in the channel now is under.
+        fn held_under(&self) -> (usize, usize) {
+            let held = crate::channels::private_list(&self.dir(), "P", &self.plans);
+            held.unwrap().unwrap()
+        }
+
+        /// A message held `under` that goes now, and reaches the thread: its id, which it says.
+        fn held_goes(&mut self, (nth, list): (usize, usize)) -> String {
+            let plans = Some(&*self.plans);
+            let id = crate::channels::place_held(&self.dir(), "P", plans, true, Some(nth), list);
+            let id = id.unwrap().unwrap();
+            self.arrives(&id);
+            self.round();
+            id
+        }
+
+        /// The host removes Sam from the project, or they leave it.
+        fn sam_is_out(&mut self, removed: bool) {
+            if removed {
+                self.h.revoke("m1", &sam()).unwrap();
+            } else {
+                let left = Frame {
+                    left: Some(true),
+                    ..relays_word_on_sam(8)
+                };
+                let mut stay = self.h.room.members.clone();
+                stay.retain(|m| m.id != "m1");
+                self.h
+                    .on_frame(left, &FakeSous::default(), &FakeMembers(stay));
+            }
+            assert!(self.h.room.members.iter().all(|m| m.id != "m1"));
+            self.round();
+        }
+
+        /// Sam uses a new invite, and waits for the host's Admit.
+        fn sam_is_back(&mut self, removed: bool) {
+            let frame = Frame {
+                returning: removed.then_some(true),
+                ..relays_word_on_sam(9)
+            };
+            self.h.on_frame(frame, &FakeSous::default(), &sam_back());
+            let sams = self.h.room.members.iter().find(|m| m.id == "m1");
+            assert!(!sams.unwrap().admitted);
+            self.round();
+        }
+
+        fn admit_sam(&mut self) {
+            let (out, let_in) = self.h.admit("m1", &FakeSous::default(), &sam_back());
+            let_in.unwrap();
+            self.give(out);
+            self.round();
         }
 
         /// Sam's "wait" in the channel, as the host's app takes it in.
@@ -14600,61 +14666,59 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn someone_removed_and_let_back_in_is_owed_nothing_from_before() {
-        // Whether Sam was taken out of the channel before they were removed, whether the line goes
-        // after the host's Admit, and who reads it. Still in the channel, they read what goes once
-        // they are let in, as anyone in it does.
-        for (taken_out, after_admit, readers) in [
-            (true, false, &["m2", "m3"][..]),
-            (true, true, &["m2", "m3"]),
-            (false, false, &["m2", "m3"]),
-            (false, true, &["m1", "m2", "m3"]),
-        ] {
-            let mut t = Trio::new(&["m1", "m3"]);
-            let sous = FakeSous::default();
-            let written = crate::channels::private_list(&t.dir(), "P", &t.plans).unwrap();
-            let (nth, list) = written.unwrap();
-            t.make_for(match taken_out {
-                true => &[&["m2"]],
-                false => &[&["m1", "m2"]],
-            });
-            t.h.revoke("m1", &sam()).unwrap();
-            t.round();
-            let back = Frame {
-                kind: "member".into(),
-                from: Some("relay".into()),
-                member: Some("m1".into()),
-                name: Some("Sam".into()),
-                returning: Some(true),
-                body: Some(String::new()),
-                seq: Some(9),
-                ..Frame::default()
-            };
-            t.h.on_frame(back, &sous, &crate::room::tests::sam_back());
-            let sams = t.h.room.members.iter().find(|m| m.id == "m1").unwrap();
-            assert!(!sams.admitted);
-            t.make_for(&[&[]]);
-            let admit = |t: &mut Trio| {
-                let (out, let_in) = t.h.admit("m1", &sous, &crate::room::tests::sam_back());
-                let_in.unwrap();
-                t.give(out);
+    fn someone_out_of_the_project_and_back_is_owed_no_line_from_before() {
+        // The channel was Sam's and Cy's when the line was written. Who it is for next: before Sam
+        // is out, while they are, and once they are back; whether the line goes after the host's
+        // Admit; and who reads it, whether Sam was removed or left. Still in the channel
+        // when they are back, they read what goes from then on.
+        type Turns = &'static [&'static [&'static str]];
+        let cases: [(Turns, Turns, Turns, bool, &[&str]); 8] = [
+            (&[&["m2"]], &[], &[&[]], false, &["m2", "m3"]),
+            (&[&["m2"]], &[], &[&[]], true, &["m2", "m3"]),
+            (&[&["m1", "m2"]], &[], &[&[]], true, &["m1", "m2", "m3"]),
+            (&[&["m1", "m2"]], &[&["m2"]], &[&[]], true, &["m2", "m3"]),
+            (&[&["m1", "m2"]], &[&["m2"]], &[&[]], false, &["m2", "m3"]),
+            // Over before they are out.
+            (&[&[]], &[], &[], true, &["m3"]),
+            (&[&[], &["m2"]], &[], &[], false, &["m3"]),
+            (&[&["m2"], &[]], &[], &[], true, &["m2", "m3"]),
+        ];
+        for removed in [true, false] {
+            for (before, away, back, after_admit, readers) in cases {
+                let mut t = Trio::new(&["m1", "m3"]);
+                let list = t.held_under();
+                t.make_for(before);
+                t.sam_is_out(removed);
+                t.make_for(away);
+                t.sam_is_back(removed);
+                t.make_for(back);
+                if after_admit {
+                    t.admit_sam();
+                }
+                let id = t.held_goes(list);
+                if !after_admit {
+                    t.admit_sam();
+                }
+                // A Yoke shows what is said in a channel only while its person can read it.
+                t.make_for(&[&[]]);
                 t.round();
-            };
-            if after_admit {
-                admit(&mut t);
+                let case = format!("removed {removed}: {before:?} {away:?} {back:?} {after_admit}");
+                assert_eq!(t.readers(&id), readers, "{case}");
             }
-            let dir = t.dir();
-            let plans = Some(&*t.plans);
-            let id = crate::channels::place_held(&dir, "P", plans, true, Some(nth), list);
-            let id = id.unwrap().unwrap();
-            t.arrives(&id);
-            t.round();
-            if !after_admit {
-                admit(&mut t);
-            }
-            let case = format!("taken out {taken_out}, after Admit {after_admit}");
-            assert_eq!(t.readers(&id), readers, "{case}");
         }
+    }
+
+    #[test]
+    fn someone_removed_is_owed_nothing_while_they_wait_for_admit_again() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        let list = t.held_under();
+        t.sam_is_out(true);
+        t.sam_is_back(true);
+        t.make_for(&[&[]]);
+        let id = t.held_goes(list);
+        assert_eq!(t.readers(&id), ["m2"]);
+        t.admit_sam();
+        assert_eq!(t.readers(&id), ["m2"], "nor once they are let in");
     }
 
     #[test]

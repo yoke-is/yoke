@@ -5335,6 +5335,8 @@ impl HostRoom {
             None => {
                 self.changes += 1;
                 self.dropped_waiting.retain(|m| m.id != id);
+                // Who a channel is for may have changed while they were out.
+                self.owe_nothing(id);
                 self.room.members.push(Member {
                     id: id.into(),
                     name: name.clone(),
@@ -6434,12 +6436,12 @@ impl HostRoom {
         self.drop_unowned_agents();
     }
 
-    /// `id` left or was removed: no line from before is theirs any more, also if they come back.
+    /// `id` is out of the project, or new in it: no line from before is theirs.
     fn owe_nothing(&mut self, id: &str) {
         let (dir, project) = (&self.store_dir, &self.room.project);
         if let Err(e) = crate::channels::forget_earlier(dir, project, id) {
             eprintln!(
-                "yoke: someone who left {project} is still in its channels' earlier lists: {e}"
+                "yoke: someone out of {project} is still in its channels' earlier lists: {e}"
             );
         }
         self.room.missed.retain(|_, who| {

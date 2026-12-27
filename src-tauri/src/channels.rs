@@ -1168,20 +1168,29 @@ pub fn set_people_from(
     Ok((view_of(dir, project, saved), before))
 }
 
-/// Take `member`, who left the project or was removed, out of the lists of people that `project`'s
-/// channels had before the ones they have or ended with, so nothing from then is theirs if they come
-/// back.
+/// Take `member`, who is out of the project, out of the lists of people that `project`'s channels
+/// had before the ones they have now, so nothing from then is theirs if they come back.
 pub fn forget_earlier(dir: &Path, project: &str, member: &str) -> Result<()> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
     let mut found = false;
-    let times = (saved.private.values_mut())
-        .flat_map(|p| (p.ended.iter_mut().map(|e| &mut e.earlier)).chain([&mut p.earlier]));
     // A list left empty stays: `late` counts them.
-    for (_, people) in times.flat_map(|t| &mut t.before) {
+    let mut forget = |people: &mut Vec<String>| {
         let had = people.len();
         people.retain(|p| p != member);
         found |= people.len() < had;
+    };
+    for (id, p) in &mut saved.private {
+        let private = (saved.channels.iter()).any(|c| &c.id == id && c.people.is_some());
+        // Open with that not noted yet, its last list is an earlier one too.
+        if !private {
+            forget(&mut p.people);
+        }
+        for e in &mut p.ended {
+            e.people.iter_mut().for_each(&mut forget);
+            (e.earlier.before.iter_mut()).for_each(|(_, people)| forget(people));
+        }
+        (p.earlier.before.iter_mut()).for_each(|(_, people)| forget(people));
     }
     match found {
         true => save(dir, project, &saved),
@@ -2163,6 +2172,53 @@ mod tests {
             (kept.id.as_str(), kept.joined),
             ("c1", Some(vec!["m1".into()]))
         );
+    }
+
+    #[test]
+    fn someone_out_of_the_project_is_in_none_of_a_channels_lists_but_the_one_it_has_now() {
+        let d = tempfile::tempdir().unwrap();
+        let sam = |more: &[&str]| -> Vec<String> {
+            ["m1"].iter().chain(more).map(|m| m.to_string()).collect()
+        };
+        let earlier = || Earlier {
+            before: vec![(1, sam(&["m3"])), (2, sam(&[]))],
+            late: BTreeMap::from([("late".to_string(), 1)]),
+        };
+        let private = || Private {
+            since: Some(9),
+            people: sam(&["m2"]),
+            ended: vec![Ended {
+                from: 0,
+                to: 5,
+                people: Some(sam(&["m4"])),
+                earlier: earlier(),
+                ..Ended::default()
+            }],
+            earlier: earlier(),
+            ..Private::default()
+        };
+        // Plans is private now. Launch was opened, with that not noted yet.
+        let (plans, _) = add(d.path(), "p1", "Plans", None, Some(sam(&["m2"])), "Ana").unwrap();
+        let (launch, _) = add(d.path(), "p1", "Launch", None, None, "Ana").unwrap();
+        let mut saved = load(d.path(), "p1").unwrap();
+        saved.private.insert(plans.id.clone(), private());
+        saved.private.insert(launch.id.clone(), private());
+        let text = serde_json::to_string(&saved).unwrap();
+        std::fs::write(file(d.path(), "p1").unwrap(), text).unwrap();
+
+        forget_earlier(d.path(), "p1", "m1").unwrap();
+        let saved = load(d.path(), "p1").unwrap();
+        let p = &saved.private[&plans.id];
+        assert_eq!(p.people, ["m1", "m2"], "it is still for them");
+        assert_eq!(p.ended[0].people.as_deref(), Some(&["m4".to_string()][..]));
+        for e in [&p.earlier, &p.ended[0].earlier] {
+            // The emptied list keeps its place, so a late message still finds its own.
+            assert_eq!(e.before, [(1, vec!["m3".to_string()]), (2, vec![])]);
+            assert_eq!(e.late["late"], 1);
+        }
+        let l = &saved.private[&launch.id];
+        let lists = (l.ended.iter().filter_map(|e| e.people.as_ref())).chain([&l.people]);
+        assert!(lists.flatten().all(|m| m != "m1"));
     }
 
     #[test]
