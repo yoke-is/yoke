@@ -184,8 +184,7 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
             r"(?x) (?: (?: \x1b | \\u001[bB] | \\x1[bB] | \\0?33 | \\e | \^\[ )
                        (?: \[ [0-?]* [\x20-/]* [@-Z\\-~] | [()*+] [0-9A-Z] )
                      | \x{9b} [0-?]* [\x20-/]* [@-Z\\-~]
-                     | \[ [0-9;]+ m
-                     | \[ m \[ K )
+                     | (?: \(B )? \[ [0-9;]* m )
                    (?: \[ [0-2]? K )*",
         )
     });
@@ -1401,7 +1400,7 @@ mod tests {
     }
 
     /// Terminal codes: colours short and long, a cursor move, and what `tput sgr0` writes.
-    const CODES: [&str; 18] = [
+    const CODES: [&str; 20] = [
         "\u{1b}[31m",
         "\u{1b}[0m",
         "\u{1b}[m",
@@ -1422,6 +1421,9 @@ mod tests {
         "[01;31m[K",
         "\u{1b}[m[K",
         "[m[K",
+        // What git and `tput sgr0` end a colour with, the escapes lost.
+        "[m",
+        "(B[m",
     ];
 
     #[test]
