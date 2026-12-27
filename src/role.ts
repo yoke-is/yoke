@@ -46,10 +46,15 @@ export function admittedOwner(id: Id): GuestView | null {
     && !room.removed && !room.deleted && !room.left_org ? room : null;
 }
 
-/** Whether the host removed this guest, stopped sharing, or no longer lets their account in: only leaving is left. */
-export function shutOut(v: GuestView): boolean {
-  return !!(v.deleted || v.left_org || v.removed);
+/** Why this guest can't get back in to a project, when only leaving it is left; null when they aren't shut out. */
+export function shutOutWhy(v: GuestView): string | null {
+  if (v.deleted) return v.server ? "This project was deleted" : "The owner stopped sharing this project";
+  if (v.left_org) return "This project no longer lets your Yoke account in";
+  return v.removed ? "The owner removed you from this project" : null;
 }
+
+/** Whether the host removed this guest, stopped sharing, or no longer lets their account in: only leaving is left. */
+export const shutOut = (v: GuestView): boolean => shutOutWhy(v) !== null;
 
 /** Whether `id` is a joined project and this guest is shut out of it. */
 export function guestShutOut(id: Id): boolean {
@@ -68,6 +73,9 @@ export function accessIn(id: Id): Access {
 
 /** What the viewer sees in project `id` beyond Build. */
 export const featuresIn = (id: Id): Features => onServer(id) ? ON_SERVER : featuresFor(accessIn(id));
+
+/** Whether the viewer may see the latest pictures of project `id`'s agents: its host, or an Owner the host let in. */
+export const seesPictures = (id: Id): boolean => !isGuestIn(id) || !!admittedOwner(id);
 
 /** The projects this Mac hosts, without the ones it joined. */
 export const ownProjects = (): Project[] => state.projects.filter((p) => !isGuestIn(p.id));
