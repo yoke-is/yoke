@@ -97,7 +97,7 @@ describe('Continue with GitHub', () => {
     it('asks for one and makes the account only once its emailed code is right', async () => {
       const { clerk, signUp } = newPerson();
       await asked();
-      expect(text('[role="alert"]')).toBe('We\u2019ll send it a code. If it already has a Yoke account, you\u2019ll log in to that one, and can connect GitHub there.');
+      expect(text('[role="alert"]')).toBe('We\u2019ll send it a code. If it already has a Yoke account, you\u2019ll log in to that one, without GitHub.');
       expect(document.querySelector('.github')).toBeNull();
       type('email', ' ada@example.test ');
       await coded();

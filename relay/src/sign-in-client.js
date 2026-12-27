@@ -379,7 +379,7 @@ export function mountEmailPage(clerk, config, root = document) {
   let unaddressed = null;
   const askEmail = () => {
     flow = null; heading.textContent = 'What\u2019s your email address?';
-    error.textContent = 'We\u2019ll send it a code. If it already has a Yoke account, you\u2019ll log in to that one, and can connect GitHub there.';
+    error.textContent = 'We\u2019ll send it a code. If it already has a Yoke account, you\u2019ll log in to that one, without GitHub.';
     form.replaceChildren(field('Email address', 'email', { type: 'email', autocomplete: 'email' }), submit('Continue'));
     toggle.textContent = 'Start over'; form.querySelector('input')?.focus();
   };
