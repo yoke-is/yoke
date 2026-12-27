@@ -298,6 +298,17 @@ it("after a copy the button reads Copied for a moment, and a line says what to d
   expect([main(), next()]).toEqual(["Copied", said]);
   await vi.advanceTimersByTimeAsync(2000);
   expect([main(), next()]).toEqual(["Copy secret link", said]);
+  // The same link refused right after a copy: neither may still say it was copied.
+  document.querySelector<HTMLButtonElement>(".share-create")!.click();
+  await settle();
+  expect(main()).toBe("Copied");
+  copy.mockRejectedValueOnce(new Error("NotAllowedError"));
+  document.querySelector<HTMLButtonElement>(".share-create")!.click();
+  await settle();
+  expect([main(), next()]).toEqual(["Copy secret link", undefined]);
+  create("viewer");
+  await settle();
+  expect(next()).toBe(said);
   // It is about the Viewer link, so not said beside another role.
   pickRole("owner");
   expect(next()).toBeUndefined();

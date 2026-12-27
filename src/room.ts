@@ -22,7 +22,7 @@ import { beadLabel } from "./boardLogic";
 import { threadLinked } from "./threadLogic";
 import { heldWords } from "./components/heldWords";
 import { oldLinks } from "./components/oldLinks";
-import { domainShare, domainsOpen } from "./components/domainShare";
+import { domainShare, domainsTitle } from "./components/domainShare";
 import { ROLE_NAMES, roleName } from "./roleNames";
 import { Check, Globe, History, Link, Trash2, UserPlus, Users, X } from "lucide";
 
@@ -512,6 +512,9 @@ function showCopied(p: Project, link: string) {
   render();
 }
 function copyFailed(p: Project, link: string, also = "") {
+  // An earlier copy's Copied and its line would read as this one's.
+  copied.delete(p.id);
+  lastCopied.delete(p.id);
   uncopied.set(p.id, link);
   historyClosed.delete(p.id);
   notes.set(p.id, `${also}${COPY_FAILED}`);
@@ -1072,7 +1075,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         )
       : null,
     fold(p, "settings", Link, `Link settings: new links ${lastsWords(newLasts.get(p.id) ?? null)}`, lastsPicker(p)),
-    domain ? fold(p, "domains", Globe, `Share with a domain${domainsOpen(p) ? ` (${domainsOpen(p)})` : ""}`, ...domain) : null,
+    domain ? fold(p, "domains", Globe, domainsTitle(p), ...domain) : null,
     inviteHistory(p, r.members, bead, canvas),
     r.held.length ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {
