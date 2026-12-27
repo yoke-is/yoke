@@ -11,7 +11,9 @@ import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
 import { topLayer } from "./modal";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
 import { sendPanel, type SendTo } from "./sendPanel";
+import { zoomable } from "./viewerZoom";
 import { createViewerAnnotation } from "./viewerAnnotation";
+import { cancelStep, endSteps, focusArrow, joinSteps, wanted, type Step } from "./viewerSteps";
 
 export interface Viewed {
   name: string;
@@ -61,9 +63,11 @@ export function useViewerBackend(b: typeof backend) {
 }
 
 /** Show `v` large; Escape, Close or a click outside it closes it and gives focus back to `opener`
- *  (or to what it returns then, for an opener a redraw may have replaced). */
-export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions?: ViewerActions): HTMLElement | null {
-  if (document.querySelector(".image-scrim")) return null;
+ *  (or to what it returns then, for an opener a redraw may have replaced). When the opener's message
+ *  has more pictures, arrows and the Left and Right keys go to them. `step`: opened by one of those,
+ *  so it takes the place of the picture on screen, unless the step is no longer wanted. */
+export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions?: ViewerActions, step: Step | null = null): HTMLElement | null {
+  if (step ? !wanted(step) : document.querySelector(".image-scrim")) return null;
   const label = v.pdf ? "Close PDF" : "Close image";
   const close = h("button", { type: "button", class: "btn viewer-close", "aria-label": label }, "Close");
   const detail = h("span", { class: "viewer-detail" }, v.pdf ? "PDF" : "");
@@ -82,6 +86,9 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   note.hidden = !bar;
   const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, send?.panel, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
+  const zoom = v.pdf ? null : zoomable(first, dialog, scrim, () => {
+    for (const p of panels) if (!p.panel.hidden) p.dismiss(p.panel.contains(document.activeElement));
+  });
   let watcher: IntersectionObserver | null = null;
   let annotation: ReturnType<typeof createViewerAnnotation> | null = null;
   const say = (message: string) => { note.textContent = message; };
@@ -89,6 +96,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   function startAnnotation() {
     if (!tools || annotation) return;
     for (const p of panels) p.dismiss(false);
+    zoom?.reset();
     first.hidden = tools.bar.hidden = true;
     annotation = createViewerAnnotation(first, finishAnnotation, say);
     dialog.insertBefore(annotation.el, note);
@@ -107,7 +115,30 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     tools.annotate.focus();
   }
 
+  let closed = false;
+  let scrolled = 0;
+  const steps = joinSteps(typeof opener === "function" ? opener() : opener ?? null, {
+    park: () => {
+      scrolled = body.scrollTop;
+      document.removeEventListener("keydown", key, true);
+      scrim.remove();
+    },
+    resume: () => show(),
+  }, step);
+  if (steps) {
+    detail.before(steps.count);
+    head.after(...steps.arrows);
+  }
+  const show = () => {
+    document.addEventListener("keydown", key, true);
+    topLayer().append(scrim);
+    body.scrollTop = scrolled;
+    if (!focusArrow()) close.focus();
+  };
+
   const shut = () => {
+    closed = true;
+    endSteps();
     document.removeEventListener("keydown", key, true);
     watcher?.disconnect();
     annotation?.dispose();
@@ -120,7 +151,17 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     if (!scrim.isConnected) {
       annotation?.dispose();
       annotation = null;
+      closed = true;
+      endSteps();
       return document.removeEventListener("keydown", key, true);
+    }
+    if (steps && !annotation && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      // In the caption, or a blog's title, they move the caret.
+      if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      steps.step(e.key === "ArrowLeft" ? -1 : 1);
+      return;
     }
     if (e.key === "Escape") {
       if (annotation && e.target instanceof Element && e.target.closest(".excalidraw, .excalidraw-modal-container")) return;
@@ -138,15 +179,22 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   scrim.addEventListener("click", (e) => {
     if (e.target === scrim) shut();
   });
+  // A caption being typed, or a control just pressed, isn't left for a picture that arrives meanwhile.
+  dialog.addEventListener("input", cancelStep);
+  dialog.addEventListener("click", (e) => {
+    const pressed = e.target instanceof Element ? e.target.closest("button") : null;
+    if (pressed && !pressed.matches(".viewer-step")) cancelStep();
+  }, true);
   // Focus stays in the viewer, including the active editor, an open panel or PDF pages.
-  const buttons = tools?.buttons ?? (share ? [share.trigger] : []);
+  const buttons = [...(tools?.buttons ?? (share ? [share.trigger] : [])), ...(zoom?.buttons ?? [])];
   dialog.addEventListener("keydown", (e) => {
     if (e.key !== "Tab" || e.defaultPrevented) return;
     e.preventDefault();
+    const arrows = steps?.arrows.filter((arrow) => !arrow.hidden) ?? [];
     const stops = annotation ? [close, ...[...annotation.el.querySelectorAll<HTMLElement>(
       "button, input, select, textarea, [tabindex]",
     )].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length)] :
-      v.pdf ? [close, body] : [...(edit ? [edit] : []), close, ...buttons.flatMap((tool) => {
+      v.pdf ? [close, ...arrows, body] : [...(edit ? [edit] : []), close, ...arrows, ...buttons.flatMap((tool) => {
         const open = panels.find((p) => !p.panel.hidden && tool === p.trigger);
         return open ? [tool, ...open.controls().filter((control) => !(control as HTMLButtonElement).disabled && !control.closest("[hidden]"))] : [tool];
       })];
@@ -160,10 +208,8 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
       p.dismiss(p.panel.contains(document.activeElement));
     }
   });
-  document.addEventListener("keydown", key, true);
-  topLayer().append(scrim);
-  close.focus();
-  if (v.pdf) void showPages(v, body, detail, note, () => scrim.isConnected, (w) => (watcher = w));
+  show();
+  if (v.pdf) void showPages(v, body, detail, note, () => !closed, (w) => (watcher = w));
   return scrim;
 }
 
@@ -331,7 +377,7 @@ async function showPages(v: Viewed, pages: HTMLElement, detail: HTMLElement, not
     }
   };
   const load = async () => {
-    if (loading || !more.isConnected) return;
+    if (loading || more.parentNode !== pages) return;
     loading = true;
     try {
       const got = await call<Pages>("pdf_pages", { path, from: shown, count: BATCH });
@@ -355,7 +401,8 @@ async function showPages(v: Viewed, pages: HTMLElement, detail: HTMLElement, not
     more.remove();
     return failed(e);
   }
-  if (!more.isConnected) return;
+  // Still wanted while the viewer is put aside for another picture.
+  if (!open() || more.parentNode !== pages) return;
   if (typeof IntersectionObserver === "undefined") return void load();
   const w = new IntersectionObserver((entries) => {
     if (entries.some((e) => e.isIntersecting)) void load().then(() => {

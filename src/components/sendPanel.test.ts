@@ -60,11 +60,26 @@ describe("Send to agent in the viewer", () => {
     const trigger = viewer.querySelector<HTMLButtonElement>('[aria-label="Send to agent"]')!;
     const panel = viewer.querySelector<HTMLElement>(".viewer-send-options")!;
     trigger.click();
-    const tabbed = [0, 1, 2].map(() => { press("Tab"); return document.activeElement!.tagName + (document.activeElement!.getAttribute("aria-label") ?? ""); });
-    expect(tabbed).toEqual(["TEXTAREA", "BUTTON", "BUTTONClose image"]);
+    const tabbed = [0, 1, 2, 3, 4].map(() => { press("Tab"); return document.activeElement!.tagName + (document.activeElement!.getAttribute("aria-label") ?? ""); });
+    expect(tabbed).toEqual(["TEXTAREA", "BUTTON", "BUTTONZoom in", "BUTTONZoom out", "BUTTONClose image"]);
     press("Escape");
     expect([panel.hidden, viewer.isConnected]).toEqual([true, true]);
     press("Escape");
     expect(viewer.isConnected).toBe(false);
+  });
+
+  it("closes when the picture is zoomed, and keeps the words", () => {
+    const viewer = open();
+    const trigger = viewer.querySelector<HTMLButtonElement>('[aria-label="Send to agent"]')!;
+    const panel = viewer.querySelector<HTMLElement>(".viewer-send-options")!;
+    const img = viewer.querySelector("img")!;
+    Object.defineProperty(img, "offsetWidth", { value: 100 });
+    trigger.click();
+    panel.querySelector("textarea")!.value = "Fix the spacing";
+    // happy-dom's own wheel event leaves out the keys held.
+    img.dispatchEvent(Object.assign(new Event("wheel", { bubbles: true, cancelable: true }), { ctrlKey: true, deltaY: -30 }));
+    expect(viewer.querySelector(".image-dialog")!.classList.contains("zoomed")).toBe(true);
+    expect([panel.hidden, trigger.getAttribute("aria-expanded"), panel.querySelector("textarea")!.value]).toEqual([true, "false", "Fix the spacing"]);
+    expect(document.activeElement).toBe(trigger);
   });
 });
