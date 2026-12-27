@@ -96,8 +96,8 @@ pub struct People {
 }
 
 impl People {
-    /// The same people, and each name that holds unseen characters also without them, as the text
-    /// is read: some join two parts of one word and some stand between two words. Not one
+    /// The same people, and each name that holds unseen characters also without them and with a
+    /// space for each, as some join two parts of one word and some stand between two words. Not one
     /// that is then the host's or an agent's.
     fn seen(&self) -> Cow<'_, People> {
         let unseen = |n: &&String| n.contains(is_invisible);
@@ -105,9 +105,20 @@ impl People {
             return Cow::Borrowed(self);
         }
         let bare = |n: &String| n.replace(is_invisible, "");
-        let shown: Vec<String> = self.host.iter().chain(&self.agents).map(bare).collect();
+        // A name's own joiners, as Persian has, are part of the word.
+        let spaced = |n: &String| {
+            n.replace(['\u{200C}', '\u{200D}'], "")
+                .replace(is_invisible, " ")
+        };
+        let shown: Vec<String> = self
+            .host
+            .iter()
+            .chain(&self.agents)
+            .flat_map(|n| [bare(n), spaced(n)])
+            .collect();
         let more = |names: &[String]| -> Vec<String> {
-            (names.iter().filter(unseen).map(bare))
+            (names.iter().filter(unseen))
+                .flat_map(|n| [bare(n), spaced(n)])
                 .filter(|n| !shown.iter().any(|s| same_name(s, n)))
                 .collect()
         };
@@ -1631,9 +1642,10 @@ mod tests {
                 ..People::default()
             };
             let written = ["@Dana-Example", "DanaExample", &name];
-            for said in written.into_iter().chain(["Dana", "@Dana"]) {
+            for said in written.into_iter().chain(["Dana Example", "Dana", "@Dana"]) {
                 let out = redact(&format!("ask {said} now"), Level::Full, &of(&[&name], &[]));
-                assert!(!out.contains("Dana"), "{part:?} {said:?}: {out:?}");
+                let shown = out.contains("Dana") || out.contains("Example");
+                assert!(!shown, "{part:?} {said:?}: {out:?}");
             }
             for said in written {
                 let out = redact(&format!("ask {said} now"), Level::Full, &of(&[], &[&name]));
