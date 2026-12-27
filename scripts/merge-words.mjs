@@ -122,8 +122,8 @@ function merge(baseText, oursText, theirsText) {
     } else places.push({ lo: c.from, hi: c.to, changes: [c] });
   }
   const sides = { ours, theirs };
-  // Whether a place only adds words that begin the sentence after it.
-  const begins = (p) => p.lo === p.hi && p.changes.some((c) => !endsBefore(sides[c.name], c.end));
+  // Whether a place ends with new words that begin the sentence after it.
+  const runsOn = (p) => p.changes.some((c) => c.to === p.hi && !endsBefore(sides[c.name], c.end));
   const text = (side, [a, b]) => side.words.slice(a, b).join(" ");
   // Each side's words for a place: its changes there, with the unchanged base words between them.
   const wordsOf = (p, name) => {
@@ -157,7 +157,7 @@ function merge(baseText, oursText, theirsText) {
         while (!endsBefore(base, p.hi) || p.hi === p.lo) { if (p.hi >= base.words.length) break; p.hi++; }
       }
       const last = next.at(-1);
-      if (last && (last.clash || p.clash) && (p.lo < last.hi || (p.lo === last.hi && (p.changes[0].from < last.hi || begins(last))))) {
+      if (last && (last.clash || p.clash) && (p.lo < last.hi || (p.lo === last.hi && (p.changes[0].from < last.hi || runsOn(last))))) {
         last.changes.push(...p.changes);
         last.lo = Math.min(last.lo, p.lo);
         last.hi = Math.max(last.hi, p.hi);
@@ -199,7 +199,7 @@ function merge(baseText, oursText, theirsText) {
     keep(p.lo);
     next = after = undefined;
     if (p.clash) {
-      const lead = [theirs, ours].map((side, i) => side.space[p[i ? "ours" : "theirs"][0]] ?? "").find((s) => s.includes("\n")) ?? "\n";
+      const lead = [theirs, ours].map((side, i) => side.space[p[i ? "ours" : "theirs"][0]] ?? "").find((s) => s.includes("\n")) ?? (out ? "\n" : "");
       const indent = lead.replace(/^[^]*\n/, "");
       const show = (name) => sides[name].words.slice(...p[name]).map((w, i) => (i ? sides[name].space[p[name][0] + i] : indent) + w).join("");
       add(`${lead.slice(0, lead.length - indent.length)}<<<<<<< yours\n${show("ours")}\n=======\n${show("theirs")}\n>>>>>>> theirs`);

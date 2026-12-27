@@ -140,6 +140,13 @@ it("keeps the breaks after a clash when the branch deleted or added words just b
   }
 });
 
+it("marks words that begin a clashing sentence even when the same edit ends the sentence before", () => {
+  const base = "- It starts now. The host sends records.\n";
+  const { run, file } = merged(base, "- It starts today. Unless stopped, The host sends sealed records.\n", base.replace("records", "short records"));
+  expect(run.status).toBe(1);
+  expect(file).toBe("<<<<<<< yours\n- It starts today. Unless stopped, The host sends sealed records.\n=======\n- It starts now. The host sends short records.\n>>>>>>> theirs\n");
+});
+
 it("lists a sentence that one side gave a new beginning and the other changed further on", () => {
   const long = "- It starts. The host sends every sealed record to each guest who asks today.\n";
   const { run, file } = merged(long, long.replace("The host", "Unless stopped, The host"), long.replace("today", "tomorrow"));
