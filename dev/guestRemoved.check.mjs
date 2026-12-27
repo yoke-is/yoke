@@ -35,14 +35,14 @@ try {
 
   // Removed: the joined project leaves the menu, with the note.
   page = await open('joined&revoked&update=none');
-  await page.locator('.toast', { hasText: 'DROdio removed you from Shared project.' }).waitFor();
+  await page.locator('.toast', { hasText: 'Marlow removed you from Shared project.' }).waitFor();
   assert.deepEqual(await projects(page), OWN, 'the removed project left the list, and only it');
   await page.screenshot({ path: `${out}/1-host-mac-removed.png` });
   await page.close();
 
   // Stopped sharing (or the project deleted).
   page = await open('joined&revoked=deleted&update=none');
-  await page.locator('.toast', { hasText: 'DROdio stopped sharing Shared project.' }).waitFor();
+  await page.locator('.toast', { hasText: 'Marlow stopped sharing Shared project.' }).waitFor();
   assert.deepEqual(await projects(page), OWN, 'the project no longer shared left the list, and only it');
   await page.screenshot({ path: `${out}/2-host-mac-stopped-sharing.png` });
   await page.close();
