@@ -50,7 +50,9 @@ function close() {
   dropThread();
   render();
   // Back to the line that opened it.
-  if (root) document.querySelector<HTMLElement>(`:is(.thread, .threads-list) [data-focus-key="${CSS.escape(`thread:${root}`)}"]`)?.focus({ preventScroll: true });
+  const line = root && document.querySelector<HTMLElement>(`:is(.thread, .threads-list) [data-focus-key="${CSS.escape(`thread:${root}`)}"]`);
+  // A list of only unread threads no longer has the one just read.
+  (line || document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]'))?.focus({ preventScroll: true });
 }
 
 function make(key: string, beside: string): Drawn {
