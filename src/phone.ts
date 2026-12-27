@@ -53,6 +53,8 @@ export function phoneSection(call: Call, who: () => { user_id: string; email: st
   const account = () => who()?.user_id ?? null;
   /** Which account a phone needs: the one that paired, since a phone's code opens that account's pairing. */
   const whose = () => {
+    // Pairing takes a sign-in here too, so unpairing would only leave this Mac without one.
+    if (!who()) return "To connect your iPhone to this Mac, sign in on both with the same Yoke account.";
     if (paired && listError) return "To connect your iPhone to this Mac, log in on the phone with the Yoke account that paired it. If that isn't the account signed in here, unpair all phones, then pair again.";
     const email = !listError && listedAs === account() ? who()?.email : "";
     return `To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac${email ? `: ${email}` : ""}.`;

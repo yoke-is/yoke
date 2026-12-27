@@ -38,7 +38,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
     mac.setDefaultTimeout(12_000);
     for (const [state, query, words] of [
       ['signed-in', '&signedin=1', 'To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac: ana@example.com.'],
-      ['signed-out', '', 'To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac.'],
+      ['signed-out', '', 'To connect your iPhone to this Mac, sign in on both with the same Yoke account.'],
     ]) {
       await mac.goto(`${process.env.YOKE_MOCK_URL}?update=none${query}`);
       await mac.locator('html[data-mock-ready]').waitFor({ state: 'attached' });

@@ -126,6 +126,7 @@ describe("Your phone", () => {
   const AS_ANA = "To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac: ana@example.com.";
   const AS_SAM = "To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac: sam@example.com.";
   const AS_PAIRED = "To connect your iPhone to this Mac, log in on the phone with the Yoke account that paired it. If that isn't the account signed in here, unpair all phones, then pair again.";
+  const BOTH = "To connect your iPhone to this Mac, sign in on both with the same Yoke account.";
   const SAM = { user_id: "user_sam", email: "sam@example.com" };
 
   it("says which account the phone needs, before a code, beside it and once paired", async () => {
@@ -143,10 +144,16 @@ describe("Your phone", () => {
   });
 
   it("names no address while signed out or with none on the account", async () => {
-    for (const who of [null, { user_id: "user_ana", email: "" }]) {
-      const { element } = mountAs(fake([]).call, () => who);
+    const { element } = mountAs(fake([]).call, () => ({ user_id: "user_ana", email: "" }));
+    await flush();
+    expect(whose(element)).toBe(SAME);
+    // Signed out, the phones of a pairing can't be listed either: that is no reason to unpair.
+    for (const phones of [[], [PHONE]]) {
+      const { call, state } = fake(phones);
+      state.listError = phones.length ? "signed out; sign in again" : null;
+      const { element } = mountAs(call, () => null);
       await flush();
-      expect(whose(element)).toBe(SAME);
+      expect(whose(element)).toBe(BOTH);
     }
   });
 
@@ -176,7 +183,7 @@ describe("Your phone", () => {
     expect([el.querySelector("img.phone-qr") === code, whose(el)]).toEqual([true, AS_ANA]);
     who = null;
     redraw();
-    expect([el.querySelector("img.phone-qr"), whose(el)]).toEqual([null, SAME]);
+    expect([el.querySelector("img.phone-qr"), whose(el)]).toEqual([null, BOTH]);
     await flush();
     who = SAM;
     redraw();

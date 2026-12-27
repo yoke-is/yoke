@@ -68,7 +68,7 @@ export function emptyState(tab: Tab, link: Link, control: Mirror | null = null):
     case "mismatch":
       return {
         title: "Signed in with a different account",
-        body: `This phone is signed in with a different Yoke account from the one ${link.mac} uses. In Settings, sign out, then log in with the account the Mac shows in its Settings, under Your phone. If it shows none, unpair all phones there and pair again.`,
+        body: `This phone is signed in with a different Yoke account from the one ${link.mac} uses. In Settings, sign out, then log in with the account the Mac shows in its Settings, under Your phone. If it shows none, sign in on the Mac. If it still shows none, unpair all phones there and pair again.`,
       };
     case "incompatible":
       return { title: "Update Yoke on both devices", body: `This pairing uses a different message version. Update Yoke on this phone and ${link.mac}, then reconnect.` };
