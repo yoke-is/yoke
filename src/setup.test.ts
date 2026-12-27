@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => dialog);
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
+const { keepingFocus } = await import("./dom");
 const { installAll, resumeSetup, setupView, startSetup } = await import("./setup");
 
 const steps = (done: Record<string, boolean>) =>
@@ -79,7 +80,8 @@ describe("host setup", () => {
 });
 
 describe("the first project", () => {
-  const draw = () => document.body.replaceChildren(setupView());
+  // As the app draws it.
+  const draw = () => keepingFocus(() => document.body.replaceChildren(setupView()));
   const field = () => document.querySelector<HTMLInputElement>("[name=project-name]")!;
   const press = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === label)!.click();
   const local = { host: "local", kitchen: "", storage: expect.objectContaining({ tasks: "beads" }) };
@@ -157,7 +159,16 @@ describe("the first project", () => {
     press("Create project");
     await vi.waitFor(() => expect(document.querySelector(".error")?.textContent).toContain("Couldn't make a folder for it in ~/Projects."));
     expect([app.state.setup, stored.get("yoke.setupPending"), field().value]).toEqual([true, "1", "Garden"]);
-    // A redraw that finds the button enabled again gives it back the keyboard.
-    expect([...document.querySelectorAll<HTMLElement>(".first-project [data-focus-key]")].map((x) => x.dataset.focusKey)).toEqual(["first-project-name", "first-project-create", "first-project-folder"]);
+  });
+
+  it.each(["Create project", "Use a folder I already have…"])("gives %s the keyboard back when the add fails", async (label) => {
+    app.addProject.mockResolvedValue({ kind: "failed", message: "no" });
+    dialog.open.mockResolvedValue("/Users/me/work/shop-app");
+    field().value = "Garden";
+    const pressed = [...document.querySelectorAll("button")].find((b) => b.textContent === label)!;
+    pressed.focus();
+    pressed.click();
+    await vi.waitFor(() => expect(document.querySelector(".error")).not.toBeNull());
+    expect(document.activeElement?.textContent).toBe(label);
   });
 });
