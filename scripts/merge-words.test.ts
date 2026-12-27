@@ -119,6 +119,24 @@ it("keeps main's line break when the branch changed, deleted or added words at t
   expect(added.file).toBe(split.replace("The host sends", "Unless stopped, The host sends"));
 });
 
+it("keeps the next entry's own break when the branch deletes the last sentence before it", () => {
+  const last = merged(one, one.replace(" Guests read them later.", ""), split);
+  expect(last.run.status, last.run.stdout).toBe(0);
+  expect(last.file).toBe(split.replace("\n  Guests read them later.", ""));
+  const swapped = merged(one, split, one.replace(" Guests read them later.", ""));
+  expect(swapped.file).toBe(split.replace("\n  Guests read them later.", ""));
+});
+
+it("keeps the breaks after a clash when the branch deleted or added words just before it", () => {
+  const base = one.replace("The host", "Old sentence here. The host").replace(" Guests read them later.", "");
+  const theirs = base.replace("members. Old", "members.\n  Old").replace("here. The", "here.\n  The").replace("sends records", "sends short records");
+  for (const mine of [base.replace("Old sentence here. ", ""), base.replace("The host", "Unless stopped, The host")]) {
+    const { run, file } = merged(base, mine.replace("sends records", "sends sealed records"), theirs);
+    expect(run.status).toBe(1);
+    expect(file).toMatch(/\n>>>>>>> theirs\n\n- \*\*Links:\*\* A link opens once\.\n$/);
+  }
+});
+
 it("lists a sentence that one side gave a new beginning and the other changed further on", () => {
   const long = "- It starts. The host sends every sealed record to each guest who asks today.\n";
   const { run, file } = merged(long, long.replace("The host", "Unless stopped, The host"), long.replace("today", "tomorrow"));

@@ -179,17 +179,23 @@ function merge(baseText, oursText, theirsText) {
   const sides = { ours, theirs };
   let b = 0, o = 0, t = 0;
   const lineOf = new Map();
-  let next; // the space before the next kept word, when a change just before it decides that
+  const breaks = (space) => space.split("\n").length;
+  // For the kept word right after a change: the space it must have, or the one deleted words left.
+  let next, left;
   const keep = (hi) => {
     for (; b < hi; b++, o++, t++) {
       const s = base.space[b];
-      add((next ?? (theirs.space[t] === s ? ours.space[o] : theirs.space[t])) + base.words[b]);
-      next = undefined;
+      const own = theirs.space[t] === s ? ours.space[o] : theirs.space[t];
+      // A break left by deleted words gives way to the word's own, when that is as strong or starts an entry.
+      const weaker = left !== undefined && breaks(own) < breaks(left) && !(own.includes("\n") && startsEntry(base, b));
+      add((next ?? (weaker ? left : own)) + base.words[b]);
+      next = left = undefined;
       lineOf.set(b, line);
     }
   };
   for (const p of places) {
     keep(p.lo);
+    next = left = undefined;
     if (p.clash) {
       const lead = [theirs, ours].map((side, i) => side.space[p[i ? "ours" : "theirs"][0]] ?? "").find((s) => s.includes("\n")) ?? "\n";
       const indent = lead.replace(/^[^]*\n/, "");
@@ -207,7 +213,7 @@ function merge(baseText, oursText, theirsText) {
         // The other side changed the space here. New words that begin the sentence after them take that
         // space from it, and so does whatever follows words this side deleted.
         if (p.lo === p.hi) { if (!endsBefore(side, to)) { first = others; next = side.space[to]; } }
-        else if (from === to) next = others;
+        else if (from === to) left = others;
         else if (first === was) first = others;
       }
       for (const n of p.take) for (let i = p[n][0]; i < p[n][1]; i++) add((n === name && i === from ? first : sides[n].space[i]) + sides[n].words[i]);
