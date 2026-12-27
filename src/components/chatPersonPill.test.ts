@@ -110,6 +110,92 @@ describe("a person's name on a kept message", () => {
     vi.restoreAllMocks();
   }, 20_000);
 
+  it.each([".thread", ".thread-panel"])("keeps the keyboard on it in %s, with their card, when the message changes while its thread is open", async (place) => {
+    const { chat } = await import("../chat");
+    const { keepingFocus } = await import("../dom");
+    const view = await import("./chatView");
+    const { threadPanel } = await import("./threadPanel");
+    const { setThread } = await import("../threadOpen");
+    const { installPersonCard, redrawPersonCard, CARD_OPEN_MS } = await import("./personCard");
+    installPersonCard();
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.classList.contains("person-pill") ? new DOMRect(300, 400, 80, 20) : new DOMRect(0, 0, 0, 0);
+    });
+    const matches = Element.prototype.matches;
+    vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, s: string) {
+      return s === ":focus-visible" ? document.activeElement === this : matches.call(this, s);
+    });
+    const draw = () => keepingFocus(() => {
+      document.querySelector("main.chat")?.remove();
+      document.querySelector(".thread-panel")?.remove();
+      document.body.prepend(...[view.chatView(p as never), threadPanel(p as never, "")].filter((x) => x !== null));
+      redrawPersonCard();
+    });
+    const sent = { type: "sent", id: "s1", at: 1, text: "can you check the copy?", to: "p", label: "AD", author: { id: "m1", name: "Mark Smith", role: "guest" } };
+    chat.threads.set("p", [sent] as never);
+    setThread("p", "s1");
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const name = () => document.querySelector<HTMLElement>(`${place} [data-msg="s1"] .who .person-pill`)!;
+    const first = name();
+    first.focus();
+    await new Promise((r) => setTimeout(r, CARD_OPEN_MS + 50));
+    const card = document.querySelector(".person-card");
+    expect(card).not.toBeNull();
+    chat.threads.set("p", [{ ...sent, text: "can you check the copy now?" }] as never);
+    draw();
+    expect(first.isConnected).toBe(false);
+    expect(document.querySelector(".person-card")).toBe(card);
+    expect(document.activeElement).toBe(name());
+    vi.restoreAllMocks();
+  }, 20_000);
+
+  it("keeps the keyboard on it when the chat puts the changed message on the page a moment after the redraw", async () => {
+    const { STILL } = await import("../scrollStill");
+    const { chat } = await import("../chat");
+    const { keepingFocus, mount } = await import("../dom");
+    const view = await import("./chatView");
+    const { installPersonCard, redrawPersonCard, CARD_OPEN_MS } = await import("./personCard");
+    installPersonCard();
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.isConnected && this.classList.contains("person-pill") ? new DOMRect(300, 400, 80, 20) : new DOMRect(0, 0, 0, 0);
+    });
+    const matches = Element.prototype.matches;
+    vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, s: string) {
+      return s === ":focus-visible" ? document.activeElement === this : matches.call(this, s);
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const draw = () => keepingFocus(() => {
+      mount(root, [view.chatView(p as never)]);
+      redrawPersonCard();
+    });
+    const sent = { type: "sent", id: "s1", at: 1, text: "can you check the copy?", to: "p", label: "AD", author: { id: "m1", name: "Mark Smith", role: "guest" } };
+    chat.threads.set("p", [sent] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    STILL.ms = 10;
+    const name = () => document.querySelector<HTMLElement>(".msg .who .person-pill")!;
+    const first = name();
+    first.focus();
+    await new Promise((r) => setTimeout(r, CARD_OPEN_MS + 50));
+    const card = document.querySelector(".person-card");
+    expect(card).not.toBeNull();
+    chat.threads.set("p", [{ ...sent, text: "can you check the copy now?" }] as never);
+    draw();
+    // The window's redraw is over, and the message is still the old one.
+    expect(name()).toBe(first);
+    await vi.waitFor(() => expect(first.isConnected).toBe(false));
+    expect(document.activeElement).toBe(name());
+    document.dispatchEvent(new Event("scroll"));
+    expect(document.querySelector(".person-card")).toBe(card);
+    vi.restoreAllMocks();
+  }, 20_000);
+
   it("an @mention of them in a kept reply says the same, and follows a panel opened from elsewhere", async () => {
     const { chat } = await import("../chat");
     const view = await import("./threadTestHelpers");

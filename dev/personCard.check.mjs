@@ -1,7 +1,8 @@
 // python3 scripts/check-ui.py -- node dev/personCard.check.mjs OUT_DIR
 // Resting the pointer on a person's name or picture in chat opens their card: a larger picture, their
 // name and Message. It stays while the pointer moves onto it and through redraws, never covers the
-// message box, closes on Escape or on leaving, and the keyboard reaches Message. In Chromium and WebKit.
+// message box, closes on Escape or on leaving, and the keyboard reaches Message, also once the message has been drawn
+// again, in the chat and in its open thread. In Chromium and WebKit.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -135,6 +136,48 @@ async function check(kind, name) {
     await page.locator('aside.dm-panel').waitFor();
     await gone('Message closes the card');
     await page.locator('.dm-panel .side-panel-close').click();
+
+    // The keyboard is on the name, in the chat and then in its open thread, and the message changes: a
+    // reaction has it drawn again in both. The card stays, and the keyboard is on the new copy.
+    await away();
+    const id = await pill.evaluate((el) => el.closest('[data-msg]').dataset.msg);
+    // Started, then looked for: Chromium can collect the promise of an import waited for here, and
+    // Playwright then says the page navigated.
+    await page.evaluate((id) => {
+      void Promise.all([import('/src/app.ts'), import('/src/components/chatView.ts')]).then(([app, { openThreadOf }]) => {
+        openThreadOf(app.selectedProject(), id);
+        app.render();
+        window.__app = app;
+      });
+    }, id);
+    await page.waitForFunction(() => !!window.__app);
+    let on = false;
+    for (const place of ['.thread', '.thread-panel']) {
+      const name = page.locator(`${place} [data-msg="${id}"] .who .person-pill`);
+      await name.waitFor();
+      await page.waitForTimeout(500);
+      // After an Escape their card stays away until the focus has been elsewhere.
+      await page.locator('.vc-text').first().focus();
+      await name.evaluate((el) => { el.previousElementSibling.tabIndex = -1; el.previousElementSibling.focus(); });
+      await page.keyboard.press(tab);
+      await card.waitFor();
+      const was = await name.elementHandle();
+      await page.evaluate(([id, on, at]) => {
+        const { call, state } = window.__app;
+        void call('chat_record', { id: state.selected, event: { type: 'reaction', id: `r${at}`, at, target: `message|${id}`, emoji: '👍', on } });
+      }, [id, on = !on, Date.now()]);
+      await page.waitForFunction((el) => !el.isConnected, was);
+      await page.waitForTimeout(100);
+      assert.equal(await name.evaluate((el) => el === document.activeElement), true, `${place}: the keyboard is on the name's new copy, not on ${await page.evaluate(() => document.activeElement.outerHTML.slice(0, 80))}`);
+      assert.equal(await card.count(), 1, `${place}: the card stays`);
+      await page.keyboard.press(tab);
+      assert.equal(await card.getByRole('button').evaluate((el) => el === document.activeElement), true, `${place}: Tab still reaches Message`);
+      await page.keyboard.press('Escape');
+      await gone(`${place}: Escape closes the card`);
+      assert.equal(await name.evaluate((el) => el === document.activeElement), true, `${place}: Escape goes back to the name`);
+    }
+    await page.locator('.thread-panel .side-panel-close').click();
+    await page.locator('.thread-panel').waitFor({ state: 'detached' });
 
     // A press still opens their panel, and Message by mouse opens the same conversation as the panel's.
     await away();

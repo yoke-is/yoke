@@ -50,6 +50,9 @@ let opening: { pill: HTMLElement; keys: boolean; timer: ReturnType<typeof setTim
 let leaving: ReturnType<typeof setTimeout> | null = null;
 /** The person whose card was just sent away: it stays away until the pointer or focus has been elsewhere. */
 let quiet: string | null = null;
+/** What last took the focus. It names an element a redraw has since taken off the page, which the page no
+ *  longer says had it. */
+let focusedLast: EventTarget | null = null;
 
 const keyOf = (pill: HTMLElement) => {
   const of = personOf(pill);
@@ -217,6 +220,7 @@ function press(e: Event) {
 }
 
 function focusIn(e: FocusEvent) {
+  focusedLast = e.target;
   if (shown && e.target instanceof Node && shown.el.contains(e.target)) return dontLeave();
   const name = nameAt(e.target);
   // A dialog or menu that opens takes the focus with it.
@@ -309,7 +313,14 @@ export function redrawPersonCard(): void {
     if (!next) return close();
     const face = next.previousElementSibling;
     s.beside = s.beside !== s.pill && face instanceof HTMLElement && face.matches(FACE) ? face : next;
+    const focused = focusedLast === s.pill && document.activeElement === document.body;
+    // The card's already, so taking the focus doesn't open it again.
     s.pill = next;
+    if (focused) {
+      next.focus({ preventScroll: true });
+      // Not left to `focusIn`: a window in the back isn't told until it is in front again.
+      focusedLast = next;
+    }
   }
   if (!fill(s)) return close();
   place(s);
