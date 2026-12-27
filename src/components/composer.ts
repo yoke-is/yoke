@@ -41,6 +41,7 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
+import { sendsWith } from "../sketchSend";
 import { boxEmptied, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, limitedChannel, onLeaving, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
@@ -832,6 +833,15 @@ function setDraft(b: Built, text: string) {
   b.text.value = text;
   b.text.dispatchEvent(new Event("input"));
 }
+
+// A sketch sent from its canvas goes as one written here would: same recipients, thread and Stop.
+sendsWith((id, words) => {
+  const b = built;
+  if (!b || current?.id !== id || switching || going.has(id) || b.text.value.trim() || pastes.get(id)?.length || taskMentions.get(id)?.length) return false;
+  setDraft(b, words);
+  b.vc.controller.sendNow();
+  return true;
+});
 
 /** The draft's runs: its code (from {@link codeRanges}), outside it the mentions in `mentions`, and
  *  its quotes. `agentKind` says what runs the agent a mention names ("" when not known), or

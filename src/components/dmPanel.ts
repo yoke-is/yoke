@@ -7,6 +7,7 @@ import { settingsInFront } from "../settingsFront";
 import { closeDm, dmDeleted, dmName, dmOpen, forgetDm, markDmRead, openThread, resendDm, sendDm, unforgetDm } from "../dm";
 import { deliveryOf, firstSend, readUpTo, type DmMessage } from "../dmLogic";
 import type { Project } from "../logic";
+import { openViewer } from "./attachmentViewer";
 import { sidePanel } from "./sidePanel";
 
 export const NO_RECALL = "Only you two see this conversation, and no agent does. A message you send can't be recalled.";
@@ -53,7 +54,14 @@ function line(m: DmMessage, me: string | null, name: string, d: Drawn): HTMLElem
   return h("li", { class: `dm-line${mine ? " mine" : ""}`, "data-dm": m.id },
     h("div", { class: "dm-who muted" }, mine ? "You" : name, ", ", time(m.when)),
     h("div", { class: "dm-text" }, m.text),
+    m.picture ? picture(m, m.picture) : null,
     status ? h("div", { class: "dm-status muted" }, status, again ? " · " : null, again) : null);
+}
+
+function picture(m: DmMessage, src: string): HTMLElement {
+  const open: HTMLButtonElement = button([h("img", { src, alt: m.text })], () => openViewer({ name: m.text, picture: src }, open), "dm-picture");
+  open.setAttribute("aria-label", `Open picture: ${m.text}`);
+  return open;
 }
 
 function showError(d: Drawn, e: string | null, fromRead = false) {

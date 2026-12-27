@@ -354,7 +354,7 @@ if (params.has("members")) {
 // `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
 const peopleDemo = params.has("people");
 /** Direct messages: project → the other member → the messages, oldest first; and what was read. */
-type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number };
+type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number; picture?: string };
 const mockDms = new Map<string, Map<string, MockDm[]>>();
 const mockDmRead = new Map<string, number>();
 /** Conversations deleted from this Mac, kept for Undo: "project|with" → its messages. */
@@ -2985,7 +2985,7 @@ mockIPC(async (cmd, args) => {
       if (guestIn(a.id) && params.get("access") === "viewer" && !list.some((m) => m.from === a.to))
         throw { kind: "invalid", message: "A Viewer can answer a direct message but can't start one" };
       const now = Date.now();
-      const m: MockDm = { id: `dm-${now}`, from: me, to: a.to, text, at: now, delivered: false, when: now };
+      const m: MockDm = { id: `dm-${now}`, from: me, to: a.to, text, ...(a.picture ? { picture: a.picture } : {}), at: now, delivered: false, when: now };
       of.set(a.to, [...list, m]);
       if (!text.includes("OFFLINE")) setTimeout(() => { m.delivered = true; }, 1200);
       return null;

@@ -2067,7 +2067,12 @@ impl GuestRoom {
 
     /// A direct message from this person to `to`, the host or another person let in. A Viewer
     /// may only answer someone who wrote to them.
-    pub fn queue_dm(&mut self, to: &str, text: &str) -> Result<(), String> {
+    pub fn queue_dm(
+        &mut self,
+        to: &str,
+        text: &str,
+        picture: Option<String>,
+    ) -> Result<(), String> {
         use crate::dm;
         if self.j.removed {
             return Err(self.ended().into());
@@ -2083,7 +2088,7 @@ impl GuestRoom {
             return Err(dm::VIEWER_STARTS.into());
         }
         let now = now_ms();
-        let m = dm::compose(&self.j.member, to, text, now)?;
+        let m = dm::compose(&self.j.member, to, text, now)?.with_picture(picture)?;
         store
             .keep(&self.j.member, &m, now)
             .map_err(|e| e.to_string())?;
@@ -4040,8 +4045,14 @@ impl Guest {
     }
 
     /// Send `text` directly to `to`, the host or another person let in to the joined project.
-    pub fn dm_send(&self, id: &str, to: &str, text: &str) -> Result<(), String> {
-        self.with(id, |r| r.queue_dm(to, text))??;
+    pub fn dm_send(
+        &self,
+        id: &str,
+        to: &str,
+        text: &str,
+        picture: Option<String>,
+    ) -> Result<(), String> {
+        self.with(id, |r| r.queue_dm(to, text, picture))??;
         self.wake(id);
         Ok(())
     }
@@ -5479,7 +5490,7 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let mut seq = 0;
 
-        let f = h.dm("m1", "hi Sam").unwrap();
+        let f = h.dm("m1", "hi Sam", None).unwrap();
         assert_eq!(f.to.as_deref(), Some("m1"));
         assert!(!f.body.as_deref().unwrap().contains("hi Sam"));
         for f in relayed(vec![f], "host-1", &mut seq) {
@@ -5500,7 +5511,7 @@ pub(crate) mod tests {
         }
         assert!(h.dms().conversation("host-1", "m1").unwrap()[0].delivered);
 
-        g.queue_dm("host-1", "hello back").unwrap();
+        g.queue_dm("host-1", "hello back", None).unwrap();
         let mut receipts = Vec::new();
         for f in relayed(dms_out(&mut g), "m1", &mut seq) {
             receipts.extend(h.on_frame(f, &sous, &members));
@@ -5531,14 +5542,20 @@ pub(crate) mod tests {
         h.admit("m1", &FakeSous::default(), &sam()).1.unwrap();
         g.hello(true, None, None);
         // Neither relay said it carries direct messages.
-        assert_eq!(h.dm("m1", "hi"), Err(crate::dm::NO_RELAY.into()));
-        assert_eq!(g.queue_dm("host", "hi"), Err(crate::dm::NO_RELAY.into()));
+        assert_eq!(h.dm("m1", "hi", None), Err(crate::dm::NO_RELAY.into()));
+        assert_eq!(
+            g.queue_dm("host", "hi", None),
+            Err(crate::dm::NO_RELAY.into())
+        );
 
         let (mut h, mut g) = dm_pair(&d.path().join("2"), RoomRole::Collaborator);
-        assert_eq!(h.dm("m2", "hi"), Err(crate::dm::NOT_MEMBER.into()));
-        assert_eq!(h.dm("m1", " "), Err(crate::dm::EMPTY.into()));
+        assert_eq!(h.dm("m2", "hi", None), Err(crate::dm::NOT_MEMBER.into()));
+        assert_eq!(h.dm("m1", " ", None), Err(crate::dm::EMPTY.into()));
         g.disconnected();
-        assert_eq!(g.queue_dm("host-1", "hi"), Err(crate::dm::NO_RELAY.into()));
+        assert_eq!(
+            g.queue_dm("host-1", "hi", None),
+            Err(crate::dm::NO_RELAY.into())
+        );
         assert!(dms_out(&mut g).is_empty());
     }
 
@@ -5547,14 +5564,18 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = dm_pair(d.path(), RoomRole::Viewer);
         assert_eq!(
-            g.queue_dm("host-1", "hi"),
+            g.queue_dm("host-1", "hi", None),
             Err(crate::dm::VIEWER_STARTS.into())
         );
         let mut seq = 0;
-        for f in relayed(vec![h.dm("m1", "a question").unwrap()], "host-1", &mut seq) {
+        for f in relayed(
+            vec![h.dm("m1", "a question", None).unwrap()],
+            "host-1",
+            &mut seq,
+        ) {
             g.on_frame(f, Instant::now());
         }
-        g.queue_dm("host-1", "an answer").unwrap();
+        g.queue_dm("host-1", "an answer", None).unwrap();
         assert_eq!(dms_out(&mut g).len(), 2, "the receipt and the answer");
     }
 
@@ -5565,7 +5586,7 @@ pub(crate) mod tests {
         let members = role(RoomRole::Collaborator);
         let sous = FakeSous::default();
         let mut seq = 0;
-        g.queue_dm("host-1", "are you there").unwrap();
+        g.queue_dm("host-1", "are you there", None).unwrap();
         assert_eq!(dms_out(&mut g).len(), 1, "then the socket dropped it");
         let id = g.dms().conversation("m1", "host-1").unwrap()[0]
             .message
@@ -5598,7 +5619,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
         let mut seq = 0;
-        let frames = relayed(vec![h.dm("m1", "hi").unwrap()], "host-1", &mut seq);
+        let frames = relayed(vec![h.dm("m1", "hi", None).unwrap()], "host-1", &mut seq);
         // Where this Mac keeps the conversation can't be written.
         let dir = d.path().join("guest").join("dm");
         std::fs::write(&dir, "not a folder").unwrap();
@@ -5667,7 +5688,7 @@ pub(crate) mod tests {
             assert!(h.on_frame(f, &sous, &members).is_empty());
         }
         assert!(h.dms().conversations("host-1").unwrap().is_empty());
-        h.dm("m1", "a question").unwrap();
+        h.dm("m1", "a question", None).unwrap();
         for f in relayed(vec![first("an answer")], "m1", &mut seq) {
             assert_eq!(h.on_frame(f, &sous, &members).len(), 1);
         }
@@ -5710,7 +5731,7 @@ pub(crate) mod tests {
             g.on_frame(f, Instant::now());
         }
         assert_eq!(g.dms().conversation("m1", "m2").unwrap().len(), 1);
-        g.queue_dm("m2", "hi Bo").unwrap();
+        g.queue_dm("m2", "hi Bo", None).unwrap();
         let out = dms_out(&mut g);
         assert_eq!(
             out.iter().map(|f| f.to.as_deref()).collect::<Vec<_>>(),
@@ -5724,7 +5745,7 @@ pub(crate) mod tests {
         let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
         let members = role(RoomRole::Collaborator);
         let mut seq = 0;
-        g.queue_dm("host-1", "first").unwrap();
+        g.queue_dm("host-1", "first", None).unwrap();
         let first = relayed(dms_out(&mut g), "m1", &mut seq);
         let mut stranger = first[0].clone();
         stranger.from = Some("m2".into());
@@ -12933,7 +12954,7 @@ pub(crate) mod tests {
         g.hello(true, Some("host-me"), None);
         g.set_dm_relay(true);
         let mut seq = 0;
-        let before = h.dm("m1", "before the move").unwrap();
+        let before = h.dm("m1", "before the move", None).unwrap();
         for f in relayed(vec![before], "host-me", &mut seq) {
             g.on_frame(f, Instant::now());
         }
@@ -12999,7 +13020,7 @@ pub(crate) mod tests {
         g.hello(true, Some("host-me"), None);
         g.set_dm_relay(true);
         h.on_frame(host_hello_as("host-me"), &FakeSous::default(), &sam());
-        let after = h.dm("m1", "after the move").unwrap();
+        let after = h.dm("m1", "after the move", None).unwrap();
         let mut seq = 10;
         for f in relayed(vec![after], "host-me", &mut seq) {
             g.on_frame(f, Instant::now());

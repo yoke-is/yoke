@@ -472,6 +472,10 @@ describe("the thread panel", () => {
     await flush();
     expect(document.querySelector(".inline-sketch")).toBeNull();
     await to("a");
+    // A reply half written there, which the sketch waits beside.
+    const box = document.querySelector<HTMLTextAreaElement>(".vc-text")!;
+    box.value = "Look at this";
+    box.dispatchEvent(new Event("input"));
     document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
     await flush();
     expect(messageFor("p", "").sent.map((f) => f.path)).toEqual([`/store/sketches/Sketch-${second}.png`, `/store/sketches/Sketch-${second}.excalidraw`]);
@@ -518,7 +522,7 @@ describe("the thread panel", () => {
     expect(document.querySelector(".attach-note")).toBeNull();
     await to("a");
     expect(document.querySelector(".inline-sketch")).toBeNull();
-    expect(document.querySelector(".attach-note")!.textContent).toBe("Attach the sketch you started first, or clear it and its note, then edit this one.");
+    expect(document.querySelector(".attach-note")!.textContent).toBe("Send the sketch you started first, or clear it and its note, then edit this one.");
   });
 
   it("keeps in its thread why an attached sketch can't be opened", async () => {

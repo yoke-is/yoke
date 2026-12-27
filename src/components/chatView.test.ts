@@ -507,6 +507,8 @@ describe("a sent message's attachments", () => {
     app.call.mockClear();
     edits(`/store/sketches/Sketch-${id}.png`)!.click();
     expect(app.call).toHaveBeenCalledWith("sketch_scene", { id: "p", sketch: id });
+    await vi.waitFor(async () => expect((await import("./inlineSketch")).inlineSketch("p")).not.toBeNull());
+    (await import("./attachments")).resetAttachments();
   });
 
   it("keep focus on a file name through a redraw, and don't take it back once it moved", async () => {

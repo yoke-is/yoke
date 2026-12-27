@@ -1158,8 +1158,8 @@ describe("content written in more than one channel, or after the chat moved", ()
     expect((await import("./channelsPanel")).currentChannel("p")).not.toBe(started);
     expect(document.querySelector(".sketch-place")!.textContent).toBe("for #secret");
     document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
-    await vi.waitFor(() => expect(document.querySelector(".attach-strip")).not.toBeNull());
-    // Attach goes back to that channel, so Send has nothing to ask.
+    // It goes in the channel it was started in.
+    await vi.waitFor(() => expect(went()).toEqual([[expect.any(String), started]]));
     await vi.waitFor(() => expect(document.querySelector(".inline-sketch")).toBeNull());
     const { currentChannel } = await import("./channelsPanel");
     expect(currentChannel("p")).toBe(started);
@@ -1314,7 +1314,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     await launch();
   });
 
-  it("drawn in a private channel and kept, goes back there when attached from General", async () => {
+  it("drawn in a private channel and kept, goes there when sent from General", async () => {
     panel.choose("p", "c1");
     await canvas();
     change({ text: scene, empty: false });
@@ -1324,15 +1324,12 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(panel.currentChannel("p")).toBe("general");
     await canvas();
     expect(document.querySelector(".sketch-place")!.textContent).toBe("for #secret");
-    await attach();
-    // Attach shows the channel it was drawn in, so it can go nowhere else unasked.
+    document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+    await vi.waitFor(() => expect(went()).toEqual([[expect.any(String), "c1"]]));
     expect(panel.currentChannel("p")).toBe("c1");
-    expect(asks()).toBe("");
-    await enter();
-    expect(went()).toEqual([[expect.any(String), "c1"]]);
   });
 
-  it("an invited person's, drawn in a private channel and kept, goes back there when attached from General", async () => {
+  it("an invited person's, drawn in a private channel and kept, goes there when sent from General", async () => {
     app.state.role = "guest";
     app.state.joined = [view([general, secret, other])];
     await launch();
@@ -1345,12 +1342,9 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(panel.currentChannel("p")).toBe("general");
     await canvas();
     expect(document.querySelector(".sketch-place")!.textContent).toBe("for #secret");
-    await attach();
-    // Attach shows the channel it was drawn in, so it can go nowhere else unasked.
+    document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+    await vi.waitFor(() => expect(went()).toEqual([[expect.any(String), "c1"]]));
     expect(panel.currentChannel("p")).toBe("c1");
-    expect(asks()).toBe("");
-    await enter();
-    expect(went()).toEqual([[expect.any(String), "c1"]]);
   });
 
   it("a past sketch asks where it goes, whatever was open before it and wherever the chat is", async () => {

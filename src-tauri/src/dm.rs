@@ -19,6 +19,12 @@ pub const MAX_TEXT: usize = 8_000;
 pub const TOO_LONG: &str =
     "That message is too long to send directly; keep it under 8,000 characters";
 pub const EMPTY: &str = "Type a message first";
+/// The longest picture, as a data URL. With [`MAX_PICTURE_TEXT`] it fits the relay's 256 KiB
+/// frame once sealed and base64-encoded.
+pub const MAX_PICTURE: usize = 160 * 1024;
+/// The longest message a picture goes with, in characters.
+pub const MAX_PICTURE_TEXT: usize = 1_000;
+pub const BAD_PICTURE: &str = "That picture can't be sent directly";
 pub const VIEWER_STARTS: &str = "A Viewer can answer a direct message but can't start one";
 pub const NOT_MEMBER: &str = "That person isn't let in to this project";
 pub const NO_RELAY: &str =
@@ -168,9 +174,36 @@ pub struct Message {
     /// orders a conversation and counts as unread, so a sender's clock can't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub got: Option<u64>,
+    /// A picture sent with the words, as a data URL. An app from before pictures shows the words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
 }
 
 impl Message {
+    /// This message with `picture`, checked for what fits one frame.
+    pub fn with_picture(mut self, picture: Option<String>) -> Result<Message, String> {
+        self.picture = picture;
+        if !self.picture_ok() {
+            return Err(BAD_PICTURE.into());
+        }
+        Ok(self)
+    }
+
+    /// Only a PNG or JPEG data URL, so a window drawing it never fetches anything.
+    fn picture_ok(&self) -> bool {
+        let Some(p) = &self.picture else { return true };
+        let data = ["png", "jpeg"]
+            .iter()
+            .find_map(|t| p.strip_prefix(&format!("data:image/{t};base64,")));
+        p.len() <= MAX_PICTURE
+            && self.text.chars().count() <= MAX_PICTURE_TEXT
+            && data.is_some_and(|d| {
+                !d.is_empty()
+                    && d.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            })
+    }
+
     /// When this message happened, as this Mac counts it.
     pub fn when(&self) -> u64 {
         self.got.unwrap_or(self.at)
@@ -220,6 +253,7 @@ pub fn compose(from: &str, to: &str, text: &str, at: u64) -> Result<Message, Str
         text: text.into(),
         at,
         got: None,
+        picture: None,
     })
 }
 
@@ -271,7 +305,10 @@ pub fn open(
     }
     match &s {
         Sealed::Message(m)
-            if m.id != id || m.text.trim().is_empty() || m.text.chars().count() > MAX_TEXT =>
+            if m.id != id
+                || m.text.trim().is_empty()
+                || m.text.chars().count() > MAX_TEXT
+                || !m.picture_ok() =>
         {
             Err("a direct message that doesn't match its seal".into())
         }
@@ -520,7 +557,9 @@ impl Store {
                 .iter()
                 .filter(|s| s.message.from == other && s.message.when() > read)
                 .count();
-            if let Some(last) = shown.last().cloned() {
+            if let Some(mut last) = shown.last().cloned() {
+                // The list shows words alone and is read every few seconds.
+                last.message.picture = None;
                 out.push(Conversation {
                     with: other.into(),
                     last,
@@ -974,6 +1013,66 @@ mod tests {
         empty.text = " ".into();
         let f = seal(&key, Sender::Guest, "r1", &Sealed::Message(empty));
         assert!(open(&key, Sender::Guest, "r1", "a", "b", &f.body.unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_picture_travels_with_its_words_and_stays_out_of_the_list() {
+        let d = tmp();
+        let key = RoomKey::random();
+        let picture = format!("data:image/png;base64,{}", "A".repeat(MAX_PICTURE - 22));
+        // Control characters take the most room in JSON.
+        let words = format!("x{}x", "\u{1}".repeat(MAX_PICTURE_TEXT - 2));
+        let m = compose("ada", "bo", &words, 1)
+            .unwrap()
+            .with_picture(Some(picture.clone()))
+            .unwrap();
+        let body = seal(&key, Sender::Guest, "r1", &Sealed::Message(m))
+            .body
+            .unwrap();
+        assert!(
+            body.len() <= 256 * 1024,
+            "{} is over the relay's limit",
+            body.len()
+        );
+        let Ok(Sealed::Message(got)) = open(&key, Sender::Guest, "r1", "ada", "bo", &body) else {
+            panic!("the picture didn't open")
+        };
+        let bo = Store::new(d.path(), "p1");
+        bo.keep("bo", &got, 10).unwrap();
+        assert_eq!(
+            bo.conversation("bo", "ada").unwrap()[0].message.picture,
+            Some(picture)
+        );
+        assert_eq!(
+            bo.conversations("bo").unwrap()[0].last.message.picture,
+            None
+        );
+    }
+
+    #[test]
+    fn only_a_small_enough_png_or_jpeg_is_a_picture_when_sent_and_on_arrival() {
+        let key = RoomKey::random();
+        let hi = || compose("a", "b", "hi", 1).unwrap();
+        for bad in [
+            "https://example.com/a.png".to_string(),
+            "data:image/svg+xml;base64,AAAA".into(),
+            "data:image/png;base64,".into(),
+            "data:image/png;base64,AA\" onerror=\"x".into(),
+            format!("data:image/png;base64,{}", "A".repeat(MAX_PICTURE)),
+        ] {
+            assert_eq!(
+                hi().with_picture(Some(bad.clone())),
+                Err(BAD_PICTURE.into())
+            );
+            let mut forged = hi();
+            forged.picture = Some(bad);
+            let f = seal(&key, Sender::Guest, "r1", &Sealed::Message(forged));
+            assert!(open(&key, Sender::Guest, "r1", "a", "b", &f.body.unwrap()).is_err());
+        }
+        let long = compose("a", "b", &"x".repeat(MAX_PICTURE_TEXT + 1), 1).unwrap();
+        assert!(long
+            .with_picture(Some("data:image/png;base64,AAAA".into()))
+            .is_err());
     }
 
     #[test]

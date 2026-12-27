@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
@@ -229,6 +229,10 @@ describe("a screenshot from the clipboard or Finder", () => {
   });
 });
 
+afterEach(()=>{const box=document.querySelector<HTMLTextAreaElement>(".vc-text");if(box){box.value="";box.dispatchEvent(new Event("input"));}});
+/** A message half written in the box, which a sketch sent to the chat waits beside. */
+const writing=()=>{const box=document.querySelector<HTMLTextAreaElement>(".vc-text")!;box.value="Look at this";box.dispatchEvent(new Event("input"));};
+
 it("stages a fresh sketch revision when only its note changes during an attachment",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
@@ -293,7 +297,7 @@ it("puts an attached sketch in the Library before its message is sent, and keeps
   return null;
  });
  call.mockClear();
- const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();writing();
  const attachOne=async(words:string)=>{
   document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
   const note=document.querySelector<HTMLInputElement>('.inline-sketch input')!;note.value=words;note.dispatchEvent(new Event("input"));
@@ -325,7 +329,7 @@ it("retries only the editable half when the picture attached and the sketch file
   }
   return null;
  });
- const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();writing();
  try{
   document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
   document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
@@ -372,7 +376,7 @@ it("attaches an invited person's sketch as its picture alone, inside the message
   return null;
  });
  Object.assign(app.state,{role:"guest",joined:[{room:"p",name:"Sam",access:"collaborator"}]});
- const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();writing();
  try{
   document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
   document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
@@ -425,7 +429,7 @@ it("keeps a sketch already in progress instead of replacing it with a picture to
   // The sketch covers the note above the message box, so it says it too.
   expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")!.textContent).toContain("the sketch you started first");
   expect(initial).toEqual([saved]);
-  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach the sketch you started first, or clear it and its note");
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Send the sketch you started first, or clear it and its note");
  }finally{at.resetAttachments();}
 });
 
@@ -458,7 +462,7 @@ it("keeps a saved sketch it couldn't read rather than annotating over it",async(
   // The sketch covers the note above the message box, so it says it too.
   expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")!.textContent).toContain("the sketch you started first");
   expect(initial).toEqual([]);
-  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach the sketch you started first, or clear it and its note");
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Send the sketch you started first, or clear it and its note");
  }finally{at.resetAttachments();}
 });
 
@@ -522,7 +526,6 @@ it("sends a sketch's id with the message, also when Help takes a message with no
  try{
   document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
   document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
-  document.querySelector<HTMLButtonElement>(".vc-send")!.click();await flush();
   const sent=call.mock.calls.filter(([c])=>c==="chat_send").map(([,a])=>a as Record<string,unknown>);
   expect(sent).toHaveLength(1);
   expect(String(sent[0].text)).toMatch(/^@help Attached:/);
@@ -542,7 +545,7 @@ it("opens an attached sketch again with its drawing and note, and attaches the n
   if(cmd==="chat_attach"){const name=String(args?.path).split("/").pop()!;return{path:`/tmp/yoke-attach-01JF000000000000000000000${name.endsWith(".png")?"A":"B"}-${name}`,name,...(name.endsWith(".png")?{thumb:"data:image/png;base64,YQ==",image:"data:image/png;base64,YQ=="}:{})};}
   return null;
  });
- const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();writing();
  const attach=async()=>{document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();};
  const paths=()=>at.messageFor("p","").sent.map(f=>f.path!.split("-").slice(3).join("-"));
  try{
@@ -571,7 +574,7 @@ it("keeps an edited sketch's place before a later screenshot",async()=>{
   if(cmd==="chat_attach")return{path:args?.path,name:String(args?.path).split("/").pop()};
   return null;
  });
- const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();writing();
  const attach=async()=>{document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();};
  const names=()=>at.messageFor("p","").sent.map(f=>f.path!.split("/").pop());
  try{
@@ -592,8 +595,8 @@ it("asks to attach the sketch under way, or clear it and its note, before editin
  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
  try{
   await at.editSketch(p as never,"01JF0000000000000000000001","Sketch feedback");await flush();
-  expect(at.attachmentNote(p as never)?.textContent).toBe("Attach the sketch you started first, or clear it and its note, then edit this one.");
-  expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")?.textContent).toBe("Attach the sketch you started first, or clear it and its note, then edit this one.");
+  expect(at.attachmentNote(p as never)?.textContent).toBe("Send the sketch you started first, or clear it and its note, then edit this one.");
+  expect(document.querySelector(".inline-sketch.expanded > .sketch-problem")?.textContent).toBe("Send the sketch you started first, or clear it and its note, then edit this one.");
  }finally{at.resetAttachments();}
 });
 
@@ -612,7 +615,7 @@ it("attaches a different sketch beside the one Edit sketch was pressed on, not i
   if(cmd==="chat_attach")return{path:args?.path,name:String(args?.path).split("/").pop()};
   return null;
  });
- const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();writing();
  const attach=async()=>{document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();};
  const names=()=>at.messageFor("p","").sent.map(f=>f.path!.split("/").pop());
  try{
@@ -659,4 +662,61 @@ it("a paste that began as the host's still settles when the window becomes a gue
   expect(at.messageFor(p.id,"").sent.map(f=>[f.name,f.path])).toEqual([["shot.png",undefined]]);
   expect(at.attachmentNote(p as never)).toBeNull();
  }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
+});
+
+const sketchRig=async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});const sent:Record<string,unknown>[]=[];let saves=0;
+ at.useCanvasAdapter(async()=>({mount:()=>({destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])}),preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return `/store/sketches/Sketch-01JF000000000000000000000${++saves}.png`;
+  if(cmd==="chat_attach"){const path=String(args?.path);return{path,name:path.split("/").pop(),...(path.endsWith(".png")?{image:"data:image/png;base64,YQ=="}:{})};}
+  if(cmd==="chat_send"){sent.push(args!);return{type:"sent",id:"m1",at:Date.now(),text:args!.text,to:"p",label:"AD"};}
+  return null;
+ });
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);
+ const send=async(note:string)=>{
+  await at.draw(p as never,scene);await flush();
+  const box=document.querySelector<HTMLInputElement>(".inline-sketch input")!;box.value=note;box.dispatchEvent(new Event("input"));
+  [...document.querySelectorAll<HTMLButtonElement>(".inline-sketch button")].find(b=>b.textContent==="Send to chat")!.click();await flush();
+ };
+ return{at,draw,send,sent};
+};
+
+it("Send to chat sends the sketch with its note as the message",async()=>{
+ const {at,draw,send,sent}=await sketchRig();draw();
+ try{
+  await send("Move the logo");
+  expect(sent).toHaveLength(1);expect(String(sent[0].text)).toMatch(/^Move the logo\n\nAttached:/);
+  expect(sent[0].sketches).toEqual(["01JF0000000000000000000001"]);
+  expect(document.querySelector(".inline-sketch")).toBeNull();expect(at.messageFor("p","").sent).toEqual([]);
+  expect(document.querySelector<HTMLTextAreaElement>(".vc-text")!.value).toBe("");
+ }finally{at.resetAttachments();}
+});
+
+it("Send to chat never sends a message half written: the sketch waits with it, and a note says so",async()=>{
+ const {at,draw,send,sent}=await sketchRig();draw();writing();
+ try{
+  await send("Move the logo");
+  expect(sent).toEqual([]);expect(at.messageFor("p","").sent).toHaveLength(2);
+  expect(document.querySelector<HTMLTextAreaElement>(".vc-text")!.value).toBe("Look at this");
+  await send("And the title");expect(sent).toEqual([]);expect(at.messageFor("p","").sent).toHaveLength(4);
+ }finally{at.resetAttachments();}
+});
+
+it("Send to chat leaves a file that was already attached for the person to send",async()=>{
+ const {at,draw,send,sent}=await sketchRig();draw();
+ try{
+  open.mockResolvedValue(["/tmp/plan.pdf"]);await at.attachFile(p as never);await send("Move the logo");
+  expect(sent).toEqual([]);expect(at.messageFor("p","").sent).toHaveLength(3);
+ }finally{at.resetAttachments();}
+});
+
+it("with no message box on screen, as on the list of threads, the same canvas opens over the channel",async()=>{
+ const {at,draw,send,sent}=await sketchRig();const {listThreads,threadsListed}=await import("../threadOpen");
+ document.body.replaceChildren();listThreads("p");
+ try{
+  await send("From Threads");
+  expect(threadsListed("p")).toBe(false);expect(sent).toHaveLength(1);
+ }finally{at.resetAttachments();draw();}
 });

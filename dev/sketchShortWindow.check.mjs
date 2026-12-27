@@ -122,7 +122,7 @@ async function run(name, browser) {
     const keep = page.locator('.inline-sketch').getByRole('button', { name: 'Keep draft' });
     assert.ok(await reaches(keep), `${label}: Keep draft takes a click at the top of the slot`);
     await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
-    assert.ok(await reaches(page.locator('.inline-sketch').getByRole('button', { name: 'Attach sketch' })), `${label}: Attach sketch takes a click at the bottom of the slot`);
+    assert.ok(await reaches(page.locator('.inline-sketch').getByRole('button', { name: 'Send to chat' })), `${label}: Send to chat takes a click at the bottom of the slot`);
     await page.screenshot({ path: `${out}/${name}-sketch-760x520.png` });
     assert.deepEqual(errors, []);
     await page.close();
