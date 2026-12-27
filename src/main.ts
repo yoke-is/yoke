@@ -188,9 +188,13 @@ function renderWindow(came?: ReadonlySet<string>) {
   const bar = stopBar();
   root.classList.toggle("is-stopped", bar !== null);
   const limits = limitBar();
-  // A guest in the browser holds no links of its own to list.
-  const top = [browserGuest ? browserMacBanner() : null, browserGuest ? invitations(start) : null, bar, limits, ownerAskBar(), browserGuest ? null : madeBeforeBar()].filter((x): x is HTMLElement => x !== null);
-  root.classList.toggle("has-bar", top.length > 0);
+  // A guest in the browser holds no links of its own to list. Built where the focus is kept: the box
+  // for an address's code is one element, re-parented each time.
+  const bars = () => {
+    const top = [browserGuest ? browserMacBanner() : null, browserGuest ? invitations(start) : null, bar, limits, ownerAskBar(), browserGuest ? null : madeBeforeBar()].filter((x): x is HTMLElement => x !== null);
+    root.classList.toggle("has-bar", top.length > 0);
+    return top;
+  };
   if (state.mode.kind !== "settings" && inSettings) {
     // However Settings was left (the breadcrumb, a project, Add project), pick up its bots;
     // a send that finds no bot checks again, in case a save was still landing.
@@ -205,18 +209,18 @@ function renderWindow(came?: ReadonlySet<string>) {
   if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
     // The Sign in step stays on the page, or its error would be read out again on each redraw.
-    keepingFocus(() => mount(root, [...top, welcome(start), signInOverlay()]));
+    keepingFocus(() => mount(root, [...bars(), welcome(start), signInOverlay()]));
     return;
   }
   if (inSetup()) {
-    root.replaceChildren(...top, h("main", { class: "form-view welcome" }, setupView()));
+    root.replaceChildren(...bars(), h("main", { class: "form-view welcome" }, setupView()));
     return;
   }
   // Building a view can move the focused element (the composer is one element, re-parented
   // each time), which blurs it, so focus is read before anything is built.
   // What is on screen is seen before the sidebar counts it, so the row being read shows no count.
   noteInboxSeen();
-  keepingFocus(() => draw(top, came), drawn?.showing !== showing());
+  keepingFocus(() => draw(bars(), came), drawn?.showing !== showing());
   noteSeen(chat.threads.keys());
   composerShown();
 }

@@ -33,7 +33,7 @@ async function run(step: Step, act: () => Promise<unknown>) {
 
 /** The row for one address. It shows whether or not anyone invited them, so it never says that an
  *  invite waits. `proved` reads the invites again. */
-export function proveAddress(address: string, proved: () => Promise<void>, close: HTMLElement): HTMLElement {
+export function proveAddress(address: string, proved: () => Promise<void>, close: HTMLElement | null): HTMLElement {
   const step = stepOf(address);
   const done = async () => {
     steps.delete(address);

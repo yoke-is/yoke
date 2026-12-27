@@ -25,12 +25,16 @@ export const PROOF_TABLES = `
  *  off and added again has another, so a proof never outlives the address it was made for. */
 export interface Held { issuer: string; id: string; address: string }
 
-/** Counts one code about to be sent, unless the person had their day's worth. */
-export function countCode(sql: SqlStorage, now: number): boolean {
+/** Counts one code about to be sent, unless the person had their day's worth (null). The number is for `uncountCode`. */
+export function countCode(sql: SqlStorage, now: number): number | null {
   sql.exec("DELETE FROM address_code_sends WHERE at <= ?", now - DAY_MS);
-  if (sql.exec<{ n: number }>("SELECT count(*) AS n FROM address_code_sends").one().n >= CODES_PER_DAY) return false;
-  sql.exec("INSERT INTO address_code_sends (at) VALUES (?)", now);
-  return true;
+  if (sql.exec<{ n: number }>("SELECT count(*) AS n FROM address_code_sends").one().n >= CODES_PER_DAY) return null;
+  return sql.exec<{ id: number }>("INSERT INTO address_code_sends (at) VALUES (?) RETURNING rowid AS id", now).one().id;
+}
+
+/** Takes back one that Clerk didn't send. No code is kept for it, so this gives nobody more tries. */
+export function uncountCode(sql: SqlStorage, count: number): void {
+  sql.exec("DELETE FROM address_code_sends WHERE rowid = ?", count);
 }
 
 /** Keeps which of Clerk's verifications the code just sent belongs to, in place of any before it. */
@@ -102,10 +106,18 @@ export async function proveAddress(request: Request, env: Env, step: "code" | "p
     if (held === "proved") return answer({ proved: true });
     const mine = env.DIRECTORY.get(env.DIRECTORY.idFromName(token.user));
     if (step === "code") {
-      if (!(await mine.countAddressCode())) return answer({ error: "too_many_codes" }, 429);
-      const made = await ask(env, token.issuer, held.id, "prepare");
-      if (typeof made?.id !== "string") throw new ClerkUnavailable("no code was sent");
-      await mine.keepAddressCode(held, made.id);
+      const count = await mine.countAddressCode();
+      if (count === null) return answer({ error: "too_many_codes" }, 429);
+      let verification: string;
+      try {
+        const made = await ask(env, token.issuer, held.id, "prepare");
+        if (typeof made?.id !== "string") throw new ClerkUnavailable("no code was sent");
+        verification = made.id;
+      } catch (e) {
+        await mine.uncountAddressCode(count);
+        throw e;
+      }
+      await mine.keepAddressCode(held, verification);
       return answer({ sent: true });
     }
     const verification = await mine.tryAddressCode(held);

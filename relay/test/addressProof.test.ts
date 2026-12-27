@@ -234,7 +234,8 @@ it("proves nothing in an instance whose addresses don't count", async () => {
 
 it("says to try again when Clerk can't be asked, and keeps no code it didn't send", async () => {
   const { eve } = await setUp();
-  for (const status of [500, 429, 403]) {
+  // More often than a day's codes: one that wasn't sent isn't counted.
+  for (const status of [500, 429, 403, 500, 502, 422]) {
     down = status;
     expect(await send(eve, HOME), String(status)).toEqual({ status: 503, body: { error: "identity_unavailable" } });
   }

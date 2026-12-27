@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { countCode, forgetProofs, keepCode, keepProof, PROOF_TABLES, proofs, tryCode, type Held } from "./addressProof";
+import { countCode, forgetProofs, keepCode, keepProof, PROOF_TABLES, proofs, tryCode, uncountCode, type Held } from "./addressProof";
 import { LINK_TABLE, type Side, linkExpiry, linkPut, linkRead } from "./link";
 import { type Put, type Read, TRANSFER_TABLES, transferExpiry, transferPut, transferRead, type Write } from "./linkTransfer";
 import { verifyToken, type ClerkEnv } from "./clerk";
@@ -140,8 +140,12 @@ export class Directory extends DurableObject<MailEnv> {
 
   /** Codes emailed to this person's own addresses, and the addresses they proved (`addressProof.ts`).
    *  Nothing is sent or kept once they deleted their account. */
-  async countAddressCode(): Promise<boolean> {
-    return !(await this.accountDeleted()) && countCode(this.sql, Date.now());
+  async countAddressCode(): Promise<number | null> {
+    return (await this.accountDeleted()) ? null : countCode(this.sql, Date.now());
+  }
+
+  async uncountAddressCode(count: number): Promise<void> {
+    uncountCode(this.sql, count);
   }
 
   async keepAddressCode(held: Held, verification: string): Promise<void> {

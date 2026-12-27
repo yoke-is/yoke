@@ -247,6 +247,12 @@ async function check(name, browser, viewport) {
     await row.getByText(`Invited by email at ${address}?`).waitFor();
     assert.equal(await row.getByRole('button', { name: /^Join/ }).count(), 0);
     await fits('address-ask');
+    // Closed, it is back in Join project, where someone who was invited goes.
+    await row.getByRole('button', { name: `Close the note about ${address}` }).click();
+    await row.waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: /^Join project/ }).click();
+    await row.getByRole('button', { name: 'Email me a code' }).waitFor();
+    assert.equal(await row.getByRole('button', { name: /^Close/ }).count(), 0);
     await row.getByRole('button', { name: 'Email me a code' }).click();
     const code = row.getByLabel(`Code sent to ${address}`);
     await code.waitFor();
@@ -255,8 +261,11 @@ async function check(name, browser, viewport) {
     await page.keyboard.press('Enter');
     await row.getByRole('alert').getByText("That isn't the code Yoke sent.").waitFor();
     await fits('address-wrong-code');
-    await code.fill('123456');
-    await row.getByRole('button', { name: 'Check code' }).click();
+    // The window was drawn again for each step, and the box kept the focus and the caret.
+    assert.deepEqual(await code.evaluate((el) => [document.activeElement === el, el.selectionStart]), [true, 6]);
+    for (let i = 0; i < 6; i++) await page.keyboard.press('Backspace');
+    await page.keyboard.type('123456');
+    await page.keyboard.press('Enter');
     await row.getByRole('button', { name: 'Join Garden' }).waitFor();
     assert.equal(await code.count(), 0);
     await done();

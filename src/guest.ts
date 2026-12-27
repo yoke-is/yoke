@@ -217,8 +217,10 @@ export async function loadInvitations() {
 export function invitations(start: () => void): HTMLElement | null {
   const words = uncountedWords(uncounted.filter((a) => !provable.includes(a)));
   const note = words && !isClosed("web-invites", words) ? h("div", {}, h("span", {}, words), closeControl("web-invites", words, "Close the note about invites")) : null;
-  const proofs = provable.filter((a) => !isClosed(`web-prove:${a}`, a)).map((a) =>
-    proveAddress(a, loadInvitations, closeControl(`web-prove:${a}`, a, `Close the note about ${a}`)));
+  // Join project says an invite sent to them shows here, so there a closed row is back.
+  const joining = webStartShown() && webStep === "join";
+  const proofs = provable.filter((a) => joining || !isClosed(`web-prove:${a}`, a)).map((a) =>
+    proveAddress(a, loadInvitations, joining ? null : closeControl(`web-prove:${a}`, a, `Close the note about ${a}`)));
   if (!waitingInvites.length && !note && !proofs.length) return null;
   return h("aside", { class: "web-invites", "aria-label": "Invitations" }, ...waitingInvites.map((i) => {
     const join = button(accepting === i.project ? "Joining…" : "Join", () => void accept(i, start), "btn primary");
