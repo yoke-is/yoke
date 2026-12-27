@@ -12,10 +12,10 @@
 .msg .agent-pill.mark-red { --agent-status: var(--bad); }
 .working.note .agent-pill .kind,
 .msg .agent-pill .kind { color: var(--agent-status); }
-/* Yoke's own line is faint and a routine answer is grey; the name in either stays in full ink, so it
+/* Yoke's own line is faint and a routine answer is grey; a name in either stays in full ink, so it
    still reads as something to press. */
 .working.note .agent-pill,
-.msg .reply-body .agent-pill { color: var(--ink); }
+.msg .reply-body :is(.agent-pill, .person-mention, .channel-mention, .pr-pill) { color: var(--ink); }
 /* The @ an agent was mentioned by: kept in the pill's words, in line, so a copy of the message
    keeps it where it was, but drawn at no size. */
 .mention-at { font-size: 0; }
