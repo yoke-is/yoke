@@ -68,7 +68,7 @@ export function unreadSupport(convs: SupportConversation[], read: Record<string,
     const fresh = c.messages.filter((m) => m.from === "them" && m.id > after);
     const last = fresh.at(-1);
     if (!last) return [];
-    return [{ conversation: c.id, who: c.with.name, text: last.body, at: Date.parse(last.created_at) || 0, unread: fresh.length }];
+    return [{ conversation: c.id, who: spelled(c.with.name), text: last.body, at: Date.parse(last.created_at) || 0, unread: fresh.length }];
   });
 }
 
