@@ -221,6 +221,34 @@ fn listing(procs: Vec<Proc>) -> Option<Vec<Proc>> {
     (!procs.is_empty()).then_some(procs)
 }
 
+/// Add to `procs`, a listing, each process it skipped that `info` reads now, and say whether that
+/// leaves none out: false when a pid that runs still can't be read, or the pids can't be listed. One
+/// is usually exiting, so it is read again a few times first. An exiting process can also be read
+/// with no session, which is no reading.
+pub fn fill_in(procs: &mut Vec<Proc>, info: impl Fn(i32) -> Option<Proc>) -> bool {
+    procs.retain(|p| p.sid >= 0);
+    for tries in 1..=LISTING_TRIES {
+        let Some(pids) = pids().filter(|p| !p.is_empty()) else {
+            return false;
+        };
+        let read: BTreeSet<i32> = procs.iter().map(|p| p.pid).collect();
+        let mut unread = false;
+        for pid in pids.into_iter().filter(|p| !read.contains(p)) {
+            match info(pid).filter(|p| p.sid >= 0) {
+                Some(p) => procs.push(p),
+                None => unread |= running(pid),
+            }
+        }
+        if !unread {
+            return true;
+        }
+        if tries < LISTING_TRIES {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    false
+}
+
 /// When `pid` started, as the kernel keeps it: two processes that had the same pid started at
 /// different times.
 pub fn started(pid: i32) -> Option<u64> {
@@ -443,7 +471,8 @@ fn signal(pids: &BTreeSet<i32>, sig: libc::c_int) {
     }
 }
 
-/// How many listings in a row may fail before [`freeze`] goes on with what it has found.
+/// How many listings in a row may fail before [`freeze`] goes on with what it has found, and how
+/// many times [`fill_in`] reads what a listing skipped.
 const LISTING_TRIES: u32 = 5;
 
 /// Freeze the tree of the agent spawn tagged `tag` whose root is `root` (the leader of session

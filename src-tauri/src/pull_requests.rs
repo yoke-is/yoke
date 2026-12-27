@@ -418,9 +418,19 @@ fn stage_with(
 }
 
 /// How many pull requests wait in the merge queue of project `id`'s repository, and its latest
-/// published release. None when GitHub couldn't be read.
-pub(crate) fn shipping(bridge: &KitchenBridge, id: &str) -> Option<crate::front_facts::Shipping> {
-    shipping_with(&repo_in_project(bridge, Some(id), None).ok()?, &gh)
+/// published release. None when GitHub couldn't be read, or wasn't asked because `stopped` by the
+/// time the repository was found, which can take a while on another Mac.
+pub(crate) fn shipping(
+    bridge: &KitchenBridge,
+    id: &str,
+    stopped: &dyn Fn() -> bool,
+    gh: Gh,
+) -> Option<crate::front_facts::Shipping> {
+    let repo = repo_in_project(bridge, Some(id), None).ok()?;
+    if stopped() {
+        return None;
+    }
+    shipping_with(&repo, gh)
 }
 
 fn shipping_with(repo: &str, gh: Gh) -> Option<crate::front_facts::Shipping> {
@@ -447,7 +457,7 @@ fn shipping_with(repo: &str, gh: Gh) -> Option<crate::front_facts::Shipping> {
     })
 }
 
-fn gh(args: &[String]) -> Option<String> {
+pub(crate) fn gh(args: &[String]) -> Option<String> {
     run_gh("gh", args).filter(|o| o.success()).map(|o| o.stdout)
 }
 
@@ -592,6 +602,22 @@ mod tests {
             ("clone", "https://github.com/someone/app.git"),
         ]);
         assert_eq!(found(LOCAL, &dir, Some("app")), own("someone/app"));
+    }
+
+    #[test]
+    fn github_isnt_asked_what_shipped_once_everything_is_stopped() {
+        let dir = folder_with(&[("", "https://github.com/team/app.git")]);
+        let rig = Rig::new();
+        let p = rig.project("box", "k", dir.path().join("yoke").to_str().unwrap());
+        let asked = std::cell::Cell::new(0);
+        let gh = |_: &[String]| {
+            asked.set(asked.get() + 1);
+            Some(r#"{"data":{"repository":{}}}"#.to_string())
+        };
+        assert!(shipping(&rig.bridge, &p.id, &|| true, &gh).is_none());
+        assert_eq!(asked.get(), 0);
+        assert!(shipping(&rig.bridge, &p.id, &|| false, &gh).is_some());
+        assert_eq!(asked.get(), 1);
     }
 
     #[test]

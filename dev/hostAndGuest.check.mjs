@@ -68,14 +68,14 @@ try {
   await page.getByText('Add one on the Mac that runs Launch instead', { exact: true }).click();
   const hire = page.getByRole('form', { name: 'New agent' });
   await hire.getByRole('button', { name: 'Add', exact: true }).click();
-  await hire.getByText(/^Added .* on DROdio.s Mac/).waitFor();
+  await hire.getByText(/^Added .* on Marlow.s Mac/).waitFor();
   await page.keyboard.press('Escape');
   await hire.waitFor({ state: 'detached' });
   assert.equal(await page.locator('.app-bar, aside.panel').getByRole('button', { name: 'Terminal', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Ship', exact: true }).click();
-  await page.locator('main').getByText('Deploy settings for this project are on DROdio’s Mac.').waitFor();
+  await page.locator('main').getByText('Deploy settings for this project are on Marlow’s Mac.').waitFor();
   await page.getByRole('button', { name: 'Use', exact: true }).click();
-  await page.locator('main').getByText('Shipped products for this project are listed on DROdio’s Mac.').waitFor();
+  await page.locator('main').getByText('Shipped products for this project are listed on Marlow’s Mac.').waitFor();
   await page.getByRole('button', { name: 'Discuss', exact: true }).click();
   await page.locator('.view-toggle button[aria-label^="Build"]').click();
   await page.getByText('Pick a launch day').waitFor();

@@ -198,12 +198,13 @@ describe("the Yoke team panel", () => {
     expect(s.unreadSupportMessages()).toEqual([]);
   });
 
-  it("says plainly that yoke.is can read the conversation", async () => {
+  it("shows no notice about who can read the conversation above its box", async () => {
     const { s, panel } = await load();
     app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
     await s.writeToFounder("");
-    expect(panel().querySelector(".support-dm-notice")!.textContent).toBe(
-      "yoke.is keeps this conversation and can read it: unlike messages in a shared project, it isn't sealed. No agent sees it, and a message you send can't be recalled.");
+    const compose = panel().querySelector(".support-dm-compose")!;
+    expect(compose.firstElementChild!.matches("textarea.support-dm-box")).toBe(true);
+    expect(panel().textContent).not.toMatch(/yoke\.is|sealed|recalled/);
   });
 
   it("leaves a conversation unread while the window is in the background", async () => {
