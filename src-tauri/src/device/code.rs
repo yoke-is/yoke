@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+pub mod ends;
+
 const COMMIT: &[u8] = b"yoke-code-commit-v1\0";
 const CODE: &[u8] = b"yoke-code-v1";
 
@@ -49,6 +51,8 @@ pub enum Refused {
     Malformed,
     /// The revealed keys and nonce aren't what the new device committed to.
     NotCommitted,
+    /// This side has answered as many commits as it will.
+    TooMany,
 }
 
 /// The new device's first message: a hash of its keys and nonce, nothing else.

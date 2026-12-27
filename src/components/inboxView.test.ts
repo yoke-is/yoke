@@ -739,8 +739,8 @@ it("lists a joined project for its own tasks and questions too, which have no ot
   const why = () => [...inboxView().querySelectorAll("section[aria-label='Projects that need you'] .inbox-text")].map((t) => t.textContent);
   wholeLights.set("p", { color: "red", why: "1 question waits on your answer" });
   expect(why()).toEqual([]);
-  const app = (await import("../app")) as unknown as { state: { joined?: { room: string } } };
-  app.state.joined = { room: "p" };
+  const app = (await import("../app")) as unknown as { state: { joined?: { room: string }[] } };
+  app.state.joined = [{ room: "p" }];
   try {
     expect(why()).toEqual(["1 question waits on your answer"]);
   } finally {
@@ -779,6 +779,19 @@ it("a message from someone you invited waits under Requests to your agents, coun
   await vi.waitFor(() => expect(inboxView().querySelector(".inbox-request [role=alert]")?.textContent).toBe("admit them first"));
 });
 
+it("a request with a picture shows it between its words, never its data, and keeps the keyboard's place on it", async () => {
+  const { inboxView } = await import("./inboxView");
+  const picture = "data:image/png;base64,iVBORw0KGgo=";
+  room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: `The totals overlap\n\n![Totals.png](${picture})\n\nCan you fix it?` }, who: "Sam", admitted: true }];
+  const words = () => inboxView().querySelector<HTMLElement>(".inbox-request-text")!;
+  const drawn = words();
+  expect([...drawn.querySelectorAll("img")].map((i) => i.getAttribute("src"))).toEqual([picture]);
+  expect(drawn.textContent).toBe("The totals overlapTotals.pngCan you fix it?");
+  const key = drawn.querySelector<HTMLElement>(".message-image")!.dataset.focusKey;
+  expect(key).toBeTruthy();
+  expect(words().querySelector<HTMLElement>(".message-image")!.dataset.focusKey).toBe(key);
+});
+
 it("an Owner's new agent waits under Requests to your agents as the agent to add, for Approve or Deny", async () => {
   const { inboxView } = await import("./inboxView");
   const mark = { project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "a1", text: "Add a Codex agent called eng2", hire: { name: "eng2", backend: "codex" } }, who: "Mark", admitted: true };
@@ -815,7 +828,7 @@ it("counts and lists a message to this person's own agent in a project they join
   const mine = app.state.projects;
   state.projects = [...mine, { id: "r", name: "Garden", chief: "", kitchen: { host: "x" } }];
   const ask = { id: "a1", agent: "finch", text: "@finch check the page", name: "Kim", at: Date.now(), waiting: true };
-  state.joined = { room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] };
+  state.joined = [{ room: "s", agent_asks: [] }, { room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] }];
   try {
     expect([inboxBadge(), inboxUnreadCount()]).toEqual([before[0] + 1, before[1] + 1]);
     const section = inboxView().querySelector("section[aria-label='Requests to your agents']")!;
@@ -941,6 +954,17 @@ it("a priority filter never hides a request waiting on your Approve; the project
   room.held = [];
 });
 
+it("marks a row about the host's iMessage as only theirs, and no other", async () => {
+  const { inboxView } = await import("./inboxView");
+  chat.threads.set("p", [
+    ...events,
+    { type: "sent", id: "i1", at: 10, text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook it', to: "p", label: "AD" },
+    { type: "reply", id: "i1", at: 20, file: "f", seq: 1, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nTuesday?` },
+  ]);
+  const only = inboxView().querySelectorAll("li[data-host-only]");
+  expect([...only].map((li) => li.querySelector(".inbox-text")!.textContent)).toEqual(["Tuesday?"]);
+});
+
 it("says how long a task labelled needs-you has been blocked, on its row", async () => {
   const { noteBlockStarts } = await import("../blockedFor");
   needs.ids = ["t-1"];
@@ -959,9 +983,9 @@ it("says how long a task labelled needs-you has been blocked, on its row", async
 /** This Mac also joined Lena's project, as Ana. */
 async function joinLenas(events: ChatEvent[], more: object = {}) {
   const { onTestFinished } = await import("vitest");
-  const state = app.state as typeof app.state & { joined?: object };
+  const state = app.state as typeof app.state & { joined?: object[] };
   state.projects = [...state.projects, { id: "r", name: "Rocket", chief: "AD", kitchen: { host: "the owner's Mac" } }];
-  state.joined = { room: "r", member: "m-ana", name: "Ana", access: "collaborator", admitted: true, ...more };
+  state.joined = [{ room: "r", member: "m-ana", name: "Ana", access: "collaborator", admitted: true, ...more }];
   chat.threads.set("r", events);
   handles.own = ["ana"];
   handles.self = ["ana"];
@@ -1021,6 +1045,23 @@ it("a joined project's items clear once its chat is read, or with Mark all read,
   expect(listed()).toBe(0);
 });
 
+it("two joined projects each list their own items, and leaving one keeps the other's", async () => {
+  const state = await joinLenas(rocket);
+  state.projects = [...state.projects, { id: "s", name: "Saturn", chief: "AD", kitchen: { host: "the owner's Mac" } }];
+  state.joined = [...state.joined!, { room: "s", member: "m-bea", name: "Ana", access: "collaborator", admitted: true }];
+  const bea = { ...me, id: "m-bea" };
+  chat.threads.set("s", [
+    { type: "sent", id: "a2", at: now - 6_000, text: "Is the form live?", to: "s", label: "AD", author: bea },
+    { type: "reply", id: "a2", at: now - 5_000, file: "g", seq: 1, is_final: true, text: "The form is live." },
+  ]);
+  readFrom({ "guest:m-ana": { r: { k: "sent|a1", n: 0 } }, "guest:m-bea": { s: { k: "sent|a2", n: 0 } } });
+  const { inboxView } = await import("./inboxView");
+  const listed = (name: string) => Object.values(sections(inboxView())).flat().filter((t) => String(t).includes(name)).length;
+  expect([listed("Rocket"), listed("Saturn")]).toEqual([2, 1]);
+  state.joined = [{ ...state.joined[0], removed: true }, state.joined[1]];
+  expect([listed("Rocket"), listed("Saturn")]).toEqual([0, 1]);
+});
+
 it("lists nothing from a joined project this person is shut out of, or a message its channel's closing took away", async () => {
   const state = await joinLenas(rocket);
   readFrom({ "guest:m-ana": { r: { k: "sent|a1", n: 0 } } });
@@ -1031,6 +1072,6 @@ it("lists nothing from a joined project this person is shut out of, or a message
   chat.threads.set("r", rocket.slice(0, 2));
   expect(listed()).toBe(1);
   chat.threads.set("r", rocket);
-  state.joined = { ...state.joined, removed: true };
+  state.joined = [{ ...state.joined![0], removed: true }];
   expect([listed(), mentionCounts().get("r")]).toEqual([0, undefined]);
 });

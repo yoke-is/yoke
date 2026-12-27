@@ -171,6 +171,38 @@ fn stop_mac(s: tauri::State<'_, Pairing>, w: tauri::State<'_, Wire>) -> Result<S
     Ok(w.0.command(&t.room, serde_json::json!({"op": "stop"})))
 }
 
+/// The longest message, in bytes, that goes from the phone. The relay refuses a frame over 256 KB,
+/// and a refused command would go again on every connection.
+const MESSAGE_MAX: usize = 64 * 1024;
+/// The longest command, in bytes of JSON: sealed, it grows by a third.
+const COMMAND_MAX: usize = 160 * 1024;
+
+fn message(project: &str, text: &str) -> Result<serde_json::Value, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("There's nothing to send.".into());
+    }
+    let op = serde_json::json!({"op": "send", "project": project, "text": text});
+    if text.len() > MESSAGE_MAX || op.to_string().len() > COMMAND_MAX {
+        return Err("It's too long to send from the phone. Shorten it or send it in parts.".into());
+    }
+    Ok(op)
+}
+
+/// Send a chat message to one of the paired Mac's projects, as its owner. Returns the
+/// command's id, followed as `stop_mac`'s is.
+#[tauri::command]
+fn send_message(
+    project: String,
+    text: String,
+    s: tauri::State<'_, Pairing>,
+    w: tauri::State<'_, Wire>,
+) -> Result<String, String> {
+    let op = message(&project, &text)?;
+    let t = target(s.0.as_ref())?.ok_or("This phone isn't paired with a Mac.")?;
+    Ok(w.0.command(&t.room, op))
+}
+
 /// Where one of this phone's commands is, for a page that may have missed its events.
 #[tauri::command]
 fn command_state(id: String, w: tauri::State<'_, Wire>) -> Option<link::CommandState> {
@@ -445,6 +477,7 @@ pub fn run() {
             link_wake,
             control_state,
             stop_mac,
+            send_message,
             command_state,
             withdraw_command
         ])
@@ -557,6 +590,20 @@ mod tests {
             (t.room.as_str(), t.relay.as_str(), t.mac.as_deref()),
             ("r2", "https://yoke.is", Some("imac"))
         );
+    }
+
+    #[test]
+    fn a_message_goes_trimmed_and_an_empty_or_oversized_one_is_refused() {
+        assert_eq!(
+            message("p1", " @eng1 ship it\n").unwrap(),
+            serde_json::json!({"op": "send", "project": "p1", "text": "@eng1 ship it"})
+        );
+        assert!(message("p1", " \n").is_err());
+        assert!(message("p1", &"é".repeat(MESSAGE_MAX / 2)).is_ok());
+        assert!(message("p1", &"é".repeat(MESSAGE_MAX / 2 + 1)).is_err());
+        // Quotes and new lines take two bytes on the way, control characters six.
+        assert!(message("p1", &"\"".repeat(MESSAGE_MAX)).is_ok());
+        assert!(message("p1", &"\u{1}".repeat(MESSAGE_MAX)).is_err());
     }
 
     #[test]
