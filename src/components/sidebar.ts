@@ -6,7 +6,7 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
 import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Bell, ChevronDown, Inbox, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
+import { Bell, ChevronDown, Inbox, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Pencil, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
@@ -233,9 +233,17 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
           setProjectMenu(false);
           setMode({ kind: "add" });
         }))),
-        list)
+        list,
+        p ? renameRow(p) : null)
     : null;
   return h("div", { class: "project-switcher" }, trigger, menu);
+}
+
+/** Rename in words at the foot of the menu, for the project on screen: double-click and F2 on a row
+ *  don't show. A joined project is its host's to rename. */
+function renameRow(p: Project): HTMLElement | null {
+  if (isGuestIn(p.id) || state.mode.kind === "rename") return null;
+  return h("div", { class: "menu-foot" }, withContext(button([icon(Pencil), h("span", { class: "label" }, `Rename ${p.name}…`)], () => setMode({ kind: "rename", id: p.id }), "add rename-proj"), controlContext("Change this project's name and subtitle", p)));
 }
 
 /** People, Library and Memory as the selected project's own pages, grouped under its name. */

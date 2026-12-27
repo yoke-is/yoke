@@ -1,0 +1,133 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Project } from "./logic";
+
+const invoke = vi.hoisted(() => vi.fn());
+const pick = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: pick }));
+vi.mock("./chat", () => ({ loadThreads: vi.fn(), ensureBeadIds: vi.fn() }));
+vi.mock("./components/team", () => ({ noteLatest: vi.fn() }));
+vi.mock("./components/toast", () => ({ toast: vi.fn() }));
+const stored = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
+const { state, addProject, loadProjects } = await import("./app");
+const { SETUP_PENDING, resumeSetup, setupView, startSetup } = await import("./setup");
+
+/** This Mac's projects as the app keeps them, one more for each command that makes one. */
+let made: Project[] = [];
+/** Holds a command that makes a project until it is called. */
+let hold: Promise<void> | null = null;
+let release = () => {};
+const project = (name: string, folder = `/Users/me/Projects/${name}`): Project => ({ id: name.toLowerCase(), name, folder, kitchen: { host: "local", name: name.toLowerCase() } }) as Project;
+
+beforeEach(() => {
+  made = [];
+  hold = null;
+  stored.clear();
+  pick.mockReset().mockResolvedValue("/Users/me/shop");
+  invoke.mockReset().mockImplementation(async (cmd: string, a: { name?: string; folder?: string }) => {
+    if (cmd === "setup_status") return ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => ({ id, done: true, detail: "" }));
+    if (cmd === "list_projects" || cmd === "ensure_project_swarms") return [...made];
+    if (cmd === "setup_open" || cmd === "add_project") {
+      await hold;
+      const p = project(a.name || a.folder!.split("/").pop()!, a.folder);
+      made.push(p);
+      return p;
+    }
+    return {};
+  });
+  Object.assign(state, { role: "host", projects: [], joined: [], selected: null, loaded: false, setup: false, mode: { kind: "view" }, notice: null });
+});
+
+// Setup and the app remember what is under way: each test ends with nothing left running.
+afterEach(async () => {
+  release();
+  await settled();
+});
+
+const buttons = () => [...setupView().querySelectorAll<HTMLButtonElement>(".actions button")];
+/** Setup's main button, which finishes it. */
+const finish = () => setupView().querySelector<HTMLButtonElement>(".actions .btn")!;
+const names = () => made.map((p) => p.name);
+const settled = () => new Promise((r) => setTimeout(r, 20));
+const add = (name: string) => addProject({ name, folder: "", host: "local", kitchen: "" });
+
+it("a project added from the Add form during setup is the one setup opens", async () => {
+  await loadProjects();
+  await startSetup();
+  state.mode = { kind: "add" };
+  expect(await add("Launch")).toBeNull();
+  await settled();
+  expect(finish().textContent).toBe("Open Launch");
+  finish().click();
+  await settled();
+  expect(names()).toEqual(["Launch"]);
+  expect([state.setup, state.selected, stored.has(SETUP_PENDING)]).toEqual([false, "launch", false]);
+});
+
+it("a setup that comes back after its project was saved opens that project", async () => {
+  made = [project("Launch")];
+  stored.set(SETUP_PENDING, "1");
+  await Promise.all([loadProjects(), resumeSetup()]);
+  finish().click();
+  await settled();
+  expect(names()).toEqual(["Launch"]);
+  expect([state.setup, state.selected]).toEqual([false, "launch"]);
+});
+
+it("going back while the first project is being made leaves only that one", async () => {
+  await loadProjects();
+  await startSetup();
+  hold = new Promise((r) => (release = r));
+  finish().click();
+  await settled();
+  expect(buttons().every((b) => b.disabled)).toBe(true);
+  // ⌘N still opens the Add form.
+  state.mode = { kind: "add" };
+  const second = add("Launch");
+  await settled();
+  release();
+  expect(await second).toMatchObject({ kind: "busy" });
+  await settled();
+  expect(names()).toEqual(["shop"]);
+});
+
+it("the folder window makes no second project when one was added while it was open", async () => {
+  await loadProjects();
+  await startSetup();
+  let choose!: (folder: string) => void;
+  pick.mockReturnValue(new Promise((r) => (choose = r)));
+  finish().click();
+  await add("Launch");
+  await settled();
+  choose("/Users/me/shop");
+  await settled();
+  expect(names()).toEqual(["Launch"]);
+});
+
+it("pressed twice, setup makes one project", async () => {
+  await loadProjects();
+  await startSetup();
+  finish().click();
+  finish().click();
+  await settled();
+  expect(names()).toEqual(["shop"]);
+});
+
+it("a project this Mac joined isn't its own: setup still makes the first", async () => {
+  made = [project("Theirs")];
+  state.joined = [{ room: "theirs" }] as never;
+  await loadProjects();
+  await startSetup();
+  finish().click();
+  await settled();
+  expect(names()).toEqual(["Theirs", "shop"]);
+});
+
+it("waits for the project list before offering to make one", async () => {
+  await startSetup();
+  expect(finish().disabled).toBe(true);
+  await loadProjects();
+  expect(finish().disabled).toBe(false);
+});

@@ -196,6 +196,9 @@ input, select { font: inherit; color: inherit; }
 /* Stays at the top while the projects scroll under it. */
 .project-menu .menu-head { position: sticky; top: -4px; z-index: 1; display: flex; align-items: center; justify-content: space-between; margin: -4px -4px 2px; padding: 6px 8px 4px 12px; background: var(--white); }
 .project-menu .menu-label { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+/* Stays in view however many projects there are. */
+.project-menu .menu-foot { position: sticky; bottom: -4px; z-index: 1; margin: 2px -4px -4px; padding: 4px; border-top: 1px solid var(--rule); background: var(--white); }
+.project-menu .rename-proj .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-menu .proj:hover { background: var(--side-hover); }
 .side .grow { flex: 1; min-height: 8px; }
 .side .add { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; }

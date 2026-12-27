@@ -448,10 +448,24 @@ export async function initBeads(p: Project) {
 /** Whether a project is being added: preparing its swarm can't be stopped, so another waits. */
 let adding = false;
 
+const STILL_ADDING: UiError = { kind: "busy", message: "Another project is still being added. Try again once it's in the list." };
+
+/** Run setup's `make`, which makes a project, unless one is being made already: the Add form can be
+ *  open over setup, and two at once would leave two projects. */
+export async function makingProject<T>(make: () => Promise<T>): Promise<T> {
+  if (adding) throw STILL_ADDING;
+  adding = true;
+  try {
+    return await make();
+  } finally {
+    adding = false;
+  }
+}
+
 /** Add a project, and open it if `shown()` (its form is still on screen). A person who left the
  *  form stays where they went and is told how the add ended. */
 export async function addProject(f: { name: string; folder: string; host: string; kitchen: string; storage?: import("./components/projectStorage").StorageRequest }, shown: () => boolean = () => true): Promise<UiError | null> {
-  if (adding) return { kind: "busy", message: "Another project is still being added. Try again once it's in the list." };
+  if (adding) return STILL_ADDING;
   adding = true;
   try {
     const p = await call<Project>("add_project", f);
