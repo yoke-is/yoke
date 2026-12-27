@@ -7,6 +7,7 @@ import { packLine, type Pack } from "./deployPackLogic";
 import { onResume } from "../stopSignal";
 import { historyLines, undoesRollBack, type DeployEntry } from "./deployHistoryLogic";
 import { sendsLine, type Sends } from "./deployPlanLogic";
+import { keysDeployed, workerKeys } from "./workerKeys";
 
 /** GitHub check runs on the commit the project folder has checked out. */
 export interface HeadChecks { sha: string; state: "passing" | "failing" | "pending" | "none" | "unknown"; failing: string[]; pending: string[] }
@@ -111,6 +112,7 @@ async function act(id: string, s: Preview, busy: Action) {
       if (s.value) s.value = { ...s.value, live: entry.action === "take_down" ? null : entry.url ?? null };
       // A rollback's files are an earlier upload's, whose skipped list the log doesn't repeat.
       s.skipped = entry.action === "deploy" ? entry.skipped ?? [] : undefined;
+      if (entry.action === "deploy") keysDeployed(id);
       const project = projectOf(id);
       if (project !== id && entry.action === "take_down") {
         const main = previews.get(project);
@@ -346,6 +348,7 @@ export function siteLine(v: SiteState, readAgain = "Refresh to check it."): stri
  *  its way may have started before the deploy; `load` supersedes it. */
 export function noteDeployed(id: string) {
   noteChanged(id);
+  keysDeployed(id);
   const state = previews.get(id);
   if (state && !state.busy && !state.accessBusy) void load(id, state);
 }
@@ -406,6 +409,7 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
     notice ? h("p", { class: `deploy-checks ${checks!.state}`, role: "status" }, notice) : null,
     h("div", { class: "deploy-actions" }, deployBtn, backBtn, downBtn),
     s.error ? h("p", { role: "alert" }, s.error) : null,
+    id && v.worker ? workerKeys(id, !!live) : null,
     history ? h("h4", {}, "History") : null,
     history,
   );

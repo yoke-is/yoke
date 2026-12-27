@@ -308,6 +308,12 @@ let mockNodeRevoked = params.get("nodemacs") === "revoked";
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
+const workerKeyNames = new Map<string, Set<string>>();
+function workerKeysOf(id: string): Set<string> {
+  let names = workerKeyNames.get(id);
+  if (!names) workerKeyNames.set(id, names = new Set(["WEATHER_API_KEY"]));
+  return names;
+}
 const previewAccess = new Map<string, string>();
 const previewOnline = new Map<string, boolean>();
 /** `project/epic` → the named product that epic deploys to. */
@@ -3987,6 +3993,10 @@ mockIPC(async (cmd, args) => {
       for (let i = from; i < Math.min(MOCK_PDF_PAGES, from + count); i++) pages.push(mockPdfPage(i, 1400));
       return { total: MOCK_PDF_PAGES, pages };
     }
+    // `?site=worker`: its keys by name; a value is dropped, as the app never gives one back.
+    case "worker_keys": return [...workerKeysOf(String(a.id))];
+    case "worker_key_set": workerKeysOf(String(a.id)).add(String(a.name)); return [...workerKeysOf(String(a.id))].sort();
+    case "worker_key_remove": workerKeysOf(String(a.id)).delete(String(a.name)); return [...workerKeysOf(String(a.id))];
     case "site_access_set": previewAccess.set(String(a.id), String(a.access)); return null;
     case "site_preview_open":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`as the owner: ${a.id}`);

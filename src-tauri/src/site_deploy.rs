@@ -771,6 +771,62 @@ pub fn picked_shown(
 pub struct Ready {
     files: Bundle,
     worker: Option<serde_json::Value>,
+    /// With a Worker: its config, and whether the relay takes keys, for `with_keys`.
+    keyed: Option<(Box<crate::worker_deploy::Settings>, bool)>,
+}
+
+/// The shortest key looked for in what a deploy publishes: a shorter one could turn up by chance.
+const FINDABLE: usize = 8;
+
+impl Ready {
+    /// Give the Worker the keys saved for its preview, as they are now: one changed or removed
+    /// while the Worker was built counts. A static site gets none. Refused when a key is written
+    /// in the Worker's code, its vars or its files, where it wouldn't stay secret.
+    pub fn with_keys(mut self, keys: crate::worker_keys::Keys) -> Result<Ready, String> {
+        let (Some(worker), Some((settings, takes_keys))) = (&mut self.worker, &self.keyed) else {
+            return Ok(self);
+        };
+        crate::worker_deploy::check_keys(settings, &keys.names(), *takes_keys)?;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let modules: Vec<(String, Vec<u8>)> = worker["modules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| {
+                let bytes = b64.decode(m["data"].as_str()?).ok()?;
+                Some((m["name"].as_str()?.to_string(), bytes))
+            })
+            .collect();
+        let vars = settings.vars.as_ref().and_then(|v| v.as_object());
+        for (name, value) in keys.0.iter().filter(|(_, v)| v.len() >= FINDABLE) {
+            let holds = |bytes: &[u8]| bytes.windows(value.len()).any(|w| w == value.as_bytes());
+            let place = modules
+                .iter()
+                .chain(&self.files.files)
+                .find(|(_, bytes)| holds(bytes))
+                .map(|(place, _)| place)
+                .or_else(|| {
+                    let set = vars?.iter();
+                    set.filter_map(|(k, v)| Some((k, v.as_str()?)))
+                        .find(|(_, v)| holds(v.as_bytes()))
+                        .map(|(k, _)| k)
+                });
+            if let Some(place) = place {
+                return Err(format!(
+                    "The key {name} is written in {place}, so it wouldn't stay secret. Have the Worker read it from env.{name} instead, then deploy."
+                ));
+            }
+        }
+        if !keys.0.is_empty() {
+            worker["secrets"] = keys
+                .0
+                .iter()
+                .map(|(name, value)| (name.clone(), value.as_str().into()))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }
+        Ok(self)
+    }
 }
 
 /// Read the site in `folder`, building its Worker when it has one, which can take minutes. Why
@@ -782,7 +838,12 @@ pub fn prepare(
     folder: &Path,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Ready, String> {
-    let hosts = || hosts_workers_at(base, token, id);
+    let takes_keys = std::cell::Cell::new(false);
+    let hosts = || {
+        let pack = pack_at(base, token, id)?;
+        takes_keys.set(pack.worker_secrets.unwrap_or(false));
+        Some(pack.workers.unwrap_or(false))
+    };
     let planned = plan(id, folder, &hosts);
     // Signed out, the relay can't be asked: say what to do about that.
     if planned == Plan::WorkerRefused(UNCHECKED.into()) {
@@ -795,15 +856,20 @@ pub fn prepare(
         } => {
             // The build takes a while, so a signed-out person hears it first.
             token(base).map_err(no_token)?;
+            // So does someone whose key is missing or can't be used. `with_keys` checks again.
+            let names = crate::worker_keys::names(id)?;
+            crate::worker_deploy::check_keys(&settings, &names, takes_keys.get())?;
             let built = crate::worker_deploy::prepare(folder, &config, &settings, stopped)?;
             Ok(Ready {
                 files: built.assets,
                 worker: Some(built.worker),
+                keyed: Some((settings, takes_keys.get())),
             })
         }
         Plan::Static(dir) | Plan::StaticWithoutWorker { dir, .. } => Ok(Ready {
             files: bundle(&dir)?,
             worker: None,
+            keyed: None,
         }),
     }
 }
@@ -820,6 +886,7 @@ pub fn send(
     let Ready {
         files: Bundle { files, skipped },
         worker,
+        ..
     } = ready;
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
@@ -870,7 +937,9 @@ pub fn deploy_at(
     folder: &Path,
     stopped: &dyn Fn() -> bool,
 ) -> Outcome {
-    match prepare(base, token, id, folder, stopped) {
+    let ready = prepare(base, token, id, folder, stopped)
+        .and_then(|ready| ready.with_keys(crate::worker_keys::read(id)?));
+    match ready {
         Ok(ready) => send(base, token, id, ready, stopped, None),
         Err(reason) => refused(reason),
     }
@@ -1058,6 +1127,10 @@ pub struct Pack {
     /// projects, which counts as no (`hosts_workers_at`). Read here, never sent to the window.
     #[serde(default, skip_serializing)]
     pub workers: Option<bool>,
+    /// Whether it takes that Worker's keys too. A relay from before them doesn't say, and would
+    /// drop them, so None counts as no.
+    #[serde(default, skip_serializing)]
+    pub worker_secrets: Option<bool>,
 }
 
 impl Pack {
@@ -2347,7 +2420,8 @@ pub(crate) mod tests {
                 state: "paused".into(),
                 paid_until: Some(1765000000000),
                 price_credits: 5,
-                workers: None
+                workers: None,
+                worker_secrets: None,
             })
         );
         assert!(seen.lock().unwrap()[0]
@@ -2566,6 +2640,103 @@ pub(crate) mod tests {
                 "vars": { "API_URL": "https://api.example" },
             })
         );
+    }
+
+    pub(crate) const TAKES_KEYS: (&str, &str) = (
+        "200 OK",
+        r#"{"state":"none","paid_until":null,"price_credits":5,"workers":true,"worker_secrets":true}"#,
+    );
+
+    /// Keys as saved for a preview, without a project or its log.
+    fn save_keys(id: &str, keys: serde_json::Value) {
+        let item = serde_json::json!({ id: keys });
+        crate::worker_keys::vault::set(project_of(id), item.to_string().as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn sends_a_workers_keys_as_secrets_apart_from_its_vars() {
+        let d = worker_project(
+            &format!("{WORKER_CONFIG}[vars]\nAPI_URL = \"https://api.example\"\n[secrets]\nrequired = [\"API_KEY\"]\n"),
+            BUILDS,
+        );
+        save_keys(
+            "01SENDSKEYS",
+            serde_json::json!({ "API_KEY": "sk_test_1234567890" }),
+        );
+        let (base, seen) = relay(vec![
+            TAKES_KEYS,
+            ("200 OK", r#"{"url":"https://a.example"}"#),
+        ]);
+        let out = deploy_at(&base, &token(), "01SENDSKEYS", d.path(), &|| false);
+        assert!(matches!(out, Outcome::Deployed { .. }), "{out:?}");
+        let seen = seen.lock().unwrap();
+        let mut body: serde_json::Value = serde_json::from_str(&seen[1].1).unwrap();
+        let secrets = body["worker"].as_object_mut().unwrap().remove("secrets");
+        assert_eq!(
+            secrets,
+            Some(serde_json::json!({ "API_KEY": "sk_test_1234567890" }))
+        );
+        // Nowhere else in the request: not a var, a file or the address.
+        assert!(!body.to_string().contains("sk_test_1234567890"));
+        assert!(!seen.iter().any(|(line, _)| line.contains("sk_test_")));
+    }
+
+    #[test]
+    fn refuses_keys_the_worker_would_run_without_or_could_leak() {
+        let refused = |id: &str, config: &str, script: &str, answer, keys| {
+            let d = worker_project(config, script);
+            save_keys(id, keys);
+            let (base, seen) = relay(vec![answer]);
+            let out = deploy_at(&base, &token(), id, d.path(), &|| false);
+            assert_eq!(seen.lock().unwrap().len(), 1, "only the question was asked");
+            match out {
+                Outcome::Refused { reason } => {
+                    assert!(!reason.contains("sk_test_"), "{reason}");
+                    reason
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        let key = || serde_json::json!({ "API_KEY": "sk_test_1234567890" });
+        // A relay from before keys drops them without a word. Said before the build, which fails.
+        assert_eq!(
+            refused("01OLDRELAY", WORKER_CONFIG, "exit 1", HOSTS_WORKERS, key()),
+            "Yoke's server can't take a Worker's keys yet, so nothing was deployed."
+        );
+        let needs = format!("{WORKER_CONFIG}[secrets]\nrequired = [\"API_KEY\", \"OTHER\"]\n");
+        assert_eq!(
+            refused("01NEEDSKEY", &needs, "exit 1", TAKES_KEYS, key()),
+            "This Worker needs a key named OTHER. Add it under Keys, then deploy."
+        );
+        let both = format!("{WORKER_CONFIG}[vars]\nAPI_KEY = \"x\"\n");
+        assert_eq!(
+            refused("01BOTHKEY", &both, "exit 1", TAKES_KEYS, key()),
+            "The Worker's config already sets API_KEY, which is also the name of a key. Take it out of the config, or remove the key."
+        );
+        let inlined = BUILDS.replace("export default {}", "export default \"sk_test_1234567890\"");
+        assert_eq!(
+            refused("01INLINED", WORKER_CONFIG, &inlined, TAKES_KEYS, key()),
+            "The key API_KEY is written in worker.js, so it wouldn't stay secret. Have the Worker read it from env.API_KEY instead, then deploy."
+        );
+        let page = format!("printf sk_test_1234567890 > public/app.js\n{BUILDS}");
+        assert!(refused("01INPAGE", WORKER_CONFIG, &page, TAKES_KEYS, key())
+            .starts_with("The key API_KEY is written in /app.js,"));
+        let var = format!("{WORKER_CONFIG}[vars]\nHEADER = \"Bearer sk_test_1234567890\"\n");
+        assert!(refused("01INVAR", &var, BUILDS, TAKES_KEYS, key())
+            .starts_with("The key API_KEY is written in HEADER,"));
+    }
+
+    #[test]
+    fn a_static_site_is_sent_without_the_previews_keys() {
+        let d = site(&[("index.html", "hi")]);
+        save_keys(
+            "01STATICKEY",
+            serde_json::json!({ "API_KEY": "sk_test_1234567890" }),
+        );
+        let (base, seen) = relay(vec![("200 OK", r#"{"url":"https://a.example"}"#)]);
+        let out = deploy_at(&base, &token(), "01STATICKEY", d.path(), &|| false);
+        assert!(matches!(out, Outcome::Deployed { .. }), "{out:?}");
+        assert!(!seen.lock().unwrap()[0].1.contains("sk_test_"));
     }
 
     #[test]
@@ -3627,6 +3798,7 @@ pub(crate) mod tests {
                 paid_until: None,
                 price_credits: 5,
                 workers: None,
+                worker_secrets: None,
             },
         };
         let all = vec![

@@ -185,6 +185,7 @@ pub mod waiting;
 pub mod whatsnew;
 pub mod worker;
 pub mod worker_deploy;
+pub mod worker_keys;
 pub mod yoke_account;
 pub mod yoked;
 
@@ -292,6 +293,9 @@ const HOST_ONLY: &[&str] = &[
     "worker_contact_undo",
     "worker_default_folder",
     "worker_folders",
+    "worker_key_remove",
+    "worker_key_set",
+    "worker_keys",
     "worker_setup",
     "worker_trust",
     // The host's own project kitchens.
@@ -2475,6 +2479,8 @@ fn deploy_preview(
     // taken down meanwhile. `send` asks about Stop again.
     let p = b.store().get_project(&p.id).map_err(removed)?;
     let undone = site_deploy::undone_since(b.store(), pressed, &id).map_err(unread)?;
+    // Read only now, so a key removed or replaced during the build isn't sent as it was.
+    let ready = ready.and_then(|ready| ready.with_keys(worker_keys::read(&id)?));
     let outcome = match (ready, undone.as_deref()) {
         (Err(reason), _) => site_deploy::Outcome::Refused { reason },
         (Ok(_), Some("take_down")) => site_deploy::Outcome::Refused {
@@ -2835,6 +2841,41 @@ async fn site_access_set(b: State<'_, Bridge>, id: String, access: String) -> R<
         )
         .map_err(failed)?;
         site_deploy::log_access(b.store(), &id, &before, &access, deployer()).map_err(failed)
+    })
+    .await
+}
+
+/// The names of the keys saved for preview `id`'s Worker. No command answers with a value.
+#[tauri::command]
+async fn worker_keys(b: State<'_, Bridge>, id: String) -> R<Vec<String>> {
+    blocking(&b, move |b| {
+        on_its_mac(b.store(), &id)?;
+        worker_keys::names(&id).map_err(failed)
+    })
+    .await
+}
+
+/// Save a key for preview `id`'s Worker in the Keychain. Nothing is sent until the next deploy.
+#[tauri::command]
+async fn worker_key_set(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+    value: String,
+) -> R<Vec<String>> {
+    blocking(&b, move |b| {
+        on_its_mac(b.store(), &id)?;
+        worker_keys::set(b.store(), &id, &name, &value, deployer()).map_err(failed)
+    })
+    .await
+}
+
+/// Delete one of preview `id`'s keys from the Keychain: the undo for `worker_key_set`.
+#[tauri::command]
+async fn worker_key_remove(b: State<'_, Bridge>, id: String, name: String) -> R<Vec<String>> {
+    blocking(&b, move |b| {
+        on_its_mac(b.store(), &id)?;
+        worker_keys::remove(b.store(), &id, &name, deployer()).map_err(failed)
     })
     .await
 }
@@ -10791,6 +10832,9 @@ pub fn run() {
             site_deploy_state,
             site_product_plan,
             site_access_set,
+            worker_key_remove,
+            worker_key_set,
+            worker_keys,
             site_preview_open,
             site_deploy,
             page_preview_share,
@@ -13393,6 +13437,99 @@ mod tests {
             assert_eq!(entry.reason.as_deref(), Some(why));
             assert_eq!(sent, 0, "{why}");
         }
+    }
+
+    /// Deploys a Worker whose key is saved as the window saves it. While it builds, `during` runs.
+    /// Answers what was logged, the uploads sent and every file Yoke wrote, as one text.
+    fn deploy_with_key(
+        answer: (&'static str, &'static str),
+        during: impl FnOnce(&crate::store::Store, &str) + Send,
+    ) -> (crate::site_deploy::Entry, Vec<String>, String) {
+        use crate::site_deploy::tests as deploys;
+        fn written(dir: &std::path::Path) -> String {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|e| match e.path() {
+                    p if p.is_dir() => written(&p),
+                    p => String::from_utf8_lossy(&std::fs::read(p).unwrap()).into_owned(),
+                })
+                .collect()
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let gate = "touch started; while [ ! -e go ]; do sleep 0.05; done";
+        let folder = deploys::worker_project(
+            deploys::WORKER_CONFIG,
+            &format!("{gate}\n{}", deploys::BUILDS),
+        );
+        let at = folder.path().to_string_lossy().to_string();
+        let project = rig.project(crate::store::LOCAL, "chef", &at);
+        let store = rig.bridge.store();
+        crate::worker_keys::set(store, &project.id, "API_KEY", "sk_test_1234567890", None).unwrap();
+        let (relay, seen) = deploys::relay(vec![deploys::TAKES_KEYS, answer]);
+        let source = std::sync::Arc::new(|_: &str| Ok(deploys::token_for("user_a", 1)));
+        let account = crate::site_deploy::DeployAccount::asking(source, || None);
+        let entry = std::thread::scope(|s| {
+            let deploy = s.spawn(|| {
+                let asked = crate::site_deploy::Who::default();
+                super::deploy_preview(
+                    &rig.bridge,
+                    &stop,
+                    &relay,
+                    &account,
+                    &project.id,
+                    asked,
+                    |_, _| {},
+                )
+            });
+            eventually("the build starts", || {
+                folder.path().join("started").exists()
+            });
+            during(store, &project.id);
+            std::fs::write(folder.path().join("go"), "").unwrap();
+            deploy.join().unwrap().unwrap()
+        });
+        let seen = seen.lock().unwrap();
+        let sent = seen.iter().skip(1).map(|r| r.1.clone()).collect();
+        (
+            entry,
+            sent,
+            written(rig.dir.path()) + &written(folder.path()),
+        )
+    }
+
+    #[test]
+    fn a_deployed_workers_key_is_in_no_file_or_answer_on_the_mac() {
+        let ok = ("200 OK", r#"{"url":"https://a.example"}"#);
+        let (entry, sent, files) = deploy_with_key(ok, |_, _| {});
+        assert!(entry.ok, "{entry:?}");
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains(r#""secrets":{"API_KEY":"sk_test_1234567890"}"#));
+        assert!(files.contains(r#""action":"deploy""#), "the log was read");
+        assert!(!files.contains("sk_test_"));
+        assert!(!serde_json::to_string(&entry).unwrap().contains("sk_test_"));
+        // A relay that quoted the key in its refusal wouldn't get it into the log either.
+        let quoting = (
+            "400 Bad Request",
+            r#"{"error":"invalid_worker sk_test_1234567890"}"#,
+        );
+        let (entry, _, files) = deploy_with_key(quoting, |_, _| {});
+        assert!(!entry.ok);
+        assert!(!format!("{entry:?}{files}").contains("sk_test_"));
+    }
+
+    #[test]
+    fn a_key_removed_or_replaced_during_the_build_isnt_sent_as_it_was() {
+        let ok = ("200 OK", r#"{"url":"https://a.example"}"#);
+        let (_, sent, _) = deploy_with_key(ok, |store, id| {
+            crate::worker_keys::remove(store, id, "API_KEY", None).unwrap();
+        });
+        assert!(!sent[0].contains("secrets") && !sent[0].contains("sk_test_"));
+        let (_, sent, _) = deploy_with_key(ok, |store, id| {
+            crate::worker_keys::set(store, id, "API_KEY", "sk_new_0987654321", None).unwrap();
+        });
+        assert!(sent[0].contains("sk_new_0987654321") && !sent[0].contains("sk_test_"));
     }
 
     #[test]
