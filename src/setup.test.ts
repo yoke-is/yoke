@@ -204,6 +204,15 @@ describe("host setup", () => {
       expect(plain()).not.toContain("You aren't signed in");
     });
 
+    it("doesn't say they aren't signed in when a later check can't tell", async () => {
+      answers = ["ended"];
+      await later(2_000);
+      app.call.mockResolvedValue(steps(tools).map((s) => ({ ...s, unchecked: s.id === "sign_in" })));
+      await refreshSetup();
+      expect(say()).toContain("Yoke couldn't check whether you're signed in to Claude.");
+      expect(plain()).not.toContain("You aren't signed in");
+    });
+
     it("is waited for once, however often it is opened", async () => {
       press("Open the sign-in again");
       await later(2_000);

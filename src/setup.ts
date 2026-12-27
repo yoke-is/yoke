@@ -21,7 +21,7 @@ let steps: Step[] = [];
 let working: string | null = null;
 /** What went wrong and what to do about it, with the tool's own words for Details. */
 let error: { say: string; why?: string } | null = null;
-/** The error after a sign-in that ended without one: gone once a later check finds Claude signed in. */
+/** The error after a sign-in that ended without one: gone once a later check finds Claude signed in, or can't tell. */
 const UNFINISHED = { say: "You aren't signed in to Claude yet: the sign-in was closed or didn't finish. Try again when you're ready." };
 /** Why the steps couldn't be checked, if they couldn't. */
 let checkError: string | null = null;
@@ -58,7 +58,7 @@ export async function resumeSetup() {
 export async function refreshSetup(): Promise<boolean> {
   try {
     steps = await call<Step[]>("setup_status");
-    if (error === UNFINISHED && steps.some((s) => s.id === "sign_in" && s.done)) error = null;
+    if (error === UNFINISHED && steps.some((s) => s.id === "sign_in" && (s.done || s.unchecked))) error = null;
     checkError = null;
     return true;
   } catch (e) {
