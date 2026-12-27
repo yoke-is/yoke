@@ -113,6 +113,8 @@ try {
     return page;
   };
   const save = async (page, name, words, height = 800) => {
+    // The Inbox count and the project's status colour come in after the view.
+    await page.locator('.inbox-badge').waitFor();
     await page.waitForFunction((w) => w.every((x) => document.body.innerText.includes(x)), words);
     await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
     const png = join(out, `${name}.png`);
