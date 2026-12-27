@@ -647,6 +647,23 @@ it("reads no more than five pull requests for one card, and then offers no Appro
   expect(app.call).not.toHaveBeenCalledWith("pull_request", expect.anything());
 });
 
+it("says when a card's message is still being sent, and when it couldn't be", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { openInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  const item = { project: "p", projectName: "Yoke", key: "q7", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?\nRecommendation: merge it." };
+  const sent = { id: "c7", at: 2, text: "Why now?", to: "p", label: "AD", answered: false, author: { role: "host", name: "Dana" }, context: encodeCardChat({ card: "ask:p:q7", about: "x" }), replies: [] };
+  const says = async (...turns: object[]) => {
+    chat.threadTurns.mockReturnValue(turns);
+    openInboxCard({ kind: "ask", item, discuss: vi.fn() });
+    buttonNamed(await shown(), "Discuss")!.click();
+    return [...inboxCardOverlay()!.querySelectorAll('.card-chat-lines [role="status"]')].map((l) => l.textContent);
+  };
+  expect(await says({ ...sent, sending: true })).toEqual(["Sending to AD…"]);
+  expect(await says({ ...sent, notSent: true })).toEqual(["Not sent to AD. Ask again in the chat."]);
+  expect(await says({ ...sent, notSent: true }, { ...sent, id: "c8", at: 3 })).toEqual(["Not sent to AD. Ask again in the chat.", "Waiting for AD…"]);
+  expect(await says(sent)).toEqual(["Waiting for AD…"]);
+});
+
 it("says on the one message of a card that may not have reached the lead, as a detail", async () => {
   const { encodeCardChat } = await import("../cardChatLogic");
   const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");

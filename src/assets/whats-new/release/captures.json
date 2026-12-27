@@ -1,5 +1,33 @@
 {
-  "version": "0.1.39",
-  "source": "4b616c3431ce9c2afa90e826132ebe6f157f4cb9",
-  "images": []
+  "version": "0.1.43",
+  "source": "6c3d67072d2ed87f1b5d4fad843f43174e42096c",
+  "images": [
+    {
+      "id": "chat-voices",
+      "file": "chat-voices.png",
+      "alt": "The main chat with other people’s words larger, a line where the next conversation starts, and a thread with a gray routine answer above one that needs you, in the normal colour",
+      "steps": [
+        {
+          "text": "What other people write is a size larger.",
+          "x": 72.2,
+          "y": 25.1
+        },
+        {
+          "text": "A line marks where another person starts the next conversation.",
+          "x": 46.8,
+          "y": 64.5
+        },
+        {
+          "text": "An agent’s routine answer is gray.",
+          "x": 76.1,
+          "y": 42.1
+        },
+        {
+          "text": "One marked as needing you keeps its normal colour.",
+          "x": 64.3,
+          "y": 54.2
+        }
+      ]
+    }
+  ]
 }
