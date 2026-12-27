@@ -2,7 +2,7 @@
 // Owner is given that list, so nobody else's window has one or asks for it.
 
 import { call, render } from "./app";
-import { PHOTO_RETRY_MS, photoAt } from "./photos";
+import { PHOTO_RETRY_MS } from "./photos";
 import { browserGuest } from "./platform";
 import { SOON } from "./renderSoon";
 import { admittedOwner, joinedIn } from "./role";
@@ -49,16 +49,6 @@ function reachable(room: string, r: Roster): boolean {
   const v = joinedIn(room);
   return !!v?.connected && v.host_online && Date.now() - (r.failedAt ?? -Infinity) >= PHOTO_RETRY_MS;
 }
-
-/** What a message kept from an earlier draw needs drawing again for: the people, whether each one's
- *  photo has loaded, and whether a list that couldn't be asked for then can be now. */
-export function rosterKey(room: string): unknown {
-  const r = ownRoster(room);
-  return r && [reachable(room, r), r.people && photoKey(r.people)];
-}
-
-/** Each person's name, and their photo and whether it has loaded. */
-export const photoKey = (people: readonly Member[]) => people.map((m) => [m.id, m.name, m.photo ?? null, !!photoAt(m.photo)]);
 
 /** The photo address of member `id`, asking the host's app for the list when it doesn't have them yet. */
 export function rosterPhoto(room: string, id: string): string | null {

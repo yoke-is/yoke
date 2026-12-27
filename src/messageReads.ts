@@ -1,8 +1,9 @@
 // What a drawn message was made from, so a redraw makes again only the messages it changes. While
-// one is being made, what it asks about the rest of its thread goes through `read`, which notes the
-// question and the answer; the message stands while the same questions get the same answers.
+// one is being made, what it asks about the rest of its thread and the project (tasks, agents, people,
+// channels) goes through `read`, which notes the question and the answer; the message stands while the
+// same questions get the same answers.
 
-interface Read { ask: () => unknown; answer: unknown }
+interface Read { ask: () => unknown; answer: unknown; from?: () => unknown; was?: unknown }
 /** What was noted while a message was made. */
 export interface Made { reads: Read[]; later: (() => boolean | void)[]; keeps: boolean }
 
@@ -23,15 +24,16 @@ export function noting<T>(keeps: boolean, make: () => T): { value: T; made: Made
 
 /** What `ask` answers, noted for the message being made, if one is. It is asked again on each redraw,
  *  so it looks things up anew, and answers in plain values: a Set or Map changed in place would
- *  always equal itself. */
-export function read<T>(ask: () => T): T {
+ *  always equal itself. `from` gives what the answer is worked out from, when each change there makes a
+ *  new object: while it is the same one, the question isn't asked again. */
+export function read<T>(ask: () => T, from?: () => unknown): T {
   const made = making;
   if (!made) return ask();
   making = null;
   try {
     const answer = ask();
     if (import.meta.env.DEV) mustBePlain(answer);
-    made.reads.push({ ask, answer });
+    made.reads.push({ ask, answer, from, was: from?.() });
     return answer;
   } finally {
     making = made;
@@ -39,11 +41,11 @@ export function read<T>(ask: () => T): T {
 }
 
 /** Run `paint`, which reads what every redraw paints again on a kept message, so nothing is noted. */
-export function repainted(paint: () => void) {
+export function repainted<T>(paint: () => T): T {
   const made = making;
   making = null;
   try {
-    paint();
+    return paint();
   } finally {
     making = made;
   }
@@ -59,7 +61,38 @@ export function onNextEvent(next: () => boolean | void) {
 export const eventCame = (made: Made): boolean => made.later.filter((next) => next()).length === 0;
 
 /** Whether everything read while making it would be answered the same now. */
-export const stillTrue = (made: Made): boolean => made.reads.every(({ ask, answer }) => same(ask(), answer));
+export const stillTrue = (made: Made): boolean => made.reads.every((r) => {
+  const now = r.from?.();
+  if (r.from && now === r.was) return true;
+  if (!same(r.ask(), r.answer)) return false;
+  r.was = now;
+  return true;
+});
+
+/** What one redraw has worked out for all its messages, by name. */
+let sharing: Map<string, unknown> | null = null;
+const last = new Map<string, unknown>();
+
+/** Run `draw`, which draws all the messages of one redraw. */
+export function inRedraw<T>(draw: () => T): T {
+  sharing = new Map();
+  try {
+    return draw();
+  } finally {
+    sharing = null;
+  }
+}
+
+/** What `make` gives, worked out once in a redraw. It is the last redraw's object while it says the same. */
+export function once<T>(name: string, make: () => T): T {
+  if (!sharing) return make();
+  if (!sharing.has(name)) {
+    const value = make();
+    if (!same(last.get(name), value)) last.set(name, value);
+    sharing.set(name, last.get(name));
+  }
+  return sharing.get(name) as T;
+}
 
 /** Whether two plain values say the same; a field left out is one that is undefined. */
 export function same(a: unknown, b: unknown): boolean {
@@ -81,13 +114,15 @@ function mustBePlain(v: unknown) {
   for (const x of Object.values(v)) mustBePlain(x);
 }
 
-/** A map a message may read only through `read` while it is made. Read directly, the message would go
- *  on showing what it said then, so in development and tests that throws. */
-class ReadThrough<K, V> extends Map<K, V> {
-  override get(key: K): V | undefined {
-    if (making?.keeps) throw new Error(`A message being made read ${String(key)}'s events directly: use read() (src/messageReads.ts).`);
-    return super.get(key);
-  }
+/** `state`, whose fields a message may read only through `read` while it is made, but for those in
+ *  `open`. Read directly, the message would go on showing what it said then, so in development and
+ *  tests that throws. */
+export function onlyThroughRead<T extends object>(name: string, state: T, open: readonly (keyof T)[]): T {
+  if (!import.meta.env.DEV) return state;
+  return new Proxy(state, {
+    get(of, field, self) {
+      if (making?.keeps && field in of && !open.includes(field as keyof T)) throw new Error(`A message being made read ${name}.${String(field)} directly: use read() (src/messageReads.ts).`);
+      return Reflect.get(of, field, self);
+    },
+  });
 }
-
-export const onlyThroughRead = <K, V>(): Map<K, V> => (import.meta.env.DEV ? new ReadThrough<K, V>() : new Map<K, V>());

@@ -2,6 +2,7 @@
 // the left edge, then the name. The time sits under the name (styles.css, `.msg.spoken`).
 import { h, type Child } from "../dom";
 import { initials } from "../memberAvatarsLogic";
+import { read } from "../messageReads";
 import { memberAvatar } from "../photos";
 import { ownPhoto } from "../profile";
 import { signedInPerson } from "../signin";
@@ -20,16 +21,14 @@ const ownName = (author: Author): string => signedInPerson()?.name.trim() || aut
 
 /** The viewer's own picture and name, with "you" beside it so their messages can be told apart in words. */
 export function ownSpeaker(author: Author): Child[] {
-  const name = ownName(author);
+  // The photo loads after the first draw.
+  const { name, photo } = read(() => ({ name: ownName(author), photo: ownPhoto() }));
   return [
-    asFace(memberAvatar(initials(name || "You"), name || "You", ownPhoto(), null)),
+    asFace(memberAvatar(initials(name || "You"), name || "You", photo, null)),
     h("b", {}, name || "You"),
     name ? h("span", { class: "who-you" }, "you") : null,
   ];
 }
-
-/** What `ownSpeaker` draws from, for a message kept between redraws: the photo loads after the first. */
-export const ownSpeakerKey = (author: Author) => [ownName(author), ownPhoto()];
 
 /** An agent's mark: what runs it, or a dot when that isn't known (it has left, or Yoke has no mark for it). */
 export function agentFace(kind: Kind | null | undefined): HTMLElement {

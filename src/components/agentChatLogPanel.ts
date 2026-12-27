@@ -12,6 +12,7 @@ import { hidePanels, onHide, putSettingsBehind, settingsInFront } from "../setti
 import { waitingAsks } from "../thread";
 import { chatTaskRequest } from "./chatTaskPanel";
 import { agentLogWorld, agentMessage } from "./chatView";
+import { inRedraw } from "../messageReads";
 import { rereadPrPills } from "./prPill";
 import { sidePanel } from "./sidePanel";
 
@@ -62,8 +63,10 @@ interface Log {
   panel: HTMLElement | null;
   list: HTMLElement;
   rows: Map<string, HTMLDetailsElement>;
-  /** What `rows` were drawn from; they are drawn again when it changes. */
+  /** The world `rows` were drawn in; they are all drawn again when it changes. */
   world: string;
+  /** The thread then. */
+  events: unknown;
   win: ListWindow;
   /** The line at the top of the view, and how far below that top it starts. */
   place: { id: string; below: number } | null;
@@ -85,7 +88,7 @@ export function dropAgentChatLogs(keep: Set<string>): void {
 function log(id: string): Log {
   let l = logs.get(id);
   if (!l) {
-    const made: Log = { panel: null, list: h("div", { class: "agent-chat-log" }), rows: new Map(), world: "", win: listWindow(LOG_PAGE), place: null };
+    const made: Log = { panel: null, list: h("div", { class: "agent-chat-log" }), rows: new Map(), world: "", events: undefined, win: listWindow(LOG_PAGE), place: null };
     made.list.addEventListener("scroll", () => notePlace(made));
     logs.set(id, (l = made));
   }
@@ -126,6 +129,8 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
   const world = agentLogWorld(p);
   const fresh = l.world !== world;
   l.world = world;
+  const came = l.events !== stored;
+  l.events = stored;
   const hidden = lines.length - drawn.length;
   // One button per log, so keyboard focus stays on it across presses and redraws.
   l.earlier ??= button("", () => earlier(l), "link agent-log-earlier");
@@ -133,7 +138,7 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
   // The button that had focus is about to go: the line that takes its place gets the keyboard.
   const above = drewAllAfterPress(l.win, hidden) ? (l.earlier.previousElementSibling as HTMLElement | null)?.dataset.msg : undefined;
   l.list.replaceChildren(...(lines.length
-    ? [...drawn.map((e) => agentMessage(p, e, waiting.has(e.id), l.rows, fresh)), ...(hidden > 0 ? [l.earlier] : [])]
+    ? [...inRedraw(() => drawn.map((e) => agentMessage(p, e, waiting.has(e.id), l.rows, fresh, came))), ...(hidden > 0 ? [l.earlier] : [])]
     : [h("p", { class: "note" }, "No messages between agents yet.")]));
   rereadPrPills(l.list);
   // Re-inserting the list resets its scroll; put it back once it is on screen again.
