@@ -1353,6 +1353,21 @@ fn an_older_lease_of_a_task_never_costs_the_agent_that_has_it_now() {
 }
 
 #[test]
+fn a_finish_refused_as_stale_leaves_the_task_no_longer_this_macs() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut w, id, a, ping) = waiting(d.path(), || 5_000);
+    renew(&mut w, &ping);
+    assert_eq!(w.answer(&id, &a, false), work::Answer::Yes);
+    w.finish("a1", "t-1").unwrap();
+    let sent = w.to_send(&|_| true).unwrap().remove(0);
+    assert!(w.holds(&id));
+    let answer = json!({"type": "answer", "id": sent["id"], "status": 409,
+                        "body": {"error": "stale_lease"}});
+    w.answered(&answer).unwrap();
+    assert!(!w.holds(&id), "it could still save work there");
+}
+
+#[test]
 fn a_finish_whose_task_is_given_out_again_ends_its_agent_only_when_refused() {
     let room = "a".repeat(32);
     let refused = |why: &str| (409, json!({"error": why}));
