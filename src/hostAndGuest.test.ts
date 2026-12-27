@@ -540,6 +540,33 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     Object.assign(otherRoom, was);
     Object.assign(other, { id: OTHER });
   });
+
+  it("keeps a direct message being typed open, with its words, when the project moves to a new room", async () => {
+    inOther = true;
+    await launch();
+    const { state } = await import("./app");
+    const { openDm, dmOpen } = await import("./dm");
+    await open("Comet");
+    openDm(OTHER, "user_omar");
+    const box = () => root().querySelector<HTMLTextAreaElement>(".dm-panel .dm-box");
+    await waitFor(() => expect(box()).not.toBeNull());
+    box()!.value = "Before you ship the map";
+    const to = "f".repeat(32);
+    const was = { ...otherRoom };
+    threads[to] = threads[OTHER];
+    try {
+      Object.assign(otherRoom, { room: to });
+      Object.assign(other, { id: to });
+      listeners.get("guest-changed")!({ payload: OTHER });
+      await waitFor(() => expect(state.selected).toBe(to));
+      await waitFor(() => expect(box()?.value).toBe("Before you ship the map"));
+      expect(dmOpen(to)).toBe("user_omar");
+      expect(asked.some((a) => a.cmd === "dm_conversation" && a.args.id === to)).toBe(true);
+    } finally {
+      Object.assign(otherRoom, was);
+      Object.assign(other, { id: OTHER });
+    }
+  });
 });
 
 describe("a Mac that hosts a project, joined to someone else's as a Viewer", TESTS, () => {
