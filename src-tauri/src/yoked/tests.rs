@@ -3101,6 +3101,47 @@ fn stand_in_accepts_skip_a_handshake_that_timed_out_before_accept() {
     client.join().unwrap();
 }
 
+#[test]
+fn stand_in_accepts_wait_for_a_live_connection_with_a_slow_handshake() {
+    use std::io::{Read, Write};
+    // one-shot: each helper takes one slow connection, then ends.
+    let runs = [false, true].map(|any_path| {
+        std::thread::spawn(move || {
+            let (l, _) = stand_in_server();
+            let mut tcp = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            // one-shot: send the request in two parts, read the frame, then end.
+            let client = std::thread::spawn(move || {
+                tcp.set_read_timeout(Some(HANG)).unwrap();
+                tcp.write_all(b"GET /api/nodes/connect?user=user_abc HTTP/1.1\r\nHost: local\r\n")
+                    .unwrap();
+                std::thread::sleep(Duration::from_millis(5_500));
+                tcp.write_all(
+                    b"Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                      Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+                )
+                .unwrap();
+                let mut got = Vec::new();
+                let mut byte = [0];
+                while !got.ends_with(b"live") {
+                    tcp.read_exact(&mut byte).unwrap();
+                    got.push(byte[0]);
+                }
+                assert!(got.starts_with(b"HTTP/1.1 101 "));
+            });
+            let mut ws = if any_path {
+                accept_ws(&l).1
+            } else {
+                accept(&l)
+            };
+            ws.send(tungstenite::Message::text("live")).unwrap();
+            client.join().unwrap();
+        })
+    });
+    for run in runs {
+        run.join().unwrap();
+    }
+}
+
 /// Accept the node's connection, check its signature over a fresh challenge, and say hello.
 fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) -> ServerSide {
     sign_in_leasing(l, key, nonce, 600_000)
@@ -4209,7 +4250,9 @@ fn a_server_written_into_the_pairing_file_gets_no_data_connection() {
 /// Accept the node's next connection, whichever endpoint it is for: its path, and the socket.
 fn accept_ws(l: &std::net::TcpListener) -> (String, ServerSide) {
     l.set_nonblocking(true).unwrap();
-    let until = Instant::now() + Duration::from_secs(10);
+    let start = Instant::now();
+    // 10 s for a first connection; once one arrives, HANG in all to finish a handshake.
+    let mut until = start + Duration::from_secs(10);
     loop {
         let tcp = match l.accept() {
             Ok((tcp, _)) => tcp,
@@ -4219,17 +4262,26 @@ fn accept_ws(l: &std::net::TcpListener) -> (String, ServerSide) {
             }
             Err(e) => panic!("the node didn't connect: {e}"),
         };
-        let left = until.saturating_duration_since(Instant::now());
-        assert!(!left.is_zero(), "the node didn't complete its handshake");
-        let timeout = left.min(Duration::from_secs(5));
+        until = start + HANG;
+        // Short waits, so a peer that sends nothing can't hold the loop far past `until`.
+        let timeout = Duration::from_secs(1);
         tcp.set_nonblocking(false).unwrap();
         tcp.set_read_timeout(Some(timeout)).unwrap();
         tcp.set_write_timeout(Some(timeout)).unwrap();
         let mut path = String::new();
-        match tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
-            path = r.uri().to_string();
-            Ok(a)
-        }) {
+        let mut shaken =
+            tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
+                path = r.uri().to_string();
+                Ok(a)
+            });
+        // A timed-out read keeps what already arrived, so a slow peer's handshake resumes.
+        while Instant::now() < until {
+            match shaken {
+                Err(tungstenite::HandshakeError::Interrupted(mid)) => shaken = mid.handshake(),
+                _ => break,
+            }
+        }
+        match shaken {
             Ok(ws) => {
                 // The upgrade write can succeed even after the peer timed out and closed.
                 ws.get_ref().set_nonblocking(true).unwrap();
