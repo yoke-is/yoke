@@ -518,12 +518,12 @@ describe("the place a send left", () => {
 });
 
 describe("marks of what isn't drawn", () => {
-  it("keeps one of each kind at an end, and the place a send left clear of them", () => {
+  it("keeps a button for each at an end, and the place a send left clear of them", () => {
     const thread = document.createElement("div");
     Object.defineProperty(thread, "clientHeight", { get: () => 400 });
     Object.defineProperty(thread, "scrollHeight", { get: () => 1000 });
     const r = promptRail(thread, []);
-    const past = (el: "start" | "end") => [{ el, label: "asks", open: () => {} }, { el, label: "didn't go", unsent: true, open: () => {} }, { el, label: "mentions", mention: true, open: () => {} }];
+    const past = (el: "start" | "end") => [{ el, key: "a", label: "asks", open: () => {} }, { el, key: "b", label: "didn't go", open: () => {} }, { el, label: "mentions", mention: true, open: () => {} }];
     const top = (el: "start" | "end") => {
       r.update([], past(el));
       r.back({ el, at: Date.now(), stay: 30_000, fade: 4_000, open: () => {} });

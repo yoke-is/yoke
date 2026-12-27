@@ -20,14 +20,11 @@ export interface RailAnswer {
   el: HTMLElement | "start" | "end";
   label: string;
   open: () => void;
-  /** A message that @-mentions the viewer, drawn blue; otherwise one waiting on their answer, red. */
+  /** The message past an end, whose button is kept by it; without one, by the end. */
+  key?: string;
+  /** A message that @-mentions the viewer, drawn blue; otherwise one waiting on them, red. */
   mention?: boolean;
-  /** Red too: the thread one of the viewer's own messages didn't go to. */
-  unsent?: boolean;
 }
-
-/** What a mark is for: each kind has at most one at each end of the rail. */
-export const railKind = (a: Pick<RailAnswer, "mention" | "unsent">) => (a.mention ? "mention" : a.unsent ? "unsent" : "answer");
 
 /** Where the reader was before a jump: a dot at `el`'s place, shown from `at` for `stay` ms, then
  *  fading out over `fade` ms. Pressing it calls `open`. */
@@ -347,7 +344,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     // Only a question with an id keeps its button: one known by its place could be another question.
     const kept = new Map(answerEls.filter((tick) => tick.dataset.key).map((tick) => [tick.dataset.key, tick]));
     answerEls = answers.map((a) => {
-      const key = typeof a.el === "string" ? `past-${a.el}-${railKind(a)}` : a.el.dataset.msg;
+      const key = typeof a.el === "string" ? `past-${a.key ?? a.el}` : a.el.dataset.msg;
       const reused = key ? kept.get(key) : undefined;
       const tick = reused ?? answerTick(key);
       if (key) {

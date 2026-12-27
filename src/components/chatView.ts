@@ -29,7 +29,7 @@ import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
-import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
+import { beadsLabel, isRemoteAgent, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
@@ -86,7 +86,7 @@ import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { chatRestart } from "./kitchenRestart";
 import { teamLine } from "./team";
-import { promptRail, railKind, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
+import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
@@ -208,7 +208,7 @@ export function showInChat(project: string, key: string, onMissing?: () => void,
 }
 
 /** A waiting reply opens the question itself, rather than the message it replied to. */
-function answerKey(item: InboxItem, turn: Turn | undefined): string {
+function answerKey(item: Pick<InboxItem, "key" | "at" | "text">, turn: Turn | undefined): string {
   const replies = turn?.replies ?? [];
   let fallback = item.key;
   for (let n = replies.length - 1; n >= 0; n--) {
@@ -511,35 +511,37 @@ export function chatView(p: Project): HTMLElement {
     // One in a thread is marked at the message its thread hangs from.
     const near = (key: string) => msg(key) ?? msg(topKey(turns, threads.top(key.split("#")[0])));
     const ticks: RailAnswer[] = [];
-    // One mark for all of a kind past an end, for the nearest: a mark each would push the others from
-    // where their messages are.
-    const past = { start: new Map<string, { at: number; tick: RailAnswer; more: number }>(), end: new Map<string, { at: number; tick: RailAnswer; more: number }>() };
-    const mark = (root: string, el: HTMLElement | null, tick: Omit<RailAnswer, "el">) => {
+    const past: { at: number; tick: RailAnswer }[] = [];
+    const mark = (id: string, el: HTMLElement | null, tick: Omit<RailAnswer, "el">) => {
       if (el) return void ticks.push({ el, ...tick });
-      const at = ids.indexOf(threads.top(root));
-      const end = at < start ? "start" : "end";
-      if (at < 0) return;
-      const kind = railKind(tick), had = past[end].get(kind), more = had ? had.more + 1 : 0;
-      const nearer = !had || (end === "start" ? at > had.at : at < had.at);
-      past[end].set(kind, nearer ? { at, tick: { el: end, ...tick }, more } : { ...had, more });
+      const at = ids.indexOf(threads.top(id));
+      if (at >= 0) past.push({ at, tick: { el: at < start ? "start" : "end", key: id, ...tick } });
     };
-    for (const item of answers) {
+    // The Inbox lists no question of a joined project's, or of an agent's on another Mac.
+    const unlisted = guest || isRemoteAgent(p) ? asks.flatMap((e) => ("text" in e && !answerIds.has(e.id) ? [{ key: e.id, at: e.at, text: e.text }] : [])) : [];
+    for (const item of [...answers, ...unlisted]) {
       const key = answerKey(item, turns.find((t) => t.id === item.key));
       mark(item.key, near(key), { label: `Needs you: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) });
     }
-    // The Inbox lists none of a joined project's.
-    if (guest) for (const e of asks) if ("text" in e && !answerIds.has(e.id)) mark(e.id, near(e.id), { label: `Needs you: ${firstLine(e.text, 160)}`, open: () => showInChat(p.id, e.id) });
     // Drawn, the message its thread hangs from says so itself.
-    for (const [root, text] of unsent) if (!near(root)) mark(root, null, { unsent: true, label: `Not sent: ${firstLine(text, 160)}`, open: () => showInChat(p.id, root, undefined, true) });
+    for (const [root, text] of unsent) if (!near(root)) mark(root, null, { key: `unsent-${root}`, label: `Not sent: ${firstLine(text, 160)}`, open: () => showInChat(p.id, root, undefined, true) });
     for (const t of mentioned) mark(t.id, near(t.id), { mention: true, label: `Mentions you: ${firstLine(t.text, 160)}`, open: () => {
       markOpened(browserStore(), p.id, mentionKey(t));
       showInChat(p.id, t.id);
     } });
     ticks.sort((a, b) => (a.el as HTMLElement).compareDocumentPosition(b.el as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
-    const nearest = (end: "start" | "end") => [...past[end].values()].sort((a, b) => a.at - b.at)
-      .map(({ tick, more }) => ({ ...tick, label: more ? `${tick.label} (and ${more} more ${end === "start" ? "above" : "below"})` : tick.label }));
-    ticks.unshift(...nearest("start"));
-    ticks.push(...nearest("end"));
+    // What owes the person something keeps a mark each. All the mentions past an end share one, for
+    // the nearest: a mark each would push the others from where their messages are.
+    past.sort((a, b) => a.at - b.at);
+    const pastEnd = (end: "start" | "end") => {
+      const there = past.filter(({ tick }) => tick.el === end).map(({ tick }) => tick);
+      const mentions = there.filter((tick) => tick.mention);
+      const one = end === "start" ? mentions.at(-1) : mentions[0];
+      const more = mentions.length > 1 ? ` (and ${mentions.length - 1} more ${end === "start" ? "above" : "below"})` : "";
+      return there.filter((tick) => !tick.mention || tick === one).map((tick) => (tick === one ? { ...tick, key: undefined, label: tick.label + more } : tick));
+    };
+    ticks.unshift(...pastEnd("start"));
+    ticks.push(...pastEnd("end"));
     rail.update(prompts, ticks);
     // Reading a mention clears it, as opening its mark does.
     watchMentions = () => watchMentionsRead(s.el, mentioned.flatMap((t) => {

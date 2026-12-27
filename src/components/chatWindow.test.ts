@@ -1466,12 +1466,12 @@ describe("what waits on the reader, far from what's drawn", () => {
     return chatView(p as never);
   };
 
-  it("draws 30 messages past an old question, whose mark at the top goes to it", async () => {
+  it("draws 30 messages past two old questions, each with a mark at the top that goes to it", async () => {
     threads.set("w", inOrder([...posts(3000), question("first", 95, "Which day?"), question("second", 1_005, "Ship it?")]));
     let view = chatView(p as never);
     expect(turnIds(view)).toHaveLength(30);
-    expect(labels(view)).toEqual(["Needs you: Ship it? (and 1 more above)"]);
-    view = await press(view, 0);
+    expect(labels(view)).toEqual(["Needs you: Which day?", "Needs you: Ship it?"]);
+    view = await press(view, 1);
     expect(view.querySelector('[data-msg^="second"].shown')).not.toBeNull();
     expect(turnIds(view)).toHaveLength(100);
     expect(labels(view)).toEqual(["Needs you: Which day?", "Needs you: Ship it?"]);
@@ -1514,9 +1514,28 @@ describe("what waits on the reader, far from what's drawn", () => {
       expect(labels(view)).toEqual(["Needs you: Tonight or tomorrow?"]);
       view = await press(view, 0);
       expect(view.querySelector('[data-msg="mine"].shown')).not.toBeNull();
+      // The question is a reply, which only its thread shows.
+      expect(openThread("w")).toMatchObject({ root: "mine", show: "mine#0" });
       expect(labels(view)).toEqual(["Needs you: Tonight or tomorrow?"]);
     } finally {
       Object.assign(app.state, { role: "host", joined: null });
+    }
+  });
+
+  it("marks a question an agent on another Mac asks in its own project, which the Inbox leaves out", async () => {
+    const remote = { ...p, remote_agent: true, kitchen: { host: "mini", name: "yoke" } };
+    app.state.projects = [remote];
+    try {
+      threads.set("w", inOrder([...posts(300), question("ask", 95, "Ship it?")]));
+      let view = chatView(remote as never);
+      expect(turnIds(view)).toHaveLength(30);
+      expect(labels(view)).toEqual(["Needs you: Ship it?"]);
+      marks(view)[0].click();
+      await channelsRead();
+      view = chatView(remote as never);
+      expect(view.querySelector('[data-msg^="ask"].shown')).not.toBeNull();
+    } finally {
+      app.state.projects = [p];
     }
   });
 
