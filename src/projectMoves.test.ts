@@ -27,6 +27,10 @@ it("words typed on a project's cards and in its forms go with it to its new room
     "yoke.settings-drafts": { "library-url:new": "https://example.com", "library-url:other": "https://other.example.com", guidelines: "Be brief" },
   });
   expect(moveDrafts("old", "new"), "told again").toBe(false);
+  // It moved on, and every room it was in is told of, the first one first.
+  expect([moveDrafts("old", "newer"), moveDrafts("new", "newer")]).toEqual([true, false]);
+  expect([...stored.keys()].sort()).toEqual(["yoke.card-drafts.newer", "yoke.card-drafts.other", "yoke.settings-drafts"]);
+  expect([cardDraft("newer", "demo-1"), cardDraft("old", "demo-1")]).toEqual(["Half a thought", "Half a thought"]);
 });
 
 it("words already typed in the room it moved to are kept beside them", async () => {

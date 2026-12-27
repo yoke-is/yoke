@@ -5,9 +5,11 @@ import { dropCardDrafts, takeCardDrafts } from "./cardDrafts";
 import { endMove, homeOf, noteMove } from "./projectHome";
 import { takeProjectDrafts } from "./settingsDrafts";
 
-/** Project `from` is now `to`: its unsent words go there. True the first time, when it moved any. */
-export function moveDrafts(from: string, to: string): boolean {
-  if (homeOf(from) === to) return false;
+/** Project `room` is now `to`: its unsent words go there. True the first time, when it moved any. */
+export function moveDrafts(room: string, to: string): boolean {
+  // It may have moved before: its words are where that took them.
+  const from = homeOf(room);
+  if (from === to) return false;
   const cards = takeCardDrafts(from, to);
   const boxes = takeProjectDrafts(from, to);
   noteMove(from, to);

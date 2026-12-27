@@ -3,7 +3,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { boardTask, boardView, filterBoardLabel, landOn, leaveBoard, openBead, stopBoard, type ChatLinks } from "./board";
 import { room, beads, cardBox, cardSend, typeInCard } from "./boardTestFixtures";
 import * as composers from "./cardComposer";
-import { cardDraft, forgetCardDrafts } from "./cardDrafts";
+import { cardDraft, forgetCardDrafts, keepCardDraft } from "./cardDrafts";
+import { moveDrafts, ownAgain } from "./projectMoves";
 import type { DiscussionLine } from "./epicDiscussionLogic";
 const savedDrafts = () => localStorage.getItem(`yoke.card-drafts.${room.id}`);
 afterEach(() => {
@@ -436,6 +437,42 @@ it("drops why a post failed with the drafts of a removed project", async () => {
   await again.ready;
   expect(cardBox(again.el)!.value).toBe("");
   expect(again.el.querySelector(".discussion-error")).toBeNull();
+});
+
+it("puts the words of a project that moved here in the card's open box, before what is typed there", async () => {
+  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  await ready;
+  typeInCard(el, "typed here");
+  keepCardDraft("old-room", "demo-2", "Typed there,");
+  moveDrafts("old-room", room.id);
+  expect(cardBox(el)!.value).toBe("Typed there, typed here");
+  typeInCard(el, `${cardBox(el)!.value}!`);
+  expect(cardDraft(room.id, "demo-2")).toBe("Typed there, typed here!");
+  ownAgain("old-room");
+});
+
+it("a post that fails after its project moved puts its words and the reason on the card open there", async () => {
+  let finish!: (failure: string | null) => void;
+  const links = { mentions: () => [], show: () => {}, discussion: () => [], discuss: () => new Promise<string | null>((done) => (finish = done)) };
+  const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: other, comments: [] } : []));
+  const before = boardView({ ...room, id: "old-room", folder: "/work" }, call as never, false, undefined, undefined, links);
+  await vi.waitFor(() => expect(before.querySelector(".card")).not.toBeNull());
+  openBead("demo-2");
+  await vi.waitFor(() => expect(cardBox(before)).not.toBeNull());
+  typeInCard(before, "Going now");
+  cardSend(before).click();
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  moveDrafts("old-room", room.id);
+  leaveBoard();
+  const { el, ready } = open(links, "demo-2");
+  await ready;
+  typeInCard(el, "and more");
+  // Nothing else is left to draw the card.
+  await new Promise((r) => setTimeout(r, 100));
+  finish("Not sent.");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("Going now and more"));
+  expect(el.querySelector(".discussion-error")?.textContent).toBe("Not sent.");
+  ownAgain("old-room");
 });
 
 it("marks the lines of a discussion only the host sees", async () => {

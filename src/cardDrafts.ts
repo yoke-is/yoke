@@ -79,6 +79,12 @@ export function cardDraftsStand(project: string): () => boolean {
   return () => forgotten.get(project) === at;
 }
 
+/** Shows words that came for a card whose box may be open. */
+let toOpenBox = (_project: string, _card: string, _words: string) => {};
+export function onCardWords(show: typeof toOpenBox) {
+  toOpenBox = show;
+}
+
 /** The words kept for room `from`, whose project is now in `to`, go there, before any typed there. True
  *  when there were some. */
 export function takeCardDrafts(from: string, to: string): boolean {
@@ -91,6 +97,7 @@ export function takeCardDrafts(from: string, to: string): boolean {
   failures.delete(from);
   save(to);
   try { localStorage.removeItem(key(from)); } catch { /* nothing kept */ }
+  for (const [card, said] of words) toOpenBox(to, card, said);
   return words.length > 0;
 }
 
