@@ -364,7 +364,7 @@ async function waiting(name, type, viewport, host, visitor) {
     await shot(them, 'failed-waiting').catch(() => {}); await shot(owner, 'failed-owner').catch(() => {});
     throw Object.assign(e, { message: `${name} ${size} waiting: ${e.message}\n${[...them.problems, ...owner.problems].join('\n')}` });
   } finally {
-    await them.browser.close(); await owner.browser.close();
+    await them.close(); await owner.close();
     await api(host, 'DELETE', `${p.at}/members/user_visitor`).catch(() => {});
   }
 }
