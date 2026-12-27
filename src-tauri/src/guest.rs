@@ -491,6 +491,10 @@ pub struct Joined {
     /// When this app last told the host's that it can read private channels.
     #[serde(default)]
     reads_said: u64,
+    /// Whether it then also said that it takes messages for this person's own agents. A room saved
+    /// by a Yoke that didn't say so has no such field.
+    #[serde(default)]
+    asks_said: bool,
     /// When this Mac joined, which orders the rooms after the first.
     #[serde(default)]
     joined_at: u64,
@@ -918,9 +922,9 @@ const LIBRARY_STOPPED: &str =
 const LIBRARY_LAST: &str = "library-last:";
 
 /// Why a guest's Library can't be shown or added to.
-const LIBRARY_OFFLINE: &str =
+pub(crate) const LIBRARY_OFFLINE: &str =
     "The owner's Yoke has to be open and online to show its Library; try again.";
-const LIBRARY_HOST_UPDATE: &str =
+pub(crate) const LIBRARY_HOST_UPDATE: &str =
     "Ask the owner to update Yoke: their Library needs a newer version before you can use it.";
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
@@ -1037,6 +1041,7 @@ impl GuestRoom {
             shared: None,
             sealed: Vec::new(),
             reads_said: 0,
+            asks_said: false,
             joined_at: now_ms(),
             offers: Vec::new(),
             asks: Vec::new(),
@@ -2146,10 +2151,13 @@ impl GuestRoom {
         Ok(())
     }
 
-    /// Tell the host's app that this one can read private channels, at most every `READS_RESEND_MS`.
+    /// Tell the host's app that this one can read private channels and takes messages for this
+    /// person's own agents, at most every `READS_RESEND_MS`; at once if an older Yoke said only
+    /// the first.
     fn say_reads(&mut self) -> Option<Frame> {
         let now = now_ms();
-        if !self.connected || !self.dm_relay || now.abs_diff(self.j.reads_said) < READS_RESEND_MS {
+        let lately = self.j.asks_said && now.abs_diff(self.j.reads_said) < READS_RESEND_MS;
+        if !self.connected || !self.dm_relay || lately {
             return None;
         }
         let said = crate::dm::Sealed::Reads {
@@ -2158,6 +2166,7 @@ impl GuestRoom {
             asks: true,
         };
         self.j.reads_said = now;
+        self.j.asks_said = true;
         self.persist();
         Some(crate::dm::seal(
             &self.key,
@@ -2706,6 +2715,11 @@ impl GuestRoom {
             && self.j.access != crate::room::RoomRole::Owner
         {
             return Err(format!("{}.", crate::library_room::OWNERS_MEMORY));
+        }
+        if matches!(ask, crate::library_room::Ask::Pictures { .. })
+            && self.j.access != crate::room::RoomRole::Owner
+        {
+            return Err(format!("{}.", crate::library_room::OWNERS_PICTURES));
         }
         self.may_send()?;
         if !self.connected || !self.host_online(Instant::now()) {
@@ -5836,6 +5850,7 @@ pub(crate) mod tests {
             item: kept.id.clone(),
             title: Some(title.into()),
             words: true,
+            labels: None,
             expected: Default::default(),
         };
         let remove = Ask::Remove {
@@ -5850,10 +5865,41 @@ pub(crate) mod tests {
         }
         assert_eq!(lib.list().unwrap(), std::slice::from_ref(&kept));
         assert_eq!(lib.bytes(&kept.id).unwrap().1, b"meeting notes");
-        // Made an Owner: they rename it and replace its words, remove it, and bring it back.
         let owner = role(RoomRole::Owner);
         h.refresh(&owner).unwrap();
         h.admit("m1", &sous, &owner).1.unwrap();
+        // Made an Owner: they label it and take that back. Labels aren't words, so it stays the
+        // host's own.
+        let labels = |l: &[&str]| Some(l.iter().map(|l| l.to_string()).collect::<Vec<_>>());
+        let label = Ask::Edit {
+            item: kept.id.clone(),
+            title: None,
+            words: false,
+            labels: labels(&["Launch"]),
+            expected: crate::library::EditVersion {
+                labels: labels(&[]),
+                ..Default::default()
+            },
+        };
+        let (r, _) = library_round(&mut h, &mut g, &owner, label, &[]).unwrap();
+        assert!(matches!(r, Reply::Changed { item } if item.labels == ["Launch"]));
+        assert!(lib.list().unwrap()[0].host_added);
+        let unlabel = Ask::Restore {
+            item: kept.id.clone(),
+            edit: Some(crate::library::UndoEdit {
+                before: crate::library::EditVersion {
+                    labels: labels(&[]),
+                    ..Default::default()
+                },
+                expected: crate::library::EditVersion {
+                    labels: labels(&["Launch"]),
+                    ..Default::default()
+                },
+            }),
+        };
+        library_round(&mut h, &mut g, &owner, unlabel, &[]).unwrap();
+        assert_eq!(lib.list().unwrap(), std::slice::from_ref(&kept));
+        // They rename it and replace its words, remove it, and bring it back.
         let (r, _) = library_round(&mut h, &mut g, &owner, edit("Renamed"), b"new words").unwrap();
         let Reply::Changed { item: changed } = r else {
             panic!("{r:?}")
@@ -5865,11 +5911,11 @@ pub(crate) mod tests {
             edit: Some(crate::library::UndoEdit {
                 before: crate::library::EditVersion {
                     file: kept.file.clone(),
-                    title: None,
+                    ..Default::default()
                 },
                 expected: crate::library::EditVersion {
                     file: changed.file,
-                    title: None,
+                    ..Default::default()
                 },
             }),
         };
@@ -5885,7 +5931,7 @@ pub(crate) mod tests {
         assert_eq!(lib.list().unwrap()[0].title, "Renamed");
         // Each change is logged under the guest's name.
         let log = std::fs::read_to_string(d.path().join("host/library/P/changes.jsonl")).unwrap();
-        assert_eq!(log.lines().count(), 4);
+        assert_eq!(log.lines().count(), 6);
         assert!(log.lines().all(|l| l.contains(r#""by":"Sam""#)), "{log}");
         // Made a Collaborator since: the host's record still says Owner, the relay doesn't, and
         // the relay's word as of now is what counts.
@@ -5920,6 +5966,33 @@ pub(crate) mod tests {
         }
         g.hello(true, None, Some(RoomRole::Owner));
         assert!(g.queue_library(&Ask::Memory {}, &[]).is_ok());
+    }
+
+    #[test]
+    fn only_a_guest_who_is_an_owner_asks_for_the_agents_pictures() {
+        use crate::library_room::{Ask, OWNERS_PICTURES};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        h.admit("m1", &FakeSous::default(), &role(RoomRole::Collaborator))
+            .1
+            .unwrap();
+        let ask = Ask::Pictures {
+            have: Default::default(),
+        };
+        for access in [RoomRole::Lead, RoomRole::Collaborator, RoomRole::Viewer] {
+            g.hello(true, None, Some(access));
+            for f in relayed(vec![h.presence()], HOST, &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            assert_eq!(
+                g.queue_library(&ask, &[]).unwrap_err(),
+                format!("{OWNERS_PICTURES}."),
+                "{access:?}"
+            );
+            assert!(!g.library_pending(), "{access:?}");
+        }
+        g.hello(true, None, Some(RoomRole::Owner));
+        assert!(g.queue_library(&ask, &[]).is_ok());
     }
 
     #[test]
@@ -12856,6 +12929,7 @@ pub(crate) mod tests {
                 item: item.id.clone(),
                 title: Some("Renamed".into()),
                 words: false,
+                labels: None,
                 expected: Default::default(),
             };
             let done = library_round(&mut h, &mut g, &relay, edit, &[]);

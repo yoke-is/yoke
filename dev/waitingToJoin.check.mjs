@@ -106,10 +106,10 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
 
     const guest = await open('mode=guest&askedin=away', { width: 1280, height: 800 });
     const main = guest.locator('main').first();
-    await main.getByText("DROdio has been asked to let you in but isn't online in this project now. They'll see it when they open it in Yoke.").waitFor();
+    await main.getByText("Marlow has been asked to let you in but isn't online in this project now. They'll see it when they open it in Yoke.").waitFor();
     await shot(guest, 'guest-away');
     await guest.evaluate(() => { window.__notReloaded = true; window.__hostHere(true); });
-    await main.getByText('DROdio has been asked to let you in and is online now.').waitFor({ timeout: SOON });
+    await main.getByText('Marlow has been asked to let you in and is online now.').waitFor({ timeout: SOON });
     await shot(guest, 'guest-here');
     await guest.evaluate(() => window.__letIn());
     await main.getByText('Waiting to be let in').waitFor({ state: 'detached', timeout: SOON });
