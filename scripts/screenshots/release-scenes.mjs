@@ -2308,7 +2308,7 @@ export const SCENES = {
     },
   },
   'mention-tint': {
-    alt: 'Two chat messages that mention you, tinted light blue across their width, and one between them that isn’t',
+    alt: 'Two chat messages that mention you, tinted blue across their width, and one between them that isn’t',
     query: 'silent&signedin=1&update=none&people=1',
     steps: [
       { text: 'This message mentions you, so it’s tinted.', at: '[data-msg="tint-named"] .bubble' },
