@@ -62,11 +62,15 @@ jobs:
       - if: steps.token.outputs.ready == 'true'
         working-directory: relay
         run: npm ci
+      - if: steps.token.outputs.ready == 'true'
+        uses: ./.github/actions/rust
+        with:
+          targets: wasm32-unknown-unknown
       # The redactor is built to WebAssembly here, without the token, since cargo runs the build
       # scripts of the crates it compiles.
       - if: steps.token.outputs.ready == 'true'
         working-directory: relay
-        run: rustup target add wasm32-unknown-unknown && npm run build:redact
+        run: npm run build:redact
       # --ignore-scripts skips predeploy:staging, the same build, so it doesn't run with the token.
       - if: steps.token.outputs.ready == 'true'
         working-directory: relay

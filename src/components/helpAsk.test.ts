@@ -8,7 +8,7 @@ vi.mock("./composer", () => ({ parkComposer: async () => {}, unparkComposer: asy
 const sent = vi.fn(async (..._args: unknown[]) => true);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), sendMessage: (...a: unknown[]) => sent(...a) }));
 vi.mock("../voice/composer", () => ({
-  createVoiceComposer: () => ({ el: document.createElement("div"), focus: () => {}, destroy: () => {}, controller: { noteRoomConversation: () => {}, release: async () => {} } }),
+  createVoiceComposer: () => ({ el: document.createElement("div"), focus: () => {}, destroy: () => {}, controller: { noteRoomConversation: () => {}, release: async () => "" } }),
 }));
 const toasted = vi.fn();
 vi.mock("./toast", () => ({ toast: (...a: unknown[]) => toasted(...a) }));
