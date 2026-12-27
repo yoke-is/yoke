@@ -9,7 +9,7 @@ import { attachedCanvases } from "./canvasLogic";
 import { CanvasRoom, mayOpenSoon, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 import { picture, sha256, type Call, type LivePanel } from "./panel";
 import { Presence, type Seen } from "./presence";
-import { plainWords } from "../logic";
+import { plainWords, refusedWhilePreparing } from "../logic";
 import { canvasBrief, hasDrawing } from "./brief";
 
 /** A guest's Send to agents, for the host's window to snapshot. */
@@ -178,7 +178,9 @@ export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
       // Its project stopped being shared meanwhile, and the Send went with it.
       if (hosts.get(id) !== room) return;
       e = await snapshot(room, call, ask, a).then(() => null, (x: unknown) => x);
-    } while (e && mayOpenSoon(e) && Date.now() < until);
+      // Once an edit was lost there is no point in waiting, but until its agents are checked the
+      // project refuses the answer too.
+    } while (e && mayOpenSoon(e) && (refusedWhilePreparing(e) || !room.lost.has(`${a.bead}/${a.canvas}`)) && Date.now() < until);
     if (e) throw e;
   } catch (e) {
     // Everything was stopped first: it stays in Rust, which offers it again at Resume.
@@ -193,9 +195,7 @@ export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
 
 async function snapshot(room: CanvasRoom, call: Call, ask: { id: string; member: string; ask: string }, a: CanvasAsk) {
   const doc = `${a.bead}/${a.canvas}`;
-  const canvas = await room.open(doc).catch((e) => {
-    throw room.lost.has(doc) ? new Error(why(e)) : e;
-  });
+  const canvas = await room.open(doc);
   // Guests who asked for it while it couldn't be opened may have drawn more: that comes first.
   while (room.unsynced.has(doc) && !room.lost.has(doc)) await new Promise((done) => setTimeout(done, 500));
   if (room.lost.has(doc)) throw new Error("some of what was drawn while it couldn't read the canvas may be missing. Check the canvas, then send it again");

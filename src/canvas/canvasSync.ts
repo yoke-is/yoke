@@ -386,7 +386,10 @@ export class CanvasRoom {
           this.sync(doc, canvas);
           setTimeout(() => {
             this.lost.delete(doc);
-            this.unsynced.delete(doc);
+            // Someone never answered: what they drew may be missing.
+            if (!this.unsynced.delete(doc)) return;
+            this.lost.add(doc);
+            setTimeout(() => this.lost.delete(doc), SYNCING_MS);
           }, SYNCING_MS);
         }
         return canvas;
@@ -456,11 +459,12 @@ export class CanvasRoom {
     }
   }
 
-  /** Host: canvases that couldn't be opened for a guest's edit, which was dropped, or for a guest who
-   *  asked for the canvas and may have drawn while the host was away. Once one opens, guests are asked
-   *  for what the host lacks, and it leaves these after SYNCING_MS. */
+  /** Host: canvases a guest's edit was lost from, as they couldn't be opened for it. Once one opens,
+   *  guests are asked for what the host lacks, and it leaves these after SYNCING_MS. */
   readonly lost = new Set<string>();
-  readonly unsynced = new Set<string>();
+  /** Host: who asked for a canvas that couldn't be opened, and may have drawn while the host was away,
+   *  until they send what the host lacks. */
+  readonly unsynced = new Map<string, Set<string>>();
 
   /** Parts from the relay, in the order they came. One that can't be read is
    *  dropped on its own: the next sync brings its canvas back in step. */
@@ -475,7 +479,9 @@ export class CanvasRoom {
         }
         const canvas = await this.open(m.doc).catch(() => null);
         if (!canvas) {
-          if (this.role === "host") (m.op === "sync1" ? this.unsynced : this.lost).add(m.doc);
+          if (!("from" in p) || p.role === "viewer") continue;
+          if (m.op === "sync1") this.unsynced.set(m.doc, (this.unsynced.get(m.doc) ?? new Set()).add(p.from));
+          else this.lost.add(m.doc);
           continue;
         }
         if (m.op === "sync1") {
@@ -484,6 +490,8 @@ export class CanvasRoom {
           if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
         } else if (this.role === "host" && "from" in p && p.role !== "owner") canvas.applyKeeping(m.data, REMOTE);
         else Y.applyUpdate(canvas.doc, m.data, REMOTE);
+        const waiting = this.unsynced.get(m.doc);
+        if (m.op === "sync2" && "from" in p && waiting?.delete(p.from) && !waiting.size) this.unsynced.delete(m.doc);
       } catch (e) {
         const from = "from" in p ? p.from : "the owner";
         if (!warned.has(`${p.doc}/${from}`)) console.warn(`yoke: a canvas part for ${p.doc} from ${from} couldn't be read and was dropped`, e);

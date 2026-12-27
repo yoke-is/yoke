@@ -428,6 +428,9 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
     const [asked, ...edits] = await drew("y");
     mac.parts = [asked];
     const took = live.hostTake("far", call);
+    // A Viewer's request says nothing of edits.
+    mac.parts = [{ ...(asked as object), from: "m2", role: "viewer" }];
+    await live.hostTake("far", call);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     mac.away = null;
     for (let i = 0; i < 100 && !posted.includes("sync1"); i++) {
@@ -436,11 +439,43 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
     }
     expect([posted.includes("sync1"), answers]).toEqual([true, []]);
     // The guest's answer to the host asking for what it lacks.
-    mac.parts = edits;
+    mac.parts = edits.map((p) => ({ ...(p as object), op: "sync2" }));
     await live.hostTake("far", call);
     await back(took);
     expect(answers).toEqual(["room_canvas_send_for a1"]);
     expect(shapes(scenes[0])).toEqual(["x", "y"]);
+  });
+
+  it("is refused once when a guest who asked for the canvas meanwhile never answers", async () => {
+    const { live, mac, call, answers, back } = await away("unreachable");
+    mac.parts = (await drew("y")).slice(0, 1);
+    const took = live.hostTake("far", call);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await back(took);
+    expect(answers).toEqual(["room_canvas_refuse a1"]);
+    // Not for good: the one sent a moment later goes.
+    await vi.advanceTimersByTimeAsync(11_000);
+    mac.asks = [{ ...ask, id: "a2" }];
+    await back(live.hostTake("far", call));
+    expect(answers.slice(1)).toEqual(["room_canvas_send_for a2"]);
+  });
+
+  it("is refused once the project's agents are checked when an edit was lost meanwhile", async () => {
+    const { live, mac, call, answers, back } = await away("preparing");
+    mac.parts = (await drew("y")).slice(1);
+    const took = live.hostTake("far", call);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(answers).toEqual([]);
+    await back(took);
+    expect(answers).toEqual(["room_canvas_refuse a1"]);
+  });
+
+  it("is left for Resume when everything was stopped as an edit was lost", async () => {
+    const { live, mac, call, answers } = await away("unreachable");
+    mac.parts = (await drew("y")).slice(1);
+    mac.stopped = true;
+    await live.hostTake("far", call);
+    expect(answers).toEqual([]);
   });
 
   for (const kind of ["unreachable", "failed"]) it(`is refused at once when an edit before it was lost (${kind})`, async () => {
