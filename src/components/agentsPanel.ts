@@ -83,7 +83,7 @@ function swarmAgents(p: Project): HTMLElement {
   // Another Mac's agents, and the jobs below, are the project's, never a channel's.
   const macs = only ? [] : otherMacs(p);
   /** Whether the note only says to wait: the agents are being read, or are starting again. */
-  const passing = !(problem && !problem.connected) && (st === undefined || st === "loading" || restartOf(st)?.state === "starting");
+  const passing = st === undefined || st === "loading" || restartOf(st)?.state === "starting";
   /** The project's own agents by person and Mac, or `note` in their place while they can't be listed. */
   const everyone = (ordered: AgentState[], note: Node | null = null) => {
     const ul = h("ul", { class: "agents" });
