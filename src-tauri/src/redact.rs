@@ -16,7 +16,6 @@
 
 use crate::secrets;
 use regex::{Captures, Regex, RegexBuilder};
-use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::net::Ipv6Addr;
 use std::ops::Range;
@@ -96,36 +95,6 @@ pub struct People {
 }
 
 impl People {
-    /// The same people, and each name that holds unseen characters also without them, as some join
-    /// two parts of one word, and, whole, with a space for them, as some stand between two words.
-    /// Not one that is then the host's or an agent's.
-    fn seen(&self) -> Cow<'_, People> {
-        let unseen = |n: &&String| n.contains(is_invisible);
-        if !self.names.iter().chain(&self.whole).any(|n| unseen(&n)) {
-            return Cow::Borrowed(self);
-        }
-        let bare = |n: &String| n.replace(is_invisible, "");
-        // A name's own joiners, as Persian has, are part of the word.
-        let spaced = |n: &String| {
-            n.replace(['\u{200C}', '\u{200D}'], "")
-                .replace(is_invisible, " ")
-        };
-        let shown: Vec<String> = (self.host.iter().chain(&self.agents))
-            .flat_map(|n| [bare(n), spaced(n)])
-            .collect();
-        let more = |names: &[String], written: &dyn Fn(&String) -> String| -> Vec<String> {
-            (names.iter().filter(unseen).map(written))
-                .filter(|n| !shown.iter().any(|s| same_name(s, n)))
-                .collect()
-        };
-        let mut people = self.clone();
-        people.names.extend(more(&self.names, &bare));
-        people.whole.extend(more(&self.whole, &bare));
-        // No first name is taken from one: `A lex` would hide every `a`.
-        people.whole.extend(more(&self.names, &spaced));
-        Cow::Owned(people)
-    }
-
     /// Whether `name`, or the @mention of it, is one of the agents.
     pub fn is_agent(&self, name: &str) -> bool {
         self.agents.iter().any(|a| same_name(a, name))
@@ -176,7 +145,6 @@ pub fn redact(text: &str, level: Level, people: &People) -> String {
 
 /// Sorted, non-overlapping byte ranges of `text` to hide at `level`.
 pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Kind)> {
-    let people = &*people.seen();
     if level == Level::None {
         return Vec::new();
     }
@@ -1602,72 +1570,6 @@ mod tests {
             assert!(!out.contains("ABCDEF") && !out.contains("GHIJ"), "{out:?}");
             assert!(out.starts_with(&line), "{out:?}");
         }
-    }
-
-    #[test]
-    fn a_known_name_with_an_unseen_character_in_it_is_hidden_however_it_is_written() {
-        let of = |name: &str| People {
-            host: Some("Ho\u{200C}llis".into()),
-            names: vec![name.into(), "Ho\u{200C}llis".into()],
-            agents: vec!["ot\u{200B}ter".into()],
-            whole: vec!["ot\u{200D}ter".into(), "fa\u{200B}ke-hand\u{AD}le".into()],
-        };
-        for name in ["علی\u{200C}رضا", "Da\u{200B}na", "\u{F8FF}Dana\u{1}"] {
-            let bare: String = name.chars().filter(|c| !is_invisible(*c)).collect();
-            for written in [name, &bare] {
-                let out = redact(&format!("ask {written} now"), Level::Full, &of(name));
-                assert!(!out.contains(&bare) && !out.contains(name), "{out:?}");
-                assert!(out.starts_with("ask ") && out.ends_with("now"), "{out:?}");
-            }
-        }
-        // The host's and an agent's stay, and a handle is found too.
-        assert_eq!(
-            redact("Hollis, otter and fake handle", Level::Full, &of("Dana")),
-            "Hollis, otter and \u{E000}n12\u{E001}"
-        );
-    }
-
-    #[test]
-    fn a_known_name_whose_words_an_unseen_character_parts_is_hidden_in_each_spelling() {
-        let parts = [
-            "\u{200B}",
-            "\u{2800}",
-            "\u{AD}",
-            "\u{F8FF}",
-            "\u{1}",
-            "\u{2800}\u{2800}",
-            "\u{200B}\u{2060}",
-        ];
-        for part in parts {
-            let name = format!("Dana{part}Example");
-            let of = |names: &[&str], whole: &[&str]| People {
-                names: names.iter().map(|n| n.to_string()).collect(),
-                whole: whole.iter().map(|n| n.to_string()).collect(),
-                ..People::default()
-            };
-            let written = ["@Dana-Example", "DanaExample", &name];
-            for said in written.into_iter().chain(["Dana Example", "Dana", "@Dana"]) {
-                let out = redact(&format!("ask {said} now"), Level::Full, &of(&[&name], &[]));
-                let shown = out.contains("Dana") || out.contains("Example");
-                assert!(!shown, "{part:?} {said:?}: {out:?}");
-            }
-            for said in written {
-                let out = redact(&format!("ask {said} now"), Level::Full, &of(&[], &[&name]));
-                assert!(!out.contains("Dana"), "{part:?} {said:?}: {out:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_name_broken_after_its_first_letter_hides_no_other_letter() {
-        let people = People {
-            names: vec!["A\u{AD}lex".into()],
-            ..People::default()
-        };
-        assert_eq!(
-            redact("a plan for Alex, and a A\u{AD}lex", Level::Full, &people),
-            "a plan for \u{E000}n4\u{E001}, and a \u{E000}n8\u{E001}"
-        );
     }
 
     #[test]
