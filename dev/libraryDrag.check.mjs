@@ -39,7 +39,7 @@ async function check(name, engine) {
       await page.mouse.up();
     };
     const cursors = await item.evaluate((li) => ['.lib-item-head', '.lib-item-head > svg', 'button.lib-name', '.lib-item-head button.lib-icon'].map((s) => getComputedStyle(li.querySelector(s)).cursor));
-    assert.deepEqual(cursors, ['grab', 'grab', 'pointer', 'pointer'], `${name}: a grab hand where the item drags, a pointer on its buttons`);
+    assert.deepEqual(cursors, ['grab', 'grab', 'pointer', 'default'], `${name}: a grab hand where the item drags, its buttons' cursors as they were`);
 
     // Esc ends each box before its release, so nothing is captured.
     const draws = async (from, what) => drag(from, [from[0] + 60, from[1] + 60], async () => {
