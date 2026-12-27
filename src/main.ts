@@ -209,7 +209,7 @@ function renderWindow(came?: ReadonlySet<string>) {
     return;
   }
   if (inSetup()) {
-    root.replaceChildren(...top, h("main", { class: "form-view welcome" }, setupView()));
+    keepingFocus(() => mount(root, [...top, h("main", { class: "form-view welcome" }, setupView())]));
     return;
   }
   // Building a view can move the focused element (the composer is one element, re-parented

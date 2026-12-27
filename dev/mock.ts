@@ -3749,12 +3749,6 @@ mockIPC(async (cmd, args) => {
         const detail = id === "sign_in" ? (done ? "signed in" : "sign in to Claude, then come back") : done ? `/Users/me/.local/bin/${id}` : "not installed";
         return { id, done, detail };
       });
-    case "setup_open": {
-      const name = folderName(a.folder);
-      const p: Project = { id: `01MOCK${Date.now()}`, name, folder: a.folder, kitchen: { host: "local", name } };
-      save([...load(), p]);
-      return p;
-    }
     // The core's lists (agent_models.rs) and the project's last choice for the runtime.
     case "codex_accounts":
       return { supported: params.get("codex") === "new", sign_in_again: ["01jdeep"] };

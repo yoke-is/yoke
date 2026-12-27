@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), state: { setup: true as boolean } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), addProject: vi.fn(), state: { setup: true as boolean } }));
 vi.mock("./app", () => app);
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+const dialog = vi.hoisted(() => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => dialog);
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
@@ -48,11 +49,11 @@ describe("host setup", () => {
     expect(setupView().textContent).toContain("Checking this Mac…");
     answer(steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }));
     await started;
-    // Every tool there: still shown, to open a first folder.
-    expect(setupView().textContent).toContain("Choose a folder and open its lead agent");
+    // Every tool there: still shown, to make a first project.
+    expect(setupView().textContent).toContain("Create project");
   });
 
-  it("comes back at launch only while unfinished, until a folder is opened or it is skipped", async () => {
+  it("comes back at launch only while unfinished, until a project is added or it is skipped", async () => {
     app.call.mockResolvedValue(steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }));
     stored.clear();
     app.state.setup = false;
@@ -74,5 +75,74 @@ describe("host setup", () => {
     app.call.mockResolvedValue(steps({}));
     [...setupView().querySelectorAll("button")].find((b) => b.textContent === "Check again")!.click();
     await vi.waitFor(() => expect(setupView().textContent).not.toContain("Couldn't check"));
+  });
+});
+
+describe("the first project", () => {
+  const draw = () => document.body.replaceChildren(setupView());
+  const field = () => document.querySelector<HTMLInputElement>("[name=project-name]")!;
+  const press = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === label)!.click();
+  const local = { host: "local", kitchen: "", storage: expect.objectContaining({ tasks: "beads" }) };
+
+  beforeEach(async () => {
+    stored.clear();
+    for (const f of [app.addProject, dialog.open]) f.mockReset();
+    app.addProject.mockResolvedValue(null);
+    app.render.mockImplementation(draw);
+    app.call.mockResolvedValue(steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }));
+    document.body.replaceChildren();
+    await startSetup();
+    [...document.querySelectorAll("button")].find((b) => b.textContent === "Skip")!.click();
+    await startSetup();
+  });
+
+  it("is made in a new folder from its name alone, with no folder window, and setup is over", async () => {
+    field().value = " Garden plan ";
+    press("Create project");
+    press("Creating…"); // A second press adds nothing.
+    await vi.waitFor(() => expect(app.state.setup).toBe(false));
+    expect(app.addProject.mock.calls.map((c) => c[0])).toEqual([{ ...local, name: "Garden plan", folder: "" }]);
+    expect(dialog.open).not.toHaveBeenCalled();
+    expect(stored.get("yoke.setupPending")).toBeUndefined();
+  });
+
+  it("asks for a name, filling none in, and adds nothing without one", () => {
+    expect(field().value).toBe("");
+    press("Create project");
+    expect(document.querySelector(".error")!.textContent).toBe("Give the project a name.");
+    expect(app.addProject).not.toHaveBeenCalled();
+  });
+
+  it("can use a folder the person has, called what they typed or else by the folder's name", async () => {
+    expect(document.querySelector(".first-project-existing")!.textContent).toContain("agents can read, change and run anything in it");
+    app.addProject.mockResolvedValue({ kind: "failed", message: "no" });
+    dialog.open.mockResolvedValue("/Users/me/work/shop-app");
+    press("Use a folder I already have…");
+    await vi.waitFor(() => expect(app.addProject).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(field().readOnly).toBe(false));
+    field().value = "Shop";
+    press("Use a folder I already have…");
+    await vi.waitFor(() => expect(app.addProject).toHaveBeenCalledTimes(2));
+    expect(app.addProject.mock.calls.map((c) => [c[0].name, c[0].folder])).toEqual([["shop-app", "/Users/me/work/shop-app"], ["Shop", "/Users/me/work/shop-app"]]);
+  });
+
+  it("adds nothing when the folder window is closed, or setup was skipped behind it", async () => {
+    dialog.open.mockResolvedValueOnce(null);
+    press("Use a folder I already have…");
+    let pick!: (v: string) => void;
+    dialog.open.mockReturnValueOnce(new Promise((r) => (pick = r)));
+    press("Use a folder I already have…");
+    document.body.replaceChildren();
+    pick("/Users/me/work/shop-app");
+    await new Promise((r) => setTimeout(r));
+    expect(app.addProject).not.toHaveBeenCalled();
+  });
+
+  it("stays, with the name typed, when it couldn't be made, and says why", async () => {
+    app.addProject.mockResolvedValue({ kind: "failed", message: "Couldn't make a folder for it in ~/Projects. Use an existing folder instead." });
+    field().value = "Garden";
+    press("Create project");
+    await vi.waitFor(() => expect(document.querySelector(".error")?.textContent).toContain("Couldn't make a folder for it in ~/Projects."));
+    expect([app.state.setup, stored.get("yoke.setupPending"), field().value]).toEqual([true, "1", "Garden"]);
   });
 });

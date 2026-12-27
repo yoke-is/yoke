@@ -1,9 +1,9 @@
 import { projectStorage } from "./components/projectStorage";
 /** Host setup: the first-launch checklist that gets a fresh Mac ready to host. */
-import { open } from "@tauri-apps/plugin-dialog";
-import { call, loadProjects, render, select, state } from "./app";
+import { addProject, call, render, state } from "./app";
+import { firstProject } from "./components/firstProject";
 import { button, h } from "./dom";
-import type { Project, UiError } from "./logic";
+import { LOCAL, plainSentence, validateNewProject, type UiError } from "./logic";
 
 export type Step = { id: string; done: boolean; detail: string };
 
@@ -23,13 +23,15 @@ let error: string | null = null;
 let checkError: string | null = null;
 let signingIn = false;
 let storage: ReturnType<typeof projectStorage> | undefined;
+/** Kept across redraws, so what is typed in it stays. */
+let first: ReturnType<typeof firstProject> | undefined;
 
 /** Set while a host that chose to host hasn't finished or skipped setup: a later launch resumes it. */
 export const SETUP_PENDING = "yoke.setupPending";
 const PENDING = SETUP_PENDING;
 
-/** After choosing to host: the checklist, with a folder to open even when every tool is there.
- *  Pending until a folder is opened or setup is skipped, so a later launch resumes it. */
+/** After choosing to host: the checklist, with a first project to make even when every tool is there.
+ *  Pending until a project is added or setup is skipped, so a later launch resumes it. */
 export async function startSetup() {
   localStorage.setItem(PENDING, "1");
   steps = [];
@@ -58,7 +60,7 @@ export async function refreshSetup(): Promise<boolean> {
 }
 
 function leave() {
-  storage = undefined;
+  storage = first = undefined;
   localStorage.removeItem(PENDING);
   state.setup = false;
 }
@@ -97,31 +99,20 @@ export async function installAll() {
 }
 let all = false;
 
-async function openSous() {
-  if (working || all) return;
-  const issue = storage?.error();
-  if (issue) {
-    error = issue;
-    render();
-    return;
-  }
-  const request = storage?.value();
-  const folder = await open({ directory: true, multiple: false });
-  if (typeof folder !== "string" || !state.setup || working || all) return;
+/** Add the first project the way Add project does: in `folder`, or in a new one when it is empty. */
+async function addFirst(name: string, folder: string) {
+  if (working || all || !first) return;
+  const form = { name, folder, host: LOCAL, kitchen: "", storage: storage?.value() };
+  error = validateNewProject(form)[0] ?? storage?.error() ?? null;
+  if (error) return render();
   working = "open";
-  error = null;
   render();
-  try {
-    const p = await call<Project>("setup_open", { folder, storage: request });
-    leave();
-    await loadProjects();
-    select(p.id);
-  } catch (e) {
-    error = `Opening the swarm: ${(e as UiError).message}`;
-  } finally {
-    working = null;
-    render();
-  }
+  const { element } = first;
+  const err = await addProject(form, () => element.isConnected);
+  working = null;
+  if (!err) return leave(); // The project's own load draws it.
+  error = plainSentence(call, err, { from: "this Mac", failed: "Yoke couldn't set it up." });
+  render();
 }
 
 function disable(b: HTMLButtonElement, off: boolean) {
@@ -132,7 +123,10 @@ function disable(b: HTMLButtonElement, off: boolean) {
 export function setupView(): HTMLElement {
   const ready = steps.length > 0 && steps.every((s) => s.done);
   const busy = working !== null || all;
-  if (ready) (storage ??= projectStorage()).element.disabled = busy;
+  if (ready) {
+    (storage ??= projectStorage()).element.disabled = busy;
+    (first ??= firstProject((name, folder) => void addFirst(name, folder))).busy(busy, working === "open");
+  }
   const row = (s: Step) => {
     const [name, act] = LABELS[s.id] ?? [s.id, "Do it"];
     return h(
@@ -154,14 +148,13 @@ export function setupView(): HTMLElement {
       ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", button("Check again", () => void refreshSetup(), "link"))
       : null,
     checkError ? h("p", { class: "error" }, `Couldn't check the steps: ${checkError} `, button("Check again", () => void refreshSetup(), "link")) : null,
-    ready ? storage?.element : null,
+    ready ? first?.element : null,
     error ? h("p", { class: "error" }, error) : null,
-    ready ? h("p", { class: "note" }, "Opening a folder tells Claude to trust it: its agents can read, edit and run what's in it, including its own Claude settings. Open only a folder you trust.") : null,
+    ready ? storage?.element : null,
     h(
       "div",
       { class: "actions" },
       ready ? null : disable(button(all ? "Installing…" : "Install what's missing", () => void installAll(), "btn"), busy || steps.length === 0),
-      ready ? disable(button(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous(), "btn"), busy) : null,
       button("Skip", () => (leave(), render()), "link"),
     ),
   );
