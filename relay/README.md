@@ -465,6 +465,17 @@ tries go on, after the project itself is deleted too. A call also ends a minute 
 the call server who is there each minute, as an app that quits says nothing. If it has lost the call's room, or doesn't
 answer five times in a row, the call is replaced in the same way.
 
+How long each of these can take:
+
+- Someone out of the team, or gone from Clerk, is noticed after about 5 to 6 minutes, as Clerk's answer is kept for 5 and
+  the relay looks each minute. While Clerk is down they aren't noticed at all.
+- A pass says it is good for 2 minutes and lets someone in for about 3: LiveKit allows 60 seconds more.
+- Until then it isn't used up. Whoever holds it can come in with it again, for as long as its generation lasts.
+- A sign-in has to be good when the pass is made. One that ends during the call doesn't end the call.
+- A room the call server won't delete stays open to old passes until it does: up to 5 minutes after it recovers.
+- While any of the three settings is blank nothing can be deleted. The relay looks every 5 minutes whether they are back,
+  for as long as a call or an old room is left.
+
 The call server learns a random name for each person in each generation, never an account's id or name.
 `LIVEKIT_BIN=… npm run test:calls` runs a removal and a demotion against a real one, as CI does.
 
