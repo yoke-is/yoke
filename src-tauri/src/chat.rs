@@ -3131,6 +3131,14 @@ fn with_deletes(events: &[Event]) -> Option<Vec<serde_json::Value>> {
         .and_then(|v| serde_json::from_value(v).ok())
 }
 
+/// `context` without the words it quotes, when it quotes a message `events` say was deleted.
+fn without_deleted(events: &[Event], context: &str) -> Option<String> {
+    if !context.starts_with(deleted::QUOTE_START) {
+        return None;
+    }
+    deleted::quote_blanked(context, &deleted::gone(&with_deletes(events)?))
+}
+
 /// [`deleted::blank`], on events already read.
 pub(crate) fn blank_words(events: &mut [Event]) {
     let Some(mut values) = with_deletes(events) else {

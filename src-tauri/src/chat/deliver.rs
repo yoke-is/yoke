@@ -331,9 +331,7 @@ impl Threads {
         } = e
         {
             if c.starts_with(deleted::QUOTE_START) {
-                let blank = with_deletes(&self.load(thread)?)
-                    .and_then(|events| deleted::quote_blanked(c, &deleted::gone(&events)));
-                if let Some(blank) = blank {
+                if let Some(blank) = without_deleted(&self.load(thread)?, c) {
                     *c = blank;
                 }
             }
