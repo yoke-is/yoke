@@ -171,6 +171,8 @@ pub mod task_changes;
 mod task_informed;
 pub mod team;
 pub mod terminal;
+#[cfg(test)]
+mod test_git;
 mod tracker_upkeep;
 mod transcripts;
 pub mod unblock_replacement;
@@ -1416,7 +1418,7 @@ async fn on_support<T: Send + 'static>(
             message: e.to_string(),
         })?
         .map_err(|message| UiError {
-            kind: "support".into(),
+            kind: support_api::error_kind(&message).into(),
             message,
         })
 }
@@ -3776,15 +3778,19 @@ async fn channel_agents(
 }
 
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
+/// The channels after it, with the one `removed` as it was.
 #[tauri::command]
 async fn channel_remove(
     app: tauri::AppHandle,
     b: State<'_, Bridge>,
     id: String,
     channel: String,
-) -> R<channels::View> {
+) -> R<serde_json::Value> {
     change_channel(app, &b, id, move |dir, id, server, by| {
-        project_channels::remove(dir, id, server, &channel, by)
+        let (view, removed) = project_channels::remove(dir, id, server, &channel, by)?;
+        let mut answer = serde_json::json!(view);
+        answer["removed"] = serde_json::json!(removed);
+        Ok(answer)
     })
     .await
 }

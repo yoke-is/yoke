@@ -184,6 +184,8 @@
 //   realthread          the local thread is read from dev/thread.local.jsonl
 //   bigthread=N         the local thread is N made-up events (asks, progress notes and long
 //                       answers, about 3.5 KB each on average), held in memory
+//   oldmention          with bigthread: a message from 5 days back that @-mentions the viewer, not
+//                       opened yet, with well over a thousand messages after it
 //   relay=up            the relay answers, so Share and Invite people show
 //   release=VERSION     What's new shows the bundled release notes for VERSION
 //   revoked[=deleted]   the relay said the host removed the guest (mode=guest or joined), or the
@@ -1150,15 +1152,16 @@ if (params.has("realthread")) {
 // `?bigthread=N`: a thread as long as a busy project's after months, but all questions and answers,
 // the heaviest kind for the chat (a real one is mostly agents' tickets and reports): each turn is
 // an ask, two progress notes and a final answer of several paragraphs, all answered, and an hour
-// apart from the next turn back from now.
+// (with `oldmention`, 5 minutes) apart from the next turn back from now.
 if (params.has("bigthread")) {
   const n = Math.max(4, Number(params.get("bigthread")) || 30_000);
   const turns = Math.floor(n / 4);
   const paragraph = (i: number, k: number) => `Paragraph ${k} of answer ${i}. ${"The change is in, the tests pass, and the next step is written down on the task. ".repeat(8)}`;
   const events: ChatEvent[] = [];
   for (let i = 0; i < turns; i++) {
-    const at = Date.now() - (turns - i) * 3_600_000;
+    const at = Date.now() - (turns - i) * (params.has("oldmention") ? 300_000 : 3_600_000);
     const id = `big${i}`;
+    if (params.has("oldmention") && turns - i === Math.min(turns, 1_440)) events.push({ type: "sent", id: "oldmention", at: at - 1_000, to: seed[0].id, label: "Concierge", text: "@Ana @Me could you look at the harbour lights?", author: { id: "user_omar", name: "Omar Diaz", role: "guest" } });
     events.push(
       { type: "sent", id, at, to: seed[0].id, label: "Concierge", text: `Question ${i}: ${"what changed, and what is left? ".repeat(3)}` },
       { type: "reply", id, at: at + 1_000, file: `${id}.p1.md`, seq: 1, is_final: false, text: `Looking into question ${i}.` },
@@ -2394,7 +2397,7 @@ mockIPC(async (cmd, args) => {
       if (!c) throw { kind: "invalid", message: "That channel is already gone." };
       if (Object.values(saved.placed).includes(id)) throw { kind: "invalid", message: `Messages were sent in ${c.name}, so it stays.` };
       saved.channels = saved.channels.filter((x) => x !== c);
-      return channelsView(a.id);
+      return { ...channelsView(a.id), removed: c };
     }
     // As chat.rs's interrupt_cook: Escape only on a busy agent with no question up.
     case "chat_interrupt": {
@@ -2862,7 +2865,7 @@ mockIPC(async (cmd, args) => {
     }
     case "support_ticket_read":
       if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
-      if (params.get("support") === "replaced") throw { kind: "support", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
+      if (params.get("support") === "replaced") throw { kind: "support-link", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       if (mockTicket.messages.at(-1)?.role === "user") {
         mockTicket.messages.push({ role: "admin", body: "Thanks, we're looking into it. Which version of Yoke are you on?", created_at: new Date().toISOString() });
         mockTicket.status = "awaiting_user";
@@ -2870,7 +2873,7 @@ mockIPC(async (cmd, args) => {
       return mockTicket;
     case "support_ticket_send":
       if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
-      if (params.get("support") === "replaced") throw { kind: "support", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
+      if (params.get("support") === "replaced") throw { kind: "support-link", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       mockTicket.messages.push({ role: "user", body: String(a.message).trim(), created_at: new Date().toISOString() });
       mockTicket.status = "awaiting_support";
       return mockTicket;
