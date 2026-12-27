@@ -44,6 +44,8 @@ interface Shown {
   /** What it was last filled with, and where the name was then. */
   says: string;
   at: Box;
+  /** It covers the message's own actions, with nowhere else free. */
+  overTools: boolean;
 }
 
 let shown: Shown | null = null;
@@ -157,12 +159,15 @@ function place(s: Shown) {
   const tools = [...s.pill.closest(".msg")?.querySelectorAll(TOOLS) ?? []].map(boxOf);
   const clear = keepClear(tools);
   const now = boxOf(s.el);
-  if (inUse(s) && !clear.some((k) => overlaps(now, k))) return;
+  const writing = keepClear([]);
+  if (inUse(s) && !(s.overTools ? writing : clear).some((k) => overlaps(now, k))) return;
   const spotBy = (by: Box, off = clear) => placeCard(by, { width: now.right - now.left, height: now.bottom - now.top }, { width: window.innerWidth, height: window.innerHeight }, off);
   // In a narrow chat the actions sit just above the name: with the message box close below, the card goes above them.
   const above = tools.find((t) => t.top < at.top && at.top - t.bottom < at.bottom - at.top);
-  const spot = spotBy(at) ?? (above ? spotBy({ ...at, top: above.top }) : null) ?? spotBy(at, keepClear([]));
+  const free = spotBy(at) ?? (above ? spotBy({ ...at, top: above.top }) : null);
+  const spot = free ?? spotBy(at, writing);
   if (!spot) return close();
+  s.overTools = !free;
   s.at = at;
   s.el.style.left = `${spot.left}px`;
   s.el.style.top = `${spot.top}px`;
@@ -172,7 +177,7 @@ function open(pill: HTMLElement, beside: HTMLElement, keys: boolean) {
   close();
   if (!pill.isConnected || !personOf(pill)) return;
   const el = h("div", { class: "person-card", role: "group" });
-  const s: Shown = { pill, beside, place: placeOf(pill), keys, el, says: "", at: boxOf(beside) };
+  const s: Shown = { pill, beside, place: placeOf(pill), keys, el, says: "", at: boxOf(beside), overTools: false };
   shown = s;
   fill(s);
   document.body.append(el);

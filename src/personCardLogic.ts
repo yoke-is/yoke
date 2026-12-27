@@ -1,5 +1,5 @@
-// Where a person's card goes: beside their name, clear of the screen's edges, of the name itself,
-// of the message's actions and of anything being written in.
+// Where a person's card goes: beside their name, clear of the screen's edges, of the name itself
+// and of what its caller keeps clear.
 
 export interface Box { left: number; top: number; right: number; bottom: number }
 

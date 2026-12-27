@@ -366,6 +366,18 @@ describe("a person's card", () => {
     expect(card()!.style.top).toBe("211px");
   });
 
+  it("moves off the message's own actions when they come under it, though the pointer is on it", () => {
+    const { el, pill } = line(sam);
+    const tools = toolsOn(el, 600, 377, 160, 22).parentElement!;
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("234px");
+    over(card()!);
+    at(tools, 400, 377, 160, 22);
+    redrawPersonCard();
+    expect(card()!.style.top).toBe("426px");
+  });
+
   it("opens over the message's own actions when nowhere else is free, and never over the message box", () => {
     const { el, pill, words } = line(sam);
     // A mention under the name, two lines below the actions.
@@ -379,6 +391,14 @@ describe("a person's card", () => {
     over(pill);
     rest();
     expect(card()!.style.top).toBe("262px");
+    // With the pointer on it, it stays where it is as the message moves, until the message box reaches it.
+    over(card()!);
+    at(pill, 300, 418, 80, 20);
+    redrawPersonCard();
+    expect(card()!.style.top).toBe("262px");
+    at(box, 200, 415, 800, 285);
+    redrawPersonCard();
+    expect(card()?.style.top).not.toBe("262px");
     leave();
     // At the top of the screen there is only the message box to cover.
     at(pill, 300, 100, 80, 20);

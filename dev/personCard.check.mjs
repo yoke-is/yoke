@@ -220,9 +220,9 @@ async function check(kind, name) {
 async function mention(browser, name) {
   const page = await browser.newPage({ viewport: { width: 760, height: 820 }, colorScheme: 'light' });
   const at = Date.now() - 3_600_000;
-  const texts = [...Array.from({ length: 9 }, (_, i) => `Older ${i}.`), '@Sam Lee can you take a look at this today?'];
+  const texts = [...Array.from({ length: 9 }, (_, i) => `Older ${i}.`), '@Sam can you take a look at this today?'];
   await page.addInitScript(([key, events]) => localStorage.setItem(key, JSON.stringify(events)), [`yoke-mock-thread-${ID}`,
-    texts.map((text, i) => ({ type: 'sent', id: `m${i}`, at: at + i * 60_000, to: ID, label: 'Concierge', text, author: { role: 'guest', id: 'm1', name: 'Sam Lee' } }))]);
+    texts.map((text, i) => ({ type: 'sent', id: `m${i}`, at: at + i * 60_000, to: ID, label: 'Concierge', text, author: { role: 'guest', id: 'm1', name: 'Sam Ortiz' } }))]);
   await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none&relay=up&people&photos`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await inApp(page, '/src/app.ts', (app, id) => { app.select(id); void app.setView('chat'); }, ID);
