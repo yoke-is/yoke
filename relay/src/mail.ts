@@ -3,7 +3,7 @@ import { LINK_TABLE, type Side, linkExpiry, linkPut, linkRead } from "./link";
 import { type Put, type Read, TRANSFER_TABLES, transferExpiry, transferPut, transferRead, type Write } from "./linkTransfer";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { AUTH_TIMEOUT_MS, cleanName } from "./room";
-import { jsonWithin } from "./body";
+import { jsonWithin, pastSignIn } from "./body";
 import { type FairUseLimit, type FairUseLimits } from "./fairUse";
 import { VIDEO_OPS, VIDEO_QUOTA, VIDEOS_MAX, type VideoOp } from "./videoLinks";
 
@@ -491,6 +491,7 @@ export class Mailbox extends DurableObject<MailEnv> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (ws.readyState !== WebSocket.OPEN) return;
     const att = ws.deserializeAttachment() as Attachment;
+    if (!att.exp && pastSignIn(message)) return ws.close(1009, "sign in first");
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(typeof message === "string" ? message : "");
