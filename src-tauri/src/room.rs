@@ -6860,11 +6860,9 @@ impl HostRoom {
     }
 
     /// Someone who can still be owed what they missed: in the room and not removed, also while they
-    /// wait for Admit again, as they do after a link that gives them more. Not while they wait after
-    /// a removal.
+    /// wait for Admit again, as they do after a link that gives them more.
     fn owed(&self, id: &str) -> bool {
-        let mut gone = self.room.revoked.iter().chain(&self.room.returned);
-        self.member(id).is_some() && !gone.any(|r| r == id)
+        self.member(id).is_some() && !self.room.revoked.iter().any(|r| r == id)
     }
 
     /// Who of those let in may read the line `spell` was asked about.
@@ -14384,6 +14382,11 @@ pub(crate) mod tests {
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
         assert_eq!(h.room.returned, vec!["m1"]);
         assert!(h.room.missed.is_empty(), "nothing from before the removal");
+
+        // What they miss from then on stays owed when the relay says again that they came back.
+        h.room.missed.insert(1, BTreeSet::from(["m1".to_string()]));
+        h.on_frame(relay_frame(SAM_BACK), &sous, &sam_back());
+        assert_eq!(h.room.missed.keys().collect::<Vec<_>>(), [&1]);
     }
 
     #[test]

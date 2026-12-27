@@ -14673,11 +14673,12 @@ pub(crate) mod tests {
         // host's Admit; and who reads it, whether Sam was removed or left. A channel that still has
         // Sam in it when they come back is theirs again once they are let in.
         type Turns = &'static [&'static [&'static str]];
-        let cases: [(Turns, Turns, Turns, bool, &[&str]); 10] = [
+        let cases: [(Turns, Turns, Turns, bool, &[&str]); 11] = [
             (&[&["m2"]], &[], &[&[]], false, &["m2", "m3"]),
             (&[&["m2"]], &[], &[&[]], true, &["m2", "m3"]),
             (&[&["m1", "m2"]], &[], &[], true, &["m1", "m2", "m3"]),
             (&[&["m1", "m2"]], &[], &[&[]], true, &["m1", "m2", "m3"]),
+            (&[&["m1", "m2"]], &[], &[&[]], false, &["m1", "m2", "m3"]),
             (
                 &[&["m1", "m2"]],
                 &[],
@@ -14738,19 +14739,6 @@ pub(crate) mod tests {
             t.round();
             assert_eq!(t.readers(&id), ["m1", "m2"], "removed {removed}");
         }
-    }
-
-    #[test]
-    fn someone_removed_is_owed_nothing_while_they_wait_for_admit_again() {
-        let mut t = Trio::new(&["m1", "m2"]);
-        let list = t.held_under();
-        t.sam_is_out(true);
-        t.sam_is_back(true);
-        t.make_for(&[&[]]);
-        let id = t.held_goes(list);
-        assert_eq!(t.readers(&id), ["m2"]);
-        t.admit_sam();
-        assert_eq!(t.readers(&id), ["m2"], "nor once they are let in");
     }
 
     #[test]
