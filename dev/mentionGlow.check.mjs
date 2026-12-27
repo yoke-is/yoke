@@ -41,6 +41,12 @@ for (const engine of [chromium, webkit]) for (const theme of ['light', 'dark']) 
     assert.deepEqual(await tinted('.thread-panel'), ['named', 'named#0']);
     const [mine, theirs] = await page.locator('.thread-panel [data-msg="named#0"]').evaluate((m) => [m.querySelector('.mention.you'), m.querySelector('.agent-pill')].map((e) => getComputedStyle(e).backgroundColor));
     assert.notEqual(mine, theirs, "the reader's own name stands out from an agent's");
+    const own = page.locator('.thread-panel [data-msg="named#0"] button.mention.you');
+    const look = () => own.evaluate((e) => getComputedStyle(e).boxShadow);
+    const rested = await look();
+    await own.evaluate((e) => e.setAttribute('aria-pressed', 'true'));
+    assert.notEqual(await look(), rested, 'the open side panel shows on the name');
+    await own.evaluate((e) => e.setAttribute('aria-pressed', 'false'));
     if (out) await page.screenshot({ path: `${out}/glow-thread-${theme}-${engine.name()}.png` });
     console.log(`${engine.name()}, ${theme}: ok`);
   } finally {
