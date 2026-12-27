@@ -3498,6 +3498,13 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
     }
 
     #[test]
+    fn the_preamble_keeps_searches_out_of_the_folders_macos_guards() {
+        let t = render_with("01J", &scope("P"), &host("Pat"), "", "hi", 0).replace("\n  ", " ");
+        assert!(t.contains("keep every search out of ~/Downloads, ~/Desktop and ~/Documents"));
+        assert!(t.contains("first tell them why and that macOS may ask, then wait for their OK"));
+    }
+
+    #[test]
     fn the_preamble_stays_within_its_size_budget() {
         const PLAIN: usize = 32 * 1024;
         const LOADED: usize = 39 * 1024;

@@ -4,6 +4,7 @@ import { addProject, call, setMode } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { isRemote, plainSentence, validateNewProject } from "../logic";
+import { askedFolder } from "../askedFolder";
 
 export function addForm(): HTMLElement {
   const name = h("input", { name: "name", placeholder: "Project name" });
@@ -15,6 +16,14 @@ export function addForm(): HTMLElement {
     { class: "muted" },
     "It gets a new folder in ~/Projects on this Mac, its own swarm and chat thread.",
   );
+  // Said before macOS's own prompt, which comes once agents start in the folder.
+  const macAsks = h("p", { class: "muted add-mac-asks", role: "status" });
+  const showMacAsks = () => {
+    const asked = isRemote(host.value) ? null : askedFolder(folder.value);
+    macAsks.textContent = asked ? `This folder is in ${asked}, so macOS may ask to let Yoke or its agents use your ${asked} folder. They need it to work on this project.` : "";
+  };
+  folder.addEventListener("input", showMacAsks);
+  host.addEventListener("input", showMacAsks);
   const errors = h("ul", { class: "errors" });
   const submit = h("button", { type: "submit", class: "btn primary" }, "Add project");
   const cancel = button("Cancel", () => setMode({ kind: "view" }), "btn");
@@ -34,6 +43,7 @@ export function addForm(): HTMLElement {
       const dir = await open({ directory: true, multiple: false });
       if (typeof dir === "string") {
         folder.value = dir;
+        showMacAsks();
         if (!name.value) name.value = dir.split("/").filter(Boolean).pop() ?? "";
       }
     }),
@@ -53,6 +63,7 @@ export function addForm(): HTMLElement {
     { class: "add-existing", hidden: "" },
     h("label", {}, "Mac", host),
     h("label", {}, "Folder", h("span", { class: "row" }, folder, pick)),
+    macAsks,
   );
   const useExisting = button("Use an existing folder or another Mac…", () => {
     existing.hidden = false;
