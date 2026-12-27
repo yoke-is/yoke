@@ -23,7 +23,7 @@ use yoke_lib::channels::Channel;
 use yoke_lib::front_facts::Snapshot;
 use yoke_lib::instant::record::Target;
 use yoke_lib::instant::said::{
-    hear, turn, Heard, Roster, Said, Who, EFFORT, INSTRUCTIONS, VERSION,
+    can_show, hear, turn, Heard, Roster, Said, Who, EFFORT, INSTRUCTIONS, VERSION,
 };
 use yoke_lib::instant::scope::Writer;
 use yoke_lib::instant::settle::{settle, Addressed, Incoming, Settled};
@@ -97,9 +97,9 @@ fn check(cases: &str, model: &str, out: &str, at_once: usize) -> Result<bool, St
         .ok_or("no Claude adapter")?;
     let results = Mutex::new(Vec::new());
     let next = AtomicUsize::new(0);
+    // one-shot: works through the cases and ends.
     std::thread::scope(|s| {
         for _ in 0..at_once {
-            // one-shot: works through the cases and ends.
             s.spawn(|| loop {
                 let at = next.fetch_add(1, Ordering::Relaxed);
                 let Some(case) = cases.get(at) else { return };
@@ -237,20 +237,23 @@ fn judge(adapter: &dyn Adapter, case: &Case, model: &str, at: usize) -> Judged {
         agents,
     };
     let heard = hear(&ran.said, true);
+    let line = roster.line(&heard);
     let model_said = match &heard {
+        _ if line == Some(Line::Unusable) => "unusable".into(),
         Heard::Said(Said::Answer, _) => "ANSWER".into(),
         Heard::Said(Said::Researcher, _) => "researcher".into(),
         Heard::Said(Said::Lead, _) => "lead".into(),
         Heard::Said(Said::Agent(a), _) => format!("agent:{a}"),
-        Heard::Nothing | Heard::Unusable => "unusable".to_string(),
+        Heard::Nothing | Heard::Unusable => "nothing".to_string(),
     };
     let shown = |name: &str| match name {
         "sous" => "lead".to_string(),
         n if n.starts_with("researcher") => "researcher".into(),
         n => n.into(),
     };
-    let went_to = match roster.line(&heard) {
-        Some(Line::Answer) if !settled => "ANSWER".into(),
+    let shows = matches!(&heard, Heard::Said(_, reply) if can_show(reply));
+    let went_to = match line {
+        Some(Line::Answer) if !settled && shows => "ANSWER".into(),
         _ if settled => shown(&to.name),
         Some(Line::Handoff(t) | Line::Instead(t)) if case.guest.is_none() => shown(&t.name),
         _ => "lead".into(),

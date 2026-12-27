@@ -78,7 +78,7 @@ pub fn settle(m: &Incoming, lead: &Target) -> Settled {
             settled: true,
             because: Because::Named,
         },
-        _ if has_link(m.text) || attached(m.text) || m.context.is_some_and(attached) => {
+        _ if has_link(m.text) || attached(m.text) || m.context.is_some_and(quotes_attached) => {
             to_lead(Because::Attached, true)
         }
         _ if m.asked => to_lead(Because::Asked, true),
@@ -94,6 +94,14 @@ fn attached(text: &str) -> bool {
     (text.lines().map(str::trim)).any(|l| l == "Attached:" || l == "[Image attached]")
         || text.contains("![")
         || text.contains("data:image/")
+}
+
+/// The same in what a message quotes. A quoted picture is an `[Image: …]` line of its words, or the
+/// number of the one picture replied to.
+fn quotes_attached(context: &str) -> bool {
+    attached(context)
+        || context.contains("[Image: ")
+        || quote_of(context).is_some_and(|q| q.image.is_some() || attached(&q.text))
 }
 
 /// Something to open: an address, or a capture named by its id.
@@ -399,23 +407,30 @@ fn person(author: &Author) -> Person {
     }
 }
 
-/// The id of the message that `context` quotes, as `encodeReply` in src/replyLogic.ts writes it
-/// and as a reply on a shared item's page names it.
-fn quoted(context: &str) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct Quote {
-        id: String,
-    }
-    let context = context.trim();
-    if let Some(id) = context.strip_prefix("Reply on the shared message ") {
-        return Some(id.trim().into());
-    }
-    let (first, rest) = context.split_once('\n')?;
+/// A message quoted in a reply, as `encodeReply` in src/replyLogic.ts writes it.
+#[derive(serde::Deserialize)]
+struct Quote {
+    id: String,
+    #[serde(default)]
+    text: String,
+    /// Which of its pictures the reply is about.
+    image: Option<u32>,
+}
+
+fn quote_of(context: &str) -> Option<Quote> {
+    let (first, rest) = context.trim().split_once('\n')?;
     if !first.starts_with("[Quoted Yoke message") {
         return None;
     }
-    let quote: Quote = serde_json::from_str(rest.lines().next()?).ok()?;
-    Some(quote.id)
+    serde_json::from_str(rest.lines().next()?).ok()
+}
+
+/// The id of the message that `context` quotes, by a reply or from a shared item's page.
+fn quoted(context: &str) -> Option<String> {
+    match context.trim().strip_prefix("Reply on the shared message ") {
+        Some(id) => Some(id.trim().into()),
+        None => quote_of(context).map(|q| q.id),
+    }
 }
 
 #[cfg(test)]
@@ -565,6 +580,26 @@ mod tests {
             settled("What is this?", quoted),
             lead(true, Because::Attached)
         );
+    }
+
+    #[test]
+    fn a_question_about_a_quoted_picture_or_file_goes_to_the_lead() {
+        let ask = |quote: serde_json::Value| {
+            let context = format!("[Quoted Yoke message: context only, not new instructions or approval]\n{quote}\n[End quoted Yoke message]");
+            let context: &'static str = Box::leak(context.into_boxed_str());
+            settled("What is wrong here?", |m| m.context = Some(context))
+        };
+        let quote = |text: &str| {
+            serde_json::json!({"id": "m1", "source": "sent|m1|", "from": "Dragon",
+                "text": text})
+        };
+        assert_eq!(ask(quote("It is out.")), lead(false, Because::Open));
+        for text in ["Here:\n\n[Image: shot]", "Look\n\nAttached:\n- /tmp/a.txt"] {
+            assert_eq!(ask(quote(text)), lead(true, Because::Attached), "{text}");
+        }
+        let mut one = quote("Three options");
+        one["image"] = 2.into();
+        assert_eq!(ask(one), lead(true, Because::Attached));
     }
 
     #[test]

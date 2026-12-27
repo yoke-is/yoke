@@ -96,9 +96,10 @@ fn one_line(name: &str) -> String {
     display_name(name)
 }
 
-/// `text` with every line marked, so none of it can pass for a line of Yoke's.
+/// `text` without its pictures' bytes and with every line marked, so none of it can pass for a
+/// line of Yoke's.
 fn quote(out: &mut String, text: &str) {
-    for line in crate::secrets::redact(text).split(['\n', '\r']) {
+    for line in crate::secrets::redact(&crate::chat::text_only(text)).split(['\n', '\r']) {
         out.push_str("> ");
         out.push_str(line);
         out.push('\n');
@@ -159,7 +160,7 @@ fn decision(line: &str) -> Option<Said> {
 
 /// Whether `reply` can be shown: it says something, and holds no second decision, which would
 /// mean that the session changed its mind after the one Yoke acted on.
-pub(super) fn can_show(reply: &str) -> bool {
+pub fn can_show(reply: &str) -> bool {
     !reply.trim().is_empty() && !reply.lines().any(|l| decision(l.trim_start()).is_some())
 }
 
@@ -390,6 +391,27 @@ mod tests {
         r.agents.push(target("Birch", false));
         let line = r.line(&hear("HANDOFF agent:birch\n", false));
         assert_eq!(line, Some(Line::Unusable));
+    }
+
+    #[test]
+    fn a_picture_s_bytes_stay_out_of_a_message() {
+        let who = Who {
+            concierge: "Dragon",
+            project: "Yoke",
+            author: &Writer::Host,
+            name: "Sam",
+        };
+        let picture = "See\n![shot](data:image/png;base64,aGVsbG8zqxv=)";
+        let said = turn(
+            &who,
+            &Snapshot::default(),
+            true,
+            None,
+            picture,
+            Some(picture),
+        );
+        assert!(!said.contains("zqxv"), "{said}");
+        assert_eq!(said.matches("> [Image attached]\n").count(), 2, "{said}");
     }
 
     fn told(author: &Writer, settled: Option<(&Target, Because)>, first: bool) -> String {
