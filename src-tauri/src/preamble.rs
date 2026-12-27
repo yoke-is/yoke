@@ -3500,8 +3500,13 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
     #[test]
     fn the_preamble_keeps_searches_out_of_the_folders_macos_guards() {
         let t = render_with("01J", &scope("P"), &host("Pat"), "", "hi", 0).replace("\n  ", " ");
-        assert!(t.contains("keep every search out of ~/Downloads, ~/Desktop and ~/Documents"));
-        assert!(t.contains("first tell them why and that macOS may ask, then wait for their OK"));
+        for rule in [
+            "Work inside this project's folder never waits for this, wherever the folder is.",
+            "keep searches outside it out of ~/Downloads, ~/Desktop and ~/Documents, wide ones such as find ~ too, unless the person already agreed to that access or asked you to look there.",
+            "wait for their OK for that search only: go on with whatever doesn't need it.",
+        ] {
+            assert!(t.contains(rule), "missing: {rule}");
+        }
     }
 
     #[test]
