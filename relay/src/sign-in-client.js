@@ -386,6 +386,7 @@ export function mountEmailPage(clerk, config, root = document) {
   const finish = async (value) => {
     result = value;
     if (value.status === 'complete' && value.createdSessionId) {
+      unaddressed = null;
       await clerk.setActive({ session: value.createdSessionId });
       await enter(); return;
     }

@@ -140,6 +140,20 @@ describe('Continue with GitHub', () => {
       expect(signUp.update).toHaveBeenLastCalledWith({ emailAddress: 'ada@example.test' });
     });
 
+    it('no longer goes back to the address once the code was right', async () => {
+      const reload = vi.spyOn(location, 'reload').mockImplementation(() => {});
+      const { clerk } = newPerson();
+      clerk.setActive.mockImplementation(async () => { clerk.user = { ...user, firstName: '' }; });
+      await asked();
+      type('email', 'ada@example.test');
+      await coded();
+      type('code', '424242');
+      await vi.waitFor(() => expect(document.querySelector('input[name="name"]')).not.toBeNull());
+      const heading = text('h1');
+      await vi.waitFor(() => { press('.switch'); expect(reload).toHaveBeenCalled(); });
+      expect(text('h1')).toBe(heading);
+    });
+
     it('lets them try again when the code could not be sent', async () => {
       const { signUp } = newPerson();
       await asked();
