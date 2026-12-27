@@ -1,5 +1,6 @@
-// What the Share this Project dialog shows for each role's secret link.
+// What the Share this Project dialog shows for secret links and the invite history.
 import type { RoomRole } from "./room";
+import { ROLE_NAMES } from "./roleNames";
 
 /** A secret link as `room_link` and `room_invites` return it. `url` carries the room key. */
 export interface LinkView {
@@ -41,18 +42,18 @@ export function stopsAt(ms: number, now = Date.now()): string {
 /** The secret links still live at `now`: one that ran out since it was read is never offered. */
 export const liveLinks = (links: readonly LinkView[] | undefined, now = Date.now()) => links?.filter((l) => !l.expires || l.expires > now);
 
-/** A live link's card: "Never expires" or "Expires 3:04 PM". */
+/** How long a live link still lasts, in an Owner guest's list: "Never expires" or "Expires 3:04 PM". */
 export const linkExpiry = (l: Pick<LinkView, "expires">, now = Date.now()) => (l.expires ? `Expires ${stopsAt(l.expires, now)}` : "Never expires");
 
 /** Whether the history offers to change how long it lasts: a secret link still listed, open or run out. */
 export const lastsChangeable = (v: InviteView) => v.reusable && (v.status === "active" || v.status === "expired");
 
-/** The role cards, most access first. */
+/** The roles a secret link can give and what each can do, most access first. */
 export const ROLE_CARDS: readonly { role: RoomRole; label: string; can: string }[] = [
-  { role: "owner", label: "Owner", can: "Full access" },
-  { role: "lead", label: "Team lead", can: "Can add, like a Collaborator for now" },
-  { role: "collaborator", label: "Collaborator", can: "Can add, can't delete" },
-  { role: "viewer", label: "Viewer", can: "Can only view" },
+  { role: "owner", label: ROLE_NAMES.owner, can: "Full access" },
+  { role: "lead", label: ROLE_NAMES.lead, can: "Can add, like a Collaborator for now" },
+  { role: "collaborator", label: ROLE_NAMES.collaborator, can: "Can add, can't delete" },
+  { role: "viewer", label: ROLE_NAMES.viewer, can: "Can only view" },
 ];
 
 export const linkFor = (links: readonly LinkView[] | undefined, role: RoomRole) => links?.find((l) => l.role === role);
@@ -65,6 +66,32 @@ export const linkOn = (url: string, bead?: string, canvas?: string) =>
 export function joinedText(joined: number | null): string {
   if (joined === null) return "";
   return joined === 0 ? "No one yet" : `${joined} joined`;
+}
+
+/** What a history row says about who joined beside the `named` people it lists. Nothing when they
+ *  are everyone, no one included. `link` is its live link, whose count can know of people the
+ *  list doesn't name; `failed` says the list couldn't be read. */
+export function joinedNote(link: Pick<LinkView, "joined"> | undefined, named: number, failed: boolean): string {
+  if (!link) return "";
+  if (failed || link.joined === null) return "Couldn't check who joined.";
+  const more = link.joined - named;
+  return more > 0 ? `${more} ${named ? "more " : ""}joined` : "";
+}
+
+/** What Create says when `label`'s role already had a live link: a role has one, so Create gives
+ *  that one, and any other length picked for it wasn't used. */
+export const alreadyMade = (label: string, l: Pick<LinkView, "expires">, now = Date.now()) =>
+  `${label} already had a secret link, so no new one was made. It ${l.expires ? `expires ${stopsAt(l.expires, now)}` : "never expires"}. You can change that in Invite history.`;
+
+/** The invite history as Share draws it at `now`, newest first: the invites last read, with a
+ *  secret link that ran out since shown as expired, and each live link missing from them (just
+ *  made, or the invites couldn't be read). */
+export function inviteRows(history: readonly InviteView[], links: readonly LinkView[], now = Date.now()): InviteView[] {
+  const missing = links.filter((l) => !history.some((v) => v.id === l.id));
+  return [
+    ...missing.map((l): InviteView => ({ id: l.id, role: l.role, reusable: true, created: l.created, expires: l.expires ?? null, status: "active", revoked: null, by: null, revoked_by: null, people: [] })),
+    ...history.map((v) => (v.reusable && v.status === "active" && v.expires && v.expires <= now ? { ...v, status: "expired" as const } : v)),
+  ].sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
 }
 
 /** How many secret links and single-use invites Revoke all links closed. */
@@ -103,9 +130,8 @@ export interface InviteView {
 export type Maker = "host" | { owner: string };
 /** A member's name in the room as it is now; undefined once they have left. */
 export type NameOf = (member: string) => string | undefined;
-const whoText = (w: Maker, nameOf: NameOf) => (w === "host" ? "you" : nameOf(w.owner) ?? "a former Owner");
+const whoText = (w: Maker, nameOf: NameOf) => (w === "host" ? "you" : nameOf(w.owner) ?? "a former Admin");
 
-const ROLE_NAMES: Record<RoomRole, string> = { owner: "Owner", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
 
 /** "Owner secret link" or "Viewer single-use invite". */

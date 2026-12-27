@@ -10,6 +10,7 @@ import { priorityIcon } from "./chiclet";
 import { byPriority, type Priority } from "../inboxPriority";
 import { markdown } from "./markdownView";
 import { tellAboutTask } from "../attention";
+import { leaveInboxFor } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { KEEP_SHOWN, ONLY_YOU_TITLE, needsDisclosure } from "./needsDisclosure";
 import { roleIn } from "../role";
@@ -34,6 +35,12 @@ export function handsTaskIds(project: string): Set<string> {
   // The backend names a task's item `task/<project id>/<task id>` (src-tauri/src/hands.rs).
   const prefix = `task/${project}/`;
   return new Set(snapshot.items.filter(i => i.active && i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
+}
+
+/** Those of them the person marked handled: listed only under Only you can do, for its Undo. */
+export function handledTaskIds(project: string): Set<string> {
+  const waiting = new Set(pending().map(i => i.source));
+  return new Set([...handsTaskIds(project)].filter(id => !waiting.has(`task/${project}/${id}`)));
 }
 
 /** Marks handled the unhandled checklist item that stands for this task; null when there is none. */
@@ -91,6 +98,7 @@ async function setDone(item: HandsItem) {
 
 /** Leaves the Inbox for a project, as opening anything from it does. */
 function goTo(project: string) {
+  leaveInboxFor(project);
   setMode({ kind: "view" });
   select(project);
 }

@@ -78,7 +78,7 @@ describe("sendingLines", () => {
       { id: "01B", at: 6, text: "re: task-9zz another card" },
     ];
     const lines = sendingLines(waiting, "yoke-7k2", { name: "Ana", role: "host" });
-    expect(lines).toEqual([{ key: "01A", turn: "01A", who: "Ana", at: 5, text: "@otter is this done?", reply: false, sending: true }]);
+    expect(lines).toEqual([{ key: "01A", turn: "01A", who: "Ana", at: 5, text: "@otter is this done?", reply: false, mine: true, sending: true }]);
     // Same id and words once it has gone, so only the mark tells a redraw is due.
     expect(discussionSignature(lines)).not.toBe(discussionSignature([{ ...lines[0], sending: undefined }]));
   });

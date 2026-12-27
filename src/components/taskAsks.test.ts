@@ -59,7 +59,7 @@ it("in the background, a banner for each says so and opens the task's chat", asy
 it("Chat puts the cursor in the task's chat box once its card is open, unless they're typing elsewhere", async () => {
   const { chatAboutTask } = await import("./taskAsks");
   const drawer = Object.assign(document.createElement("div"), { className: "drawer" });
-  drawer.innerHTML = '<section class="card-discussion"><textarea></textarea></section>';
+  drawer.innerHTML = '<div class="task-compose"><textarea class="vc-text"></textarea></div>';
   document.body.append(drawer);
   const box = drawer.querySelector("textarea")!;
   Object.assign(app.state, { selected: "room", view: "board" });

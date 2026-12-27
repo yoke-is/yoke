@@ -3,13 +3,15 @@
 // Hosting projects on this Mac never asks for it.
 
 import { call, render, showNotice } from "./app";
-import { button, h } from "./dom";
+import { button, focusAgain, focusKeyed, h, mount } from "./dom";
 import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
+import { modal } from "./components/modal";
 import { lostProjects, lostWith, readLost, type Lost } from "./components/lostProjects";
 import { agreement } from "./projectExportLogic";
 import { browserGuest } from "./platform";
 import { connectionsRunning } from "./stopSignal";
+import { plainWords } from "./logic";
 
 /** What the Sign in step says when this build can't sign in; the reason is in the log. */
 export const UNAVAILABLE = "Sign-in isn't available yet. We'll turn it on soon.";
@@ -28,7 +30,12 @@ export interface Person {
 let person: Person | null | undefined;
 /** The action waiting on sign-in, and what it is, for the step's heading. */
 let pending: { what: string; then: () => void } | null = null;
+/** The Sign in step on screen, made once per asking so redraws keep it modal, and what had focus before it. */
+let step: { scrim: HTMLElement; box: HTMLElement; alert: HTMLElement | null; shown: boolean; release: (refocus?: boolean) => void } | null = null;
+let from: HTMLElement | null = null;
 let waiting = false;
+/** Whether the wait began from Log in, so its button gets focus back if the sign-in fails. */
+let waitingLogIn = false;
 let error: string | null = null;
 let welcomeName: string | null = null;
 /** The account confirmation on screen, and whose account it was opened for. */
@@ -113,25 +120,37 @@ function checkAvailable() {
 }
 
 /** What waits for a look at the saved session before it runs or the Sign in step comes up. */
-const checking = new Set<string>();
-const checked = (what: string, look: Promise<void>) => (checking.add(what), look.finally(() => checking.delete(what)));
+const checking = new Set<{ what: string }>();
+/** Runs `next` after `look`, unless `dropSignIn` forgot it meanwhile. */
+function checked(what: string, look: Promise<void>, next: () => void) {
+  const waits = { what };
+  checking.add(waits);
+  void look.then(() => void (checking.delete(waits) && next()));
+}
 
 /** Whether `what`, passed to `signedIn`, still waits on the saved session or the Sign in step. */
-export const awaitsSignIn = (what: string) => checking.has(what) || pending?.what === what;
+export const awaitsSignIn = (what: string) => [...checking].some((c) => c.what === what) || pending?.what === what;
+
+/** Forget `what`, passed to `signedIn`: whatever asked for it is gone, so nothing is left to sign in for. */
+export function dropSignIn(what: string) {
+  for (const c of checking) if (c.what === what) checking.delete(c);
+  if (pending?.what === what) cancel();
+}
 
 /** Run `then` now if signed in, else once the Sign in step succeeds. `what`, capitalized, titles it.
  *  Before the saved session is read, it waits for that rather than asking. */
 export function signedIn(what: string, then: () => void) {
-  if (person === undefined && loading) return void checked(what, loading).then(() => signedIn(what, then));
+  if (person === undefined && loading) return checked(what, loading, () => signedIn(what, then));
   // Signed in is enough: sharing makes a person with no organization the owner of one.
   if (person) return then();
   // Still signed in, as far as this Mac knows: check again first, and offer Sign in (perhaps as
   // someone else) only if that still can't say.
-  if (unchecked) return void checked(what, recheckSignIn()).then(() => person ? then() : signInStep(what, then));
+  if (unchecked) return checked(what, recheckSignIn(), () => person ? then() : signInStep(what, then));
   signInStep(what, then);
 }
 
 function signInStep(what: string, then: () => void) {
+  if (!pending) from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   pending = { what, then };
   error = null;
   render();
@@ -152,6 +171,7 @@ export function signInAgain(e: unknown, what: string, then: () => void): boolean
 async function signIn(logIn = false) {
   if (waiting) return;
   waiting = true;
+  waitingLogIn = logIn;
   error = null;
   render();
   try {
@@ -262,10 +282,9 @@ function pairingLine(a: NonNullable<typeof account>): HTMLElement | null {
   return null;
 }
 
-/** Why an unpair failed, in the backend's words when they are written to be shown. */
+/** Why an unpair failed, in the backend's words unless they hold the system's own text. */
 function unpairFailure(a: NonNullable<typeof account>, e: unknown): string {
-  const err = e as Partial<UiError> | null;
-  const why = err && ["refused", "invalid", "stopped", "host_only"].includes(err.kind ?? "") && err.message ? err.message : "Try again.";
+  const why = plainWords(call, e, { from: "This Mac's Yoke node", failed: "" }).trim();
   return `Couldn't unpair this Mac, so Yoke didn't ${a.action === "signout" ? "sign you out" : "remove it"}. ${why}`;
 }
 
@@ -365,23 +384,58 @@ function title(what: string): string {
 /** The Sign in step, over whatever asked for it, or an account confirmation. */
 export function signInOverlay(): HTMLElement | null {
   if (account) return accountDialog(account);
-  if (!pending) return null;
-  const frame = (...body: (Node | null)[]) =>
-    h(
-      "div",
-      { class: "whats-new-scrim" },
-      h("div", { class: "whats-new dialog signin", role: "dialog", "aria-modal": "true", "aria-label": "Sign up or log in" }, closeX(cancel), h("h2", {}, title(pending!.what)), ...body),
-    );
+  if (!pending) {
+    if (step) closeStep(step);
+    return null;
+  }
+  // Taken off the page meanwhile (the setup screen doesn't draw it), it may no longer be modal: make it anew.
+  if (step?.shown && !step.box.isConnected) {
+    step.release();
+    step = null;
+  }
+  const s = (step ??= openStep());
+  const close = focusKeyed(closeX(cancel), "sign-in:close");
+  const heading = h("h2", {}, title(pending.what));
   // Nothing to offer but closing: a Sign in button here couldn't work.
-  if (available === false) return frame(h("p", { class: "help" }, UNAVAILABLE));
+  if (available === false) {
+    s.box.replaceChildren(close, heading, h("p", { class: "help" }, UNAVAILABLE));
+    return s.scrim;
+  }
   // One browser page serves both: it signs in a known email and signs up a new one. The button says which it opens on.
-  const go = button(waiting ? "Waiting for your browser…" : "Sign up", () => void signIn(), "btn primary");
-  go.disabled = waiting;
-  const logIn = waiting ? null : button("Log in", () => void signIn(true), "link");
-  return frame(
-    error ? h("p", { class: "error" }, error) : null,
-    h("div", { class: "actions" }, logIn, go),
-  );
+  // While it waits it carries the key of the button pressed, which gets focus back when the wait ends.
+  const go = focusKeyed(button(waiting ? "Waiting for your browser…" : "Sign up", () => void signIn(), "btn primary"), waiting && waitingLogIn ? "sign-in:log-in" : "sign-in:go", "sign-in:close");
+  // It keeps focus while it waits: disabled, it would hand focus to the X, and the next Enter would cancel.
+  if (waiting) go.setAttribute("aria-disabled", "true");
+  const logIn = waiting ? null : focusKeyed(button("Log in", () => void signIn(true), "link"), "sign-in:log-in", "sign-in:go");
+  // The same element while it says the same: put in again on each redraw, it would be read out again each time.
+  s.alert = !error ? null : s.alert?.textContent === error ? s.alert : h("p", { class: "error", role: "alert" }, error);
+  mount(s.box, [close, heading, s.alert, h("div", { class: "actions" }, logIn, go)]);
+  return s.scrim;
+}
+
+function openStep(): NonNullable<typeof step> {
+  const box = h("div", { class: "whats-new dialog signin", "aria-label": "Sign up or log in" });
+  const scrim = h("div", { class: "whats-new-scrim" }, box);
+  // An Enter held from the press that opened this must not go on to press Sign up.
+  box.addEventListener("keydown", (e) => e.key === "Enter" && e.repeat && e.preventDefault());
+  const s: NonNullable<typeof step> = { scrim, box, alert: null, shown: false, release: modal(box, { escape: cancel }) };
+  // Not on the page yet: focus it once the redraw has mounted it.
+  queueMicrotask(() => {
+    s.shown = box.isConnected;
+    if (box.isConnected && !box.contains(document.activeElement)) (box.querySelector<HTMLElement>(".actions .primary") ?? box.querySelector("button"))?.focus();
+  });
+  return s;
+}
+
+/** Focus goes back to what had it, or to what carries its key once the redraw under way has replaced it. */
+function closeStep(s: NonNullable<typeof step>) {
+  const back = from;
+  step = from = null;
+  s.release();
+  queueMicrotask(() => {
+    const now = document.activeElement;
+    if (back && (!now || now === document.body)) focusAgain(back);
+  });
 }
 
 /** Only an account error is worded for people; anything else gets plain words. */
@@ -424,6 +478,9 @@ export function resetSignIn() {
   welcomeName = null;
   loading = null;
   pending = null;
+  step?.release();
+  step = from = null;
+  checking.clear();
   waiting = false;
   account = null;
   error = null;

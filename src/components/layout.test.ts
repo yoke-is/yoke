@@ -14,6 +14,7 @@ let setupFails = "";
 /** Holds `setup_install` until it settles, for a step still running. */
 let setupGate: Promise<void> | null = null;
 let accounts: unknown = null;
+let codexAccounts: unknown = null;
 /** What `agent_models` offers; null as a core without it answers. */
 let modelOffer: unknown = null;
 /** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
@@ -43,6 +44,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   }
   if (cmd === "room_view") return null;
   if (cmd === "accounts_list") return accounts;
+  if (cmd === "codex_accounts") return codexAccounts;
   if (cmd === "account_signin_start") return { state: "starting", provider: a!.provider };
   if (cmd === "account_signin_poll") {
     if (signinNext instanceof Error) throw { kind: "failed", message: signinNext.message };
@@ -77,9 +79,11 @@ const app = {
   removeProject: vi.fn(),
   refreshProject: vi.fn(async () => {}),
   selectedProject: () => p,
-  state: { role: "host", relayUp: true, joined: null as GuestView | null, projects: [p], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null, beads: new Map() },
+  state: { role: "host", relayUp: true, joined: [] as GuestView[], projects: [p], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null, beads: new Map() },
 };
 vi.mock("../app", () => app);
+const platform = vi.hoisted(() => ({ browserGuest: false }));
+vi.mock("../platform", () => ({ get browserGuest() { return platform.browserGuest; } }));
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), loadBots: vi.fn(async () => {}) }));
 vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }), lightBesidesInbox: () => null }));
 vi.mock("./versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
@@ -106,7 +110,7 @@ beforeEach(() => {
   modelOffer = null;
   vi.resetModules();
   vi.clearAllMocks();
-  Object.assign(app.state, { role: "host", relayUp: true, joined: null, view: "chat", mode: { kind: "view" } });
+  Object.assign(app.state, { role: "host", relayUp: true, joined: [], view: "chat", mode: { kind: "view" } });
   app.render.mockImplementation(() => {});
   bots = {};
   aliasFails = "";
@@ -515,14 +519,26 @@ describe("toolbar", () => {
 
   it("offers a Viewer Chat alone on Discuss, since they can't attach a sketch", async () => {
     app.state.role = "guest";
-    app.state.joined = { room: p.id, member: "m", name: "Mary", access: "viewer", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
+    app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "viewer", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
     const { buildBar } = await import("./toolbar");
     expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent)).toEqual(["Chat"]);
     // Nor someone taken out of the project, who has no message box.
-    app.state.joined = { ...(app.state.joined as unknown as object), access: "collaborator" } as never;
+    app.state.joined = [{ ...app.state.joined[0], access: "collaborator" }];
     expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent)).toEqual(["Chat", "Sketch"]);
-    app.state.joined = { ...(app.state.joined as object), removed: true } as never;
+    app.state.joined = [{ ...app.state.joined[0], removed: true }];
     expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent)).toEqual(["Chat"]);
+  });
+
+  it("offers Chat alone on Discuss in the web app, whatever the role and while waiting to be let in", async () => {
+    const { buildBar } = await import("./toolbar");
+    app.state.role = "guest";
+    platform.browserGuest = true;
+    try {
+      for (const access of ["owner", "collaborator", "viewer"]) for (const admitted of [true, false]) {
+        app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: access as "owner" | "collaborator" | "viewer", admitted, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
+        expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.textContent), `${access}, admitted ${admitted}`).toEqual(["Chat"]);
+      }
+    } finally { platform.browserGuest = false; }
   });
 
   it("opens the sketch from Sketch, and Chat closes it with its drawing kept", async () => {
@@ -546,7 +562,7 @@ describe("toolbar", () => {
       expect(inline.inlineSketch(p.id), "the same sketch, not a new one").toBe(sketch);
       // Taken out of the project with it open: the chat, which says so, is what shows.
       app.state.role = "guest";
-      app.state.joined = { room: p.id, member: "m", name: "Mary", access: "collaborator", admitted: true, removed: true, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
+      app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "collaborator", admitted: true, removed: true, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
       expect(pressed()).toEqual(["true"]);
     } finally {
       inline.discardSketch(p.id);
@@ -818,6 +834,26 @@ describe("toolbar", () => {
       expect(withText(d, "Open the Codex app")).toBeUndefined();
     } finally {
       d.remove();
+    }
+  });
+
+  it("offers a saved Codex account once the project's swarm can run agents on it", async () => {
+    const before = accounts;
+    const option = (d: HTMLElement) => [...(byLabel(d, "Account") as HTMLSelectElement).options].find((o) => o.value === "01cx");
+    accounts = [{ id: "01cx", provider: "codex", label: "Second", dir: "/c", email: null, logged_in: true, meter: null }];
+    try {
+      for (const [ready, disabled] of [[null, true], [{ supported: true, sign_in_again: [] }, false]] as const) {
+        codexAccounts = ready;
+        const { d } = await openAddAgent(false);
+        document.body.append(d);
+        withText(d, "Codex")!.click();
+        await vi.waitFor(() => expect(option(d)?.disabled).toBe(disabled));
+        expect(call).toHaveBeenCalledWith("codex_accounts", { id: "p" });
+        d.remove();
+      }
+    } finally {
+      accounts = before;
+      codexAccounts = null;
     }
   });
 
@@ -1336,6 +1372,75 @@ describe("toolbar", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "me", chat: "cht_me" }));
   });
 
+  it("keeps a press on Other chats and Add when the list redraws during it", async () => {
+    const { installPressHold, resetPressHold } = await import("../pressHold");
+    installPressHold(document);
+    bots = { grok: "cht_g" };
+    chatList = {
+      state: "ready",
+      chats: [
+        { uid: "cht_g", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] },
+        { uid: "cht_c", name: "Codex Bot", members: ["You", "Codex"], kind: "agent", people: [] },
+        { uid: "cht_p", name: "Patrick", members: ["You", "Patrick"], kind: "people", people: ["Patrick"] },
+      ],
+    };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    const others = () => d.querySelector<HTMLDetailsElement>("details.other-chats")!;
+    const codex = () => [...d.querySelectorAll<HTMLElement>(".pick")].find((b) => b.textContent!.startsWith("Codex Bot"))!;
+    const down = (on: Element) => on.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    const up = (on: Element) => on.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+    // Browsers send toggle in a later task than the click, by when a redraw has replaced the fold.
+    const late = (e: Event) => e.stopImmediatePropagation();
+    document.addEventListener("toggle", late, true);
+    try {
+      // The answer lands while the button is down: the list waits for the click.
+      codex().click();
+      const summary = others().querySelector("summary")!;
+      down(summary);
+      const stale = codex();
+      await flush();
+      await flush();
+      expect([summary.isConnected, d.querySelectorAll(".aliases > li").length]).toEqual([true, 1]);
+      up(summary);
+      summary.click();
+      await vi.waitFor(() => expect(d.querySelectorAll(".aliases > li").length).toBe(2));
+      expect([summary.isConnected, others().open]).toEqual([false, true]);
+
+      // The answer lands right after the click: the fold stays as the press left it.
+      others().querySelector("summary")!.click();
+      withText(d, "Enter a chat ID manually")!.click();
+      expect(others().open).toBe(false);
+
+      // Add on a row drawn before that chat was added doesn't add it a second time.
+      stale.click();
+      await flush();
+      expect(call.mock.calls.filter(([c]) => c === "set_bot_alias")).toEqual([["set_bot_alias", { alias: "codex-bot", chat: "cht_c" }]]);
+    } finally {
+      document.removeEventListener("toggle", late, true);
+      resetPressHold();
+      d.remove();
+    }
+  });
+
+  it("Remove on a row whose agent was renamed during the press removes nothing and doesn't say it did", async () => {
+    bots = { grok: "cht_g" };
+    chatList = { state: "ready", chats: [{ uid: "cht_g", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] }] };
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    const stale = withText(d.querySelector(".aliases")!, "Remove")!;
+    withText(d, "@grok")!.click();
+    const field = d.querySelector<HTMLInputElement>("input.rename")!;
+    field.value = "helper";
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.waitFor(() => expect(d.querySelector(".aliases")!.textContent).toContain("@helper"));
+    stale.click();
+    await flush();
+    expect(call.mock.calls.filter(([c]) => c === "remove_bot_alias")).toEqual([]);
+    expect(d.textContent).toContain("Renamed @grok to @helper.");
+    d.remove();
+  });
+
   it("renames an added agent inline", async () => {
     bots = { "codex-bot": "cht_c" };
     chatList = { state: "ready", chats: [{ uid: "cht_c", name: "Codex Bot", members: ["You", "Codex"], kind: "agent", people: [] }] };
@@ -1528,7 +1633,7 @@ describe("toolbar", () => {
   it("greys Invite people out, saying why, for an admitted Owner while the relay is down", async () => {
     app.state.role = "guest";
     app.state.relayUp = false;
-    app.state.joined = { room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
+    app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
     const why = "Yoke is waiting for a connection to sharing.";
     const icon = (await import("./sidebar")).sidebar().querySelector<HTMLButtonElement>("button.people-invite")!;
     expect([icon.disabled, icon.title, icon.getAttribute("aria-description")]).toEqual([true, why, why]);
@@ -1555,7 +1660,7 @@ describe("toolbar", () => {
     ["owner", false, false, false], ["owner", true, true, false],
   ] as const)("draws joined controls for %s (admitted %s, removed %s)", async (access, admitted, removed, owner) => {
     app.state.role = "guest";
-    app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
+    app.state.joined = [{ room: p.id, member: "m", name: "Mary", access, admitted, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
     const { toolbar } = await import("./toolbar");
     const { sidebar } = await import("./sidebar");
     const bar = toolbar();
@@ -1591,11 +1696,14 @@ describe("toolbar", () => {
     expect(call).not.toHaveBeenCalledWith("agent_hire", expect.anything());
     // It says it waits for the host's approval, and lists how the host answered once they do.
     await vi.waitFor(() => expect(adding.querySelector(".hire-status")?.textContent).toContain("Nothing starts until they approve it"));
-    app.state.joined.hires = [{ id: "a1", name: "helper", state: "refused", error: "the host declined it." }];
-    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: the host declined it."), { timeout: 3000 });
+    app.state.joined[0].hires = [{ id: "a1", name: "helper", state: "refused", error: "the owner declined it." }];
+    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: the owner declined it."), { timeout: 3000 });
+    // Once the owner's name is known, their answer names them too.
+    app.state.joined[0].host = { name: "Lena Ortiz" };
+    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: Lena Ortiz declined it."), { timeout: 3000 });
     adding.querySelector<HTMLButtonElement>(".held-agent-dismiss")!.click();
     expect(call).toHaveBeenCalledWith("guest_dismiss", { id: p.id, msg: "a1" });
-    app.state.joined.access = "collaborator";
+    app.state.joined[0].access = "collaborator";
     expect((await import("./dialogs")).dialogOverlay()).toBeNull();
   });
 
@@ -1604,7 +1712,9 @@ describe("toolbar", () => {
     const far = { id: "far", name: "Attic", folder: "/attic", kitchen: { host: "mini", name: "attic" }, subtitle: "" };
     app.state.role = "host";
     app.state.projects = [p, far, own];
-    app.state.joined = { room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [], offers: [{ name: "builder-mary", runtime: "claude", state: "withdrawn" }] };
+    const mine: import("../app").GuestView = { room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [], offers: [{ name: "builder-mary", runtime: "claude", state: "withdrawn" }] };
+    // Another project they joined first says nothing of this one's agents.
+    app.state.joined = [{ ...mine, room: "elsewhere", offers: [] }, mine];
     try {
       call.mockClear();
       const { openDialog, dialogOverlay } = await import("./dialogs");
@@ -1656,7 +1766,7 @@ describe("toolbar", () => {
 
   it.each([["collaborator", false], ["viewer", false], ["owner", false], ["collaborator", true], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {
     app.state.role = "guest";
-    app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted: true, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
+    app.state.joined = [{ room: p.id, member: "m", name: "Mary", access, admitted: true, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
     (await openSidebar()).querySelector<HTMLElement>(".add-proj")!.click();
     expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
   });

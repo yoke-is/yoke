@@ -2,9 +2,9 @@ import { DurableObject } from "cloudflare:workers";
 import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddress, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
-import { bytesExactly, jsonWithin } from "./body";
+import { bytesExactly, jsonWithin, pastSignIn } from "./body";
 import {
-  DEVICE_CHAIN_TABLE, EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, chainRows, declineRevocation, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch,
+  DEVICE_CHAIN_TABLE, EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, chainRows, declineRevocation, forgetDomainChains, forgetMemberKeys, hasChain, isDevice, isEpoch, isMember, keyRows, noteChainDomain, putEpoch,
   readChainRows, readEpochs, readKeyRows, writeChainRows, writeKeyRows,
 } from "./roomKeys";
 import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv, type NodeWork, type Page } from "./projectLog";
@@ -135,6 +135,8 @@ export const RETRY_MS = 30 * 1000;
 export const HELD_MAX = 20;
 /** Requests to join that a room holds open at once: more wait until the host answers some. */
 export const JOIN_REQUESTS_MAX = 50;
+/** How many people who aren't in the project a room remembers Clerk's answer for, in memory. */
+const PASSING_MAX = 200;
 /** A guest's ask for the room key (src-tauri/src/keywrap.rs): its public key and a MAC, unsealed. The
  *  exact shape, so a Viewer, who may send nothing else this way, has nowhere to put words. */
 const KEY_ASK = /^keyask\.k1\.[\w-]{43}\.[\w-]{43}$/;
@@ -182,7 +184,13 @@ export interface Frame {
   /** On a `member` frame for someone who just redeemed one: how they came in, so the host's app
    *  needn't guess which kind of invite it was. */
   by?: "link" | "reusable" | "address" | "domain";
+  /** On a `member` frame for someone with no name: how they came in, so the host has something to
+   *  know them by. */
+  joined?: Joined;
 }
+
+/** How and when someone first came in. `by` is absent for someone who came in before the room kept it. */
+interface Joined { by?: Frame["by"]; domain?: string; at: number }
 
 /** `remote` is the room creator on their phone: same person as the host, but not the host's app. */
 type Role = "host" | "remote" | "guest";
@@ -255,6 +263,8 @@ export async function sha256(s: string): Promise<string> {
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const error = (code: string, status: number) => json({ error: code }, status);
+/** The person whose links these are has none of the day's bucket requests left (VIDEO_OPS). */
+const videoDayUsed = () => error("video_day_limit", 429);
 const streamResponse = (a: StreamAnswer) => a.body ? json(a.body, a.status) : new Response(null, { status: a.status });
 
 type ShareVisibility = "anyone" | "members";
@@ -293,6 +303,10 @@ type JoinStatus = (typeof JOIN_STATUSES)[number];
 const JOIN_REQUESTS_TABLE =
   "CREATE TABLE IF NOT EXISTS join_requests (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, photo TEXT, share TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL)";
 
+/** Always empty: a room that has it keeps nobody's details in `people` but its creator's and members'.
+ *  A table, since looking for one on each wake reads no row. */
+const UNJOINED_DROPPED_TABLE = "CREATE TABLE IF NOT EXISTS unjoined_dropped (id TEXT PRIMARY KEY)";
+
 /** The unpadded base64url envelope holds a 12-byte nonce, ciphertext and a 16-byte tag. */
 function sealedItem(value: unknown): value is string {
   return typeof value === "string" && value.length >= 38 && value.length % 4 !== 1 && !/[^A-Za-z0-9_-]/.test(value);
@@ -307,6 +321,11 @@ export class Room extends DurableObject<RoomEnv> {
   /** The room's tables are known to exist: only destroy() removes them. */
   private made = false;
   private projectLog?: ProjectLog;
+  /** Clerk's answers about people on the team who aren't in the project, for MEMBER_TTL_MS. Never stored:
+   *  nothing would delete them. Oldest first. */
+  private passing = new Map<string, { person: Person; asked: string | undefined; checked: number }>();
+  /** Whose request to join is being noted (`noteAsked`): another of theirs waits, as it may be dropped. */
+  private noting = new Map<string, Promise<boolean>>();
   /** A poke to the members' nodes is due once the write under way is done. */
   private poking = false;
   /** The deletion under way, if any: no project may finish moving here meanwhile. */
@@ -330,8 +349,9 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
    *  invites' and members' `role` columns, the invites' `reusable` and `created` columns, the
-   *  members' `invite` and `domain` columns and the invite index, the people's `photo`, `issuer` and
-   *  `addresses` columns, the `removed` and `domains` tables, the frame backlog, and the key rows and epoch announcements. */
+   *  members' `invite`, `domain` and `came` columns and the invite index, the people's `photo`, `issuer` and
+   *  `addresses` columns, the `removed` and `domains` tables, the frame backlog, and the key rows and epoch announcements.
+   *  Drops the details an older relay kept of people who never joined. */
   private upgrade() {
     // Runs on every wake from hibernation, so each check reads at most one row: a column or table is
     // asked of itself, never of pragma_table_info or sqlite_master, which are read whole.
@@ -347,6 +367,7 @@ export class Room extends DurableObject<RoomEnv> {
       ["people", "issuer", "TEXT NOT NULL DEFAULT ''"],
       ["people", "addresses", "TEXT NOT NULL DEFAULT '[]'"],
       ["members", "domain", "TEXT"],
+      ["members", "came", "TEXT"],
     ];
     for (const [t, col, type] of added) {
       if (!this.has(`SELECT ${col} FROM ${t} LIMIT 0`)) this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
@@ -365,6 +386,12 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec(DEVICE_CHAIN_TABLE);
     this.sql.exec(ADDRESS_INVITES_TABLE);
     this.sql.exec(DOMAINS_TABLE);
+    // An older relay kept the details of whoever it asked Clerk about, in the project or not. Once: it
+    // reads every person.
+    if (!this.has("SELECT 1 FROM unjoined_dropped LIMIT 0")) {
+      this.sql.exec("DELETE FROM people WHERE id != (SELECT v FROM meta WHERE k = 'owner') AND id NOT IN (SELECT id FROM members)");
+      this.sql.exec(UNJOINED_DROPPED_TABLE);
+    }
     const table = this.has("SELECT 1 FROM frames LIMIT 0");
     if (table && !this.has("SELECT yjs FROM frames LIMIT 0")) {
       this.ctx.storage.transactionSync(() => {
@@ -477,7 +504,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', reusable INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires);
-      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT, domain TEXT);
+      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT, domain TEXT, came TEXT);
       CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite);
       CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, photo TEXT, issuer TEXT NOT NULL DEFAULT '', addresses TEXT NOT NULL DEFAULT '[]');
@@ -492,6 +519,7 @@ export class Room extends DurableObject<RoomEnv> {
       ${DEVICE_CHAIN_TABLE};
       ${ADDRESS_INVITES_TABLE};
       ${DOMAINS_TABLE};
+      ${UNJOINED_DROPPED_TABLE};
     `);
     this.initBacklog();
     this.initSenders();
@@ -532,9 +560,28 @@ export class Room extends DurableObject<RoomEnv> {
       .toArray()[0];
     // No member: the host itself, or someone removed while Clerk was being asked.
     if (!m) return;
+    Object.assign(m, this.joinedNameless(user, m.name));
     const { photo, ...rest } = m;
+    this.logName(user);
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, name: hostsName(m.name), ...(photo && { photo }), ...(this.isRemoved(user) && { returning: true }) });
     await this.schedule();
+  }
+
+  /** For the host alone, about a member with no name: how and when they came in. Empty for anyone
+   *  with a name, and never an address. */
+  private joinedNameless(member: string, name: string): { joined?: Joined } {
+    if (personName(name)) return {};
+    const m = this.sql.exec<{ at: number; came: string | null }>("SELECT created AS at, came FROM members WHERE id = ?", member).toArray()[0];
+    if (!m) return {};
+    const [by, domain] = (m.came ?? "").split(":") as [Frame["by"] | "", string?];
+    return { joined: { ...(by && { by }), ...(domain && { domain }), at: m.at } };
+  }
+
+  /** Whether someone coming in must first give a name: Clerk has none for them, they aren't in the
+   *  project already, and their app said it can ask (`asks_name`). An app that can't would show them
+   *  some other reason, so it lets them in as before. */
+  private nameNeeded(user: string, person: Person, asks: unknown): boolean {
+    return asks === true && !person.name && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length;
   }
 
   /** Deploy membership is project-scoped even for legacy organization rooms. */
@@ -566,18 +613,24 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Account deletion of `user`, who joined this room: they are taken out as a removal takes someone
    *  out, and their name leaves the log's member events. What they wrote stays, as the project's
-   *  record. Never its creator: their own rooms go by `closeItemShares`. */
-  async forgetJoined(user: string): Promise<void> {
+   *  record. Never its creator: their own rooms go by `closeItemShares`. Throws ClerkUnavailable. */
+  async forgetJoined(user: string, issuer?: string): Promise<void> {
+    await this.forget(user, await this.addressesOf(user, issuer));
+  }
+
+  /** `forgetJoined`, with the addresses the room may not know are theirs. */
+  private async forget(user: string, theirs: string[]): Promise<void> {
     // A room with an owner always has its other tables: `init` makes them all in the statement that
     // makes `meta` and sets the owner after, nothing drops `members`, and deleting a room forgets
     // `made`. So a throw from here is a storage failure, which the Worker answers with a retry.
     if (!this.exists() || !this.meta("owner") || this.meta("owner") === user) return;
     // Invites waiting for their addresses go even with no membership left, read before the person
     // row that holds those addresses.
-    const waiting = this.endInvitesTo(user);
+    const waiting = [...this.endInvitesTo(user), ...this.endInvitesAt(theirs)];
     const ended = this.takeOut(user, 4003, "revoked", "forget", true);
     // The host's app keeps its own list of who is in: it hears they left, by id, as from `/leave`.
     if (ended) this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, left: true });
+    this.passing.delete(user);
     this.sql.exec("DELETE FROM people WHERE id = ?", user);
     this.sql.exec("DELETE FROM join_requests WHERE id = ?", user);
     if (this.has("SELECT 1 FROM events LIMIT 0")) {
@@ -585,6 +638,21 @@ export class Room extends DurableObject<RoomEnv> {
     }
     await this.unnote([...waiting, ...(ended ?? [])]);
     if (ended) await this.schedule();
+  }
+
+  /** The addresses of someone the room keeps none of, for the invites waiting for them: they aren't in it,
+   *  or it knows only their account email, as Clerk's team list gives no others. Clerk is asked only when
+   *  an invite waits here. Throws ClerkUnavailable. */
+  private async addressesOf(user: string, issuer: string | undefined): Promise<string[]> {
+    if (!this.exists() || this.sql.exec("SELECT 1 FROM people WHERE id = ? AND addresses != '[]'", user).toArray().length) return [];
+    if (!this.sql.exec("SELECT 1 FROM address_invites LIMIT 1").toArray().length) return [];
+    const person = await profile(this.env, user, issuer);
+    return person ? [person.email.toLowerCase(), ...(person.addresses ?? [])] : [];
+  }
+
+  private eraseRoomKeyData(): void {
+    for (const table of ["room_keys", "epochs", "device_chain", "chain_revocations"]) this.sql.exec(`DELETE FROM ${table}`);
+    if (this.has("SELECT 1 FROM chain_domains LIMIT 0")) this.sql.exec("DELETE FROM chain_domains");
   }
 
   /** Account deletion: every item and video `owner` shared from this room stops being readable, and none
@@ -596,6 +664,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL, preview = NULL, level = NULL, full_sealed = NULL, half = NULL");
       this.videos.end(null);
       this.setMeta("shares_closed", "1");
+      this.eraseRoomKeyData();
       endAllStreams(this.sql);
       // The project's log goes too: its tasks, chat and requests are plain text, and with its creator
       // gone no one could delete them. Nothing makes it again: every project route refuses from here.
@@ -622,8 +691,11 @@ export class Room extends DurableObject<RoomEnv> {
     const owner = this.meta("owner");
     if (!owner) return false;
     if (this.meta("shares_closed")) {
-      // A deletion from before closeItemShares erased the name left it here: it goes the next time anyone asks.
-      if (this.meta("name") !== undefined) this.sql.exec("DELETE FROM meta WHERE k = 'name'");
+      // A room closed by older code can still hold its name and key data.
+      this.ctx.storage.transactionSync(() => {
+        this.eraseRoomKeyData();
+        if (this.meta("name") !== undefined) this.sql.exec("DELETE FROM meta WHERE k = 'name'");
+      });
       return true;
     }
     if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) {
@@ -640,7 +712,9 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Every file
    *  of a Permissioned preview is checked here, too often to ask each time. Cached per Clerk instance,
-   *  whose user ids are its own. `fresh` asks Clerk whatever the cache holds. Throws ClerkUnavailable. */
+   *  whose user ids are its own. `fresh` asks Clerk whatever the cache holds. Throws ClerkUnavailable.
+   *  Only the creator and members are stored: account deletion visits the rooms a person joined, so
+   *  nothing would delete what was stored of anyone else. */
   private async person(user: string, issuer: string | undefined, fresh = false): Promise<Person | null> {
     const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
     const gone = () => guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length;
@@ -650,6 +724,8 @@ export class Room extends DurableObject<RoomEnv> {
       .toArray()[0];
     const asked = askedOf(this.env, issuer);
     if (!fresh && row?.role && row.issuer === asked && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
+    const passed = this.passing.get(user);
+    if (!fresh && !row && passed && passed.asked === asked && passed.checked > Date.now() - MEMBER_TTL_MS) return passed.person;
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
@@ -662,6 +738,14 @@ export class Room extends DurableObject<RoomEnv> {
       if (!countsForDomains(this.env, issuer) || row?.issuer !== asked) throw new NotItsWord("another instance's word on a domain");
       await this.leftDomain(user, via);
       return null;
+    }
+    // Read after Clerk, so someone who left meanwhile isn't written back.
+    this.passing.delete(user);
+    if (user !== this.meta("owner") && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length) {
+      // Not without a name: they may be giving one now, to try again.
+      if (p?.name) this.passing.set(user, { person: p, asked, checked: Date.now() });
+      if (this.passing.size > PASSING_MAX) this.passing.delete(this.passing.keys().next().value!);
+      return p;
     }
     // A refusal keeps its instance too, so the next preview check asks the same one.
     if (this.remember(user, p, asked)) await this.announce(user);
@@ -676,6 +760,20 @@ export class Room extends DurableObject<RoomEnv> {
     try {
       const person = await this.person(token.user, token.issuer);
       return person ? { user: token.user, person } : error("not_member", 403);
+    } catch (e) {
+      if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
+      throw e;
+    }
+  }
+
+  /** `caller`, for someone coming in to an older team's room: when their app can ask for a name, one
+   *  Clerk's team list has no name for goes by their username, which that list leaves out. */
+  private async teamCaller(request: Request, asks: unknown): Promise<{ user: string; person: Person } | Response> {
+    const caller = await this.caller(request);
+    if (caller instanceof Response || !this.nameNeeded(caller.user, caller.person, asks)) return caller;
+    try {
+      const name = (await profile(this.env, caller.user, caller.person.issuer))?.name ?? "";
+      return { ...caller, person: { ...caller.person, name } };
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
@@ -841,6 +939,8 @@ export class Room extends DurableObject<RoomEnv> {
       let video = taking();
       // A chunk is written once: one sent again after a lost answer is already here.
       if (video && video.have[part] !== "1") {
+        // Counted before the chunk is read, so nothing is waited on between `taking` and the bucket.
+        if (!await this.videos.count("write")) return videoDayUsed();
         const sealed = await bytesExactly(request, chunkSize(video.bytes, part));
         if (!sealed) return error("bad_chunk", 400);
         video = taking();
@@ -877,6 +977,7 @@ export class Room extends DurableObject<RoomEnv> {
     const made = await this.videos.create(id, visibility, sealed, bytes as number).finally(() => this.schedule());
     if (made === "used") return error("share_id_used", 409);
     if (made === "full") return error("video_quota", 403);
+    if (made === "day") return videoDayUsed();
     if (made === "ended") return error("not_found", 404);
     return new Response(null, { status: 201 });
   }
@@ -897,6 +998,7 @@ export class Room extends DurableObject<RoomEnv> {
       return json({ sealed: video.sealed, bytes: video.bytes });
     }
     if (part >= chunkCount(video.bytes)) return error("not_found", 404);
+    if (!await this.videos.count(reader.member ? "member" : "anyone")) return videoDayUsed();
     const chunk = await this.videos.read(id, part);
     if (!chunk) return error("not_found", 404);
     // The link may have been narrowed or revoked, or this member removed, while the bucket answered:
@@ -1004,6 +1106,8 @@ export class Room extends DurableObject<RoomEnv> {
   private async askToJoin(request: Request, id: string): Promise<Response> {
     const method = request.method;
     if (method !== "GET" && method !== "POST") return error("method_not_allowed", 405);
+    const sent = method === "POST" ? await jsonWithin<{ asks_name?: unknown }>(request) : null;
+    if (sent instanceof Response) return sent;
     if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
     let caller: { user: string; person: Person | null } | Response;
     if (this.meta("guest_scope") === "project") {
@@ -1025,11 +1129,16 @@ export class Room extends DurableObject<RoomEnv> {
         if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
         throw e;
       }
-    } else caller = await this.caller(request);
+    } else caller = await this.teamCaller(request, sent?.body?.asks_name);
     if (caller instanceof Response) return caller;
     // Read again after Clerk: the host may have revoked the share or deleted the room meanwhile.
-    if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
     const { user, person } = caller;
+    for (;;) {
+      if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
+      const noting = this.noting.get(user);
+      if (!noting) break;
+      await noting;
+    }
     if (user === this.meta("owner")) return error("is_host", 409);
     const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
     if (member) return method === "GET" ? json({ status: member.admitted === 1 ? "member" : "waiting" }) : error("already_member", 409);
@@ -1040,12 +1149,23 @@ export class Room extends DurableObject<RoomEnv> {
       const open = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM join_requests WHERE status = 'open'").one().n;
       if (open >= JOIN_REQUESTS_MAX) return error("requests_full", 429);
     }
+    if (this.nameNeeded(user, person, sent?.body?.asks_name)) return error("name_needed", 409);
     // Asking again keeps the request's status and age, so it can't climb back up a dismissed list.
     this.sql.exec(
       `INSERT INTO join_requests (id, name, email, photo, share, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
        ON CONFLICT (id) DO UPDATE SET name = ?2, email = ?3, photo = ?4, share = ?5`,
       user, person.name, person.email, person.photo ?? null, id, Date.now(),
     );
+    // Without that note, deleting their account would leave the request here.
+    const noting = this.noteAsked(user).catch(() => false);
+    this.noting.set(user, noting);
+    const noted = await noting;
+    // In one step with dropping the request below: another ask of theirs waits for both.
+    this.noting.delete(user);
+    if (!noted) {
+      if (!asked && this.exists()) this.sql.exec("DELETE FROM join_requests WHERE id = ?", user);
+      return error("not_recorded", 503);
+    }
     if (!asked) await this.schedule();
     return json({ status: "requested" }, asked ? 200 : 201);
   }
@@ -1082,8 +1202,15 @@ export class Room extends DurableObject<RoomEnv> {
     return streamResponse(logged(() => changeStream(this.sql, id, body, now)));
   }
 
+  /** Keeps the room's own id, which one made by an early relay didn't: the notes in people's directories
+   *  need it. The header could be anyone's; only this room's own name gives its object's id. */
+  private keepId(room: string | null) {
+    if (room && this.meta("owner") && !this.meta("room") && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) this.setMeta("room", room);
+  }
+
   async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
+    this.keepId(request.headers.get("x-yoke-room"));
     const streamPath = /^\/streams\/([0-9a-f]{32})$/.exec(pathname);
     if (streamPath || pathname === "/streams" || pathname.startsWith("/streams/")) {
       const response = streamPath || pathname === "/streams" ? await this.stream(request, streamPath?.[1] ?? null) : error("not_found", 404);
@@ -1234,7 +1361,7 @@ export class Room extends DurableObject<RoomEnv> {
           "SELECT m.id, p.name, p.email, p.photo, m.admitted, m.created, m.role, EXISTS (SELECT 1 FROM removed r WHERE r.id = m.id) AS back FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
         )
         .toArray()
-        .map(({ back, ...r }) => ({ ...r, name: hostsName(r.name ?? ""), admitted: r.admitted === 1, returning: back === 1, online: this.sockets(r.id).length > 0 }));
+        .map(({ back, ...r }) => ({ ...r, name: hostsName(r.name ?? ""), ...this.joinedNameless(r.id, r.name ?? ""), admitted: r.admitted === 1, returning: back === 1, online: this.sockets(r.id).length > 0 }));
       return json({ members });
     }
     m = pathname.match(/^\/members\/(user_\w+)\/admit$/);
@@ -1294,6 +1421,7 @@ export class Room extends DurableObject<RoomEnv> {
     // The chain here, before the membership check: one kept from a leave still ends at a removal
     // that comes after it.
     if (chain === "forget") forgetMemberKeys(this.sql, member, "forget");
+    else noteChainDomain(this.sql, member);
     if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return null;
     // An invite still waiting for an address of theirs would let them straight back in from another account.
     const ended = this.endInvitesTo(member);
@@ -1336,17 +1464,19 @@ export class Room extends DurableObject<RoomEnv> {
     return answer;
   }
 
-  /** Someone just let in: the invites still waiting for the addresses Clerk says are theirs, as
-   *  taking an invite reads them (`profile`'s `verified`), end. Only a project on the server invites
-   *  addresses. Read from Clerk when the request that let them in didn't: when Clerk can't answer,
-   *  the invites stay, for the creator to withdraw or for them to take. */
-  private async endInvitesOnceIn(member: string, proved?: readonly string[]): Promise<void> {
+  /** Someone just let in: the invites still waiting for any address Clerk calls verified as theirs
+   *  end (`profile`'s `addresses`), as when they take one, leave or are removed: also at an address
+   *  that couldn't let them in, or the creator would see someone already here as invited. Only a
+   *  project on the server invites addresses. Read from Clerk when the request that let them in
+   *  didn't: when Clerk can't answer, the invites stay, for the creator to withdraw or for them to
+   *  take. */
+  private async endInvitesOnceIn(member: string, known?: readonly string[]): Promise<void> {
     if (!this.meta("tasks_on_server")) return;
-    let addresses = proved;
+    let addresses = known;
     if (!addresses) {
       const issuer = this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", member).toArray()[0]?.issuer;
       try {
-        addresses = (await profile(this.env, member, issuer || undefined))?.verified ?? [];
+        addresses = (await profile(this.env, member, issuer || undefined))?.addresses ?? [];
       } catch (e) {
         if (e instanceof ClerkUnavailable) return;
         throw e;
@@ -1379,18 +1509,30 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Tells the log's clients when what `user` may do is no longer what it `was`. */
-  private noteRole(user: string, was: RoomRole | undefined, name = this.nameOf(user)) {
+  private noteRole(user: string, was: RoomRole | undefined, left = "") {
+    if (this.access(user) !== was) this.logMember(user, left);
+  }
+
+  /** The log keeps each name someone let in has had, for what a live stream must go on hiding. */
+  private logName(user: string) {
+    if (this.access(user)) this.logMember(user);
+  }
+
+  /** Writes what `user` may do and their name to the log, which skips what it already says. The name of
+   *  someone who isn't let in is left out, as everyone in the project reads the log, but for the one they
+   *  had here as they `left`. */
+  private logMember(user: string, left = "") {
     const role = this.access(user);
-    if (role === was) return;
-    this.openLog()?.member(user, role ?? null, name);
+    this.openLog()?.member(user, role ?? null, role ? this.nameOf(user) : left);
   }
 
   private nameOf(user: string): string {
     return personName(this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", user).toArray()[0]?.name ?? "");
   }
 
-  /** Everyone let in, the creator first. An Owner also sees who waits for Admit, and everyone's email. */
-  private members(role: RoomRole): { id: string }[] {
+  /** Everyone let in, the creator first. An Owner also sees who waits for Admit, and everyone's email;
+   *  the creator alone, how someone with no name came in. */
+  private members(user: string, role: RoomRole): { id: string }[] {
     const host = this.meta("owner")!;
     const owner = role === "owner";
     return this.sql
@@ -1401,7 +1543,7 @@ export class Room extends DurableObject<RoomEnv> {
       .toArray()
       .map((p) => ({
         id: p.id, name: personName(p.name), photo: p.photo, role: p.role ?? "owner", admitted: p.id === host || p.admitted === 1,
-        online: this.sockets(p.id).length > 0, ...(owner && { email: p.email }),
+        online: this.sockets(p.id).length > 0, ...(owner && { email: p.email }), ...(user === host && this.joinedNameless(p.id, p.name)),
       }));
   }
 
@@ -1468,8 +1610,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/leave" && method === "POST") {
       if (caller.user === this.meta("owner")) return error("is_host", 409);
-      // Their chain stays (K7). Deleting their account later doesn't reach a room they left, which
-      // drops off their project list, so it stays then too until a removal.
+      // Their chain stays (K7) until a removal, or until they delete their account (`keepsChain`).
       const ended = this.takeOut(caller.user, 4001, "unauthorized", "keep");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
       await this.unnote(ended ?? []);
@@ -1504,7 +1645,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (path === "/events") return { status: 200, body: this.log.since(user, seq("since", 0)) };
     if (path === "/channels") return { status: 200, body: { channels: this.log.channels(user), seq: this.log.head() } };
     if (path === "/members") {
-      const members = this.members(role);
+      const members = this.members(user, role);
       const here = new Set(members.map((m) => m.id));
       // The log's oldest events can have an email address for a name.
       const former = this.log.recorded().map((p) => ({ ...p, name: personName(p.name) })).filter((p) => p.name && !here.has(p.id));
@@ -1579,7 +1720,9 @@ export class Room extends DurableObject<RoomEnv> {
     const answer = this.log.once(author, id, () => {
       this.mayImport(author.user);
       if (this.deleting) throw new Refused("room_deleting", 409);
-      const done = this.log.finishImport(author, fields);
+      // Those let in before the log was made aren't in it yet, and a name they change is gone from here.
+      const members = this.sql.exec<{ id: string; role: string; name: string | null }>("SELECT m.id, m.role, p.name FROM members m LEFT JOIN people p USING (id) WHERE m.admitted = 1 ORDER BY m.created").toArray();
+      const done = this.log.finishImport(author, fields, members.map((m) => ({ ...m, name: personName(m.name ?? "") })));
       this.setMeta("tasks_on_server", "1");
       this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
       return done;
@@ -1647,8 +1790,8 @@ export class Room extends DurableObject<RoomEnv> {
     const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
     if (!token) return error("unauthorized", 401);
     if (token.user === this.meta("owner")) return error("is_host", 409);
-    // Only `domain` is read from the body: who is asking, and which addresses are theirs, is Clerk's word.
-    const asked = await jsonWithin<{ domain?: unknown }>(request);
+    // Who is asking, and which addresses are theirs, is Clerk's word, never the body's.
+    const asked = await jsonWithin<{ domain?: unknown; asks_name?: unknown }>(request);
     if (asked instanceof Response) return asked;
     const wanted = asked.body?.domain;
     if (wanted !== undefined && typeof wanted !== "string") return error("bad_domain", 400);
@@ -1661,8 +1804,10 @@ export class Room extends DurableObject<RoomEnv> {
       addresses = person?.verified ?? [];
       every = person?.addresses ?? [];
       domains = person?.domains ?? [];
+      const name = person?.name;
       if (person && this.meta("guest_scope") !== "project") person = await membership(this.env, this.meta("org")!, token.user, token.issuer);
-      if (person) person = { ...person, verified: addresses, addresses: every, domains };
+      // A team's list leaves out the username, which may be the only name they have.
+      if (person) person = { ...person, name: person.name || name || "", verified: addresses, addresses: every, domains };
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
@@ -1670,9 +1815,10 @@ export class Room extends DurableObject<RoomEnv> {
     if (!person) return error(wanted !== undefined ? "not_at_domain" : "not_member", 403);
     if (await this.ownerDeleted()) return error("not_invited", 403);
     // No await from here until they are let in, so a withdrawn invite or a Remove that landed meanwhile counts.
-    if (wanted !== undefined) return this.joinDomain(token.user, person, wanted, domains);
+    if (wanted !== undefined) return this.joinDomain(token.user, person, wanted, domains, asked.body?.asks_name);
     const invite = this.addressInvites().find((i) => addresses.includes(i.address));
     if (!invite) return error("not_invited", 403);
+    if (this.nameNeeded(token.user, person, asked.body?.asks_name)) return error("name_needed", 409);
     // Every invite to them ends here: an older one left waiting could raise their role later.
     const ended = every.filter((address) => this.sql.exec("DELETE FROM address_invites WHERE address = ?", address).rowsWritten);
     try {
@@ -1727,6 +1873,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true, taken_out: true });
       return gone ?? [];
     });
+    forgetDomainChains(this.sql, domain);
     this.log.domain({ user }, domain, null, through.length);
     await this.unnote(ended);
     await this.settleDomainNote(domain);
@@ -1736,7 +1883,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Someone at a domain the project is open to joins: let in at its role with no Admit, unless the
    *  creator removed them before, who waits for it. A member already in keeps their role and how they joined. */
-  private async joinDomain(member: string, person: Person, typed: string, domains: string[]): Promise<Response> {
+  private async joinDomain(member: string, person: Person, typed: string, domains: string[], asks: unknown): Promise<Response> {
     const checked = sharingDomain(typed);
     const open = "domain" in checked
       ? this.sql.exec<{ role: RoomRole }>("SELECT role FROM domains WHERE domain = ?", checked.domain).toArray()[0]
@@ -1745,6 +1892,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!domains.includes(checked.domain)) return error("not_at_domain", 403);
     const was = this.sql.exec<{ role: RoomRole; admitted: number }>("SELECT role, admitted FROM members WHERE id = ?", member).toArray()[0];
     if (was) return json({ member, name: person.name, email: person.email, role: was.role, admitted: was.admitted === 1, already: true });
+    if (this.nameNeeded(member, person, asks)) return error("name_needed", 409);
     return this.letIn(member, person, { id: `domain:${checked.domain}`, role: open.role }, "domain", checked.domain);
   }
 
@@ -1792,6 +1940,11 @@ export class Room extends DurableObject<RoomEnv> {
   /** Once account deletion has erased the log, there is nothing to keep. */
   private holdsProject(): boolean {
     return !!this.meta("tasks_on_server") && !this.meta("shares_closed");
+  }
+
+  /** Whether this room holds a device chain of `user`'s, as it does for someone who left (K7). */
+  keepsChain(user: string): boolean {
+    return this.exists() && hasChain(this.sql, user);
   }
 
   /** This project in `user`'s list. Why not, when it isn't: they aren't in it, it isn't on the server,
@@ -1855,12 +2008,38 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Notes this project in someone's own list. Missing it costs them a line there, never access, and
-   *  it is noted again whenever they connect. */
-  private async listFor(member: string) {
+   *  it is noted again whenever they connect. False, taking them out, when they deleted their account:
+   *  nothing else would. */
+  private async listFor(member: string): Promise<boolean> {
+    const room = this.meta("room");
+    if (!room) return true;
     try {
-      await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(member)).noteProject(this.meta("room")!);
+      // Only a plain no: a directory still on older code, as a deploy rolls out, answers nothing.
+      if (await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(member)).noteProject(room) !== false) return true;
     } catch (e) {
       console.error("listing a project failed:", e);
+      return true;
+    }
+    // Out even when Clerk can't say what other addresses they have: nothing would try again.
+    const issuer = this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", member).toArray()[0]?.issuer;
+    const theirs = await this.addressesOf(member, issuer || undefined).catch((e) => {
+      if (e instanceof ClerkUnavailable) return [];
+      throw e;
+    });
+    await this.forget(member, theirs);
+    return false;
+  }
+
+  /** Notes in someone's own directory that this room holds their request to join, for the deletion of
+   *  their account. False when it couldn't be noted, or they have deleted it already. */
+  private async noteAsked(user: string): Promise<boolean> {
+    const room = this.meta("room");
+    if (!room) return false;
+    try {
+      return await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(user)).noteAsked(room);
+    } catch (e) {
+      console.error("noting a request to join failed:", e);
+      return false;
     }
   }
 
@@ -2003,7 +2182,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Key rows (`/keys`), device chains (`/chain`) and epoch announcements (`/epochs`, `/epochs/:epoch`)
    *  of a project room, for its host and admitted members. Who may write what is in `roomKeys.ts`. */
   private async keys(request: Request, pathname: string): Promise<Response> {
-    if (this.meta("kind") !== "project") return error("not_found", 404);
+    if (this.meta("kind") !== "project" || await this.ownerDeleted()) return error("not_found", 404);
     const method = request.method;
     const epochPath = /^\/epochs\/(\d{1,10})$/.exec(pathname);
     const allowed = pathname === "/keys" ? ["GET", "PUT"] : pathname === "/chain" ? ["GET", "PUT", "DELETE"] : pathname === "/epochs" ? ["GET"] : epochPath ? ["PUT"] : null;
@@ -2013,6 +2192,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     const read = method === "PUT" || method === "DELETE" ? await jsonWithin<unknown>(request, MAX_BODY) : null;
     if (read instanceof Response) return read;
+    if (await this.ownerDeleted()) return error("not_found", 404);
     // No await from here on, so a Remove that landed while Clerk answered or the body was read counts.
     const owner = this.meta("owner");
     const isHost = caller.user === owner;
@@ -2154,7 +2334,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private async redeem(request: Request): Promise<Response> {
-    const readBody = await jsonWithin<{ invite?: unknown }>(request);
+    const readBody = await jsonWithin<{ invite?: unknown; asks_name?: unknown }>(request);
     if (readBody instanceof Response) return readBody;
     const body = readBody.body;
     if (typeof body?.invite !== "string") return error("bad_invite", 400);
@@ -2179,10 +2359,12 @@ export class Room extends DurableObject<RoomEnv> {
         if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
         throw e;
       }
-    } else caller = await this.caller(request);
+    } else caller = await this.teamCaller(request, body.asks_name);
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
+    // Before the invite is spent, so it still works once they have one.
+    if (this.nameNeeded(member, caller.person, body.asks_name)) return error("name_needed", 409);
     // Checked again: another redeem or a revoke may have landed while Clerk was being asked.
     // A reusable link stays valid until it runs out or the host revokes it; a single-use invite is spent here.
     const won = reusable
@@ -2210,6 +2392,8 @@ export class Room extends DurableObject<RoomEnv> {
     // host hears they're back even after missing this frame.
     const removed = this.isRemoved(member);
     const changed = this.remember(member, person);
+    // A lookup with no name leaves the one the room has.
+    if (!person.name) person = { ...person, name: personName(this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", member).one().name) };
     this.sql.exec("DELETE FROM join_requests WHERE id = ?", member);
     const role = invite.role;
     const was = this.sql.exec<{ role: RoomRole; admitted: number; invite: string | null }>("SELECT role, admitted, invite FROM members WHERE id = ?", member).toArray()[0];
@@ -2220,8 +2404,9 @@ export class Room extends DurableObject<RoomEnv> {
     const raised = by === "link" && !!was && power(role) > power(was.role);
     const hold = raised || (removed && by !== "reusable");
     this.sql.exec(
-      "INSERT INTO members (id, created, role, invite, domain) VALUES (?1, ?2, ?3, ?4, ?6) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, domain = ?6, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
-      member, Date.now(), role, invite.id, hold ? 1 : 0, domain,
+      // `came` is how they first came in: another invite they open later doesn't change it.
+      "INSERT INTO members (id, created, role, invite, domain, came) VALUES (?1, ?2, ?3, ?4, ?6, ?7) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, domain = ?6, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
+      member, Date.now(), role, invite.id, hold ? 1 : 0, domain, domain ? `${by}:${domain}` : by,
     );
     const admitted = !hold && (by !== "link" || was?.admitted === 1);
     // However they came in, once they are in, an invite still waiting for an address of theirs would
@@ -2248,6 +2433,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (admitted) this.admit(member, !removed);
       this.noteRole(member, had);
     }
+    if (changed) this.logName(member);
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
     // backlog like any frame, so a host back after longer than that reads /members once after its hello.
     // A new invite at the same role moves nothing, but GET /invites now lists them under it, so
@@ -2255,21 +2441,30 @@ export class Room extends DurableObject<RoomEnv> {
     // read the invites again on it. Only a move or a changed profile repeats their admission, as
     // before: the host acts on that.
     if (moved || changed || was?.invite !== invite.id) {
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name: hostsName(name), email, role, invite: invite.id, by, ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name: hostsName(name), email, role, invite: invite.id, by, ...this.joinedNameless(member, name), ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
       await this.schedule();
     }
-    await this.listFor(member);
-    if (arrived) await this.endInvitesOnceIn(member, person.verified);
+    if (!await this.listFor(member)) return error("not_member", 403);
+    if (arrived) await this.endInvitesOnceIn(member, person.addresses);
     return json({ member, name, email, role, admitted }, 201);
   }
 
   /** A guest gives up waiting for Admit: they stop being a member, what they sent while waiting goes,
-   *  and the host is told. An admitted member's leave changes nothing here: the host removes them.
+   *  and the host is told. An admitted member's leave changes nothing here while the project is on
+   *  its host's Mac: the host removes them. Once it is on the server, it takes them out as the
+   *  project's own `/leave` does; the Mac app calls this one either way.
    *  Clerk isn't asked, so leaving works while it is down. */
   private async leave(request: Request): Promise<Response> {
     const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
     if (!token) return error("unauthorized", 401);
     const member = token.user;
+    if (this.meta("tasks_on_server") && member !== this.meta("owner") && this.access(member)) {
+      const ended = this.takeOut(member, 4001, "unauthorized", "keep");
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
+      await this.unnote(ended ?? []);
+      await this.schedule();
+      return new Response(null, { status: 204 });
+    }
     if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     this.openLog()?.forget(member);
@@ -2495,6 +2690,7 @@ export class Room extends DurableObject<RoomEnv> {
     // Not readyState: a client's own close leaves the frames it sent before it still to be read.
     const att = ws.deserializeAttachment() as Attachment;
     if (att.closed) return;
+    if (!att.member && pastSignIn(message)) return shut(ws, 1009, "sign in first");
     let msg: Record<string, unknown>;
     try {
       if (typeof message !== "string") throw new Error("binary");
