@@ -10,7 +10,8 @@ export function shortAddress(address: string): { head: string; shown: string; ta
   const rest = address.slice(head.length);
   if (rest.length <= MAX) return null;
   const site = /^[^/?#]*/.exec(rest)![0].length;
-  if (hostOf(address) !== rest.slice(0, site).toLowerCase()) return null;
+  // A browser takes "\" for "/", so what follows one may not be where it seems.
+  if (address.includes("\\") || hostOf(address) !== rest.slice(0, site).toLowerCase()) return null;
   const whole = /^.*[/?#]/.exec(rest.slice(0, MAX))?.[0].length ?? 0;
   // Where not even the path's first part fits, some of that part. Never half of a character.
   const end = whole > site + 1 ? whole : Math.max(site, MAX);

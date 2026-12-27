@@ -33,6 +33,7 @@ describe("a long address in short", () => {
     // A browser takes "\\" for "/": this opens evil.example.
     expect(shown("https://evil.example\\@github.com/yoke-is/yoke/blob/main/README.md")).toBeNull();
     expect(shown("https://github.com\\evil.example/yoke-is/yoke/blob/main/README.md")).toBeNull();
+    expect(shown("https://github.com\\someone\\repo\\@github.com/yoke-is/yoke/blob/main/README.md")).toBeNull();
     expect(shown("https://EXAMPLE.com:8443/guides/getting-started/installing-on-a-mac")).toBe("EXAMPLE.com:8443/guides/getting-started/");
     expect(shown("https://example.com/@someone/a-post-with-a-rather-long-name")).toBe("example.com/@someone/");
   });
