@@ -876,6 +876,7 @@ mod tests {
             "password: \u{1b}[31mhunter22zqx\u{1b}[0m done",
             "\u{1b}[1mpassword\u{1b}[0m: hunter22zqx done",
             "so\u{1b}[1mpassword is hunter22zqx",
+            "é\u{1b}[1mpwd=hunter22zqx",
             "so\u{1b}[1mpassword\u{1b}[0m is hunter22zqx",
             "DB_\u{1b}[1mPASSWORD\u{1b}[0m=\u{1b}[31mhunter\u{1b}[7m22zqx\u{1b}[0m",
         ] {

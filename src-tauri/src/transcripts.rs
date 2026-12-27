@@ -227,11 +227,12 @@ fn redacted(lines: Vec<String>) -> Vec<String> {
             && rest.len() >= MIN_REST
             && (rest.bytes()).any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
         {
-            if out[i].starts_with(rest) {
-                out[i] = format!("{}{}", crate::secrets::MARKER, &out[i][rest.len()..]);
-                continue;
-            }
-            // Another secret in that word is hidden already: its first part is looked at below.
+            // Another secret in that word is hidden already: what is left of the word before it.
+            let marker = crate::secrets::MARKER;
+            let shown = out[i].find(marker).unwrap_or(out[i].len()).min(rest.len());
+            let after = &out[i][shown..];
+            out[i] = format!("{marker}{}", after.strip_prefix(marker).unwrap_or(after));
+            continue;
         }
         let tail = &a[a.trim_end_matches(word).len()..];
         let head = &b[..b.len() - b.trim_start_matches(word).len()];
@@ -419,18 +420,22 @@ mod tests {
     }
 
     #[test]
-    fn the_rest_of_a_wrapped_key_is_hidden_beside_another_secret() {
-        let first = r#"{"msg":"\u001b[31msk_live_4eC39HqLyjWDarj"#;
-        for (colour, reset) in [(r"\u001b[31m", r"\u001b[0m"), ("", "")] {
-            let lines = vec![
-                first.replace(r"\u001b[31m", colour),
-                format!(r#"tT1zdp7dcK2mN5pQ8s{reset}","password":"hunter22zqx"}}"#),
-            ];
-            let out = redacted(lines);
-            assert!(
-                !out[1].contains("tT1z") && !out[1].contains("hunter"),
-                "{out:?}"
-            );
+    fn the_rest_of_a_wrapped_secret_is_hidden_beside_another_one() {
+        for (first, rest) in [
+            (r#"{"msg":"sk_live_4eC39HqLyjWDarj"#, "tT1zdp7dcK2mN5pQ8s"),
+            (
+                r#"{"msg":"\u001b[31msk_live_4eC39HqLyjWDarj"#,
+                r"tT1zdp7dcK2mN5pQ8s\u001b[0m",
+            ),
+            // Known by its label, and a coloured key that isn't random.
+            (r#"{"password":"correcthorse"#, "Battery9"),
+            (r#"{"msg":"\u001b[31mghp_aaaaaaaaaa"#, r"aaaaBBBB9\u001b[0m"),
+        ] {
+            let second = format!(r#"{rest}","token":"hunter22zqx"}} done"#);
+            let out = redacted(vec![first.to_string(), second]);
+            let marker = crate::secrets::MARKER;
+            assert!(out[0].ends_with(marker), "{out:?}");
+            assert_eq!(out[1], format!(r#"{marker}"}} done"#), "{first}");
         }
     }
 
