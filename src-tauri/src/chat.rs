@@ -2833,13 +2833,10 @@ impl Threads {
     /// Records what the agents of project `to` wrote for message `id`, and takes back its waiting
     /// reminders when that answered it.
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
-        let over = || self.open_index(thread, |index| index.answered.contains(id));
-        let before = over()?;
+        let before = self.is_over(thread, id);
         let read = self.read_replies(bridge, thread, id, to);
-        if !before && over().unwrap_or(false) {
-            if let Err(e) = self.take_back_reminders(bridge, thread, id, to) {
-                eprintln!("yoke: a reminder of {id}, which is answered, stays queued: {e}");
-            }
+        if !before && self.is_over(thread, id) {
+            self.take_back_or_say(bridge, thread, id, to);
         }
         read
     }

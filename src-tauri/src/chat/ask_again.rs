@@ -5,6 +5,11 @@
 //! is gone, its agent left, or the swarm can't be read or doesn't say, so that delivery failed or
 //! isn't known, do its words go again, under the same id.
 //!
+//! An answer read while a reminder of its message still waits in the agent's queue takes that
+//! reminder back ([`Threads::take_back_reminders`]), so the agent isn't asked for what it has given.
+//! That is tried once (known limit: a reminder stays queued when the agent's Mac doesn't answer
+//! then, or everything is stopped).
+//!
 //! Yoke also asks again on its own for the host's unanswered messages, after gaps that double from
 //! 10 seconds ([`retry_gap`]), each counted from the last ask, until the agent answers, the message
 //! is cancelled, its agent is interrupted, or the retries run out about a day after it was sent.
@@ -22,9 +27,6 @@
 //! follows. Once a copy of the words arrived before a pause cut it off, or may have arrived, they
 //! say from then on that they may be a second copy (known limit: not after Yoke restarts, which
 //! forgets it).
-//!
-//! An answer that comes while a reminder of its message still waits in the agent's queue takes that
-//! reminder back ([`Threads::take_back_reminders`]), so the agent isn't asked for what it has given.
 
 use super::*;
 use crate::preamble::MAYBE_SENT;
@@ -512,8 +514,8 @@ impl Threads {
             };
         }
         // Last, as everything above takes a while: an answer may have come since the poll that led
-        // here. One written from now on doesn't stop it: the poll that reads it takes the reminder
-        // back if it still waits then.
+        // here. One written from now on doesn't stop it: a reminder still waiting once that is read
+        // is taken back.
         if retry.is_some() && !no_reply_waits(bridge, &project, events, message) {
             return Ok(None);
         }
@@ -649,16 +651,39 @@ impl Threads {
             }
             return Err(err.into());
         }
+        // An answer recorded while it was being sent found no reminder to take back.
+        if !resent && self.is_over(thread, message) {
+            self.take_back_or_say(bridge, thread, message, to);
+        }
         Ok(Some(e))
     }
 }
 
 impl Threads {
+    /// Whether `message` needs no answer now: it has its last one, or was cancelled.
+    pub(super) fn is_over(&self, thread: &str, message: &str) -> bool {
+        self.open_index(thread, |index| index.answered.contains(message))
+            .unwrap_or(false)
+    }
+
+    /// [`Self::take_back_reminders`], where a reminder left queued is no failure of the caller's.
+    pub(super) fn take_back_or_say(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        message: &str,
+        to: &str,
+    ) {
+        if let Err(e) = self.take_back_reminders(bridge, thread, message, to) {
+            eprintln!("yoke: a reminder of {message}, which is over, stays queued: {e}");
+        }
+    }
+
     /// Takes the reminders of `message`, which needs no answer now, out of its agent's queue, the
     /// latest first. The message's own words are never taken back. One the swarm refuses is left as
     /// it is: it has gone to its agent, and so have those queued before it, or that swarm's kitchen
     /// is too old to take any back.
-    pub(super) fn take_back_reminders(
+    fn take_back_reminders(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
@@ -666,15 +691,27 @@ impl Threads {
         to: &str,
     ) -> Result<()> {
         let events = self.load(thread)?;
-        let mut reminders = reminders(&events, message).peekable();
-        if reminders.peek().is_none() {
+        let reminders: Vec<&str> = (events.iter().rev())
+            .filter_map(|e| match e {
+                Event::AskedAgain {
+                    id,
+                    resent: false,
+                    ticket,
+                    ..
+                } if id == message => ticket.as_deref(),
+                _ => None,
+            })
+            .collect();
+        if reminders.is_empty() {
             return Ok(());
         }
         crate::remote_recovery::running(bridge)?;
         let project = bridge.store().get_project(to)?;
         let k = bridge.kitchen_of(&project)?;
         for ticket in reminders {
-            let ticket = now_held_as(bridge, &project, ticket);
+            // A move off a usage limit gives it to another agent as a new ticket.
+            let ticket = crate::limit_move::ticket_route(bridge.store(), &project.id, ticket)
+                .map_or_else(|| ticket.to_string(), |route| route.ticket);
             let args = ["withdraw", ticket.as_str()];
             bridge.kitchen_call_within(&k.host, &k.name, &args, TAKE_BACK_FOR)?;
             crate::report::record(&format!(
@@ -683,26 +720,6 @@ impl Threads {
         }
         Ok(())
     }
-}
-
-/// The tickets `message`'s reminders went as, the latest first.
-fn reminders<'a>(events: &'a [Event], message: &'a str) -> impl Iterator<Item = &'a str> {
-    events.iter().rev().filter_map(move |e| match e {
-        Event::AskedAgain {
-            id,
-            resent: false,
-            ticket,
-            ..
-        } if id == message => ticket.as_deref(),
-        _ => None,
-    })
-}
-
-/// The ticket that holds what went as `ticket` now: a move off a usage limit gives it to another
-/// agent as a new one.
-fn now_held_as(bridge: &KitchenBridge, project: &Project, ticket: &str) -> String {
-    crate::limit_move::ticket_route(bridge.store(), &project.id, ticket)
-        .map_or_else(|| ticket.to_string(), |route| route.ticket)
 }
 
 /// Whether nothing `message`'s agent wrote, an answer or a progress note, waits for the next poll to
@@ -729,10 +746,20 @@ fn reminder_waits(
     events: &[Event],
     message: &str,
 ) -> bool {
-    let Some(ticket) = reminders(events, message).next() else {
+    let Some(ticket) = events.iter().rev().find_map(|e| match e {
+        Event::AskedAgain {
+            id,
+            resent: false,
+            ticket,
+            ..
+        } if id == message => ticket.clone(),
+        _ => None,
+    }) else {
         return false;
     };
-    let ticket = now_held_as(bridge, project, ticket);
+    // A move off a usage limit gives it to another agent as a new ticket.
+    let ticket = crate::limit_move::ticket_route(bridge.store(), &project.id, &ticket)
+        .map_or(ticket, |route| route.ticket);
     let status = bridge
         .kitchen_of(project)
         .and_then(|k| bridge.ticket_status(&k, &ticket));
@@ -1445,6 +1472,39 @@ mod tests {
             assert!(front_desk::ended(&polled.events, "m1"), "{refusal}");
             s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
             assert_eq!(withdrawn(&s), ["t1"], "{refusal}");
+        }
+    }
+
+    #[test]
+    fn a_reminder_still_being_sent_when_the_answer_is_recorded_is_taken_back() {
+        for own in [true, false] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            s.says(&[("sous", idle())], &[("t0", "sous", "delivered")]);
+            let dir = s.rig.dir.path().display().to_string();
+            // Sending it takes until the test has recorded the answer.
+            s.rig.kitchen_cases(&format!(
+                "  ticket) touch {dir}/sending; while [ ! -e {dir}/answered ]; do sleep 0.02; done; exit 99 ;;\n{TAKEN_BACK}"
+            ));
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    if own {
+                        assert_eq!(went(&s, [10]), vec![10]);
+                    } else {
+                        ask(&s).unwrap();
+                    }
+                });
+                let sending = s.rig.dir.path().join("sending");
+                let give_up = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while !sending.exists() && std::time::Instant::now() < give_up {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                let shown = sending.exists();
+                poll_with(&s, "m1.md");
+                fs::write(s.rig.dir.path().join("answered"), "").unwrap();
+                assert!(shown);
+            });
+            assert_eq!(withdrawn(&s), ["t1"], "{own}");
         }
     }
 
