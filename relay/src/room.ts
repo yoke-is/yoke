@@ -1699,9 +1699,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), comments: this.log.commentCounts(), seq: this.log.head() } };
     if (path === "/memories") return { status: 200, body: { memories: this.log.memories(), seq: this.log.head() } };
     if (path === "/leases") return { status: 200, body: { leases: this.log.leases(), seq: this.log.head() } };
-    if (path === "/output") return { status: 200, body: { outputs: this.log.outputs() } };
+    if (path === "/output") return { status: 200, body: { outputs: this.log.outputs(user) } };
     const output = OUTPUT_PATH.exec(path);
-    if (output) return this.log.readOutput({ user: output[1], node: output[2], agent: output[3] }, seq("since", 0));
+    if (output) return this.log.readOutput(user, { user: output[1], node: output[2], agent: output[3] }, seq("since", 0));
     const task = /^\/tasks\/([\w.-]+)$/.exec(path);
     if (task) return { status: 200, body: this.log.task(task[1]) };
     throw new Refused("not_found", 404);
@@ -2182,14 +2182,19 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  /** Keeps a part of what an agent on `user`'s `node` printed, for the project's members to read, or
-   *  says why not: `user` must be let in here now, and able to write. */
-  async keepOutput(user: string, node: string, agent: string, start: number, data: Uint8Array): Promise<string | null> {
+  /** Keeps a part of what an agent on `user`'s `node` printed, for those who can read `channel`, or
+   *  says why not: `user` must be let in here now, able to write, and in that channel. */
+  async keepOutput(user: string, node: string, agent: string, channel: string | null, start: number, data: Uint8Array): Promise<string | null> {
     const may = await this.nodeRole(user);
     if ("error" in may) return may.error;
     if (may.role === "viewer") return "viewer";
     const due = this.log.due();
-    this.log.keepOutput({ user, node, agent }, start, data);
+    try {
+      this.log.keepOutput({ user, node, agent }, channel, start, data);
+    } catch (e) {
+      if (e instanceof Refused) return e.code;
+      throw e;
+    }
     if (this.log.due() < due) await this.schedule();
     return null;
   }

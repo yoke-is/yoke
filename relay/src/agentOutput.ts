@@ -27,11 +27,15 @@ export class AgentOutputs {
   constructor(private sql: SqlStorage) {}
 
   /** Keeps `data`, which begins at `start` in the agent's output, in place of anything kept from there on:
-   *  a part whose acknowledgement was lost comes again, longer when the agent has printed more since. */
-  keep(of: OutputOf, start: number, data: Uint8Array, now: number) {
+   *  a part whose acknowledgement was lost comes again, longer when the agent has printed more since.
+   *  `channel` is the one the agent works in, or null when its Mac doesn't say. An agent's output is all of
+   *  one channel: what was kept under another goes, so naming a new one never opens it to more people. */
+  keep(of: OutputOf, channel: string | null, start: number, data: Uint8Array, now: number) {
     if (!data.length) return;
+    const had = this.channel(of);
+    if (had !== undefined && had !== channel) this.delete(of);
     const { id } = this.sql
-      .exec<{ id: number }>("INSERT INTO outputs (user, node, agent, bytes, at) VALUES (?, ?, ?, 0, ?) ON CONFLICT DO UPDATE SET at = excluded.at RETURNING id", of.user, of.node, of.agent, now)
+      .exec<{ id: number }>("INSERT INTO outputs (user, node, agent, channel, bytes, at) VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT DO UPDATE SET at = excluded.at RETURNING id", of.user, of.node, of.agent, channel, now)
       .one();
     let added = data.length;
     for (const { size } of this.sql.exec<{ size: number }>("DELETE FROM output_parts WHERE output = ? AND start >= ? RETURNING size", id, start).toArray()) added -= size;
@@ -73,8 +77,13 @@ export class AgentOutputs {
   }
 
   /** Whose output is kept, the latest heard from first. */
-  list(): (OutputOf & { bytes: number; at: number })[] {
-    return this.sql.exec<{ user: string; node: string; agent: string; bytes: number; at: number }>("SELECT user, node, agent, bytes, at FROM outputs ORDER BY at DESC, id DESC").toArray();
+  list(): (OutputOf & { channel: string | null; bytes: number; at: number })[] {
+    return this.sql.exec<{ user: string; node: string; agent: string; channel: string | null; bytes: number; at: number }>("SELECT user, node, agent, channel, bytes, at FROM outputs ORDER BY at DESC, id DESC").toArray();
+  }
+
+  /** The channel an agent's output is of, null when its Mac didn't say, or undefined when none is kept. */
+  channel(of: OutputOf): string | null | undefined {
+    return this.sql.exec<{ channel: string | null }>("SELECT channel FROM outputs WHERE user = ? AND node = ? AND agent = ?", of.user, of.node, of.agent).toArray()[0]?.channel;
   }
 
   private id(of: OutputOf): number | undefined {

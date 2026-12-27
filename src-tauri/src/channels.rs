@@ -733,6 +733,23 @@ pub(crate) fn on_server(dir: &Path, project: &str) -> Result<BTreeMap<String, St
     Ok(load(dir, project)?.on_server)
 }
 
+/// The channel agent `agent` works in, by its id on the project's server: the one private channel
+/// that holds it by name, or General when none does. None when it can't be told: more than one
+/// holds it, or the one that does isn't on the server.
+pub(crate) fn of_agent(dir: &Path, project: &str, agent: &str) -> Result<Option<String>> {
+    let saved = load(dir, project)?;
+    let holds = |c: &&Channel| {
+        let agents = c.agents.iter().flatten();
+        c.people.is_some() && agents.into_iter().any(|a| a == agent)
+    };
+    let mut held = saved.channels.iter().filter(holds);
+    Ok(match (held.next(), held.next()) {
+        (None, _) => Some(GENERAL.into()),
+        (Some(c), None) => saved.on_server.get(&c.id).cloned(),
+        (Some(_), Some(_)) => None,
+    })
+}
+
 /// The channels of `project` that aren't on its server, but for those it won't take.
 pub(crate) fn not_on_server(dir: &Path, project: &str) -> Result<Vec<Channel>> {
     let mut saved = load(dir, project)?;
@@ -2094,6 +2111,27 @@ mod tests {
             None
         );
         assert_eq!(send_placed(d.path(), "p1", None, Ok).unwrap(), None);
+    }
+
+    #[test]
+    fn an_agent_works_in_the_private_channel_that_holds_it() {
+        let d = tempfile::tempdir().unwrap();
+        let of = |agent: &str| of_agent(d.path(), "p1", agent).unwrap();
+        let add = |name: &str, agents: Option<&[&str]>, people: Option<Vec<String>>| {
+            let agents = agents.map(|a| a.iter().map(|a| a.to_string()).collect());
+            add(d.path(), "p1", name, agents, people, "Ana").unwrap().0
+        };
+        add("Plans", Some(&["Kit", "Moss"]), None);
+        add("People", None, Some(vec![]));
+        let secret = add("Secret", Some(&["Kit", "Wren"]), Some(vec![]));
+        assert_eq!(of("Moss").as_deref(), Some("general"));
+        assert_eq!(of("Kit"), None, "the server doesn't have the channel yet");
+        let mut saved = load(d.path(), "p1").unwrap();
+        (saved.on_server).insert(secret.id.clone(), "c-0123456789".into());
+        save(d.path(), "p1", &saved).unwrap();
+        assert_eq!(of("Kit").as_deref(), Some("c-0123456789"));
+        add("Other", Some(&["Wren"]), Some(vec![]));
+        assert_eq!(of("Wren"), None, "two private channels hold it");
     }
 
     #[test]

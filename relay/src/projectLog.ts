@@ -178,7 +178,7 @@ export const LOG_SCHEMA = `
     CREATE TABLE IF NOT EXISTS leases (task TEXT PRIMARY KEY, state TEXT NOT NULL, user TEXT NOT NULL, node TEXT NOT NULL, agent TEXT NOT NULL, requester TEXT NOT NULL, fence INTEGER NOT NULL, expires INTEGER NOT NULL, outcome TEXT);
     CREATE INDEX IF NOT EXISTS leases_by_expiry ON leases (state, expires);
     CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL);
-    CREATE TABLE IF NOT EXISTS outputs (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, node TEXT NOT NULL, agent TEXT NOT NULL, bytes INTEGER NOT NULL, at INTEGER NOT NULL, UNIQUE (user, node, agent));
+    CREATE TABLE IF NOT EXISTS outputs (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, node TEXT NOT NULL, agent TEXT NOT NULL, channel TEXT, bytes INTEGER NOT NULL, at INTEGER NOT NULL, UNIQUE (user, node, agent));
     CREATE TABLE IF NOT EXISTS output_parts (id INTEGER PRIMARY KEY AUTOINCREMENT, output INTEGER NOT NULL, user TEXT NOT NULL, start INTEGER NOT NULL, size INTEGER NOT NULL, at INTEGER NOT NULL, data BLOB NOT NULL, UNIQUE (output, start));
     CREATE INDEX IF NOT EXISTS output_parts_by_user ON output_parts (user, id);
 `;
@@ -640,16 +640,30 @@ export class ProjectLog {
     return { status: 200, body: { task: id } };
   }
 
-  /** Keeps a part of an agent's output, which begins at `start` in it. */
-  keepOutput(of: OutputOf, start: number, data: Uint8Array) {
-    this.commit(() => this.output.keep(of, start, data, Date.now()));
+  /** Keeps a part of an agent's output, which begins at `start` in it, for those who can read `channel`.
+   *  Refused when the agent's owner can't read that channel themself. */
+  keepOutput(of: OutputOf, channel: string | null, start: number, data: Uint8Array) {
+    if (channel !== null) this.channel(of.user, channel);
+    this.commit(() => this.output.keep(of, channel, start, data, Date.now()));
   }
 
-  outputs() {
-    return this.output.list();
+  /** Whether `user` may read output of `owner`'s agent in `channel`, by the channels as they are now.
+   *  When its Mac didn't say which channel, only its owner and the project's creator may. */
+  private outputReader(user: string): (owner: string, channel: string | null) => boolean {
+    const mine = new Set(this.channels(user).map((c) => c.id));
+    return (owner, channel) => user === this.host || (channel === null ? user === owner : mine.has(channel));
   }
 
-  readOutput(of: OutputOf, since: number): Answer {
+  /** The agents whose output `user` may read. */
+  outputs(user: string) {
+    const reads = this.outputReader(user);
+    return this.output.list().filter((o) => reads(o.user, o.channel));
+  }
+
+  readOutput(user: string, of: OutputOf, since: number): Answer {
+    const channel = this.output.channel(of);
+    // The same answer for output that isn't kept and output in a channel they aren't in.
+    if (channel === undefined || !this.outputReader(user)(of.user, channel)) throw new Refused("no_output", 404);
     const read = this.output.read(of, since);
     if (!read) throw new Refused("no_output", 404);
     return { status: 200, body: { ...of, ...read } };

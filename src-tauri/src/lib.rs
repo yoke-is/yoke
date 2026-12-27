@@ -9013,6 +9013,9 @@ async fn node_agent_start(
         // own settings; risk levels that can't be read start nothing.
         let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
         let level = agent_autonomy::node_level(b.store().dir(), &defs, &id, &name)?;
+        // Unknown when the channels can't be read: then only its owner and the project's creator
+        // can read its output on the server.
+        let channel = channels::of_agent(b.store().dir(), &id, &name).unwrap_or(None);
         let started = node_local::start_agent(
             &store::home(),
             &id,
@@ -9022,6 +9025,7 @@ async fn node_agent_start(
             model.as_deref(),
             effort.as_deref(),
             level,
+            channel.as_deref(),
             &unstopped,
         )
         .map_err(BridgeError::Failed)?;

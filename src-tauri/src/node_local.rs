@@ -689,7 +689,8 @@ fn answered(dir: &Path, wait: Duration) -> Result<(), String> {
     Err(DIDNT_START.into())
 }
 
-/// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id. It is asked
+/// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id. `channel` is
+/// the one it works in, by its id on the project's server, when that is known. It is asked
 /// for, and asked for again ([`resend`]), only while `go_on` says so.
 #[allow(clippy::too_many_arguments)]
 pub fn start_agent(
@@ -701,6 +702,7 @@ pub fn start_agent(
     model: Option<&str>,
     effort: Option<&str>,
     autonomy: crate::risk::Autonomy,
+    channel: Option<&str>,
     go_on: &dyn Fn() -> bool,
 ) -> Result<String, String> {
     let mut params = json!({
@@ -716,6 +718,9 @@ pub fn start_agent(
     }
     if let Some(e) = effort {
         params["effort"] = e.into();
+    }
+    if let Some(c) = channel {
+        params["channel"] = c.into();
     }
     let launchctl = Path::new("/bin/launchctl");
     let body = start_from(home, &bundled()?, launchctl, START_TIMEOUT, params, go_on)?;

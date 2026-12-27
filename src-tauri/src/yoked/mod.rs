@@ -844,6 +844,8 @@ impl agents::Tools for NodeTools {
             "folder": by.folder,
             "runtime": by.runtime,
             "prompt": prompt,
+            // Work it hands on stays in its channel.
+            "channel": by.channel,
             // At the Concierge's own level, so its agent can do no more than it: a raise since it
             // started doesn't change what the Concierge itself runs with, and a lowering holds.
             "autonomy": by.autonomy.min(self.autonomy(&by.id)),

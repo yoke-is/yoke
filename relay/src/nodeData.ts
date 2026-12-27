@@ -30,7 +30,7 @@ const AUTH_FRAME_MAX = 1024;
  *  the hub's word of a revoke never arrived. */
 export const RECHECK_MS = 60_000;
 
-interface Output { agent: string; project: string; offset: number; data: Uint8Array }
+interface Output { agent: string; project: string; channel: string | null; offset: number; data: Uint8Array }
 
 /** The part of an agent's output `message` carries, a line of JSON naming it and then its bytes, or null
  *  when it isn't one. */
@@ -40,11 +40,12 @@ function outputOf(message: string | ArrayBuffer): Output | null {
   const line = frame.subarray(0, HEAD_BYTES).indexOf(10);
   if (line < 0) return null;
   try {
-    const { type, agent, project, offset, bytes } = JSON.parse(new TextDecoder().decode(frame.subarray(0, line))) as Record<string, unknown>;
+    const { type, agent, project, channel = null, offset, bytes } = JSON.parse(new TextDecoder().decode(frame.subarray(0, line))) as Record<string, unknown>;
     const data = frame.subarray(line + 1);
     const ok = type === "output" && typeof agent === "string" && /^[\w-]{1,64}$/.test(agent) && typeof project === "string" && PROJECT.test(project)
+      && (channel === null || (typeof channel === "string" && /^[\w-]{1,64}$/.test(channel)))
       && Number.isSafeInteger(offset) && (offset as number) >= 0 && Number.isSafeInteger((offset as number) + data.length) && bytes === data.length;
-    return ok ? { agent: agent as string, project: project as string, offset: offset as number, data } : null;
+    return ok ? { agent: agent as string, project: project as string, channel, offset: offset as number, data } : null;
   } catch {
     return null;
   }
@@ -118,7 +119,7 @@ export class NodeData extends DurableObject<NodeDataEnv> {
     if (!part) return "bad_part";
     const rooms = this.env.ROOMS;
     if (!rooms) throw new Error("no rooms");
-    return rooms.get(rooms.idFromName(part.project)).keepOutput(user, node, part.agent, part.offset, part.data);
+    return rooms.get(rooms.idFromName(part.project)).keepOutput(user, node, part.agent, part.channel, part.offset, part.data);
   }
 
   /** The node's key was revoked: its data connection ends with its control connection. */

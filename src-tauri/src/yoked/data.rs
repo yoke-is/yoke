@@ -6,7 +6,7 @@
 //! sent, only what was written since the node began to follow it, and only once the app has said
 //! what to follow since the node started; an agent in a project that lives only on this Mac sends
 //! nothing. Output goes in parts of at most the server's `part_bytes`, each one binary frame: a line of JSON naming the
-//! agent, its project and where the part starts in its output, then the bytes. The next part
+//! agent, its project, the channel it works in when the app said which, and where the part starts in its output, then the bytes. The next part
 //! goes only once the server acknowledges the last, naming its size, and `sent.json` keeps how
 //! much of each agent's output the server acknowledged, so a dropped connection skips nothing and
 //! resends at most the part it dropped on. Those counts hold for one pairing, one spawn of an
@@ -233,6 +233,7 @@ fn session(
                 "type": "output",
                 "agent": next.agent,
                 "project": next.project,
+                "channel": next.channel,
                 "offset": next.offset,
                 "bytes": next.bytes.len(),
             })
@@ -269,6 +270,7 @@ pub(super) struct Part {
     pub agent: String,
     pub tag: Option<String>,
     pub project: String,
+    pub channel: Option<String>,
     pub offset: u64,
     pub bytes: Vec<u8>,
 }
@@ -356,6 +358,7 @@ pub(super) fn read_part(
         agent: agent.id,
         tag: agent.tag,
         project: to.0,
+        channel: agent.channel,
         offset,
         bytes,
     }))

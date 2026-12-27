@@ -176,6 +176,10 @@ pub struct Agent {
     /// ([`Agents::wake`]), in place of the run before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub was: Vec<String>,
+    /// The channel it works in, by its id on the project's server, sent with its output so only
+    /// those who can read that channel can read it. None when the app didn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     pub at: u64,
 }
 
@@ -244,6 +248,9 @@ pub struct Start {
     pub role: Role,
     #[serde(default)]
     pub autonomy: Option<Autonomy>,
+    /// The channel it works in ([`Agent::channel`]).
+    #[serde(default)]
+    pub channel: Option<String>,
 }
 
 /// A model or effort as runtimes and providers write them (`opus[1m]`, `provider/model`, a
@@ -280,6 +287,7 @@ impl Wake {
             effort: a.effort.clone(),
             role: a.role,
             autonomy: self.autonomy,
+            channel: a.channel.clone(),
         }
     }
 }
@@ -299,6 +307,13 @@ impl Start {
         }
         if !contract::valid_id(&self.project) {
             return Err("a project id is 1 to 64 of A-Z, a-z, 0-9, _ and -".into());
+        }
+        if self
+            .channel
+            .as_ref()
+            .is_some_and(|c| !contract::valid_id(c))
+        {
+            return Err("a channel's id is 1 to 64 of A-Z, a-z, 0-9, _ and -".into());
         }
         if !self.folder.starts_with('/') || !Path::new(&self.folder).is_dir() {
             return Err(format!("{} isn't a folder on this Mac.", self.folder));
@@ -649,6 +664,7 @@ impl Agents {
                 effort: s.effort.clone(),
                 session: from.and_then(|from| from.session.clone()),
                 was,
+                channel: s.channel.clone(),
                 at: now_secs(),
             },
         );

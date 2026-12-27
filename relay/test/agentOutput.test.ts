@@ -31,7 +31,7 @@ async function mac(who: Someone) {
   await nth("hello");
   const frame = (room: string, offset: number, text: string | Uint8Array, head: Msg = {}) => {
     const data = typeof text === "string" ? new TextEncoder().encode(text) : text;
-    const line = new TextEncoder().encode(`${JSON.stringify({ type: "output", agent: "a1", project: room, offset, bytes: data.length, ...head })}\n`);
+    const line = new TextEncoder().encode(`${JSON.stringify({ type: "output", agent: "a1", project: room, channel: "general", offset, bytes: data.length, ...head })}\n`);
     const whole = new Uint8Array(line.length + data.length);
     whole.set(line);
     whole.set(data, line.length);
@@ -71,13 +71,67 @@ it("lets every member read what a member's agent printed, and no one else", asyn
   for (const who of [p.host, ben, vic]) expect(await read(p, who, `${m.path}/a1`)).toEqual(whole);
   expect(await read(p, vic, `${m.path}/a1`, 4)).toEqual({ start: 4, end: 12, more: false, text: "zwei ü\n" });
   expect(await read(p, vic, `${m.path}/a1`, 12)).toEqual({ start: 12, end: 12, more: false, text: "" });
-  expect((await p.api(vic, "GET", "/output")).body.outputs).toEqual([{ user: ben.user, node: m.node, agent: "a1", bytes: 12, at: expect.any(Number) }]);
+  expect((await p.api(vic, "GET", "/output")).body.outputs).toEqual([{ user: ben.user, node: m.node, agent: "a1", channel: "general", bytes: 12, at: expect.any(Number) }]);
   for (const who of [waiting, await person("zoe")]) {
     expect(await read(p, who, `${m.path}/a1`)).toEqual({ status: 403, error: "not_member" });
     expect((await p.api(who, "GET", "/output")).body).toEqual({ error: "not_member" });
   }
   expect(await read(p, null, `${m.path}/a1`)).toEqual({ status: 401, error: "unauthorized" });
   expect(await read(p, ben, `${m.path}/a2`)).toEqual({ status: 404, error: "no_output" });
+});
+
+it("lets only a private channel's people and the project's creator read what an agent in it printed", async () => {
+  const p = await project();
+  const ben = await p.member("ben"), ana = await p.member("ana"), olga = await p.member("olga", "owner"), vic = await p.member("vic", "viewer");
+  const { id: channel } = (await p.api(p.host, "POST", "/channels", { name: "Secret", people: [ben.user, ana.user, vic.user] })).body;
+  const m = await mac(ben);
+  expect(await m.send(p.room, 0, "secret", { channel })).toEqual({});
+  expect(await m.send(p.room, 0, "open", { agent: "a2" })).toEqual({});
+  const secret = { start: 0, end: 6, more: false, text: "secret" }, open = { start: 0, end: 4, more: false, text: "open" };
+  const listed = async (who: Someone) => (await p.api(who, "GET", "/output")).body.outputs.map((o: Msg) => [o.agent, o.channel]).sort();
+  for (const who of [p.host, ben, ana, vic]) {
+    expect(await read(p, who, `${m.path}/a1`)).toEqual(secret);
+    expect(await listed(who)).toEqual([["a1", channel], ["a2", "general"]]);
+  }
+  // An Owner of the project who isn't in the channel is told what they would be were nothing kept.
+  expect(await read(p, olga, `${m.path}/a1`)).toEqual({ status: 404, error: "no_output" });
+  expect(await listed(olga)).toEqual([["a2", "general"]]);
+  expect(await read(p, olga, `${m.path}/a2`)).toEqual(open);
+  // By who is in it at each read: out of the channel, but still in the project.
+  expect((await p.api(p.host, "PATCH", `/channels/${channel}`, { people: [ben.user] })).status).toBe(200);
+  expect(await read(p, ana, `${m.path}/a1`)).toEqual({ status: 404, error: "no_output" });
+  expect(await listed(ana)).toEqual([["a2", "general"]]);
+  expect(await read(p, ana, `${m.path}/a2`)).toEqual(open);
+  expect(await read(p, ben, `${m.path}/a1`)).toEqual(secret);
+  // Nor is a part taken from a Mac whose owner isn't in the channel it names.
+  const anas = await mac(ana);
+  expect(await anas.send(p.room, 0, "in", { channel })).toEqual({ refused: "no_channel" });
+  expect(await anas.send(p.room, 0, "in", { channel: "c-0000000000" })).toEqual({ refused: "no_channel" });
+  expect(await stored(p)).toBe(2);
+});
+
+it("lets only its owner and the project's creator read output whose channel the Mac didn't say", async () => {
+  const p = await project();
+  const ben = await p.member("ben"), olga = await p.member("olga", "owner");
+  const m = await mac(ben);
+  for (const [agent, channel] of [["a1", undefined], ["a2", null]] as const) {
+    expect(await m.send(p.room, 0, "whose?", { agent, channel })).toEqual({});
+    for (const who of [p.host, ben]) expect(await read(p, who, `${m.path}/${agent}`)).toEqual({ start: 0, end: 6, more: false, text: "whose?" });
+    expect(await read(p, olga, `${m.path}/${agent}`)).toEqual({ status: 404, error: "no_output" });
+  }
+  expect((await p.api(olga, "GET", "/output")).body).toEqual({ outputs: [] });
+});
+
+it("doesn't open what an agent printed in one channel to the readers of the next", async () => {
+  const p = await project();
+  const ben = await p.member("ben"), ana = await p.member("ana");
+  const { id: channel } = (await p.api(p.host, "POST", "/channels", { name: "Secret", people: [ben.user] })).body;
+  const m = await mac(ben);
+  await m.send(p.room, 0, "secret", { channel });
+  await m.send(p.room, 6, "open");
+  expect(await read(p, ana, `${m.path}/a1`)).toEqual({ start: 6, end: 10, more: false, text: "open" });
+  expect((await p.api(ana, "GET", "/output")).body.outputs[0].bytes).toBe(4);
+  expect(await stored(p)).toBe(1);
 });
 
 it("refuses a part from a Mac whose owner isn't let in to the project it names, and takes its others", async () => {
@@ -227,7 +281,7 @@ it("keeps at most 64 MiB of a person's agents, dropping their own oldest and no 
 it("doesn't keep a frame that isn't a part of an agent's output, and says so", async () => {
   const p = await project();
   const m = await mac(p.host);
-  for (const head of [{ type: "file" }, { agent: "../a" }, { project: "x" }, { offset: -1 }, { offset: 1.5 }, { bytes: 4 }]) {
+  for (const head of [{ type: "file" }, { agent: "../a" }, { project: "x" }, { channel: "../c" }, { channel: 1 }, { channel: "" }, { offset: -1 }, { offset: 1.5 }, { bytes: 4 }]) {
     expect(await m.send(p.room, 0, "words", head), JSON.stringify(head)).toEqual({ refused: "bad_part" });
   }
   expect(await stored(p)).toBe(0);
