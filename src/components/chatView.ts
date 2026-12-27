@@ -60,7 +60,7 @@ import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { reviewBadge } from "./reviewBadge";
 import { personFace, personPill, pressesPanel, repaintPersonPills } from "./personPill";
-import { factsIn, togglePersonPanel } from "./personPanel";
+import { factsIn, placeBefore, togglePersonPanel } from "./personPanel";
 import { waitingRoom } from "./waitingRoom";
 import { listedOwnerAgents } from "./ownerAgents";
 import { isOwnerAgentMention, ownerAgentMentions } from "../ownerAgentsLogic";
@@ -1740,7 +1740,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sent = h(
       "div",
       { class: `msg spoken ${mine ? "me" : "them"}`, "data-msg": t.id, ...only },
-      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author, p), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? personFace(p, t.author, asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null))) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
+      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author, p), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? personFace(p, t.author, asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null))) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -2036,15 +2036,18 @@ function interruptControl(p: Project, t: Turn, name: string): HTMLElement | null
 /** Whether the cook `t` waits on was interrupted after `t` was sent, and since then neither steered nor
  *  asked for `t` again, which has it answer after all. */
 function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
-  let stopped = false;
+  // When it was interrupted, 0 while nothing says it still is.
+  let stopped = 0;
   for (const e of events) {
-    if (e.type === "asked_again" && e.id === t.id) stopped = false;
+    // This line is written once the ask has gone, with when that began: an interrupt made meanwhile is
+    // already read, and came after it.
+    if (e.type === "asked_again" && e.id === t.id && e.at > stopped) stopped = 0;
     if ((e.type !== "interrupted" && e.type !== "steered") || e.at <= t.at || e.cook !== t.cook || e.to !== t.to) continue;
-    if (e.type === "interrupted") stopped = true;
+    if (e.type === "interrupted") stopped = Math.max(stopped, e.at);
     // A steer whose Enter failed sits in the agent's input: it hasn't been told anything yet.
-    else if (e.entered) stopped = false;
+    else if (e.entered) stopped = 0;
   }
-  return stopped;
+  return stopped > 0;
 }
 
 /** A message whose agent was interrupted: no answer until it's told to go on, and the way to tell it.

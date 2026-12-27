@@ -21,8 +21,9 @@ import { isPersonMention } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { featuresIn, isGuestIn, joinedIn } from "../role";
+import { roleName } from "../roleNames";
 import { roomMembers } from "../room";
-import { authorName, type Author, type ChatEvent } from "../thread";
+import { authorName, authorPlace, type Author, type ChatEvent } from "../thread";
 import { beadChip } from "./beadChip";
 import { knownMentions, showAnswerInChat, showInChat } from "./chatView";
 import { handsIn, handsTaskIds } from "./hands";
@@ -42,7 +43,16 @@ export function factsIn(p: Project, who: Author): PersonFacts {
   const facts = personFacts(who, guest ? null : roomMembers(p), guest ? joinedIn(p.id)?.host ?? null : null);
   // An invited Owner's list is from one moment, so it gives a photo, but not a role or whether
   // someone is still in the project: those may have changed since.
-  return guest && who.role === "guest" && who.id ? { ...facts, photo: rosterPhoto(p.id, who.id) } : facts;
+  if (!guest || who.role !== "guest" || !who.id) return facts;
+  const own = who.id === joinedIn(p.id)?.member ? joinedIn(p.id)?.access : null;
+  return { ...facts, role: own ? roleName(own) : null, photo: rosterPhoto(p.id, who.id) };
+}
+
+/** What stands before the time of what `who` wrote: their place in the project, when this window
+ *  knows it, and a comma. */
+export function placeBefore(p: Project, who: Author): string {
+  const place = who.role === "guest" ? factsIn(p, who).role?.toLowerCase() : authorPlace(who);
+  return place ? `${place}, ` : "";
 }
 
 /** Whether `who` is the person at this window. */
@@ -217,7 +227,7 @@ export function personPanel(p: Project): HTMLElement | null {
   if (title) title.textContent = facts.name;
   drawn.body.replaceChildren(
     h("div", { class: "person-head" }, memberAvatar(initials(facts.name), facts.name, isViewer(p, who) ? ownPhoto() : photoAt(facts.photo), null),
-      h("div", {}, h("span", {}, facts.role), facts.note ? h("span", { class: "muted" }, facts.note) : null)),
+      h("div", {}, facts.role ? h("span", {}, facts.role) : null, facts.note ? h("span", { class: "muted" }, facts.note) : null)),
     ...personDetails(p, who, opening));
   return drawn.panel;
 }
