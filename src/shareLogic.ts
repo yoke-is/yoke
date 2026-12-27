@@ -166,9 +166,9 @@ export function inviteState(v: InviteView, nameOf: NameOf, now = Date.now()): st
 export const ASKED_AGAIN = "Asked to join again";
 export const ASKED_AGAIN_CHECK = "They were in before. Check with them that it's them before you admit them.";
 
-/** Someone waiting whom the project's creator removed before. */
+/** Someone waiting who was removed before, by the project's creator or an Admin they invited. */
 export const REMOVED_BEFORE = "Removed before";
-export const REMOVED_BEFORE_NOTE = "You removed them before";
+export const REMOVED_BEFORE_NOTE = "They were removed before";
 
 /** What became of someone who joined through it. */
 export const personOutcome = (p: { admitted: boolean; asked_again?: boolean }) =>

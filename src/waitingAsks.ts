@@ -27,7 +27,8 @@ export async function removing<T>(project: string, member: string, go: () => Pro
 
 /** Forgets who was answered, by `people`, everyone now in `project` or waiting to be: whoever was let
  *  in or removed, from here or another device. A removal elsewhere shows once they wait again: they
- *  are `returning` and weren't before. */
+ *  are `returning` and weren't before. Someone who already was looks the same after another one, so they
+ *  stay put away. */
 export function forgetAnswered(project: string, people: readonly { id: string; admitted: boolean; returning?: boolean }[]) {
   const waiting = new Set(people.filter((m) => !m.admitted).map((m) => askKey(project, m.id)));
   const answered = people.filter((m) => m.admitted).map((m) => askKey(project, m.id));

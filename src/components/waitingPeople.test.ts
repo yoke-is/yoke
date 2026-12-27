@@ -113,7 +113,7 @@ for (const [how, answered] of answers) it(`asks again about someone put away who
   expect(rows()).toEqual(["Gil is waiting to join Harbor"]);
 });
 
-it("says whom the host removed before, in the bar, People, the chat's card and Share, until they are let in", async () => {
+it("says who was removed before, in the bar, People, the chat's card and Share, until they are let in", async () => {
   rooms.h = { members: [ana, bo, { ...wren, returning: true } as never] };
   await changed("h");
   const places = () => ({
@@ -121,10 +121,10 @@ it("says whom the host removed before, in the bar, People, the chat's card and S
     chat: waitingCards(harbor as never), share: [...roomFacts(harbor as never).querySelectorAll(".share-person")].filter((r) => !r.textContent!.includes("Ana")),
   });
   for (const [where, found] of Object.entries(places())) {
-    const marked = found.map((e) => [e.textContent!.includes("Wren Ito"), /You removed them before|Removed before/.test(e.textContent!)]);
+    const marked = found.map((e) => [e.textContent!.includes("Wren Ito"), /They were removed before|Removed before/.test(e.textContent!)]);
     expect(marked.sort(), where).toEqual([[false, false], [true, true]]);
   }
-  expect(document.querySelector(".waiting-live")!.textContent).toBe("Bo is waiting to join Harbor. Wren Ito is waiting to join Harbor. You removed them before.");
+  expect(document.querySelector(".waiting-live")!.textContent).toBe("Bo is waiting to join Harbor. Wren Ito is waiting to join Harbor. They were removed before.");
   rooms.h = { members: [ana, { ...wren, admitted: true }] };
   await changed("h");
   expect(Object.values(places()).flat().map((e) => e.textContent).join()).not.toMatch(/emoved/);
@@ -244,9 +244,9 @@ it("in a project on the server, asks its creator alone", async () => {
   expect(waitingBar()).toBeNull();
   app.state.joined = [view(true)];
   expect(rows()).toEqual(["Wren Ito is waiting to join Harbor"]);
-  expect(waitingBar()!.textContent).not.toContain("removed them");
+  expect(waitingBar()!.textContent).not.toContain("removed before");
   Object.assign(people[1], { returning: true });
-  expect(waitingBar()!.textContent).toContain("as Collaborator. You removed them before. Let them in if");
+  expect(waitingBar()!.textContent).toContain("as Collaborator. They were removed before. Let them in if");
   press("Let Wren Ito in").click(); await settle();
   expect(app.call).toHaveBeenCalledWith("server_admit", { id: "h", member: "wren" });
   // Not offered again while the list that says so is on its way.

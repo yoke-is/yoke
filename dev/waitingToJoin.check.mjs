@@ -56,11 +56,10 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
     assert.equal(await page.locator('.dir-waiting').count(), 0);
     await shot(page, 'owner-let-in');
 
-    // Keyboard focus in People stays there when a redraw makes the buttons again.
     // Someone removed before says so in all four places, and someone new doesn't.
     await page.evaluate(() => window.__guestCame('mr', 'Rae Moss', undefined, true));
     await come('mn', 'Ned Hart');
-    const note = 'You removed them before';
+    const note = 'They were removed before';
     const marked = async (rows, what, words = note) => {
       await rows.filter({ hasText: 'Rae Moss' }).filter({ hasText: words }).first().waitFor({ timeout: SOON });
       assert.equal(await rows.filter({ hasText: 'Ned Hart' }).filter({ hasText: words }).count(), 0, `${what}: nothing extra for someone new`);
@@ -78,6 +77,7 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
     await bar.waitFor({ state: 'detached', timeout: SOON });
     await show('people');
 
+    // Keyboard focus in People stays there when a redraw makes the buttons again.
     await come('mf', 'Ida Fox');
     await top.getByRole('button', { name: 'Let Ida Fox in' }).focus();
     await page.evaluate(async () => (await import('/src/app.ts')).render());

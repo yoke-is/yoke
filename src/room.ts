@@ -50,7 +50,7 @@ export interface Member {
   role?: RoomRole;
   /** Let in before and asking for the room key again, as the host's app recorded it. */
   asked_again?: boolean;
-  /** Waiting after the host removed them. */
+  /** Waiting after the host, or an Admin they invited, removed them. */
   returning?: boolean;
 }
 export interface Held {
@@ -335,7 +335,7 @@ function requestRows(p: Project, r: RoomView): HTMLElement[] {
       memberAvatar(initials(x.name), x.name, photoAt(x.photo), null),
       h("span", { class: "share-person-name" }, x.name, h("span", { class: "share-person-email" }, x.email)),
       h("span", { class: "share-person-role" }, requestFrom(x)),
-      x.returning ? h("span", { class: "share-person-role", title: "You removed them before" }, "Removed before") : null,
+      x.returning ? h("span", { class: "share-person-role", title: REMOVED_BEFORE_NOTE }, REMOVED_BEFORE) : null,
       ...(x.status === "open"
         ? [
             tag(button(`Admit ${x.name}`, () => answer(p, x, "admit"), "link"), `Send ${x.name} a Viewer invite; they're let in when they use it`),
@@ -1181,7 +1181,7 @@ export function waitingCards(p: Project): HTMLElement[] {
       "section",
       { class: "agent-prompt", "aria-label": `${x.name} asked to join` },
       h("h3", {}, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null), `${x.name} asked to join`),
-      h("p", { class: "question" }, `${x.email}. ${requestFrom(x)}. Admit sends them a Viewer invite. ${x.returning ? "You removed them before, so once they use it they wait for your Admit again." : "They're let in when they use it."}`),
+      h("p", { class: "question" }, `${x.email}. ${requestFrom(x)}. Admit sends them a Viewer invite. ${x.returning ? "They were removed before, so once they use it they wait for your Admit again." : "They're let in when they use it."}`),
       h(
         "div",
         { class: "options" },

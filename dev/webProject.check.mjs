@@ -342,10 +342,10 @@ async function waiting(name, type, viewport, host, visitor) {
     await api(host, 'DELETE', `${p.at}/members/user_visitor`);
     await bar.waitFor({ state: 'detached', timeout: 5000 });
     await them.page.getByText(`You're no longer in ${title}.`).waitFor({ timeout: 20_000 });
-    assert.equal(await bar.getByText('You removed them before').count(), 0);
+    assert.equal(await bar.getByText('They were removed before').count(), 0);
     await come();
     await bar.getByText(`Vera Visitor is waiting to join ${title}`).waitFor({ timeout: 5000 });
-    await bar.getByText('You removed them before.').waitFor({ timeout: 5000 });
+    await bar.getByText('They were removed before.').waitFor({ timeout: 5000 });
     assert.ok(await owner.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
     await shot(owner, '14-waiting-owner');
     await them.page.reload();
