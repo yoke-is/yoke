@@ -4,6 +4,7 @@ import { call, showNotice, state } from "./app";
 import { writeClipboard } from "./components/copyButton";
 import { rereadMadeBefore } from "./components/madeBeforeHide";
 import { openSecretShare, type SecretShareLink } from "./components/secretShare";
+import { stillShown } from "./dom";
 import { shareMentionTable, type ShareMention } from "./itemShareMentionsLogic";
 import { peopleMentions } from "./people";
 import { roleIn } from "./role";
@@ -70,7 +71,8 @@ export const itemSharePublisher = {
     if (!canShare(project) || !opener.isConnected) return Promise.resolve(false);
     const opening = ++latestOpen;
     const selectionIsCurrent = () => latestOpen === opening && canShare(project);
-    const openingIsCurrent = () => selectionIsCurrent() && opener.isConnected;
+    // The chat can redraw while the link is read, which replaces a message's button.
+    const openingIsCurrent = () => selectionIsCurrent() && stillShown(opener);
     const item = { id: project, target: { kind, id } };
     // Signing in first takes too long for the click to still count, so that path opens without copying
     // or making a link.

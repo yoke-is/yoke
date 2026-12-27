@@ -123,6 +123,11 @@ function keyed(key: string | undefined): HTMLElement | null {
   return [...document.querySelectorAll<HTMLElement>("[data-focus-key]")].find((x) => x.dataset.focusKey === key) ?? null;
 }
 
+/** Whether `el` is on the page, or a redraw put another element with its key there (see focusKeyed). */
+export function stillShown(el: HTMLElement): boolean {
+  return el.isConnected || keyed(el.dataset.focusKey) !== null;
+}
+
 export function img(src: string, cls: string, alt = ""): HTMLImageElement {
   return h("img", { src, class: cls, alt });
 }
