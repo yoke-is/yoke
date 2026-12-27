@@ -244,6 +244,8 @@ const refused = (message: string): Failure => ({ kind: "refused", message });
 const BUSY = refused("Sharing is busy right now.");
 const NOT_ACCEPTED = refused("Yoke's server didn't accept your sign-in.");
 const unread = (why: Failure, server = "Yoke's server"): Unlisted => ({ ...why, server, relay: server === "Yoke's test server" ? TEST_SERVER : LIVE_SERVER });
+/** `listed`, read with the sign-in of `account`. */
+const listedFor = (account: string, ...of: Parameters<typeof listed>) => ({ ...listed(...of), account });
 const listed = (rooms: OwnedRoom[], unlisted: Unlisted[] = [], asked = BOTH) => ({ rooms, quota: unlisted.length ? null : 50, asked, unlisted });
 
 interface Waiting {
@@ -586,6 +588,77 @@ describe("Stop sharing that gets no clear answer", () => {
     expect(el.textContent).toContain("This list may be out of date.");
     await vi.advanceTimersByTimeAsync(600_000);
     expect(h.deletes).toHaveLength(1);
+  });
+
+  it.each([
+    ["lists that account's projects", listedFor("user_b", [ELSEWHERE])],
+    ["lists none", listedFor("user_b", [])],
+    ["can't be read", { ...listedFor("user_b", [], [unread(UNREACHABLE)]), asked: [LIVE_SERVER] }],
+  ])("forgets an unconfirmed stop once another account is signed in, when the read %s", async (_, theirs) => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listedFor("user_a", [HERE, TEST]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    // Signed out between the two: nobody's list, so nothing is known to have changed hands yet.
+    const out = { kind: "signed_out", message: "signed out; sign in again" };
+    await h.answer(h.reads[1], { ...listed([], [unread(out)], [LIVE_SERVER]), account: null });
+    expect(el.textContent).toContain("Yoke couldn't confirm whether Website stopped being shared.");
+    buttons(el, "Try again")[0].click();
+    await flush();
+    await h.answer(h.reads[2], theirs);
+    expect(el.textContent).not.toContain("Website");
+    expect(el.textContent).not.toContain("Arcanist");
+    expect(el.textContent).not.toContain("no longer shared");
+    // Nor does any later read bring it back.
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    if (h.reads[3]) await h.answer(h.reads[3], listedFor("user_b", []));
+    expect(el.textContent).not.toContain("Website");
+  });
+
+  it("drops why a press was refused, and a press waiting for its second one, once another account is signed in", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listedFor("user_a", [HERE, ELSEWHERE]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], BUSY);
+    await h.answer(h.reads[1], listedFor("user_a", [HERE, ELSEWHERE], [unread(UNREACHABLE, "Yoke's test server")]));
+    expect(el.textContent).toContain("Stop sharing didn't go through for Website");
+    buttons(el, "Stop sharing…")[0].click();
+    expect(buttons(el, "Cancel")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    // The other account is in the same project, so its row is there too.
+    await h.answer(h.reads[2], listedFor("user_b", [HERE]));
+    expect(el.textContent).not.toContain("didn't go through");
+    expect(buttons(el, "Cancel")).toHaveLength(0);
+  });
+
+  it("drops how an earlier unconfirmed stop ended once another account is signed in", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listedFor("user_a", [HERE, TEST]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await h.answer(h.reads[1], listedFor("user_a", [HERE, TEST]));
+    await stopSharing(el, 1);
+    await h.fail(h.deletes[1], UNREACHABLE);
+    // One is gone; the other is still listed, so the list is read again.
+    await h.answer(h.reads[2], listedFor("user_a", [TEST]));
+    expect(el.textContent).toContain("Website is no longer shared.");
+    await vi.advanceTimersByTimeAsync(RETRY_GAPS_MS[0]);
+    await h.answer(h.reads[3], listedFor("user_b", []));
+    expect(el.textContent).not.toContain("no longer shared");
+    expect(el.textContent).not.toContain("Arcanist");
+  });
+
+  it("still says how an unconfirmed stop ended when the same person signs in again", async () => {
+    const h = byHand();
+    const el = await mount(h.call);
+    await h.answer(h.reads[0], listedFor("user_a", [HERE, ELSEWHERE]));
+    await stopSharing(el);
+    await h.fail(h.deletes[0], UNREACHABLE);
+    await h.answer(h.reads[1], listedFor("user_a", [ELSEWHERE]));
+    expect(el.textContent).toContain("Website is no longer shared.");
   });
 
   it.each([

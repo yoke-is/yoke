@@ -11,7 +11,7 @@
 
 use crate::secrets;
 use regex::{Captures, Regex, RegexBuilder};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::net::Ipv6Addr;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -76,13 +76,17 @@ impl Level {
     }
 }
 
-/// The people the host's Mac knows by name. `names` are hidden at `Full`;
+/// The people the host's Mac knows by name. `names` are hidden at `Full`,
+/// by full and first name; `whole` only whole, its words joined by a space, `.`,
+/// `_` or `-`, as handles that may be a person's or an agent's (`yoke-old` hides
+/// `yoke old`, but neither `yoke` nor `yoke-26fvy`);
 /// the host's own name and the agents' names are not.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct People {
     pub host: Option<String>,
     pub names: Vec<String>,
     pub agents: Vec<String>,
+    pub whole: Vec<String>,
 }
 
 impl People {
@@ -590,9 +594,26 @@ fn people_spans(text: &str, people: &People, hits: &mut Vec<(Range<usize>, Kind)
 /// The compiled size one names pattern may take (the `regex` crate's default).
 const NAMES_LIMIT: usize = 10 * (1 << 20);
 
+/// Stands in a name's form for any run of the characters that join a handle's
+/// words, so `first.last` is one form and also finds that full name.
+const JOINT: char = '\u{1}';
+
+/// Whether `c` can stand between a handle's words.
+fn joins(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '.' | '_' | '-')
+}
+
+/// `name`'s words with `JOINT` between them.
+fn joined(name: &str) -> String {
+    name.trim_start_matches('@')
+        .split(joins)
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(JOINT.encode_utf8(&mut [0; 4]))
+}
+
 /// The forms of the known people's names to hide: each full name and first
-/// name, longest first, without the host's or an agent's, without most case
-/// duplicates and without any that hold no letter or digit.
+/// name.
 fn name_forms(people: &People) -> Vec<String> {
     let mut forms: Vec<String> = Vec::new();
     for name in &people.names {
@@ -607,6 +628,55 @@ fn name_forms(people: &People) -> Vec<String> {
         // How the thread writes them as an @mention: "Zoë Smith" is `zoe-smith` and `zoe`.
         forms.extend(crate::mention::handles(name));
     }
+    distinct(forms, people)
+}
+
+/// The forms of `whole` to hide: each with its words joined any way.
+fn whole_forms(people: &People) -> Vec<String> {
+    let mut forms: Vec<String> = Vec::new();
+    // A handle of several words that are the host's or an agent's name is theirs.
+    let kept: HashSet<String> = people
+        .host
+        .iter()
+        .chain(&people.agents)
+        .flat_map(|n| {
+            [
+                joined(n).to_lowercase(),
+                joined(&crate::mention::mention_key(n)),
+            ]
+        })
+        .collect();
+    for name in &people.whole {
+        let name = name.trim().trim_start_matches('@');
+        // Also as an @mention, without accents. Text with accents the handle leaves out isn't
+        // matched.
+        let mention = crate::mention::handles(name)
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        let words = [joined(name), joined(&mention)];
+        let several = |f: &String| f.contains(JOINT);
+        if words
+            .iter()
+            .any(|f| several(f) && kept.contains(&f.to_lowercase()))
+        {
+            continue;
+        }
+        // One word stays as written, and so does a sign at an edge: `yoke_` isn't `yoke`.
+        if !several(&words[0])
+            || !name.starts_with(char::is_alphanumeric)
+            || !name.ends_with(char::is_alphanumeric)
+        {
+            forms.extend([name.to_string(), mention]);
+        }
+        forms.extend(words.into_iter().filter(several));
+    }
+    distinct(forms, people)
+}
+
+/// `forms`, longest first, without the host's or an agent's, without most case
+/// duplicates and without any that hold no letter or digit.
+fn distinct(mut forms: Vec<String>, people: &People) -> Vec<String> {
     forms.retain(|f| {
         f.chars().any(char::is_alphanumeric) && !people.is_agent(f) && !people.is_host(f)
     });
@@ -630,7 +700,10 @@ fn names_pattern(forms: &[String], limit: usize) -> Result<Regex, regex::Error> 
             } else {
                 ""
             };
-            format!("{start}{}{end}", regex::escape(f))
+            format!(
+                "{start}{}{end}",
+                regex::escape(f).replace(JOINT, r"[\s\x01._-]+")
+            )
         })
         .collect();
     RegexBuilder::new(&format!("(?:{})", alternatives.join("|")))
@@ -657,8 +730,12 @@ fn people_spans_within(
     match &*names {
         Names::Patterns(regexes) => {
             for regex in regexes {
-                for m in regex.find_iter(text) {
+                // From just after each match's start, not its end: two people who share a word
+                // can run together, and `spans` merges what overlaps.
+                let mut at = 0;
+                while let Some(m) = regex.find_at(text, at) {
                     hits.push((m.range(), Kind::Person));
+                    at = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
                 }
             }
         }
@@ -674,23 +751,28 @@ enum Names {
     Unmatchable,
 }
 
-/// Builds the patterns for `people`'s names: one for every name, or one per
-/// 64 names if that is too big to build within `limit`.
+/// Builds the patterns for `people`'s names: one for every name and one for
+/// every handle, or one per 64 of them if that is too big to build within
+/// `limit`. Apart, so a handle found across the start of a name doesn't leave
+/// the rest of the name in view.
 fn names(people: &People, limit: usize) -> Names {
     #[cfg(test)]
     tests::BUILT.with(|n| n.set(n.get() + 1));
-    let forms = name_forms(people);
-    if forms.is_empty() {
-        return Names::Patterns(Vec::new());
-    }
     let pattern = |forms: &[String]| names_pattern(forms, limit);
-    match pattern(&forms) {
-        Ok(regex) => Names::Patterns(vec![regex]),
-        Err(_) => match forms.chunks(64).map(pattern).collect() {
-            Ok(each) => Names::Patterns(each),
-            Err(_) => Names::Unmatchable,
-        },
+    let mut patterns = Vec::new();
+    for forms in [name_forms(people), whole_forms(people)] {
+        if forms.is_empty() {
+            continue;
+        }
+        match pattern(&forms) {
+            Ok(regex) => patterns.push(regex),
+            Err(_) => match forms.chunks(64).map(pattern).collect::<Result<Vec<_>, _>>() {
+                Ok(each) => patterns.extend(each),
+                Err(_) => return Names::Unmatchable,
+            },
+        }
     }
+    Names::Patterns(patterns)
 }
 
 /// How many sets of people are kept compiled, and about how many bytes of
@@ -716,7 +798,12 @@ struct NamesCache {
 
 /// What a set of people weighs against the cache's bytes: its names' length.
 fn weight(people: &People) -> usize {
-    people.names.iter().map(String::len).sum()
+    people
+        .names
+        .iter()
+        .chain(&people.whole)
+        .map(String::len)
+        .sum()
 }
 
 impl NamesCache {
@@ -777,6 +864,7 @@ mod tests {
                 "Zoë Smith".into(),
             ],
             agents: vec!["maple".into(), "otter".into()],
+            ..People::default()
         }
     }
 
@@ -1139,6 +1227,7 @@ mod tests {
                 .map(|i| format!("Member{i:02} Surname{i:02}"))
                 .collect(),
             agents: vec!["maple".into(), "otter".into()],
+            ..People::default()
         };
         let filler = "The build on the staging branch passed after the retry; ".repeat(15);
         let before = BUILT.with(Cell::get);
@@ -1188,6 +1277,212 @@ mod tests {
         let out = redact("Otter Fakename asked otter", Level::Full, &people);
         let full = placeholder(Kind::Person, "Otter Fakename".len());
         assert_eq!(out, format!("{full} asked otter"));
+    }
+
+    #[test]
+    fn a_handle_named_whole_is_never_hidden_by_one_of_its_words() {
+        let people = People {
+            // An agent's name given whole is still the agent's.
+            whole: vec!["yoke-old".into(), "maple".into()],
+            ..people()
+        };
+        let out = redact(
+            "@yoke-old and yoke-old on yoke-26fvy: yoke is fine; maple too",
+            Level::Full,
+            &people,
+        );
+        assert_eq!(
+            out,
+            format!(
+                "@{0} and {0} on yoke-26fvy: yoke is fine; maple too",
+                placeholder(Kind::Person, 8)
+            )
+        );
+    }
+
+    #[test]
+    fn a_handle_of_several_words_is_hidden_however_they_are_joined() {
+        let people = People {
+            whole: vec![
+                "priya.natarajan".into(),
+                "yoke-old".into(),
+                "hollis_q".into(),
+            ],
+            host: Some("Hollis Q".into()),
+            ..people()
+        };
+        let hidden = placeholder(Kind::Person, "priya.natarajan".len());
+        for said in [
+            "Priya Natarajan",
+            "priya_natarajan",
+            "priya-natarajan",
+            "@priya.natarajan",
+        ] {
+            let at = if said.starts_with('@') { "@" } else { "" };
+            let out = redact(&format!("{said} said so"), Level::Full, &people);
+            assert_eq!(out, format!("{at}{hidden} said so"), "{said}");
+        }
+        // An accented handle hides the plain spelling too.
+        let accented = People {
+            whole: vec!["zoë.smith".into()],
+            ..self::people()
+        };
+        for said in ["Zoë Smith", "Zoe Smith", "zoe_smith"] {
+            let out = redact(&format!("{said} said so"), Level::Full, &accented);
+            assert_eq!(
+                out,
+                format!("{} said so", placeholder(Kind::Person, 9)),
+                "{said}"
+            );
+        }
+        // One of its words alone, a longer word and the host's own name stay.
+        for said in ["yoke is fine", "yoke older", "Hollis Q said so"] {
+            assert_eq!(redact(said, Level::Full, &people), said);
+        }
+    }
+
+    #[test]
+    fn a_handles_words_may_have_any_run_of_separators_between_them() {
+        let people = People {
+            whole: vec![
+                "p.natarajan".into(),
+                "ana--maria".into(),
+                "tomas/reyes".into(),
+            ],
+            ..people()
+        };
+        for said in [
+            "tomas-reyes",
+            "P. Natarajan",
+            "p  natarajan",
+            "P\nNatarajan",
+            "Ana Maria",
+            "ana--maria",
+        ] {
+            let out = redact(&format!("{said} said so"), Level::Full, &people);
+            let hidden = placeholder(Kind::Person, said.chars().count());
+            assert_eq!(out, format!("{hidden} said so"), "{said:?}");
+        }
+    }
+
+    #[test]
+    fn a_handle_made_of_the_hosts_or_an_agents_name_hides_neither() {
+        let people = People {
+            host: Some("Hollis Quent".into()),
+            agents: vec!["code-review".into()],
+            whole: vec!["hollis_quent".into(), "code_review".into()],
+            ..Default::default()
+        };
+        let said = "@hollis-quent and Hollis Quent asked code-review, a code review";
+        assert_eq!(redact(said, Level::Full, &people), said);
+        // Nor with the accents on either side left out.
+        for (host, handle) in [
+            ("Zoë Smith", "zoë.smith"),
+            ("Zoë Smith", "zoe.smith"),
+            ("Zoe Smith", "zoë.smith"),
+        ] {
+            let people = People {
+                host: Some(host.into()),
+                whole: vec![handle.into()],
+                ..Default::default()
+            };
+            let said = "@zoe-smith, Zoe Smith and Zoë Smith";
+            assert_eq!(redact(said, Level::Full, &people), said, "{handle}");
+        }
+    }
+
+    #[test]
+    fn a_handle_with_a_separator_at_its_edge_is_hidden_as_written() {
+        let people = People {
+            whole: vec!["_maple_".into(), "yoke_".into(), "priya.natarajan_".into()],
+            ..Default::default()
+        };
+        for said in ["_maple_", "yoke_", "priya.natarajan_", "Priya Natarajan"] {
+            let out = redact(&format!("{said} said so"), Level::Full, &people);
+            let hidden = placeholder(Kind::Person, said.chars().count());
+            assert_eq!(out, format!("{hidden} said so"), "{said}");
+        }
+        let said = "yoke and yoke-26fvy, by the maple";
+        assert_eq!(redact(said, Level::Full, &people), said);
+    }
+
+    #[test]
+    fn a_handle_that_runs_into_a_name_leaves_none_of_the_name_in_view() {
+        let people = People {
+            names: vec!["Martin Reyes".into()],
+            whole: vec!["chris.martin".into()],
+            ..Default::default()
+        };
+        for said in ["- Chris\n- Martin Reyes", "Chris Martin Reyes"] {
+            let out = redact(said, Level::Full, &people);
+            assert!(!out.contains("Reyes") && !out.contains("Chris"), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn a_handle_is_hidden_as_written_whatever_its_letters_and_spaces() {
+        for name in ["İpek.kaya", "İpek", "priya\u{85}n", "priya\u{1}n"] {
+            let people = People {
+                whole: vec![name.into()],
+                ..Default::default()
+            };
+            let hidden = placeholder(Kind::Person, name.chars().count());
+            assert_eq!(redact(name, Level::Full, &people), hidden, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_handle_given_with_an_at_sign_is_hidden_like_one_without() {
+        let people = People {
+            whole: [
+                "(_li.kim",
+                "@_priya.natarajan",
+                "_ana.reyes",
+                "@maria",
+                "@maria.lopez",
+            ]
+            .map(String::from)
+            .to_vec(),
+            ..Default::default()
+        };
+        for said in [
+            "_li-kim",
+            "_priya.natarajan",
+            "_ana.reyes",
+            "maria.lopez",
+            "Maria Lopez",
+            "maria",
+        ] {
+            let out = redact(&format!("ask @{said} now"), Level::Full, &people);
+            let hidden = placeholder(Kind::Person, said.chars().count());
+            assert_eq!(out, format!("ask @{hidden} now"), "{said}");
+        }
+    }
+
+    #[test]
+    fn people_who_share_a_word_are_each_hidden_where_they_run_together() {
+        let (a, b) = ("chris.martin".to_string(), "martin.reyes".to_string());
+        let handles = People {
+            whole: vec![a, b],
+            ..Default::default()
+        };
+        let names = People {
+            names: vec!["Chris Martin".into(), "Martin Reyes".into()],
+            ..Default::default()
+        };
+        for people in [handles, names] {
+            let out = redact("so Chris Martin Reyes said", Level::Full, &people);
+            assert_eq!(out, format!("so {} said", placeholder(Kind::Person, 18)));
+        }
+    }
+
+    #[test]
+    fn a_handle_costs_one_form_however_its_words_can_be_joined() {
+        let people = People {
+            whole: (0..200).map(|i| format!("first{i}.last{i}")).collect(),
+            ..Default::default()
+        };
+        assert_eq!(whole_forms(&people).len(), 200);
     }
 
     #[test]

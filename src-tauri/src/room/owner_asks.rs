@@ -233,8 +233,8 @@ impl HostRoom {
         let at = (self.room.asked.iter())
             .position(|a| a.ask.id == id && a.ask.to == from && a.ask.agent == agent);
         if let Some(at) = at {
-            let first = self.room.asked[at].state.is_none();
-            if ended || first {
+            // Said once for each change: their app repeats how it stands until it hears back.
+            if self.room.asked[at].state.as_ref() != Some(&state) {
                 if let Err(e) = self.say(at, &state, sous) {
                     eprintln!("yoke: recording an answer from an Owner's agent: {e}");
                     return Vec::new();
@@ -267,7 +267,7 @@ impl HostRoom {
         let Asked { ask, person, .. } = &self.room.asked[at];
         let agent = &ask.agent;
         let (role, text) = match state {
-            AskState::Working => return Ok(()),
+            AskState::Working => ("note", format!("{agent} has this and will answer here.")),
             AskState::Answered { text } => ("bot", text.clone()),
             AskState::Waiting => (
                 "note",

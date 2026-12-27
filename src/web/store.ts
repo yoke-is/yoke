@@ -28,7 +28,7 @@ export function takeFallback(room: RoomRecord) {
   delete room.key_token; delete room.key_ask; delete room.key_asked;
   if (next.key_token && next.key_ask) { room.key_token = next.key_token; room.key_ask = next.key_ask; }
 }
-export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; channel?: string; ack?: { status: string; error?: string; message?: string } }
+export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; agent?: { member: string; name: string }; channel?: string; ack?: { status: string; error?: string; message?: string } }
 export const sameJoin = (a: RoomRecord, b: RoomRecord) => a.room === b.room && a.relay === b.relay && a.join_id === b.join_id;
 export class RoomChangedError extends Error {
   constructor() { super('This browser no longer has this project open. Open it again or ask the owner for a new link.'); }
