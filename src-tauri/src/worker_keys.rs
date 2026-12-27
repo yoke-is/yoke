@@ -27,6 +27,20 @@ impl Keys {
     pub fn names(&self) -> Vec<String> {
         self.0.keys().cloned().collect()
     }
+
+    /// Whether `text` holds any of these keys, or enough of one to matter.
+    pub fn show_in(&self, text: &str) -> bool {
+        self.0.values().any(|value| shows(value, text))
+    }
+}
+
+/// The shortest key, or piece of one, looked for: a shorter one could turn up by chance.
+pub const FINDABLE: usize = 8;
+
+/// Whether `text` holds `value` or any `FINDABLE` bytes of it in a row, as a cut-off copy would.
+fn shows(value: &str, text: &str) -> bool {
+    let mut parts = value.as_bytes().windows(FINDABLE);
+    parts.any(|part| text.as_bytes().windows(FINDABLE).any(|t| t == part))
 }
 
 /// Preview id → its keys: what a project's Keychain item holds, as JSON.
@@ -120,6 +134,10 @@ pub fn set(
     }
     if value.len() > MAX_BYTES {
         return Err("That key is too long: a Worker's key holds at most 5 KB.".into());
+    }
+    // The name is logged and shown, so a key pasted there too would be.
+    if shows(value, name) {
+        return Err("The name holds part of the key. Give it a name that doesn't.".into());
     }
     change(store, id, name, Some(value.to_string()), by)
 }
@@ -293,6 +311,15 @@ mod tests {
             );
         }
         assert!(set(&store, "01KEYSBAD", "A", " \n", None).is_err());
+        let said = set(
+            &store,
+            "01KEYSBAD",
+            "sk_test_123456",
+            "sk_test_123456",
+            None,
+        )
+        .unwrap_err();
+        assert!(!said.contains("sk_test_"));
         let long = "x".repeat(5 * 1024 + 1);
         let said = set(&store, "01KEYSBAD", "A", &long, None).unwrap_err();
         assert!(!said.contains("xxx"));

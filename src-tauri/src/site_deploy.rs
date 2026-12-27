@@ -775,13 +775,11 @@ pub struct Ready {
     keyed: Option<(Box<crate::worker_deploy::Settings>, bool)>,
 }
 
-/// The shortest key looked for in what a deploy publishes: a shorter one could turn up by chance.
-const FINDABLE: usize = 8;
-
 impl Ready {
     /// Give the Worker the keys saved for its preview, as they are now: one changed or removed
     /// while the Worker was built counts. A static site gets none. Refused when a key is written
-    /// in the Worker's code, its vars or its files, where it wouldn't stay secret.
+    /// in the Worker's code, its vars or its files, or in the name of one, where it wouldn't stay
+    /// secret.
     pub fn with_keys(
         mut self,
         read: impl FnOnce() -> Result<crate::worker_keys::Keys, String>,
@@ -802,20 +800,29 @@ impl Ready {
             })
             .collect();
         let vars = settings.vars.as_ref().and_then(|v| v.as_object());
-        for (name, value) in keys.0.iter().filter(|(_, v)| v.len() >= FINDABLE) {
+        for (name, value) in keys
+            .0
+            .iter()
+            .filter(|(_, v)| v.len() >= crate::worker_keys::FINDABLE)
+        {
             let holds = |bytes: &[u8]| bytes.windows(value.len()).any(|w| w == value.as_bytes());
             let place = modules
                 .iter()
                 .chain(&self.files.files)
-                .find(|(_, bytes)| holds(bytes))
+                .find(|(place, bytes)| holds(bytes) || holds(place.as_bytes()))
                 .map(|(place, _)| place)
                 .or_else(|| {
                     let set = vars?.iter();
                     set.filter_map(|(k, v)| Some((k, v.as_str()?)))
-                        .find(|(_, v)| holds(v.as_bytes()))
+                        .find(|(k, v)| holds(v.as_bytes()) || holds(k.as_bytes()))
                         .map(|(k, _)| k)
                 });
             if let Some(place) = place {
+                // A name that holds a key would carry it into the log and the window.
+                let place = match keys.show_in(place) {
+                    true => "a file or setting that has a key in its own name",
+                    false => place,
+                };
                 return Err(format!(
                     "The key {name} is written in {place}, so it wouldn't stay secret. Have the Worker read it from env.{name} instead, then deploy."
                 ));
@@ -861,9 +868,17 @@ pub fn prepare(
             // The build takes a while, so a signed-out person hears it first.
             token(base).map_err(no_token)?;
             // So does someone whose key is missing or can't be used. `with_keys` checks again.
-            let names = crate::worker_keys::names(id)?;
-            crate::worker_deploy::check_keys(&settings, &names, takes_keys.get())?;
-            let built = crate::worker_deploy::prepare(folder, &config, &settings, stopped)?;
+            let keys = crate::worker_keys::read(id)?;
+            crate::worker_deploy::check_keys(&settings, &keys.names(), takes_keys.get())?;
+            // Wrangler can quote the code. A key removed during the build is still hidden here.
+            let built = crate::worker_deploy::prepare(folder, &config, &settings, stopped)
+                .map_err(|why| {
+                    if keys.show_in(&why) {
+                        HIDDEN.into()
+                    } else {
+                        why
+                    }
+                })?;
             Ok(Ready {
                 files: built.assets,
                 worker: Some(built.worker),
@@ -875,6 +890,36 @@ pub fn prepare(
             worker: None,
             keyed: None,
         }),
+    }
+}
+
+/// Said in place of a reason that holds a key.
+const HIDDEN: &str = "The deploy didn't go through. The reason had one of this preview's keys in it, so Yoke doesn't show it. Take the key out of the project's files, file names and config, then deploy.";
+
+/// `outcome` of deploying preview `id` with no key in it, before it is logged or shown: a reason
+/// can quote a file's name, the config or the relay, and a file left out goes by its name.
+pub fn without_keys(id: &str, outcome: Outcome) -> Outcome {
+    let keys = crate::worker_keys::read(id);
+    // Keys that can't be read can't be looked for, so nothing quoted is shown.
+    let shows = |text: &str| keys.as_ref().map_or(true, |keys| keys.show_in(text));
+    match outcome {
+        Outcome::Refused { reason } if shows(&reason) => {
+            refused(keys.err().unwrap_or_else(|| HIDDEN.into()))
+        }
+        Outcome::Deployed { url, skipped } => Outcome::Deployed {
+            url,
+            skipped: skipped
+                .into_iter()
+                .map(|file| {
+                    if shows(&file) {
+                        "a file whose name isn't shown".into()
+                    } else {
+                        file
+                    }
+                })
+                .collect(),
+        },
+        outcome => outcome,
     }
 }
 
@@ -943,10 +988,11 @@ pub fn deploy_at(
 ) -> Outcome {
     let ready = prepare(base, token, id, folder, stopped)
         .and_then(|ready| ready.with_keys(|| crate::worker_keys::read(id)));
-    match ready {
+    let outcome = match ready {
         Ok(ready) => send(base, token, id, ready, stopped, None),
         Err(reason) => refused(reason),
-    }
+    };
+    without_keys(id, outcome)
 }
 
 /// Who can open the caller's preview, as the relay answers: `public`, `permissioned`, or `ungated`

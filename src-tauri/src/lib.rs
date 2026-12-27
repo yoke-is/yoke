@@ -2494,6 +2494,7 @@ fn deploy_preview(
             site_deploy::send(relay, &account.token(), &id, ready, &stopped, room.as_deref())
         }
     };
+    let outcome = site_deploy::without_keys(&id, outcome);
     let who = site_deploy::Who {
         by,
         commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
@@ -13445,6 +13446,15 @@ mod tests {
         answer: (&'static str, &'static str),
         during: impl FnOnce(&crate::store::Store, &str) + Send,
     ) -> (crate::site_deploy::Entry, Vec<String>, String) {
+        deploy_built_with_key(crate::site_deploy::tests::BUILDS, answer, during)
+    }
+
+    /// `deploy_with_key`, where the Worker's build runs `script`.
+    fn deploy_built_with_key(
+        script: &str,
+        answer: (&'static str, &'static str),
+        during: impl FnOnce(&crate::store::Store, &str) + Send,
+    ) -> (crate::site_deploy::Entry, Vec<String>, String) {
         use crate::site_deploy::tests as deploys;
         fn written(dir: &std::path::Path) -> String {
             std::fs::read_dir(dir)
@@ -13459,10 +13469,7 @@ mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
         let gate = "touch started; while [ ! -e go ]; do sleep 0.05; done";
-        let folder = deploys::worker_project(
-            deploys::WORKER_CONFIG,
-            &format!("{gate}\n{}", deploys::BUILDS),
-        );
+        let folder = deploys::worker_project(deploys::WORKER_CONFIG, &format!("{gate}\n{script}"));
         let at = folder.path().to_string_lossy().to_string();
         let project = rig.project(crate::store::LOCAL, "chef", &at);
         let store = rig.bridge.store();
@@ -13495,7 +13502,11 @@ mod tests {
         (
             entry,
             sent,
-            written(rig.dir.path()) + &written(folder.path()),
+            // Only what Yoke wrote when the project's own files hold the key.
+            match script == deploys::BUILDS {
+                true => written(rig.dir.path()) + &written(folder.path()),
+                false => written(rig.dir.path()),
+            },
         )
     }
 
@@ -13517,6 +13528,72 @@ mod tests {
         let (entry, _, files) = deploy_with_key(quoting, |_, _| {});
         assert!(!entry.ok);
         assert!(!format!("{entry:?}{files}").contains("sk_test_"));
+    }
+
+    #[test]
+    fn a_key_in_a_name_or_an_error_stays_out_of_the_log_and_the_answer() {
+        let builds = crate::site_deploy::tests::BUILDS;
+        let ok = ("200 OK", r#"{"url":"https://a.example"}"#);
+        let clean = |entry: &crate::site_deploy::Entry, files: &str| {
+            let answer = serde_json::to_string(entry).unwrap();
+            assert!(files.contains(r#""action":"deploy""#), "the log was read");
+            for part in ["sk_test_", "1234567890"] {
+                assert!(!files.contains(part), "{part} in {files}");
+                assert!(!answer.contains(part), "{part} in {answer}");
+            }
+        };
+        let in_name = "The key API_KEY is written in a file or setting that has a key in its own name, so it wouldn't stay secret. Have the Worker read it from env.API_KEY instead, then deploy.";
+        let hidden =
+            "The deploy didn't go through. The reason had one of this preview's keys in it";
+        for (script, reason) in [
+            // A published file named after the key, with the key in it and without.
+            (
+                "printf sk_test_1234567890 > public/sk_test_1234567890.js",
+                in_name,
+            ),
+            ("printf hi > public/sk_test_1234567890.js", in_name),
+            // A name Yoke can't publish, which its refusal quotes.
+            ("printf hi > 'public/sk_test_1234567890 .js'", hidden),
+            // What wrangler printed, whole and cut off.
+            ("echo '[ERROR] no sk_test_1234567890'; exit 1", hidden),
+            ("echo '[ERROR] no sk_test_12'; exit 1", hidden),
+        ] {
+            let (entry, sent, files) =
+                deploy_built_with_key(&format!("{script}\n{builds}"), ok, |_, _| {});
+            let said = entry.reason.as_deref().unwrap_or_default();
+            assert!(said.starts_with(reason), "{script}: {said}");
+            assert!(sent.is_empty(), "{script}");
+            clean(&entry, &files);
+        }
+        // A key removed while the build that quotes it runs.
+        let (entry, _, files) = deploy_built_with_key(
+            "echo '[ERROR] no sk_test_1234567890'; exit 1",
+            ok,
+            |store, id| {
+                crate::worker_keys::remove(store, id, "API_KEY", None).unwrap();
+            },
+        );
+        clean(&entry, &files);
+        // A relay that names a path with the key in it.
+        let quoting = (
+            "400 Bad Request",
+            r#"{"error":"invalid_path","path":"/sk_test_1234567890.js"}"#,
+        );
+        let (entry, _, files) = deploy_with_key(quoting, |_, _| {});
+        assert!(entry.reason.as_deref().unwrap().starts_with(hidden));
+        clean(&entry, &files);
+        // A deploy that goes through, leaving out a private file named after the key.
+        let (entry, sent, files) = deploy_built_with_key(
+            &format!(
+                "mkdir -p public/secrets; echo x > public/secrets/sk_test_1234567890\n{builds}"
+            ),
+            ok,
+            |_, _| {},
+        );
+        assert!(entry.ok && sent.len() == 1, "{entry:?}");
+        let shown = ["/credentials.js", "a file whose name isn't shown"];
+        assert_eq!(entry.skipped, shown);
+        clean(&entry, &files);
     }
 
     #[test]
