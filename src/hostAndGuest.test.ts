@@ -631,7 +631,8 @@ describe("a Mac that hosts a project, removed from someone else's", TESTS, () =>
     const app = await import("./app");
     await open("Rocket");
     expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
-    expect(texts(".composer-wrap .note")).toEqual(["You can't send messages in this project any more."]);
+    const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap.view-only textarea")!;
+    expect([box.disabled, box.placeholder]).toEqual([true, "Lena Ortiz removed you from this project"]);
     app.setView("board");
     await waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("Lena Ortiz removed you from this project."));
     expect(has("main.board .banner", "Leave project")).toBe(true);
@@ -662,4 +663,23 @@ describe("a Mac joined to someone else's project as a Team lead", TESTS, () => {
     await open("Rocket");
     expect(texts(".app-bar .meta")).toEqual(["You're Ana Lee, Team lead"]);
   });
+});
+
+it("logs of a slow redraw only the time spent making the window's parts as building, and whether the window showed", TESTS, async () => {
+  const { render } = await import("./app");
+  let clock = 1_000_000;
+  const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
+  const today = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 600_000);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const make = document.createElement.bind(document);
+  const making = vi.spyOn(document, "createElement").mockImplementationOnce((tag: string) => ((clock += 700), make(tag)));
+  const frame = root().querySelector<HTMLElement>(":scope > .window")!;
+  const place = frame.insertBefore.bind(frame);
+  const placing = vi.spyOn(frame, "insertBefore").mockImplementationOnce((node, at) => ((clock += 5_000), place(node, at)));
+  try {
+    render();
+    expect(asked.filter((a) => a.cmd === "log_ui" && String(a.args.line).startsWith("slow redraw")).at(-1)?.args.line).toMatch(/^slow redraw: 5700 ms, \d+ events in the thread on screen, 700 ms building it, window hidden$/);
+  } finally {
+    for (const spy of [now, today, hidden, making, placing]) spy.mockRestore();
+  }
 });

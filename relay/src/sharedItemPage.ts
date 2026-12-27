@@ -163,11 +163,12 @@ const SEALED = "Open the link to read it. Its words are encrypted with a key onl
  * The card a chat app (Slack, iMessage) draws for a shared item's link. The item is sealed with a key
  * only the link's fragment holds, which no server sees, so by default the card can't name who shared
  * it or quote it: it says what the link is and why the words aren't shown. When the host turned on
- * the link's preview, its Mac sent a name and a redacted excerpt in plain text, and the card shows those.
+ * the link's preview, its Mac sent a name and a redacted excerpt in plain text, and the card shows those,
+ * both in the title: iMessage draws only a card's title and picture, never its description.
  */
 export function card(preview: SharePreview | null = null, sealed = SEALED): string {
-  const title = preview ? `Message from ${preview.name}` : "Shared with you on Yoke";
-  const description = preview ? preview.text : sealed;
+  const title = preview ? `${preview.name}: ${preview.text}` : "Shared with you on Yoke";
+  const description = preview ? "A message shared from Yoke." : sealed;
   return `<meta name="description" content="${attr(description)}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Yoke">
