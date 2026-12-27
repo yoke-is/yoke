@@ -635,7 +635,7 @@ fn notices(p: &mut Pair, key: &RoomKey, mut reach: impl FnMut(&mut Pair, Frame))
 }
 
 #[test]
-fn what_the_host_has_a_mac_do_is_done_under_the_newest_key_only() {
+fn what_the_host_has_a_mac_do_takes_the_newest_key_except_a_stop() {
     let mut p = Pair::enrolled();
     let old = p.h.sealing_with();
     // Until the key changes, this one is the newest.
