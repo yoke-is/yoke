@@ -48,6 +48,14 @@ try {
     assert.equal(await row('c-launch').locator('.channel-unread').getAttribute('aria-label'), n === 2 ? '2 new messages' : '1 new message');
     const cut = await page.locator('.channel-row.unread .channel-name').evaluateAll((names) => names.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent));
     assert.deepEqual(cut, [], `${who}: a name that stands out is shown whole beside its count`);
+    const spilled = await row('c-launch').evaluate((el) => {
+      const [name, count] = ['.channel-name', '.channel-unread'].map((c) => el.querySelector(c)), was = [name.textContent, count.textContent];
+      [name.textContent, count.textContent] = ['a-channel-name-far-too-long-for-the-list', '99+'];
+      const over = count.scrollWidth - count.clientWidth;
+      [name.textContent, count.textContent] = was;
+      return over;
+    });
+    assert.equal(spilled, 0, `${who}: beside a long name the count keeps its width`);
     const total = async () => {
       await openProjectMenu(page);
       return page.locator('ul.projects .proj').first().locator('.unread-badge').textContent({ timeout: 1500 }).catch(() => '0');
