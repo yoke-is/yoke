@@ -29,9 +29,10 @@ import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies
 import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import type { DraftAttachment } from "../attachLogic";
-import { sourceAnchor, sourceImage } from "../replySources";
+import { sourceAnchor, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
+import { answersAgent } from "../chat";
 import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
@@ -49,7 +50,7 @@ import { emojiMenu } from "./emojiMenu";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { pastedPill } from "./pastedPill";
-import { guestShutOut, isGuestIn, joinedIn, onServer, ownProjects, roleIn } from "../role";
+import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, shutOutWhy } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
@@ -379,22 +380,20 @@ function whereFor(p: Project, words: boolean): HTMLElement | null {
   }, placeOf(p.id) ? currentChannel(p.id) : undefined);
 }
 
-/** A Viewer's composer: greyed, with nothing to type into or send. */
-function viewOnly(p: Project): HTMLElement {
-  const box = h("textarea", { class: "composer-view-only", rows: "1", placeholder: "You can view only", "aria-label": "Message: you can view only" }) as HTMLTextAreaElement;
+/** The composer of someone who can't write in the project: greyed, saying `why`, with nothing to type
+ *  into or send. */
+function greyed(why: string, name = why, above: HTMLElement | null = null): HTMLElement {
+  const box = h("textarea", { class: "composer-view-only", rows: "1", placeholder: why, "aria-label": `Message: ${name}` }) as HTMLTextAreaElement;
   box.disabled = true;
-  return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, whereFor(p, false), box));
-}
-
-/** In place of the composer once the guest is shut out of the project: nothing they send would reach it. */
-function shutOutNote(): HTMLElement {
-  return h("div", { class: "composer-wrap shut-out" }, h("div", { class: "col" }, h("p", { class: "note" }, "You can't send messages in this project any more.")));
+  return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, above, box));
 }
 
 /** `place`: the thread to write in. The one box moves to the open thread, so the channel says so. */
 export function composer(p: Project, place = ""): HTMLElement {
-  if (guestShutOut(p.id)) return shutOutNote();
-  if (isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer") return viewOnly(p);
+  const joined = isGuestIn(p.id) ? joinedIn(p.id) : undefined;
+  const ended = joined && shutOutWhy(joined);
+  if (ended) return greyed(callOwner(ended, p.id));
+  if (joined?.access === "viewer") return greyed("You can view only", "you can view only", whereFor(p, false));
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   if (!place && openThread(p.id)) {
     const back = button(`Message ${channelName(p.id, currentChannel(p.id))} instead`, () => {
@@ -526,7 +525,7 @@ function showRef(b: Built) {
       clearReply(p.id);
       showRef(b);
       b.text.focus();
-    }, sourceImage(events, reply), p.id)] : []),
+    }, sourceImage(events, reply), p.id, sourceWords(events, reply))] : []),
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
   );
@@ -567,11 +566,16 @@ function showWhere(b: Built) {
   b.vc.refresh();
 }
 
-/** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
+/** Brings what the box says of its draft up to date: where the words go, and who they reach. */
 function showTo(b: Built) {
-  const p = current;
   noteBox();
   showWhere(b);
+  nameRecipients(b);
+}
+
+/** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
+function nameRecipients(b: Built) {
+  const p = current;
   const reply = p ? answering(p) : null;
   const text = b.text.value;
   const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text, !!placeOf(p.id)) : [];
@@ -597,7 +601,11 @@ function label(b: Built, p: Project) {
   // With no agent named, a message in a project on the server is to its people: it has no Concierge.
   const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
   const answered = placeOf(p.id) ? answering(p) : null;
-  const whom = answered?.source.startsWith("reply|") ? ` to ${answered.from}` : "";
+  // An invited person's words that name no agent can go to the Concierge, whoever they answer, or
+  // be refused.
+  const answers = answered?.source.startsWith("reply|") ? encodeReply(answered) : undefined;
+  const name = guest && answersAgent(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
+  const whom = name ? ` to ${name}` : "";
   b.text.placeholder = placeOf(p.id) ? `Reply${whom}… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
@@ -1037,7 +1045,9 @@ function build(): Built {
       // and the channel. In another channel it is a new message, even if the first went out after all.
       const same = JSON.stringify([outgoing.message, chosen ? encodeReply(chosen) : place, channel]);
       const retry = retries.get(p.id);
-      const messageId = retry?.same === same && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
+      // One that certainly didn't go was taken back out of the thread, and its id stays hidden there.
+      const takenBack = retry && chat.threads.get(p.id)?.some((e) => e.type === "cancelled" && e.id === retry.id);
+      const messageId = retry?.same === same && !takenBack && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
         ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId, !!place);
@@ -1257,8 +1267,10 @@ function build(): Built {
   // so an edit after them that comes with no beforeinput still starts from them.
   for (const edit of ["beforeinput", "keydown", "cut", DRAFT_REPLACED]) text.addEventListener(edit, () => (before = text.value), true);
   text.addEventListener("input", () => showTo(b));
-  // An agent's question stops catching the next message after a while, and the voice composer
-  // replaces the draft (emptied after a send, or dictated words) without an input event.
+  // Only the names: this also comes as a send empties the box, before the send has the words, so
+  // what is noted of where they were written stays as it is.
+  text.addEventListener(DRAFT_REPLACED, () => nameRecipients(b));
+  // An agent's question stops catching the next message after a while.
   const refresh = setInterval(() => {
     if (built !== b) clearInterval(refresh);
     else showTo(b);

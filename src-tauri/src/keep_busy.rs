@@ -106,7 +106,7 @@ id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$
     )
 }
 
-/// The script that writes `pull-next.sh`, the two checks and `keep.sh` to `DIR`, each through a
+/// The script that writes the progress picture script, `pull-next.sh`, the two checks and `keep.sh` to `DIR`, each through a
 /// temporary file, so a schedule running meanwhile reads the old file or the new one whole.
 /// The conflict helper goes before `pull-next.sh`, then the idle check that names it. The pull
 /// has no prelude: it runs in the
@@ -123,6 +123,8 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
         keep("kc", DRAIN, DRAIN_EVERY, "\"$lead\"", "\"$folder\"", "\"$drain\""),
     );
     let mut out = format!("d=\"{DIR}\"; mkdir -p \"$d\" || exit 1\n[ -z \"${{YOKE_KITCHEN-}}\" ] || {{ printf '%s' \"$YOKE_KITCHEN\" > \"$d/kitchen.tmp\" && mv -f \"$d/kitchen.tmp\" \"$d/kitchen\"; }} || exit 1\n");
+    // First, since the next-task script's tickets name it.
+    out.push_str(&crate::progress_pictures::install());
     for (file, body) in [
         ("settle-claims.sh", CLAIM_SETTLE.to_owned()),
         ("pull-next.sh", format!("{}\n", pull_next())),
@@ -285,6 +287,7 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
             out,
             [
                 vec!["ticket", "nova", "x-1: First (claimed from the work order)"],
+                vec![crate::progress_pictures::STEP],
                 vec!["Claimed x-1"]
             ]
         );
