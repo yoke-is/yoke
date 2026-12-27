@@ -1025,9 +1025,6 @@ fn authorize(
         Err(AuthError::Cancelled) => handed_to(cancel).ok_or(AuthError::Cancelled),
         Err(e) => Err(e),
     };
-    if got.is_ok() {
-        *LAST_GRANT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-    }
     let ended = Ended {
         grant: (String::new(), verifier, redirect),
         state,
@@ -1371,6 +1368,10 @@ fn browser_grant(
         let open = |u: &str| open(u, relay.as_deref());
         authorize(&cfg, open, wait, &flag, done.as_deref())
     });
+    // Before the flag goes, so there is no time with neither set for a tab of an older sign-in.
+    if grant.is_ok() {
+        *LAST_GRANT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
     release_pending(&flag);
     grant
 }
@@ -3328,7 +3329,8 @@ pub(crate) mod tests {
         assert!(seen.lock().unwrap().is_empty());
     }
 
-    /// Held by each test that starts sign-ins through PENDING, which the whole process shares.
+    /// Held by each test that starts sign-ins through `browser_grant`: the whole process shares its
+    /// PENDING and LAST_GRANT. `Auth::sign_in` touches neither.
     static PENDING_TESTS: Mutex<()> = Mutex::new(());
 
     /// The loopback port and state an authorize URL sends the browser back with.
@@ -3419,6 +3421,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_tab_left_by_a_cancelled_sign_in_says_signed_in_once_a_newer_one_has_finished() {
+        let _one = PENDING_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (cfg, _) = clerk_ok();
+        let (first, url) = start_sign_in(&cfg);
+        let (port, state) = callback_of(&url);
+        cancel_sign_in();
+        assert_eq!(first.join().unwrap().unwrap_err(), AuthError::Cancelled);
+        let (second, newer) = start_sign_in(&cfg);
+        let (newer_port, newer_state) = callback_of(&newer);
+        load(
+            newer_port,
+            &format!("/callback?code=c-2&state={newer_state}"),
+        )
+        .unwrap();
+        assert_eq!(second.join().unwrap().unwrap().0, "c-2");
+        let out = load(port, &format!("/callback?code=c-1&state={state}")).unwrap();
+        assert!(out.starts_with("HTTP/1.1 303"), "{out}");
+    }
+
+    #[test]
     fn a_tab_whose_sign_in_was_cancelled_says_what_to_do() {
         let _one = PENDING_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let (cfg, _) = clerk_ok();
@@ -3426,6 +3448,23 @@ pub(crate) mod tests {
         let (port, state) = callback_of(&url);
         cancel_sign_in();
         assert_eq!(run.join().unwrap().unwrap_err(), AuthError::Cancelled);
+        // As another test may: a sign-in of its own finishes meanwhile, outside PENDING.
+        let (other, _) = clerk_ok();
+        let mut browser = None;
+        Auth::new(other, Box::new(Mem::default()))
+            .sign_in(
+                |url| {
+                    let (port, state) = callback_of(url);
+                    browser = Some(browse(format!(
+                        "http://127.0.0.1:{port}/callback?code=c-1&state={state}"
+                    )));
+                    Ok(())
+                },
+                Duration::from_secs(5),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        browser.unwrap().join().unwrap();
         let out = load(port, &format!("/callback?code=c-2&state={state}"))
             .expect("the tab reaches Yoke, not a refused connection");
         assert!(out.starts_with("HTTP/1.1 200"), "{out}");
