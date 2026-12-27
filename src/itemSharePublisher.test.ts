@@ -259,6 +259,29 @@ it("opens without copying or publishing when the click has to wait for a first s
   expect(clipboard).not.toHaveBeenCalled();
 });
 
+it("makes no link again when Make again has to wait for a first sign-in", async () => {
+  auth.current = null;
+  let finishSignIn!: () => void;
+  signedIn.mockImplementationOnce((_title, then) => { finishSignIn = then; });
+  const control = opener();
+  control.dataset.focusKey = "message-secret-link:project:message#0";
+  itemSharePublisher.open(selected, control, true);
+  control.remove();
+  opener().dataset.focusKey = "message-secret-link:project:message#0";
+  auth.current = { user_id: "user_first" };
+  finishSignIn();
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  expect(showDialog.mock.calls[0][2]).toEqual({});
+});
+
+it("makes no link again when Make again has to wait for a second sign-in", async () => {
+  call.mockRejectedValueOnce({ kind: "auth" });
+  signInAgain.mockImplementationOnce((_e, _what, then) => { then(); return true; });
+  itemSharePublisher.open(selected, opener(), true);
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  expect(showDialog.mock.calls[0][2]).toEqual({});
+});
+
 it("opens a dialog after signing in again without the click's ended clipboard write", async () => {
   call.mockRejectedValueOnce({ kind: "auth" }).mockResolvedValue(null);
   signInAgain.mockImplementationOnce((_e, _what, then) => { then(); return true; });
