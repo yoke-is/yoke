@@ -639,13 +639,16 @@ const THREADS_PAGE = 50;
 /** `drawn`: the threads listed since it was opened, which stay however far down they are. */
 let list: { project: string; main: HTMLElement; box: HTMLElement; el: HTMLElement; drawn: Set<string> } | null = null;
 
-/** The messages in `p` that wait on the viewer's answer. */
-const answersDue = (p: Project): ReadonlySet<string> => new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
+/** The messages in `p` that the viewer's Inbox lists for an answer. It lists only their own projects'. */
+const inboxAnswers = (p: Project): ReadonlySet<string> => new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
+const openAsks = (p: Project) => waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
+/** Every message in `p` that waits on the viewer, as the channels count them. */
+const waitingOn = (p: Project): ReadonlySet<string> => new Set([...inboxAnswers(p), ...openAsks(p).map((e) => e.id)]);
 
 /** The threads the list shows, as picked above it. Unread keeps a read one while it waits on the viewer. */
 function pickedThreads(p: Project): MyThread[] {
   const { all, mentions } = threadsPick();
-  const due = answersDue(p);
+  const due = waitingOn(p);
   const threads = all ? myThreads(p) : myThreads(p).filter((t) => listedUnread(p, t) || threadWaits(t, due));
   return mentions ? mentionsFirst(threads) : threads;
 }
@@ -676,9 +679,10 @@ export function threadsView(p: Project): HTMLElement {
   const now = list;
   if (!main.isConnected) now.drawn = new Set();
   const all = pickedThreads(p);
-  const answerIds = answersDue(p);
-  const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
-  const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, answerIds) || listedUnread(p, t));
+  const answerIds = inboxAnswers(p);
+  const asks = openAsks(p);
+  const due = waitingOn(p);
+  const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, due) || listedUnread(p, t));
   for (const t of shown) now.drawn.add(t.root.id);
   // Replies waiting to be read aloud are the channel's, which is off screen.
   chatHidden();
@@ -688,7 +692,7 @@ export function threadsView(p: Project): HTMLElement {
       threadsChoice("Which threads", [["Unread", { all: false }], ["All", { all: true }]]),
       threadsChoice("Order", [["Most recent", { mentions: false }], ["Mentions first", { mentions: true }]])),
     ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
-    ...shown.map((t) => threadRow(p, t, answerIds)),
+    ...shown.map((t) => threadRow(p, t, due)),
     ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
       // Read at the press: a redraw keeps a button that looks the same, with this handler.
       for (const t of pickedThreads(p).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
@@ -708,12 +712,12 @@ export function threadsView(p: Project): HTMLElement {
   return main;
 }
 
-const threadWaits = (t: MyThread, answerIds: ReadonlySet<string>) => t.turns.some((x) => underRoot(x, t.root.id) && answerIds.has(x.id));
+const threadWaits = (t: MyThread, due: ReadonlySet<string>) => t.turns.some((x) => due.has(x.id));
 
-function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTMLElement {
+function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>): HTMLElement {
   const { root, channel, sum } = t;
   const unread = listedUnread(p, t);
-  const waiting = threadWaits(t, answerIds);
+  const waiting = threadWaits(t, due);
   const name = channelName(p.id, channel);
   const by = sum.newest!.by;
   const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);

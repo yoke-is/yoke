@@ -35,8 +35,8 @@ async function run(engine, who) {
     const record = (event) => page.evaluate(async ([id, event]) => { await (await import('/src/app.ts')).call('chat_record', { id, event }); }, [ID, event]);
     const launch = guest ? '01MSGLAUNCH2' : '01MSGLAUNCH1';
     await record(answer(launch, Date.now() - 10 * 60_000, 'The announcement is drafted.'));
-    // An old thread waits on the host: its question came in after anything they wrote.
-    if (!guest) await record(answer('f1', Date.now() - 298 * 60_000, '<!-- yoke:needs-answer -->\nShall I go on?'));
+    // An old thread waits on the person: its question came in after anything they wrote.
+    await record(answer('f1', Date.now() - 298 * 60_000, '<!-- yoke:needs-answer -->\nShall I go on?'));
     // Rows listed once stay, so the list is opened after that answer is in.
     await page.waitForFunction(async ([id, text]) => (await import('/src/chat.ts')).chat.threads.get(id)?.some((e) => e.text === text), [ID, 'The announcement is drafted.']);
 
@@ -59,11 +59,10 @@ async function run(engine, who) {
     await page.locator('.threads-list').waitFor();
     if (out) await page.screenshot({ path: `${out}/settings-${process.env.SHOT_TAG ?? 'now'}-${name}.png` });
     assert.equal(await page.locator('.channel-settings-panel').count(), 0, "a channel's settings close when the list of threads opens");
-    // Only the unread at first, and the host's read one that waits on them; the one just opened drops
+    // Only the unread at first, and a read one that waits on the person; the one just opened drops
     // out, and closing it leaves the keyboard in the list.
     const pick = (words) => page.locator('.threads-picks button', { hasText: words }).click();
-    const waits = guest ? [] : [['f1', '#General', false]];
-    const unread = [['f3', '#General', true], ...waits, ['f0', '#General', true]];
+    const unread = [['f3', '#General', true], ['f1', '#General', false], ['f0', '#General', true]];
     await until(unread.slice(0, 2), 'only the unread, and what waits on the person, at first');
     assert.equal(await items.count(), unread.length);
     if (out) await page.screenshot({ path: `${out}/unread-${name}.png` });
@@ -89,7 +88,7 @@ async function run(engine, who) {
     const listed = () => items.evaluateAll((all) => all.map((x) => x.dataset.thread));
     const first = await listed();
     assert.ok(first.includes('f0') && !first.includes('f2') && first.length < 54, `the first page and what matters: ${first.length}`);
-    if (!guest) assert.match(await page.locator('.threads-item[data-thread="f1"]').innerText(), /Needs you/);
+    assert.match(await page.locator('.threads-item[data-thread="f1"]').innerText(), /Needs you/);
     const old = page.locator('.threads-item[data-thread="f0"]');
     assert.ok(await old.evaluate((el) => el.classList.contains('unread')));
     await old.click();

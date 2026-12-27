@@ -275,6 +275,25 @@ describe("the thread panel", () => {
     expect(view().querySelector(".threads-list .note")!.textContent).toBe("No unread threads. Pick All to see the rest.");
   });
 
+  it("says a thread needs you when the post it hangs from asks, though someone else replied", async () => {
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => cmd === "host_name" ? "Dana" : usual(cmd, a));
+    await start();
+    await flush();
+    call.mockImplementation(usual);
+    const { replaceThread } = await import("../chat");
+    const { threadsView } = await import("./chatView");
+    (await import("../threadOpen")).pickThreads({ all: true });
+    const now = Date.now();
+    replaceThread("p", [
+      { type: "posted", id: "f", at: now - 6000, file: "f.md", text: "<!-- yoke:needs-answer -->\n@Dana ship it?" },
+      sent("b", now - 5000, "I would.", { author: { role: "guest", id: "m1", name: "Bo" }, context: encodeReply({ id: "f", source: "posted|f", from: "AD", text: "@Dana ship it?" }) }),
+      sent("c", now - 9000, "Mine"), answer("c", now - 8000, "Done."),
+    ] as never);
+    const rows = [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item")];
+    expect(rows.map((r) => [r.dataset.thread, !!r.querySelector(".threads-needs-you")])).toEqual([["f", true], ["c", false]]);
+  });
+
   it("names the Concierge on a post's face before the agents are read", async () => {
     const { chat, draw } = await start();
     chat.threads.set("p", [sent("a", 1, "Which logo?"), { type: "posted", id: "f", at: 6, file: "f.md", text: "It is live.", answers: "a" }] as never);
