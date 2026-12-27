@@ -25,8 +25,13 @@ pub enum End {
     Back,
     /// It is still starting.
     Starting,
-    /// Kitchen holds it again: `blocked` says why, as the agent's row does.
-    Held { blocked: Value },
+    /// Kitchen holds it. `left`: its old session was never stopped. `why` is what went wrong, in
+    /// kitchen's words, when `blocked`, which the agent's row shows, names it.
+    Held {
+        left: bool,
+        why: Option<String>,
+        blocked: Value,
+    },
     /// Its old session ended and no new one is running.
     Down,
     /// Everything was stopped before it was seen back.
@@ -63,9 +68,21 @@ fn restart_within(
             ))
         }
         Some(Ok(_)) => None,
-        Some(Err(e @ BridgeError::Failed(_))) => return Err(refusal(project, cook, &e)),
+        Some(Err(e @ BridgeError::Failed(_))) if refused(&e) => {
+            return Err(refusal(project, cook, &e))
+        }
         // The answer was lost, so the restart may be under way: the status says.
         Some(Err(e @ (BridgeError::Timeout(_) | BridgeError::Unreachable(_)))) => Some(e),
+        // So may one that failed in any other way, such as a command that gave up on a slow engine.
+        Some(Err(e @ BridgeError::Failed(_))) => {
+            eprintln!(
+                "yoke: no answer about restarting {cook} of {}: {e}",
+                project.id
+            );
+            Some(BridgeError::Refused(
+                "The swarm engine didn't answer, and the agent hasn't restarted so far. Look at its row in a minute before you try again.".into(),
+            ))
+        }
         Some(Err(e)) => return Err(e),
     };
     let end = watch(b, stop, project, cook, lost, wait, look)?;
@@ -99,7 +116,7 @@ fn watch(
                     if let Some(e) = lost.as_ref().filter(|_| unchanged > SETTLED) {
                         // One kitchen couldn't restart reads the same after this press as after an
                         // earlier one.
-                        return if left(&a.blocked) {
+                        return if tried(a) {
                             Ok(End::Unknown)
                         } else {
                             Err(e.clone())
@@ -110,11 +127,7 @@ fn watch(
                 Some(AgentState {
                     blocked: Some(blocked),
                     ..
-                }) if startup(blocked) => {
-                    return Ok(End::Held {
-                        blocked: blocked.clone(),
-                    })
-                }
+                }) if startup(blocked) => return Ok(held_again(blocked)),
                 Some(a) if a.state == "starting" => seen = End::Starting,
                 // For a moment its old session has ended and the new one hasn't begun.
                 Some(a) if a.state == "exited" => seen = End::Down,
@@ -134,15 +147,49 @@ fn watch(
 /// Whether kitchen holds the agent for a turn it never saw end; `needsRestart` in
 /// `src/agentLogic.ts` goes by the same words.
 fn needs_restart(a: &AgentState) -> bool {
-    let reason = a.blocked.as_ref().and_then(|b| b["reason"].as_str());
-    reason.is_some_and(|r| r.contains("hasn't seen it end"))
+    let blocked = a.blocked.as_ref();
+    blocked.is_some_and(|b| reason(b).contains("hasn't seen it end"))
 }
 
-/// Whether kitchen says it tried to restart the agent and left it as it was: its old session was
-/// never stopped.
-fn left(blocked: &Option<Value>) -> bool {
-    let reason = blocked.as_ref().and_then(|b| b["reason"].as_str());
-    reason.is_some_and(|r| r.contains("couldn't restart it"))
+/// Kitchen's words for why it holds the agent.
+fn reason(blocked: &Value) -> &str {
+    blocked["reason"].as_str().unwrap_or_default()
+}
+
+/// Whether kitchen says that a restart someone asked for couldn't begin.
+fn tried(a: &AgentState) -> bool {
+    let blocked = a.blocked.as_ref();
+    blocked.is_some_and(|b| reason(b).contains("couldn't restart it"))
+}
+
+/// The end of a restart after which kitchen holds the agent, by the sentences it gives for one it
+/// left running, one it stopped and couldn't start, and one it was to move to another account.
+fn held_again(blocked: &Value) -> End {
+    let said = reason(blocked);
+    let between = |from: &str, to: &str| {
+        let rest = &said[said.find(from)? + from.len()..];
+        Some(rest[..rest.find(to)?].to_string())
+    };
+    let moved = || {
+        let rest = between("could not be moved to ", ". It still runs on ")?;
+        Some(rest.split_once(": ")?.1.to_string())
+    };
+    let folder = || {
+        let gone = between("left it running because its folder ", " no longer exists")?;
+        Some(format!("its folder {gone} no longer exists"))
+    };
+    End::Held {
+        left: ["hasn't seen it end", "left it running", "It still runs on "]
+            .iter()
+            .any(|words| said.contains(words)),
+        why: between("couldn't restart it: ", ". Once that is fixed")
+            .or_else(|| between("can't restart it: ", ". Once kitchen peek"))
+            .or_else(|| between("the restart failed: ", ". Run kitchen open"))
+            .or_else(|| between("after its Claude was stopped: ", ". Run kitchen open"))
+            .or_else(moved)
+            .or_else(folder),
+        blocked: blocked.clone(),
+    }
 }
 
 /// Whether kitchen's `blocked` says that a session didn't start. A kitchen too old to give a kind
@@ -151,7 +198,20 @@ fn startup(blocked: &Value) -> bool {
     blocked["kind"] == "startup"
 }
 
-/// Kitchen's refusal, in words for the person. Nothing was changed.
+/// Whether kitchen said no, so that nothing was changed. What else it fails with may come after the
+/// engine took the restart.
+fn refused(e: &BridgeError) -> bool {
+    let said = e.to_string();
+    let no = [
+        "restart refused:",
+        "unrecognized subcommand 'restart'",
+        "UNSUPPORTED",
+        "unknown kitchen",
+    ];
+    no.iter().any(|words| said.contains(words)) || crate::kitchen_revive::not_open(e).is_some()
+}
+
+/// Kitchen's refusal, in words for the person.
 fn refusal(project: &Project, cook: &str, e: &BridgeError) -> BridgeError {
     let said = e.to_string();
     eprintln!(
@@ -171,6 +231,8 @@ fn refusal(project: &Project, cook: &str, e: &BridgeError) -> BridgeError {
         ));
     } else if crate::kitchen_revive::not_open(e).is_some() || has("unknown kitchen") {
         "This project's agents aren't running."
+    } else if has("unknown cook") {
+        "It isn't in this project's swarm any more."
     } else if has("already restarting") {
         "It is already restarting."
     } else if has("isn't held for") {
@@ -195,7 +257,7 @@ fn log(b: &KitchenBridge, project: &Project, cook: &str, end: &End) {
     let (did, how) = match end {
         End::Back => ("Restarted", "it is back, with its conversation"),
         End::Starting => ("Restarted", "it was still starting after a minute"),
-        End::Held { blocked } if left(&Some(blocked.clone())) => {
+        End::Held { left: true, .. } => {
             ("Tried to restart", "it couldn't be, and was left as it was")
         }
         End::Held { .. } => ("Restarted", "it didn't start again"),
@@ -236,6 +298,7 @@ mod tests {
 
     /// Kitchen took the restart and couldn't begin it.
     const LEFT: &str = r#"{"id":"startup","kind":"startup","reason":"eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end. Kitchen left it running because it couldn't restart it: Claude is not logged in. Once that is fixed, run kitchen restart eng1 again."}"#;
+    const LEFT_SAID: &str = "eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end. Kitchen left it running because it couldn't restart it: Claude is not logged in. Once that is fixed, run kitchen restart eng1 again.";
 
     /// Writes what `kitchen status` says of eng1 to `file`.
     fn says(rig: &Rig, file: &str, state: &str, blocked: &str) {
@@ -271,7 +334,6 @@ mod tests {
 
     #[test]
     fn a_restart_names_one_agent_and_says_how_it_ended() {
-        let failed = r#"{"id":"startup","kind":"startup","reason":"the restart failed"}"#;
         let asks = r#"{"id":"dialog","kind":"approval","reason":"needs approval"}"#;
         let cases = [
             (
@@ -291,30 +353,6 @@ mod tests {
                 "null",
                 End::Starting,
                 "Restarted the agent eng1: it was still starting after a minute",
-            ),
-            (
-                "blocked",
-                failed,
-                End::Held {
-                    blocked: serde_json::from_str(failed).unwrap(),
-                },
-                "Restarted the agent eng1: it didn't start again",
-            ),
-            (
-                "exited",
-                failed,
-                End::Held {
-                    blocked: serde_json::from_str(failed).unwrap(),
-                },
-                "Restarted the agent eng1: it didn't start again",
-            ),
-            (
-                "blocked",
-                LEFT,
-                End::Held {
-                    blocked: serde_json::from_str(LEFT).unwrap(),
-                },
-                "Tried to restart the agent eng1: it couldn't be, and was left as it was",
             ),
             (
                 "exited",
@@ -370,6 +408,10 @@ mod tests {
                 "restart refused: eng1's saved transcript is missing",
                 "conversation is missing",
             ),
+            (
+                "restart refused: unknown cook eng1; available: sous",
+                "isn't in this project's swarm",
+            ),
             ("restart refused: no space left", "log says why"),
         ] {
             let (rig, p) = held("cat \"$d/said\" >&2; exit 1");
@@ -379,6 +421,97 @@ mod tests {
                 other => panic!("{said}: {other:?}"),
             }
             assert!(logged(&rig, &p).is_empty());
+        }
+    }
+
+    /// Kitchen's sentences for each way it holds an agent after a restart, from its
+    /// `src/supervisor.rs` and `src/claude.rs`.
+    #[test]
+    fn a_held_agent_was_left_or_did_not_start_and_says_why_in_kitchens_words() {
+        for (said, left, why) in [
+            (LEFT_SAID, true, Some("Claude is not logged in")),
+            (
+                "eng1's Claude started before kitchen's delivery mod, and kitchen left it running because it can't restart it: its saved transcript is missing. Once kitchen peek shows no dialog open in it, run /reload-plugins there so it can take tickets.",
+                true,
+                Some("its saved transcript is missing"),
+            ),
+            (
+                "eng1's Claude started before kitchen's delivery mod, and kitchen left it running because its folder /old/a.b no longer exists. Recreate the folder and kitchen restarts it on the mod with its conversation, or run kitchen clock-out eng1.",
+                true,
+                Some("its folder /old/a.b no longer exists"),
+            ),
+            (
+                "eng1 could not be moved to work: Claude is not logged in. It still runs on your own login. Once that is fixed, run kitchen move again.",
+                true,
+                Some("Claude is not logged in"),
+            ),
+            (
+                "eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart eng1 on the delivery mod by itself. To restart it now with its conversation, run kitchen restart eng1. If that turn is still running, this ends it.",
+                true,
+                None,
+            ),
+            (
+                "eng1's Claude was stopped to restart it on kitchen's delivery mod, but the restart failed: its old Claude (pid 42) did not exit. Run kitchen open --resume to start it again with its conversation.",
+                false,
+                Some("its old Claude (pid 42) did not exit"),
+            ),
+            (
+                "eng1's move to work failed after its Claude was stopped: no space left. Run kitchen open --resume to start it there with its conversation.",
+                false,
+                Some("no space left"),
+            ),
+            (
+                "Claude Code 2.1.347 did not load kitchen's delivery mod within 30 seconds, so it can't receive tickets.",
+                false,
+                None,
+            ),
+        ] {
+            let (rig, p) = held(TAKEN);
+            let blocked = serde_json::json!({"id":"startup","kind":"startup","reason":said});
+            says(&rig, "next.json", "blocked", &blocked.to_string());
+            let end = End::Held {
+                left,
+                why: why.map(Into::into),
+                blocked,
+            };
+            assert_eq!(press(&rig, &p), Ok(end), "{said}");
+            let log = if left {
+                "Tried to restart the agent eng1: it couldn't be, and was left as it was"
+            } else {
+                "Restarted the agent eng1: it didn't start again"
+            };
+            assert_eq!(logged(&rig, &p), [log], "{said}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_gave_up_on_the_engine_is_judged_by_the_status() {
+        for (taken, said) in [
+            (true, "Resource temporarily unavailable (os error 35)"),
+            (
+                true,
+                "invalid supervisor response: EOF while parsing a value",
+            ),
+            (false, "Resource temporarily unavailable (os error 35)"),
+        ] {
+            let take = if taken {
+                r#"cp "$d/next.json" "$d/now.json";"#
+            } else {
+                ""
+            };
+            let (rig, p) = held(&format!("{take} cat \"$d/said\" >&2; exit 1"));
+            std::fs::write(rig.dir.path().join("said"), said).unwrap();
+            says(&rig, "next.json", "idle", "null");
+            let end = press(&rig, &p);
+            if taken {
+                assert_eq!(end, Ok(End::Back), "{said}");
+            } else {
+                assert!(
+                    matches!(&end, Err(BridgeError::Refused(why)) if why.contains("didn't answer")),
+                    "{end:?}"
+                );
+            }
+            assert_eq!(logged(&rig, &p).len(), usize::from(taken));
         }
     }
 

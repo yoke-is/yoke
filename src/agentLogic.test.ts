@@ -644,12 +644,17 @@ describe("an agent held for a turn that was never seen to end", () => {
   it("says how its restart ended, and nothing once it is back", () => {
     expect(restartSays("Builder", { state: "back" })).toBeNull();
     expect(restartSays("Builder", { state: "starting" })).toBe("Builder is still starting. Its row shows when it's back.");
-    expect(restartSays("Builder", { state: "held", blocked: { kind: "startup", reason: "No startup check-in within 30 seconds; the agent may be waiting at a popup." } })).toBe(
+    const held = (left: boolean, why: string | null, reason: string) => restartSays("Builder", { state: "held", left, why, blocked: { kind: "startup", reason } });
+    expect(held(true, "Claude is not logged in", OLD)).toBe("Builder wasn't restarted, and is as it was: Claude is not logged in.");
+    expect(held(true, null, NEW)).toBe("Builder wasn't restarted, and is as it was.");
+    // Its words name the delivery mod, but no prompt waits.
+    expect(held(false, "no space left", "eng1's Claude was stopped to restart it on kitchen's delivery mod, but the restart failed: no space left. Run kitchen open --resume to start it again with its conversation.")).toBe(
+      "Builder was stopped and didn't start again: no space left. Its conversation is kept.",
+    );
+    expect(held(false, null, "No startup check-in within 30 seconds; the agent may be waiting at a popup.")).toBe(
       "Builder didn't start again. Didn't finish starting: it may be waiting at a one-time prompt on its live screen",
     );
-    const failed = "eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end. Kitchen left it running because it couldn't restart it: Claude is not logged in. Once that is fixed, run kitchen restart eng1 again.";
-    expect(restartSays("Builder", { state: "held", blocked: { kind: "startup", reason: failed } })).toBe("Builder wasn't restarted, and is as it was: Claude is not logged in");
-    expect(needsRestart({ blocked: { reason: failed } })).toBe(true);
+    expect(needsRestart({ blocked: { reason: "eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end. Kitchen left it running because it couldn't restart it: Claude is not logged in. Once that is fixed, run kitchen restart eng1 again." } })).toBe(true);
     expect(restartSays("Builder", { state: "down" })).toContain("hasn't started again");
     expect(restartSays("Builder", { state: "stopped" })).toBe("Everything was stopped before Builder was back.");
     expect(restartSays("Builder", { state: "unknown" })).toContain("couldn't see whether Builder is back");

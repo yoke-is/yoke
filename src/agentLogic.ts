@@ -113,7 +113,7 @@ export function needsRestart(a: Pick<AgentState, "blocked">): boolean {
 }
 
 /** How a Restart from an agent's row ended, as `agent_restart` answers. */
-export type RestartEnd = { state: "back" | "starting" | "down" | "stopped" | "unknown" } | { state: "held"; blocked: AgentState["blocked"] };
+export type RestartEnd = { state: "back" | "starting" | "down" | "stopped" | "unknown" } | { state: "held"; left: boolean; why: string | null; blocked: AgentState["blocked"] };
 
 /** What to tell the person once a Restart is over; null when the agent is back, which its row shows. */
 export function restartSays(shown: string, end: RestartEnd): string | null {
@@ -123,9 +123,9 @@ export function restartSays(shown: string, end: RestartEnd): string | null {
     case "starting":
       return `${shown} is still starting. Its row shows when it's back.`;
     case "held": {
-      // Kitchen says why between these words when it never stopped the agent.
-      const why = /couldn't restart it: (.*?)\. Once that is fixed/s.exec(blockReason({ blocked: end.blocked }))?.[1];
-      return why ? `${shown} wasn't restarted, and is as it was: ${inYokeWords(why)}` : `${shown} didn't start again. ${heldLine({ blocked: end.blocked })}`.trim();
+      const why = end.why ? `: ${inYokeWords(end.why)}` : "";
+      if (end.left) return `${shown} wasn't restarted, and is as it was${why}.`;
+      return why ? `${shown} was stopped and didn't start again${why}. Its conversation is kept.` : `${shown} didn't start again. ${heldLine({ blocked: end.blocked })}`.trim();
     }
     case "down":
       return `${shown} stopped, but it hasn't started again. Its conversation is kept.`;
