@@ -967,7 +967,7 @@ fn join_refusal(error: String) -> String {
         LIBRARY_HOST_UPDATE => HOST_TOO_OLD_FOR_CHANNELS.into(),
         LIBRARY_OFFLINE | LIBRARY_NO_ANSWER | LIBRARY_WAITING => NO_ANSWER.into(),
         LIBRARY_STOPPED => JOIN_STOPPED.into(),
-        e if crate::library_room::not_an_ask(e) => HOST_TOO_OLD_FOR_CHANNELS.into(),
+        e if crate::library_room::unread_ask(e) => HOST_TOO_OLD_FOR_CHANNELS.into(),
         _ => error,
     }
 }
@@ -5845,6 +5845,7 @@ pub(crate) mod tests {
             item: kept.id.clone(),
             title: Some(title.into()),
             words: true,
+            labels: None,
             expected: Default::default(),
         };
         let remove = Ask::Remove {
@@ -5859,10 +5860,41 @@ pub(crate) mod tests {
         }
         assert_eq!(lib.list().unwrap(), std::slice::from_ref(&kept));
         assert_eq!(lib.bytes(&kept.id).unwrap().1, b"meeting notes");
-        // Made an Owner: they rename it and replace its words, remove it, and bring it back.
         let owner = role(RoomRole::Owner);
         h.refresh(&owner).unwrap();
         h.admit("m1", &sous, &owner).1.unwrap();
+        // Made an Owner: they label it and take that back. Labels aren't words, so it stays the
+        // host's own.
+        let labels = |l: &[&str]| Some(l.iter().map(|l| l.to_string()).collect::<Vec<_>>());
+        let label = Ask::Edit {
+            item: kept.id.clone(),
+            title: None,
+            words: false,
+            labels: labels(&["Launch"]),
+            expected: crate::library::EditVersion {
+                labels: labels(&[]),
+                ..Default::default()
+            },
+        };
+        let (r, _) = library_round(&mut h, &mut g, &owner, label, &[]).unwrap();
+        assert!(matches!(r, Reply::Changed { item } if item.labels == ["Launch"]));
+        assert!(lib.list().unwrap()[0].host_added);
+        let unlabel = Ask::Restore {
+            item: kept.id.clone(),
+            edit: Some(crate::library::UndoEdit {
+                before: crate::library::EditVersion {
+                    labels: labels(&[]),
+                    ..Default::default()
+                },
+                expected: crate::library::EditVersion {
+                    labels: labels(&["Launch"]),
+                    ..Default::default()
+                },
+            }),
+        };
+        library_round(&mut h, &mut g, &owner, unlabel, &[]).unwrap();
+        assert_eq!(lib.list().unwrap(), std::slice::from_ref(&kept));
+        // They rename it and replace its words, remove it, and bring it back.
         let (r, _) = library_round(&mut h, &mut g, &owner, edit("Renamed"), b"new words").unwrap();
         let Reply::Changed { item: changed } = r else {
             panic!("{r:?}")
@@ -5874,11 +5906,11 @@ pub(crate) mod tests {
             edit: Some(crate::library::UndoEdit {
                 before: crate::library::EditVersion {
                     file: kept.file.clone(),
-                    title: None,
+                    ..Default::default()
                 },
                 expected: crate::library::EditVersion {
                     file: changed.file,
-                    title: None,
+                    ..Default::default()
                 },
             }),
         };
@@ -5894,7 +5926,7 @@ pub(crate) mod tests {
         assert_eq!(lib.list().unwrap()[0].title, "Renamed");
         // Each change is logged under the guest's name.
         let log = std::fs::read_to_string(d.path().join("host/library/P/changes.jsonl")).unwrap();
-        assert_eq!(log.lines().count(), 4);
+        assert_eq!(log.lines().count(), 6);
         assert!(log.lines().all(|l| l.contains(r#""by":"Sam""#)), "{log}");
         // Made a Collaborator since: the host's record still says Owner, the relay doesn't, and
         // the relay's word as of now is what counts.
@@ -12827,6 +12859,7 @@ pub(crate) mod tests {
                 item: item.id.clone(),
                 title: Some("Renamed".into()),
                 words: false,
+                labels: None,
                 expected: Default::default(),
             };
             let done = library_round(&mut h, &mut g, &relay, edit, &[]);

@@ -54,13 +54,16 @@ pub enum Ask {
         #[serde(default)]
         url: Option<String>,
     },
-    /// Rename an item, and with `words` replace a text item's words with the bytes that follow.
+    /// Rename an item, set its labels, and with `words` replace a text item's words with the bytes that follow.
     Edit {
         item: String,
         #[serde(default)]
         title: Option<String>,
         #[serde(default)]
         words: bool,
+        /// Left out when unused: an older host refuses a field it doesn't know.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        labels: Option<Vec<String>>,
         #[serde(default)]
         expected: crate::library::EditVersion,
     },
@@ -250,7 +253,7 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
 /// What an Owner's window says when the host's app couldn't answer with the agents' pictures: the
 /// words the Library uses for the same trouble would name the wrong thing.
 pub fn pictures_refusal(error: String) -> String {
-    if not_an_ask(&error) || error == crate::guest::LIBRARY_HOST_UPDATE {
+    if unread_ask(&error) || error == crate::guest::LIBRARY_HOST_UPDATE {
         PICTURES_HOST_UPDATE.into()
     } else if error == crate::guest::LIBRARY_OFFLINE {
         PICTURES_OFFLINE.into()
@@ -296,14 +299,14 @@ pub fn memory_for_guest(
 /// can't read the ask at all, which its parser's own words would only confuse.
 pub fn memory_refusal(error: String) -> String {
     // Hosts from before Memory was shared answer with this same literal.
-    if not_an_ask(&error) {
+    if unread_ask(&error) {
         return MEMORY_HOST_UPDATE.into();
     }
     error
 }
 
 /// Whether the host's app answered `error` because it can't read the ask: it predates it.
-pub fn not_an_ask(error: &str) -> bool {
+pub fn unread_ask(error: &str) -> bool {
     error
         .get(..NOT_AN_ASK.len())
         .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK))
@@ -315,6 +318,18 @@ pub const NOT_AN_ASK: &str = "not a Library ask";
 /// What an Owner's window says when the host's Yoke predates sharing Memory.
 pub const MEMORY_HOST_UPDATE: &str =
     "The owner's Yoke needs an update before it can share the project's Memory.";
+
+/// What an Owner's or Team lead's window says when the host's Yoke predates labels.
+pub const LABELS_HOST_UPDATE: &str =
+    "The owner's Yoke needs an update before an item's labels can change.";
+
+/// The host's refusal of an edit that sets labels, in words that say what to do.
+pub fn labels_refusal(error: String) -> String {
+    if unread_ask(&error) {
+        return LABELS_HOST_UPDATE.into();
+    }
+    error
+}
 
 /// A fresh request id.
 pub fn new_req() -> String {
@@ -832,6 +847,8 @@ mod tests {
             room_adder: None,
             lead_edit: false,
             card: None,
+            labels: vec![],
+            sketch: false,
         };
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 10).is_ok());
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 11).is_err());
@@ -872,6 +889,9 @@ mod tests {
         );
         assert_eq!(pictures_refusal(OWNERS_PICTURES.into()), OWNERS_PICTURES);
         assert_eq!(memory_refusal("é".into()), "é");
+        let old = format!("{NOT_AN_ASK}: unknown field `labels`");
+        assert_eq!(labels_refusal(old), LABELS_HOST_UPDATE);
+        assert_eq!(labels_refusal(OWNERS_EDIT.into()), OWNERS_EDIT);
     }
 
     #[test]
