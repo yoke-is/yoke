@@ -1,8 +1,9 @@
 // Headless check of a new Mac's first setup: one sentence, one main button and the progress, with the
 // tools' names, their paths and the storage choices only under Details. Takes a picture of each state.
 //   python3 scripts/check-ui.py -- node dev/firstSetup.check.mjs OUT_DIR [chromium|webkit]
-// Mock: ?mode=fresh is a Mac with nothing installed; ?setup-fail stops the first install of Claude Code
-// and ?setup-unchecked leaves its sign-in unknown.
+// Mock: ?mode=fresh is a Mac with nothing installed; ?setup-fail stops the first install of Claude Code,
+// ?setup-unchecked leaves its sign-in unknown, and ?setup-sign-in-closed closes the first sign-in before
+// it finishes.
 import { mkdir } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -17,7 +18,7 @@ try {
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     const url = new URL(process.env.YOKE_MOCK_URL);
-    for (const [k, v] of [['mode', 'fresh'], ['setup-fail', '1'], ['silent', '1'], ['update', 'none']]) url.searchParams.set(k, v);
+    for (const [k, v] of [['mode', 'fresh'], ['setup-fail', '1'], ['setup-sign-in-closed', '1'], ['silent', '1'], ['update', 'none']]) url.searchParams.set(k, v);
     await page.goto(url.href);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const setup = page.locator('.setup');
@@ -46,8 +47,14 @@ try {
     await setup.getByText('Could not resolve host').waitFor();
     await setup.locator('summary').click();
     await setup.getByRole('button', { name: 'Try again' }).click();
-    await look('5-sign-in', 'sign in to Claude', 'Sign in to Claude');
+    await look('5-sign-in', 'your own Claude plan', 'Sign in to Claude');
     await setup.getByRole('button', { name: 'Sign in to Claude' }).click();
+    await look('5b-signing-in', 'Yoke carries on by itself', 'Open the sign-in again');
+    await setup.getByText("the sign-in was closed or didn't finish").waitFor();
+    await look('5c-sign-in-closed', 'your own Claude plan', 'Try again');
+    await setup.getByRole('button', { name: 'Try again' }).click();
+    await look('5d-signing-in-again', 'Yoke carries on by itself', 'Open the sign-in again');
+    // Nothing is pressed: the finished sign-in brings the next step.
     await look('6-ready', 'This Mac is ready', /Choose a folder/);
     await setup.getByText("I'm technical, let me decide").click();
     await setup.getByLabel('Saved memories').waitFor();

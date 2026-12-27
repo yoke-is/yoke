@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), state: { setup: true as boolean } }));
 vi.mock("./app", () => app);
@@ -107,7 +107,7 @@ describe("host setup", () => {
     };
     expect(await shown({})).toEqual({ say: "Yoke adds everything its agents need to this Mac, with nothing for you to choose.", main: ["Set up this Mac"], count: "0 of 5 steps done", fold: "Details", pickers: 0 });
     const tools = { kitchen: true, bd: true, claude: true, tmux: true };
-    expect(await shown(tools)).toEqual({ say: "Almost there: sign in to Claude.", main: ["Sign in to Claude"], count: "4 of 5 steps done", fold: "Details", pickers: 0 });
+    expect(await shown(tools)).toEqual({ say: "Yoke's agents run on your own Claude plan, so sign in to Claude: a Terminal window opens, then Claude's sign-in page in your browser.", main: ["Sign in to Claude"], count: "4 of 5 steps done", fold: "Details", pickers: 0 });
     expect(await shown({ ...tools, sign_in: true })).toEqual({ say: "This Mac is ready. Choose the folder for your first project.", main: ["Choose a folder and open its lead agent…"], count: undefined, fold: "I'm technical, let me decide", pickers: 4 });
   });
 
@@ -129,6 +129,90 @@ describe("host setup", () => {
     expect(plain()).toContain("open Details to see why");
     expect(setupView().querySelector("summary")!.textContent).toBe("Details");
     expect(setupView().querySelector("details")!.textContent).toContain("no Terminal");
+  });
+
+  describe("the Claude sign-in", () => {
+    const tools = { kitchen: true, bd: true, claude: true, tmux: true };
+    let answers: (string | Error)[] = [], signedIn = false;
+    const asked = () => app.call.mock.calls.filter(([c]) => c === "setup_sign_in_state").length;
+    const say = () => setupView().querySelector(".setup-say")!.textContent;
+    const later = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      answers = [];
+      signedIn = false;
+      app.call.mockReset();
+      app.call.mockImplementation(async (cmd: string) => {
+        if (cmd === "setup_status") return steps({ ...tools, sign_in: signedIn });
+        if (cmd !== "setup_sign_in_state") return null;
+        const answer = answers.shift() ?? "waiting";
+        if (answer instanceof Error) throw answer;
+        signedIn = answer === "signed_in";
+        return answer;
+      });
+      app.state.setup = true;
+      await startSetup();
+      press("Sign in to Claude");
+      await later(0);
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it("is noticed once finished, and the next step shows with nothing pressed", async () => {
+      expect(say()).toBe("Finish signing in to Claude in your browser. Yoke carries on by itself when you're done.");
+      expect([...setupView().querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Check again");
+      answers = ["waiting", new Error("busy"), "signed_in"];
+      await later(4_000);
+      expect(say()).toContain("carries on by itself");
+      await later(2_000);
+      expect(say()).toBe("This Mac is ready. Choose the folder for your first project.");
+      await later(60_000);
+      expect(asked()).toBe(3);
+    });
+
+    it("says it didn't finish when it was closed, and can be tried again", async () => {
+      answers = ["ended"];
+      await later(2_000);
+      expect(plain()).toContain("You aren't signed in to Claude yet: the sign-in was closed or didn't finish.");
+      expect(main()).toEqual(["Try again"]);
+      press("Try again");
+      answers = ["signed_in"];
+      await later(0);
+      expect(plain()).not.toContain("didn't finish");
+      await later(2_000);
+      expect(say()).toContain("This Mac is ready.");
+    });
+
+    it("is waited for, not passed over, when whether Claude is signed in couldn't be checked", async () => {
+      app.call.mockImplementation(async (cmd: string) => (cmd === "setup_status" ? steps(tools).map((s) => ({ ...s, unchecked: s.id === "sign_in" })) : cmd === "setup_sign_in_state" ? "ended" : null));
+      await startSetup();
+      expect(main()).toEqual(["Choose a folder and open its lead agent…"]);
+      press("Sign in to Claude");
+      await later(0);
+      expect(main()).toEqual(["Open the sign-in again"]);
+      await later(2_000);
+      expect(say()).toContain("Yoke couldn't check whether you're signed in to Claude.");
+      expect(plain()).not.toContain("You aren't signed in");
+    });
+
+    it("is waited for once, however often it is opened", async () => {
+      press("Open the sign-in again");
+      await later(2_000);
+      expect(asked()).toBe(1);
+    });
+
+    it("isn't asked about after setup is skipped, or for good when it's left alone", async () => {
+      press("Skip");
+      await later(60_000);
+      expect(asked()).toBe(0);
+      app.state.setup = true;
+      await startSetup();
+      press("Sign in to Claude");
+      await later(16 * 60_000);
+      expect(plain()).toContain("You aren't signed in to Claude yet");
+      const before = asked();
+      await later(60_000);
+      expect(asked()).toBe(before);
+    });
   });
 
   it("keeps Details open across a redraw, and opens the project with the storage nobody changed", async () => {

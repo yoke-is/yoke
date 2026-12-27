@@ -1554,6 +1554,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_sparkle_key",
     "set_switch_at",
     "set_tool_path",
+    "setup_sign_in_state",
     "setup_status",
     "share_image",
     "update_restart",

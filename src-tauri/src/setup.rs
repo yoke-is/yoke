@@ -165,7 +165,7 @@ fn sign_in_step(signed_in: Result<bool, String>) -> Step {
         unchecked: signed_in.is_err(),
         detail: match signed_in {
             Ok(true) => "signed in".into(),
-            Ok(false) => "sign in to Claude, then come back".into(),
+            Ok(false) => "not signed in".into(),
             Err(e) => format!("couldn't check: {e}"),
         },
     }
@@ -219,21 +219,80 @@ pub fn install(b: &KitchenBridge, id: &str) -> Result<(), String> {
             // Claude's sign-in runs in a terminal; Terminal opens a .command file without asking.
             let script = store::home().join(".yoke/claude-sign-in.command");
             std::fs::create_dir_all(script.parent().unwrap()).map_err(|e| e.to_string())?;
-            let body = format!(
-                "#!/bin/sh\n{} auth login\necho\necho 'Signed in? Go back to Yoke.'\n",
-                crate::quote::sh_quote(&claude.display().to_string())
-            );
+            let attempt = ulid::Ulid::new().to_string();
+            let body = sign_in_script(&claude, &sign_in_ended_file(), &attempt);
+            // A new file each time: an earlier window may still be reading the old one.
+            let _ = std::fs::remove_file(&script);
             std::fs::write(&script, body).map_err(|e| e.to_string())?;
             std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700))
                 .map_err(|e| e.to_string())?;
-            std::process::Command::new("/usr/bin/open")
+            let opened = std::process::Command::new("/usr/bin/open")
                 .arg(&script)
                 .status()
                 .map_err(|e| e.to_string())?;
+            if !opened.success() {
+                return Err("macOS couldn't open Terminal".into());
+            }
+            *SIGN_IN.lock().unwrap_or_else(|e| e.into_inner()) = Some(attempt);
         }
         other => return Err(format!("no setup step {other}")),
     }
     Ok(())
+}
+
+/// The sign-in last opened in Terminal, until [`sign_in_state`] has said how it ended.
+static SIGN_IN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Where the Terminal window writes which sign-in ended.
+fn sign_in_ended_file() -> PathBuf {
+    store::home().join(".yoke/claude-sign-in.ended")
+}
+
+/// Runs Claude's sign-in, then writes `attempt` to `ended`: also when it fails, is stopped with
+/// Control-C, or its window is closed.
+fn sign_in_script(claude: &Path, ended: &Path, attempt: &str) -> String {
+    let q = |p: &Path| crate::quote::sh_quote(&p.display().to_string());
+    format!(
+        "#!/bin/sh\nended() {{ echo {attempt} > {}; }}\ntrap 'ended; exit 1' HUP INT TERM\n\
+         {} auth login\nended\necho\necho 'You can close this window and go back to Yoke.'\n",
+        q(ended),
+        q(claude),
+    )
+}
+
+/// How the sign-in opened in Terminal is going.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInState {
+    Waiting,
+    SignedIn,
+    /// It ended, and Claude isn't signed in, or couldn't be asked.
+    Ended,
+}
+
+pub fn sign_in_state() -> SignInState {
+    let attempt = SIGN_IN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // Read before Claude is asked: a sign-in that finishes in between is seen next time.
+    let ended = match &attempt {
+        Some(a) => std::fs::read_to_string(sign_in_ended_file()).is_ok_and(|s| s.trim() == a),
+        None => true,
+    };
+    let state = sign_in_state_of(ended, claude().map_or(Ok(false), |c| signed_in(&c)));
+    if state != SignInState::Waiting {
+        let mut now = SIGN_IN.lock().unwrap_or_else(|e| e.into_inner());
+        if *now == attempt {
+            *now = None;
+        }
+    }
+    state
+}
+
+fn sign_in_state_of(ended: bool, signed_in: Result<bool, String>) -> SignInState {
+    match signed_in {
+        Ok(true) => SignInState::SignedIn,
+        _ if ended => SignInState::Ended,
+        _ => SignInState::Waiting,
+    }
 }
 
 /// Start the sous in `folder` and add it as a project named after the folder.
@@ -1237,14 +1296,67 @@ mod tests {
             (s.done, s.unchecked, s.detail)
         };
         assert_eq!(said(Ok(true)), (true, false, "signed in".into()));
-        assert_eq!(
-            said(Ok(false)),
-            (false, false, "sign in to Claude, then come back".into())
-        );
+        assert_eq!(said(Ok(false)), (false, false, "not signed in".into()));
         assert_eq!(
             said(Err("timed out".into())),
             (false, true, "couldn't check: timed out".into())
         );
+    }
+
+    /// Runs the sign-in script with a stand-in for Claude, and gives what it wrote when it ended.
+    fn ended_after(claude: &str, signal: Option<&str>) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (fake, ended) = (d.path().join("it's claude"), d.path().join("the end"));
+        std::fs::write(&fake, format!("#!/bin/sh\n{claude}\n")).unwrap();
+        std::fs::set_permissions(&fake, PermissionsExt::from_mode(0o700)).unwrap();
+        let script = d.path().join("s.command");
+        std::fs::write(&script, sign_in_script(&fake, &ended, "ATTEMPT")).unwrap();
+        // A group of its own, as Terminal gives it: closing the window signals all of it.
+        let mut child = std::os::unix::process::CommandExt::process_group(
+            std::process::Command::new("/bin/sh").arg(&script),
+            0,
+        )
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+        if let Some(signal) = signal {
+            let up = d.path().join("up");
+            while !up.exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!ended.exists(), "still signing in");
+            let group = format!("-{}", child.id());
+            let sent = std::process::Command::new("/bin/kill")
+                .args([signal, "--", &group])
+                .status();
+            assert!(sent.unwrap().success());
+        }
+        child.wait().unwrap();
+        std::fs::read_to_string(&ended).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_sign_in_window_says_when_it_ends_however_it_ends() {
+        assert_eq!(
+            ended_after("[ \"$1 $2\" = 'auth login' ]", None),
+            "ATTEMPT\n"
+        );
+        assert_eq!(ended_after("exit 1", None), "ATTEMPT\n", "refused");
+        let waits = "touch \"$(dirname \"$0\")/up\"; exec sleep 60";
+        assert_eq!(ended_after(waits, Some("-HUP")), "ATTEMPT\n", "closed");
+        assert_eq!(ended_after(waits, Some("-INT")), "ATTEMPT\n", "Control-C");
+    }
+
+    #[test]
+    fn a_sign_in_is_waited_for_until_it_ends_or_claude_is_signed_in() {
+        use SignInState::*;
+        assert_eq!(sign_in_state_of(false, Ok(false)), Waiting);
+        assert_eq!(sign_in_state_of(false, Err("busy".into())), Waiting);
+        assert_eq!(sign_in_state_of(false, Ok(true)), SignedIn);
+        assert_eq!(sign_in_state_of(true, Ok(true)), SignedIn);
+        assert_eq!(sign_in_state_of(true, Ok(false)), Ended);
+        assert_eq!(sign_in_state_of(true, Err("busy".into())), Ended);
     }
 
     #[test]

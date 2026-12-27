@@ -127,6 +127,7 @@
 //   mode=fresh          a first run: no projects until Host setup opens one
 //   setup-unchecked     with mode=fresh: whether Claude is signed in can't be checked
 //   setup-fail          with mode=fresh: installing Claude Code fails the first time
+//   setup-sign-in-closed  with mode=fresh: the first Claude sign-in is closed before it finishes
 //   mode=guest          this Mac is a guest in every project
 //   movedproject        every project is on its project server: a private channel can't be opened again
 //   movefail            moving a limit-paused agent to another account fails
@@ -1633,6 +1634,9 @@ let firstRun: Project[] | null = params.get("mode") === "fresh" ? [] : null;
 const load = (): Project[] => firstRun ?? JSON.parse(localStorage.getItem(KEY) ?? "null") ?? seed;
 /** Projects added in the mock start as a new swarm would: its Concierge and no tasks. */
 const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK");
+/** When the pretend Claude sign-in in Terminal ends, and whether it is closed before it finishes. */
+let setupSignInEnds = 0;
+let setupSignInCloses = params.has("setup-sign-in-closed");
 /** Host setup steps installed so far; on a first run, none. */
 const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
 let setupFails = params.has("setup-fail");
@@ -3745,15 +3749,25 @@ mockIPC(async (cmd, args) => {
         setupFails = false;
         throw { kind: "failed", message: "Claude Code's installer failed: curl: (6) Could not resolve host: claude.ai" };
       }
-      setupDone.add(a.step);
+      // The sign-in is only opened here; setup_sign_in_state says when it ends.
+      if (a.step === "sign_in") setupSignInEnds = Date.now() + 3_000;
+      else setupDone.add(a.step);
       return null;
+    case "setup_sign_in_state":
+      if (Date.now() < setupSignInEnds) return "waiting";
+      if (setupSignInCloses) {
+        setupSignInCloses = false;
+        return "ended";
+      }
+      setupDone.add("sign_in");
+      return "signed_in";
     case "choose_host":
       hostsToo = params.get("mode") === "guest";
       return null;
     case "setup_status":
       return ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => {
         const done = setupDone.has(id);
-        const detail = id === "sign_in" ? (done ? "signed in" : "sign in to Claude, then come back") : done ? `/Users/me/.local/bin/${id}` : "not installed";
+        const detail = id === "sign_in" ? (done ? "signed in" : "not signed in") : done ? `/Users/me/.local/bin/${id}` : "not installed";
         if (id === "sign_in" && setupDone.has("claude") && params.has("setup-unchecked")) return { id, done: false, unchecked: true, detail: "couldn't check: claude auth status: timed out" };
         return { id, done, unchecked: false, detail };
       });
