@@ -584,7 +584,7 @@ describe("attachment thumbnails", () => {
     ], "p", false, "msg", undefined, viewScreenshot));
     const [shot, photo] = strip.querySelectorAll<HTMLButtonElement>(".attach-open");
     shot.click();
-    expect(viewScreenshot).toHaveBeenCalledWith({ name: "Screenshot-1.png", picture: page(1) }, expect.any(Function));
+    expect(viewScreenshot).toHaveBeenCalledWith({ name: "Screenshot-1.png", picture: page(1) }, expect.any(Function), null);
     const opener = viewScreenshot.mock.calls[0][1] as () => HTMLElement;
     expect(opener()).toBe(shot);
     photo.click();

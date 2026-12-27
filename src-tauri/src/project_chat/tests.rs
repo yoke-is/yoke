@@ -94,6 +94,7 @@ impl Log {
         if id.is_some() && at.is_none() {
             return no("no_channel");
         }
+        let was = at.map(|at| channels[at].clone());
         let kind = match (method, at) {
             ("DELETE", Some(at)) => {
                 let said = |e: &Value| e["kind"] == "message" || e["kind"] == "message_deleted";
@@ -127,7 +128,10 @@ impl Log {
         let id = id.map_or_else(|| channels.last().unwrap()["id"].clone(), |id| json!(id));
         drop(channels);
         self.raw(json!({"kind": kind, "ref": id, "by": "user_host", "data": {}}));
-        let answer = json!({ "id": id });
+        let mut answer = json!({ "id": id });
+        if let Some(was) = was {
+            answer["was"] = was;
+        }
         let key = request.unwrap_or_else(crate::store::new_id);
         self.added.borrow_mut().insert(key, answer.clone());
         if self.lose_answer.replace(false) {
@@ -770,7 +774,7 @@ impl crate::room::Sous for OneMessage {
         _: Option<&str>,
         _: &Author,
         _: Option<String>,
-    ) -> Result<Event, String> {
+    ) -> Result<Event, crate::room::Undelivered> {
         unreachable!()
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
@@ -1563,6 +1567,7 @@ fn what_the_concierge_posts_and_the_host_types_to_an_agent_go_and_yokes_notes_st
         file: "note.md".into(),
         text: text.into(),
         by_concierge,
+        answers: None,
     };
     let steer = |id: &str, text: &str, entered, author: Author| Event::Steered {
         id: id.into(),
@@ -2177,6 +2182,7 @@ fn what_this_mac_posted_for_an_agent_goes_when_the_host_deletes_it_on_the_server
         file: "p.md".into(),
         text: "news".into(),
         by_concierge: true,
+        answers: None,
     };
     let events = [
         host_message(ASKED, "ask", Some("ada")),
@@ -2840,6 +2846,7 @@ fn a_reviewers_edit_of_what_was_deleted_on_the_server_never_goes_there() {
         file: format!("{id}.md"),
         text: text.into(),
         by_concierge: true,
+        answers: None,
     };
     let said = [
         host_message(ASKED, "ask", Some("ada")),
@@ -2868,6 +2875,7 @@ fn said_and_edited() -> ([Event; 3], [Event; 2]) {
         file: format!("{id}.md"),
         text: text.into(),
         by_concierge: true,
+        answers: None,
     };
     let said = [
         host_message(ASKED, "ask", Some("ada")),

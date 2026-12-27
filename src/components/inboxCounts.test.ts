@@ -134,6 +134,7 @@ it("the Inbox says what its count is made of, and each part goes to its section,
   const section = el.querySelector<HTMLElement>("section[aria-label='Only you can do']")!;
   const scrolled = vi.fn();
   section.scrollIntoView = scrolled;
+  section.querySelector<HTMLButtonElement>(".needs-toggle")!.click();
   expect(section.classList.contains("collapsed")).toBe(true);
   [...el.querySelectorAll<HTMLButtonElement>(".inbox-sum button")][3].click();
   expect(section.classList.contains("collapsed")).toBe(false);

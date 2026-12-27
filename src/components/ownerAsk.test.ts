@@ -22,6 +22,7 @@ beforeEach(() => {
   refreshProject.mockClear();
   state.role = "host";
   state.projects = [{ id: "p", name: "Garden", chief: null }];
+  state.status.clear();
   show(agent("eng1", "old"), agent("birch", "old"), agent("cy", "me", null));
 });
 
@@ -76,6 +77,14 @@ it("asks about one account at a time and names at most three of its agents", asy
   press("No");
   await settle();
   expect(text()).toContain("Is this agent yours? zed was added under another Yoke account named “DROdio”. If that was you, say yes, and Yoke can move it off");
+});
+
+it("counts an agent once when two projects share its swarm, and same-named agents of two swarms apart", () => {
+  state.projects.push({ id: "p2", name: "Orchard", chief: null });
+  state.status.set("p2", { kitchen_id: "k", agents: [agent("eng1", "old"), agent("birch", "old")] });
+  expect(text()).toBe(`${QUESTION}Yes, they're mineNo`);
+  state.status.set("p2", { kitchen_id: "k2", agents: [agent("birch", "old")] });
+  expect(text()).toContain("Are these 3 agents yours? Ada, birch and birch were added");
 });
 
 it("never asks a guest", () => {
