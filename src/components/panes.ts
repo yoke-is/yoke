@@ -117,8 +117,8 @@ function setWidth(pane: Pane, px: number) {
   widths[pane] = want;
   lead = pane;
   fit();
-  if (shown[pane] === was.shown) {
-    // No room for it here: the width chosen for a larger window stays.
+  if (sideOpen && shown[pane] === was.shown) {
+    // No room for it beside the side panel: the width chosen without one stays.
     widths[pane] = was.width;
     lead = was.lead;
     fit();
