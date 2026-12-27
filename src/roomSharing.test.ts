@@ -287,9 +287,10 @@ it("after a copy the button reads Copied for a moment, and a line says what to d
   onTestFinished(() => void vi.useRealTimers());
   const copy = vi.fn(async () => {});
   vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
-  answers.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null));
+  answers.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" || cmd === "room_act" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null));
   const settle = () => vi.advanceTimersByTimeAsync(0);
-  mount(project("sharing-next-step"));
+  const p = project("sharing-next-step");
+  mount(p);
   await settle();
   const main = () => document.querySelector(".share-create")!.textContent;
   const next = () => document.querySelector('.share-next[role="status"]')?.textContent;
@@ -314,6 +315,16 @@ it("after a copy the button reads Copied for a moment, and a line says what to d
   // Another role's button isn't the one that was pressed; the line still names the link copied.
   pickRole("owner");
   expect([main(), next()]).toEqual(["Copy secret link", said]);
+  // Share opened again within that moment starts afresh.
+  pickRole("viewer");
+  document.querySelector<HTMLButtonElement>(".share-create")!.click();
+  await settle();
+  expect([main(), next()]).toEqual(["Copied", said]);
+  void prepareInvite(p);
+  app.render();
+  await settle();
+  expect([main(), next()]).toEqual(["Copy secret link", undefined]);
+  pickRole("owner");
   // A refused copy never reads Copied, and opens the history to select the link in.
   copy.mockRejectedValue(new Error("NotAllowedError"));
   document.querySelector<HTMLButtonElement>(".share-create")!.click();
