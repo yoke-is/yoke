@@ -112,6 +112,21 @@ it("keeps the pictures of a Mac whose agents can't be listed any more", async ()
   expect(words(panel())).toEqual(["Atlas's page"]);
 });
 
+it("calls no agent working while the agents can't be listed, though their pictures can be read", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "progress_pictures" ? [saved("Atlas", 4)] : null));
+  const panel = await opened();
+  const pill = () => panel().querySelector<HTMLElement>(".picture-head > :first-child")!.outerHTML;
+  const working = pill();
+  expect(panel().querySelector(".pictures-without")!.textContent).toContain("Birch");
+  app.state.status.set("p", { kind: "not_running", message: "The swarm isn't running." });
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(words(panel())).toEqual(["Atlas's page"]);
+  expect(panel().querySelector(".pictures-without")).toBeNull();
+  expect(pill()).not.toBe(working);
+  expect(pill()).not.toMatch(/working|busy/i);
+  expect(panel().querySelector(".pictures-note")!.textContent).toBe("Can't tell what the agents in this project are doing right now.");
+});
+
 it("stops its timer as it closes", async () => {
   app.call.mockResolvedValue([]);
   const panel = await opened();

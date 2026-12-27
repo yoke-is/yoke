@@ -6,13 +6,13 @@ import "./progressPictures.css";
 import { Images } from "lucide";
 import { call, render, state } from "../app";
 import { agents } from "../agents";
-import { agentName, hasWork } from "../agentLogic";
+import { agentName, hasWork, kindOf } from "../agentLogic";
 import { ago } from "../agoLogic";
 import { button, focusKeyed, h } from "../dom";
 import type { AgentState, Project } from "../logic";
 import { SOON } from "../renderSoon";
 import { openAgentPanel } from "./agentPanel";
-import { agentPill } from "./agentReference";
+import { agentPill, pillWords } from "./agentReference";
 import { agentWork, taskPill } from "./agentsPanel";
 import { openViewer } from "./attachmentViewer";
 import { openLive } from "./liveView";
@@ -38,26 +38,34 @@ let drawn: { project: string; panel: HTMLElement; body: HTMLElement } | null = n
 /** Every project whose agents `p`'s agents panel lists: its own, then those on the person's other Macs. */
 const listed = (p: Project): Project[] => [p, ...otherMacs(p)];
 
-/** `id`'s agents, or those it last had while its Mac can't be reached, so its pictures stay. */
-function agentsOf(id: string): AgentState[] {
+/** `id`'s agents, or those it last had while they can't be listed, so its pictures stay. `now` says
+ *  whether what the agents are doing is known: a remembered one is never shown as working. */
+function agentsOf(id: string): { roster: AgentState[]; now: boolean } {
   const st = state.status.get(id);
-  if (st && typeof st === "object" && "agents" in st) rosters.set(id, st.agents);
-  return rosters.get(id) ?? [];
+  const now = !!st && typeof st === "object" && "agents" in st;
+  if (now) rosters.set(id, st.agents);
+  return { roster: rosters.get(id) ?? [], now };
 }
 
 export function picturesPanel(p: Project, onClose: () => void): HTMLElement {
   const from = listed(p);
   const unasked = (r: Project) => !pictures.has(r.id) && !failed.has(r.id) && !reading.has(r.id);
   if (startPoll(poll, PICTURES_MS, "pictures") || from.some(unasked)) void readAll(p);
-  const rows = from.flatMap((r) => agentsOf(r.id).map((a) => ({ r, a, picture: pictures.get(r.id)?.get(a.name) })));
-  const shown = rows.flatMap(({ r, a, picture }) => (picture ? [{ r, a, picture }] : [])).sort((x, y) => y.picture.at - x.picture.at);
-  const without = rows.filter(({ r, a, picture }) => !picture && pictures.has(r.id) && !failed.has(r.id) && a.role !== "sous" && hasWork(a));
+  const rows = from.flatMap((r) => {
+    const { roster, now } = agentsOf(r.id);
+    return roster.map((a) => ({ r, a, now, picture: pictures.get(r.id)?.get(a.name) }));
+  });
+  const shown = rows.flatMap(({ r, a, now, picture }) => (picture ? [{ r, a, now, picture }] : [])).sort((x, y) => y.picture.at - x.picture.at);
+  const without = rows.filter(({ r, a, now, picture }) => now && !picture && pictures.has(r.id) && !failed.has(r.id) && a.role !== "sous" && hasWork(a));
   const unread = from.filter((r) => failed.has(r.id));
+  const unlisted = from.filter((r) => !failed.has(r.id) && shown.some((x) => x.r === r && !x.now));
+  const names = (all: Project[]) => all.map((r) => (r.id === p.id ? "this project" : r.name)).join(", ");
   const loading = from.some((r) => !pictures.has(r.id) && !failed.has(r.id));
   const note = (cls: string, words: string) => h("p", { class: cls }, words);
   const content = [
-    unread.length ? note("pictures-note", `Couldn't read the pictures from ${unread.map((r) => (r.id === p.id ? "this project" : r.name)).join(", ")}. Trying again every few seconds.`) : null,
-    shown.length ? h("ul", { class: "pictures" }, ...shown.map(({ r, a, picture }) => card(p, r, a, picture)))
+    unread.length ? note("pictures-note", `Couldn't read the pictures from ${names(unread)}. Trying again every few seconds.`) : null,
+    unlisted.length ? note("pictures-note", `Can't tell what the agents in ${names(unlisted)} are doing right now.`) : null,
+    shown.length ? h("ul", { class: "pictures" }, ...shown.map(({ r, a, now, picture }) => card(p, r, a, now, picture)))
       : loading ? note("muted", "Reading the latest pictures…")
       : unread.length ? null
       : note("muted", "No pictures yet. An agent building something you can see adds one here as it works, and replaces it as the work changes."),
@@ -77,10 +85,11 @@ export function picturesPanel(p: Project, onClose: () => void): HTMLElement {
   return drawn.panel;
 }
 
-function card(p: Project, r: Project, a: AgentState, picture: Picture): HTMLElement {
+function card(p: Project, r: Project, a: AgentState, now: boolean, picture: Picture): HTMLElement {
   const shown = agentName(r, a, agents.aliases[r.id]);
   const alt = picture.words || `${shown}'s latest picture`;
   const { bead, beadProject, first, named } = agentWork(r, a, r.id !== p.id, p.id);
+  const who = now ? agentPill(r, a, shown, (_, cook) => openAgentPanel(r, cook)) : h("span", { class: "chip agent-pill" }, ...pillWords(kindOf(a.backend), shown));
   const key = `${r.id}:${a.name}`;
   // A redraw can replace the button while the picture is open large.
   const opener = () => document.querySelector<HTMLElement>(`.picture-open[data-picture="${CSS.escape(key)}"]`);
@@ -92,10 +101,10 @@ function card(p: Project, r: Project, a: AgentState, picture: Picture): HTMLElem
   focusKeyed(write, `picture-write:${key}`);
   write.title = `Opens ${shown}'s live view, where a line you type goes to it`;
   return h("li", { class: "picture" },
-    h("div", { class: "picture-head" }, agentPill(r, a, shown, (_, cook) => openAgentPanel(r, cook)), h("span", { class: "muted" }, ago(Date.now() - picture.at))),
+    h("div", { class: "picture-head" }, who, h("span", { class: "muted" }, ago(Date.now() - picture.at))),
     open,
     picture.words ? h("p", { class: "picture-words" }, picture.words) : null,
-    h("div", { class: "picture-foot" }, bead ? taskPill(bead, beadProject, named ? first : undefined) : null, write));
+    h("div", { class: "picture-foot" }, bead && now ? taskPill(bead, beadProject, named ? first : undefined) : null, write));
 }
 
 /** One round of the poll: stops once the panel is gone, and waits while the window is hidden. */
