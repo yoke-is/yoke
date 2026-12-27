@@ -182,14 +182,19 @@ afterAll(async () => {
   // still waiting when the file ends, and once its time is up nothing may ask for a frame.
   const frame = vi.fn();
   let waiting = 0;
+  // The clock stands still, so the wait is there however long the redraw takes.
+  const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
   try {
-    const { render } = await import("./app");
+    const { onRender, render } = await import("./app");
     const { SOON } = await import("./renderSoon");
+    // As on a busy machine: the redraw itself outlasts SOON_BATCH.
+    onRender(() => { for (const end = Date.now() + SOON_BATCH.ms + 50; Date.now() < end;); });
     render();
     const armed = timeouts.mock.calls.length;
     render(SOON);
     waiting = timeouts.mock.calls.length - armed;
   } finally {
+    clock.mockRestore();
     stopAppTimers();
     vi.stubGlobal("requestAnimationFrame", frame);
     await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 200));
