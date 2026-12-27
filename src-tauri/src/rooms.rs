@@ -750,6 +750,15 @@ impl Rooms {
         }
     }
 
+    /// Rooms on the relay at `relay`, asked with a stand-in sign-in.
+    #[cfg(test)]
+    pub(crate) fn at(dir: &Path, bridge: Arc<KitchenBridge>, relay: &str) -> Rooms {
+        let mut r = Rooms::new(dir.to_path_buf(), bridge, Arc::new(Threads::new(dir)));
+        r.relay = relay.into();
+        r.token = Arc::new(|_| Ok("host-token".into()));
+        r
+    }
+
     /// The project's own room when it is on another relay, so its new links go elsewhere.
     /// Links made there earlier still work: they are refreshed and revoked there too.
     pub(crate) fn earlier_item_share_room(&self, project: &str) -> Option<(room::Room, Api)> {

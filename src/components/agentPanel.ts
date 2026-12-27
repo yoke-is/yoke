@@ -22,19 +22,30 @@ import { agentWork, taskPill } from "./agentsPanel";
 import { agentChatLogOpen, hideAgentChatLog, openAgentChatLog } from "./agentChatLogPanel";
 import { chatTaskRequest } from "./chatTaskPanel";
 import { openLive } from "./liveView";
+import { picturesPanel } from "./progressPictures";
 import { sidePanel } from "./sidePanel";
 import { hostOnlyMark } from "../imessageLogic";
 
 /** Past this many, only the newest lines are listed; the whole thread is in the chat log. */
 const ACTIVITY_SHOWN = 8;
 
-/** The agent whose panel is open: `cook` of `project`, opened while `view` was the selected project,
- *  over the task that was open beside the chat then, if any. */
-let openFor: { view: string; project: string; cook: string; over: object | null } | null = null;
+/** The agent whose panel is open: `cook` of `project`, or every agent's latest pictures when `cook` is
+ *  null, opened while `view` was the selected project, over the task that was open beside the chat
+ *  then, if any. */
+let openFor: { view: string; project: string; cook: string | null; over: object | null } | null = null;
 
 /** Opens `cook`'s panel beside the project on screen, in place of the agents' log, a conversation or
  *  a person's panel open there; pressing the same agent's pill again closes it. */
 export function openAgentPanel(p: Project, cook: string): void {
+  toggle(p, cook);
+}
+
+/** Opens the agents' latest pictures in the same column. */
+export function openPictures(p: Project): void {
+  toggle(p, null);
+}
+
+function toggle(p: Project, cook: string | null): void {
   const view = state.selected ?? p.id;
   const shown = agentPanelFor(view);
   const same = shown?.project === p.id && shown.cook === cook;
@@ -65,10 +76,10 @@ export function keepAgentPanelFor(selected: string): void {
   if (openFor.view !== selected || agentChatLogOpen(openFor.view) || dmOpen(openFor.view) || personPanelShown(openFor.view)) openFor = null;
 }
 
-/** The agent whose panel is open beside `view`, if any. A task opened after it, from its Working on
+/** The agent whose panel is open beside `view`, if any (`cook` null for the latest pictures). A task opened after it, from its Working on
  *  pill say, takes the column until it closes, as it does from the agents' log, and so do a
  *  channel's settings. */
-export function agentPanelFor(view: string): { project: string; cook: string } | null {
+export function agentPanelFor(view: string): { project: string; cook: string | null } | null {
   if (openFor?.view !== view || settingsInFront(view)) return null;
   const task = chatTaskRequest(view);
   return task === null || task === openFor.over ? { project: openFor.project, cook: openFor.cook } : null;
@@ -79,7 +90,7 @@ export function closeAgentPanel(): void {
   render();
 }
 
-function rosterIn(id: string): AgentState[] {
+export function rosterIn(id: string): AgentState[] {
   const st = state.status.get(id);
   return st && typeof st === "object" && "agents" in st ? st.agents : [];
 }
@@ -90,6 +101,7 @@ export function agentPanel(view: Project): HTMLElement | null {
   if (!open) return null;
   const p = state.projects.find((x) => x.id === open.project);
   if (!p) return null;
+  if (open.cook === null) return isGuestIn(p.id) ? null : picturesPanel(p, closeAgentPanel);
   const a = rosterIn(p.id).find((x) => x.name === open.cook);
   const shown = agentName(p, a ?? { name: open.cook }, agents.aliases[p.id]);
   const body = a ? details(p, a, shown, view.id) : [h("p", { class: "muted" }, `${shown} isn't among ${p.name}'s agents now.`)];
