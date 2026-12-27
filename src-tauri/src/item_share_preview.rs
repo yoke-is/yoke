@@ -59,22 +59,14 @@ pub fn people(host: String, who: &[Mention], names: Vec<String>) -> People {
 pub fn build(author: &str, text: &str, people: People, ids: &Ids) -> Option<Preview> {
     let redaction = Redaction::for_link(&Audience::Anyone, true);
     // Only a key, address or the like is hidden in the name, never the name itself.
-    let name = cut(&plain(&redaction.text(&unseen(author))), NAME_MAX);
-    // The whole text is redacted before it is cut, so a key that straddles the cut is still caught.
+    let name = cut(&plain(&redaction.text(author)), NAME_MAX);
+    // The text is redacted as written, before `plain` drops unseen characters: the redactor reads
+    // it with and without them, and dropping one first would join a key to the word before it.
+    // Ids are masked after that, since one split by such a character is whole only then. All of it
+    // comes before the cut, so a key that straddles the cut is still caught.
     let redaction = redaction.with_people(people);
-    let text = cut(
-        &plain(&ids.masked(&redaction.text(&unseen(text)))),
-        TEXT_MAX,
-    );
+    let text = cut(&ids.masked(&plain(&redaction.text(text))), TEXT_MAX);
     (!name.is_empty() && !text.is_empty()).then_some(Preview { name, text })
-}
-
-/// `text` without the characters `plain` drops, other than whitespace, so none can split a key or
-/// an address where the redactor wouldn't see it whole.
-fn unseen(text: &str) -> String {
-    static HIDING: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[[\p{Cc}\p{Cf}\p{Co}]--\s]").unwrap());
-    HIDING.replace_all(text, "").into_owned()
 }
 
 /// One line of readable text: each placeholder as `[hidden]`, each run of whitespace one space,
@@ -83,11 +75,12 @@ fn plain(text: &str) -> String {
     static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!("{}[a-z][0-9]+{}", redact::OPEN, redact::CLOSE)).unwrap()
     });
-    static UNSEEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Cc}\p{Cf}\p{Co}]").unwrap());
+    static UNSEEN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[[\p{Cc}\p{Cf}\p{Co}]--\s]").unwrap());
     let shown = PLACEHOLDER.replace_all(text, format!(" {HIDDEN} "));
-    let words: Vec<&str> = shown.split_whitespace().collect();
-    let line = words.join(" ");
-    UNSEEN.replace_all(&line, "").trim().to_string()
+    let seen = UNSEEN.replace_all(&shown, "");
+    let words: Vec<&str> = seen.split_whitespace().collect();
+    words.join(" ")
 }
 
 /// `text` in at most `max` characters: whole when it fits, else cut at a word where one ends near
@@ -236,6 +229,38 @@ mod tests {
                 "{split:?}: {}",
                 preview.text
             );
+        }
+    }
+
+    #[test]
+    fn a_secret_just_after_an_unseen_character_is_still_hidden() {
+        // Short keys: a pattern that needs no word boundary before it finds a long one anyway.
+        let secrets = [
+            format!("ghp_{}", "ABCDEFGHIJKLMNOPQRST"),
+            format!("AKIA{}", "ABCDEFGHIJKLMNOP"),
+            format!("glpat-{}", "ABCDEFGHIJKLMNOPQRST"),
+            "+1 415 555 0134".to_string(),
+            "Dana Whitfield".to_string(),
+        ];
+        for unseen in ['\u{200b}', '\u{F8FF}', '\u{1}'] {
+            for secret in &secrets {
+                let text = format!("so{unseen}{secret} is it");
+                let preview = build("AP", &text, people(), &no_ids()).unwrap();
+                assert_eq!(preview.text, "so [hidden] is it", "{unseen:?} {secret}");
+            }
+            let author = format!("so{unseen}{}", secrets[0]);
+            let preview = build(&author, "Done.", people(), &no_ids()).unwrap();
+            assert_eq!(preview.name, "so [hidden]", "{unseen:?}");
+        }
+    }
+
+    #[test]
+    fn an_id_split_by_an_unseen_character_is_still_masked() {
+        let ids = Ids::new(["yoke-0cajl.1"], []);
+        for unseen in ['\u{200b}', '\u{F8FF}', '\u{1}'] {
+            let text = format!("Shipped task-0c{unseen}ajl.1 in PR #19{unseen}79.");
+            let preview = build("AP", &text, people(), &ids).unwrap();
+            assert_eq!(preview.text, "Shipped task-••• in PR #•••.", "{unseen:?}");
         }
     }
 

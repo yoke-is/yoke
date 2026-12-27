@@ -201,10 +201,12 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    clears, not a neighbour that is usually there with it, with a test holding data in its
    oldest shape. A check for one table, before an erase that drops every log table, misses
    a log that holds the others, and that log goes without being listed.
-18. **A redaction is tested against everything it hides.** Any cleanup that can join two
-   spans (stripping control, format or private-use characters) runs before the pattern
-   match, not after: a key split by U+0001 passes the redactor and is joined back on the
-   card (`unseen` in `src-tauri/src/item_share_preview.rs` runs first for that reason). The
+18. **A redaction is tested against everything it hides.** The pattern match
+   reads the text both with and without the characters a later cleanup drops (control, format
+   or private-use ones), as `redact` does. Matched only as written, a key split by U+0001
+   passes and the cleanup joins it back; matched only after the cleanup, a key just after one
+   is joined to the word before it and passes too. So a caller gives `redact` the text as
+   written and cleans up after it (`build` in `src-tauri/src/item_share_preview.rs`). The
    test starts from the data's own fields, not the ones the fix traced: put the hidden value
    in every field that can hold it (every task field the board writes, every event kind) and
    assert the whole output is free of it. Before proposing or taking a redaction, name what
