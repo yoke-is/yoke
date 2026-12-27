@@ -115,7 +115,7 @@ try {
     const at = `${width}px, guest ${access}`;
     const m = await page.evaluate(async () => {
       const { state, render } = await import('/src/app.ts');
-      state.joined.name = 'Maximiliana Featherstonehaugh-Cholmondeley the Third of Somewhere';
+      state.joined[0].name = 'Maximiliana Featherstonehaugh-Cholmondeley the Third of Somewhere';
       render();
       await new Promise((r) => requestAnimationFrame(r));
       const box = (el) => el.getBoundingClientRect();

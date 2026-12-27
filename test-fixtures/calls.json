@@ -1,0 +1,81 @@
+{
+  "on": {
+    "type": "call",
+    "v": 1,
+    "call": {
+      "id": "c_7Qm2",
+      "gen": 3,
+      "state": "live",
+      "started_by": "user_2a",
+      "started_at": 1797964000000,
+      "keeper": "user_2a",
+      "people": [
+        { "member": "user_2a", "p": "p_81xk", "can": "speak", "key": true },
+        { "member": "user_9c", "p": "p_t03b", "can": "watch", "key": false }
+      ]
+    }
+  },
+  "changing": {
+    "type": "call",
+    "v": 1,
+    "call": {
+      "id": "c_7Qm2",
+      "gen": 4,
+      "state": "changing",
+      "started_by": "user_2a",
+      "started_at": 1797964000000,
+      "keeper": null,
+      "people": []
+    }
+  },
+  "off": { "type": "call", "v": 1, "call": null },
+  "ended": { "type": "call", "v": 1, "call": null, "ended": { "id": "c_7Qm2", "why": "empty" } },
+  "ended_why": ["empty", "ended", "server_unreachable", "no_key"],
+  "asks": [
+    { "op": "start" },
+    { "op": "join", "id": "c_7Qm2" },
+    { "op": "key_held", "id": "c_7Qm2", "gen": 3 },
+    { "op": "key_missing", "id": "c_7Qm2", "gen": 3 },
+    { "op": "leave", "id": "c_7Qm2" },
+    { "op": "end", "id": "c_7Qm2" }
+  ],
+  "pass": {
+    "v": 1,
+    "id": "c_7Qm2",
+    "gen": 3,
+    "server": "wss://calls.example.com",
+    "pass": "header.claims.signature",
+    "expires_at": 1797964120000,
+    "p": "p_81xk",
+    "can": "speak",
+    "key": { "from": "relay", "bytes": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA" }
+  },
+  "pass_from_keeper": {
+    "v": 1,
+    "id": "c_7Qm2",
+    "gen": 3,
+    "server": "wss://calls.example.com",
+    "pass": "header.claims.signature",
+    "expires_at": 1797964120000,
+    "p": "p_t03b",
+    "can": "watch",
+    "key": { "from": "keeper" }
+  },
+  "refusals": [
+    { "status": 404, "body": { "error": "calls_off" } },
+    { "status": 403, "body": { "error": "not_member" } },
+    { "status": 403, "body": { "error": "viewer" } },
+    { "status": 403, "body": { "error": "not_yours" } },
+    { "status": 409, "body": { "error": "call_ended" } },
+    { "status": 409, "body": { "error": "changing", "retry_ms": 1000 } },
+    { "status": 503, "body": { "error": "server_unreachable" } }
+  ],
+  "key": {
+    "kind": "callkey",
+    "from": "user_2a",
+    "to": "user_9c",
+    "id": "c_7Qm2",
+    "gen": 3,
+    "bytes": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+  }
+}

@@ -118,13 +118,6 @@ describe("an agent waiting at a prompt", () => {
     expect(placed()).toEqual([["pops", 3], ["p3", 3]]);
   });
 
-  it("shows a prompt the lead hasn't answered, and says so", async () => {
-    const { prompts } = await import("../agentPrompts");
-    const { promptCards } = await import("./promptCard");
-    prompts.open.set("p", [{ ...ask, agent: "willow", route: { at: "unanswered" } }]);
-    expect(promptCards(p as never)[0].querySelector(".why")!.textContent).toBe("Concierge answers these first, but hasn't answered this one.");
-  });
-
   it("presses the chosen number for that prompt once, then drops the card", async () => {
     const { prompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");

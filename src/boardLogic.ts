@@ -33,8 +33,9 @@ export interface Bead {
   /** An epic's rank, 1 first (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
   /** In a room's tasks, an in-progress task's newest comment time as the host's Mac read it; null
-   *  when it has none, and missing altogether from a host's Yoke that doesn't send them. */
-  last_comment?: string | null;
+   *  when it has none, false when that Mac couldn't read them (an older Yoke sends null then too),
+   *  and missing altogether from a host's Yoke that doesn't send them. */
+  last_comment?: string | null | false;
 }
 
 export interface Comment {
@@ -212,6 +213,8 @@ export interface UnblockPlan {
   /** What it asks the person to do is a change Yoke makes itself, so it offers a button for it:
    *  moving the project's sharing to the live server. */
   appAction?: "move-live";
+  /** What it asks is answered in the project's chat: which of two readings is meant. */
+  inChat?: true;
 }
 
 /** An ask to move the project's sharing to the live server, as Share's button names it now or did
@@ -237,7 +240,7 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
   // A task that also needs its person for something else keeps that ask's own note and Approve.
   if (b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU) && b.status !== "closed") {
     return {
-      blocked, why, blockers, approve: false,
+      blocked, why, blockers, approve: false, inChat: true,
       blocker: "Two people asked for different things here, so agents are held off it until one reading is agreed.",
       // Without the thread it says neither that the card is there nor that it isn't.
       proposal: reading === undefined ? "The Concierge posts both asks and its proposed reading in the project's chat."
