@@ -5,19 +5,21 @@
 //! An agent saves one with the script Yoke writes to its Mac (`SAVE_SH`, beside the next-task
 //! script). It keeps one file per agent, `~/.yoke/progress/SWARM/AGENT.picture`, replaced whole:
 //! the agent's words on the first line, then the picture as base64 JPEG. Only the host's Yoke reads
-//! them, over ssh from another Mac; nothing goes to a room or a service.
+//! them, over ssh from another Mac. An admitted Owner of a shared project asks the host's app for
+//! those of the project's agents, sealed as a Library ask is (`library_room::Ask::Pictures`), and
+//! nobody else gets them.
 
 use crate::agents::check_cook;
 use crate::bridge::{parse_files, BridgeError, KitchenBridge, Result};
 use crate::quote::sh_join;
 use crate::store::Project;
 use base64::Engine;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// What a ticket tells an agent to do. It goes inside a double-quoted shell string in
 /// `preamble::pull_next`, so it holds no `"`, `$`, backtick or backslash.
-pub const STEP: &str = "If this changes something a person can see (a page, a screen, a design, a chart), keep a picture of your latest result in Yoke so they can catch a wrong turn early: save a screenshot when it first shows, then after each visible change and at least every few minutes of progress, and run sh ~/.yoke/keep-busy/progress-picture.sh IMAGE_FILE WORDS (one quoted line on what it shows). Show the product, never code, logs, secrets or anyone's private data.";
+pub const STEP: &str = "If this changes something a person can see (a page, a screen, a design, a chart), keep a picture of your latest result in Yoke so they can catch a wrong turn early: save a screenshot when it first shows, then after each visible change and at least every few minutes of progress, and run sh ~/.yoke/keep-busy/progress-picture.sh IMAGE_FILE WORDS (one quoted line on what it shows). People invited to the project as Admins see it too: show the product, never code, logs, secrets, anyone's private data or work asked for in a private channel.";
 
 /// `progress-picture.sh IMAGE WORDS...`, run by an agent in its own environment. `sips -Z` also
 /// enlarges, so it is asked only for a picture over the size.
@@ -60,10 +62,12 @@ for f in "$d"/*.picture; do
 done
 "#;
 
+const JPEG_URL: &str = "data:image/jpeg;base64,";
+
 /// The words shown under a picture, at most.
 const WORDS_MAX: usize = 200;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Picture {
     pub agent: String,
     /// Changes whenever the agent saves another picture.
@@ -74,7 +78,7 @@ pub struct Picture {
     pub new: Option<Content>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Content {
     pub words: String,
     /// A JPEG data URL.
@@ -126,14 +130,7 @@ fn picture(head: &str, body: &str, have: &BTreeMap<String, String>) -> Option<Pi
         None
     } else {
         let (words, b64) = body.split_once('\n')?;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
-        if !bytes.starts_with(b"\xff\xd8\xff") {
-            return None;
-        }
-        Some(Content {
-            words: words.trim().chars().take(WORDS_MAX).collect(),
-            image: format!("data:image/jpeg;base64,{b64}"),
-        })
+        Some(content(words, b64)?)
     };
     Some(Picture {
         agent: agent.into(),
@@ -141,6 +138,30 @@ fn picture(head: &str, body: &str, have: &BTreeMap<String, String>) -> Option<Pi
         at,
         new,
     })
+}
+
+fn content(words: &str, b64: &str) -> Option<Content> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    bytes.starts_with(b"\xff\xd8\xff").then(|| Content {
+        words: words.trim().chars().take(WORDS_MAX).collect(),
+        image: format!("{JPEG_URL}{b64}"),
+    })
+}
+
+/// The pictures a host's app answered with, `None` when they can't be read. Each is checked as one
+/// read from a file is, so an Owner's window loads nothing but a JPEG sent with the answer.
+pub fn from_host(sent: &[u8]) -> Option<Vec<Picture>> {
+    let all: Vec<Picture> = serde_json::from_slice(sent).ok()?;
+    let checked = all.into_iter().filter_map(|p| {
+        check_cook(&p.agent).ok()?;
+        let at = saved_at(&p.stamp)?;
+        let new = match p.new {
+            Some(c) => Some(content(&c.words, c.image.strip_prefix(JPEG_URL)?)?),
+            None => None,
+        };
+        Some(Picture { at, new, ..p })
+    });
+    Some(checked.collect())
 }
 
 /// The time in a stamp (`SECONDS-INODE`), in milliseconds.
@@ -203,6 +224,32 @@ mod tests {
             .unwrap()
             .new
             .is_some());
+    }
+
+    #[test]
+    fn a_hosts_answer_shows_only_jpegs_it_carries() {
+        let sent = |agent: &str, image: &str| Picture {
+            agent: agent.into(),
+            stamp: "1700-9".into(),
+            at: 5,
+            new: Some(Content {
+                words: "é".repeat(300),
+                image: image.into(),
+            }),
+        };
+        let good = format!("data:image/jpeg;base64,{JPEG}");
+        let all = [
+            sent("atlas", &good),
+            sent("birch", "https://example.com/seen.jpg"),
+            sent("cedar", "data:image/svg+xml;base64,PHN2Zz4="),
+            sent("../dove", &good),
+        ];
+        let got = from_host(&serde_json::to_vec(&all).unwrap()).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].agent.as_str(), got[0].at), ("atlas", 1_700_000));
+        let new = got[0].new.as_ref().unwrap();
+        assert_eq!((new.words.chars().count(), &new.image), (200, &good));
+        assert_eq!(from_host(b"{}"), None);
     }
 
     /// `pull_next` puts the step inside a double-quoted shell string.

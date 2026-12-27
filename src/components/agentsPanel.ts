@@ -19,7 +19,7 @@ import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } f
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
-import { callOwner, featuresIn, isGuestIn, onServer } from "../role";
+import { callOwner, featuresIn, isGuestIn, onServer, seesPictures } from "../role";
 import { BotPlus, ChevronRight, Images, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
@@ -156,7 +156,7 @@ function swarmAgents(p: Project): HTMLElement {
   if (add) withShortcut(add, "add-agent");
   // A channel's panel lists only its own agents; the pictures are every agent's.
   // The panel it opens takes this one's place, button and all, so focus goes on to that one's X.
-  const pictures = only || isGuestIn(p.id) ? null : withContext(focusKeyed(iconButton(Images, "Latest pictures from the agents", () => openPictures(p), "panel-pictures"), "panel-pictures", "pictures-close"), controlContext("Show the latest picture from each agent", p));
+  const pictures = only || !seesPictures(p.id) ? null : withContext(focusKeyed(iconButton(Images, "Latest pictures from the agents", () => openPictures(p), "panel-pictures"), "panel-pictures", "pictures-close"), controlContext("Show the latest picture from each agent", p));
   if (pictures) head.firstElementChild!.append(pictures);
   if (add) head.firstElementChild!.append(add);
   const total = agentsTotal(p);

@@ -248,6 +248,10 @@ impl Agents {
         }
     }
 
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.all.iter().any(|a| a.name == name)
+    }
+
     /// The agents as an `agents` frame of the room carries them.
     pub(crate) fn sent(frame: &serde_json::Value) -> Option<Agents> {
         let agents: Vec<AgentState> = Vec::deserialize(&frame["agents"]).ok()?;

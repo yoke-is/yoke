@@ -30,7 +30,9 @@ The pictures button at the top of the Agents panel opens **Latest pictures**: th
 - Press the agent's name for its details, or its task to open the task.
 - **Write to** an agent opens its live view, where a line you type goes straight to it.
 
-Agents save a picture when there is first something to see, after each visible change, and at least every few minutes while the work moves on. Each agent has one picture, which the next replaces. Under the list, Yoke names the agents at work that have none: work with nothing to see, such as a fix behind the scenes, has no picture. The pictures stay on your Macs; people invited to the project don't see them.
+Agents save a picture when there is first something to see, after each visible change, and at least every few minutes while the work moves on. Each agent has one picture, which the next replaces. Under the list, Yoke names the agents at work that have none: work with nothing to see, such as a fix behind the scenes, has no picture. In a project shared with you, an Admin the owner let in has the same button and sees the pictures of the project's own agents, without **Write to**. They come from the owner's Yoke, so it has to be open and online. Team leads, Collaborators, Viewers and anyone not let in yet don't see them, and the agents on the owner's other Macs aren't shown.
+
+A picture shows whatever its agent chose to save. Agents are told never to save secrets, anyone's private data or work asked for in a private channel, but Yoke doesn't check, and what they save reaches every Admin the owner let in.
 
 ## Sketches
 

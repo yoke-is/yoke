@@ -1,7 +1,7 @@
 // "Latest pictures": the newest picture each agent saved of what it is building, newest first, read
 // again while the panel is on screen. Agents save them with the script their tickets name
-// (src-tauri/src/progress_pictures.rs). A glance shows work going the wrong way; the button under a
-// picture opens that agent's live view, where a line typed goes to it.
+// (src-tauri/src/progress_pictures.rs); an invited Owner's come from the host's app. A glance shows work going the wrong way; the button under a
+// picture opens that agent's live view, where a line typed goes to it, on the host's Mac only.
 import "./progressPictures.css";
 import { Images } from "lucide";
 import { call, render, state } from "../app";
@@ -9,8 +9,9 @@ import { agents } from "../agents";
 import { agentName, hasWork } from "../agentLogic";
 import { ago } from "../agoLogic";
 import { button, focusKeyed, h } from "../dom";
-import type { AgentState, Project } from "../logic";
+import type { AgentState, Project, UiError } from "../logic";
 import { SOON } from "../renderSoon";
+import { callOwner, isGuestIn } from "../role";
 import { openAgentPanel } from "./agentPanel";
 import { agentPill } from "./agentReference";
 import { agentWork, taskPill } from "./agentsPanel";
@@ -28,8 +29,8 @@ interface Read { agent: string; stamp: string; at: number; new: { words: string;
 
 /** Project (this one, or another of the person's Macs) → agent → its newest picture. */
 const pictures = new Map<string, Map<string, Picture>>();
-/** Projects whose last read failed. */
-const failed = new Set<string>();
+/** Projects whose last read failed, with why where the host's app said. */
+const failed = new Map<string, string | null>();
 const reading = new Set<string>();
 /** Each project's agents when they could last be listed. */
 const rosters = new Map<string, AgentState[]>();
@@ -53,10 +54,11 @@ export function picturesPanel(p: Project, onClose: () => void): HTMLElement {
   const shown = rows.flatMap(({ r, a, picture }) => (picture ? [{ r, a, picture }] : [])).sort((x, y) => y.picture.at - x.picture.at);
   const without = rows.filter(({ r, a, picture }) => !picture && pictures.has(r.id) && !failed.has(r.id) && a.role !== "sous" && hasWork(a));
   const unread = from.filter((r) => failed.has(r.id));
+  const why = failed.get(p.id);
   const loading = from.some((r) => !pictures.has(r.id) && !failed.has(r.id));
   const note = (cls: string, words: string) => h("p", { class: cls }, words);
   const content = [
-    unread.length ? note("pictures-note", `Couldn't read the pictures from ${unread.map((r) => (r.id === p.id ? "this project" : r.name)).join(", ")}. Trying again every few seconds.`) : null,
+    why ? note("pictures-note", why) : unread.length ? note("pictures-note", `Couldn't read the pictures from ${unread.map((r) => (r.id === p.id ? "this project" : r.name)).join(", ")}. Trying again every few seconds.`) : null,
     shown.length ? h("ul", { class: "pictures" }, ...shown.map(({ r, a, picture }) => card(p, r, a, picture)))
       : loading ? note("muted", "Reading the latest pictures…")
       : unread.length ? null
@@ -88,14 +90,16 @@ function card(p: Project, r: Project, a: AgentState, picture: Picture): HTMLElem
   open.dataset.picture = key;
   focusKeyed(open, `picture:${key}`);
   open.title = "Show it large";
-  const write = button(`Write to ${shown}`, () => openLive(r, a.name), "link");
-  focusKeyed(write, `picture-write:${key}`);
-  write.title = `Opens ${shown}'s live view, where a line you type goes to it`;
+  const write = isGuestIn(r.id) ? null : button(`Write to ${shown}`, () => openLive(r, a.name), "link");
+  if (write) {
+    focusKeyed(write, `picture-write:${key}`);
+    write.title = `Opens ${shown}'s live view, where a line you type goes to it`;
+  }
   return h("li", { class: "picture" },
     h("div", { class: "picture-head" }, agentPill(r, a, shown, (_, cook) => openAgentPanel(r, cook)), h("span", { class: "muted" }, ago(Date.now() - picture.at))),
     open,
     picture.words ? h("p", { class: "picture-words" }, picture.words) : null,
-    h("div", { class: "picture-foot" }, bead ? taskPill(bead, beadProject, named ? first : undefined) : null, write));
+    bead || write ? h("div", { class: "picture-foot" }, bead ? taskPill(bead, beadProject, named ? first : undefined) : null, write) : null);
 }
 
 /** One round of the poll: stops once the panel is gone, and waits while the window is hidden. */
@@ -128,8 +132,9 @@ async function read(r: Project) {
   if (reading.has(r.id)) return;
   reading.add(r.id);
   const had = pictures.get(r.id) ?? new Map<string, Picture>();
+  const guest = isGuestIn(r.id);
   try {
-    const got = await call<Read[]>("progress_pictures", { id: r.id, have: Object.fromEntries([...had].map(([agent, x]) => [agent, x.stamp])) });
+    const got = await call<Read[]>(guest ? "room_pictures" : "progress_pictures", { id: r.id, have: Object.fromEntries([...had].map(([agent, x]) => [agent, x.stamp])) });
     const now = new Map<string, Picture>();
     for (const { agent, stamp, at, new: fresh } of got) {
       const kept = fresh ? { ...fresh, size: await sizeOf(fresh.image) } : had.get(agent);
@@ -137,8 +142,9 @@ async function read(r: Project) {
     }
     pictures.set(r.id, now);
     failed.delete(r.id);
-  } catch {
-    failed.add(r.id);
+  } catch (e) {
+    const said = guest && (e as UiError).message;
+    failed.set(r.id, said ? callOwner(said, r.id) : null);
   } finally {
     reading.delete(r.id);
   }
