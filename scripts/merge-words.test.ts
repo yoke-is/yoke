@@ -148,10 +148,12 @@ it("marks words that begin a clashing sentence even when the same edit ends the 
 });
 
 it("keeps a sentence the branch deleted before a clashing one out of the markers", () => {
-  const base = "- Old one. The host sends records.\n";
-  const { run, file } = merged(base, "- The host sends sealed records.\n", base.replace("records", "short records"));
-  expect(run.status).toBe(1);
-  expect(file).toBe("-\n<<<<<<< yours\nThe host sends sealed records.\n=======\nThe host sends short records.\n>>>>>>> theirs\n");
+  for (const old of ["Old one.", "The old one."]) {
+    const base = `- ${old} The host sends records.\n`;
+    const { run, file } = merged(base, "- The host sends sealed records.\n", base.replace("records", "short records"));
+    expect(run.status).toBe(1);
+    expect(file).toBe("<<<<<<< yours\n- The host sends sealed records.\n=======\n- The host sends short records.\n>>>>>>> theirs\n");
+  }
 });
 
 it("lists a sentence that one side gave a new beginning and the other changed further on", () => {

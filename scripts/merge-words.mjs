@@ -61,6 +61,13 @@ function changesIn(dir, base, side, name) {
       while (from > top && !endsBefore(base, from) && base.words[from - 1] === side.words[end - 1]) { from--; at--; end--; }
       if (endsBefore(base, from)) Object.assign(c, { from, to: from, at, end });
     }
+    // The same for a deleted block, so a deleted sentence ends where the next one starts.
+    if (c.at === c.end) {
+      const top = found.at(-1)?.to ?? 0;
+      let { from, to, at } = c;
+      while (from > top && !endsBefore(base, to) && base.words[from - 1] === base.words[to - 1]) { from--; to--; at--; }
+      if (endsBefore(base, to)) Object.assign(c, { from, to, at, end: at });
+    }
     found.push(c);
   }
   return found;
@@ -199,7 +206,10 @@ function merge(baseText, oursText, theirsText) {
     keep(p.lo);
     next = after = undefined;
     if (p.clash) {
-      const lead = [theirs, ours].map((side, i) => side.space[p[i ? "ours" : "theirs"][0]] ?? "").find((s) => s.includes("\n")) ?? (out ? "\n" : "");
+      // A list or heading marker just before the clash goes with the text on both sides.
+      const marker = out.match(/(?<=^|\n)[ \t]*(?:[-+*]|#+|\d+[.)])$/)?.[0];
+      if (marker) out = out.slice(0, -marker.length);
+      const lead = marker ? `${marker} ` : [theirs, ours].map((side, i) => side.space[p[i ? "ours" : "theirs"][0]] ?? "").find((s) => s.includes("\n")) ?? (out ? "\n" : "");
       const indent = lead.replace(/^[^]*\n/, "");
       const show = (name) => sides[name].words.slice(...p[name]).map((w, i) => (i ? sides[name].space[p[name][0] + i] : indent) + w).join("");
       add(`${lead.slice(0, lead.length - indent.length)}<<<<<<< yours\n${show("ours")}\n=======\n${show("theirs")}\n>>>>>>> theirs`);
