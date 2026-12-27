@@ -11,7 +11,7 @@ import { ago } from "../agoLogic";
 import { button, focusKeyed, h } from "../dom";
 import type { AgentState, Project } from "../logic";
 import { SOON } from "../renderSoon";
-import { rosterIn, openAgentPanel } from "./agentPanel";
+import { openAgentPanel } from "./agentPanel";
 import { agentPill } from "./agentReference";
 import { agentWork, taskPill } from "./agentsPanel";
 import { openViewer } from "./attachmentViewer";
@@ -31,16 +31,25 @@ const pictures = new Map<string, Map<string, Picture>>();
 /** Projects whose last read failed. */
 const failed = new Set<string>();
 const reading = new Set<string>();
+/** Each project's agents when they could last be listed. */
+const rosters = new Map<string, AgentState[]>();
 let drawn: { project: string; panel: HTMLElement; body: HTMLElement } | null = null;
 
 /** Every project whose agents `p`'s agents panel lists: its own, then those on the person's other Macs. */
 const listed = (p: Project): Project[] => [p, ...otherMacs(p)];
 
+/** `id`'s agents, or those it last had while its Mac can't be reached, so its pictures stay. */
+function agentsOf(id: string): AgentState[] {
+  const st = state.status.get(id);
+  if (st && typeof st === "object" && "agents" in st) rosters.set(id, st.agents);
+  return rosters.get(id) ?? [];
+}
+
 export function picturesPanel(p: Project, onClose: () => void): HTMLElement {
   const from = listed(p);
   const unasked = (r: Project) => !pictures.has(r.id) && !failed.has(r.id) && !reading.has(r.id);
   if (startPoll(poll, PICTURES_MS, "pictures") || from.some(unasked)) void readAll(p);
-  const rows = from.flatMap((r) => rosterIn(r.id).map((a) => ({ r, a, picture: pictures.get(r.id)?.get(a.name) })));
+  const rows = from.flatMap((r) => agentsOf(r.id).map((a) => ({ r, a, picture: pictures.get(r.id)?.get(a.name) })));
   const shown = rows.flatMap(({ r, a, picture }) => (picture ? [{ r, a, picture }] : [])).sort((x, y) => y.picture.at - x.picture.at);
   const without = rows.filter(({ r, a, picture }) => !picture && pictures.has(r.id) && !failed.has(r.id) && a.role !== "sous" && hasWork(a));
   const unread = from.filter((r) => failed.has(r.id));
@@ -57,7 +66,7 @@ export function picturesPanel(p: Project, onClose: () => void): HTMLElement {
   // One panel lives across redraws, so a new picture arriving doesn't stop a scroll under way.
   if (drawn?.project !== p.id || !drawn.panel.isConnected) {
     const body = h("div", {});
-    const panel = sidePanel({ name: "pictures", label: "the latest pictures", kicker: "Agents", icon: Images, title: "Latest pictures", onClose }, body);
+    const panel = sidePanel({ name: "pictures", label: "the latest pictures", kicker: "Agents", icon: Images, title: "Latest pictures", onClose: () => { stopPoll("pictures"); onClose(); } }, body);
     panel.dataset.project = p.id;
     // Closing brings back the button that opened it.
     focusKeyed(panel.querySelector<HTMLElement>(".side-panel-close")!, "pictures-close", "panel-pictures");

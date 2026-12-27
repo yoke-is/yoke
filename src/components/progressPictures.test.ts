@@ -98,6 +98,29 @@ it("keeps the pictures it has when a read fails, says so, and doesn't ask again 
   expect(words(panel())).toEqual(["Atlas's page"]);
 });
 
+it("keeps the pictures of a Mac whose agents can't be listed any more", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "progress_pictures" ? [saved("Atlas", 4), saved("Birch", 9)] : null));
+  const panel = await opened();
+  app.state.status.set("p", { kind: "unreachable", message: "can't reach imac" });
+  app.call.mockImplementation(async (cmd: string) => { if (cmd === "progress_pictures") throw { kind: "unreachable" }; return null; });
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(words(panel())).toEqual(["Atlas's page", "Birch's page"]);
+  expect(panel().querySelector(".pictures-note")!.textContent).toContain("Couldn't read the pictures from this project.");
+  // Listed again without Birch, whose picture then goes.
+  app.state.status.set("p", { kitchen_id: "k", agents: [agent("Atlas")] });
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(words(panel())).toEqual(["Atlas's page"]);
+});
+
+it("stops its timer as it closes", async () => {
+  app.call.mockResolvedValue([]);
+  const panel = await opened();
+  const { polling } = await import("./previewPoll");
+  expect(polling("pictures")).toBe(true);
+  panel().querySelector<HTMLButtonElement>(".side-panel-close")!.click();
+  expect(polling("pictures")).toBe(false);
+});
+
 it("lists the agents on the person's other Macs too", async () => {
   const mac = { id: "m", name: "imac", folder: "/y", kitchen: { host: "imac", name: "yoke" }, chief: "AD", remote_agent: true };
   const { isRemoteAgent } = await import("../logic");

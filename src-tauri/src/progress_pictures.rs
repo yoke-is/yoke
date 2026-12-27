@@ -40,14 +40,20 @@ echo "Saved: Yoke shows it as $me's latest picture."
 
 /// Prints each agent's picture in swarm `$1`, but only its name and stamp for one named after it
 /// as `AGENT:STAMP`, which the caller already has. A picture nobody replaced in a week is deleted.
+/// It prints at most 8 MB of pictures: what is left out comes with the next read, whose caller has
+/// these by then.
 const READ_SCRIPT: &str = r#"d="$HOME/.yoke/progress/$1"; shift
 [ -d "$d" ] || exit 0
+left=8000000
 find "$d" -maxdepth 1 -name '*.picture' -mtime +7 -exec rm -f {} + 2>/dev/null
 for f in "$d"/*.picture; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
   s=$(stat -f '%m-%i %z' "$f") || continue
-  [ "${s#* }" -le 2000000 ] || continue
+  size=${s#* }; [ "$size" -le 2000000 ] || continue
   s=${s% *}; n=${f##*/}; n=${n%.picture}
+  case " $* " in *" $n:$s "*) size=0;; esac
+  [ "$size" -le "$left" ] || continue
+  left=$((left - size))
   printf '\036YOKE-FILE %s:%s\n' "$n" "$s"
   case " $* " in *" $n:$s "*) ;; *) cat "$f";; esac
   printf '\n\036YOKE-END\n'
@@ -334,6 +340,29 @@ mod tests {
                 let elsewhere = rig.project("local", name, "/work/other");
                 assert!(latest(&rig.bridge, &elsewhere, &none()).is_err(), "{name}");
             }
+        }
+
+        /// What doesn't fit in one read comes with the next, which asks only for what is missing.
+        #[test]
+        fn one_read_sends_so_many_bytes_and_the_next_the_rest() {
+            let rig = crate::bridge::tests::Rig::new();
+            let p = rig.project("local", "yoke", "/work/yoke");
+            let d = rig.dir.path().join(".yoke/progress/yoke");
+            std::fs::create_dir_all(&d).unwrap();
+            let big = format!("Big\n{JPEG}{}", "A".repeat(1_900_000));
+            for n in 0..6 {
+                std::fs::write(d.join(format!("a{n}.picture")), &big).unwrap();
+            }
+            let first = latest(&rig.bridge, &p, &none()).unwrap();
+            let names: Vec<&str> = first.iter().map(|p| p.agent.as_str()).collect();
+            assert_eq!(names, ["a0", "a1", "a2", "a3"]);
+            let have = first
+                .iter()
+                .map(|p| (p.agent.clone(), p.stamp.clone()))
+                .collect();
+            let next = latest(&rig.bridge, &p, &have).unwrap();
+            let new: Vec<bool> = next.iter().map(|p| p.new.is_some()).collect();
+            assert_eq!(new, [false, false, false, false, true, true]);
         }
 
         #[test]
