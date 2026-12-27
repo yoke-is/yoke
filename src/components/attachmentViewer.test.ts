@@ -38,6 +38,14 @@ describe("the attachment viewer", () => {
   });
   afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
 
+  it("shows what it was given to show under the picture, which can close it", () => {
+    const button = document.createElement("button");
+    openViewer({ name: "Selection", picture: page(0), extra: (close) => { button.onclick = close; return button; } });
+    expect(document.querySelector(".image-scrim")!.contains(button)).toBe(true);
+    button.click();
+    expect(document.querySelector(".image-scrim")).toBeNull();
+  });
+
   it("closes on Escape and gives focus back to what opened it", () => {
     const opener = document.body.appendChild(document.createElement("button"));
     openViewer({ name: "shot.png", picture: page(0) }, opener);
