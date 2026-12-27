@@ -530,10 +530,8 @@ it("doesn't move the screen behind an open dialog or menu with ⌘←", () => {
   expect(nav.goBack).not.toHaveBeenCalled();
 });
 
-it("⌘F goes to Settings' search only while Settings is open and nothing is over it", () => {
+it("⌘F goes to Settings' search while Settings is open, from a text box too, and not under a dialog", () => {
   dispose = installShortcuts();
-  expect(press("KeyF", { metaKey: true }).defaultPrevented).toBe(false);
-  expect(settingsMod.focusSettingsSearch).not.toHaveBeenCalled();
   app.state.mode = { kind: "settings" };
   const d = document.createElement("dialog");
   d.setAttribute("open", "");
@@ -543,8 +541,39 @@ it("⌘F goes to Settings' search only while Settings is open and nothing is ove
   d.remove();
   now += 1_000;
   vi.spyOn(Date, "now").mockReturnValue(now);
-  expect(press("KeyF", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(press("KeyF", { metaKey: true }, put("<input>")).defaultPrevented).toBe(true);
   expect(settingsMod.focusSettingsSearch).toHaveBeenCalledOnce();
+  expect(palette.openCommandPalette).not.toHaveBeenCalled();
+});
+
+it("⌘F opens Find outside Settings, with the one-key letters off too", () => {
+  dispose = installShortcuts();
+  setOneKey(false);
+  try {
+    for (const mode of ["view", "inbox", "add"]) {
+      app.state.mode = { kind: mode };
+      now += 1_000;
+      vi.spyOn(Date, "now").mockReturnValue(now);
+      expect(press("KeyF", { metaKey: true }, put("<button>Build</button>")).defaultPrevented).toBe(true);
+    }
+  } finally {
+    setOneKey(true);
+  }
+  expect(palette.openCommandPalette).toHaveBeenCalledTimes(3);
+  expect(settingsMod.focusSettingsSearch).not.toHaveBeenCalled();
+});
+
+it.each(["<input>", "<textarea></textarea>", '<div contenteditable="true"></div>', '<div class="xterm"></div>', '<section role="dialog" aria-modal="true"></section>'])("⌘F opens nothing outside Settings at %s", (html) => {
+  dispose = installShortcuts();
+  expect(press("KeyF", { metaKey: true }, put(html)).defaultPrevented).toBe(false);
+  expect(palette.openCommandPalette).not.toHaveBeenCalled();
+});
+
+it("⌘F opens nothing while a sketch is open, wherever the keyboard is", () => {
+  dispose = installShortcuts();
+  put('<div class="canvas-host"></div>');
+  expect(press("KeyF", { metaKey: true }, document.body).defaultPrevented).toBe(false);
+  expect(palette.openCommandPalette).not.toHaveBeenCalled();
 });
 
 const put = (html: string) => {

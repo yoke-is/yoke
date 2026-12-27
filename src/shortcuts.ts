@@ -81,7 +81,7 @@ function dialog(kind: "bots" | "invite"): boolean {
  *  it does nothing and the key goes on to whatever else wants it. */
 const ACTIONS: Record<string, () => boolean> = {
   settings: () => host({ kind: "settings" }) && replacePalette(),
-  "settings-search": () => state.mode.kind === "settings" && focusSettingsSearch(),
+  "settings-search": () => (state.mode.kind === "settings" ? focusSettingsSearch() : ACTIONS.find()),
   // While it is open, ⌘K goes on to the palette, which closes itself.
   find: () => {
     if (state.role === "fresh" || state.setup) return false;
@@ -169,12 +169,14 @@ const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isCon
 const POPUPS = "[role=dialog]:not(.update-prompt), [role=menu]";
 const shownPopup = (popups = POPUPS) => [...document.querySelectorAll(popups)].some((el) => !el.closest("[hidden], details:not([open])"));
 
+const sketching = () => !!document.querySelector(".canvas-host");
+
 /** Whether something on screen may want a plain letter: what has the keyboard (a text box, the
  *  terminal, a list that jumps to what is typed), a dialog, a menu or a question to confirm, or a drawing, whose
  *  tools are letters wherever the keyboard is. */
 function takesLetters(e: KeyboardEvent): boolean {
   const at = [e.composedPath()[0] ?? e.target, document.activeElement];
-  return at.some((t) => editable(t) || (t instanceof Element && !!t.closest("[role=textbox], [role=searchbox], [role=combobox], [role=listbox]"))) || shownPopup(`${POPUPS}, [role=alertdialog]`) || !!document.querySelector(".canvas-host");
+  return at.some((t) => editable(t) || (t instanceof Element && !!t.closest("[role=textbox], [role=searchbox], [role=combobox], [role=listbox]"))) || shownPopup(`${POPUPS}, [role=alertdialog]`) || sketching();
 }
 
 /** The Escape press that found a dialog or menu up when it began. Its own handler may close it and
@@ -215,6 +217,8 @@ export function installShortcuts(): () => void {
     // In a field or the terminal, ⌘← moves the caret to the start of the line; behind a dialog or
     // menu, nothing should move.
     if (s.id === "back" && (editable(e.target) || shownPopup())) return;
+    // Outside Settings, ⌘F in a field or the terminal is left to the system, and a sketch has a find of its own.
+    if (s.id === "settings-search" && state.mode.kind !== "settings" && (editable(e.target) || sketching())) return;
     // A held key acts once; its repeats are swallowed only if that first press acted.
     if (e.repeat && !REPEATABLE.has(s.id)) return void (held === s.id && e.preventDefault());
     held = run(s.id, "key") ? s.id : null;
