@@ -7,6 +7,7 @@ import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { browserGuest } from "../platform";
 import { reactable, reactionLabel, reactionsOn, REACTIONS } from "../reactionLogic";
+import { read } from "../messageReads";
 import { sourceAt } from "../replySources";
 import { isGuestIn, joinedIn, onServer, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
@@ -18,7 +19,7 @@ for (const [name, node] of [["--reaction-icon", SmilePlus], ["--thumb-up-icon", 
 
 /** The reply source of the message at `anchor` (a turn id, or `turn#n` for a reply), when it takes reactions. */
 function target(p: Project, anchor: string): string | null {
-  const source = sourceAt(chat.threads.get(p.id) ?? [], anchor)?.source;
+  const source = read(() => sourceAt(chat.threads.get(p.id) ?? [], anchor)?.source);
   return source && reactable(source) ? source : null;
 }
 
@@ -59,7 +60,7 @@ const onThumbs = THUMBS.map((t) => t.emoji);
 export function responseFoot(p: Project, anchor: string, asks: boolean): HTMLElement | null {
   const source = target(p, anchor);
   if (!source || !canReact(p)) return reactionRow(p, anchor);
-  const counts = reactionsOn(chat.threads.get(p.id) ?? [], source, viewerIn(p.id));
+  const counts = read(() => reactionsOn(chat.threads.get(p.id) ?? [], source, viewerIn(p.id)));
   const standing = (emoji: string) => counts.find((r) => r.emoji === emoji);
   // The buttons are the footer's own children: a long thread draws this for every response.
   return h("div", { class: "response-foot", role: "group", "aria-label": "Reactions to this response" },
@@ -81,7 +82,7 @@ export function responseFoot(p: Project, anchor: string, asks: boolean): HTMLEle
 export function reactionRow(p: Project, anchor: string, elsewhere: readonly string[] = []): HTMLElement | null {
   const source = target(p, anchor);
   if (!source) return null;
-  const counts = reactionsOn(chat.threads.get(p.id) ?? [], source, viewerIn(p.id)).filter((r) => !elsewhere.includes(r.emoji));
+  const counts = read(() => reactionsOn(chat.threads.get(p.id) ?? [], source, viewerIn(p.id))).filter((r) => !elsewhere.includes(r.emoji));
   if (!counts.length) return null;
   const mayReact = canReact(p);
   return h("div", { class: "reactions" }, ...counts.map((r) => {
@@ -100,7 +101,7 @@ export function reactionAdd(p: Project, anchor: string, elsewhere: readonly stri
   if (!canReact(p)) return null;
   const source = target(p, anchor);
   if (!source) return null;
-  const mine = new Set(reactionsOn(chat.threads.get(p.id) ?? [], source, viewerIn(p.id)).filter((r) => r.mine).map((r) => r.emoji));
+  const mine = new Set(read(() => reactionsOn(chat.threads.get(p.id) ?? [], source, viewerIn(p.id)).filter((r) => r.mine).map((r) => r.emoji)));
   const summary = h("summary", { "aria-label": "Add reaction", title: "Add reaction" });
   const menu = h("details", { class: "reaction-add" }, summary);
   // A long thread has a picker per message: its buttons are made on first opening.

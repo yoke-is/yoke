@@ -190,6 +190,8 @@ export async function markDmRead(at: number): Promise<boolean> {
   return true;
 }
 
+export const UNNAMED = "Someone in this project";
+
 /** Who a member id is in project `p`, as this Mac knows them. */
 export function dmName(p: string, member: string): string {
   const project = state.projects.find((x) => x.id === p);
@@ -204,5 +206,5 @@ export function dmName(p: string, member: string): string {
     const a = (events[i] as { author?: { id?: string; name?: string } }).author;
     if (a?.id === member && a.name?.trim()) return a.name.trim();
   }
-  return "Someone in this project";
+  return UNNAMED;
 }
