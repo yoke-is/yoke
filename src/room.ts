@@ -392,7 +392,10 @@ function inviteHistory(p: Project, members: readonly Member[], bead?: string, ca
   const live = liveLinks(links.get(p.id)) ?? [];
   const all = inviteRows(history.get(p.id) ?? [], live);
   if (!all.length) return null;
-  const nameOf = (id: string) => members.find((m) => m.id === id)?.name;
+  const nameOf = (id: string) => {
+    const name = members.find((m) => m.id === id)?.name;
+    return name === undefined ? undefined : spelled(name);
+  };
   const foldKey = `share-history-${p.id}`;
   const row = (v: InviteView) => {
     // Named, and admitted or not, as the room is now: someone since removed isn't listed.
