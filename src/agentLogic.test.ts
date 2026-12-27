@@ -276,17 +276,24 @@ describe("a held agent's row, in plain words", () => {
       expect([stateWord(held(reason)), agentColor(held(reason)), statusLight([held(reason)], null)?.color]).toEqual(["blocked", "red", "red"]);
     }
     // Still in its turn, it can stop at something only the person can answer.
-    for (const task of [{ prompt: true }, { asked: true }]) {
-      expect([agentColor(own, task), colorWhy(own, task)]).toEqual(["red", "waiting to restart, waiting on your answer"]);
-    }
+    expect([agentColor(own, { asked: true }), colorWhy(own, { asked: true })]).toEqual(["red", "waiting to restart, waiting on your answer"]);
     expect(agentColor(own, { needsYou: true })).toBe("red");
     expect(statusLight([own], null, { waiting: ["Bea"], waitingAgents: ["eng1"] })).toEqual({ color: "red", why: "Bea is waiting on you" });
+    // Its turn can't end before the lead answers, or while it sits at a tip: that is what it waits on.
+    expect([agentColor(own, { lead: true }), colorWhy(own, { lead: true })]).toEqual(["amber", "waiting on the lead's answer"]);
+    expect([agentColor(own, { tip: true }), colorWhy(own, { tip: true })]).toEqual(["amber", "at an optional tip"]);
+    expect(statusLight([own], null, { leadAgents: ["eng1"] })).toEqual({ color: "amber", why: "No agent is working; 1 agent waits on the lead's answer" });
+    expect(statusLight([own], null, { tipAgents: ["eng1"] })).toEqual({ color: "amber", why: "No agent is working; 1 agent is at an optional tip" });
+    // Nothing restarts it while everything is stopped.
+    const stopped = { ...own, state: "stopped" };
+    expect([stateWord(stopped), agentColor(stopped), statusLight([stopped], null)]).toEqual(["stopped", "gray", { color: "gray", why: "No agent is working" }]);
   });
 
   it("goes by what kitchen says it holds the agent for, not by words a permission prompt quotes", () => {
     const blocked = { kind: "approval", reason: "Claude blocked, needs approval: say so when the turn ends" };
     expect(agentTone({ state: "busy", blocked })).toBe("blocked");
     expect(agentTone({ state: "busy", blocked: { reason: blocked.reason } })).toBe("blocked");
+    expect(agentTone({ state: "busy", blocked: { kind: "approval", reason: IN_TURN } })).toBe("blocked");
   });
 
   it("keeps kitchen's own words as details, only when the line doesn't already show them", () => {

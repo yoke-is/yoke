@@ -19,6 +19,9 @@ describe("why no agent can take a task now", () => {
     expect(taskStartReason(status(cook({ blocked: { reason: "approval" } })))).toContain("All agents are blocked");
     expect(taskStartReason(status(cook({ state: "stopped" })))).toContain("All agents are stopped");
     expect(taskStartReason(status(cook({ state: "busy" }), cook({ blocked: true })))).toContain("No agent is free");
+    // It restarts by itself, so there is nothing it needs.
+    const restarting = cook({ state: "busy", blocked: { kind: "startup", reason: "Kitchen restarts it on the delivery mod, with its conversation, when the turn ends." } });
+    expect(taskStartReason(status(restarting))).toContain("All agents are busy");
   });
 
   it("allows for a free worker of any backend or role, including projects with blocked peers", () => {

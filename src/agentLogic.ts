@@ -408,8 +408,6 @@ export interface TaskFacts {
   needsYou?: boolean;
   /** A question it asked in the thread waits on the person's answer. */
   asked?: boolean;
-  /** It is at a prompt only the person can answer. */
-  prompt?: boolean;
   /** Its only open prompt is an optional tip of its tool, which kitchen reports as blocked. */
   tip?: boolean;
   /** The project's lead has its permission prompt. */
@@ -422,9 +420,10 @@ export function heldTone(a: Pick<AgentState, "state" | "blocked">, aside: boolea
   return aside && tone === "blocked" ? "problem" : tone;
 }
 
-const tipHeld = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts) => !!task.tip && agentTone(a) === "blocked";
-/** Still in the turn it restarts after, and at a prompt there: that turn ends only once the person answers. */
-const restartWaitsOnYou = (a: Pick<AgentState, "blocked">, task: TaskFacts) => !!task.prompt && restartsItself(a);
+const restarting = (a: Pick<AgentState, "state" | "blocked">) => a.state !== "stopped" && restartsItself(a);
+/** Held by kitchen in a way a prompt on its screen explains: blocked, or in the turn it restarts after. */
+const heldInTurn = (a: Pick<AgentState, "state" | "blocked">) => agentTone(a) === "blocked" || restarting(a);
+const tipHeld = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts) => !!task.tip && heldInTurn(a);
 const ownColor = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts): LightColor => toneColor(heldTone(a, !!task.tip || !!task.lead));
 
 /**
@@ -436,7 +435,7 @@ const ownColor = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts): Li
 export function agentColor(a: Pick<AgentState, "state" | "blocked">, task: TaskFacts = {}): LightColor {
   if (a.state === "stopped") return "gray";
   const own = ownColor(a, task);
-  if (own === "red" || task.needsYou || task.asked || restartWaitsOnYou(a, task)) return "red";
+  if (own === "red" || task.needsYou || task.asked) return "red";
   if (own === "amber" || task.column === "blocked") return "amber";
   return own;
 }
@@ -455,8 +454,8 @@ export function waitingOnYouLine(asked: readonly { at: number }[], now = Date.no
 /** The mark's tooltip words: the agent's state, and why its task colours it when that does. */
 export function colorWhy(a: AgentState, task: TaskFacts = {}): string {
   const own = ownColor(a, task);
-  const word = tipHeld(a, task) ? "at an optional tip" : task.lead && agentTone(a) === "blocked" ? "waiting on the lead's answer" : stateWord(a);
-  if (own !== "red" && (task.asked || restartWaitsOnYou(a, task))) return `${word}, waiting on your answer`;
+  const word = tipHeld(a, task) ? "at an optional tip" : task.lead && heldInTurn(a) ? "waiting on the lead's answer" : stateWord(a);
+  if (own !== "red" && task.asked) return `${word}, waiting on your answer`;
   if (own !== "red" && task.needsYou) return `${word}, its task needs you`;
   if (own !== "red" && own !== "amber" && task.column === "blocked") return `${word}, its task is blocked`;
   return word;
@@ -535,20 +534,20 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   const count = (n: number, what: string) => `${n === 1 ? "1 agent is" : `${n} agents are`} ${what}${where}`;
   const held = new Set(facts.waitingAgents ?? []);
   const tipSet = new Set(facts.tipAgents ?? []);
-  const stuck = agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? ""));
+  const stuck = agents.filter((a) => heldInTurn(a) && !held.has(a.name ?? ""));
   // An agent held only at an optional tip isn't blocked on the person, but it isn't working either.
   const tips = stuck.filter((a) => tipSet.has(a.name ?? "")).length;
   const leadSet = new Set(facts.leadAgents ?? []);
   const withLead = stuck.filter((a) => leadSet.has(a.name ?? "") && !tipSet.has(a.name ?? "")).length;
-  const blocked = stuck.length - tips - withLead;
-  const restarting = agents.filter((a) => restartsItself(a) && !held.has(a.name ?? "")).length;
+  const restarts = stuck.filter((a) => restarting(a) && !leadSet.has(a.name ?? "") && !tipSet.has(a.name ?? "")).length;
+  const blocked = stuck.length - tips - withLead - restarts;
   const working = agents.filter((a) => agentTone(a) === "ok").length;
   const main = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;
-  const asides = [tips && `${tips === 1 ? "1 agent is" : `${tips} agents are`} at an optional tip`, withLead && `${withLead === 1 ? "1 agent waits" : `${withLead} agents wait`} on the lead's answer`, restarting && (restarting === 1 ? "1 agent restarts by itself when its turn ends" : `${restarting} agents restart by themselves when their turns end`)];
+  const asides = [tips && `${tips === 1 ? "1 agent is" : `${tips} agents are`} at an optional tip`, withLead && `${withLead === 1 ? "1 agent waits" : `${withLead} agents wait`} on the lead's answer`, restarts && (restarts === 1 ? "1 agent restarts by itself when its turn ends" : `${restarts} agents restart by themselves when their turns end`)];
   const line = [main, ...asides.filter(Boolean)].join("; ");
   const agentColor = toneColor(blocked ? "blocked" : working ? "ok" : "idle");
   // A person's part or a blocked agent is red, an agent at a tip or about to restart amber; otherwise the beads decide.
-  const color = needsYou || blocked ? "red" : tips || withLead || restarting ? "amber" : (beadColor ?? agentColor);
+  const color = needsYou || blocked ? "red" : tips || withLead || restarts ? "amber" : (beadColor ?? agentColor);
   return light(color, lead ? `${lead}; ${line[0].toLowerCase()}${line.slice(1)}` : line, !!blockedLead || blocked > 0);
 }
 
