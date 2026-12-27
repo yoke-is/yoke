@@ -43,7 +43,7 @@ async function inbox(browser, [, width, height]) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.addInitScript(seed, { here: HERE, other: OTHER, rows: ROWS.map(({ project, id }) => ({ project, id })) });
-  await page.goto(`${process.env.YOKE_MOCK_URL}?shared&drodio=needs&tasknews&merge=49&signedin=1&silent=1&update=none`);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?shared&orchard=needs&tasknews&merge=49&signedin=1&silent=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.evaluate(async ([here, other]) => {
     const app = await import('/src/app.ts');

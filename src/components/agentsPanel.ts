@@ -19,8 +19,8 @@ import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } f
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
-import { callOwner, featuresIn, isGuestIn, onServer } from "../role";
-import { BotPlus, ChevronRight, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
+import { callOwner, featuresIn, isGuestIn, onServer, seesPictures } from "../role";
+import { BotPlus, ChevronRight, Images, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
@@ -35,6 +35,7 @@ import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
 import { ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
+import { openPictures } from "./agentPanel";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import { setAgentsPanelCollapsed } from "./panes";
@@ -154,6 +155,10 @@ function swarmAgents(p: Project): HTMLElement {
   const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
   const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent"), "panel-add-agent") : null;
   if (add) withShortcut(add, "add-agent");
+  // A channel's panel lists only its own agents; the pictures are every agent's.
+  // The panel it opens takes this one's place, button and all, so focus goes on to that one's X.
+  const pictures = only || !seesPictures(p.id) ? null : withContext(focusKeyed(iconButton(Images, "Latest pictures from the agents", () => openPictures(p), "panel-pictures"), "panel-pictures", "pictures-close"), controlContext("Show the latest picture from each agent", p));
+  if (pictures) head.firstElementChild!.append(pictures);
   if (add) head.firstElementChild!.append(add);
   const total = agentsTotal(p);
   const counts = total ? countsBadge(total) : null;
