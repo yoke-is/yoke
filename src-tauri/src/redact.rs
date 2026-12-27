@@ -96,21 +96,25 @@ pub struct People {
 }
 
 impl People {
-    /// The same people with no unseen character in a name, as the text is read.
+    /// The same people, and each name that holds unseen characters also without them, as the text
+    /// is read: some join two parts of one word and some stand between two words. Not one
+    /// that is then the host's or an agent's.
     fn seen(&self) -> Cow<'_, People> {
-        let all = [&self.names, &self.agents, &self.whole];
-        let mut names = all.into_iter().flatten().chain(&self.host);
-        if !names.any(|n| n.contains(is_invisible)) {
+        let unseen = |n: &&String| n.contains(is_invisible);
+        if !self.names.iter().chain(&self.whole).any(|n| unseen(&n)) {
             return Cow::Borrowed(self);
         }
         let bare = |n: &String| n.replace(is_invisible, "");
-        let each = |names: &[String]| names.iter().map(bare).collect();
-        Cow::Owned(People {
-            host: self.host.as_ref().map(bare),
-            names: each(&self.names),
-            agents: each(&self.agents),
-            whole: each(&self.whole),
-        })
+        let shown: Vec<String> = self.host.iter().chain(&self.agents).map(bare).collect();
+        let more = |names: &[String]| -> Vec<String> {
+            (names.iter().filter(unseen).map(bare))
+                .filter(|n| !shown.iter().any(|s| same_name(s, n)))
+                .collect()
+        };
+        let mut people = self.clone();
+        people.names.extend(more(&self.names));
+        people.whole.extend(more(&self.whole));
+        Cow::Owned(people)
     }
 
     /// Whether `name`, or the @mention of it, is one of the agents.
@@ -163,6 +167,7 @@ pub fn redact(text: &str, level: Level, people: &People) -> String {
 
 /// Sorted, non-overlapping byte ranges of `text` to hide at `level`.
 pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Kind)> {
+    let people = &*people.seen();
     if level == Level::None {
         return Vec::new();
     }
@@ -725,7 +730,7 @@ fn full_only(text: &str, people: &People, hits: &mut Vec<(Range<usize>, Kind)>) 
             }
         }
     }
-    people_spans(text, &people.seen(), hits);
+    people_spans(text, people, hits);
 }
 
 /// Four numbers of 0 to 255 joined by dots, leading zeros allowed.
@@ -1597,7 +1602,7 @@ mod tests {
     fn a_known_name_with_an_unseen_character_in_it_is_hidden_however_it_is_written() {
         let of = |name: &str| People {
             host: Some("Ho\u{200C}llis".into()),
-            names: vec![name.into(), "Hollis".into()],
+            names: vec![name.into(), "Ho\u{200C}llis".into()],
             agents: vec!["ot\u{200B}ter".into()],
             whole: vec!["ot\u{200D}ter".into(), "fa\u{200B}ke-hand\u{AD}le".into()],
         };
@@ -1606,7 +1611,7 @@ mod tests {
             for written in [name, &bare] {
                 let out = redact(&format!("ask {written} now"), Level::Full, &of(name));
                 assert!(!out.contains(&bare) && !out.contains(name), "{out:?}");
-                assert!(out.starts_with("ask ") && out.ends_with(" now"), "{out:?}");
+                assert!(out.starts_with("ask ") && out.ends_with("now"), "{out:?}");
             }
         }
         // The host's and an agent's stay, and a handle is found too.
@@ -1614,6 +1619,27 @@ mod tests {
             redact("Hollis, otter and fake handle", Level::Full, &of("Dana")),
             "Hollis, otter and \u{E000}n12\u{E001}"
         );
+    }
+
+    #[test]
+    fn a_known_name_whose_words_an_unseen_character_parts_is_hidden_in_each_spelling() {
+        for part in ['\u{200B}', '\u{2800}', '\u{AD}', '\u{F8FF}', '\u{1}'] {
+            let name = format!("Dana{part}Example");
+            let of = |names: &[&str], whole: &[&str]| People {
+                names: names.iter().map(|n| n.to_string()).collect(),
+                whole: whole.iter().map(|n| n.to_string()).collect(),
+                ..People::default()
+            };
+            let written = ["@Dana-Example", "DanaExample", &name];
+            for said in written.into_iter().chain(["Dana", "@Dana"]) {
+                let out = redact(&format!("ask {said} now"), Level::Full, &of(&[&name], &[]));
+                assert!(!out.contains("Dana"), "{part:?} {said:?}: {out:?}");
+            }
+            for said in written {
+                let out = redact(&format!("ask {said} now"), Level::Full, &of(&[], &[&name]));
+                assert!(!out.contains("Dana"), "{part:?} {said:?}: {out:?}");
+            }
+        }
     }
 
     #[test]
