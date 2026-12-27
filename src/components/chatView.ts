@@ -639,10 +639,14 @@ const THREADS_PAGE = 50;
 /** `drawn`: the threads listed since it was opened, which stay however far down they are. */
 let list: { project: string; main: HTMLElement; box: HTMLElement; el: HTMLElement; drawn: Set<string> } | null = null;
 
-/** The threads the list shows, as picked above it. */
+/** The messages in `p` that wait on the viewer's answer. */
+const answersDue = (p: Project): ReadonlySet<string> => new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
+
+/** The threads the list shows, as picked above it. Unread keeps a read one while it waits on the viewer. */
 function pickedThreads(p: Project): MyThread[] {
   const { all, mentions } = threadsPick();
-  const threads = all ? myThreads(p) : myThreads(p).filter((t) => listedUnread(p, t));
+  const due = answersDue(p);
+  const threads = all ? myThreads(p) : myThreads(p).filter((t) => listedUnread(p, t) || threadWaits(t, due));
   return mentions ? mentionsFirst(threads) : threads;
 }
 
@@ -672,7 +676,7 @@ export function threadsView(p: Project): HTMLElement {
   const now = list;
   if (!main.isConnected) now.drawn = new Set();
   const all = pickedThreads(p);
-  const answerIds = new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
+  const answerIds = answersDue(p);
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
   const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, answerIds) || listedUnread(p, t));
   for (const t of shown) now.drawn.add(t.root.id);
@@ -715,7 +719,7 @@ function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTM
   const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);
   const words = (text: string) => firstLine(quoteText(withoutTicket(sentWithFiles(text))), 200);
   const open = openThread(p.id)?.root === root.id;
-  const row = focusKeyed(button([
+  const row: HTMLElement = focusKeyed(button([
     h("span", { class: "threads-where" }, h("span", { class: "threads-channel" }, `#${name}`), h("span", { class: "threads-when" }, lastReplyAt(sum.last))),
     h("span", { class: "threads-about" }, words(root.posted ? root.replies[0]?.text ?? "" : root.text) || "Thread"),
     h("span", { class: "threads-last" }, h("b", {}, `${who}: `), words(sum.newest!.text)),
@@ -724,7 +728,12 @@ function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTM
       repliesLabel(sum.count),
       unread ? h("span", { class: "threads-new" }, "New") : null,
       waiting ? h("span", { class: "threads-needs-you" }, "Needs you") : null),
-  ], () => openListed(p.id, channel, root.id), `threads-item${unread ? " unread" : ""}${open ? " current" : ""}`), `thread:${p.id}|${root.id}`);
+  ], () => {
+    const held = document.activeElement === row;
+    openListed(p.id, channel, root.id);
+    // A list of only unread threads loses the row just pressed, and the keyboard's place with it.
+    if (held && document.activeElement === document.body) document.querySelector<HTMLElement>(".thread-panel .thread-list")?.focus({ preventScroll: true });
+  }, `threads-item${unread ? " unread" : ""}${open ? " current" : ""}`), `thread:${p.id}|${root.id}`);
   row.dataset.thread = root.id;
   const hostOnly = hostOnlyIds(chat.threads.get(p.id) ?? []);
   if (t.turns.some((x) => hostOnly.has(x.id))) row.setAttribute(HOST_ONLY, "");

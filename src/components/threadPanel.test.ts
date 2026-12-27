@@ -245,7 +245,7 @@ describe("the thread panel", () => {
     expect([...row.querySelectorAll<HTMLElement>(".thread-faces > *")].map((f) => f.title || f.getAttribute("aria-label") || f.querySelector("[title]")?.getAttribute("title"))).toEqual(["birch", "AD"]);
   });
 
-  it("lists the unread threads until All is picked, and drops one once it is opened", async () => {
+  it("lists the unread threads until All is picked, and drops one once it is opened unless it waits on the person", async () => {
     const { chat } = await start();
     const { threadsView } = await import("./chatView");
     const { listThreads, setThread, threadUnread } = await import("../threadOpen");
@@ -262,6 +262,9 @@ describe("the thread panel", () => {
     expect(pressed()).toEqual(["Unread", "Most recent"]);
     setThread("p", "c");
     expect(shown()).toEqual(["b"]);
+    // One still waiting on them stays though it is read.
+    (await import("../chat")).replaceThread("p", [...chat.threads.get("p")!, { type: "posted", id: "q", at: Date.now() - 1000, file: "q.md", text: "<!-- yoke:needs-answer -->\nWhich one?", answers: "a" }] as never);
+    expect(shown()).toEqual(["b", "a"]);
     press("All");
     press("Mentions first");
     expect(shown()).toEqual(["c", "b", "a"]);

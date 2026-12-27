@@ -2003,6 +2003,7 @@ export const SCENES = {
         await reply('01MSGLAUNCH1', 10, 'The announcement is drafted.');
       });
       await page.locator('.threads-row').click();
+      await page.locator('.threads-picks').getByRole('button', { name: 'All', exact: true }).click();
       await page.locator('.threads-item[data-thread="01MSGLAUNCH1"]').waitFor();
       await page.locator('.threads-item[data-thread="01MSGPRICING"]').waitFor();
       return { selector: '.window', pad: 0 };
