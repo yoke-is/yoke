@@ -96,6 +96,15 @@ it('tells which private time a message is of as the Mac app does', () => {
   expect([toPeople(record, 'c2', true), toPeople(record, undefined, true)]).toEqual([undefined, undefined]);
 });
 
+it('counts what it says of a private channel in the size of a message', async () => {
+  const g = await joined();
+  await play(g, 1);
+  // Fits only without it.
+  const text = 'x'.repeat(196_540 - JSON.stringify({ text: '', channel: 'c-plans' }).length);
+  await expect(g.bridge.invoke('chat_send', { id: room, text, channel: 'c-plans' })).rejects.toThrow('too long to send');
+  expect((await g.store.rooms(person))[0].outbox ?? []).toEqual([]);
+});
+
 it('says a message was written in a private channel, though it goes after the channel is opened', async () => {
   const g = await joined();
   await play(g, 1);

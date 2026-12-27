@@ -322,11 +322,10 @@ pub struct Held {
     /// The channel they sent it in; none for General.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
-    /// Whether that channel was private when they wrote this or when the host's app took it in: so
-    /// it stays its people's, though the channel is opened before this goes. None when that isn't
-    /// known, as for one held by a version of Yoke that didn't note it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub in_private: Option<bool>,
+    /// That channel was private when they wrote this, or when the host's app took it in: so it
+    /// stays its people's, though the channel is opened before this goes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_private: bool,
     /// Which time it was private (`channels::Spell`); none when that isn't known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spell: Option<usize>,
@@ -1291,6 +1290,22 @@ pub fn to_people(key: Option<&str>) -> String {
     format!("{TO_CHANNEL_PEOPLE}{}", key.unwrap_or_default())
 }
 
+/// The one time `channel` was private, if there was only one and that can be read. The first of its
+/// `keys` tells of a time that a Yoke which kept no record of it had it private.
+fn only_spell(
+    dir: &Path,
+    project: &str,
+    keys: &BTreeMap<String, ChannelKeys>,
+    channel: &str,
+) -> Option<usize> {
+    crate::channels::only_spell(
+        dir,
+        project,
+        channel,
+        keys.contains_key(&spell_id(channel, 0)),
+    )
+}
+
 /// What a guest may put in a `send` body. `to`, unless it is `to_people`'s, `role` and
 /// `author` are read and ignored: a room is bound to its project, and who sent it is the relay's
 /// to say (D14). `cook` names one of the project's agents, which the host checks;
@@ -1930,15 +1945,41 @@ impl HostRoom {
         Ok(h)
     }
 
+    /// This room read again from what a Yoke that noted nothing of whether a held message's channel
+    /// was private would have saved.
+    #[cfg(test)]
+    pub(crate) fn as_an_older_yoke_saved_it(&self, app_dir: &Path) -> HostRoom {
+        let mut saved = serde_json::to_value(&self.room).unwrap();
+        for h in saved["held"].as_array_mut().unwrap() {
+            let h = h.as_object_mut().unwrap();
+            h.remove("in_private");
+            h.remove("spell");
+        }
+        let mut h = HostRoom::new(app_dir, serde_json::from_value(saved).unwrap()).unwrap();
+        (h.me, h.dm_relay, h.channel_relay) = (self.me.clone(), self.dm_relay, self.channel_relay);
+        h
+    }
+
+    /// As when a Yoke that kept no record of what was private had `channel` private before.
+    #[cfg(test)]
+    pub(crate) fn had_a_first_key(&mut self, channel: &str) {
+        let k = self.room.channel_keys.entry(channel.into()).or_default();
+        k.keys.push(RoomKey::random().encode());
+    }
+
     fn open(app_dir: &Path, mut room: Room) -> io::Result<HostRoom> {
         let key = room
             .sealing_key()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable key"))?;
-        // Held by a Yoke that didn't keep which time its channel was private: known while there was
-        // only one.
-        for h in room.held.iter_mut().filter(|h| h.in_private == Some(true)) {
-            let only = |c: &String| crate::channels::only_spell(app_dir, &room.project, c);
-            h.spell = h.spell.or_else(|| h.channel.as_ref().and_then(only));
+        for h in &mut room.held {
+            let Some(c) = &h.channel else { continue };
+            // Held by a Yoke that didn't note its channel was private, and noted nothing of that
+            // channel either.
+            h.in_private |= crate::channels::private_unnoted(app_dir, &room.project, c);
+            // By one that didn't keep which time that was: known while there was only one.
+            if h.in_private && h.spell.is_none() {
+                h.spell = only_spell(app_dir, &room.project, &room.channel_keys, c);
+            }
         }
         Ok(HostRoom {
             path: path(app_dir, &room.project),
@@ -2557,7 +2598,7 @@ impl HostRoom {
                 canvas: None,
                 cook: None,
                 channel: None,
-                in_private: Some(false),
+                in_private: false,
                 spell: None,
                 logged: false,
                 hire: None,
@@ -2800,7 +2841,7 @@ impl HostRoom {
             canvas: msg.canvas,
             cook: msg.cook,
             channel: msg.channel,
-            in_private: Some(false),
+            in_private: false,
             spell: None,
             logged: false,
             hire: None,
@@ -2811,7 +2852,7 @@ impl HostRoom {
         };
         match self.written_in(msg.to.as_ref(), held.channel.as_deref()) {
             Some(nth) => {
-                held.in_private = Some(true);
+                held.in_private = true;
                 held.spell = Some(nth);
             }
             None => {
@@ -2923,7 +2964,7 @@ impl HostRoom {
             canvas: None,
             cook: Some(target.into()),
             channel: Some(channel.into()),
-            in_private: Some(false),
+            in_private: false,
             spell: None,
             logged: false,
             hire: None,
@@ -3039,7 +3080,7 @@ impl HostRoom {
         if channel.refusal(h.cook.as_deref()).is_some() {
             return Some(Shut::ChannelAgents);
         }
-        if h.in_private == Some(false) {
+        if !h.in_private {
             return None;
         }
         if h.spell == Some(crate::channels::UNKNOWN) {
@@ -3055,9 +3096,10 @@ impl HostRoom {
         let theirs = match written.held(channel, h.spell) {
             // One known to be written in private, by a Yoke that didn't note which time, goes to
             // the agents and is nobody else's.
-            Some(s) if s.nth == crate::channels::UNKNOWN => h.in_private == Some(true),
+            Some(s) if s.nth == crate::channels::UNKNOWN => true,
             Some(s) => s.people.iter().any(|p| p == member),
-            None => h.in_private.is_none(),
+            // Never private: taken in while the channels couldn't be read.
+            None => h.spell.is_none(),
         };
         (!theirs).then_some(Shut::WrittenPrivate)
     }
@@ -3067,20 +3109,20 @@ impl HostRoom {
     fn place(&self, h: &Held) -> Result<Option<String>, String> {
         let (dir, project) = (&self.store_dir, &self.room.project);
         let channel = h.channel.as_deref();
-        let private = h.in_private != Some(false);
-        crate::channels::place_held(dir, project, channel, private, h.spell).map_err(|e| {
+        crate::channels::place_held(dir, project, channel, h.in_private, h.spell).map_err(|e| {
             eprintln!("yoke: a room message couldn't be recorded in its channel: {e}");
             CHANNELS_UNREAD.into()
         })
     }
 
-    /// Whether the channel `h` names is private now; None when the channels can't be read.
-    fn in_private(&self, h: &Held) -> Option<bool> {
+    /// Whether the channel `h` names is private now; so when the channels can't be read.
+    fn in_private(&self, h: &Held) -> bool {
         let Some(id) = h.channel.as_deref() else {
-            return Some(false);
+            return false;
         };
-        let view = crate::channels::view(&self.store_dir, &self.room.project).ok()?;
-        Some((view.channels.iter()).any(|c| c.id == id && c.people.is_some()))
+        crate::channels::view(&self.store_dir, &self.room.project).map_or(true, |v| {
+            v.channels.iter().any(|c| c.id == id && c.people.is_some())
+        })
     }
 
     /// Which time `channel` was private when a message in it was written, whose `to` says it was
@@ -3090,7 +3132,8 @@ impl HostRoom {
         let key = to?.as_str()?.strip_prefix(TO_CHANNEL_PEOPLE)?;
         let channel = channel.filter(|c| *c != crate::channels::GENERAL)?;
         let nth = if key.is_empty() {
-            crate::channels::only_spell(&self.store_dir, &self.room.project, channel)
+            let (dir, room) = (&self.store_dir, &self.room);
+            only_spell(dir, &room.project, &room.channel_keys, channel)
         } else {
             let to = format!("{TO_CHANNEL_PEOPLE}{key}");
             let has = |k: &ChannelKeys| k.keys.iter().any(|k| to_people(Some(k)) == to);
@@ -3312,7 +3355,7 @@ impl HostRoom {
                         canvas: None,
                         cook: Some(cook.clone()),
                         channel: channel.clone(),
-                        in_private: Some(false),
+                        in_private: false,
                         spell: None,
                         logged: false,
                         hire: None,
@@ -3650,7 +3693,7 @@ impl HostRoom {
             context: None,
             canvas: None,
             cook: None,
-            in_private: Some(false),
+            in_private: false,
             spell: None,
             channel: None,
             logged: true,
@@ -3744,7 +3787,7 @@ impl HostRoom {
             context: None,
             canvas: None,
             cook: None,
-            in_private: Some(false),
+            in_private: false,
             spell: None,
             channel: None,
             logged: true,

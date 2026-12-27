@@ -187,6 +187,15 @@ impl Saved {
     }
 }
 
+impl Ended {
+    /// No time that is known of: `save` puts it first for a channel that was open, in case a Yoke
+    /// that kept no record had it private.
+    fn allowed_for(&self) -> bool {
+        let nobody = self.people.as_ref().is_some_and(Vec::is_empty);
+        nobody && (self.from, self.to) == (0, 0) && self.coming.is_empty()
+    }
+}
+
 impl Private {
     /// Fill in what a Yoke that kept neither who each time was for, nor which time a message in
     /// `coming` is of, left out, before the channel is for others. Only the last time's people are
@@ -1491,10 +1500,10 @@ pub fn place_new(dir: &Path, project: &str, channel: Option<&str>) -> Result<Opt
     Ok(Some(message))
 }
 
-/// `place_new`, for a message that waited since it was written; `private` when `channel` was or may
-/// have been private then, the `nth` time, so if it ever was it stays its people's though the
-/// channel is open, or for others, by now. When that isn't known, and there was more than one, it
-/// is nobody's.
+/// `place_new`, for a message that waited since it was written; `private` when `channel` was
+/// private then, the `nth` time, so it stays its people's though the channel is open, or for
+/// others, by now. When that isn't known, and there was more than one, it is nobody's; one never
+/// private is everyone's.
 pub fn place_held(
     dir: &Path,
     project: &str,
@@ -1514,15 +1523,26 @@ pub fn place_held(
     Ok(message)
 }
 
-/// The one time `channel` was private, if there was only one and that can be read.
-pub fn only_spell(dir: &Path, project: &str, channel: &str) -> Option<usize> {
+/// The one time `channel` was private, if there was only one and that can be read. `keyed` when it
+/// had keys the first time, so that wasn't only allowed for by `save`.
+pub fn only_spell(dir: &Path, project: &str, channel: &str, keyed: bool) -> Option<usize> {
     let saved = load(dir, project).ok()?;
     match saved.private.get(channel) {
-        Some(p) => p.only(),
+        Some(p) => {
+            (p.only()).or((!keyed && p.last() == 1 && p.ended[0].allowed_for()).then_some(1))
+        }
         None => (saved.channels.iter())
             .any(|c| c.id == channel && c.people.is_some())
             .then_some(0),
     }
+}
+
+/// Whether `channel` is private and nothing of that was ever noted, as a Yoke that didn't leaves it.
+pub fn private_unnoted(dir: &Path, project: &str, channel: &str) -> bool {
+    load(dir, project).is_ok_and(|saved| {
+        !saved.private.contains_key(channel)
+            && (saved.channels.iter()).any(|c| c.id == channel && c.people.is_some())
+    })
 }
 
 /// Forget the project's channels, and their log, with the project.
