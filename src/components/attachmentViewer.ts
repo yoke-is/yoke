@@ -181,7 +181,9 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     question: () => {
       // A picture on its way would open over the question.
       cancelStep();
-      return loses() ?? { title: "Discard your work on another picture?", detail: "Closing this now loses what you typed or drew there.", yes: "Discard" };
+      const here = loses();
+      if (here && asideLoses()) return { title: "Discard your work on these pictures?", detail: "Closing this now loses what you typed or drew here and on another picture.", yes: "Discard" };
+      return here ?? { title: "Discard your work on another picture?", detail: "Closing this now loses what you typed or drew there.", yes: "Discard" };
     },
     // Escape ends annotating, or closes Share's options, before it closes the viewer.
     inner: () => {

@@ -130,6 +130,19 @@ it("asks before closing over a picture annotated and then stepped away from, and
   expect([dialog(), question()]).toEqual([null, null]);
 });
 
+it("says so when closing loses work on the picture on screen and on one stepped away from", () => {
+  const msg = message(shot(1), shot(2));
+  openViewer({ name: "1.png", picture: png(1) }, msg.querySelector<HTMLElement>(".message-image"), { copy: vi.fn(), download: vi.fn(), chat: vi.fn() });
+  dialog()!.querySelector<HTMLElement>('[aria-label="Annotate"]')!.click();
+  finish(png(7));
+  press("ArrowRight");
+  const caption = dialog()!.querySelector("textarea")!;
+  caption.value = "Look at this";
+  caption.dispatchEvent(new Event("input", { bubbles: true }));
+  press("Escape");
+  expect(question()?.querySelector("h2")?.textContent).toBe("Discard your work on these pictures?");
+});
+
 it("doesn't open a picture that arrives while it asks about an annotated one", async () => {
   const msg = message(shot(1), messageImage(ref(9), "far.png", "p"));
   openViewer({ name: "1.png", picture: png(1) }, msg.querySelector<HTMLElement>(".message-image"), { copy: vi.fn(), download: vi.fn(), chat: vi.fn() });
