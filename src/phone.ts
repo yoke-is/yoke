@@ -102,7 +102,8 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   };
   const pair = async () => {
     if (pairingNow || unpairing) return;
-    // Moving servers forgets the pairing before the new one is made, so it starts only when that can be.
+    // Moving servers forgets the pairing before the new one is made, so it doesn't start without a
+    // sign-in that can make one. Offline, or with a sign-in that expired since, the new code can still fail.
     const refused = testServer ? cantPair() : "";
     if (refused) {
       status = `${refused} Your phones are still paired.`;
