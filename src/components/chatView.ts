@@ -660,11 +660,18 @@ const openAsks = (p: Project) => waitingAsks(chat.threads.get(p.id) ?? [], viewe
 const waitingOn = (p: Project, answers = inboxAnswers(p), asks = openAsks(p)): ReadonlySet<string> => new Set([...answers, ...asks.map((e) => e.id),
   ...(isGuestIn(p.id) ? joinedIn(p.id)?.outbox ?? [] : []).filter(notSent).map((m) => decodeReply(m.context)?.id ?? "")]);
 
-/** The threads the list shows, as picked above it. Unread keeps a read one while it waits on the viewer. */
-function pickedThreads(p: Project, due: ReadonlySet<string>): MyThread[] {
+/** The threads the list shows, as picked above it. */
+function pickedThreads(p: Project): MyThread[] {
   const { all, mentions } = threadsPick();
-  const threads = all ? myThreads(p) : myThreads(p).filter((t) => listedUnread(p, t) || threadWaits(t, due));
+  const threads = all ? myThreads(p) : myThreads(p).filter((t) => listedUnread(p, t));
   return mentions ? mentionsFirst(threads) : threads;
+}
+
+function repick(change: Partial<ThreadsPick>) {
+  pickThreads(change);
+  // The new list starts from its first page.
+  list?.drawn.clear();
+  render();
 }
 
 /** Two of the list's choices side by side, the one in use pressed. */
@@ -672,12 +679,7 @@ function threadsChoice(label: string, sides: [string, Partial<ThreadsPick>][]): 
   const now = threadsPick();
   return h("div", { class: "modes", role: "group", "aria-label": label }, ...sides.map(([words, change]) => {
     const on = (Object.keys(change) as (keyof ThreadsPick)[]).every((k) => now[k] === change[k]);
-    const b = focusKeyed(button(words, () => {
-      pickThreads(change);
-      // The new list starts from its first page.
-      list?.drawn.clear();
-      render();
-    }, ""), `threads-pick:${words}`);
+    const b = focusKeyed(button(words, () => repick(change), ""), `threads-pick:${words}`);
     b.setAttribute("aria-pressed", String(on));
     return b;
   }));
@@ -695,7 +697,8 @@ export function threadsView(p: Project): HTMLElement {
   const answerIds = inboxAnswers(p);
   const asks = openAsks(p);
   const due = waitingOn(p, answerIds, asks);
-  const all = pickedThreads(p, due);
+  const all = pickedThreads(p);
+  const owed = threadsPick().all ? 0 : myThreads(p).filter((t) => !listedUnread(p, t) && threadWaits(t, due)).length;
   const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, due) || listedUnread(p, t));
   for (const t of shown) now.drawn.add(t.root.id);
   // Replies waiting to be read aloud are the channel's, which is off screen.
@@ -705,11 +708,16 @@ export function threadsView(p: Project): HTMLElement {
     h("div", { class: "threads-picks" },
       threadsChoice("Which threads", [["Unread", { all: false }], ["All", { all: true }]]),
       threadsChoice("Order", [["Most recent", { mentions: false }], ["Mentions first", { mentions: true }]])),
+    ...(owed ? [button(owed === 1 ? "1 thread you've read needs you" : `${owed} threads you've read need you`, () => {
+      repick({ all: true });
+      // The line is gone from All, and the keyboard's place with it.
+      if (document.activeElement === document.body) document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]')?.focus({ preventScroll: true });
+    }, "link threads-owed")] : []),
     ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
     ...shown.map((t) => threadRow(p, t, due)),
     ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
       // Read at the press: a redraw keeps a button that looks the same, with this handler.
-      for (const t of pickedThreads(p, waitingOn(p)).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
+      for (const t of pickedThreads(p).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
       render();
     }, "link threads-more")] : []),
   ]));
