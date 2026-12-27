@@ -72,8 +72,9 @@ pub struct KeyChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     announcement: Option<Announcement>,
     announced: bool,
-    /// The live role links when the change began, by id and role: each is made again under the
-    /// new key, then retired.
+    /// The live role links at the switch, by id and role: each is made again under the new key,
+    /// then retired. Empty until then, since a change can stop before it and a link be made
+    /// meanwhile.
     #[serde(default)]
     links: Vec<(String, RoomRole)>,
     /// What stopped the last try, for the project to show.
@@ -299,9 +300,9 @@ impl HostRoom {
         Ok(())
     }
 
-    /// Record a new key change: the next epoch's key, its rows and the links to make again, with
-    /// the chain of every member removed or taken out ended, in one write through the room's number
-    /// (K2a). A key change takes trust away, so a Keychain that can't be written doesn't hold it up.
+    /// Record a new key change: the next epoch's key and its rows, with the chain of every member
+    /// removed or taken out ended, in one write through the room's number (K2a). A key change
+    /// takes trust away, so a Keychain that can't be written doesn't hold it up.
     fn start_key_change(&mut self, why: Why, now: u64) -> Result<(), String> {
         let Some(keys) = self.host_keys.clone() else {
             return Ok(());
@@ -334,12 +335,7 @@ impl HostRoom {
             rows_stored: false,
             announcement: None,
             announced: false,
-            links: self
-                .room
-                .links
-                .iter()
-                .map(|l| (l.id.clone(), l.role))
-                .collect(),
+            links: Vec::new(),
             failed: None,
         };
         let mut room = self.room.clone();
@@ -438,6 +434,8 @@ impl HostRoom {
             // The switch: from here the new key seals, and a member's frame under the old one is
             // dropped and answered with this announcement.
             c.announced = true;
+            let links = self.room.links.iter();
+            c.links = links.map(|l| (l.id.clone(), l.role)).collect();
             self.room.keys.push(EpochKey {
                 epoch: c.epoch,
                 key: c.key.clone(),
