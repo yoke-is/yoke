@@ -167,6 +167,8 @@
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
 //   phonestaging        Settings → Your phone: the phones are paired through the test server
 //   photos              every other room member has a photo
+//   pictures            two agents of the first project have a latest picture; app saves another before
+//                       each later read. With mode=guest, only access=owner is sent them
 //   posted              the local Concierge posts unasked, as from its outbox
 //   removed             the host removed the guest (mode=guest) from the room; it is still on screen
 //   presence=away|auto|failed|setup|demo  Here/Away: Away (auto: by the timer, with one copy
@@ -184,6 +186,8 @@
 //   realthread          the local thread is read from dev/thread.local.jsonl
 //   bigthread=N         the local thread is N made-up events (asks, progress notes and long
 //                       answers, about 3.5 KB each on average), held in memory
+//   oldmention          with bigthread: a message from 5 days back that @-mentions the viewer, not
+//                       opened yet, with well over a thousand messages after it
 //   relay=up            the relay answers, so Share and Invite people show
 //   release=VERSION     What's new shows the bundled release notes for VERSION
 //   revoked[=deleted]   the relay said the host removed the guest (mode=guest or joined), or the
@@ -362,6 +366,8 @@ if (params.has("members")) {
 }
 // `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
 const peopleDemo = params.has("people");
+/** Notes to oneself (self_dm_*). */
+const mockSelf: { notes: { id: string; text: string; when: number }[]; deleted: { id: string; text: string; when: number }[] | null } = { notes: [], deleted: null };
 /** Direct messages: project → the other member → the messages, oldest first; and what was read. */
 type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number };
 const mockDms = new Map<string, Map<string, MockDm[]>>();
@@ -380,7 +386,7 @@ if (params.has("dms") && params.get("mode") === "guest") {
   ]]]));
 }
 if (params.has("livemove")) rooms.set("01SEEDLOCAL", { ...(rooms.get("01SEEDLOCAL") as object ?? { online: true, held: [], members: [] }), movable: true });
-if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
+if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner", ...photoOf(0) }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?", held_at: Date.now() - 2 * 3_600_000 });
@@ -434,6 +440,17 @@ const silent = params.has("silent");
 let shots = 0;
 // The starter-CI pull request the mock "opened", so Open pull request shows it.
 let mockCiOpen = false;
+/** The recent log as `log_copy::text` cleans it. */
+const cleanLog = () => [
+  `Yoke ${version}`, "macos 15.1 aarch64", "",
+  "Yoke's recent log (5 lines). It keeps only what Yoke knows to be safe: the fixed words of its own log lines, times, counts, durations, its own ids and the kinds of errors. Everything else reads [hidden]: chat, names, projects, file contents, paths, links, keys and tokens, email addresses, phone numbers, street and IP addresses, the rest of an error, and any line Yoke doesn't recognize.",
+  "",
+  "2026-12-21 10:02:11 -0800 yoke: kitchen [hidden] on [hidden] is not open; starting it again",
+  "2026-12-21 10:02:14 -0800 stop: couldn't reach [hidden] to reopen kitchen [hidden], trying again in 30s: [hidden] (connection refused)",
+  "2026-12-21 10:03:40 -0800 yoke: joined room: no word from the relay; reconnecting",
+  "2026-12-21 10:04:12 -0800 yoke ui: slow redraw: 412 ms, 2210 events in the thread on screen",
+  "2026-12-21 10:05:02 -0800 [hidden]",
+].join("\n");
 // Log links made from Copy logs in this page, newest first (log_link.rs keeps them in log-links.json).
 let mockLogLinks: { url: string; expires_at: string }[] = [];
 let mockKwInstalled = false;
@@ -1150,15 +1167,16 @@ if (params.has("realthread")) {
 // `?bigthread=N`: a thread as long as a busy project's after months, but all questions and answers,
 // the heaviest kind for the chat (a real one is mostly agents' tickets and reports): each turn is
 // an ask, two progress notes and a final answer of several paragraphs, all answered, and an hour
-// apart from the next turn back from now.
+// (with `oldmention`, 5 minutes) apart from the next turn back from now.
 if (params.has("bigthread")) {
   const n = Math.max(4, Number(params.get("bigthread")) || 30_000);
   const turns = Math.floor(n / 4);
   const paragraph = (i: number, k: number) => `Paragraph ${k} of answer ${i}. ${"The change is in, the tests pass, and the next step is written down on the task. ".repeat(8)}`;
   const events: ChatEvent[] = [];
   for (let i = 0; i < turns; i++) {
-    const at = Date.now() - (turns - i) * 3_600_000;
+    const at = Date.now() - (turns - i) * (params.has("oldmention") ? 300_000 : 3_600_000);
     const id = `big${i}`;
+    if (params.has("oldmention") && turns - i === Math.min(turns, 1_440)) events.push({ type: "sent", id: "oldmention", at: at - 1_000, to: seed[0].id, label: "Concierge", text: "@Ana @Me could you look at the harbour lights?", author: { id: "user_omar", name: "Omar Diaz", role: "guest" } });
     events.push(
       { type: "sent", id, at, to: seed[0].id, label: "Concierge", text: `Question ${i}: ${"what changed, and what is left? ".repeat(3)}` },
       { type: "reply", id, at: at + 1_000, file: `${id}.p1.md`, seq: 1, is_final: false, text: `Looking into question ${i}.` },
@@ -1822,7 +1840,11 @@ mockIPC(async (cmd, args) => {
   // The sample's idle agents stay on screen however long the page is open.
   if (cmd === "agent_retire_finished") return { state: "waiting" };
   if (cmd === "agent_brief" && remoteSample(a.id)) return remoteBrief;
-  if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models" && cmd !== "agent_thread_post") || cmd === "set_agent_alias") return agentMock(cmd, a);
+  if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models" && cmd !== "agent_thread_post") || cmd === "set_agent_alias" || cmd === "progress_pictures" || cmd === "room_pictures") {
+    // As the host's app, which answers an Owner it let in and nobody else.
+    if (cmd === "room_pictures" && !(guestIn(a.id) && params.get("access") === "owner")) throw { kind: "invalid", message: "Only an Admin the owner let in can see the agents' pictures." };
+    return agentMock(cmd, a);
+  }
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
@@ -2394,7 +2416,7 @@ mockIPC(async (cmd, args) => {
       if (!c) throw { kind: "invalid", message: "That channel is already gone." };
       if (Object.values(saved.placed).includes(id)) throw { kind: "invalid", message: `Messages were sent in ${c.name}, so it stays.` };
       saved.channels = saved.channels.filter((x) => x !== c);
-      return channelsView(a.id);
+      return { ...channelsView(a.id), removed: c };
     }
     // As chat.rs's interrupt_cook: Escape only on a busy agent with no question up.
     case "chat_interrupt": {
@@ -2801,31 +2823,12 @@ mockIPC(async (cmd, args) => {
     case "help_tickets":
       return JSON.parse(localStorage.getItem("yoke-mock-help-tickets") ?? "{}");
     case "report_preview":
-      // The shape src-tauri/src/report.rs builds; the log lines are already redacted there.
-      return {
-        version,
-        os: "macos 15.1 aarch64",
-        diagnostics: [
-          `Yoke ${version}`, "macos 15.1 aarch64", "", "Recent log (4 lines, secrets removed):",
-          "yoke: kitchen status for ~/Plow/agents/yoke: ok",
-          "yoke: relay connect failed: Authorization: «redacted»",
-          "yoke: bot send via https://pat:«redacted»@relay.example/c/1",
-          "yoke: closing the removed project's room: connection reset",
-        ].join("\n"),
-      };
+      // The shape src-tauri/src/report.rs builds.
+      return { version, os: "macos 15.1 aarch64", diagnostics: cleanLog() };
     case "log_copy_text":
       // What src-tauri/src/log_copy.rs builds: only what is known to be safe.
       await new Promise((r) => setTimeout(r, 300));
-      return [
-        `Yoke ${version}`, "macos 15.1 aarch64", "",
-        "Yoke's recent log (5 lines). It keeps only what Yoke knows to be safe: the fixed words of its own log lines, times, counts, durations, its own ids and the kinds of errors. Everything else reads [hidden]: chat, names, projects, file contents, paths, links, keys and tokens, email addresses, phone numbers, street and IP addresses, the rest of an error, and any line Yoke doesn't recognize.",
-        "",
-        "2026-12-21 10:02:11 -0800 yoke: kitchen [hidden] on [hidden] is not open; starting it again",
-        "2026-12-21 10:02:14 -0800 stop: couldn't reach [hidden] to reopen kitchen [hidden], trying again in 30s: [hidden] (connection refused)",
-        "2026-12-21 10:03:40 -0800 yoke: joined room: no word from the relay; reconnecting",
-        "2026-12-21 10:04:12 -0800 yoke ui: slow redraw: 412 ms, 2210 events in the thread on screen",
-        "2026-12-21 10:05:02 -0800 [hidden]",
-      ].join("\n");
+      return cleanLog();
     case "log_links":
       return mockLogLinks;
     case "log_link_make": {
@@ -2862,7 +2865,7 @@ mockIPC(async (cmd, args) => {
     }
     case "support_ticket_read":
       if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
-      if (params.get("support") === "replaced") throw { kind: "support", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
+      if (params.get("support") === "replaced") throw { kind: "support-link", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       if (mockTicket.messages.at(-1)?.role === "user") {
         mockTicket.messages.push({ role: "admin", body: "Thanks, we're looking into it. Which version of Yoke are you on?", created_at: new Date().toISOString() });
         mockTicket.status = "awaiting_user";
@@ -2870,7 +2873,7 @@ mockIPC(async (cmd, args) => {
       return mockTicket;
     case "support_ticket_send":
       if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
-      if (params.get("support") === "replaced") throw { kind: "support", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
+      if (params.get("support") === "replaced") throw { kind: "support-link", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       mockTicket.messages.push({ role: "user", body: String(a.message).trim(), created_at: new Date().toISOString() });
       mockTicket.status = "awaiting_support";
       return mockTicket;
@@ -2962,6 +2965,28 @@ mockIPC(async (cmd, args) => {
     case "support_dm_block":
       supportAsked(a);
       return { ok: true, blocked: Boolean(a?.on) };
+    case "self_dm_list":
+      supportAsked(a);
+      return mockSelf.notes;
+    case "self_dm_add": {
+      supportAsked(a);
+      const text = String(a?.text ?? "").trim();
+      if (!text) throw { kind: "account", message: "Type a message first" };
+      mockSelf.notes = [...mockSelf.notes, { id: `dm-self-${mockSelf.notes.length}`, text, when: Date.now() }];
+      return null;
+    }
+    case "self_dm_delete":
+      supportAsked(a);
+      mockSelf.deleted = mockSelf.notes;
+      mockSelf.notes = [];
+      return null;
+    case "self_dm_undelete": {
+      supportAsked(a);
+      const back = mockSelf.deleted;
+      mockSelf.deleted = null;
+      if (back) mockSelf.notes = [...back, ...mockSelf.notes];
+      return back !== null;
+    }
     case "dm_conversations":
     case "dm_conversation":
     case "dm_read":
@@ -3191,6 +3216,8 @@ mockIPC(async (cmd, args) => {
       record(a.id, { type: "bot", id, at: Date.now(), alias: a.agent, role: "me", from: "me", text: a.text, ...author });
       placeInChannel(a.id, id, a.channel);
       record(a.id, { type: "bot", id, at: Date.now() + 1, alias: a.agent, role: "note", from: "", text: `Waiting for Sam Ortiz to approve this for ${a.agent}.` });
+      // A joined project's window reads its thread again when the room changes, not on thread-changed.
+      if (guestIn(a.id)) void emit("guest-changed", a.id);
       return null;
     }
     case "guest_dismiss": {

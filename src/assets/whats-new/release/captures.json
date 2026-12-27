@@ -1,5 +1,79 @@
 {
-  "version": "0.1.41",
-  "source": "78a6f40e69936c99a2c52af8c7dbd71aa8057ef4",
-  "images": []
+  "version": "0.1.45",
+  "source": "c91d4f3f2aef99c96a2e8e6f2aafc2c11e3cca7e",
+  "images": [
+    {
+      "id": "latest-pictures",
+      "file": "latest-pictures.png",
+      "alt": "Latest pictures beside the chat: the newest picture each agent saved of what it’s building, with its task and a Write to link",
+      "steps": [
+        {
+          "text": "Each agent’s newest picture of its work, and how old it is. Click one to see it large.",
+          "x": 82.5,
+          "y": 28.9
+        },
+        {
+          "text": "The agent’s own words about it, with the task it’s for.",
+          "x": 77.1,
+          "y": 45.9
+        },
+        {
+          "text": "Going the wrong way? Write to the agent from here.",
+          "x": 81.4,
+          "y": 50.1
+        }
+      ]
+    },
+    {
+      "id": "agents-not-running",
+      "file": "agents-not-running.png",
+      "alt": "The Agents panel when a project’s agents aren’t running, with File a ticket and Troubleshoot in Claude Code",
+      "steps": [
+        {
+          "text": "Sends a report to Yoke’s support.",
+          "x": 24.6,
+          "y": 19.4
+        },
+        {
+          "text": "Gives you one text to paste into Claude Code in Terminal.",
+          "x": 36.9,
+          "y": 19.4
+        }
+      ]
+    },
+    {
+      "id": "person-card",
+      "file": "person-card.png",
+      "alt": "A person’s card over the chat: a larger picture, their name and a Message button",
+      "steps": [
+        {
+          "text": "Rest your pointer on a name or picture to see who it is.",
+          "x": 44.1,
+          "y": 35.9
+        },
+        {
+          "text": "Write to them from here.",
+          "x": 46.1,
+          "y": 41.1
+        }
+      ]
+    },
+    {
+      "id": "send-dm-to",
+      "file": "send-dm-to.png",
+      "alt": "A direct message from Help, with To choosing who it goes to",
+      "steps": [
+        {
+          "text": "Choose someone on the Yoke team, someone in your projects, or yourself.",
+          "x": 83.5,
+          "y": 19.7
+        },
+        {
+          "text": "Write your message here.",
+          "x": 82.5,
+          "y": 86.9
+        }
+      ]
+    }
+  ]
 }
