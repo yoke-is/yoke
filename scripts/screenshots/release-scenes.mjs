@@ -2124,7 +2124,7 @@ export const SCENES = {
     steps: [
       { text: 'Show only the threads with something new, or all of them.', at: '.threads-picks [aria-label="Which threads"] button' },
       { text: 'Put the ones that mention you on top.', at: '.threads-picks [aria-label="Order"] button:last-child' },
-      { text: 'Someone is waiting for you here. It stays listed until you answer.', at: '.threads-list .threads-needs-you' },
+      { text: 'Someone is waiting for you here. Once read, it moves to All, and a red line here says it still needs you.', at: '.threads-list .threads-needs-you' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
