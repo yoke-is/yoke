@@ -459,10 +459,10 @@ impl Threads {
                             .into()
                     }
                 };
-                let why = format!("Agent request was not sent: {explanation}");
-                self.agent_note(&source.id, &post.file, &why)?;
                 // An earlier read may have sent some of its copies.
                 self.mark_untold(source, post);
+                let why = format!("Agent request was not sent: {explanation}");
+                self.agent_note(&source.id, &post.file, &why)?;
                 // Even a request that doesn't parse may say who sent it.
                 let sent: Option<serde_json::Value> =
                     serde_json::from_str(post.text[MARKER.len()..].trim()).ok();
@@ -557,7 +557,6 @@ impl Threads {
         if open_thread_copies(&events) + routes.len() > MAX_OPEN_THREAD_COPIES {
             let why = format!("Agent thread post was not sent: this project already has {MAX_OPEN_THREAD_COPIES} unanswered thread posts, counting one for each participant. Wait for answers before posting again.");
             self.agent_note(&source.id, &post.file, &why)?;
-            self.mark_untold(source, post);
             tell_session(
                 bridge,
                 source,

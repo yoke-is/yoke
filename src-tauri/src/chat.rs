@@ -1019,14 +1019,14 @@ pub struct Threads {
     /// Messages whose cancel failed after it may have deleted their copy in the waiting folder
     /// ([`crate::waiting`]): the next poll looks at them without waiting its turn.
     uncancelled: Mutex<HashSet<String>>,
+    /// The agent requests whose sender hasn't been told that an agent didn't get one, by outbox
+    /// file and words, and whether telling it is all that is left to do.
+    untold: Mutex<HashMap<String, bool>>,
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
     /// Held outbox posts whose sender has its note beside the file (project/file/run of posts).
     outbox_notes: Mutex<HashSet<String>>,
-    /// The agent requests whose sender hasn't been told that an agent didn't get one, by outbox
-    /// file and words, and whether telling it is all that is left to do.
-    untold: Mutex<HashMap<String, bool>>,
     /// Names of attached sketches the Library takes only once they are sent, by their pictures.
     sketch_names: Mutex<HashMap<PathBuf, String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
@@ -1075,9 +1075,9 @@ impl Threads {
             open: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
             uncancelled: Mutex::new(HashSet::new()),
+            untold: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
             outbox_notes: Mutex::new(HashSet::new()),
-            untold: Mutex::new(HashMap::new()),
             sketch_names: Mutex::new(HashMap::new()),
             remote_activity: Mutex::new(HashMap::new()),
             local_activity: Mutex::new(HashMap::new()),
