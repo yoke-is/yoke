@@ -5,7 +5,7 @@ const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { selecte
 vi.mock("../app", () => app);
 vi.mock("../stopSignal", () => ({ connectionsRunning: () => true, onResume: () => {} }));
 const signin = vi.hoisted(() => ({ then: null as null | (() => void), who: "user_a" as string | null }));
-vi.mock("../signin", () => ({ signedIn: (_what: string, then: () => void) => void (signin.then = then), signedInPerson: () => (signin.who ? { user_id: signin.who } : null) }));
+vi.mock("../signin", () => ({ signedIn: (_what: string, then: () => void) => void (signin.then = then), signedInPerson: () => (signin.who ? { user_id: signin.who } : null), signInAgain: () => false }));
 vi.mock("./chatTaskPanel", () => ({ chatTaskRequest: () => null }));
 
 it("says the draft is kept while its Send waits on a sign-in, then that the ticket it made is open", async () => {

@@ -6,7 +6,7 @@ import { call, render } from "./app";
 import { provideHelpOffer } from "./help";
 import type { Project, UiError } from "./logic";
 import { browserGuest } from "./platform";
-import { signedIn, signedInPerson } from "./signin";
+import { signedIn, signedInPerson, signInAgain } from "./signin";
 import { connectionsRunning, onResume } from "./stopSignal";
 
 export interface TicketMessage {
@@ -143,11 +143,32 @@ export async function readTickets() {
     l.tickets = got.tickets;
     l.more = got.more;
   } catch (e) {
+    l.loading = false;
+    // The saved sign-in ended while Yoke ran: ask for it again, unless this list is no longer shown.
+    if (list === l && sameAccount() === who && signInAgain(e, "See your tickets", signedBackIn(who))) return;
     l.error = words(e, "Yoke couldn't read your tickets. Try again.");
   }
   l.loading = false;
   // Another account's sign-in or a new opening made a list of its own meanwhile.
   if (list === l) render();
+}
+
+/** What to do once someone signs in after `who`'s sign-in ended: the ticket picked from the list and
+ *  the half-written answers, which went with it, come back if it is `who` again. */
+function signedBackIn(who: string): () => void {
+  const was = open;
+  const drafts = [...left];
+  return () => {
+    if (sameAccount() === who) {
+      for (const [n, o] of drafts) left.set(n, o);
+      if (!open && was) {
+        open = was;
+        list = { tickets: null, more: false, error: null, loading: false };
+        startPolling();
+      }
+    }
+    void readTickets();
+  };
 }
 
 /** Opens `t`, picked in the list, in place of the ticket under it. */
@@ -280,8 +301,9 @@ export function sendTicket(text: string): Promise<boolean> {
       if (o.ticket) {
         const was = o.ticket;
         // Null when the answer went but the ticket couldn't be read back: the next read has the rest.
-        o.ticket = await call<Ticket | null>("support_ticket_send", { number: was.number, ...linkOf(o), message: text })
-          ?? { ...was, status: "awaiting_support", messages: [...was.messages, { role: "user", body: text.trim(), created_at: new Date().toISOString() }] };
+        const now = await call<Ticket | null>("support_ticket_send", { number: was.number, ...linkOf(o), message: text });
+        if (now) o.unread = false;
+        o.ticket = now ?? { ...was, status: "awaiting_support", messages: [...was.messages, { role: "user", body: text.trim(), created_at: new Date().toISOString() }] };
       } else {
         o.ticket = await call<Ticket>("support_ticket_create", { message: text });
         if (open === o) startPolling();

@@ -5,7 +5,15 @@ vi.mock("./app", () => app);
 const stop = vi.hoisted(() => ({ running: true, resume: () => {} }));
 vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running, onResume: (f: () => void) => void (stop.resume = f) }));
 const who = vi.hoisted(() => ({ id: "user_a" as string | null }));
-const signin = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), signedInPerson: () => (who.id ? { user_id: who.id } : null) }));
+const signin = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), signedInPerson: () => (who.id ? { user_id: who.id } : null),
+  // As the real one: the person is forgotten, and `then` waits for the next sign-in.
+  signInAgain: vi.fn((e: unknown, _what: string, then: () => void) => {
+    if ((e as { kind?: string }).kind !== "auth") return false;
+    who.id = null;
+    app.render();
+    signin.back = then;
+    return true;
+  }), back: () => {} }));
 vi.mock("./signin", () => signin);
 
 const P = { id: "p1", name: "Site" } as never;
@@ -379,6 +387,43 @@ describe("all of a person's tickets", () => {
     t.openTicketList();
     t.showTicket(row(9));
     expect(t.openTicket()).toMatchObject({ draft: "Thanks", error: "Too many messages. Wait a minute, then try again." });
+    t.resetTicket();
+  });
+
+  it.each([["user_a", 9, "Half an ans"], ["user_b", undefined, undefined]])("when the saved sign-in ended, asks for it again, and %s signing in gets %s back", async (next, number, draft) => {
+    const { t } = await opened();
+    app.render.mockImplementation(() => void t.openTicket());
+    app.call.mockResolvedValue(read(9, "hi"));
+    t.showTicket(row(9));
+    await settle();
+    t.openTicket()!.draft = "Half an ans";
+    app.call.mockRejectedValueOnce({ kind: "auth", message: "Sign in to Yoke to see your tickets." });
+    t.openTicketList();
+    await settle();
+    expect(signin.signInAgain).toHaveBeenLastCalledWith(expect.anything(), "See your tickets", expect.any(Function));
+    expect(t.openTicket()).toBeNull();
+    who.id = next;
+    app.call.mockResolvedValue({ tickets: [row(9)], more: false });
+    signin.back();
+    await settle();
+    expect(t.openTicket()?.ticket?.number).toBe(number);
+    expect(t.openTicket()?.draft).toBe(draft);
+    expect(t.ticketList()?.tickets?.map((x) => x.number)).toEqual(number && [number]);
+    app.render.mockReset();
+    t.resetTicket();
+  });
+
+  it("an answer that brought the whole chat back ends the loading a slow first read left", async () => {
+    const { t } = await opened();
+    app.call.mockReturnValueOnce(deferred<unknown>().promise);
+    t.showTicket(row(9));
+    expect(t.openTicket()?.unread).toBe(true);
+    app.call.mockResolvedValueOnce(null);
+    await t.sendTicket("Thanks");
+    expect(t.openTicket()?.unread).toBe(true);
+    app.call.mockResolvedValueOnce(read(9, "hi"));
+    await t.sendTicket("Thanks");
+    expect(t.openTicket()?.unread).toBe(false);
     t.resetTicket();
   });
 

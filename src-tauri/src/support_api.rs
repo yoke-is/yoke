@@ -112,10 +112,11 @@ pub fn request(base: &str, method: &str, path: &str, token: Option<&str>) -> ure
 }
 
 /// The kind of a window error that says `message`: a ticket's dead link has its own, so the panel
-/// stops offering that link.
+/// stops offering that link, and so does a list no one is signed in for, so it offers Sign in.
 pub fn error_kind(message: &str) -> &'static str {
     match message {
         LINK_DEAD => "support-link",
+        SIGN_IN_LIST => "auth",
         _ => "support",
     }
 }
@@ -775,6 +776,7 @@ mod tests {
         let nowhere = "http://127.0.0.1:9";
         let e = mine(nowhere, None).unwrap_err();
         assert_eq!(e, "Sign in to Yoke to see your tickets.");
+        assert_eq!(error_kind(&e), "auth");
         let dir = tempfile::tempdir().unwrap();
         for link in [
             "https://evil.test/support/t/#ab",
