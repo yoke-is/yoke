@@ -255,11 +255,10 @@ export function macClaim(
 /** Why another Mac's agent's row lacks its task, or its task's priority and size; null when it lacks
  *  nothing. `listRead`: the task's list, or the open project's when no task is known, was read
  *  last time it was asked for; `ticketRead`: so was the agent's ticket, if it has one. `unsure`: from
- *  `macClaim`. */
+ *  `ownTask` or `macClaim`; either takes a list that was read. */
 export function taskGap(f: { busy: boolean; task: boolean; listRead: boolean; ticketRead: boolean; unsure?: boolean }): string | null {
   if (f.task) return f.listRead ? null : "Priority and size not read";
   if (!f.busy) return null;
-  // Being unsure takes a list that was read: the agent's own project's when it isn't the open one's.
   if ((!f.listRead && !f.unsure) || !f.ticketRead) return "Task not read";
   return f.unsure ? "Can't tell which task" : "No task found in this project";
 }
