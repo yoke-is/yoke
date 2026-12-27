@@ -192,7 +192,9 @@ export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
 }
 
 async function snapshot(room: CanvasRoom, call: Call, ask: { id: string; member: string; ask: string }, a: CanvasAsk) {
-  const scene = (await room.open(`${a.bead}/${a.canvas}`)).text();
+  const doc = `${a.bead}/${a.canvas}`;
+  const scene = (await room.open(doc)).text();
+  if (room.incomplete.has(doc)) throw new Error("some of what was drawn on the canvas hasn't arrived. Send it again in a moment");
   if (!hasDrawing(scene)) throw new Error("there's nothing on the canvas to send");
   const brief = canvasBrief(scene, a.bead, a.canvas);
   if (!brief) throw new Error("the canvas couldn't be put into words for agents");

@@ -395,9 +395,14 @@ export class CanvasRoom {
             this.dropped(p, e);
           }
         }
+        // Guests who have it open send back what was dropped.
+        if (this.incomplete.has(doc)) this.sync(doc, canvas);
         return canvas;
       });
-      entry.ready.catch(() => this.docs.delete(doc));
+      entry.ready.catch((e) => {
+        this.docs.delete(doc);
+        if (!mayOpenSoon(e)) this.held.delete(doc);
+      });
     } else this.sync(doc, canvas);
     canvas.doc.on("update", (u: Uint8Array, origin: unknown) => this.changed(doc, entry, u, origin));
     return entry.ready;
@@ -419,6 +424,8 @@ export class CanvasRoom {
     this.checking = true;
     const idle = (e: Entry) => !e.shown && !e.writing && !e.saver?.unsaved && this.checker !== undefined;
     try {
+      // What guests drew while it couldn't be opened goes to its file, and to the others, once it can.
+      for (const doc of [...this.held.keys()]) await this.open(doc).catch(() => {});
       for (const [doc, e] of [...this.docs]) {
         if (!idle(e) || !(await e.ready.then(() => true, () => false))) continue;
         // A save that starts and ends while this reads would make what it read stale.
@@ -463,12 +470,19 @@ export class CanvasRoom {
   }
 
   /** Host: the messages for canvases that may open soon, taken in once each does, so what guests
-   *  drew meanwhile isn't lost. At most SHARED_MAX of them: past it they are dropped. */
+   *  drew meanwhile isn't lost. At most SHARED_MAX of them: past it a canvas's are dropped. */
   private held = new Map<string, [Message, Part | Incoming][]>();
+  /** Host: canvases whose held messages were dropped, until a guest sends what the host lacks. */
+  readonly incomplete = new Set<string>();
 
   private hold(m: Message, p: Part | Incoming) {
     const size = [...this.held.values()].flat().reduce((n, [x]) => n + x.data.length, m.data.length);
+    if (this.incomplete.has(m.doc)) return;
     if (size <= SHARED_MAX) this.held.set(m.doc, [...(this.held.get(m.doc) ?? []), [m, p]]);
+    else {
+      this.held.delete(m.doc);
+      this.incomplete.add(m.doc);
+    }
   }
 
   private takeIn(canvas: SharedCanvas, m: Message, p: Part | Incoming) {
@@ -478,6 +492,7 @@ export class CanvasRoom {
       if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
     } else if (this.role === "host" && "from" in p && p.role !== "owner") canvas.applyKeeping(m.data, REMOTE);
     else Y.applyUpdate(canvas.doc, m.data, REMOTE);
+    if (m.op === "sync2") this.incomplete.delete(m.doc);
   }
 
   private dropped(p: Part | Incoming, e: unknown) {
