@@ -768,6 +768,9 @@ h4.md-heading { font-size: 17px; }
 .md-quote { margin: 0 0 6px; padding: 1px 0 1px 10px; border-left: 3px solid var(--amber); color: var(--ink-2); }
 .md-quote > :last-child { margin-bottom: 0; }
 .msg a, .help-ticket a, .doc-body a { cursor: pointer; color: inherit; text-decoration: underline; text-decoration-color: var(--amber); text-underline-offset: 2px; }
+/* The parts of a long address that aren't drawn. They keep their place in the link's words. */
+.link-unseen { font-size: 0; }
+a:has(> .link-unseen)::after { content: "…"; }
 .msg.me { display: flex; justify-content: flex-end; }
 .bubble { font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble > :last-child { margin-bottom: 0; }
