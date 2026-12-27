@@ -203,7 +203,7 @@ async function deployProduct(p: Project, state: Preview, draft: Draft) {
   draft.error = undefined;
   render();
   try {
-    const entry = await call<DeployEntry>("site_deploy", { id: p.id, product: { name: draft.name, folder: draft.folder } }).finally(() => noteChanged(p.id));
+    const entry = await deployWithKeys(p.id, { name: draft.name, folder: draft.folder }).finally(() => noteChanged(p.id));
     if (!entry.ok) {
       draft.error = entry.reason ?? "That didn't go through. Try again.";
       if (draft.worker) draft.keys = entry.project;

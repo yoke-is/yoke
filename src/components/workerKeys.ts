@@ -36,12 +36,12 @@ async function change(s: State, busy: string, ask: () => Promise<string[]>) {
   finally { s.busy = undefined; render(); }
 }
 
-/** Deploy preview `id` again. Once that goes through, its Worker has every key change made before
+/** Deploy preview `id`, or `product` as a new one of project `id`. Once that goes through, its Worker has every key change made before
  *  Deploy was pressed; one made since may have missed it, so its line stays. */
-export async function deployWithKeys(id: string): Promise<DeployEntry> {
+export async function deployWithKeys(id: string, product?: { name: string; folder: string }): Promise<DeployEntry> {
   const before = edits;
-  const entry = await call<DeployEntry>("site_deploy", { id });
-  const s = states.get(id);
+  const entry = await call<DeployEntry>("site_deploy", product ? { id, product } : { id });
+  const s = states.get(product ? entry.project : id);
   if (entry.ok && s?.changed && s.changed <= before) s.changed = undefined;
   return entry;
 }

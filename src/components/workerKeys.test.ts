@@ -65,6 +65,12 @@ it("says to deploy again until a deploy that had the change goes through", async
   expect(waiting()).toBe(true);
   await deploy({ ok: true });
   expect(waiting()).toBe(false);
+  // A new product's key is saved after its first deploy is refused; the next one has it.
+  await remove();
+  app.call.mockResolvedValue({ ok: true, project: id });
+  await deployWithKeys("project", { name: "Sales", folder: "/code/shop/api" }); draw();
+  expect(app.call).toHaveBeenLastCalledWith("site_deploy", { id: "project", product: { name: "Sales", folder: "/code/shop/api" } });
+  expect(waiting()).toBe(false);
 });
 
 it("saves a pasted key of several lines as it is, until something else is typed over it", async () => {

@@ -55,7 +55,9 @@ try {
     await page.screenshot({ path: `${out}/product-${width}.png`, fullPage: true });
     await form.getByRole("button", { name: "Deploy preview" }).click();
     await form.waitFor({ state: "detached" });
-    await page.getByRole("region", { name: "Sales", exact: true }).waitFor();
+    const added = page.getByRole("region", { name: "Sales", exact: true });
+    await added.getByText("API_KEY", { exact: true }).waitFor();
+    assert.equal(await added.getByText("Deploy again to update the live Worker").count(), 0);
     await page.close();
   }
   console.log("worker keys check passed:", out);
