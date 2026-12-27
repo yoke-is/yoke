@@ -32,6 +32,9 @@ pub struct Person {
     /// Names them to the call server, which never sees a member id. Each generation has its own.
     pub p: String,
     pub can: Can,
+    /// How many times they have joined this generation. Their pass has the same number, so a higher
+    /// one here means another of their apps has joined since.
+    pub joined: u64,
     /// Their app has said it holds this generation's key.
     pub key: bool,
 }
@@ -117,6 +120,7 @@ pub struct Pass {
     pub expires_at: u64,
     pub p: String,
     pub can: Can,
+    pub joined: u64,
     pub key: KeyFrom,
 }
 

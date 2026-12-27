@@ -61,8 +61,6 @@ export class CallSeat {
   /** The call was replaced, and this app hasn't yet asked to join the new generation: whether that
    *  has been seen live. */
   private replaced: "changing" | "live" | null = null;
-  /** The relay has shown that this app has the key of the generation its pass is for. */
-  private held = false;
   /** The generation there was at the last ask to join, and the same if that was refused because the
    *  call was changing. */
   private askedAt = 0;
@@ -83,7 +81,8 @@ export class CallSeat {
   private get here(): CallPerson | null {
     const { call, pass } = this;
     if (!pass || !call || call.id !== pass.id || call.gen !== pass.gen || call.state !== "live") return null;
-    return call.people.find((x) => x.member === this.heard!.me) ?? null;
+    // A frame from before this pass, or after another of their Macs got one, isn't about this one.
+    return call.people.find((x) => x.member === this.heard!.me && x.joined === pass.joined) ?? null;
   }
 
   private get lost() { return !this.heard || this.now() - this.heard.at >= LOST_MS; }
@@ -175,7 +174,6 @@ export class CallSeat {
       this.id = answer.id;
       this.pass = answer;
       this.passAt = this.now();
-      this.held = false;
       if (this.key?.gen !== answer.gen) this.key = null;
       if (answer.key.from === "relay") this.key = { gen: answer.gen, bytes: answer.key.bytes };
       this.waiting = { keeper: null, since: this.passAt };
@@ -226,11 +224,16 @@ export class CallSeat {
       void this.enter({ op: "join", id });
       return;
     }
+    if (call?.id === id && call.gen === this.pass.gen && call.people.some((x) => x.member === me && x.joined > this.pass!.joined)) {
+      return this.end("elsewhere");
+    }
     const mine = this.here;
     if (!mine) {
       // The pass can be ahead of the frame that says so. Longer than that, and the relay has let this
-      // person go, or the call has ended: joining again says which.
-      if (at - this.passAt >= AGAIN_MS) this.pass = null;
+      // person go, or the call has ended: joining again says which. Counted to when the relay was last
+      // heard: while it can't be, this person may have joined from another Mac, and this one would
+      // take the call back from it.
+      if (this.heard!.at - this.passAt >= AGAIN_MS) this.pass = null;
       return;
     }
     if (this.pass.key.from === "keeper") this.keep(call!.keeper, call!.people, mine, at);
@@ -240,10 +243,6 @@ export class CallSeat {
   private keep(keeper: string | null, people: CallPerson[], mine: CallPerson, at: number) {
     const { id, gen } = this.pass!;
     if (this.waiting.keeper !== keeper) this.waiting = { keeper, since: at };
-    // It had the key and now it doesn't: another of their Macs took this one's place in the same
-    // generation, and saying this one has it would keep the key from that one.
-    if (this.held && !mine.key) return this.end("elsewhere");
-    this.held = mine.key && !!this.key;
     const isKeeper = keeper === mine.member;
     if (!this.key) {
       const got = this.heard!.key;
@@ -258,9 +257,10 @@ export class CallSeat {
       } else if (got && got.id === id && got.gen === gen && got.from === keeper && got.to === mine.member) {
         this.key = { gen, bytes: got.bytes };
       } else {
-        if (at - this.waiting.since >= KEY_MISSING_MS && at - this.tried.missing >= AGAIN_MS) {
+        if (this.heard!.at - this.waiting.since >= KEY_MISSING_MS && at - this.tried.missing >= AGAIN_MS) {
           this.tried.missing = at;
-          // The relay thinks this app has it, as another of their Macs did, so nobody would send it.
+          // The relay thinks this app has it, as when another of their Macs said so just as this one
+          // joined, so nobody would send it.
           if (mine.key) this.pass = null;
           else this.say({ op: "key_missing", id, gen });
         }

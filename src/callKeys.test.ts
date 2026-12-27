@@ -5,15 +5,15 @@ import { CallSeat, macCallLink, type Heard } from "./callKeys";
 
 const BYTES = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA";
 const OTHER = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8";
-const pass = (gen: number, from: "keeper" | "relay" = "keeper"): CallPass => ({
-  v: 1, id: "c_1", gen, server: "wss://calls.test", pass: "a.b.c", expires_at: 9, p: `p_${gen}`, can: "speak",
+const pass = (gen: number, from: "keeper" | "relay" = "keeper", joined = 1): CallPass => ({
+  v: 1, id: "c_1", gen, server: "wss://calls.test", pass: "a.b.c", expires_at: 9, p: `p_${gen}`, can: "speak", joined,
   key: from === "relay" ? { from, bytes: BYTES } : { from },
 });
 const frame = (gen: number, more: Partial<Call> = {}): CallFrame => ({
   type: "call", v: 1,
   call: {
     id: "c_1", gen, state: "live", started_by: "ann", started_at: 1, keeper: "ann",
-    people: [{ member: "ann", p: "p_a", can: "speak", key: true }, { member: "bo", p: "p_b", can: "speak", key: false }], ...more,
+    people: [{ member: "ann", p: "p_a", can: "speak", joined: 1, key: true }, { member: "bo", p: "p_b", can: "speak", joined: 1, key: false }], ...more,
   },
 });
 const key = (more: Partial<CallKey> = {}): CallKey => ({ kind: "callkey", from: "ann", to: "bo", id: "c_1", gen: 1, bytes: BYTES, ...more });
@@ -104,6 +104,61 @@ describe("a person's place in a call", () => {
     b.clock.at += 3000;
     b.hear({ frame: frame(1, { keeper: "bo" }) });
     expect(b.asks.map((a) => a.op)).toEqual(["join", "join"]);
+  });
+
+  /** The call as the relay tells it once this person has joined it `joined` times. */
+  const joinedTimes = (joined: number, key: boolean) =>
+    frame(1, { people: [frame(1).call!.people[0], { ...frame(1).call!.people[1], joined, key }] });
+
+  it.each([["with the key", true], ["without it", false]])("is given up, %s, once their other Mac has joined", async (_, had) => {
+    const b = bo();
+    await b.joined();
+    if (had) b.hear({ frame: frame(1), key: key() });
+    // Away until long after the other Mac had the key and said so.
+    b.clock.at += 20_000;
+    b.hear({ frame: joinedTimes(2, true) });
+    expect([b.seat.over, b.seat.use, b.seat.stage]).toEqual(["elsewhere", null, "join"]);
+    b.hear({ frame: joinedTimes(2, true) });
+    expect(b.asks.filter((a) => a.op === "join").length).toBe(1);
+  });
+
+  it("isn't given up over what the relay said before this Mac joined", async () => {
+    const b = bo();
+    // The other Mac has the key, and this one was sent it too.
+    b.hear({ frame: joinedTimes(1, true), key: key() });
+    b.seat.join();
+    await b.answer(pass(1, "keeper", 2));
+    b.hear({ frame: joinedTimes(1, true), key: key() });
+    expect(b.seat.use).toBeNull();
+    b.hear({ frame: joinedTimes(2, false), key: key() });
+    expect([b.seat.over, b.seat.use?.key]).toEqual([null, BYTES]);
+    expect(b.asks.at(-1)).toEqual({ op: "key_held", id: "c_1", gen: 1 });
+  });
+
+  it("doesn't join again by itself while the relay can't be heard, as they may have joined elsewhere", async () => {
+    const before = frame(1, { people: [frame(1).call!.people[0]] });
+    // Cut off before the relay said this Mac is in, and then, on another, before the key came.
+    for (const last of [before, joinedTimes(1, true)]) {
+      const b = bo();
+      b.hear({ frame: before });
+      b.seat.join();
+      await b.answer(pass(1));
+      const { at } = b.clock;
+      b.hear({ frame: last });
+      for (b.clock.at += 500; b.clock.at < at + 14_000; b.clock.at += 500) b.hear({ frame: last, at });
+      expect(b.asks.map((a) => a.op)).toEqual(["join"]);
+      b.hear({ frame: joinedTimes(2, true) });
+      expect([b.seat.over, b.asks.length]).toEqual(["elsewhere", 1]);
+    }
+    // Heard since, and still not listed: the relay did let them go.
+    const c = bo();
+    c.hear({ frame: before });
+    c.seat.join();
+    await c.answer(pass(1));
+    c.clock.at += 3000;
+    c.hear({ frame: before });
+    c.hear({ frame: before });
+    expect(c.asks.map((a) => a.op)).toEqual(["join", "join"]);
   });
 
   it("comes in again when the relay thinks this app has the key and it never came", async () => {

@@ -7,8 +7,10 @@
 export type Can = "speak" | "watch";
 
 /** `p` names a person to the call server, which never sees a member id. Each generation has its own.
- *  `key` is whether their app has said it holds the generation's key. */
-export type CallPerson = { member: string; p: string; can: Can; key: boolean };
+ *  `joined` counts the times they have joined this generation, and their pass has the same number:
+ *  a higher one here means another of their apps has joined since. `key` is whether their app has said
+ *  it holds the generation's key. */
+export type CallPerson = { member: string; p: string; can: Can; joined: number; key: boolean };
 
 /** A call has generations: when someone is removed the next one replaces it, with its own room on
  *  the call server, passes and key. While that happens it is `changing`, and nobody sends. */
@@ -46,6 +48,7 @@ export type CallPass = {
   expires_at: number;
   p: string;
   can: Can;
+  joined: number;
   key: { from: "relay"; bytes: string } | { from: "keeper" };
 };
 
@@ -79,8 +82,8 @@ const isKey = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9
 
 function readPerson(v: unknown): CallPerson | undefined {
   const f = fields(v);
-  if (!f || !text(f.member) || !text(f.p) || !isCan(f.can) || typeof f.key !== "boolean") return;
-  return { member: f.member, p: f.p, can: f.can, key: f.key };
+  if (!f || !text(f.member) || !text(f.p) || !isCan(f.can) || !isGen(f.joined) || typeof f.key !== "boolean") return;
+  return { member: f.member, p: f.p, can: f.can, joined: f.joined, key: f.key };
 }
 
 function readCall(v: unknown): Call | undefined {
@@ -117,11 +120,11 @@ export function readCallAsk(v: unknown): CallAsk | undefined {
 export function readCallPass(v: unknown): CallPass | undefined {
   const f = fields(v);
   if (!f || f.v !== 1 || !text(f.id) || !isGen(f.gen) || !text(f.server) || !text(f.pass)) return;
-  if (!whole(f.expires_at) || !text(f.p) || !isCan(f.can)) return;
+  if (!whole(f.expires_at) || !text(f.p) || !isCan(f.can) || !isGen(f.joined)) return;
   const k = fields(f.key);
   const key = k?.from === "keeper" ? { from: k.from } as const
     : k?.from === "relay" && isKey(k.bytes) ? { from: k.from, bytes: k.bytes } as const : undefined;
-  return key && { v: 1, id: f.id, gen: f.gen, server: f.server, pass: f.pass, expires_at: f.expires_at, p: f.p, can: f.can, key };
+  return key && { v: 1, id: f.id, gen: f.gen, server: f.server, pass: f.pass, expires_at: f.expires_at, p: f.p, can: f.can, joined: f.joined, key };
 }
 
 export function readCallRefusal(v: unknown): CallRefusal | undefined {

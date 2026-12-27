@@ -361,7 +361,8 @@ it("the relay's own key needs no keeper, and joining again keeps your place", ()
   p.join("bo");
   const before = p.state;
   p.join("ada");
-  expect(p.state).toEqual(before);
+  const { ada, ...others } = before.call!.passes;
+  expect(p.state).toEqual({ ...before, call: { ...before.call, passes: { ada: { ...ada, joined: 2 }, ...others } } });
   expect(p.call).toMatchObject({ keeper: null, people: [{ key: true }, { key: true }] });
   p.leave("ada");
   expect(p.gen).toBe(1);
@@ -520,6 +521,26 @@ it("joining a call that ended says so, and doesn't start one", () => {
   expect(p.join("ada", "speak", id).refused).toEqual({ error: "call_ended" });
 });
 
+it("counts each time someone joins a generation, and not when the relay lists them again itself", () => {
+  const p = project("keeper");
+  p.start("ada");
+  p.serve();
+  p.join("ada");
+  p.join("bo");
+  p.held("ada");
+  const joined = () => frame(p.state).call!.people.map((x) => [x.member, x.joined]);
+  expect(joined()).toEqual([["ada", 1], ["bo", 1]]);
+  p.join("bo");
+  expect(joined()).toEqual([["ada", 1], ["bo", 2]]);
+  p.leave("bo");
+  p.do({ is: "join", member: "bo", can: "speak", id: p.call!.id, there: true });
+  expect(joined()).toEqual([["ada", 1], ["bo", 2]]);
+  p.role("bo", null);
+  p.serve();
+  p.join("ada");
+  expect(joined()).toEqual([["ada", 1]]);
+});
+
 it("tells everyone the state in the shared format", () => {
   const { call } = calls.on;
   const at = { since: 1, keeper_since: 1, not_keeper: null, key_misses: 0, changing_since: null, empty_since: null, key_from: "keeper" as const };
@@ -529,7 +550,7 @@ it("tells everyone the state in the shared format", () => {
     call: {
       ...at, ...rest, state: "live", room: "r_secret", made: true,
       people: people.map(({ member, key }) => ({ member, key, since: 1 })),
-      passes: Object.fromEntries(people.map(({ member, p, can }) => [member, { p, can: can as Can }])),
+      passes: Object.fromEntries(people.map(({ member, p, can, joined }) => [member, { p, can: can as Can, joined }])),
     },
   };
   expect(frame(state)).toEqual(calls.on);

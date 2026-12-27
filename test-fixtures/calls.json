@@ -10,8 +10,8 @@
       "started_at": 1797964000000,
       "keeper": "user_2a",
       "people": [
-        { "member": "user_2a", "p": "p_81xk", "can": "speak", "key": true },
-        { "member": "user_9c", "p": "p_t03b", "can": "watch", "key": false }
+        { "member": "user_2a", "p": "p_81xk", "can": "speak", "joined": 1, "key": true },
+        { "member": "user_9c", "p": "p_t03b", "can": "watch", "joined": 2, "key": false }
       ]
     }
   },
@@ -48,6 +48,7 @@
     "expires_at": 1797964120000,
     "p": "p_81xk",
     "can": "speak",
+    "joined": 1,
     "key": { "from": "relay", "bytes": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA" }
   },
   "pass_from_keeper": {
@@ -59,6 +60,7 @@
     "expires_at": 1797964120000,
     "p": "p_t03b",
     "can": "watch",
+    "joined": 2,
     "key": { "from": "keeper" }
   },
   "refusals": [

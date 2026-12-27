@@ -49,7 +49,7 @@ export type Call = {
   /** Who is in the call, longest first. */
   people: Person[];
   /** Everyone given a pass to this generation. It outlives their hanging up, as the pass does. */
-  passes: Record<string, { p: string; can: Can }>;
+  passes: Record<string, { p: string; can: Can; joined: number }>;
   changing_since: number | null;
   empty_since: number | null;
 };
@@ -69,7 +69,8 @@ export const NO_CALL: State = { call: null, closing: [] };
 /** `member` in each is who the relay's own sign-in check says they are, let in to the project. */
 export type CallEvent =
   | { is: "start"; member: string; can: Can; key_from: Call["key_from"] }
-  | { is: "join"; member: string; can: Can; id: string }
+  /** `there`: the call server says they are in it on the pass they have, so nobody is given another. */
+  | { is: "join"; member: string; can: Can; id: string; there?: true }
   | { is: "leave"; member: string; id: string }
   | { is: "end"; member: string; owner: boolean; id: string }
   | { is: "key_held" | "key_missing"; member: string; id: string; gen: number }
@@ -136,9 +137,10 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
           : step(left, event, at, fresh);
       }
       const p = call.passes[member]?.p ?? fresh("p_");
+      const joined = (call.passes[member]?.joined ?? 0) + (event.there ? 0 : 1);
       return to(withKeeper({
         ...call,
-        passes: { ...call.passes, [member]: { p, can } },
+        passes: { ...call.passes, [member]: { p, can, joined } },
         people: was ? call.people.map((x) => (x.member === member ? { ...x, since: at } : x)) : [...call.people, { member, key: call.key_from === "relay", since: at }],
         empty_since: null,
       }, at));

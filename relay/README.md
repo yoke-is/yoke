@@ -457,6 +457,9 @@ other person in the call as a `dm` whose body starts with `dl-`. The relay passe
 use to someone who comes back later, and the keeper sends it again to anyone the state lists with `key: false`
 (`src/callKeys.ts`).
 
+A pass has a number, `joined`: how many times that person has joined this generation. The call state gives each person's
+latest, so an app whose pass has a lower one knows its person has joined from another of their devices, and leaves.
+
 The call server learns a random name for each person in each generation, never an account's id or name.
 `LIVEKIT_BIN=… npm run test:calls` runs a removal and a demotion against a real one, as CI does.
 

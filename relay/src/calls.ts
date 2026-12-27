@@ -207,7 +207,7 @@ export class Calls {
       if (!there.includes(call.passes[member].p) && since + ARRIVE_MS < at) this.apply({ is: "leave", member, id });
     }
     for (const [member, { p, can }] of Object.entries(call.passes)) {
-      if (there.includes(p) && !call.people.some((x) => x.member === member)) this.apply({ is: "join", member, can, id });
+      if (there.includes(p) && !call.people.some((x) => x.member === member)) this.apply({ is: "join", member, can, id, there: true });
     }
   }
 
@@ -296,9 +296,9 @@ export class Calls {
     const next = this.act({ is: "join", member, can: canOf(role), id });
     if (next.refused) return refused(next.refused);
     const { gen, room, passes, key_from } = next.state.call!;
-    const { p, can } = passes[member];
+    const { p, can, joined } = passes[member];
     // Read before the wait below, so the key and the pass are of one generation.
     const key: CallPass["key"] = key_from === "relay" ? { from: "relay", bytes: this.now.key!.bytes } : { from: "keeper" };
-    return { status: 200, body: { v: 1, id, gen, server: server.url, ...await server.pass(room, p, can), p, can, key } };
+    return { status: 200, body: { v: 1, id, gen, server: server.url, ...await server.pass(room, p, can), p, can, joined, key } };
   }
 }

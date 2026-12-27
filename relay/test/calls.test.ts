@@ -593,6 +593,8 @@ describe("who is in the call", () => {
     server.rooms.get(room)!.add(b.p);
     await later(p, 61_000);
     expect(await here()).toEqual([ada.user, bo.user]);
+    // On the pass they have, so their app doesn't take it that they joined from another one.
+    expect((await calls(p)).call!.passes[bo.user].joined).toBe(b.joined);
     expect((await p.ask(bo, { op: "leave", id: a.id })).status).toBe(204);
     server.rooms.get(room)!.clear();
     await later(p, 61_000);
@@ -1070,6 +1072,29 @@ describe("the key of a call in a project shared from a Mac", () => {
       expect(await talking(1, other, cy, next)).toBe(key);
       await soon(() => moving.seat.over === "elsewhere");
       expect(moving.seat.use).toBeNull();
+      done();
+    }
+  });
+
+  it("isn't taken back by a Mac that was away while its person joined from another", async () => {
+    // Whether or not the Mac that was away had the key.
+    for (const had of [true, false]) {
+      const { app, ann, bo, start, talking, soon, done, p } = await three();
+      // On from the start, so a key sent to this person reaches it too.
+      const next = await app(bo.who);
+      const key = await start(ann);
+      bo.seat.join();
+      if (had) await soon(() => bo.seat.use);
+      else await p.until((s) => s.call?.people.length === 2);
+      bo.drop();
+      await soon(() => next.seat.stage === "join");
+      next.seat.join();
+      expect(await talking(1, ann, next)).toBe(key);
+      await p.until((s) => s.call!.people.every((x) => x.key));
+      await bo.connect();
+      await soon(() => bo.seat.over === "elsewhere");
+      await new Promise((r) => setTimeout(r, 300));
+      expect([bo.seat.use, next.seat.stage, next.seat.over]).toEqual([null, "on", null]);
       done();
     }
   });
