@@ -148,15 +148,14 @@ function next(ready: boolean, busy: boolean): [sentence: string, act: HTMLButton
   const main = (label: string, act: () => void, off = busy) => disable(button(label, act, "btn primary"), off);
   if (checkError) return ["Yoke couldn't check what this Mac still needs.", main("Check again", () => void refreshSetup())];
   if (!steps.length) return ["Checking this Mac…", main("Set up this Mac", () => void installAll(), true)];
-  if (ready) return ["This Mac is ready. Choose the folder for your first project.", main(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous())];
-  const toSignIn = steps.every((s) => s.done || s.id === "sign_in");
-  if (toSignIn && signInUnchecked()) return ["Yoke couldn't check whether you're signed in to Claude.", main("Check again", () => void refreshSetup())];
-  if (toSignIn) return ["Almost there: sign in to Claude.", main("Sign in to Claude", () => void run("sign_in"))];
+  if (ready) return [signInUnchecked() ? "Yoke couldn't check whether you're signed in to Claude. If you are, choose the folder for your first project." : "This Mac is ready. Choose the folder for your first project.", main(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous())];
+  if (steps.every((s) => s.done || s.id === "sign_in")) return ["Almost there: sign in to Claude.", main("Sign in to Claude", () => void run("sign_in"))];
   return ["Yoke adds everything its agents need to this Mac, with nothing for you to choose.", main(busy ? "Setting up…" : error ? "Try again" : "Set up this Mac", () => void installAll())];
 }
 
 export function setupView(): HTMLElement {
-  const ready = steps.length > 0 && steps.every((s) => s.done);
+  // A sign-in Yoke couldn't check doesn't hold up someone who is signed in.
+  const ready = steps.length > 0 && steps.every((s) => s.done || s.unchecked);
   const busy = working !== null || all;
   if (ready) (storage ??= projectStorage()).element.disabled = busy;
   const row = (s: Step) => {
@@ -197,7 +196,7 @@ export function setupView(): HTMLElement {
       : null,
     error ? h("p", { class: "error" }, error.say) : null,
     ready ? h("p", { class: "note" }, "Opening a folder tells Claude to trust it: its agents can read, edit and run what's in it, including its own Claude settings. Open only a folder you trust.") : null,
-    h("div", { class: "actions" }, act, signInUnchecked() && !busy ? button("Sign in to Claude", () => void run("sign_in"), "link") : null, button("Skip", () => (leave(), render()), "link")),
+    h("div", { class: "actions" }, act, ...(ready && signInUnchecked() && !busy ? [button("Check again", () => void refreshSetup(), "link"), button("Sign in to Claude", () => void run("sign_in"), "link")] : []), button("Skip", () => (leave(), render()), "link")),
     steps.length || checkError ? fold : null,
   );
 }

@@ -1,7 +1,8 @@
 // Headless check of a new Mac's first setup: one sentence, one main button and the progress, with the
 // tools' names, their paths and the storage choices only under Details. Takes a picture of each state.
 //   python3 scripts/check-ui.py -- node dev/firstSetup.check.mjs OUT_DIR [chromium|webkit]
-// Mock: ?mode=fresh is a Mac with nothing installed; ?setup-fail stops the first install of Claude Code.
+// Mock: ?mode=fresh is a Mac with nothing installed; ?setup-fail stops the first install of Claude Code
+// and ?setup-unchecked leaves its sign-in unknown.
 import { mkdir } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -51,6 +52,16 @@ try {
     await setup.getByText("I'm technical, let me decide").click();
     await setup.getByLabel('Saved memories').waitFor();
     await page.screenshot({ path: `${out}/${kind}-${size}-7-technical.png` });
+    await page.evaluate(() => localStorage.clear());
+    url.searchParams.set('setup-unchecked', '1');
+    url.searchParams.delete('setup-fail');
+    await page.goto(url.href);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.getByRole('button', { name: 'Set up this Mac' }).click();
+    await setup.getByText('0 of 5 steps done').waitFor();
+    await setup.getByRole('button', { name: 'Set up this Mac' }).click();
+    await setup.getByRole('button', { name: 'Check again' }).waitFor();
+    await look('8-sign-in-unchecked', "couldn't check whether you're signed in", /Choose a folder/);
     assert.deepEqual(errors, []);
     await page.close();
   }

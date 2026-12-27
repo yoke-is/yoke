@@ -125,6 +125,7 @@
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run: no projects until Host setup opens one
+//   setup-unchecked     with mode=fresh: whether Claude is signed in can't be checked
 //   setup-fail          with mode=fresh: installing Claude Code fails the first time
 //   mode=guest          this Mac is a guest in every project
 //   movedproject        every project is on its project server: a private channel can't be opened again
@@ -3753,7 +3754,8 @@ mockIPC(async (cmd, args) => {
       return ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => {
         const done = setupDone.has(id);
         const detail = id === "sign_in" ? (done ? "signed in" : "sign in to Claude, then come back") : done ? `/Users/me/.local/bin/${id}` : "not installed";
-        return { id, done, detail };
+        if (id === "sign_in" && setupDone.has("claude") && params.has("setup-unchecked")) return { id, done: false, unchecked: true, detail: "couldn't check: claude auth status: timed out" };
+        return { id, done, unchecked: false, detail };
       });
     case "setup_open": {
       const name = folderName(a.folder);
