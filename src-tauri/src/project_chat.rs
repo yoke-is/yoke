@@ -404,7 +404,7 @@ impl<'a> Outgoing<'a> {
     }
 
     /// The request thread event `e` changes, and the state it is then in: taken once it is sent,
-    /// since its agent here already has it, done on the final reply, or cancelled.
+    /// since this Mac then sees to it that its agent gets it, done on the final reply, or cancelled.
     fn change(&self, e: &'a Event) -> Option<(&'a str, &'static str)> {
         let (id, state) = match e {
             Event::Sent { id, .. } => (id, "taken"),
