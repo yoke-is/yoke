@@ -759,6 +759,12 @@ export function editAgain(p: Project, text: string): string | null {
   return null;
 }
 
+/** Put `text`, one of `examples`, in `p`'s box to change or send. It takes the place of another example
+ *  left as it was, and goes under anything the person wrote. */
+export function writeExample(p: Project, text: string, examples: string[]) {
+  draftFor(p, "", (draft) => (!draft.trim() || examples.includes(draft.trim()) ? text : `${draft.trimEnd()}\n\n${text}`));
+}
+
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
   draftFor(p, key.split("#")[0], (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
