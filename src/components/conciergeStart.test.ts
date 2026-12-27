@@ -129,6 +129,11 @@ describe("a new project's chat", () => {
     press()!.click();
     await vi.advanceTimersByTimeAsync(0);
     expect(draw().querySelector(".concierge-start-error")!.textContent).toMatch(/^Yoke couldn't open the sign-in/);
+    // Signed in from Terminal instead, that is over.
+    signedIn = true;
+    for (let i = 0; i < 12; i++) { await vi.advanceTimersByTimeAsync(3_000); draw(); }
+    expect(says()).toMatch(/hasn't taken your message yet/);
+    expect(draw().querySelector(".concierge-start-error")).toBeNull();
   });
 
   it("draws a cancelled message", () => {

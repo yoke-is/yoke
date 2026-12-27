@@ -142,6 +142,8 @@ function noteNow(p: Project): { note: StartNote; asked: Turn | null; w: Watch } 
   const name = sous ? agentName(p, sous, agents.aliases[p.id]) : "Concierge";
   const events = chat.threads.get(p.id) ?? [];
   const note = startNote({ name, status, since: w.since, asked: from, now, claude: here ? claude.is : "unknown", host: !isGuestIn(p.id), signingIn: !!w.signingIn, restarting: w.restarting, taken: !!asked && (pickupConfirmed(events, asked.id) || pickupUnsure(events, asked.id)) });
+  // Why the sign-in didn't open is over once Claude is signed in.
+  if (w.error && !w.error.starting && note?.fix !== "sign_in") w.error = null;
   return note && { note, asked, w };
 }
 
