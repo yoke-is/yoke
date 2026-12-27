@@ -1,6 +1,7 @@
 // Headless check of how the main chat's grouped view looks in a shared project: other people's words
 // at 15 px and the viewer's own at 14, nobody's in a bubble, thread and status lines in the column of the
-// person's words, a rule where a person starts the next conversation, and in each open thread the
+// person's words, a rule where a person starts the next conversation (but not above one that @-mentions
+// the viewer, whose tint sets it apart), and in each open thread the
 // answer's agent kind beside its name, with routine answers quieter than one that needs the person. All fixture data. SHOT_TAG=before skips the asserts and only takes the pictures.
 //   python3 scripts/check-ui.py --timeout 600 --base origin/main -- node dev/chatGroupedLook.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
@@ -97,6 +98,7 @@ async function run(engine, view, width, height) {
         own: own && getComputedStyle(own).fontSize,
         bubbles: ['pause', 'stop', 'build', 'demo', 'late'].filter((k) => getComputedStyle(q(k, ' .bubble')).backgroundColor !== clear),
         mine,
+        named: [...document.querySelectorAll('.thread .msg.names-you')].map((m) => m.dataset.msg),
         rules: ['pause', 'build', 'demo', 'late'].filter((k) => !mine.includes(k) && getComputedStyle(q(k)).borderTopWidth !== '0px'),
         // The line for each person's thread, from its first face.
         bars: [...document.querySelectorAll('.thread .msg.them + .thread-bar .thread-faces')].map((f) => Math.round(f.getBoundingClientRect().left - left(words))),
@@ -130,7 +132,8 @@ async function run(engine, view, width, height) {
     if (got.mine.length) assert.equal(got.own, '14px', `${name}: the viewer's own words`);
     assert.deepEqual(got.bubbles, [], `${name}: nobody's words sit in a bubble`);
     assert.deepEqual(threads.map((t) => t.kind), ['Claude Code', 'Codex', 'Claude Code', 'Claude Code'], `${name}: each answer's agent kind`);
-    assert.deepEqual(got.rules, ['build', 'demo', 'late'].filter((k) => !got.mine.includes(k)), `${name}: a rule above each later conversation, none above the first`);
+    assert.deepEqual(got.named, view === 'guest' ? ['demo'] : [], `${name}: only the message that @-mentions the viewer is tinted`);
+    assert.deepEqual(got.rules, ['build', 'demo', 'late'].filter((k) => !got.mine.includes(k) && !got.named.includes(k)), `${name}: a rule above each later conversation that isn't tinted, none above the first`);
     assert.ok(got.bars.length > 0 && got.bars.every((x) => Math.abs(x) <= 1), `${name}: thread lines start where the person's words do`);
     assert.deepEqual([threads.map((t) => t.name), threads.map((t) => t.badge)], [[0, 0, 0, 0], [false, false, true, false]], `${name}: each name starts where its words do`);
     assert.deepEqual(threads.map((t) => t.asked).filter(Boolean), Array(4 - got.mine.length).fill(['15px', 'rgba(0, 0, 0, 0)']), `${name}: another person's words in their thread`);
