@@ -50,11 +50,26 @@ const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const rest = async (root = "a") => { pointer("pointerenter", bar(root)); pointer("pointermove", bar(root)); await wait(600); };
 const tabTo = async (root = "a") => { key("Tab"); bar(root).focus(); await wait(600); };
 
-/** Give the list room for `n` rows, which happy-dom doesn't lay out. */
-const roomFor = (n: () => number) => {
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".thread-preview-list") ? n() * 10 : 0; });
-  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".thread-preview-list") ? Math.max(n(), this.children.length) * 10 : 0; });
+/** Lay the replies out, which happy-dom doesn't: each `tall(text)` high, in a list `room` high. */
+const layOut = (room: number, tall: (text: string) => number) => {
+  const heightOf = (row: Element) => tall(row.querySelector("p")!.textContent!);
+  const isList = (el: Element) => el.matches(".thread-preview-list");
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return isList(this) ? room : 0; });
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return isList(this) ? [...this.children].reduce((sum, row) => sum + heightOf(row), 0) : 0; });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".thread-preview-row") ? heightOf(this) : 0; });
+  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+    if (!this.matches(".thread-preview-row")) return 0;
+    const before = [...this.parentElement!.children];
+    return before.slice(0, before.indexOf(this)).reduce((sum, row) => sum + heightOf(row), 0);
+  });
+  // As a browser does, never past either end.
+  const at = new WeakMap<Element, number>();
+  vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(function (this: Element) { return at.get(this) ?? 0; });
+  vi.spyOn(Element.prototype, "scrollTop", "set").mockImplementation(function (this: Element, to: number) { at.set(this, Math.max(0, Math.min(to, this.scrollHeight - this.clientHeight))); });
 };
+const list = () => card()!.querySelector<HTMLElement>(".thread-preview-list")!;
+const scrollTo = (to: number) => { list().scrollTop = to; list().dispatchEvent(new Event("scroll")); };
+const fades = () => ["more-above", "more-below"].filter((c) => list().classList.contains(c));
 
 describe("the preview of a thread", () => {
   beforeEach(() => {
@@ -444,11 +459,103 @@ describe("the preview of a thread", () => {
   });
 
   it("never says it shows none of the replies", async () => {
-    roomFor(() => 1);
-    await start([...base, sent("c", 7, "And the icon?", under("a")), answer("c", later + 1, "Drawing it.", { is_final: false })]);
+    const asked = Array.from({ length: 20 }, (_, i) => [sent(`c${i}`, 7 + i, `Ask ${i}`, under("a")), answer(`c${i}`, later + 1 + i, `Drawing ${i}.`, { is_final: false })]).flat();
+    await start([...base, ...asked]);
     await rest();
-    expect(rows()).toEqual([["AD", "Drawing it."]]);
-    expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe("Progress so far, after 4 replies");
+    expect(rows()).toHaveLength(20);
+    expect(rows()[0]).toEqual(["AD", "Drawing 0."]);
+    expect(card()!.querySelector(".thread-preview-count")!.textContent).toBe("Progress so far, after 23 replies");
+  });
+
+  it("opens at the newest reply, with the older ones and all of a long one a scroll away", async () => {
+    let newest = 40;
+    layOut(100, (text) => (text === "Thanks." ? newest : 60));
+    await start();
+    await rest();
+    expect(rows()).toHaveLength(3);
+    expect([list().scrollTop, fades()]).toEqual([60, ["more-above"]]);
+    scrollTo(0);
+    expect(fades()).toEqual(["more-below"]);
+    pointer("pointermove", document.body);
+    await wait(600);
+    expect(card()).toBeNull();
+    newest = 300;
+    await rest();
+    expect([list().scrollTop, fades()], "a long one from its start").toEqual([100, ["more-above", "more-below"]]);
+    scrollTo(320);
+    expect(fades()).toEqual(["more-above"]);
+    expect(card()).not.toBeNull();
+  });
+
+  it("shows a newest reply that just fits to its end, with no fade on who wrote it", async () => {
+    layOut(100, (text) => (text === "Thanks." ? 90 : 60));
+    await start();
+    await rest();
+    expect([list().scrollTop, fades(), list().style.getPropertyValue("--fade")]).toEqual([110, ["more-above"], "10px"]);
+    scrollTo(20);
+    expect(list().style.getPropertyValue("--fade")).toBe("20px");
+  });
+
+  it("keeps the replies being read in place when one comes, and shows the new one when none were scrolled to", async () => {
+    layOut(100, () => 60);
+    const many = Array.from({ length: 20 }, (_, i) => answer("a", 10 + i, `Reply ${i}`));
+    const t = await start([sent("a", 1, "Go"), ...many]);
+    const come = async (n: number) => {
+      t.chat.threads.set("p", [sent("a", 1, "Go"), ...many, ...Array.from({ length: n }, (_, i) => answer("a", 40 + i, `New ${i}`))] as never);
+      t.draw();
+      await wait(50);
+    };
+    await rest();
+    expect(list().scrollTop).toBe(1100);
+    await come(1);
+    expect(rows().at(-1)).toEqual(["AD", "New 0"]);
+    expect(list().scrollTop, "at the newest still").toBe(1100);
+    scrollTo(310);
+    const reading = rows()[5];
+    await come(3);
+    expect(rows().at(-1)).toEqual(["AD", "New 2"]);
+    expect(rows()[3]).toEqual(reading);
+    expect(list().scrollTop, "10 px into the same reply, two rows higher").toBe(190);
+  });
+
+  it("stays where the person scrolled when newer progress replaces what they are reading", async () => {
+    layOut(100, (text) => (text.startsWith("Step") ? 400 : 60));
+    const step = (n: number) => answer("a", 9 + n, `Step ${n}`, { is_final: false });
+    const t = await start([sent("a", 1, "Go"), sent("b", 3, "Nice", under("a")), step(1)]);
+    await rest();
+    scrollTo(210);
+    t.chat.threads.set("p", [sent("a", 1, "Go"), sent("b", 3, "Nice", under("a")), step(1), step(2)] as never);
+    t.draw();
+    await wait(50);
+    expect(rows().at(-1)).toEqual(["AD", "Step 2"]);
+    expect(list().scrollTop).toBe(210);
+  });
+
+  it("draws the ids of messages, tasks and epics as the chat's pills, which open what they name and not the thread", async () => {
+    const msg = "01MADQTHXVTZV6469905F58PJ6";
+    const t = await start([sent("a", 1, "Go"), answer("a", 2, `See msg-${msg} (yoke-7k2) and yoke-7k2.1, not yoke-zzz.`)]);
+    t.chat.beadIds.set("p", new Set(["yoke-7k2", "yoke-7k2.1"]));
+    t.chat.beadMarks.set("p", new Map([["yoke-7k2", { epic: true, color: "green", words: "Epic" }]]) as never);
+    t.draw();
+    await rest();
+    const pills = (at: Element) => [...at.querySelectorAll<HTMLElement>(".chip")].map((c) => c.outerHTML.replace(/ tabindex="-?\d+"/g, ""));
+    const words = card()!.querySelector("p")!;
+    expect([...words.querySelectorAll<HTMLElement>(".chip")].map((c) => c.dataset.beadId ?? c.textContent)).toEqual(["msg-5F58PJ6", "yoke-7k2", "yoke-7k2.1"]);
+    expect(words.textContent).toContain("not yoke-zzz.");
+    expect([...words.querySelectorAll("button")].every((b) => b.tabIndex === -1), "Tab goes on from the line").toBe(true);
+    const shown = pills(words);
+    words.querySelector<HTMLElement>(".msg-pill")!.click();
+    expect(card()).toBeNull();
+    expect(t.openThread("p")?.root, "the pill's press isn't the thread's").toBeUndefined();
+    leave();
+    await rest();
+    // The whole of a task's pill is its own, its badges and edges too.
+    card()!.querySelector<HTMLElement>(".bead-pill")!.click();
+    expect(card()).toBeNull();
+    expect(t.openThread("p")?.root).toBeUndefined();
+    t.setThread("p", "a");
+    t.draw();
+    expect(shown).toEqual(pills(document.querySelector('.thread-panel [data-msg="a#0"] .reply-body')!));
   });
 
   it("closes under a dialog, which then has Escape", async () => {
