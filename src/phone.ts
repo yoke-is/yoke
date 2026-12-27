@@ -3,6 +3,7 @@
 import { settingsHelp } from "./settingsDetails";
 import { button, h } from "./dom";
 import type { Call } from "./settings";
+import { signedInPerson, signInUnchecked } from "./signin";
 
 export interface Pairing {
   link: string;
@@ -24,6 +25,16 @@ export interface Phones {
   error: string | null;
   /** The pairing is on Yoke's test server; pairing again moves it to the live one. */
   test_server?: boolean;
+}
+
+/** Why a pairing can't be made with this Mac's sign-in, as `signed_in_org` in control.rs refuses it; empty when it can. */
+function cantPair(): string {
+  const person = signedInPerson();
+  if (person?.org) return "";
+  if (person) return "Your sign-in has no organization. Sign out, log in again and pick your team's organization.";
+  return signInUnchecked()
+    ? "Yoke couldn't check your sign-in. Check your connection, or sign in again first."
+    : "Sign up or log in first to pair a phone.";
 }
 
 const message = (e: unknown) => (e as { message?: string })?.message ?? String(e);
@@ -91,6 +102,12 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   };
   const pair = async () => {
     if (pairingNow || unpairing) return;
+    // Moving servers forgets the pairing before the new one is made, so it starts only when that can be.
+    const refused = testServer ? cantPair() : "";
+    if (refused) {
+      status = `${refused} Your phones are still paired.`;
+      return draw();
+    }
     pairingNow = true;
     draw();
     try {

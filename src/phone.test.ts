@@ -2,6 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { phoneSection, SHOW_MS, WATCH_MS } from "./phone";
 
+const signin = vi.hoisted(() => ({ person: null as { org: string | null } | null, unchecked: false }));
+vi.mock("./signin", () => ({ signedInPerson: () => signin.person, signInUnchecked: () => signin.unchecked }));
+
 const flush = async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 };
@@ -43,7 +46,10 @@ function mount(call: unknown, now = () => Date.now()) {
 const pairButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>("button.primary")!;
 
 // Fake timers throughout, so no section's watch outlives its test.
-beforeEach(() => vi.useFakeTimers());
+beforeEach(() => {
+  vi.useFakeTimers();
+  Object.assign(signin, { person: { org: "org_1" }, unchecked: false });
+});
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
@@ -93,6 +99,29 @@ describe("Your phone", () => {
     pairButton(el).click();
     await flush();
     expect(call.mock.calls.map(([c]) => c).filter((c) => c !== "phone_devices")).toEqual(["phone_pair"]);
+  });
+
+  it.each([
+    ["signed out", null, false, "Sign up or log in first to pair a phone."],
+    ["with the sign-in unchecked", null, true, "Yoke couldn't check your sign-in. Check your connection, or sign in again first."],
+    ["with no organization", { org: null }, false, "Your sign-in has no organization. Sign out, log in again and pick your team's organization."],
+  ])("keeps a test-server pairing %s, and moves it in one press once signed in", async (_case, person, unchecked, says) => {
+    const { call, state } = fake();
+    state.testServer = true;
+    Object.assign(signin, { person, unchecked });
+    const el = mount(call);
+    await flush();
+    const asked = () => call.mock.calls.map(([c]) => c).filter((c) => c !== "phone_devices");
+    pairButton(el).click();
+    await flush();
+    expect(asked()).toEqual([]);
+    expect([...el.querySelectorAll(".notice")].map((n) => n.textContent)).toContain(`${says} Your phones are still paired.`);
+    expect([pairButton(el).textContent, pairButton(el).disabled, !!unpairAll(el)]).toEqual(["Pair again on the live server", false, true]);
+    Object.assign(signin, { person: { org: "org_1" }, unchecked: false });
+    pairButton(el).click();
+    await flush();
+    expect(asked()).toEqual(["phone_unpair", "phone_pair"]);
+    expect(el.textContent).not.toContain("still paired");
   });
 
   it("shows the pairing code as an image of the SVG, never as markup, and never the link", async () => {
