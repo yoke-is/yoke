@@ -327,6 +327,9 @@ export class Room extends DurableObject<RoomEnv> {
   /** Clerk's answers about people on the team who aren't in the project, for MEMBER_TTL_MS. Never stored:
    *  nothing would delete them. Oldest first. */
   private passing = new Map<string, { person: Person; asked: string | undefined; checked: number }>();
+  /** Who a domain let in and Clerk's word took out in the last minute, by which instance: `goneSince`
+   *  reads it, as nothing of them is stored any more. A question to Clerk is over well before that. */
+  private lapsed = new Map<string, { asked: string | undefined; at: number }>();
   /** Whose request to join is being noted (`noteAsked`): another of theirs waits, as it may be dropped. */
   private noting = new Map<string, Promise<boolean>>();
   /** A poke to the members' nodes is due once the write under way is done. */
@@ -749,6 +752,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (via && !(guest ? p?.domains?.includes(via) : await verifiedAt(this.env, user, issuer, via))) {
       if (gone()) return null;
       if (!countsForDomains(this.env, issuer) || row?.issuer !== asked) throw new NotItsWord("another instance's word on a domain");
+      const now = Date.now();
+      for (const [id, { at }] of this.lapsed) if (at < now - 60_000) this.lapsed.delete(id);
+      this.lapsed.set(user, { asked, at: now });
       await this.leftDomain(user, via);
       return null;
     }
@@ -769,9 +775,11 @@ export class Room extends DurableObject<RoomEnv> {
     return p;
   }
 
-  /** Whether the instance `asked` said `user` is gone after `began`. Two questions about one person can
+  /** Whether the instance `asked` said after `began` that `user` is gone, or out of the domain that let them in. Two questions about one person can
    *  overlap, and the one asked first can be answered last: its yes must not bring them back. */
   private goneSince(user: string, asked: string | undefined, began: number): boolean {
+    const lapsed = this.lapsed.get(user);
+    if (lapsed && lapsed.asked === asked && lapsed.at > began) return true;
     return this.sql.exec("SELECT 1 FROM people WHERE id = ? AND role = '' AND issuer = ? AND checked > ?", user, asked ?? "", began).toArray().length > 0;
   }
 
@@ -794,10 +802,8 @@ export class Room extends DurableObject<RoomEnv> {
   private async teamCaller(request: Request, asks: unknown): Promise<{ user: string; person: Person } | Response> {
     const caller = await this.caller(request);
     if (caller instanceof Response || !this.nameNeeded(caller.user, caller.person, asks)) return caller;
-    const began = Date.now();
     try {
       const name = (await profile(this.env, caller.user, caller.person.issuer))?.name ?? "";
-      if (this.goneSince(caller.user, askedOf(this.env, caller.person.issuer), began)) return error("not_member", 403);
       return { ...caller, person: { ...caller.person, name } };
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);

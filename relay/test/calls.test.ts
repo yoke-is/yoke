@@ -95,7 +95,15 @@ beforeEach(() => {
   });
   for (const way of ["error", "warn", "info", "log"] as const) vi.spyOn(console, way).mockImplementation((...a) => void logged.push(a.map(String).join(" ")));
 });
-afterEach(() => {
+afterEach(async () => {
+  // A call left on would go on asking the next test's call server.
+  for (const { stub } of called.splice(0)) {
+    await runInDurableObject(stub, async (room, s) => {
+      Object.assign((room as unknown as { calls: object }).calls, { saved: undefined, erased: true });
+      s.storage.kv.delete("calls");
+      await s.storage.deleteAlarm();
+    });
+  }
   // Whatever a test did, nothing it logged holds a secret, a pass or a key.
   const all = logged.join("\n");
   expect(all).not.toContain(SET.LIVEKIT_API_SECRET);
@@ -106,6 +114,8 @@ afterEach(() => {
   for (const set of undo.splice(0)) set();
 });
 
+/** The projects whose calls a test turned on. */
+const called: Project[] = [];
 /** Settings a test gives a project's room, taken back after it. */
 const undo: (() => void)[] = [];
 const set = (p: Project, settings: Record<string, string>) => runInDurableObject(p.stub, (room) => {
@@ -118,6 +128,7 @@ const keys = new Set<string>();
 
 async function calling(options?: Parameters<typeof project>[0]) {
   const p = await project(options);
+  called.push(p);
   await set(p, SET);
   const ask = async (who: Someone | null, body: unknown) => {
     const got = await call(who, "POST", `/api/rooms/${p.room}/call`, body);
@@ -487,6 +498,31 @@ describe("replacing the call", () => {
     expect(await again).toMatchObject({ status: 403, body: { error: "not_member" } });
     expect((await p.ask(bo, { op: "join", id })).status).toBe(403);
     gone.delete(bo.user);
+  });
+
+  it.each(["the domain", "a link"])("nor by using %s again as their address at the domain that let them in lapses", async (way) => {
+    const p = await calling();
+    const bo = await person("bo");
+    const mailbox = (status: string) => addresses.set(bo.user, [{ id: "w", email_address: `${bo.user}@acme.com`, verification: { status } }]);
+    mailbox("verified");
+    expect((await p.api(p.host, "POST", "/domains", { domain: "acme.com", role: "collaborator" })).status).toBe(201);
+    expect((await p.api(bo, "POST", "/join", { domain: "acme.com" })).status).toBe(201);
+    const { body: link } = await p.rooms("POST", "/invites", { role: "collaborator", reusable: true });
+    const { id } = await p.enter(p.host);
+    await forget(p, bo);
+    const back = () => way === "a link" ? call(bo, "POST", `/api/rooms/${p.room}/redeem`, { invite: link.secret }) : p.api(bo, "POST", "/join", { domain: "acme.com" });
+    const clerk = slowly(bo);
+    const early = back();
+    await clerk.asked();
+    mailbox("unverified");
+    expect((await p.ask(bo, { op: "join", id })).status).toBe(403);
+    clerk.answer();
+    expect(await early).toMatchObject({ status: 403, body: { error: "not_member" } });
+    expect((await p.ask(bo, { op: "join", id })).status).toBe(403);
+    // Verified again, and asked about since: in again.
+    mailbox("verified");
+    expect((await back()).status).toBe(201);
+    addresses.delete(bo.user);
   });
 
   it("someone whose sign-in runs out while the relay reads their request, or makes the call's room, gets no pass", async () => {
