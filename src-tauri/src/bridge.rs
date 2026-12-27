@@ -1334,14 +1334,14 @@ impl KitchenBridge {
             if out.code != Some(SSH_UNREACHABLE) {
                 return Ok((out, tailnet));
             }
-            if out.stderr.contains("Host key verification failed") {
-                let why = host_key_unconfirmed(host, &tailnet, Some(&key));
-                return Err(BridgeError::Unreachable(format!("{host}: {why}")));
-            }
             // The command may have run there before the connection dropped. Another address could
             // run it twice, or fail in words that say it never went.
             if !never_connected(&out.stderr) {
                 let why = out.stderr.trim();
+                return Err(BridgeError::Unreachable(format!("{host}: {why}")));
+            }
+            if out.stderr.contains("Host key verification failed") {
+                let why = host_key_unconfirmed(host, &tailnet, Some(&key));
                 return Err(BridgeError::Unreachable(format!("{host}: {why}")));
             }
         }
