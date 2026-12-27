@@ -29,7 +29,7 @@ describe("a project whose host moved it to a new room takes its direct messages 
     panel = await import("./dmPanel");
   });
 
-  it("the open conversation stays, in the same box, so typing goes on where it was", () => {
+  it("the open conversation stays, in the same box", () => {
     type("old", "sam", "half a thought");
     const before = box("old");
     panel.followDms("old", "new");
@@ -48,6 +48,9 @@ describe("a project whose host moved it to a new room takes its direct messages 
     expect(box("new")!.value).toBe("for Sam");
     dm.openDm("new", "wren");
     expect(box("new")!.value).toBe("for Wren");
+    // None stays behind, for a project that is that room again.
+    dm.openDm("old", "sam");
+    expect(box("old")!.value).toBe("");
   });
 
   it("words typed to the same person in both rooms are both kept", () => {

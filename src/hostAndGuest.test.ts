@@ -569,6 +569,38 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     }
   });
 
+  it("takes a direct message to no project when it can't tell which one moved", async () => {
+    joined = true;
+    inOther = true;
+    await launch();
+    await open("Comet");
+    const { openDm, dmOpen } = await import("./dm");
+    openDm(OTHER, "user_omar");
+    const box = () => root().querySelector<HTMLTextAreaElement>(".dm-panel .dm-box");
+    await waitFor(() => expect(box()).not.toBeNull());
+    box()!.value = "For Omar alone";
+    const to = "a".repeat(32);
+    const was = { ...otherRoom };
+    threads[to] = threads[OTHER];
+    try {
+      // Both rooms went and one came: it can be either's.
+      joined = false;
+      Object.assign(otherRoom, { room: to });
+      Object.assign(other, { id: to });
+      listeners.get("guest-changed")!({ payload: OTHER });
+      const { state } = await import("./app");
+      await waitFor(() => expect(state.joined.map((v) => v.room)).toEqual([to]));
+      await waitFor(() => expect(state.projects.map((p) => p.id)).toContain(to));
+      expect(dmOpen(to)).toBeNull();
+      expect(asked.some((a) => a.cmd === "dm_conversation" && a.args.id === to)).toBe(false);
+      openDm(to, "user_omar");
+      await waitFor(() => expect(box()?.value).toBe(""));
+    } finally {
+      Object.assign(otherRoom, was);
+      Object.assign(other, { id: OTHER });
+    }
+  });
+
   it("keeps a direct message being typed when the project moves to a room this Mac was already in", async () => {
     joined = true;
     inOther = true;
