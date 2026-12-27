@@ -80,7 +80,7 @@ export function joinedNote(link: Pick<LinkView, "joined"> | undefined, named: nu
 
 /** What to do with a link just copied, and what it lets its reader do. */
 export const copiedNext = (l: Pick<LinkView, "role" | "expires">, now = Date.now()) =>
-  `Link copied. Paste it in a message to whoever you're inviting: anyone who opens it joins as ${ROLE_NAMES[l.role]}. It ${l.expires ? `stops working ${stopsAt(l.expires, now)}` : "works until you revoke it"}.`;
+  `${ROLE_NAMES[l.role]} link copied. Paste it in a message to whoever you're inviting: anyone who opens it joins as ${ROLE_NAMES[l.role]}. It ${l.expires ? `stops working ${stopsAt(l.expires, now)}` : "works until you revoke it"}.`;
 
 /** How long new links last, as the end of a sentence about them. */
 export const lastsWords = (ms: number | null) => (ms === null ? "never expire" : `last ${LINK_LASTS.find((l) => l.ms === ms)?.label ?? "a while"}`);

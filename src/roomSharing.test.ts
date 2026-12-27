@@ -280,7 +280,7 @@ it("the history starts folded, and stays as the host leaves it when a link is ma
   expect(fold().open).toBe(true);
 });
 
-it("after a copy the button reads Copied for a moment, and a line says what to do with the link until another role is picked", async () => {
+it("after a copy the button reads Copied for a moment, and a line says what to do with the link", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   onTestFinished(() => void vi.useRealTimers());
   const copy = vi.fn(async () => {});
@@ -294,7 +294,7 @@ it("after a copy the button reads Copied for a moment, and a line says what to d
   expect([main(), next()]).toEqual(["Copy secret link", undefined]);
   create("viewer");
   await settle();
-  const said = "Link copied. Paste it in a message to whoever you're inviting: anyone who opens it joins as Viewer. It works until you revoke it.";
+  const said = "Viewer link copied. Paste it in a message to whoever you're inviting: anyone who opens it joins as Viewer. It works until you revoke it.";
   expect([main(), next()]).toEqual(["Copied", said]);
   await vi.advanceTimersByTimeAsync(2000);
   expect([main(), next()]).toEqual(["Copy secret link", said]);
@@ -309,9 +309,9 @@ it("after a copy the button reads Copied for a moment, and a line says what to d
   create("viewer");
   await settle();
   expect(next()).toBe(said);
-  // It is about the Viewer link, so not said beside another role.
+  // Another role's button isn't the one that was pressed; the line still names the link copied.
   pickRole("owner");
-  expect(next()).toBeUndefined();
+  expect([main(), next()]).toEqual(["Copy secret link", said]);
   // A refused copy never reads Copied, and opens the history to select the link in.
   copy.mockRejectedValue(new Error("NotAllowedError"));
   document.querySelector<HTMLButtonElement>(".share-create")!.click();
@@ -319,6 +319,20 @@ it("after a copy the button reads Copied for a moment, and a line says what to d
   expect([main(), next()]).toEqual(["Copy secret link", undefined]);
   expect(document.querySelector<HTMLDetailsElement>(".share-history")!.open).toBe(true);
   expect(document.querySelector<HTMLInputElement>(".share-url")!.value).toBe("https://example.test/join/r#k=K&i=owner");
+});
+
+it("says which role's link was copied when another is picked while it is being made", async () => {
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+  let answer!: (v: unknown) => void;
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? new Promise((r) => (answer = r)) : null));
+  mount(project("sharing-switch-midway"));
+  await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
+  create("owner");
+  await vi.waitFor(() => expect(answer).toBeDefined());
+  pickRole("viewer");
+  answer(link("owner"));
+  await vi.waitFor(() => expect(document.querySelector(".share-next")?.textContent).toMatch(/^Admin link copied\..* joins as Admin\./));
+  expect([picked(), find("Copied")]).toEqual(["viewer", undefined]);
 });
 
 it("copying a role's link again says nothing about a length unless the host picked one", async () => {

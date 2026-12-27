@@ -51,7 +51,7 @@ try {
   const row = (title) => dialog.locator('.share-invite.active', { hasText: title });
   await create.filter({ hasText: 'Copied' }).waitFor();
   assert.ok(await create.evaluate((b) => b === document.activeElement));
-  assert.match(await dialog.locator('.share-next').innerText(), /^Link copied\. Paste it in a message .* joins as Viewer\./);
+  assert.match(await dialog.locator('.share-next').innerText(), /^Viewer link copied\. Paste it in a message .* joins as Viewer\./);
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^https:/);
   await dialog.screenshot({ path: `${out}/0-copied.png` });
   assert.equal(await dialog.locator('details[open]').count(), 0, 'a copy leaves the history folded');

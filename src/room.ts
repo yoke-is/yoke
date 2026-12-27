@@ -656,7 +656,10 @@ function roleChoice(p: Project): HTMLElement {
 /** Copy secret link, for the picked role, and what to do with the link once it is copied. */
 function linkForm(p: Project, bead?: string, canvas?: string): HTMLElement {
   const role = inviteRoles.get(p.id) ?? "collaborator";
-  const l = linkFor(liveLinks(links.get(p.id)), role);
+  const live = liveLinks(links.get(p.id));
+  const l = linkFor(live, role);
+  // Said whatever role is picked now: a pick made while the link was on its way is for the next one.
+  const last = live?.find((x) => x.id === lastCopied.get(p.id));
   const making = makingLink.has(p.id);
   const done = !!l && copied.get(p.id) === l.id;
   // Both words stay focusable, so a keyboard user who pressed it is still on it after the redraw.
@@ -666,7 +669,7 @@ function linkForm(p: Project, bead?: string, canvas?: string): HTMLElement {
     "div",
     { class: "share-link-form" },
     withContext(focusKeyed(copy, `share-create-${p.id}`), controlContext("Copy a secret link for the picked role", p)),
-    l && lastCopied.get(p.id) === l.id ? h("p", { class: "share-next", role: "status" }, copiedNext(l)) : null,
+    last ? h("p", { class: "share-next", role: "status" }, copiedNext(last)) : null,
   );
 }
 
