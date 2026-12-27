@@ -2118,6 +2118,45 @@ export const SCENES = {
       return { selector: '.window', pad: 0 };
     },
   },
+  'threads-choices': {
+    alt: 'The Threads list with Unread and Mentions first picked: a thread that mentions you on top, and one marked Needs you',
+    query: 'demochannels&calm&people=1',
+    steps: [
+      { text: 'Show only the threads with something new, or all of them.', at: '.threads-picks [aria-label="Which threads"] button' },
+      { text: 'Put the ones that mention you on top.', at: '.threads-picks [aria-label="Order"] button:last-child' },
+      { text: 'Someone is waiting for you here. It stays listed until you answer.', at: '.threads-list .threads-needs-you' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.evaluate(async () => {
+        const [{ call, state }, { resetThreads }] = await Promise.all([import('/src/app.ts'), import('/src/threadOpen.ts')]);
+        // What came before the list was first shown counts as read, so that is put before these replies.
+        localStorage.setItem(`yoke.threads-read.${state.selected}`, JSON.stringify({ since: Date.now() - 25 * 60_000, at: {} }));
+        resetThreads();
+        const record = (event) => call('chat_record', { id: state.selected, event });
+        const threads = [
+          ['01MSGMENTION', 50, 'Who can look at the welcome page before Friday?', 12, '@Ana Lee the new welcome page is ready for you to read.'],
+          ['01MSGNEEDS', 40, 'Can we ship the new pricing page this week?', 20, '<!-- yoke:needs-answer -->\nTwo things are left. Shall I ship it without the yearly plan?'],
+          ['01MSGNEW', 30, 'How is the announcement going?', 6, 'The announcement is drafted.'],
+        ];
+        new MutationObserver(() => { window.__noticed ||= !!document.querySelector('.toast')?.textContent.includes('mentioned you'); }).observe(document.body, { childList: true });
+        // Every question first: one written after a reply that needs an answer counts as the answer.
+        for (const [id, minutes, text] of threads) await record({ type: 'sent', id, at: Date.now() - minutes * 60_000, to: state.selected, label: 'AD', text });
+        for (const [id, , , minutes, text] of threads.sort((a, b) => b[3] - a[3])) {
+          const at = Date.now() - minutes * 60_000;
+          await record({ type: 'reply', id, at, file: `${id}-${at}.md`, seq: null, is_final: true, text });
+        }
+      });
+      await page.locator('.threads-row').click();
+      await page.locator('.threads-picks').getByRole('button', { name: 'Mentions first', exact: true }).click();
+      await page.locator('.threads-item[data-thread="01MSGMENTION"]').waitFor();
+      await page.locator('.threads-item[data-thread="01MSGNEEDS"] .threads-needs-you').waitFor();
+      // The mention's own notice covers the top of the list for a few seconds.
+      await page.waitForFunction(() => window.__noticed && !document.querySelector('.toast'), null, { timeout: 30_000 });
+      return { selector: '.window', pad: 0 };
+    },
+  },
   'emoji-picker': {
     alt: 'The emoji picker open over the message box',
     query: 'calm',
