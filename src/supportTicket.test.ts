@@ -420,6 +420,49 @@ describe("all of a person's tickets", () => {
     t.resetTicket();
   });
 
+  /** Ticket `n` picked with a half-written answer, then the saved sign-in found ended as the list is read. */
+  async function endedOn(n: number) {
+    const { t } = await opened();
+    app.call.mockResolvedValue(read(n, "hi"));
+    t.showTicket(row(n));
+    await settle();
+    t.openTicket()!.draft = "Half an ans";
+    app.call.mockRejectedValueOnce({ kind: "auth", message: "Sign in to Yoke to see your tickets." });
+    t.openTicketList();
+    await settle();
+    app.call.mockReset();
+    app.call.mockImplementation(async (cmd: string) => (cmd === "support_tickets_mine" ? { tickets: [row(n)], more: false } : read(n, "newer")));
+    return t;
+  }
+
+  it.each([["still open", false], ["closed again", true]])("a new ticket started after the sign-in ended, %s, loses no half-written answer", async (_name, closed) => {
+    const t = await endedOn(9);
+    // The redraw the sign-in prompt causes.
+    expect(t.openTicket()).toBeNull();
+    t.startTicket(P, "");
+    if (closed) t.closeTicket();
+    who.id = "user_a";
+    t.openTicket();
+    if (!closed) t.showTicket(row(9));
+    expect(t.openTicket()).toMatchObject({ draft: "Half an ans", ticket: { number: 9 } });
+    t.resetTicket();
+  });
+
+  it("the sign-in's end counts though no redraw reaches the panel before the next sign-in", async () => {
+    const t = await endedOn(9);
+    who.id = "user_a";
+    signin.back();
+    await settle();
+    expect(t.openTicket()?.draft).toBe("Half an ans");
+    expect(t.ticketList()?.tickets?.map((x) => x.number)).toEqual([9]);
+    // Signing out for real afterwards leaves nothing to bring back.
+    who.id = null;
+    expect(t.openTicket()).toBeNull();
+    who.id = "user_a";
+    expect(t.openTicket()).toBeNull();
+    t.resetTicket();
+  });
+
   it("an answer that brought the whole chat back ends the loading a slow first read left", async () => {
     const { t } = await opened();
     app.call.mockReturnValueOnce(deferred<unknown>().promise);

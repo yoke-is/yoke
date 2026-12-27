@@ -109,7 +109,7 @@ function sameAccount(): string | null {
         open = ended.open;
         startPolling();
         queueMicrotask(() => void refreshTicket());
-      }
+      } else if (ended.open?.ticket && ended.open.draft.trim()) left.set(ended.open.ticket.number, ended.open);
     }
     ended = null;
   }
@@ -162,7 +162,11 @@ export async function readTickets() {
     // The saved sign-in ended while Yoke ran: ask for it again, unless this list is no longer shown.
     if (list === l && sameAccount() === who) {
       ended = { who, open: open?.link ? open : null, left: new Map(left) };
-      if (signInAgain(e, "See your tickets", () => { if (openTicket() && !list) openTicketList(); })) return;
+      if (signInAgain(e, "See your tickets", () => { if (openTicket() && !list) openTicketList(); })) {
+        // Seen as signed out now, whether or not a redraw reaches this panel before the next sign-in.
+        sameAccount();
+        return;
+      }
       ended = null;
     }
     l.error = words(e, "Yoke couldn't read your tickets. Try again.");
@@ -227,7 +231,6 @@ export function closeTicket() {
   open = null;
   list = null;
   left.clear();
-  ended = null;
   stopPolling();
   render();
 }
