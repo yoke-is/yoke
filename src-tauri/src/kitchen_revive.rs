@@ -103,6 +103,13 @@ fn done_now(times: &Times, dir: &Path, k: &KitchenRef) {
         );
 }
 
+/// It is done again the next time, however lately it was.
+fn undone(times: &Times, dir: &Path, k: &KitchenRef) {
+    if let Some(t) = times.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        t.remove(&(dir.to_path_buf(), k.host.clone(), k.name.clone()));
+    }
+}
+
 /// Tests' stand-in for `sysctl`, by app folder.
 #[cfg(test)]
 static SYSCTL_FOR: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
@@ -380,8 +387,14 @@ pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
     let supervisor = if id.is_empty() || fresh {
         known
     } else {
-        done_now(&LOOKED, dir, k);
-        match listed(b, &k.host, id) {
+        let read = listed(b, &k.host, id);
+        // With none known yet, the next status asks again.
+        if read.is_some() || known.is_some() {
+            done_now(&LOOKED, dir, k);
+        } else {
+            undone(&LOOKED, dir, k);
+        }
+        match read {
             Some((k, _)) => k["supervisor"]["id"].as_str().map(str::to_string),
             // The one saved still has to match before anything is started.
             None => known,
@@ -684,8 +697,9 @@ fn start_later(b: &Arc<KitchenBridge>, stop: &Arc<Stop>, project: &str, s: Seen,
             save(&dir, &seen);
         }
         if matches!(started, Started::Up { .. }) {
-            hand_out(&b, &stop, &project, &k);
-            // Seen running now, so that a crash before the next look is a crash too.
+            // Seen running now, so that a crash before the next look is a crash too. The same read
+            // hands out its work.
+            undone(&HANDED, &dir, &k);
             if let Ok(p) = b.store().get_project(&project) {
                 let _ = status(&b, &stop, &p);
             }
@@ -1816,6 +1830,21 @@ mod tests {
     }
 
     #[test]
+    fn a_supervisor_not_known_yet_is_asked_for_until_it_is() {
+        let (f, k) = modern("local");
+        f.b.suspend_kitchen("local", "i1").unwrap();
+        f.set("lifecycle", "running");
+        f.set("up", "");
+        f.set("no-ls", "");
+        read(&f, &k).unwrap();
+        assert_eq!(f.seen().supervisor, None);
+        f.unset("no-ls");
+        read(&f, &k).unwrap();
+        f.crash();
+        f.comes_back(&k);
+    }
+
+    #[test]
     fn a_crash_right_after_a_restart_is_seen_as_one() {
         let (f, k) = modern("local");
         f.crash();
@@ -1896,6 +1925,7 @@ mod tests {
         f.crash();
         assert!(matches!(read(&f, &k), Err(Down::Starting)));
         until("the release is tried", || f.asked("start-delivery") == 1);
+        until("it is seen running", || f.seen().phase == Phase::Running);
         read(&f, &k).unwrap();
         assert!(f.seen().release_due);
         f.unset("lose");
