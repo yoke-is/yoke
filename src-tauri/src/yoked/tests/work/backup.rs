@@ -235,6 +235,7 @@ fn a_push_that_failed_says_so_through_a_restart_and_is_tried_again_until_it_goes
     fs::rename(r.at("remote.git"), r.at("away")).unwrap();
     let c = commit(&a.folder, "one");
     s.sees_why(&mut r, "didn't go through");
+    assert_eq!(r.shown()["saved"], json!(null), "nothing got there");
     let again = Server::open(r.home.path(), None).unwrap();
     let kept = crate::yoked::backup::shown(&again, &r.room);
     assert!(kept["not_saved"][0]["why"].is_string(), "{kept}");
@@ -2346,6 +2347,12 @@ fn a_yes_given_as_the_agent_finishes_says_its_last_commit_didnt_go() {
         if heard {
             assert!(r.why().contains("haven't said yet"), "{}", r.shown());
             assert_eq!(r.may_go("y", true)["ok"], true);
+            // Said with the answer: no look has come since.
+            assert!(
+                r.why().contains("The agent finished before"),
+                "{}",
+                r.shown()
+            );
         }
         r.n.shared.lock().backup.release(&id);
         looks(&mut s);
@@ -2450,6 +2457,9 @@ fn a_project_is_asked_about_once_what_was_saved_of_it_cant_be_read() {
         }
         opened(&mut n.backup, private);
     }
+    let names = fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name());
+    let aside = names.filter(|n| n.to_string_lossy().contains(".bad-"));
+    assert_eq!(aside.count(), 1, "what couldn't be read is kept once");
     let folders = json!({ &r.room: r.at("project") });
     let told = json!({"projects": [r.room], "folders": folders});
     assert_eq!(body(&r.c.ask("f3", "node.follow", told))["ok"], true);
@@ -2503,32 +2513,46 @@ fn slow_in(r: &Rig, at: &str, first: &str) -> String {
 
 #[test]
 fn a_no_given_while_an_ended_task_is_settled_stands() {
-    let mut r = project(public, SOON);
-    let mut a = r.worker("a1");
-    let mut s = r.server(LEASE, json!([]));
-    takes(&mut s, &mut a, "t-1", 1);
-    commit(&a.folder, "one");
-    s.sees_why(&mut r, "haven't said yet");
-    only_the_finish_looks(&r);
-    let (reading, go) = (r.at("reading"), r.at("go"));
-    static SLOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let wait = format!(
-        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
-        reading.display(),
-        go.display()
-    );
-    SLOW.set(slow_in(&r, "a1", &wait)).unwrap();
-    r.n.shared.lock().backup.open = |dir, _| {
-        let mut w = Wip::open(dir, SLOW.get().unwrap())?;
-        w.protocols = "file";
-        Ok(w)
-    };
-    lost(&r, &mut s, &a, "t-1", 1);
-    s.serve_until("the task to be settled", &|| reading.exists());
-    assert_eq!(r.may_go("n", false)["ok"], true);
-    fs::write(&go, "").unwrap();
-    looks(&mut s);
-    assert_eq!(r.shown()["not_saved"], json!([]), "its owner chose not to");
+    // `unread`: the project's remote can't be read as the settling begins.
+    for unread in [false, true] {
+        let mut r = project(public, SOON);
+        let mut a = r.worker("a1");
+        let mut s = r.server(LEASE, json!([]));
+        takes(&mut s, &mut a, "t-1", 1);
+        commit(&a.folder, "one");
+        s.sees_why(&mut r, "haven't said yet");
+        only_the_finish_looks(&r);
+        let (reading, go) = (r.at("reading"), r.at("go"));
+        static SLOW: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        let wait = format!(
+            "touch '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
+            reading.display(),
+            go.display()
+        );
+        *SLOW.lock().unwrap() = slow_in(&r, "a1", &wait);
+        r.n.shared.lock().backup.open = |dir, _| {
+            let mut w = Wip::open(dir, &SLOW.lock().unwrap())?;
+            w.protocols = "file";
+            Ok(w)
+        };
+        let (dir, away) = (r.at("project/.git"), r.at("away"));
+        if unread {
+            fs::rename(&dir, &away).unwrap();
+        }
+        lost(&r, &mut s, &a, "t-1", 1);
+        s.serve_until("the task to be settled", &|| reading.exists());
+        if unread {
+            fs::rename(&away, &dir).unwrap();
+        }
+        assert_eq!(r.may_go("n", false)["ok"], true);
+        fs::write(&go, "").unwrap();
+        looks(&mut s);
+        assert_eq!(
+            r.shown()["not_saved"],
+            json!([]),
+            "{unread}: its owner chose not to"
+        );
+    }
 }
 
 #[test]
@@ -2593,9 +2617,15 @@ fn a_no_to_a_private_remote_leaves_no_row_of_a_task_that_ends_then() {
         r.n.shared.lock().backup.hold(&id);
         lost(&r, &mut s, &a, "t-1", 1);
         assert_eq!(r.may_go("n", false)["ok"], true);
+        let said = r.log_count("work.not_saved");
         r.n.shared.lock().backup.release(&id);
         looks(&mut s);
         assert_eq!(r.shown()["not_saved"], json!([]), "{fails}");
+        assert_eq!(
+            r.log_count("work.not_saved"),
+            said,
+            "{fails}: they chose it"
+        );
     }
 }
 
@@ -2624,7 +2654,12 @@ fn a_no_to_another_remote_hides_no_row_of_a_task_that_ends() {
 
 #[test]
 fn a_no_to_the_remote_before_says_nothing_of_a_task_that_never_got_to_the_new_one() {
-    for (refused, gone) in [(false, false), (false, true), (true, false)] {
+    for (refused, then) in [
+        (false, "changed"),
+        (false, "gone"),
+        (true, "changed"),
+        (true, "unreadable"),
+    ] {
         let mut r = project(private, NEVER_AGAIN);
         let mut a = r.worker("a1");
         let mut s = r.server(LEASE, json!([]));
@@ -2639,11 +2674,16 @@ fn a_no_to_the_remote_before_says_nothing_of_a_task_that_never_got_to_the_new_on
             s.sees_why(&mut r, "You chose not to");
         }
         only_the_finish_looks(&r);
-        if gone {
-            git(&a.folder, &["remote", "remove", "origin"]);
-        } else {
-            let other = r.at("other.git").to_string_lossy().into_owned();
-            git(&a.folder, &["remote", "set-url", "origin", &other]);
+        match then {
+            "gone" => {
+                git(&a.folder, &["remote", "remove", "origin"]);
+            }
+            "changed" => {
+                let other = r.at("other.git").to_string_lossy().into_owned();
+                git(&a.folder, &["remote", "set-url", "origin", &other]);
+            }
+            // It may be another by now.
+            _ => fs::rename(r.at("project/.git"), r.at("away")).unwrap(),
         }
         if !refused {
             commit(&a.folder, "two");
@@ -2652,7 +2692,7 @@ fn a_no_to_the_remote_before_says_nothing_of_a_task_that_never_got_to_the_new_on
         looks(&mut s);
         assert!(
             r.why().contains("hold on the task ended"),
-            "refused {refused}, gone {gone}: {}",
+            "refused {refused}, {then}: {}",
             r.shown()
         );
     }
