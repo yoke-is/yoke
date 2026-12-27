@@ -1222,6 +1222,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .add-form .row { display: flex; gap: 8px; }
 .add-form .add-existing:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }
 /* Kept in the page while empty, so a screen reader hears it fill; it takes up no gap then. */
+.add-form .add-mac-asks { margin: 0; }
 .add-form .add-mac-asks:empty { margin-top: -12px; }
 .add-form .add-existing-toggle { align-self: flex-start; padding: 0; color: var(--muted); font-size: 13px; font-weight: 400; }
 .add-form .row input { flex: 1; }
