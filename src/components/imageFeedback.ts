@@ -8,6 +8,7 @@ import { h } from "../dom";
 import { annotationScene, choiceText, chosenImage, imageReactions, imageReference, REACTION_TEXT, type Reaction } from "../imageFeedbackLogic";
 import type { Project } from "../logic";
 import { encodeReply } from "../replyLogic";
+import { read } from "../messageReads";
 import { sourceAt } from "../replySources";
 import { turns, type ChatEvent, type Turn } from "../thread";
 import { roleIn, viewerIn } from "../role";
@@ -31,14 +32,17 @@ function folded(events: ChatEvent[]): Turn[] {
 /** The toolbar for each image of the message at `key` (a turn id, or `turn#n` for a reply) in `p`'s thread. */
 export function imageTools(p: Project, key: string): ImageTools {
   return ({ src, alt, index, img }) => {
-    const events = chat.threads.get(p.id) ?? [];
-    const message = sourceAt(events, key);
-    if (!message) return null;
-    const ref = imageReference(message, index, alt);
-    const all = folded(events);
-    const counts = imageReactions(all, ref.source, index, viewerIn(p.id));
-    const latest = ref.option ? chosenImage(all, ref.id, viewerIn(p.id)) : null;
-    const chosen = latest?.source === ref.source && latest.image === index;
+    const said = read(() => {
+      const events = chat.threads.get(p.id) ?? [];
+      const message = sourceAt(events, key);
+      if (!message) return null;
+      const ref = imageReference(message, index, alt);
+      const all = folded(events);
+      const latest = ref.option ? chosenImage(all, ref.id, viewerIn(p.id)) : null;
+      return { ref, counts: imageReactions(all, ref.source, index, viewerIn(p.id)), chosen: latest?.source === ref.source && latest.image === index };
+    });
+    if (!said) return null;
+    const { ref, counts, chosen } = said;
     let sending = false;
     /** Send `text` as a reply quoting this image; `what` names it in the error a failed send shows. */
     const reply = async (text: string, what: string) => {
