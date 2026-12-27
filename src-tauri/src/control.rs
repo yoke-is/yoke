@@ -379,8 +379,9 @@ fn phone_text(text: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut run: Vec<&str> = Vec::new();
     for line in text.split('\n') {
-        let bare = line.strip_suffix('\r').unwrap_or(line);
-        if let Some((alt, _)) = crate::chat::image_line(bare) {
+        if let Some((alt, _)) = crate::chat::image_line(line.trim()) {
+            let lead = line.len() - line.trim_start().len();
+            let alt = lead + alt.start..lead + alt.end;
             out.extend(crate::secrets::redact_lines(&run));
             run.clear();
             let words = crate::secrets::redact(&line[alt.clone()]).replace(
@@ -4212,6 +4213,15 @@ mod tests {
             phone_text(&format!("token {key}\n{data}\r\nDone")),
             format!("token [REDACTED SECRET]\n![]({data})\r\nDone")
         );
+        // White space around a picture's line keeps it one, as in the window.
+        for line in [
+            format!("  {data}  \r"),
+            format!("\t![token {key}]({data}) "),
+        ] {
+            let shown = phone_text(&line);
+            assert!(shown.contains(&format!("]({data})")), "{shown}");
+            assert!(!shown.contains(&key), "{shown}");
+        }
     }
 
     #[test]
