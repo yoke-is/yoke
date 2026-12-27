@@ -1876,6 +1876,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // After a few of Yoke's own tries, in that line's place: that there is still no answer.
   const none = trying || unknown ? null : tried;
   const first = (wait === "working" || wait === "slow") && awaitsFirst(p, t);
+  if (first && t.askedAgain?.retry && !isAskingAgain(t.id)) again.length = 0;
   const why = first && saysWhy(p);
   const told = none && !isAskingAgain(t.id) && !why ? (first ? firstAnswerLine(p, t, none, mine, name, grouped) : triesLine(p, t, none, mine, name, grouped)) : null;
   if (server) {
@@ -1916,11 +1917,14 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
 
 /** Whether `t`, still waiting, is a message to `p`'s Concierge before it has written anything: the
  *  note above the chat says what it waits on, so it shows no count of Yoke's tries. */
-const awaitsFirst = (p: Project | undefined, t: Turn) => !!p && t.to === p.id && !t.cook && firstAnswerDue(p);
+const awaitsFirst = (p: Project, t: Turn) => t.to === p.id && !t.cook && firstAnswerDue(p);
+
+/** That Yoke goes on asking `name` by itself, on hover. */
+const askingTitle = (name: string) => `Yoke asks again on its own, less and less often, for about a day. It waits while everything is stopped or ${name} can't take it.`;
 
 /** `triesLine` for such a message, with no count. */
 const firstAnswerLine = (p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAnswerYet>>, mine: boolean, name: string, grouped: boolean): HTMLElement =>
-  h("div", { class: "working slow" }, none.stopped ? `${name} hadn't answered when Yoke stopped asking.` : `${name} hasn't answered yet.`, mine ? askAgainButton(p, t, name, grouped) : null);
+  h("div", { class: "working slow", ...(none.stopped ? {} : { title: askingTitle(name) }) }, none.stopped ? `${name} hadn't answered when Yoke stopped asking.` : `${name} hasn't answered yet.`, mine ? askAgainButton(p, t, name, grouped) : null);
 
 /** Above the chat: that the project's agents aren't running, or what a new project's Concierge waits on. */
 const startLine = (p: Project) => conciergeStart(p) ?? chatRestart(p);
@@ -1933,7 +1937,7 @@ function triesLine(p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAn
   const answered = none.started ? "finished answering" : "answered";
   return h(
     "div",
-    { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own, less and less often, for about a day. It waits while everything is stopped or ${name} can't take it.` }) },
+    { class: "working slow", ...(none.stopped ? {} : { title: askingTitle(name) }) },
     none.stopped ? `${name} hadn't ${answered} when Yoke stopped asking. It asked again ${count}.` : `${name} hasn't ${answered}. Yoke has asked again ${count}, last at ${time(none.at)}.`,
     mine ? askAgainButton(p, t, name, grouped) : null,
   );
@@ -1955,7 +1959,6 @@ function askedAgainNote(t: Turn, name: string, grouped: boolean, trying: boolean
   const who = grouped ? `${name}: ` : "";
   if (isAskingAgain(t.id)) return [h("div", { class: "working note asked-again" }, `${who}Asking again…`)];
   if (!t.askedAgain) return [];
-  if (t.askedAgain.retry && drawing?.project === t.to && awaitsFirst(state.projects.find((x) => x.id === t.to), t)) return [];
   const { at, resent, retry } = t.askedAgain;
   const how = resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
   if (retry) return [h("div", { class: "working note asked-again", title: `Yoke asked again on its own: ${how}` }, `${who}${trying ? "Still trying: retry" : "Retry"} ${retry} of ${AUTO_RETRIES} at ${time(at)}`)];
