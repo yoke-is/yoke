@@ -454,7 +454,10 @@ describe("all of a person's tickets", () => {
     t.showTicket(row(9));
     await settle();
     t.openTicket()!.draft = "Half an ans";
+    app.call.mockResolvedValue(read(7, "seven"));
     t.showTicket(row(7));
+    await settle();
+    expect(t.openTicket()?.ticket?.number).toBe(7);
     app.call.mockReset();
     app.call.mockRejectedValueOnce({ kind: "auth", message: "Sign in to Yoke to see your tickets." });
     t.openTicketList();
