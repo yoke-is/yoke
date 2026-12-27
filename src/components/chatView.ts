@@ -644,13 +644,12 @@ const inboxAnswers = (p: Project): ReadonlySet<string> => new Set(currentInbox()
 const openAsks = (p: Project) => waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
 /** Every message in `p` that waits on the viewer, as the channels count them: one that asks, or one their
  *  reply to didn't go. */
-const waitingOn = (p: Project): ReadonlySet<string> => new Set([...inboxAnswers(p), ...openAsks(p).map((e) => e.id),
+const waitingOn = (p: Project, answers = inboxAnswers(p), asks = openAsks(p)): ReadonlySet<string> => new Set([...answers, ...asks.map((e) => e.id),
   ...(isGuestIn(p.id) ? joinedIn(p.id)?.outbox ?? [] : []).filter(notSent).map((m) => decodeReply(m.context)?.id ?? "")]);
 
 /** The threads the list shows, as picked above it. Unread keeps a read one while it waits on the viewer. */
-function pickedThreads(p: Project): MyThread[] {
+function pickedThreads(p: Project, due: ReadonlySet<string>): MyThread[] {
   const { all, mentions } = threadsPick();
-  const due = waitingOn(p);
   const threads = all ? myThreads(p) : myThreads(p).filter((t) => listedUnread(p, t) || threadWaits(t, due));
   return mentions ? mentionsFirst(threads) : threads;
 }
@@ -680,10 +679,10 @@ export function threadsView(p: Project): HTMLElement {
   const { main, box, el } = list;
   const now = list;
   if (!main.isConnected) now.drawn = new Set();
-  const all = pickedThreads(p);
   const answerIds = inboxAnswers(p);
   const asks = openAsks(p);
-  const due = waitingOn(p);
+  const due = waitingOn(p, answerIds, asks);
+  const all = pickedThreads(p, due);
   const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, due) || listedUnread(p, t));
   for (const t of shown) now.drawn.add(t.root.id);
   // Replies waiting to be read aloud are the channel's, which is off screen.
@@ -697,7 +696,7 @@ export function threadsView(p: Project): HTMLElement {
     ...shown.map((t) => threadRow(p, t, due)),
     ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
       // Read at the press: a redraw keeps a button that looks the same, with this handler.
-      for (const t of pickedThreads(p).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
+      for (const t of pickedThreads(p, waitingOn(p)).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
       render();
     }, "link threads-more")] : []),
   ]));
