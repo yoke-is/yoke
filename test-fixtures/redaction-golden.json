@@ -994,5 +994,12 @@
 {"input":"## Notes\n\n- **not addresses: 999.1.2.3, 300.0.0.1 and http://256.1.1.1/x**\n\n> quoted line\n","level":"full","output":"## Notes\n\n- **not addresses: 999.1.2.3, 300.0.0.1 and u20**\n\n> quoted line\n"},
 {"input":"```\nnot addresses: 999.1.2.3, 300.0.0.1 and http://256.1.1.1/x\n```","level":"full","output":"```\nnot addresses: 999.1.2.3, 300.0.0.1 and u20\n```"},
 {"input":"{\"id\":7,\"note\":\"not addresses: 999.1.2.3, 300.0.0.1 and http://256.1.1.1/x\"}","level":"full","output":"{\"id\":7,\"note\":\"not addresses: 999.1.2.3, 300.0.0.1 and u20\"}"},
+{"input":"split key ghp\u005fABCDEF\u0001GHIJKLMNOPQRSTUVWX and API\u005fTOKEN=abc123","level":"floor","output":"split key s32 and API\u005fTOKEN=v8"},
+{"input":"split key ghp\u005fABCDEF\u0001GHIJKLMNOPQRSTUVWX and API\u005fTOKEN=abc123","level":"full","output":"split key s32 and API\u005fTOKEN=v8"},
+{"input":"Before the call, split key ghp\u005fABCDEF\u0001GHIJKLMNOPQRSTUVWX and API\u005fTOKEN=abc123 - and then we shipped it.","level":"floor","output":"Before the call, split key s32 and API\u005fTOKEN=v32"},
+{"input":"Before the call, split key ghp\u005fABCDEF\u0001GHIJKLMNOPQRSTUVWX and API\u005fTOKEN=abc123 - and then we shipped it.","level":"full","output":"Before the call, split key s32 and API\u005fTOKEN=v32"},
+{"input":"## Notes\n\n- **split key ghp\u005fABCDEF\u0001GHIJKLMNOPQRSTUVWX and API\u005fTOKEN=abc123**\n\n> quoted line\n","level":"full","output":"## Notes\n\n- **split key s32 and API\u005fTOKEN=v8\n\n> quoted line\n"},
+{"input":"```\nsplit key ghp\u005fABCDEF\u0001GHIJKLMNOPQRSTUVWX and API\u005fTOKEN=abc123\n```","level":"full","output":"```\nsplit key s32 and API\u005fTOKEN=v8\n```"},
+{"input":"{\"id\":7,\"note\":\"split key ghp\u005fABCDEF\\u0001GHIJKLMNOPQRSTUVWX and API\u005fTOKEN=abc123\"}","level":"full","output":"{\"id\":7,\"note\":\"split key ghp\u005fABCDEF\\u0001GHIJKLMNOPQRSTUVWX and API\u005fTOKEN=v8"},
 {"input":"Deploy 🚀 to https://staging.example.com/admin then ping Dana Example 👋🏽","level":"none","output":"Deploy 🚀 to https://staging.example.com/admin then ping Dana Example 👋🏽"}
 ]}

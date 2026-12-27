@@ -156,6 +156,33 @@ it("puts the host's photo on their messages to a guest, also on ones drawn befor
   }
 });
 
+it("says the role of someone who joined beside their message, also on one drawn before it was known or changed", async () => {
+  const { stopOwnerAgent } = await import("../room");
+  const { msg } = await setup([
+    { ...asked("a", 1, "Ship it"), author: { id: "m2", name: "Kim", role: "guest" } }, answer("a", 2, "Shipped"),
+    { ...asked("b", 3, "Me too"), author: { id: "gone", name: "Lee", role: "guest" } }, answer("b", 4, "Yes"),
+  ]);
+  const at = (key: string) => msg(key)!.querySelector(".who-at")!.textContent!;
+  const room = async (view: object | null) => {
+    app.call.mockImplementation(((cmd: string) => Promise.resolve(cmd === "room_act" ? view : null)) as never);
+    // Any action in Share answers with the room as it is now.
+    await stopOwnerAgent(project as never, { member: "m2", name: "x" } as never);
+  };
+  const kim = (role: string) => room({ online: true, held: [], members: [{ id: "m2", name: "Kim", admitted: true, role }] });
+  const time = at("a");
+  expect(time).toMatch(/^\d/);
+  try {
+    await kim("owner");
+    expect(at("a")).toBe(`admin, ${time}`);
+    expect(at("b")).toBe(time);
+    await kim("viewer");
+    expect(at("a")).toBe(`viewer, ${time}`);
+  } finally {
+    await room(null);
+    app.call.mockImplementation(async () => null);
+  }
+});
+
 it("repaints a kept turn's agent pill when the agent's state changes", async () => {
   const { msg } = await setup([{ type: "posted", id: "a", at: 1, file: "a.md", text: "cx-g is on it" }]);
   const pill = msg("a#0")!.querySelector<HTMLElement>(".agent-pill")!;
