@@ -1,6 +1,6 @@
 {
   "version": "0.1.44",
-  "source": "72af336e0221b392c53aa9c199c57fb62121a83d",
+  "source": "0a3ec3192b9021c93e0ead9fe0b202a5385c959d",
   "images": [
     {
       "id": "task-layers",
@@ -24,8 +24,8 @@
         },
         {
           "text": "The chat runs under both.",
-          "x": 70.2,
-          "y": 41.1
+          "x": 58.4,
+          "y": 73.5
         }
       ]
     },
