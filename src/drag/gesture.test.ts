@@ -157,6 +157,58 @@ it("an Option-drag beside words selects them only once drag to capture is off", 
   }
 });
 
+it("turned off, a drag from empty space selects none of the words it passes", async () => {
+  await installed();
+  const { setDragCapture } = await import("./capturePreference");
+  const blank = document.createElement("div");
+  const words = document.createElement("p");
+  words.textContent = "Words the drag passes";
+  document.body.append(blank, words);
+  const send = (type: string, at: number) => blank.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, clientX: at, clientY: at }));
+  try {
+    setDragCapture(false);
+    send("pointerdown", 205);
+    // What the browser does by itself as the pointer moves.
+    const range = document.createRange();
+    range.selectNodeContents(words);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    send("pointermove", 280);
+    expect(window.getSelection()!.toString()).toBe("");
+    expect(document.documentElement.classList.contains("yk-still")).toBe(true);
+    expect(document.querySelector(".yk-box")).toBeNull();
+    send("pointerup", 280);
+    expect(document.documentElement.classList.contains("yk-still")).toBe(false);
+  } finally {
+    localStorage.removeItem("yoke.drag-capture");
+  }
+});
+
+it("turned off, a Library item can still be dragged, and a picture or link still can't", async () => {
+  await installed();
+  const { setDragCapture } = await import("./capturePreference");
+  const item = document.createElement("div");
+  item.setAttribute("draggable", "true");
+  const picture = document.createElement("img");
+  document.body.append(item, picture);
+  const drags = (el: HTMLElement) => {
+    el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 205, clientY: 205 }));
+    el.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 280, clientY: 280 }));
+    const e = new Event("dragstart", { bubbles: true, cancelable: true });
+    el.dispatchEvent(e);
+    const still = document.documentElement.classList.contains("yk-still");
+    el.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 280 }));
+    return { starts: !e.defaultPrevented, still };
+  };
+  try {
+    setDragCapture(false);
+    expect(drags(item)).toEqual({ starts: true, still: false });
+    expect(drags(picture)).toEqual({ starts: false, still: true });
+  } finally {
+    localStorage.removeItem("yoke.drag-capture");
+  }
+});
+
 it("asks nothing about a box over a row only the host sees, or over its words drawn elsewhere", async () => {
   const { chat } = await import("../chat");
   await installed();
@@ -380,31 +432,4 @@ it("over an open dialog, draws the box and shows the viewer inside it, and asks 
   expect(ask.mock.calls[0]?.[2]).toContain("in the dialog");
   expect(ask.mock.calls[0]?.[2]).not.toContain("behind the dialog");
   dialog.close();
-});
-
-it("turned off, a drag from empty space selects none of the words it passes", async () => {
-  await installed();
-  const { setDragCapture } = await import("./capturePreference");
-  const blank = document.createElement("div");
-  const words = document.createElement("p");
-  words.textContent = "Words the drag passes";
-  document.body.append(blank, words);
-  const send = (type: string, at: number) => blank.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, clientX: at, clientY: at }));
-  try {
-    setDragCapture(false);
-    send("pointerdown", 205);
-    // What the browser does by itself as the pointer moves.
-    const range = document.createRange();
-    range.selectNodeContents(words);
-    window.getSelection()!.removeAllRanges();
-    window.getSelection()!.addRange(range);
-    send("pointermove", 280);
-    expect(window.getSelection()!.toString()).toBe("");
-    expect(document.documentElement.classList.contains("yk-still")).toBe(true);
-    expect(document.querySelector(".yk-box")).toBeNull();
-    send("pointerup", 280);
-    expect(document.documentElement.classList.contains("yk-still")).toBe(false);
-  } finally {
-    localStorage.removeItem("yoke.drag-capture");
-  }
 });

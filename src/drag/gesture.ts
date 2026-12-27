@@ -361,9 +361,12 @@ export function installDragToChat(): void {
     },
     true,
   );
-  // A pressed image or link would start the browser's own drag instead.
+  // A pressed image or link would start the browser's own drag instead. With drag to capture off, what
+  // the app itself makes draggable, such as a Library item, still is.
   window.addEventListener("dragstart", (e) => {
-    if (start) e.preventDefault();
+    if (!start) return;
+    if (start.still && e.target instanceof Element && e.target.closest("[draggable='true']")) endDrag();
+    else e.preventDefault();
   }, true);
   window.addEventListener(
     "keydown",
