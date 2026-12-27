@@ -775,7 +775,7 @@ impl Threads {
                     let ticket = match bridge.resend_waiting(&project, e) {
                         Ok(ticket) => ticket,
                         // Not queued: kept as it was, to go again at the next look at its ticket.
-                        Err(BridgeError::NotDelivered(err)) => {
+                        Err(BridgeError::NotDelivered(err) | BridgeError::Unreachable(err)) => {
                             note(e, &format!("not sent again yet: {err}"));
                             restore();
                             back();
@@ -2917,6 +2917,26 @@ pub(crate) mod tests {
         t.resume_deliveries(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
         t.retry_unanswered(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
         assert_eq!(tickets_sent(&s).len(), 2);
+    }
+
+    #[test]
+    fn a_joined_message_goes_again_once_its_mac_is_back_but_not_after_one_that_may_have_gone() {
+        let s = Swarm::on("box");
+        let at = about_to_go_again(&s);
+        let wake = s.rig.unreachable_for_tickets();
+        settle(&s, at);
+        assert_eq!(tickets_sent(&s).len(), 1);
+        assert!(kept(&s).contains(&"m2".to_string()));
+        wake();
+        // This time the swarm takes it, and its answer can't be read.
+        s.rig
+            .kitchen_cases("  ticket) echo 'ERR_KITCHEN UNSUPPORTED: response' >&2; exit 1 ;;");
+        for later in [2, 4, 6] {
+            settle(&s, at + later * MINUTE);
+            let sent = tickets_sent(&s);
+            assert_eq!(sent.len(), 2);
+            assert!(sent[1].contains("second"), "{}", sent[1]);
+        }
     }
 
     #[test]
