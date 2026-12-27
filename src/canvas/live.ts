@@ -193,12 +193,13 @@ export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
 
 async function snapshot(room: CanvasRoom, call: Call, ask: { id: string; member: string; ask: string }, a: CanvasAsk) {
   const doc = `${a.bead}/${a.canvas}`;
-  const scene = (await room.open(doc)).text();
-  if (room.lost.has(doc)) {
-    // Each Send that waited with this one is refused too, and guests get a moment to send it back.
-    setTimeout(() => room.lost.delete(doc), OPEN_AGAIN_MS);
-    throw new Error("some of what was drawn while it couldn't read the canvas may be missing. Check the canvas, then send it again");
-  }
+  const canvas = await room.open(doc).catch((e) => {
+    throw room.lost.has(doc) ? new Error(why(e)) : e;
+  });
+  // Guests who asked for it while it couldn't be opened may have drawn more: that comes first.
+  while (room.unsynced.has(doc) && !room.lost.has(doc)) await new Promise((done) => setTimeout(done, 500));
+  if (room.lost.has(doc)) throw new Error("some of what was drawn while it couldn't read the canvas may be missing. Check the canvas, then send it again");
+  const scene = canvas.text();
   if (!hasDrawing(scene)) throw new Error("there's nothing on the canvas to send");
   const brief = canvasBrief(scene, a.bead, a.canvas);
   if (!brief) throw new Error("the canvas couldn't be put into words for agents");
