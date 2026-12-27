@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CAN, directory, personKey, roleLabel } from "./directoryLogic";
+import { CAN, directory, personKey } from "./directoryLogic";
+import { roleName } from "./roleNames";
 
 
 const v = (user_id: string, name = "") => ({ user_id, name });
@@ -189,10 +190,10 @@ describe("directory", () => {
   });
 });
 
-it("names every role Owner, Collaborator or Viewer; the project's host is its Owner", () => {
-  expect(["host", "owner", "collaborator", "viewer"].map((r) => `${roleLabel(r)} in Yoke: ${CAN[r]}`)).toEqual([
+it("names the person who runs the project its Owner, and the stored role 'owner' an Admin", () => {
+  expect(["host", "owner", "collaborator", "viewer"].map((r) => `${roleName(r)} in Yoke: ${CAN[r]}`)).toEqual([
     "Owner in Yoke: manages the project and approves what ships",
-    "Owner in Yoke: invites people, sets the project's jobs and edits the Library",
+    "Admin in Yoke: invites people, sets the project's jobs and edits the Library",
     "Collaborator in Yoke: messages the agents and adds to the Library",
     "Viewer in Yoke: can look, not act",
   ]);
@@ -200,7 +201,7 @@ it("names every role Owner, Collaborator or Viewer; the project's host is its Ow
 
 describe("directory for an invited person", () => {
   const joinedProject = (agents: object[]) => [{
-    id: "r", name: "Shared", remote: false, mac: "the host's Mac",
+    id: "r", name: "Shared", remote: false, mac: "the owner's Mac",
     members: [
       { id: "sam", name: "Sam", admitted: true, role: "owner" },
       { id: "kim", name: "Kim", admitted: true, role: "collaborator" },
@@ -222,13 +223,13 @@ describe("directory for an invited person", () => {
     expect(shown(people)).toEqual([
       ["DROdio", false, "id:host-1", "AD,app,old"],
       // A Mac account's agents stay that account's, on the host's Mac.
-      ["Bo", false, personKey({ name: "Bo", mac: "the host's Mac" }), "reviewer"],
+      ["Bo", false, personKey({ name: "Bo", mac: "the owner's Mac" }), "reviewer"],
       ["Kim", false, "id:kim", "moss"],
       ["Sam", true, "you", ""],
     ]);
     expect(people[0].photo).toBe("https://img.clerk.com/host");
     expect(people[0].roles).toEqual([{ project: "r", projectName: "Shared", role: "host", can: "manages the project and approves what ships" }]);
-    expect(people[1].mac).toBe("the host's Mac");
+    expect(people[1].mac).toBe("the owner's Mac");
   });
 
   it("before the relay names the host, finds the host's agents by name and lists the host once", () => {
@@ -248,5 +249,5 @@ describe("directory for an invited person", () => {
 });
 
 it("names a Team lead as every other place does", () => {
-  expect(roleLabel("lead")).toBe("Team lead");
+  expect(roleName("lead")).toBe("Team lead");
 });

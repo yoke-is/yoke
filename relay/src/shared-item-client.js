@@ -7,13 +7,14 @@ const actions = document.querySelector('nav');
 const join = document.querySelector('dialog');
 const banner = document.querySelector('.banner');
 const unavailable = 'This shared item is unavailable. Ask the person who sent the link for a new one.';
-const REQUESTED = 'Requested: the owners will see it in Yoke.';
+const REQUESTED = 'Requested: the owner and Admins will see it in Yoke.';
 const WAITING = 'Waiting for the owner to let you in.';
 
 /** A signed-in reader who isn't a member: their session, where they stand with the project (`none`,
  *  `requested` or `waiting`, or null before it is read), and whether a Request to join waits on a
- *  fresh sign-in because the session had expired, and its standing's read while one is under way. */
-const asker = { token: null, standing: null, retry: false, reading: null };
+ *  fresh sign-in because the session had expired, its standing's read while one is under way, and how
+ *  many times the reader closed the join prompt. */
+const asker = { token: null, standing: null, retry: false, reading: null, dismissals: 0 };
 
 /** Whether the item was redacted on the host's Mac (its snapshot says `floor` or `full`): only then are
  *  placeholders in its words drawn as blurs, so no one can forge one in a link that hides nothing. */
@@ -24,6 +25,8 @@ let hiddenIds = false;
 const isHidden = id => hiddenIds && /^hidden-[0-9]{1,4}$/.test(id);
 /** The id of the item this page shows: only it can be opened by the page's own link. */
 let ownId = null;
+/** The project's name as the snapshot gives it, or '' when it gives none. */
+let projectName = '';
 
 /** A run of the item's words as the page shows them: placeholders as blurs when the item was
  *  redacted. `redactedParts` is `src/redactedText.ts`, which the relay puts before this script. */
@@ -635,8 +638,8 @@ function showItem(item) {
 }
 
 function showProject(project) {
-  const name = typeof project === 'string' ? project.trim().slice(0, 80) : '';
-  banner.querySelector('.project').replaceChildren(...shown(name));
+  projectName = typeof project === 'string' ? project.trim().slice(0, 80) : '';
+  banner.querySelector('.project').replaceChildren(...shown(projectName));
 }
 
 /** Who this tab is signed in as, by the name the sign-in tab read from their account. */
@@ -704,8 +707,9 @@ async function offerRequest(token, button) {
 }
 
 /** Ask the owners to let this reader in. Returns what to tell them. An expired session sends them
- *  to sign in again, and the request goes once it comes back. */
+ *  to sign in again, and the request goes once it comes back, unless they closed the prompt meanwhile. */
 async function requestToJoin() {
+  const dismissals = asker.dismissals;
   let response;
   try {
     response = await fetch(joinPath(), {
@@ -721,6 +725,7 @@ async function requestToJoin() {
     return REQUESTED;
   }
   if (response.status === 401) {
+    if (asker.dismissals !== dismissals) return 'Your sign-in here expired, so the request wasn\'t sent.';
     asker.retry = true;
     // One link, where the reader can reach it: in the prompt while it is open, which makes the
     // page behind it inert.
@@ -738,8 +743,8 @@ async function requestToJoin() {
     if (read && asker.token === token) asker.standing = read.standing;
     return standingNote() || 'This account is already listed in the project. Open this item in Yoke.';
   }
-  if (error === 'is_host') return 'You host this project. Open this item in Yoke.';
-  if (error === 'requests_full') return 'The owners have too many requests waiting. Ask the person who sent you this link to add you.';
+  if (error === 'is_host') return 'This is your project. Open this item in Yoke.';
+  if (error === 'requests_full') return 'This project has too many requests waiting. Ask the person who sent you this link to add you.';
   if (error === 'rate_limited') return 'Too many requests to join from this network. Try again later.';
   if (response.status === 404) return unavailable;
   return 'Couldn\'t send the request. Try again.';
@@ -818,7 +823,7 @@ function offerSignIn(key, required) {
 }
 
 /** A reply box under the item. A signed-in member's Post sends the reply to the project's chat;
- *  anyone else's explains how to join instead of sending anything, and what they typed stays. */
+ *  anyone else's opens the prompt to join instead of sending anything, and what they typed stays. */
 function offerReply(key, signedIn, member) {
   let reply = document.querySelector('.reply');
   let draft = '';
@@ -917,7 +922,7 @@ async function post(key) {
     }
     if (response.status === 202) {
       took(text);
-      replyNote('Sent to the project. The host\'s Yoke posts it in the chat when it\'s online.');
+      replyNote('Sent to the project. The owner\'s Yoke posts it in the chat when it\'s online.');
       return;
     }
     if (response.status === 401) {
@@ -974,14 +979,14 @@ function retireReply(note = 'Your draft is kept here to copy.') {
 function askToJoin(key, signedIn) {
   const heading = document.createElement('h2');
   heading.id = 'join-title';
-  heading.textContent = 'Join this project to take part';
+  heading.append('Join ', el('bdi', null, ...shown(projectName || 'this project')), ' to comment');
   const why = document.createElement('p');
   const choices = document.createElement('div');
   choices.className = 'choices';
   if (signedIn && standingNote()) {
     why.textContent = asker.standing === 'member' ? MEMBER : standingNote() + ' Once you\'re in, open this item in Yoke to reply.';
   } else if (signedIn) {
-    why.textContent = 'This account isn\'t a member of the project. Request to join and the owners will see it in Yoke, or ask the person who sent you this link to add you.';
+    why.textContent = 'This account isn\'t a member of the project. Request to join and the owner and Admins will see it in Yoke, or ask the person who sent you this link to add you.';
     const ask = document.createElement('button');
     ask.type = 'button';
     ask.className = 'primary';
@@ -995,7 +1000,6 @@ function askToJoin(key, signedIn) {
     });
     choices.append(ask);
   } else {
-    why.textContent = 'Only project members can post here. Sign up for Yoke, or log in if you already have an account.';
     const signUp = document.createElement('a');
     signUp.className = 'primary';
     signUp.textContent = 'Sign up';
@@ -1016,21 +1020,23 @@ function askToJoin(key, signedIn) {
   }
   const close = document.createElement('button');
   close.type = 'button';
-  close.className = 'quiet';
-  close.textContent = 'Not now';
+  close.className = 'close';
+  close.setAttribute('aria-label', 'Close');
+  close.append(icon(['M18 6 6 18', 'M6 6l12 12']));
   close.addEventListener('click', () => {
     dismissJoin();
     join.close();
   });
-  choices.append(close);
-  join.replaceChildren(heading, why, choices);
+  // The X is last, so the prompt opens with its first action focused.
+  join.replaceChildren(heading, ...(signedIn ? [why] : []), choices, close);
   join.showModal();
 }
 
-/** The reader turned the prompt down (Not now, or Esc): a request waiting on a fresh sign-in goes
+/** The reader turned the prompt down (its X, or Esc): a request waiting on a fresh sign-in goes
  *  with it. Sign-in closes the prompt too, but that keeps the request. */
 function dismissJoin() {
   asker.retry = false;
+  asker.dismissals += 1;
   for (const again of document.querySelectorAll('a[data-again]')) again.remove();
 }
 join.addEventListener('cancel', dismissJoin);

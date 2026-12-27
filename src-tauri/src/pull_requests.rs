@@ -7,6 +7,11 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
 
+mod states;
+use states::{Found, States};
+
+static STATES: States = States::new();
+
 #[derive(Debug, Serialize, PartialEq)]
 pub struct PullRequest {
     pub repo: String,
@@ -60,22 +65,6 @@ fn resolve_repo(repo: Option<&str>, origin: Option<&str>) -> Result<String, Brid
         return Err(BridgeError::Invalid("Invalid GitHub repository".into()));
     }
     Ok(resolved)
-}
-
-fn from_json(repo: String, number: u64, json: &str) -> Result<PullRequest, BridgeError> {
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|_| BridgeError::Parse("GitHub pull request".into()))?;
-    let state = match value["state"].as_str() {
-        Some("OPEN") => "open",
-        Some("MERGED") => "merged",
-        Some("CLOSED") => "closed",
-        _ => return Err(BridgeError::Parse("GitHub pull request state".into())),
-    };
-    Ok(PullRequest {
-        url: format!("https://github.com/{repo}/pull/{number}"),
-        repo,
-        state: Some(state.into()),
-    })
 }
 
 /// Which of the repositories cloned `inside` a project folder a reference means: the one it names
@@ -265,8 +254,10 @@ pub fn read(
     destination_only: bool,
 ) -> Result<PullRequest, BridgeError> {
     let repo = repo_for(bridge, id, repo, number)?;
-    Ok(lookup(repo, number, destination_only, gh_state))
+    Ok(lookup(repo, number, destination_only, github_state))
 }
+
+pub mod ship_board;
 
 /// How far a pull request has shipped: its GitHub state and, once merged, where it is live.
 #[derive(Debug, Serialize, PartialEq)]
@@ -290,7 +281,8 @@ pub fn stage(
     number: u64,
 ) -> Result<Stage, BridgeError> {
     let repo = repo_for(bridge, id, repo, number)?;
-    Ok(stage_with(repo, number, &gh, &|repo, gh| {
+    let found = github_state(&repo, number);
+    Ok(stage_with(repo, number, found, &gh, &|repo, gh| {
         cached_point(repo, || shipped_point(repo, gh))
     }))
 }
@@ -376,46 +368,35 @@ fn shipped_point(repo: &str, gh: Gh) -> Option<Point> {
     }
     let tag = gh(&api(format!("repos/{repo}/releases/latest"), ".tag_name"))?;
     let tag = tag.trim();
-    // Only a tag that goes into the compare path as it is; another (`release/1.0`, `v1+b`) leaves
-    // the stage at Merged, which stays true.
-    let plain = !tag.is_empty()
-        && !tag.starts_with(['-', '.'])
-        && !tag.contains("..")
-        && tag
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-    plain.then(|| Point {
+    // Another tag leaves the stage at Merged, which stays true.
+    plain_tag(tag).then(|| Point {
         at: tag.into(),
         words: format!("release {tag}"),
     })
 }
 
+/// Whether a tag goes into a request's path as it is; `release/1.0` and `v1+b` don't.
+fn plain_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && !tag.starts_with(['-', '.'])
+        && !tag.contains("..")
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
 fn stage_with(
     repo: String,
     number: u64,
+    found: Option<Found>,
     gh: Gh,
     point: &dyn Fn(&str, Gh) -> Option<Point>,
 ) -> Stage {
     let url = format!("https://github.com/{repo}/pull/{number}");
-    let view = gh(&[
-        "pr".into(),
-        "view".into(),
-        number.to_string(),
-        "--repo".into(),
-        format!("github.com/{repo}"),
-        "--json".into(),
-        "state,mergeCommit".into(),
-    ]);
-    let value: Option<serde_json::Value> = view.and_then(|v| serde_json::from_str(&v).ok());
-    let state = value.as_ref().and_then(|v| match v["state"].as_str() {
-        Some("OPEN") => Some("open"),
-        Some("MERGED") => Some("merged"),
-        Some("CLOSED") => Some("closed"),
-        _ => None,
-    });
-    let merge = value
+    let state = found.as_ref().map(|f| f.state);
+    let merge = found
         .as_ref()
-        .and_then(|v| v["mergeCommit"]["oid"].as_str())
+        .and_then(|f| f.merge.as_deref())
         .filter(|sha| is_sha(sha));
     let live = match (state, merge) {
         (Some("merged"), Some(sha)) => point(&repo, gh).filter(|p| {
@@ -467,50 +448,46 @@ fn shipping_with(repo: &str, gh: Gh) -> Option<crate::front_facts::Shipping> {
 }
 
 fn gh(args: &[String]) -> Option<String> {
-    let output = exec::run(Spec {
-        program: "gh",
+    run_gh("gh", args).filter(|o| o.success()).map(|o| o.stdout)
+}
+
+fn run_gh(program: &str, args: &[String]) -> Option<Output> {
+    exec::run(Spec {
+        program,
         args,
         cwd: Path::new("/"),
         path: &exec::path_for(&[]),
         stdin: None,
         timeout: Duration::from_secs(15),
-    });
-    output.ok().filter(|o| o.success()).map(|o| o.stdout)
+    })
+    .ok()
+}
+
+/// What GitHub says of a pull request now, read with the others asked for at the same time.
+fn github_state(repo: &str, number: u64) -> Option<Found> {
+    state_from("gh", &STATES, repo, number)
+}
+
+/// `gh` fails when one pull request of many is missing, and when GitHub refuses, so what it
+/// printed counts whatever its exit code.
+fn state_from(gh: &str, states: &States, repo: &str, number: u64) -> Option<Found> {
+    states.read(repo, number, &|args| run_gh(gh, args).map(|o| o.stdout))
 }
 
 fn lookup(
     repo: String,
     number: u64,
     destination_only: bool,
-    read_state: impl FnOnce(&str, u64) -> Option<String>,
+    read_state: impl FnOnce(&str, u64) -> Option<Found>,
 ) -> PullRequest {
-    let json = if destination_only {
-        None
-    } else {
-        read_state(&repo, number)
-    };
-    with_state(repo, number, json.as_deref())
-}
-
-fn gh_state(repo: &str, number: u64) -> Option<String> {
-    gh(&[
-        "pr".into(),
-        "view".into(),
-        number.to_string(),
-        "--repo".into(),
-        format!("github.com/{repo}"),
-        "--json".into(),
-        "state".into(),
-    ])
-}
-
-fn with_state(repo: String, number: u64, json: Option<&str>) -> PullRequest {
-    json.and_then(|json| from_json(repo.clone(), number, json).ok())
-        .unwrap_or_else(|| PullRequest {
-            url: format!("https://github.com/{repo}/pull/{number}"),
-            repo,
-            state: None,
-        })
+    let found = (!destination_only)
+        .then(|| read_state(&repo, number))
+        .flatten();
+    PullRequest {
+        url: format!("https://github.com/{repo}/pull/{number}"),
+        repo,
+        state: found.map(|f| f.state.into()),
+    }
 }
 
 #[cfg(test)]
@@ -745,11 +722,9 @@ mod tests {
     }
     #[test]
     fn a_resolved_destination_survives_a_failed_state_lookup() {
-        for missing in [None, Some("not json"), Some(r#"{"state":"unknown"}"#)] {
-            let pr = with_state("team/app".into(), 42, missing);
-            assert_eq!(pr.url, "https://github.com/team/app/pull/42");
-            assert_eq!(pr.state, None);
-        }
+        let pr = lookup("team/app".into(), 42, false, |_, _| None);
+        assert_eq!(pr.url, "https://github.com/team/app/pull/42");
+        assert_eq!(pr.state, None);
     }
 
     #[test]
@@ -762,14 +737,15 @@ mod tests {
     }
 
     #[test]
-    fn uses_reported_state_and_never_labels_a_failed_read_open() {
-        for (raw, state) in [("OPEN", "open"), ("MERGED", "merged"), ("CLOSED", "closed")] {
-            let pr = from_json("team/app".into(), 42, &format!(r#"{{"state":"{raw}"}}"#)).unwrap();
+    fn uses_the_state_github_reports() {
+        for state in ["open", "merged", "closed"] {
+            let found = Found { state, merge: None };
+            let pr = lookup("team/app".into(), 42, false, |repo, number| {
+                assert_eq!((repo, number), ("team/app", 42));
+                Some(found)
+            });
             assert_eq!(pr.state.as_deref(), Some(state));
             assert_eq!(pr.url, "https://github.com/team/app/pull/42");
-        }
-        for bad in ["null", "{}", r#"{"state":"unknown"}"#, "invalid"] {
-            assert!(from_json("team/app".into(), 1, bad).is_err());
         }
     }
 
@@ -787,7 +763,18 @@ mod tests {
 
     fn staged(answers: &[(&str, &str)]) -> Stage {
         let gh = github(answers);
-        stage_with("team/app".into(), 7, &gh, &shipped_point)
+        // What GitHub answers for the pull request itself, in the shape `MERGED` has.
+        let view = gh(&["pr view 7".into()])
+            .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok());
+        let found = view.map(|v| Found {
+            state: match v["state"].as_str() {
+                Some("OPEN") => "open",
+                Some("MERGED") => "merged",
+                _ => "closed",
+            },
+            merge: v["mergeCommit"]["oid"].as_str().map(String::from),
+        });
+        stage_with("team/app".into(), 7, found, &gh, &shipped_point)
     }
 
     const MERGED: (&str, &str) = (
@@ -987,5 +974,34 @@ mod tests {
             ]);
             assert_eq!(s.live, None, "{tag:?}");
         }
+    }
+
+    #[test]
+    fn a_gh_that_fails_still_says_what_it_printed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        let prints = |said: &str| {
+            std::fs::write(dir.path().join("said"), said).unwrap();
+            let said = dir.path().join("said");
+            let script = format!("#!/bin/sh\ncat '{}'\nexit 1\n", said.display());
+            std::fs::write(&gh, script).unwrap();
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let states = States::new();
+        let read = |number| state_from(gh.to_str().unwrap(), &states, "team/app", number);
+        let open = r#"{"data":{"r0":{"p7":{"state":"OPEN","mergeCommit":null}}}}"#;
+        // Another pull request in the same call was missing.
+        prints(&format!("HTTP/2.0 200 OK\r\n\r\n{open}"));
+        assert_eq!(read(7).map(|f| f.state), Some("open"));
+        prints(
+            r#"HTTP/2.0 200 OK
+
+{"errors":[{"type":"RATE_LIMITED"}]}"#,
+        );
+        assert_eq!(read(7), None);
+        // Refused, so nothing is asked now, though it would answer.
+        prints(&format!("HTTP/2.0 200 OK\r\n\r\n{open}"));
+        assert_eq!(read(7), None);
     }
 }

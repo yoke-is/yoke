@@ -40,3 +40,12 @@ export async function noNetwork(refused = (_host) => {}) {
   server.unref();
   return { server: `http://127.0.0.1:${server.address().port}`, bypass: '127.0.0.1,localhost' };
 }
+
+/** Adds the page's uncaught errors to `errors`, but for one WebKit line that isn't one. WebKit won't
+ *  start a request once its page is leaving (a reload, a link), and logs this line, which Playwright
+ *  reports as a page error. An answer CORS refuses gives the same message with an empty stack, and
+ *  still counts. */
+export function collectErrors(page, errors) {
+  const leaving = /^Fetch API cannot load https?:\S+ due to access control checks\.\n/;
+  page.on('pageerror', (error) => { if (!leaving.test(error.stack)) errors.push(error.message); });
+}
