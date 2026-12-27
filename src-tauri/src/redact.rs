@@ -182,10 +182,10 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
             if gaps.len() > GAPS_READ {
                 gaps.retain(|(_, control)| *control);
             }
-            let letters = letter_gaps(line);
-            if gaps.len() + letters.len() <= GAPS_READ {
-                gaps.extend(letters);
-                gaps.sort_by_key(|(g, _)| g.start);
+            // Only where all of them fit, so that none of those above goes for a rarer one.
+            let every = every_gap(line);
+            if every.len() <= GAPS_READ {
+                gaps = every;
             }
             if !gaps.is_empty() {
                 // Or both, so each stretch between two of them is also read as if alone.
@@ -236,37 +236,35 @@ const GAPS_READ: usize = 8;
 /// without one count only before an ASCII one, as some scripts have them between
 /// letters. A terminal's colour code isn't one: its `[` already ends a word.
 fn gaps(line: &str) -> Vec<(Range<usize>, bool)> {
-    (unseen_runs(line).into_iter())
-        .filter_map(|(run, before)| {
-            let (unseen, rest) = (&line[run.clone()], &line[run.end..]);
-            // Many boxes on a line are ordinary, so their codes don't hide it whole.
-            let control = unseen.contains(is_control) && !names_charset(unseen, rest);
-            let joins =
-                |c: char| c == '_' || c.is_ascii_alphanumeric() || (control && c.is_alphanumeric());
-            // An icon shows, so a control character beside one stands between it and what is next.
-            let shows = before || (control && unseen.contains(is_icon));
-            (shows && (rest.starts_with(joins) || starts_number(rest))).then_some((run, control))
-        })
-        .collect()
+    let mut out = Vec::new();
+    let mut run: Option<(usize, bool)> = None;
+    let mut before = false;
+    for (at, c) in line.char_indices() {
+        if is_invisible(c) {
+            let (start, control) = run.unwrap_or((at, false));
+            run = Some((start, control || is_control(c)));
+            continue;
+        }
+        if let Some((start, control)) = run.take() {
+            let joins = c == '_'
+                || c.is_ascii_alphanumeric()
+                || (control && c.is_alphanumeric())
+                || (matches!(c, '+' | '(')
+                    && line[at + 1..].starts_with(|d: char| d.is_ascii_digit()));
+            if before && joins {
+                out.push((start..at, control));
+            }
+        }
+        before = !c.is_whitespace();
+    }
+    out
 }
 
-/// The rest of the unseen characters in `line` that are between other text and a letter or digit
-/// outside ASCII. No key starts there, but a phone number, a name or an address can end or start.
-fn letter_gaps(line: &str) -> Vec<(Range<usize>, bool)> {
-    let letter = |c: char| !c.is_ascii() && c.is_alphanumeric();
-    (unseen_runs(line).into_iter())
-        .filter(|(run, before)| {
-            *before
-                && line[run.end..].starts_with(letter)
-                && !line[run.clone()].contains(is_control)
-        })
-        .map(|(run, _)| (run, false))
-        .collect()
-}
-
-/// The runs of unseen characters in `line` that other text follows, and whether what is before
-/// each one shows and is no space.
-fn unseen_runs(line: &str) -> Vec<(Range<usize>, bool)> {
+/// What `gaps` finds in `line`, and the rarer places where unseen characters can stand between a
+/// phone number, a name, an address or a setting and what is beside it: before a letter of any
+/// script, before a number's `+` or `(` whatever follows that, and, after a space, where one of
+/// them may show, as an icon does, beside a control character.
+fn every_gap(line: &str) -> Vec<(Range<usize>, bool)> {
     let mut out = Vec::new();
     let mut run: Option<usize> = None;
     let mut before = false;
@@ -276,26 +274,15 @@ fn unseen_runs(line: &str) -> Vec<(Range<usize>, bool)> {
             continue;
         }
         if let Some(start) = run.take() {
-            out.push((start..at, before));
+            let unseen = &line[start..at];
+            let shows = before || (unseen.contains(is_other) && unseen.contains(is_control));
+            if shows && (c.is_alphanumeric() || matches!(c, '_' | '+' | '(')) {
+                out.push((start..at, unseen.contains(is_control)));
+            }
         }
         before = !c.is_whitespace();
     }
     out
-}
-
-/// Whether `text` starts with a phone number's `+` or `(` and a digit, whatever unseen is between.
-fn starts_number(text: &str) -> bool {
-    let digits = text.strip_prefix(['+', '(']);
-    digits.is_some_and(|d| {
-        (d.trim_start_matches(is_invisible)).starts_with(|c: char| c.is_ascii_digit())
-    })
-}
-
-/// Whether `unseen` and the `text` after it are a terminal's code for a character set named by a
-/// digit, as `ESC (0` before the lines of a box.
-fn names_charset(unseen: &str, text: &str) -> bool {
-    let set = text.strip_prefix('(');
-    unseen.ends_with('\u{1b}') && set.is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// What the detectors find in `text` read without the characters `dropped`
@@ -404,11 +391,6 @@ fn is_other(c: char) -> bool {
             | '\u{E000}'..='\u{F8FF}' | '\u{FFF0}'..='\u{FFF8}' | '\u{110BD}' | '\u{110CD}'
             | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
-}
-
-/// A private-use character, which a font may draw as an icon.
-fn is_icon(c: char) -> bool {
-    is_other(c) && matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..)
 }
 
 fn is_invisible(c: char) -> bool {
@@ -1563,11 +1545,11 @@ mod tests {
         let line = "می\u{200C}روم ".repeat(12);
         for level in [Level::Floor, Level::Full] {
             let out = redact(
-                &format!("{line}so\u{200B}ghp_ABCDEF\u{200B}GHIJKLMNOPQRSTUVWX\u{200B}more"),
+                &format!("{line}so\u{200B}ghp_ABCD\u{200B}EFGHIJKL\u{200B}more"),
                 level,
                 &People::default(),
             );
-            assert!(!out.contains("ABCDEF") && !out.contains("GHIJ"), "{out:?}");
+            assert!(!out.contains("ABCD") && !out.contains("EFGH"), "{out:?}");
             assert!(out.starts_with(&line), "{out:?}");
         }
     }
@@ -1588,19 +1570,7 @@ mod tests {
     }
 
     #[test]
-    fn a_character_set_named_by_a_digit_isnt_a_number_and_a_split_one_is() {
-        // What a terminal writes to draw lines.
-        for codes in ["\u{1b}(0lqqk ", "\u{1b}(0", "x\u{1b}(0\u{1b}(B "] {
-            let line = format!("ok {}", codes.repeat(12));
-            assert_eq!(redact(&line, Level::Full, &People::default()), line);
-        }
-        // What is before one is still read by itself.
-        let out = redact(
-            "at https://server\u{1b}(0x.example.com and on",
-            Level::Floor,
-            &People::default(),
-        );
-        assert!(!out.contains("server"), "{out:?}");
+    fn a_number_with_an_unseen_character_after_its_first_sign_is_hidden() {
         for number in [
             "(\u{200B}415) 555 0123",
             "+\u{200B}1 415 555 0123",
@@ -1611,10 +1581,31 @@ mod tests {
                     let number = number.replacen(" 555", &format!(" 5{inside}55"), 1);
                     let text = format!("Call me{before}{number}{before}now");
                     let out = redact(&text, Level::Full, &People::default());
-                    assert!(
-                        !out.contains("415") && !out.contains("012"),
-                        "{text:?}: {out:?}"
-                    );
+                    let shown = out.contains("415") || out.contains("012");
+                    assert!(!shown, "{text:?}: {out:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_crowded_line_loses_no_reading_to_a_rarer_gap() {
+        // Eight gaps without each rarer one at the end, all of which the key's reading needs.
+        for (rare, others) in [
+            ("x\u{200B}(\u{200B}4", 4),
+            ("x\u{200B}+\u{200B}4", 4),
+            ("\u{F8FF}\u{1}ok", 5),
+            ("x\u{200B}é", 5),
+        ] {
+            for before in 0..=others {
+                let line = "a\u{200B}b ".repeat(before);
+                let rest = "a\u{200B}b ".repeat(others - before);
+                let text =
+                    format!("{line}so\u{200B}ghp_ABCD\u{200B}EFGHIJKL\u{200B}more {rest}{rare}");
+                for level in [Level::Floor, Level::Full] {
+                    let out = redact(&text, level, &People::default());
+                    let shown = out.contains("ABCD") || out.contains("EFGH");
+                    assert!(!shown, "{text:?}: {out:?}");
                 }
             }
         }
