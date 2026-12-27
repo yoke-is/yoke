@@ -38,9 +38,8 @@ try {
     const msg = page.locator(sel).last();
     await msg.scrollIntoViewIfNeeded();
     await msg.hover();
-    const who = name === 'mine' ? msg.locator('.bubble') : msg.locator(':scope > .who');
+    const who = msg.locator(':scope > .who > .who-tools');
     await page.waitForTimeout(200);
-    // The sender's buttons sit on the bubble's top edge, so leave room around the message.
     const m = await msg.boundingBox();
     await page.screenshot({ path: `${out}/${name}-toolbar.png`, clip: { x: Math.max(0, m.x - 20), y: Math.max(0, m.y - 24), width: Math.min(m.width + 40, 1280 - Math.max(0, m.x - 20)), height: m.height + 44 } });
     if (!before) await order(who, name, true);
@@ -75,7 +74,7 @@ try {
       await reach(name);
       const msg = page.locator(sel).last();
       await msg.hover();
-      await order(name === 'mine' ? msg.locator('.bubble') : msg.locator(':scope > .who'), `${name} without a Secret link`, false);
+      await order(msg.locator(':scope > .who > .who-tools'), `${name} without a Secret link`, false);
     }
   }
   assert.deepEqual(errors, []);

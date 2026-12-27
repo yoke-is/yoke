@@ -367,6 +367,9 @@ struct Chat {
     open: HashSet<String>,
     /// Who each message kept here went to.
     to: HashMap<String, String>,
+    /// The ids of the host's iMessages, whose answers and Yoke's notes about them stay with
+    /// the host too (`crate::chat::host_only`): one can be read long after its message was.
+    private: HashSet<String>,
 }
 
 impl Chat {
@@ -380,6 +383,14 @@ impl Chat {
             }
             return;
         }
+        if let Event::Sent { id, .. } = e {
+            if crate::chat::private_to_host(e) {
+                self.private.insert(id.clone());
+            }
+        }
+        if crate::chat::about_message(e).is_some_and(|id| self.private.contains(id)) {
+            return;
+        }
         let Some(key) = key_of(e) else { return };
         // As the room sends it: a note's diagnostics for the host are taken out there.
         let Some(e) = crate::room::fit_event(e.clone()) else {
@@ -387,7 +398,7 @@ impl Chat {
         };
         let person = |a: &Author| match display_name(&a.name) {
             name if !name.trim().is_empty() => name,
-            _ if a.role == Role::Host => "The host".into(),
+            _ if a.role == Role::Host => "The owner".into(),
             _ => "Someone".into(),
         };
         let who = |a: &Author| Some((a.role, a.id.clone()));
@@ -846,6 +857,11 @@ struct Worker {
     cancel: Option<Arc<AtomicBool>>,
 }
 
+/// Runs `gh` with these arguments: what it printed, when it worked.
+type RunGh = dyn Fn(&[String]) -> Option<String> + Send + Sync;
+/// One loop's work on a project, given how to ask whether everything has been stopped.
+type Look = fn(&Facts, &Project, &dyn Fn() -> bool);
+
 /// The facts of every project being watched.
 pub struct Facts {
     bridge: Arc<KitchenBridge>,
@@ -855,6 +871,7 @@ pub struct Facts {
     tickets: Mutex<HashMap<String, crate::room::TicketWords>>,
     worker: Mutex<Worker>,
     loops: Mutex<Vec<JoinHandle<()>>>,
+    gh: Box<RunGh>,
 }
 
 impl Facts {
@@ -866,6 +883,7 @@ impl Facts {
             tickets: Mutex::default(),
             worker: Mutex::default(),
             loops: Mutex::default(),
+            gh: Box::new(crate::pull_requests::gh),
         })
     }
 
@@ -1029,7 +1047,8 @@ impl Facts {
     }
 
     /// The slow reads, on a thread of their own so a locked tracker holds nothing else back.
-    fn read(&self, project: &Project) {
+    /// `stopped` is asked again after each, so GitHub isn't asked once everything is stopped.
+    fn read(&self, project: &Project, stopped: &dyn Fn() -> bool) {
         let Some(kept) = self.kept(&project.id) else {
             return;
         };
@@ -1048,10 +1067,14 @@ impl Facts {
                 Err(e) => eprintln!("yoke: the front line's tasks for {}: {e}", project.id),
             }
         }
-        if old(kept.shipping.map(|s| s.at), SHIPPING_EVERY_MS) {
+        if !stopped() && old(kept.shipping.map(|s| s.at), SHIPPING_EVERY_MS) {
             let at = now_ms();
             // Kept even when GitHub didn't answer, so a Mac with no sign-in asks no more often.
-            let said = crate::pull_requests::shipping(&self.bridge, &project.id);
+            let said =
+                crate::pull_requests::shipping(&self.bridge, &project.id, stopped, &*self.gh);
+            if said.is_none() && stopped() {
+                return;
+            }
             self.keep(&project.id, |k| {
                 k.shipping = Some(Timed::new(at, said.unwrap_or_default()));
             });
@@ -1068,7 +1091,7 @@ impl Facts {
         let cancel = Arc::new(AtomicBool::new(false));
         worker.cancel = Some(Arc::clone(&cancel));
         for (name, look) in [
-            ("front-facts", Facts::look as fn(&Facts, &Project)),
+            ("front-facts", (|f, p, _| f.look(p)) as Look),
             ("front-facts-read", Facts::read),
         ] {
             let (facts, cancel) = (Arc::clone(self), Arc::clone(&cancel));
@@ -1079,7 +1102,7 @@ impl Facts {
                         if stopped() {
                             return;
                         }
-                        look(&facts, &project);
+                        look(&facts, &project, &stopped);
                     }
                     let until = Instant::now() + LOOK_EVERY;
                     while !stopped() && Instant::now() < until {
@@ -1438,7 +1461,7 @@ mod tests {
             "- Dragon (the lead)",
             "- ada: busy, on task-1 \"Fix the login page\"",
             "- task-2 \"Write the docs\": not started",
-            "The host to Dragon: Is the login page ready?",
+            "The owner to Dragon: Is the login page ready?",
             "Dragon: It ships today",
         ] {
             assert!(text.contains(shown), "no {shown:?} in {text}");
@@ -1573,6 +1596,48 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_imessages_and_the_answers_to_them_are_never_facts() {
+        let d = tempfile::tempdir().unwrap();
+        let facts = facts_in(d.path());
+        let host = host();
+        kept(&facts, json!([]), json!([]), &[]);
+        let from = crate::chat::FromImessage {
+            chat: "c".into(),
+            message: "m".into(),
+            sent: None,
+        };
+        let theirs = crate::chat::imessage_text(&from, "Book the dentist");
+        record(
+            d.path(),
+            "P",
+            &[recent("i1", &theirs), recent("s1", "Ship the login page")],
+        );
+        facts.look_at_chat(&project(&facts)).unwrap();
+        let unsure = |id: &str, agent: &str| -> Event {
+            serde_json::from_value(json!({"type": "posted", "id": format!("u-{id}"),
+                "at": crate::chat::now_ms(), "file": format!("send-unconfirmed-{id}.md"),
+                "text": format!("Yoke couldn't confirm that {agent} got this message.")}))
+            .unwrap()
+        };
+        // The answers come at a later look than their messages.
+        let answers = [
+            reply("i1", "Booked for Tuesday"),
+            reply("s1", "Login shipped"),
+            unsure("i1", "Ada"),
+            unsure("s1", "Bo"),
+        ];
+        record(d.path(), "P", &answers);
+        facts.look_at_chat(&project(&facts)).unwrap();
+        let text = whole(&facts.snapshot(&asked(GENERAL, &host, "hi")).unwrap());
+        for shown in ["Ship the login page", "Login shipped", "confirm that Bo"] {
+            assert!(text.contains(shown), "{text}");
+        }
+        for kept_back in ["dentist", "Tuesday", "confirm that Ada"] {
+            assert!(!text.contains(kept_back), "{text}");
+        }
+    }
+
+    #[test]
     fn a_channel_someone_waits_to_be_let_in_to_has_only_what_the_room_sent() {
         let d = tempfile::tempdir().unwrap();
         let facts = facts_in(d.path());
@@ -1664,11 +1729,19 @@ mod tests {
         let facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&dir)));
         lock(&facts.kept).insert(p.id.clone(), Kept::default());
         let lists = || std::fs::read_to_string(d.path().join("lists")).unwrap_or_default();
-        facts.read(&p);
+        facts.read(&p, &|| false);
         let ran = lists();
         assert!(!ran.is_empty() && facts.kept(&p.id).unwrap().tasks.is_none());
-        facts.read(&p);
+        facts.read(&p, &|| false);
         assert_eq!(lists(), ran, "not read again yet");
+        // Stopped while its repository was looked for: that isn't GitHub not answering, which waits
+        // its turn too.
+        facts.keep(&p.id, |k| k.shipping = None);
+        let asked = std::cell::Cell::new(0);
+        facts.read(&p, &|| asked.replace(asked.get() + 1) > 0);
+        assert!(facts.kept(&p.id).unwrap().shipping.is_none());
+        facts.read(&p, &|| false);
+        assert!(facts.kept(&p.id).unwrap().shipping.is_some());
     }
 
     #[test]
@@ -1883,6 +1956,63 @@ mod tests {
         governed.resume();
         facts.unwatch(&p.id);
         assert!(!running(&facts) && facts.kept(&p.id).is_none());
+        governed.settle();
+    }
+
+    #[test]
+    fn a_stop_during_the_task_list_read_keeps_github_from_being_asked() {
+        let rig = Rig::new();
+        let app = tempfile::tempdir().unwrap();
+        let folder = app.path().to_str().unwrap();
+        for args in [
+            &["init", "-q", folder][..],
+            &[
+                "-C",
+                folder,
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/team/app.git",
+            ],
+        ] {
+            let git = std::process::Command::new("/usr/bin/git")
+                .args(args)
+                .status();
+            assert!(git.unwrap().success());
+        }
+        let p = rig.project("box", "chef", folder);
+        rig.kitchen_cases(
+            "  list) d=\"$(dirname \"$0\")\"; touch \"$d/listing\"; while [ ! -e \"$d/go\" ]; do sleep 0.05; done; exit 1 ;;",
+        );
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let Rig { dir: d, bridge } = rig;
+        let mut facts = Facts::new(Arc::new(bridge), Arc::new(Threads::new(&dir)));
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&asked);
+        Arc::get_mut(&mut facts).unwrap().gh = Box::new(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Some(r#"{"data":{"repository":{"latestRelease":{"tagName":"v1"}}}}"#.into())
+        });
+        let governed = Governed(Arc::clone(&facts));
+        let within = |what: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(60);
+            while !what() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            what()
+        };
+        facts.watch(&p.id);
+        assert!(within(&|| d.path().join("listing").exists()));
+        governed.halt();
+        std::fs::write(d.path().join("go"), "").unwrap();
+        let ended = || lock(&facts.loops).iter().all(|l| l.is_finished());
+        assert!(within(&ended));
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "stopped");
+        governed.resume();
+        let shipped = || facts.kept(&p.id).unwrap().shipping.is_some();
+        assert!(within(&shipped), "asked again as soon as it resumes");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        facts.unwatch(&p.id);
         governed.settle();
     }
 

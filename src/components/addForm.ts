@@ -8,7 +8,7 @@ import { isRemote, plainSentence, validateNewProject } from "../logic";
 export function addForm(): HTMLElement {
   const name = h("input", { name: "name", placeholder: "Project name" });
   const folder = h("input", { name: "folder", placeholder: "/path/to/project" });
-  const host = h("input", { name: "host", value: "local", placeholder: "local or ssh host" });
+  const host = h("input", { name: "host", value: "local", placeholder: "local or an SSH address" });
   const storage = projectStorage();
   const swarmInfo = h(
     "p",
@@ -51,7 +51,7 @@ export function addForm(): HTMLElement {
   const existing = h(
     "div",
     { class: "add-existing", hidden: "" },
-    h("label", {}, "Host", host),
+    h("label", {}, "Mac", host),
     h("label", {}, "Folder", h("span", { class: "row" }, folder, pick)),
   );
   const useExisting = button("Use an existing folder or another Mac…", () => {

@@ -9,9 +9,9 @@ import { extname, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { webBuild } from './webBuild.mjs';
+import { noNetwork, webBuild } from './webBuild.mjs';
 
-const dist = webBuild();
+const dist = webBuild(), proxy = await noNetwork();
 const out = process.argv[2] ?? 'evidence/web/catch-up';
 /** What the relay keeps of a room's messages (BACKLOG_MAX in relay/src/room.ts), less the few other frames. */
 const MESSAGES = Number(process.env.MESSAGES ?? 480);
@@ -49,7 +49,7 @@ const backlog = [
 ];
 
 async function run(engine, name) {
-  const browser = await engine.launch({ headless: true });
+  const browser = await engine.launch({ headless: true, proxy });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
@@ -87,7 +87,7 @@ async function run(engine, name) {
     await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'catch-up', verifier: 'v'.repeat(43) })));
     await page.goto(`${app}/oauth/callback?code=code&state=catch-up`);
-    await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+    await page.locator('.app-bar').waitFor();
     await page.goto(`${app}/join/${room}#k=${key.toString('base64url')}&i=catch-up&r=viewer&relay=${relay}`);
     await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     const took = {};

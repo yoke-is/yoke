@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { Person } from "../signin";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "p", view: "chat", joined: null as { member: string } | null, mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), setMode: vi.fn(), inboxShown: () => app.state.mode.kind === "inbox", selectedProject: () => p, state: { role: "host", projects: [p], selected: "p", view: "chat", joined: [] as { member: string }[], mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const session = { person: null as Person | null };
 vi.mock("../signin", () => ({ signedInPerson: () => session.person }));
@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   session.person = null;
   app.state.role = "host";
-  app.state.joined = null;
+  app.state.joined = [];
   document.body.replaceChildren();
 });
 
@@ -102,7 +102,7 @@ it("separates unsigned guests from the local host", async () => {
   const { chatPreferencePerson } = await import("../agentChatPreference");
   expect(chatPreferencePerson()).toBe("local-host");
   app.state.role = "guest";
-  app.state.joined = { member: "guest-1" };
+  app.state.joined = [{ member: "guest-1" }];
   expect(chatPreferencePerson()).toBe("guest:guest-1");
 });
 
@@ -178,7 +178,7 @@ it("renders lifecycle and ticket/report labels with both Mac names in the log wi
   expect(rows[1].querySelector('.agent-chat-direction')?.textContent).toBe("ADaddedAP");
   expect(rows[0].querySelector('.agent-chat-direction')?.textContent).toBe("ADstoppedAP");
   expect(rows[3].querySelector('.agent-chat-mac')?.getAttribute('title')).toBe("MacBook Pro → Pool House iMac");
-  expect(view.querySelector('[data-msg="person"]')?.className).toBe("msg me");
+  expect(view.querySelector('[data-msg="person"]')?.className).toBe("msg spoken me");
 });
 
 it("clears red needs-you state when the viewer answers, leaving the line collapsed in the log", async () => {
@@ -448,8 +448,8 @@ it("makes a bare pull request number in an agent's line a pill once it is confir
   app.call.mockImplementation((async (cmd: string, args?: { repo: string | null; number: number }) => {
     if (cmd !== "pull_request") return null;
     // The project's repository has #955; yoke-site has #957; nothing has #956.
-    const repo = args!.repo === "yoke-site" ? "team/yoke-site" : "team/app";
-    const has = (args!.repo === null && args!.number === 955) || (args!.repo === "yoke-site" && args!.number === 957);
+    const repo = args!.repo?.includes("/") ? args!.repo : args!.repo === "yoke-site" ? "team/yoke-site" : "team/app";
+    const has = (args!.repo === "team/app" && args!.number === 955) || (args!.repo === "team/yoke-site" && args!.number === 957);
     return { repo, url: `https://github.com/${repo}/pull/${args!.number}`, state: has ? "open" : null };
   }) as never);
   try {
@@ -509,4 +509,57 @@ it("puts the keyboard on a settling line that asks something new, drawn as a Nee
   expect(settling.matches("div.agent-needs-you")).toBe(true);
   panel.querySelector<HTMLElement>('details[data-msg="asked"] .agent-chat-settled .msg-pill')!.click();
   expect(document.activeElement).toBe(settling);
+});
+
+it("addresses a needs-you agent line to the person and opens its Inbox card, and leaves an agent's own undelivered request in the log", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  const ask = { type: "agent_chat" as const, id: "ask", at: 1, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nShall I merge it?\nRecommendation: merge it.` };
+  // Saved marked before an agent's own failed request stopped waiting on the person.
+  const undelivered = { type: "agent_chat" as const, id: "not-delivered-r1", at: 2, from: { name: "Yoke", project: "p" }, to: { name: "Dragon", project: "p" }, reply_to: "r1", is_final: true, text: `${NEEDS_ANSWER_MARKER}\nAgent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically.` };
+  chat.threads.set("p", [ask, undelivered]);
+  const view = chatView(p as never);
+  const rows = [...view.querySelectorAll(".agent-needs-you")];
+  expect(rows.map((r) => r.getAttribute("data-msg"))).toEqual(["ask"]);
+  expect(rows[0].querySelector(".agent-chat-direction")?.textContent).toBe("AP→you");
+  const open = rows[0].querySelector<HTMLButtonElement>("button.agent-needs-card")!;
+  expect(open.textContent).toBe("Open card");
+  const { inboxCardOverlay, closeInboxCard } = await import("./inboxCard");
+  open.click();
+  await vi.waitFor(() => expect(app.setMode).toHaveBeenCalled());
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" });
+  app.state.mode = { kind: "inbox" };
+  const card = inboxCardOverlay();
+  expect(card?.textContent).toContain("Shall I merge it?");
+  expect(card?.textContent).toContain("merge it.");
+  expect([...card!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(expect.arrayContaining(["Approve", "Discuss"]));
+  closeInboxCard();
+  app.state.mode = { kind: "view" };
+});
+
+it("says above the chat that the project's agents aren't running, with Kitchen's own words only under Details", async () => {
+  const { chatView } = await import("./threadTestHelpers");
+  const { observeStop } = await import("../stopSignal");
+  observeStop(false);
+  const raw = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open";
+  const said = (kind: string, message = raw) => {
+    app.state.status.set("p", { kind, message });
+    const note = chatView(p as never).querySelector(".restart-chat");
+    note?.querySelector("details")?.remove();
+    return note?.textContent ?? null;
+  };
+  try {
+    expect(said("not_running")).toBe("This project's agents aren't running.This version of Yoke can't restart them safely yet. Report a problem");
+    expect(said("kitchen_closed")).toBe("This project's agents aren't running.");
+    expect(said("restart_failed")).toBe("Yoke couldn't start this project's agents again.This version of Yoke can't restart them safely yet. Report a problem");
+    expect(said("restarting")).toBe("This project's agents are starting again.");
+    app.state.status.set("p", { kind: "not_running", message: raw });
+    const details = chatView(p as never).querySelector<HTMLDetailsElement>(".restart-chat details")!;
+    expect([details.open, details.querySelector("p")!.textContent]).toEqual([false, raw]);
+    app.state.status.set("p", { kitchen_id: "k", agents: [] });
+    expect(chatView(p as never).querySelector(".restart-chat")).toBeNull();
+  } finally {
+    app.state.status.delete("p");
+  }
 });
