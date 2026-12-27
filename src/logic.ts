@@ -66,6 +66,8 @@ export interface KitchenStatus {
 export interface UiError {
   kind: string;
   message: string;
+  /** Kitchen's own text, when `message` is Yoke's words for it (`kitchenWorded`): shown only under Details. */
+  details?: string;
 }
 
 /** Whether `call` refused `e` because its project's swarm is still being prepared. A view that
@@ -163,8 +165,8 @@ export function agentRow(a: AgentState): AgentRow {
 /** Tauri rejects with our UiError object, or a plain string for IPC failures. */
 export function toUiError(e: unknown): UiError {
   if (e && typeof e === "object" && "message" in e) {
-    const o = e as { kind?: unknown; message?: unknown };
-    return { kind: typeof o.kind === "string" ? o.kind : "failed", message: String(o.message) };
+    const o = e as { kind?: unknown; message?: unknown; details?: unknown };
+    return { kind: typeof o.kind === "string" ? o.kind : "failed", message: String(o.message), ...(typeof o.details === "string" ? { details: o.details } : {}) };
   }
   return { kind: "failed", message: String(e) };
 }
@@ -183,7 +185,7 @@ export const SSH_LOGIN_REFUSED = /permission denied\s*\([a-z][a-z0-9@._-]*(?:,[a
 
 /** Yoke's own sentence inside `e`, or null when its text is a tool's. */
 function ownWords(e: UiError): string | null {
-  if (!RAW_KINDS.includes(e.kind)) return /\(os error \d+\)/.test(e.message) ? null : e.message;
+  if (!RAW_KINDS.includes(e.kind)) return /\((os error \d+|-\d+)\)/.test(e.message) ? null : e.message;
   // Adding a project words why its folder or swarm couldn't be made, then sends it as a failed command.
   // The folder's words can name the project, whose name can hold a tool's ("gh-tools").
   const folder = /^command failed: ((?:Couldn't make a folder for it|Every folder name for .+) in ~\/Projects.* Use an existing folder instead\.)$/.exec(e.message)?.[1];
@@ -225,12 +227,17 @@ export function plainWords(call: (cmd: string, args: Record<string, unknown>) =>
   const raw = toUiError(e);
   // A browser's own error (TypeError, a module that didn't load) is never worded for the person.
   const words = refusalWords(e instanceof Error && e.name !== "Error" ? { kind: "failed", message: `${e.name}: ${e.message}`.replace(/[.!?]$/, "") } : raw, says);
-  const line = `the window left out: ${raw.kind}: ${raw.message}`;
-  if (!raw.message.endsWith(words) && !`${raw.message}.`.endsWith(words) && Date.now() - (leftOut.get(line) ?? 0) >= 60_000) {
-    leftOut.set(line, Date.now());
-    void (async () => call("log_ui", { line }))().catch(() => {});
-  }
+  const said = raw.details ?? raw.message;
+  if (!said.endsWith(words) && !`${said}.`.endsWith(words)) logLeftOut(call, raw.kind, said);
   return words;
+}
+
+/** Puts a tool's text the window doesn't show in the app's log, which Report a problem reads. */
+export function logLeftOut(call: Parameters<typeof plainWords>[0], kind: string, said: string): void {
+  const line = `the window left out: ${kind}: ${said}`;
+  if (Date.now() - (leftOut.get(line) ?? 0) < 60_000) return;
+  leftOut.set(line, Date.now());
+  void (async () => call("log_ui", { line }))().catch(() => {});
 }
 
 /** `plainWords` as a sentence of its own, with no "Couldn't …: " before it. */

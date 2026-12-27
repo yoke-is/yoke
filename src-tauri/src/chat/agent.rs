@@ -29,28 +29,44 @@ struct Request {
     /// The chat channel it is posted in, for people to read, rather than sent to an agent.
     #[serde(default)]
     channel: Option<String>,
+    /// The message (msg-ID) whose thread it is posted in, for people to read likewise.
+    #[serde(default)]
+    answers: Option<String>,
 }
 
-/// An agent-chat request that names a channel: that channel, the text as a post, and the agent it
-/// is from (None for the project's lead). None for any other request, and for one `agent_outbox`
-/// refuses with the reason.
+/// An agent-chat request that names a channel or the message it answers: where it goes, the text as
+/// a post, and the agent it is from (None for the project's lead). None for any other request, and
+/// for one `agent_outbox` refuses with the reason.
 pub(super) fn channel_post(
     bridge: &KitchenBridge,
     source: &Project,
     text: &str,
-) -> Option<(String, String, Option<String>)> {
+) -> Option<(channel_post::Goes, String, Option<String>)> {
     let request = serde_json::from_str::<Request>(text.strip_prefix(MARKER)?.trim()).ok()?;
-    let channel = request.channel.as_deref()?;
-    if request.thread || channel.trim().is_empty() || request.text.trim().is_empty() {
+    let (channel, answers) = (request.channel.as_deref(), request.answers.as_deref());
+    let blank = |name: &str| name.trim().is_empty();
+    if channel.or(answers).is_none()
+        || request.thread
+        || channel.is_some_and(blank)
+        || answers.is_some_and(blank)
+        || blank(&request.text)
+    {
         return None;
     }
     let from = sender(bridge, source, &request.from).ok()?.name;
     let from = (from != chief(source) && from != "sous").then_some(from);
+    use channel_post::Goes;
+    // Naming both leaves it unclear which is meant.
+    let to = match (channel, answers) {
+        (Some(name), None) => Goes::To(name.trim().to_string()),
+        (None, Some(id)) => Goes::Answers(channel_post::message_id(id.trim()).to_string()),
+        _ => Goes::Unreadable,
+    };
     let text = channel_post::signed(from.as_deref(), &request.text);
-    Some((channel.trim().to_string(), text, from))
+    Some((to, text, from))
 }
 
-pub(super) fn chief(project: &Project) -> &str {
+pub(crate) fn chief(project: &Project) -> &str {
     if project.chief.trim().is_empty() {
         "Concierge"
     } else {
@@ -411,9 +427,9 @@ impl Threads {
         let parsed = serde_json::from_str::<Request>(post.text[MARKER.len()..].trim())
             .map_err(|_| invalid("invalid agent request JSON; expected from and text"))
             .and_then(|request| {
-                if request.channel.is_some() {
+                if request.channel.is_some() || request.answers.is_some() {
                     sender(bridge, source, &request.from)?;
-                    return Err(invalid("a post in a channel needs the channel's name and some text, and can't be a thread post too"));
+                    return Err(invalid("a post for people needs its channel's name or the msg-ID it answers, and some text, and can't be a thread post too"));
                 }
                 let routes = if request.thread {
                     thread_routes(bridge, source, &request)?
@@ -550,6 +566,7 @@ impl Threads {
                 text: request.text.clone(),
                 thread: true,
                 channel: None,
+                answers: None,
             };
             if !self.dispatch_agent(
                 bridge,
@@ -630,6 +647,7 @@ impl Threads {
                 text: text.into(),
                 thread: true,
                 channel: None,
+                answers: None,
             };
             let went = self.dispatch_agent(
                 bridge,
@@ -813,6 +831,7 @@ impl Threads {
             text: text.clone(),
             thread: thread.is_some(),
             channel: None,
+            answers: None,
         };
         // A thread copy goes again to its own participant, with the thread as it is now.
         let route = if from.person {
@@ -950,6 +969,7 @@ impl Threads {
                 file: file.into(),
                 text: text.into(),
                 by_concierge: false,
+                answers: None,
             }],
         )?;
         Ok(())
@@ -1575,6 +1595,7 @@ mod tests {
                     text: text.into(),
                     thread: false,
                     channel: None,
+                    answers: None,
                 },
             )
         };
@@ -1637,6 +1658,7 @@ mod tests {
                         text: text.clone(),
                         thread: false,
                         channel: None,
+                        answers: None,
                     }
                 )
                 .is_ok(),
