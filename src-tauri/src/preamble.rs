@@ -308,15 +308,31 @@ YOKE_MEMORY_JSON
   save mem-short-key rather than that it is saved.
 ";
 
+/// How an agent gets a secret link for the host, offered only on the host's own messages.
+const SECRET_LINK: &str =
+    "- If this message asks for a secret link to a message, task or epic, make it yourself:
+  an outbox file (single-use name, tmp-then-rename) whose first line is
+  <!-- yoke:secret-link --> and whose next line is
+  {\"from\":\"YOUR_ROSTER_NAME\",\"asked\":\"msg-{{id}}\",\"message\":\"msg-<id>\"}, or \"task\" or \"epic\"
+  with its id in place of \"message\". msg-<id> is the message itself, never an answer to
+  it: for an answer, say it can be shared from its own Secret link button. It opens for project members only. Add
+  \"visibility\":\"anyone\" only if this message asks for a link anyone can open.
+  Yoke leaves the link in ~/.yoke/outbox/{{project}}/sent/<name>.md.link, or the reason
+  there is none in <name>.md.why. Give the link only to the owner, in a chat nobody else
+  reads: never in a channel or thread others can see, an agent request, a task, a PR, a
+  commit or a log. With no such chat, say it is ready under that item's Secret link
+  button. Make one only when the owner asks, and never make or pass on an invite link
+  or room key.
+";
+
 const AGENT_CHAT: &str =
     "- Reach other agents through Yoke agent chat, never over Plow or iMessage.
   A question for another agent, a Concierge included, goes there too, never in an
   outbox post for the General channel, which is for people.
   Plow carries only the external agents a \"Plow-chat agents\" list in this
   preamble names, and only through Yoke's outbox. To ask another project's Concierge (local or
-  remote over SSH), write a new, single-use .md file in
-  ~/.yoke/outbox/{{project}}/ using a temporary file then rename it to .md.
-  Fill in YOUR_ROSTER_NAME and the text (keep valid JSON), then run:
+  remote over SSH), fill in YOUR_ROSTER_NAME and the text (keep valid JSON), then run
+  this, which writes a new outbox file each time:
 ```sh
 (
   set -eu
@@ -339,7 +355,7 @@ YOKE_AGENT_JSON
   name. Never put shell commands into a name or manually forge chat history.
   Yoke must be running on the sending Mac. It records both directions in
   this project's Agent-to-agent chat log, not in its chat. Replies use the
-  normal reply files and appear there on subsequent polls. Stop leaves new
+  normal reply files and appear there. Stop leaves new
   requests queued until Resume. A delivery failure is recorded in chat;
   never resend an uncertain request before checking with its recipient.
   A project can have at most eight unanswered agent requests; self-addressed
@@ -358,7 +374,8 @@ YOKE_AGENT_JSON
   host, Yoke holds the next until the host writes. Yoke moves each file it
   reads into claimed/, then into sent/. While it holds one, claimed/FILE.held
   says why; when it sends none of one, sent/FILE.why says why.
-  To post for people in a chat channel you're in, add \"channel\":\"NAME\", no @recipient.
+  To post for people in a chat channel you're in, add \"channel\":\"NAME\", or
+  \"answers\":\"msg-<id>\" for that message's thread, no @recipient.
 ";
 
 /// The preamble's lines on who asked for the work a message names. Facts only: whether two
@@ -901,6 +918,9 @@ pub fn render_with_risks(
     } else {
         String::new()
     };
+    if author.role == Role::Host && !agents.is_empty() {
+        agents.push_str(&fill(SECRET_LINK, &[("id", id), ("project", &project.id)]));
+    }
     if let (Some(p), true) = (&project.plow, offers) {
         if !p.agents.is_empty() {
             let lines: Vec<String> = p
@@ -1276,7 +1296,8 @@ mod tests {
         assert!(t.contains("~/.yoke/outbox/01JPROJ/<name>.md"));
         // A post goes where everyone reads it unless it names a channel, so every ticket says so.
         assert!(t.contains("It shows in this project's General channel"));
-        assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", no @recipient"));
+        assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", or"));
+        assert!(t.contains("\"answers\":\"msg-<id>\" for that message's thread, no @recipient"));
         assert!(t.contains("from Pat"));
         assert!(t.contains("link it by its path from there: [Plan](docs/plan.md)"));
         assert!(t.contains("Never link another local path or a file:// address"));
@@ -1365,6 +1386,22 @@ mod tests {
             assert!(t.contains(emoji), "{emoji}");
         }
         assert!(t.contains("never replaces the reply"));
+    }
+
+    #[test]
+    fn only_the_hosts_own_message_offers_a_secret_link() {
+        let t = render("01JTEST", "01JPROJ", &host("Pat"), "x");
+        assert!(t.contains("<!-- yoke:secret-link -->"));
+        assert!(t.contains(r#""asked":"msg-01JTEST""#), "{t}");
+        assert!(t.contains("~/.yoke/outbox/01JPROJ/sent/<name>.md.link"));
+        let agent = Author {
+            name: "ash".into(),
+            role: Role::Agent,
+            ..Author::default()
+        };
+        for other in [Author::guest("g1", "Sam"), agent] {
+            assert!(!render("01JTEST", "01JPROJ", &other, "x").contains("yoke:secret-link"));
+        }
     }
 
     #[test]
@@ -3433,6 +3470,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
     fn an_invited_persons_ticket_says_a_post_shows_in_general_and_offers_no_other_channel() {
         let t = render("01J", "P", &Author::guest("g1", "Sam"), "hi");
         assert!(t.contains("It shows in this project's General channel"));
+        assert!(t.contains("its first line names, <!-- yoke:answers msg-<id> -->"));
         assert!(!t.contains("\"channel\":\"NAME\""));
     }
 
