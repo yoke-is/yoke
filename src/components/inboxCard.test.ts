@@ -734,6 +734,9 @@ it("says who will see a task's conversation in the main chat: only the host, whe
   const all = "Posts what was said here to the project's chat, where everyone in it can read it";
   expect(await seen([said("c2")])).toBe(all);
   expect(await seen([said("c1"), said("c2")])).toBe(mine);
+  // An answer to an open message that names the private one keeps the whole post with the host.
+  const naming = { ...said("c2"), replies: [{ key: "c2#0", at: 3, isFinal: true, text: "As msg-c1 asks." }] };
+  expect(await seen([naming])).toBe(mine);
   // The private line went earlier, so this move leaves it out.
   expect(await seen([said("c1"), said("m1", ["c1"]), said("c2")])).toBe(all);
   // Known only once the thread is read, with the card already open.
