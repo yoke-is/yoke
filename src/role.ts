@@ -46,9 +46,6 @@ export function admittedOwner(id: Id): GuestView | null {
     && !room.removed && !room.deleted && !room.left_org ? room : null;
 }
 
-/** Whether the viewer may see the latest pictures of project `id`'s agents: its host, or an Owner the host let in. */
-export const seesPictures = (id: Id): boolean => !isGuestIn(id) || !!admittedOwner(id);
-
 /** Whether the host removed this guest, stopped sharing, or no longer lets their account in: only leaving is left. */
 export function shutOut(v: GuestView): boolean {
   return !!(v.deleted || v.left_org || v.removed);
@@ -71,6 +68,9 @@ export function accessIn(id: Id): Access {
 
 /** What the viewer sees in project `id` beyond Build. */
 export const featuresIn = (id: Id): Features => onServer(id) ? ON_SERVER : featuresFor(accessIn(id));
+
+/** Whether the viewer may see the latest pictures of project `id`'s agents: its host, or an Owner the host let in. */
+export const seesPictures = (id: Id): boolean => !isGuestIn(id) || !!admittedOwner(id);
 
 /** The projects this Mac hosts, without the ones it joined. */
 export const ownProjects = (): Project[] => state.projects.filter((p) => !isGuestIn(p.id));
