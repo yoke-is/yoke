@@ -100,7 +100,7 @@ pub fn stamp(ms: u64) -> String {
     format!("{y:04}-{mo:02}-{d:02} {:02}:{:02} UTC", m / 60, m % 60)
 }
 
-fn parse_stamp(s: &str) -> Option<u64> {
+pub(crate) fn parse_stamp(s: &str) -> Option<u64> {
     let s = s.strip_suffix(" UTC")?;
     let (date, time) = s.split_once(' ')?;
     let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
