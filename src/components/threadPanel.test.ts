@@ -84,7 +84,8 @@ describe("the thread panel", () => {
   it("marks a row of the threads list that shows what only the host sees", async () => {
     const { chat } = await start();
     const { threadsView } = await import("./chatView");
-    const { listThreads } = await import("../threadOpen");
+    const { listThreads, pickThreads } = await import("../threadOpen");
+    pickThreads({ all: true });
     chat.threads.set("p", [
       sent("i", 1, '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic'), answer("i", 2, "Booked."),
       ...events,
@@ -231,6 +232,7 @@ describe("the thread panel", () => {
     await start();
     const { replaceThread } = await import("../chat");
     const { threadsView } = await import("./chatView");
+    (await import("../threadOpen")).pickThreads({ all: true });
     const now = Date.now();
     replaceThread("p", [
       sent("a", now - 9000, "Which logo?", { cook: "birch", label: "birch" }), answer("a", now - 8000, "This one."),
@@ -239,8 +241,57 @@ describe("the thread panel", () => {
     const row = threadsView(p as never).querySelector<HTMLElement>('.threads-item[data-thread="a"]')!;
     expect(row.querySelector(".threads-last")!.textContent).toBe("AD: Ship it?");
     expect(row.textContent).toContain("2 replies");
-    expect(row.querySelector(".thread-waiting")?.textContent).toBe("Needs your answer");
+    expect(row.querySelector(".threads-needs-you")?.textContent).toBe("Needs you");
     expect([...row.querySelectorAll<HTMLElement>(".thread-faces > *")].map((f) => f.title || f.getAttribute("aria-label") || f.querySelector("[title]")?.getAttribute("title"))).toEqual(["birch", "AD"]);
+  });
+
+  it("lists the unread threads until All is picked, and drops one once it is opened unless it waits on the person", async () => {
+    const { chat } = await start();
+    const { threadsView } = await import("./chatView");
+    const { listThreads, setThread, threadUnread } = await import("../threadOpen");
+    threadUnread("p", "a", 0);
+    const later = Date.now() + 60_000;
+    chat.threads.set("p", [sent("a", 1, "Read already"), answer("a", 2, "Yes."), sent("b", 3, "First"), answer("b", later, "Done."), sent("c", 4, "Second"), answer("c", later + 1, "Done too.")] as never);
+    listThreads("p");
+    // A press redraws the page, so each look draws the list again.
+    const view = () => threadsView(p as never);
+    const shown = () => [...view().querySelectorAll<HTMLElement>(".threads-item")].map((r) => r.dataset.thread);
+    const press = (words: string) => [...view().querySelectorAll<HTMLButtonElement>(".threads-picks button")].find((b) => b.textContent === words)!.click();
+    const pressed = () => [...view().querySelectorAll(".threads-picks [aria-pressed=true]")].map((b) => b.textContent);
+    expect(shown()).toEqual(["c", "b"]);
+    expect(pressed()).toEqual(["Unread", "Most recent"]);
+    setThread("p", "c");
+    expect(shown()).toEqual(["b"]);
+    // One still waiting on them stays though it is read.
+    (await import("../chat")).replaceThread("p", [...chat.threads.get("p")!, { type: "posted", id: "q", at: Date.now() - 1000, file: "q.md", text: "<!-- yoke:needs-answer -->\nWhich one?", answers: "a" }] as never);
+    expect(shown()).toEqual(["b", "a"]);
+    press("All");
+    press("Mentions first");
+    expect(shown()).toEqual(["c", "b", "a"]);
+    expect(pressed()).toEqual(["All", "Mentions first"]);
+    press("Unread");
+    chat.threads.set("p", [sent("a", 1, "Read already"), answer("a", 2, "Yes.")] as never);
+    expect(shown()).toEqual([]);
+    expect(view().querySelector(".threads-list .note")!.textContent).toBe("No unread threads. Pick All to see the rest.");
+  });
+
+  it("says a thread needs you when the post it hangs from asks, though someone else replied", async () => {
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => cmd === "host_name" ? "Dana" : usual(cmd, a));
+    await start();
+    await flush();
+    call.mockImplementation(usual);
+    const { replaceThread } = await import("../chat");
+    const { threadsView } = await import("./chatView");
+    (await import("../threadOpen")).pickThreads({ all: true });
+    const now = Date.now();
+    replaceThread("p", [
+      sent("c", now - 9000, "Mine"), answer("c", now - 8000, "Done."),
+      { type: "posted", id: "f", at: now - 6000, file: "f.md", text: "<!-- yoke:needs-answer -->\n@Dana ship it?" },
+      sent("b", now - 5000, "I would.", { author: { role: "guest", id: "m1", name: "Bo" }, context: encodeReply({ id: "f", source: "posted|f", from: "AD", text: "@Dana ship it?" }) }),
+    ] as never);
+    const rows = [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item")];
+    expect(rows.map((r) => [r.dataset.thread, !!r.querySelector(".threads-needs-you")])).toEqual([["f", true], ["c", false]]);
   });
 
   it("names the Concierge on a post's face before the agents are read", async () => {
@@ -842,6 +893,25 @@ describe("the thread panel", () => {
       bar.click();
       await flush();
       expect(document.querySelector(".thread-panel .msg.pending")!.textContent).toContain("Hi");
+    } finally {
+      Object.assign(app.state, { role: "host", joined: [] });
+    }
+  });
+
+  it("keeps a read thread in a joined person's unread list while their reply to it didn't go", async () => {
+    const context = encodeReply({ id: "m", source: "reply|m|m.md", from: "AD", text: "Yes." });
+    const outbox: unknown[] = [];
+    Object.assign(app.state, { role: "guest", joined: [{ room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox }] });
+    try {
+      const { chat } = await start();
+      const { threadsView } = await import("./chatView");
+      chat.threads.set("p", [sent("m", 1, "Ready?", { author: { role: "guest", id: "g1", name: "Sam" } }), answer("m", 2, "Yes.")] as never);
+      const rows = () => [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item")].map((r) => [r.dataset.thread, !!r.querySelector(".threads-needs-you")]);
+      expect(rows()).toEqual([]);
+      outbox.push({ id: "o", at: 9, text: "Send it", context });
+      expect(rows()).toEqual([]);
+      outbox.splice(0, 1, { id: "o", at: 9, text: "Send it", context, ack: { status: "refused", message: "No" } });
+      expect(rows()).toEqual([["m", true]]);
     } finally {
       Object.assign(app.state, { role: "host", joined: [] });
     }
