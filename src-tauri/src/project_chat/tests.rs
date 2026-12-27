@@ -94,6 +94,7 @@ impl Log {
         if id.is_some() && at.is_none() {
             return no("no_channel");
         }
+        let was = at.map(|at| channels[at].clone());
         let kind = match (method, at) {
             ("DELETE", Some(at)) => {
                 let said = |e: &Value| e["kind"] == "message" || e["kind"] == "message_deleted";
@@ -127,7 +128,10 @@ impl Log {
         let id = id.map_or_else(|| channels.last().unwrap()["id"].clone(), |id| json!(id));
         drop(channels);
         self.raw(json!({"kind": kind, "ref": id, "by": "user_host", "data": {}}));
-        let answer = json!({ "id": id });
+        let mut answer = json!({ "id": id });
+        if let Some(was) = was {
+            answer["was"] = was;
+        }
         let key = request.unwrap_or_else(crate::store::new_id);
         self.added.borrow_mut().insert(key, answer.clone());
         if self.lose_answer.replace(false) {
@@ -770,7 +774,7 @@ impl crate::room::Sous for OneMessage {
         _: Option<&str>,
         _: &Author,
         _: Option<String>,
-    ) -> Result<Event, String> {
+    ) -> Result<Event, crate::room::Undelivered> {
         unreachable!()
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
@@ -1563,6 +1567,7 @@ fn what_the_concierge_posts_and_the_host_types_to_an_agent_go_and_yokes_notes_st
         file: "note.md".into(),
         text: text.into(),
         by_concierge,
+        answers: None,
     };
     let steer = |id: &str, text: &str, entered, author: Author| Event::Steered {
         id: id.into(),
@@ -2303,6 +2308,7 @@ fn what_this_mac_posted_for_an_agent_goes_when_the_host_deletes_it_on_the_server
         file: "p.md".into(),
         text: "news".into(),
         by_concierge: true,
+        answers: None,
     };
     let events = [
         host_message(ASKED, "ask", Some("ada")),
@@ -2368,16 +2374,18 @@ fn a_message_to_several_agents_deleted_before_it_landed_is_never_posted() {
     assert_eq!(notices(&threads), [NOT_DELETED]);
 }
 
-/// A server on which the host deletes `gone` while the first message posted is on its way.
+/// A server on which the host deletes `gone` here while the first message asked for with `during` is
+/// on its way: posted, or deleted.
 struct DeletedMeanwhile<'a> {
     log: Log,
     threads: &'a Threads,
+    during: &'static str,
     gone: Cell<Option<&'static str>>,
 }
 
 impl Server for DeletedMeanwhile<'_> {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
-        if (method, path) == ("POST", "/messages") {
+        if method == self.during && path.starts_with("/messages") {
             if let Some(id) = self.gone.take() {
                 delete(self.threads, id);
             }
@@ -2405,6 +2413,7 @@ fn a_message_deleted_while_one_before_it_is_posted_never_goes() {
     let server = DeletedMeanwhile {
         log: Log::new(),
         threads: &threads,
+        during: "POST",
         gone: Cell::new(Some(NEXT)),
     };
     for _ in 0..2 {
@@ -2968,6 +2977,7 @@ fn a_reviewers_edit_of_what_was_deleted_on_the_server_never_goes_there() {
         file: format!("{id}.md"),
         text: text.into(),
         by_concierge: true,
+        answers: None,
     };
     let said = [
         host_message(ASKED, "ask", Some("ada")),
@@ -2996,6 +3006,7 @@ fn said_and_edited() -> ([Event; 3], [Event; 2]) {
         file: format!("{id}.md"),
         text: text.into(),
         by_concierge: true,
+        answers: None,
     };
     let said = [
         host_message(ASKED, "ask", Some("ada")),
@@ -3333,4 +3344,207 @@ fn a_message_that_may_never_have_got_to_a_room_left_is_only_said_to_maybe_be_the
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].contains("may still be in a room"), "{said:?}");
     }
+}
+
+/// The host deletes message `id` in the web app: gone from the server, not yet read here.
+fn deleted_on_the_web(log: &Log, id: &str) {
+    let path = format!("/messages/{id}");
+    log.ask("DELETE", &path, Some(json!({}))).unwrap();
+}
+
+#[test]
+fn a_message_the_server_said_is_gone_is_never_said_to_maybe_be_there() {
+    for then in ["stopped", "another room"] {
+        let dir = tempfile::tempdir().unwrap();
+        let threads = Threads::new(dir.path());
+        in_room(dir.path(), "room-a");
+        moved(dir.path());
+        let log = Log::new();
+        threads
+            .add_from_server(PROJECT, &[host_message(ASKED, "my password", None)])
+            .unwrap();
+        threads
+            .add_from_server(PROJECT, &to_several(&["01SEND1", "01SEND2"]))
+            .unwrap();
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+        assert_eq!(held(&log), ["my password", "both"]);
+        deleted_on_the_web(&log, ASKED);
+        deleted_on_the_web(&log, "01SEND1");
+        // Read at the end of this pass, after its own deletes.
+        sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+        if then == "stopped" {
+            tell_of_deletes(dir.path(), &threads, PROJECT).unwrap();
+        } else {
+            in_room(dir.path(), "room-b");
+            for _ in 0..2 {
+                sync(dir.path(), &threads, PROJECT, &Log::new(), &always).unwrap();
+            }
+        }
+        assert!(
+            notices(&threads).is_empty(),
+            "{then}: {:?}",
+            notices(&threads)
+        );
+    }
+}
+
+#[test]
+fn a_message_said_to_maybe_be_there_is_said_to_be_gone_once_the_server_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    in_room(dir.path(), "room-a");
+    moved(dir.path());
+    let log = Log::new();
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "my password", None)])
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    deleted_on_the_web(&log, ASKED);
+    delete(&threads, ASKED);
+    // The server can't take this Mac's own delete now, but its line for the web app's is read.
+    *log.refuse_delete.borrow_mut() = Some("busy");
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap_err();
+    assert_eq!(notices(&threads), [NOT_YET_DELETED, NOW_DELETED]);
+    in_room(dir.path(), "room-b");
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &Log::new(), &always).unwrap();
+    }
+    assert_eq!(notices(&threads), [NOT_YET_DELETED, NOW_DELETED]);
+}
+
+#[test]
+fn only_the_hosts_own_delete_of_a_message_settles_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    in_room(dir.path(), "room-a");
+    moved(dir.path());
+    let log = Log::new();
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(ASKED, "my password", None),
+                host_message(NEXT, "another", None),
+            ],
+        )
+        .unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    deleted_on_the_web(&log, NEXT);
+    delete(&threads, ASKED);
+    *log.refuse_delete.borrow_mut() = Some("busy");
+    log.raw(
+        json!({"at": 9, "by": "user_eve", "kind": "message_deleted", "ref": "general",
+        "data": {"id": ASKED}}),
+    );
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap_err();
+    assert_eq!(notices(&threads), [NOT_YET_DELETED]);
+    in_room(dir.path(), "room-b");
+    sync(dir.path(), &threads, PROJECT, &Log::new(), &always).unwrap();
+    assert_eq!(notices(&threads), [NOT_YET_DELETED, LEFT_BEHIND]);
+}
+
+#[test]
+fn a_message_passed_over_since_it_was_deleted_is_never_said_to_be_in_a_room_left() {
+    for several in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let threads = Threads::new(dir.path());
+        in_room(dir.path(), "room-a");
+        moved(dir.path());
+        let server = DeletedMeanwhile {
+            log: Log::new(),
+            threads: &threads,
+            during: "DELETE",
+            gone: Cell::new(Some(NEXT)),
+        };
+        threads
+            .add_from_server(PROJECT, &[host_message(ASKED, "first", None)])
+            .unwrap();
+        sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+        if several {
+            // One send is deleted, and the server refuses the message for now as the other.
+            let sends = to_several(&["01SEND1", NEXT]);
+            threads.add_from_server(PROJECT, &sends).unwrap();
+            delete(&threads, "01SEND1");
+            *server.log.refuse.borrow_mut() = Some("busy");
+            sync(dir.path(), &threads, PROJECT, &server, &always).unwrap_err();
+            *server.log.refuse.borrow_mut() = None;
+            waited(dir.path());
+        } else {
+            threads
+                .add_from_server(PROJECT, &[host_message(NEXT, "my password", None)])
+                .unwrap();
+        }
+        // Deleted after the pass looked for deletes, while the first one's is on its way.
+        delete(&threads, ASKED);
+        sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+        assert!(held(&server.log).is_empty());
+        assert!(server.gone.get().is_none());
+        in_room(dir.path(), "room-b");
+        for _ in 0..2 {
+            sync(dir.path(), &threads, PROJECT, &Log::new(), &always).unwrap();
+        }
+        assert!(notices(&threads).is_empty(), "{:?}", notices(&threads));
+    }
+}
+
+#[test]
+fn a_message_that_may_have_got_there_isnt_passed_over_as_never_sent() {
+    // Its post got no answer, and it is deleted after the next pass looked for deletes.
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    in_room(dir.path(), "room-a");
+    moved(dir.path());
+    let server = DeletedMeanwhile {
+        log: Log::new(),
+        threads: &threads,
+        during: "DELETE",
+        gone: Cell::new(Some(NEXT)),
+    };
+    let add = |id, text| {
+        let said = [host_message(id, text, None)];
+        threads.add_from_server(PROJECT, &said).unwrap();
+    };
+    add(ASKED, "first");
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    add(NEXT, "my password");
+    server.log.lose_post.set(true);
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap_err();
+    waited(dir.path());
+    delete(&threads, ASKED);
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    assert!(server.gone.get().is_none());
+    in_room(dir.path(), "room-b");
+    sync(dir.path(), &threads, PROJECT, &Log::new(), &always).unwrap();
+    assert_eq!(notices(&threads), [LEFT_BEHIND]);
+}
+
+#[test]
+fn a_message_already_posted_as_one_send_goes_from_the_server_when_another_is_passed_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    moved(dir.path());
+    let server = DeletedMeanwhile {
+        log: Log::new(),
+        threads: &threads,
+        during: "DELETE",
+        gone: Cell::new(Some("01SEND1")),
+    };
+    let sends = to_several(&["01SEND1", "01SEND2"]);
+    threads
+        .add_from_server(PROJECT, &[host_message(ASKED, "first", None)])
+        .unwrap();
+    threads.add_from_server(PROJECT, &sends[..1]).unwrap();
+    sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    assert_eq!(held(&server.log), ["first", "both"]);
+    // Its other send is passed over in the pass that deletes the first message, and meanwhile the
+    // send it was posted as is deleted too.
+    threads.add_from_server(PROJECT, &sends[1..]).unwrap();
+    delete(&threads, "01SEND2");
+    delete(&threads, ASKED);
+    for _ in 0..2 {
+        sync(dir.path(), &threads, PROJECT, &server, &always).unwrap();
+    }
+    assert!(server.gone.get().is_none());
+    assert!(held(&server.log).is_empty());
+    assert!(notices(&threads).is_empty());
 }

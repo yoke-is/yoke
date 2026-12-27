@@ -547,6 +547,7 @@ mod tests {
             file: format!("{id}.md"),
             text: text.into(),
             by_concierge: true,
+            answers: None,
         };
         let mut edit = reply("m1", "the secret\n\n<!-- yoke:reviews r.md -->");
         if let Event::Reply { file, .. } = &mut edit {
@@ -603,6 +604,7 @@ mod tests {
             file: "c1.md".into(),
             text: "Concierge note".into(),
             by_concierge: true,
+            answers: None,
         };
         let theirs = format!("{}abc", crate::project_chat::FROM_SERVER);
         let thread = vec![
@@ -622,6 +624,7 @@ mod tests {
             file,
             text: text.into(),
             by_concierge: false,
+            answers: None,
         };
         let note = crate::chat::unconfirmed_note("AD");
         let thread = vec![

@@ -1,6 +1,7 @@
 import { goneWords, quotedName, type ChatEvent } from "../thread";
+import { read } from "../messageReads";
 import { decodeReply, type ReplyReference } from "../replyLogic";
-import { sourceAnchor, sourceAt, sourceImage } from "../replySources";
+import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { button, h } from "../dom";
 import { decodeCardChat } from "../cardChatLogic";
 import { maskUrl, ThreadIcon } from "./icons";
@@ -43,8 +44,13 @@ export function quotedContext(context: string, thread: ReplyThread): HTMLElement
   if (card) return h("div", { class: "sel-tag", title: card.about }, h("span", {}, "From an Inbox card"));
   const ref = decodeReply(context);
   if (!ref) return selectionTagLine(context);
-  const anchor = sourceAnchor(thread.events(), ref);
+  const anchor = () => sourceAnchor(thread.events(), ref);
+  const show = () => {
+    const at = anchor();
+    if (at) thread.show(at);
+  };
+  const to = read(anchor) ? show : null;
   // The quote's words went with the message's; this window may still hold them until it reloads.
-  if (!ref.text || goneWords(thread.events()).has(quotedName(ref.source))) return replyQuote({ ...ref, text: "Message deleted" }, anchor ? () => thread.show(anchor) : null, undefined, null, thread.project);
-  return replyQuote(ref, anchor ? () => thread.show(anchor) : null, undefined, sourceImage(thread.events(), ref), thread.project);
+  if (!ref.text || read(() => goneWords(thread.events()).has(quotedName(ref.source)))) return replyQuote({ ...ref, text: "Message deleted" }, to, undefined, null, thread.project);
+  return replyQuote(ref, to, undefined, read(() => sourceImage(thread.events(), ref)), thread.project, read(() => sourceWords(thread.events(), ref)));
 }

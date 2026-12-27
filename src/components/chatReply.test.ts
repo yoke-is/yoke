@@ -52,6 +52,34 @@ it("falls back to the quote's words when the quoted image can't be shown", () =>
   }
 });
 
+it("draws a quoted message as the chat draws it, with no Markdown marks left", () => {
+  const text = `## Testing\n\n> **A. The agent** waits\n\nRun \`a ** b ** c\`\n\n![Look](${A})`;
+  const from: ChatEvent[] = [{ type: "sent", id: "md", at: 1, text, to: "p", label: "AD" }];
+  const thread = { project: "p", events: () => from, choose: vi.fn(), show: vi.fn() };
+  const words = quotedContext(encodeReply({ id: "md", source: "message|md", from: "AD", text: "Testing" }), thread).querySelector(".reply-quote-text")!;
+  expect(words.querySelector("h4")?.textContent).toBe("Testing");
+  expect(words.querySelector("blockquote strong")?.textContent).toBe("A. The agent");
+  expect(words.querySelector("code")?.textContent).toBe("a ** b ** c");
+  // A picture in it is named, not shown full size in the quote.
+  expect(words.querySelector("img")).toBeNull();
+  expect(words.textContent).toContain("Picture: Look");
+  expect(words.textContent).not.toMatch(/##|> /);
+});
+it("draws a saved quote's > lines as a quote once its message is gone, and leaves its other words alone", () => {
+  const thread = { project: "p", events: () => [], choose: vi.fn(), show: vi.fn() };
+  const words = quotedContext(encodeReply({ id: "gone", source: "message|gone", from: "AD", text: "Above\n> A. The agent\n> > deeper\nBelow __init__" }), thread).querySelector(".reply-quote-text")!;
+  expect([...words.childNodes].map((n) => [n.nodeName, n.textContent])).toEqual([["#text", "Above"], ["BLOCKQUOTE", "A. The agentdeeper"], ["#text", "Below __init__"]]);
+  expect(words.querySelector("blockquote blockquote")?.textContent).toBe("deeper");
+});
+it("names a long inline screenshot in a quote instead of showing its encoded data", () => {
+  const text = `**Before**\n\n![Look](data:image/png;base64,${"A".repeat(9000)})\n\nAfter`;
+  const from: ChatEvent[] = [{ type: "sent", id: "shot", at: 1, text, to: "p", label: "AD" }];
+  const thread = { project: "p", events: () => from, choose: vi.fn(), show: vi.fn() };
+  replyActions("shot", () => text, thread)[0].click();
+  const words = quotedContext(encodeReply(thread.choose.mock.calls[0][0]), thread).querySelector(".reply-quote-text")!;
+  expect(words.textContent).toBe("Before\n\n[Image: Look]\n\nAfter");
+});
+
 it("says a quoted message was deleted, in place of its words", () => {
   const sent = { type: "sent" as const, id: "gone", at: 1, text: "the secret", to: "p", label: "AD" };
   const answer = { type: "reply" as const, id: "gone", at: 2, file: "gone.md", seq: null, is_final: true, text: "Done" };
@@ -64,9 +92,9 @@ it("says a quoted message was deleted, in place of its words", () => {
   // So may an agent's answer be, or a reviewer's edit of it, or a post.
   const edit = { ...answer, file: "e.md", text: "Not done\n\n<!-- yoke:reviews gone.md -->" };
   const said: ChatEvent[] = [sent, answer, edit, { type: "posted", id: "post", at: 2, file: "p.md", text: "news" }];
-  for (const [source, id] of [["reply|gone|gone.md", "gone/gone.md"], ["reply|gone|e.md", "gone/gone.md"], ["posted|post", "post"]]) {
+  for (const [source, id, now] of [["reply|gone|gone.md", "gone/gone.md", "Done"], ["reply|gone|e.md", "gone/gone.md", "Not done"], ["posted|post", "post", "words"]]) {
     const quote = encodeReply({ id: "gone", source, from: "AD", text: "words" });
-    expect(words(said, quote)).toBe("words");
+    expect(words(said, quote)).toBe(now);
     expect(words([...said, { type: "cancelled", id, at: 3, deleted: true }], quote)).toBe("Message deleted");
   }
 });

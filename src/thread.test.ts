@@ -1170,6 +1170,33 @@ describe("oldestWaiting", () => {
   });
 });
 
+describe("how far sending a message has got", () => {
+  const sent: ChatEvent = { type: "sent", id: "m1", at: 1, text: "Hi", to: "p", label: "Desk", cook: "desk" };
+  const step = (state: "saved" | "sending" | "queued", extra: object = {}): ChatEvent => ({ type: "delivery", id: "m1", at: 2, attempt: 1, state, ...extra });
+
+  it("draws one message, still waiting, whatever step it is at", () => {
+    const [t, ...more] = turns([sent, step("saved"), step("sending"), step("queued", { ticket: "t1" })]);
+    expect(more).toEqual([]);
+    expect(t).toMatchObject({ id: "m1", text: "Hi", label: "Desk", cook: "desk", answered: false });
+  });
+  it("waits on the lead when the agent it was for had left", () => {
+    const [t] = turns([sent, step("queued", { ticket: "t1", lead: "AD" })]);
+    expect(t.label).toBe("AD");
+    expect(t.cook).toBeUndefined();
+  });
+  it("waits on nobody once it couldn't be sent, until its words go again", () => {
+    const refused: ChatEvent = { type: "delivery", id: "m1", at: 2, attempt: 1, state: "refused" };
+    const lead: ChatEvent = { type: "sent", id: "m1", at: 1, text: "Hi", to: "p", label: "AD" };
+    const waits = (events: ChatEvent[]) => oldestWaiting(turns(events), "p", 11);
+    expect(waits([lead, step("saved")])).toBe(10);
+    expect(waits([lead, step("saved"), refused])).toBeNull();
+    expect(waits([lead, step("saved"), refused, step("queued", { attempt: 2, ticket: "t1" })])).toBe(10);
+  });
+  it("tells steps saved in the same millisecond apart", () => {
+    expect(eventKey(step("saved"))).not.toBe(eventKey(step("sending")));
+  });
+});
+
 describe("Yoke's notes that a message didn't get through", () => {
   const ask = NEEDS_ANSWER_MARKER;
   const here = new Set(["fern", "basil", "sage"]);
@@ -1252,6 +1279,19 @@ describe("Yoke's notes that a message didn't get through", () => {
     expect(waiting(...all, sent("n0", "fern", { group_id: "h" }), ...notes, idle("n0"))).toBe(2);
     const posts = [request("r0", "fern", { thread: "t" }), request("r1", "basil", { thread: "t" })];
     expect(waiting(...posts, lost("r0"), lost("r1"))).toBe(1);
+  });
+});
+
+describe("Yoke's note that an agent request wasn't delivered", () => {
+  const note = (to: { name: string; project: string; person?: boolean }): ChatEvent => ({
+    type: "agent_chat", id: "not-delivered-r1", at: 2, from: { name: "Yoke", project: "p" }, to, reply_to: "r1", is_final: true,
+    text: `${NEEDS_ANSWER_MARKER}\nAgent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically.`,
+  });
+  it("waits on no one when an agent sent the request, even saved marked before the upgrade", () => {
+    expect(waitingAsks([note({ name: "Dragon", project: "p" })], HOST, new Set(["Dragon"]))).toEqual([]);
+  });
+  it("still waits on the person when the person sent it", () => {
+    expect(waitingAsks([note({ name: "DROdio", project: "p", person: true })], HOST, new Set()).map((e) => e.id)).toEqual(["not-delivered-r1"]);
   });
 });
 
