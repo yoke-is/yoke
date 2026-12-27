@@ -4374,6 +4374,7 @@ impl HostRoom {
                 item,
                 title,
                 words,
+                labels,
                 expected,
             } => {
                 let text = if words {
@@ -4395,6 +4396,7 @@ impl HostRoom {
                 let change = crate::library::Edit {
                     title,
                     text,
+                    labels,
                     expected,
                 };
                 let item = lib
@@ -12278,6 +12280,7 @@ pub(crate) mod tests {
                     item: host.id,
                     title: None,
                     words: true,
+                    labels: None,
                     expected: Default::default(),
                 },
                 b"Owner meeting minutes".to_vec(),

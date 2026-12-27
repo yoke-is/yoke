@@ -49,6 +49,8 @@ try {
         await page.screenshot({ path: `${out}/chat-${flag}-${scheme}-${tag}.png`, animations: 'disabled' });
       }
       assert.doesNotMatch(await panel.innerText(), /supervisor unavailable|kitchen open|No Concierge in swarm/, flag);
+      // Every project's panel lists the same places: the person, This Mac, then the other Mac.
+      assert.deepEqual(await panel.locator('.owner-head, .mac-head .name').evaluateAll((els) => els.map((el) => el.matches('.owner-head') ? '#' : el.textContent.trim()).slice(0, 3)), ['#', 'This Mac', 'Pool House iMac'], `${flag}: the same rows as while its agents run`);
       // Measured in one step, so a poll can't replace the panel between the line and its box.
       assert.equal(await page.evaluate((words) => {
         const box = document.querySelector('aside.panel').getBoundingClientRect();
