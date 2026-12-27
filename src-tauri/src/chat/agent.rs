@@ -469,7 +469,8 @@ impl Threads {
                     bridge,
                     source,
                     field("from"),
-                    (&post.file, field("text")),
+                    post,
+                    field("text"),
                     &why,
                     deliver,
                 )?;
@@ -555,7 +556,8 @@ impl Threads {
                 bridge,
                 source,
                 Some(&request.from),
-                (&post.file, Some(&request.text)),
+                post,
+                Some(&request.text),
                 &why,
                 deliver,
             )?;
@@ -699,7 +701,8 @@ impl Threads {
                 bridge,
                 source,
                 Some(&request.from),
-                (&post.file, Some(&request.text)),
+                post,
+                Some(&request.text),
                 why,
                 deliver,
             )?;
@@ -961,37 +964,56 @@ impl Threads {
     /// Shows in the chat that a request went nowhere and `why`, and tells its sender: beside its
     /// file, in a session's inbox, and with a ticket to an agent of `source`, which may have ended
     /// its turn to wait for the answer. `from` is what the request says, if it can be read.
+    #[allow(clippy::too_many_arguments)]
     fn refuse(
         &self,
         bridge: &KitchenBridge,
         source: &Project,
         from: Option<&str>,
-        request: (&str, Option<&str>),
+        post: &Outgoing,
+        words: Option<&str>,
         why: &str,
         deliver: &dyn Fn() -> bool,
     ) -> Result<()> {
-        let new = self.note_once(&source.id, request.0, why)?;
+        self.agent_note(&source.id, &post.file, why)?;
         // Without a sender it can read, `tell_session` only leaves the reason beside the file.
         tell_session(
             bridge,
             source,
             from.unwrap_or(chief(source)),
-            request,
+            (&post.file, words),
             why,
             deliver,
         );
-        // A file read again was told about the first time.
-        let Some(from) = from.filter(|_| new && deliver()) else {
+        let Some(from) = from.filter(|_| deliver()) else {
             return Ok(());
         };
-        // Only a name on the roster is ticketed: `from` is a claim.
-        if !matches!(member(bridge, source, from), Ok(Member::Agent)) {
+        // A file read again, as after an ack that failed, was told about the first time; other
+        // words in a file of the same name are another request.
+        let hash = Sha256::digest(post.text.as_bytes());
+        let key = format!("{}/{}/refused/{hash:x}", source.id, post.file);
+        if !self
+            .outbox_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key)
+        {
             return Ok(());
         }
+        // Only a name on the roster is ticketed: `from` is a claim. Reading the roster may have
+        // waited on SSH, and a stop that landed meanwhile holds here too.
+        if !matches!(member(bridge, source, from), Ok(Member::Agent)) || !deliver() {
+            return Ok(());
+        }
+        let cook = if from == chief(source) {
+            crate::bridge::CHIEF_OF_STAFF
+        } else {
+            from
+        };
         let last = {
             let mut told = self.refusals_told.lock().unwrap_or_else(|e| e.into_inner());
             let times = told
-                .entry((source.id.clone(), from.to_string()))
+                .entry((source.id.clone(), cook.to_string()))
                 .or_default();
             let now = now_ms();
             times.retain(|at| now.saturating_sub(*at) < REFUSALS_TOLD_MS);
@@ -1001,12 +1023,7 @@ impl Threads {
             times.push(now);
             times.len() == MAX_REFUSALS_TOLD
         };
-        let cook = if from == chief(source) {
-            crate::bridge::CHIEF_OF_STAFF
-        } else {
-            from
-        };
-        let mut line = format!("{why} This was your outbox file {}, and no answer will come. Don't send it again as it is: if it still matters, send a new one once that reason is gone.", request.0);
+        let mut line = format!("{why} This was your outbox file {}, and no answer will come. Don't send it again as it is: if it still matters, send a new one once that reason is gone.", post.file);
         if last {
             line.push_str(" Yoke won't tell you like this about more refused requests for up to an hour; sent/FILE.why in your outbox still says why for each.");
         }
@@ -1019,13 +1036,8 @@ impl Threads {
     }
 
     pub(super) fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
-        self.note_once(thread, file, text).map(|_| ())
-    }
-
-    /// Posts Yoke's note `text` as `file` unless the thread has it, and says whether it did.
-    fn note_once(&self, thread: &str, file: &str, text: &str) -> Result<bool> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        if self.load(thread)?.iter().any(|e| matches!(e, Event::Posted { file: old_file, text: old_text, .. } if old_file == file && old_text == text)) { return Ok(false); }
+        if self.load(thread)?.iter().any(|e| matches!(e, Event::Posted { file: old_file, text: old_text, .. } if old_file == file && old_text == text)) { return Ok(()); }
         self.append(
             thread,
             &[Event::Posted {
@@ -1037,7 +1049,7 @@ impl Threads {
                 answers: None,
             }],
         )?;
-        Ok(true)
+        Ok(())
     }
 
     /// Where an attempt's outcome is kept: `{"ticket": id}` (or `true` when kitchen gave no id)
@@ -1938,15 +1950,59 @@ mod tests {
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert_eq!(t.load(&source.id).unwrap().len(), 1);
         assert_eq!(refused_tickets(&rig).len(), 1);
+        // Other words in a file of the same name are another request.
+        request(&rig, &source, "bad.md", "cedar", "@Nobody are you there?");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(refused_tickets(&rig).len(), 2);
+    }
+
+    #[test]
+    fn a_stop_while_the_roster_is_read_holds_the_refused_requests_ticket() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"cedar","role":"eng","state":"idle"}]}"#,
+        );
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        let refuse = |file: &str, stops_after: usize| {
+            let post = Outgoing {
+                file: file.into(),
+                text: format!("{MARKER}\n{file}"),
+            };
+            let asked = std::cell::Cell::new(0);
+            let deliver = || {
+                asked.set(asked.get() + 1);
+                asked.get() <= stops_after
+            };
+            t.refuse(
+                &rig.bridge,
+                &source,
+                Some("cedar"),
+                &post,
+                None,
+                "Not sent.",
+                &deliver,
+            )
+            .unwrap();
+        };
+        // Asked before the reason is left, before the roster is read, and after.
+        refuse("a.md", 2);
+        assert!(tickets(&rig).is_empty());
+        assert!(t.refusals_told.lock().unwrap().is_empty());
+        refuse("b.md", 3);
+        assert_eq!(tickets(&rig).len(), 1);
     }
 
     #[test]
     fn an_agent_that_keeps_sending_bad_requests_stops_being_woken() {
-        let rig = crate::bridge::tests::Rig::new();
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
+        );
         let source = pair(&rig);
         let t = Threads::new(rig.bridge.store().dir());
         for n in 0..MAX_REFUSALS_TOLD + 2 {
-            request(&rig, &source, &format!("bad{n}.md"), "AD", "@Nobody hello");
+            // The Concierge has one allowance under both its names.
+            let from = ["AD", "sous"][n % 2];
+            request(&rig, &source, &format!("bad{n}.md"), from, "@Nobody hello");
             let events = t.outbox(&rig.bridge, &source.id).unwrap().events;
             assert_eq!(events.len(), n + 1, "each is still in the chat");
             let why = rig.dir.path().join(".yoke/outbox").join(&source.id);
