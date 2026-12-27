@@ -68,17 +68,15 @@ fn restart_within(
             ))
         }
         Some(Ok(_)) => None,
-        Some(Err(e @ BridgeError::Failed(_))) if refused(&e) => {
-            return Err(refusal(project, cook, &e))
-        }
         // The answer was lost, so the restart may be under way: the status says.
         Some(Err(e @ (BridgeError::Timeout(_) | BridgeError::Unreachable(_)))) => Some(e),
-        // So may one that failed in any other way, such as a command that gave up on a slow engine.
         Some(Err(e @ BridgeError::Failed(_))) => {
-            eprintln!(
-                "yoke: no answer about restarting {cook} of {}: {e}",
-                project.id
-            );
+            eprintln!("yoke: kitchen didn't restart {cook} of {}: {e}", project.id);
+            if let Some(why) = refusal(project, &e) {
+                return Err(BridgeError::Refused(why));
+            }
+            // It may be under way after any other failure, such as a command that gave up on a slow
+            // engine, or an engine that couldn't save that it took it.
             Some(BridgeError::Refused(
                 "The swarm engine didn't answer, and the agent hasn't restarted so far. Look at its row in a minute before you try again.".into(),
             ))
@@ -187,7 +185,9 @@ fn held_again(blocked: &Value) -> End {
             .or_else(|| between("the restart failed: ", ". Run kitchen open"))
             .or_else(|| between("after its Claude was stopped: ", ". Run kitchen open"))
             .or_else(moved)
-            .or_else(folder),
+            .or_else(folder)
+            // Some of kitchen's reasons are whole sentences.
+            .map(|why| why.trim_end_matches('.').to_string()),
         blocked: blocked.clone(),
     }
 }
@@ -198,59 +198,46 @@ fn startup(blocked: &Value) -> bool {
     blocked["kind"] == "startup"
 }
 
-/// Whether kitchen said no, so that nothing was changed. What else it fails with may come after the
-/// engine took the restart.
-fn refused(e: &BridgeError) -> bool {
+/// Kitchen's refusal in words for the person, for one that says nothing was changed.
+fn refusal(project: &Project, e: &BridgeError) -> Option<String> {
     let said = e.to_string();
-    let no = [
-        "restart refused:",
-        "unrecognized subcommand 'restart'",
-        "UNSUPPORTED",
-        "unknown kitchen",
-    ];
-    no.iter().any(|words| said.contains(words)) || crate::kitchen_revive::not_open(e).is_some()
-}
-
-/// Kitchen's refusal, in words for the person.
-fn refusal(project: &Project, cook: &str, e: &BridgeError) -> BridgeError {
-    let said = e.to_string();
-    eprintln!(
-        "yoke: kitchen didn't restart {cook} of {}: {said}",
-        project.id
-    );
     let has = |words: &str| said.contains(words);
     // An app update replaces the kitchen command, while a swarm keeps the one it was opened with.
-    let why = if has("unrecognized subcommand 'restart'") || has("UNSUPPORTED") {
+    if has("unrecognized subcommand 'restart'") || has("UNSUPPORTED") {
         let place = if project.is_local() {
             "this Mac"
         } else {
             project.kitchen.host.as_str()
         };
-        return BridgeError::Refused(format!(
+        return Some(format!(
             "Kitchen, the swarm engine on {place}, is too old to restart one agent. Update it, then try again."
         ));
-    } else if crate::kitchen_revive::not_open(e).is_some() || has("unknown kitchen") {
-        "This project's agents aren't running."
-    } else if has("unknown cook") {
-        "It isn't in this project's swarm any more."
-    } else if has("already restarting") {
-        "It is already restarting."
-    } else if has("isn't held for") {
-        "It isn't waiting for a restart any more."
-    } else if has("is working") {
-        "It has started working again."
-    } else if has("own terminal") {
-        "It runs in a Terminal window of its own, where Yoke can't restart it."
-    } else if has("isn't running") {
-        "It isn't running any more."
-    } else if has("no longer exists") {
-        "Its folder is gone. Put the folder back, then try again."
-    } else if has("transcript is missing") {
-        "Its saved conversation is missing, so it couldn't go on with it."
-    } else {
-        "Yoke's log says why."
-    };
-    BridgeError::Refused(why.into())
+    }
+    if crate::kitchen_revive::not_open(e).is_some() || has("unknown kitchen") {
+        return Some("This project's agents aren't running.".into());
+    }
+    let refused = said.split_once("restart refused: ")?.1;
+    let known = [
+        ("unknown cook", "It isn't in this project's swarm any more."),
+        ("already restarting", "It is already restarting."),
+        ("isn't held for", "It isn't waiting for a restart any more."),
+        ("is working", "It has started working again."),
+        (
+            "own terminal",
+            "It runs in a Terminal window of its own, where Yoke can't restart it.",
+        ),
+        ("isn't running", "It isn't running any more."),
+        (
+            "no longer exists",
+            "Its folder is gone. Put the folder back, then try again.",
+        ),
+        (
+            "transcript is missing",
+            "Its saved conversation is missing, so it couldn't go on with it.",
+        ),
+    ];
+    let known = known.iter().find(|(words, _)| refused.contains(words));
+    known.map(|(_, why)| (*why).into())
 }
 
 fn log(b: &KitchenBridge, project: &Project, cook: &str, end: &End) {
@@ -412,7 +399,6 @@ mod tests {
                 "restart refused: unknown cook eng1; available: sous",
                 "isn't in this project's swarm",
             ),
-            ("restart refused: no space left", "log says why"),
         ] {
             let (rig, p) = held("cat \"$d/said\" >&2; exit 1");
             std::fs::write(rig.dir.path().join("said"), said).unwrap();
@@ -456,6 +442,11 @@ mod tests {
                 Some("its old Claude (pid 42) did not exit"),
             ),
             (
+                "eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end. Kitchen left it running because it couldn't restart it: Claude is signed out in /Users/sam/.claude, where eng1 was hired. Sign in there again.. Once that is fixed, run kitchen restart eng1 again.",
+                true,
+                Some("Claude is signed out in /Users/sam/.claude, where eng1 was hired. Sign in there again"),
+            ),
+            (
                 "eng1's move to work failed after its Claude was stopped: no space left. Run kitchen open --resume to start it there with its conversation.",
                 false,
                 Some("no space left"),
@@ -491,6 +482,11 @@ mod tests {
             (
                 true,
                 "invalid supervisor response: EOF while parsing a value",
+            ),
+            // It took the restart and couldn't save that.
+            (
+                true,
+                "restart refused: No space left on device (os error 28)",
             ),
             (false, "Resource temporarily unavailable (os error 35)"),
         ] {
