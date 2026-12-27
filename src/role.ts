@@ -8,6 +8,7 @@ import type { Project } from "./logic";
 import { ownerWords } from "./ownerWords";
 import { browserGuest } from "./platform";
 import { featuresFor, ON_SERVER, type Access, type Features } from "./roleFeaturesLogic";
+import { spelled } from "./spelledName";
 import type { Author } from "./thread";
 
 type Id = string | null | undefined;
@@ -33,7 +34,7 @@ export function roleIn(id: Id): typeof state.role {
  *  about a project this Mac didn't join stays as it is: its owner is someone else. */
 export const callOwner = (text: string, id: Id = state.selected): string => {
   const room = isGuestIn(id) ? joinedIn(id) : undefined;
-  return room ? ownerWords(text, room.host?.name) : text;
+  return room ? ownerWords(text, spelled(room.host?.name ?? "")) : text;
 };
 
 /** Whether the project on screen is someone else's. */

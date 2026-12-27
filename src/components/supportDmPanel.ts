@@ -13,6 +13,7 @@ import { closePersonPanel } from "./personPanel";
 import { founderOf, type SupportConversation, type SupportMessage } from "../supportDmLogic";
 import { FINDING, toTeam } from "../sendDm";
 import { selfOpen } from "../selfDm";
+import { spelled } from "../spelledName";
 import { selfDmPanel } from "./selfDmPanel";
 import { sidePanel } from "./sidePanel";
 import { syncTo } from "./toRow";
@@ -183,7 +184,7 @@ export function supportDmPanel(): HTMLElement | null {
     const why = restoreWords(d);
     o.error ??= why;
   }
-  const name = c?.with.name ?? o.to?.name ?? "";
+  const name = spelled(c?.with.name ?? o.to?.name ?? "");
   const title = d.panel.querySelector<HTMLElement>(".side-panel-head h3");
   if (title) title.textContent = name || "Finding the Yoke team…";
   d.panel.setAttribute("aria-label", name ? `Conversation with ${name}` : "Message to the Yoke team");
