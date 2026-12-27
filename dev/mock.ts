@@ -157,7 +157,7 @@
 //                       the host removed them
 //   orphans             Settings: a removed project left a preview up
 //   othermemory         Memory files from two other accounts are on this Mac
-//   ownerask            the first project has agents of another account with the signed-in person's name:
+//   ownerask            the first project has agents of another account with the signed-in person's name, or with `=mac` ones added while nobody was signed in:
 //                       Yoke asks whether they are theirs
 //   ownphoto            the signed-in person has a photo
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
@@ -996,6 +996,7 @@ const cutOff = params.has("cutoff");
 // reloads starts fresh. (?removed alone stays on screen, as a removal the relay didn't confirm.)
 const removedBy = params.get("revoked");
 const LEFT_REMOVED = "mock.leftRemoved";
+const leftRooms = new Set<unknown>();
 /** What the app answers a cut-off guest's send, steer or canvas ask (`GuestRoom::ended` in guest.rs). */
 const CUT_OFF = { kind: "failed", message: "This project no longer lets your Yoke account in." };
 // ?access=viewer (or owner): the guest's role in the room; Collaborator otherwise.
@@ -1120,9 +1121,9 @@ const macsAgents: KitchenStatus["agents"] = [
   { name: "noor-1", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", owner: macsGuest },
   { name: "noor-2", role: "eng", state: "idle", active: null, backend: "codex", owner: macsGuest },
 ];
-/** `?ownerask`: agents only a matching name links to the person, until `agent_owner_claim` answers. */
+/** `?ownerask`: agents only a matching name links to the person, or with `=mac` added while nobody was signed in, until `agent_owner_claim` answers. */
 let ownerClaim: boolean | null = null;
-const askedOwner = () => ({ name: "Ana Lee", user_id: "user_before", this_mac: false, ...(ownerClaim === null ? { ask: "user_mock" } : ownerClaim ? { same_as: "user_mock" } : {}) });
+const askedOwner = () => ({ name: "Ana Lee", ...(new URLSearchParams(location.search).get("ownerask") === "mac" ? { this_mac: true, ask_as: "this-mac:1-4" } : { user_id: "user_before", this_mac: false }), ...(ownerClaim === null ? { ask: "user_mock" } : ownerClaim ? { same_as: "user_mock" } : {}) });
 const askedAgents = (): KitchenStatus["agents"] => ["hazel", "maple", "otter", "willow"].map((name) => ({ name, role: "eng", state: "idle", active: null, backend: "claude", owner: askedOwner() }));
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
   { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: marlow },
@@ -2012,7 +2013,8 @@ mockIPC(async (cmd, args) => {
     }
     case "guest_leave":
       joined = joined.filter((id) => id !== a.id);
-      if (removedBy !== null) sessionStorage.setItem(LEFT_REMOVED, "1");
+      leftRooms.add(a.id);
+      if (removedBy !== null && roomsIn().every((id) => leftRooms.has(id))) sessionStorage.setItem(LEFT_REMOVED, "1");
       return null;
     // `?invite=1`: Yoke was opened with an invite link, which the window takes once.
     case "take_join_link": {
