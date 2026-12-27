@@ -39,12 +39,13 @@ export function keepAttachmentButton(project: string, msg: string, path: string,
 /** The longest name a snapshot takes: with ".png" it fits the Library's title (`TITLE` in library.rs). */
 const SNAPSHOT_NAME = 190;
 
-/** Keep a picture of a sketch named `name`, a file like any other picture there. `channel` is the
- *  one it was drawn in (null when nobody knows) and `message` the chat row it started from: the core
- *  refuses what not everyone in the project may see (`add_here` in library.rs). */
+/** Keep a picture of a sketch named `name`. Its media type says it is a sketch, which the Library
+ *  labels it with; a host whose Yoke doesn't know that keeps the picture without the label.
+ *  `channel` is the one it was drawn in (null when nobody knows) and `message` the chat row it
+ *  started from: the core refuses what not everyone in the project may see (`add_here` in library.rs). */
 export function keepSketchSnapshot(project: string, name: string, png: () => Promise<Blob>, channel: string | null, message?: string) {
   const title = `${[...name].slice(0, SNAPSHOT_NAME).join("")}.png`;
-  void keep(`${project}\nsketch`, project, title, async () => call<LibraryItem>("library_add", { id: project, item: { kind: "file", title, mime: "image/png", data: await blobToBase64(await png()) }, drawn: { channel }, ...(message ? { message } : {}) }));
+  void keep(`${project}\nsketch`, project, title, async () => call<LibraryItem>("library_add", { id: project, item: { kind: "file", title, mime: "image/png; yoke=sketch", data: await blobToBase64(await png()) }, drawn: { channel }, ...(message ? { message } : {}) }));
 }
 
 /** Keep the picture of the sketch `sketch`, just attached, before its message is sent. The core

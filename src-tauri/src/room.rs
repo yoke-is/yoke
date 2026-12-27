@@ -4372,6 +4372,7 @@ impl HostRoom {
                 item,
                 title,
                 words,
+                labels,
                 expected,
             } => {
                 let text = if words {
@@ -4393,6 +4394,7 @@ impl HostRoom {
                 let change = crate::library::Edit {
                     title,
                     text,
+                    labels,
                     expected,
                 };
                 let item = lib
@@ -9240,41 +9242,41 @@ pub(crate) mod tests {
     fn the_gate_enters_each_request_approval_denial_and_yolo_approval_in_the_audit_log() {
         let d = tempfile::tempdir().unwrap();
         let config = crate::store::Config {
-            user_name: "DROdio".into(),
+            user_name: "Marlow".into(),
             ..Default::default()
         };
         crate::store::write_json(&d.path().join("config.json"), &config).unwrap();
         let owners = serde_json::json!({"projects": {"P": {
-            "dragon": {"name": "DROdio", "how": "hired", "since": 1}
+            "dragon": {"name": "Marlow", "how": "hired", "since": 1}
         }}});
         crate::store::write_json(&d.path().join("owners.json"), &owners).unwrap();
         let sous = FakeSous::default();
-        *sous.host.borrow_mut() = Some("DROdio".into());
-        let megan = FakeMembers(vec![Member {
-            id: "m-megan".into(),
-            name: "Megan".into(),
+        *sous.host.borrow_mut() = Some("Marlow".into());
+        let tamsin = FakeMembers(vec![Member {
+            id: "m-tamsin".into(),
+            name: "Tamsin".into(),
             admitted: true,
             ..Default::default()
         }]);
         let mut h = host_room(d.path());
         h.room.auto_approve = false;
-        h.admit("m-megan", &sous, &megan).1.unwrap();
+        h.admit("m-tamsin", &sous, &tamsin).1.unwrap();
         let ask = |h: &mut HostRoom, seq, id: &str| {
             let body =
                 serde_json::json!({"text": "@dragon draft the launch post", "cook": "dragon"});
-            let out = h.on_frame(send(h, seq, "m-megan", id, body), &sous, &megan);
+            let out = h.on_frame(send(h, seq, "m-tamsin", id, body), &sous, &tamsin);
             acks(h, &out)
         };
         assert_eq!(ask(&mut h, 1, "01MOCKM2"), [Ack::Held { error: None }]);
-        h.approve("m-megan", "01MOCKM2", &sous).1.unwrap();
+        h.approve("m-tamsin", "01MOCKM2", &sous).1.unwrap();
         assert_eq!(ask(&mut h, 2, "01MOCKM3"), [Ack::Held { error: None }]);
-        h.discard("m-megan", "01MOCKM3", &sous).1.unwrap();
+        h.discard("m-tamsin", "01MOCKM3", &sous).1.unwrap();
         let yolo = crate::agent_autonomy::Setting {
             level: Some(crate::risk::Autonomy::Yolo),
             approves: Vec::new(),
         };
         let defs = crate::risk::Definitions::default();
-        crate::agent_autonomy::set(d.path(), &defs, "P", "dragon", yolo, "DROdio", true, 0)
+        crate::agent_autonomy::set(d.path(), &defs, "P", "dragon", yolo, "Marlow", true, 0)
             .unwrap();
         assert!(matches!(ask(&mut h, 3, "01MOCKM4")[..], [Ack::Sent { .. }]));
 
@@ -12254,6 +12256,7 @@ pub(crate) mod tests {
                     item: host.id,
                     title: None,
                     words: true,
+                    labels: None,
                     expected: Default::default(),
                 },
                 b"Owner meeting minutes".to_vec(),
