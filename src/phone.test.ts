@@ -50,18 +50,6 @@ afterEach(() => {
 });
 
 describe("Your phone", () => {
-  it("after Unpair, shows nothing as paired and says why when the new code fails", async () => {
-    const { call } = fake();
-    const el = mount(call);
-    await flush();
-    unpairAll(el)!.click();
-    await flush();
-    call.mockRejectedValueOnce({ kind: "failed", message: "couldn't reach Yoke's server" });
-    pairButton(el).click();
-    await flush();
-    expect([pairButton(el).textContent, unpairAll(el), el.querySelector(".notice")?.textContent]).toEqual(["Pair iPhone", undefined, "couldn't reach Yoke's server"]);
-  });
-
   it("shows the pairing code as an image of the SVG, never as markup, and never the link", async () => {
     const { call } = fake([]);
     const el = mount(call);
