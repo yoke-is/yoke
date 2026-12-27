@@ -373,7 +373,7 @@ pub struct KitchenBridge {
     swarm_lock: Mutex<()>,
     /// One swarm check per Mac at a time; checks of different Macs run side by side.
     swarm_passes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    preview_writes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    preview_writes: Mutex<HashMap<String, Arc<crate::site_deploy::PreviewWrite>>>,
     preview_builds: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     verified_swarms: Mutex<std::collections::BTreeMap<String, (String, KitchenRef)>>,
     pending_swarms: Mutex<std::collections::BTreeSet<String>>,
@@ -557,7 +557,7 @@ impl KitchenBridge {
     }
 
     /// Keep each project's preview changes and their log entries in order.
-    pub(crate) fn preview_write(&self, project: &str) -> Arc<Mutex<()>> {
+    pub(crate) fn preview_write(&self, project: &str) -> Arc<crate::site_deploy::PreviewWrite> {
         Arc::clone(
             self.preview_writes
                 .lock()
@@ -4490,8 +4490,8 @@ pub(crate) mod tests {
         let bridge = KitchenBridge::open_unresolved(Store::new(dir.path().to_owned()));
         let lock = bridge.preview_write("P1");
         let _held = lock.lock().unwrap();
-        assert!(bridge.preview_write("P1").try_lock().is_err());
-        assert!(bridge.preview_write("P2").try_lock().is_ok());
+        assert!(bridge.preview_write("P1").try_share().is_err());
+        assert!(bridge.preview_write("P2").try_share().is_ok());
     }
 
     #[test]

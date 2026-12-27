@@ -340,6 +340,18 @@ fn discover(
     out.unread = !out.warnings.is_empty();
     out.instructions = usable(instructions);
     let remote = read(&["git", "remote", "get-url", "origin"]);
+    // That fails with no origin and when git can't be run; this answers a blank line for no
+    // origin, in a folder that isn't a repository too.
+    let setting = [
+        "git",
+        "config",
+        "--default",
+        "",
+        "--get",
+        "remote.origin.url",
+    ];
+    let no_origin = remote.is_err() && read(&setting).is_ok_and(|url| url.trim().is_empty());
+    out.unread |= remote.is_err() && !no_origin;
     out.repository = remote.as_deref().ok().and_then(github_repo);
     if let Some(repo) = out.repository.clone() {
         // Samples are bounded: absence in recent history is not evidence of no deployment process.
@@ -870,11 +882,16 @@ mod tests {
         let no_pulls = discover(&github("pulls?"), note());
         assert!(no_pulls.warnings.is_empty() && no_pulls.unread);
 
-        let no_origin = |_: &[&str]| Err("no such remote".into());
+        // git answers that the setting is empty; a git that can't run answers nothing.
+        let no_origin = |a: &[&str]| match a.last() {
+            Some(&"remote.origin.url") => Ok("\n".into()),
+            _ => Err("no such remote".into()),
+        };
         let out = discover(&no_origin, note());
         assert!(out.warnings.len() == 1 && !out.unread);
         assert!(discover(&no_origin, Err("read failed".into())).unread);
         assert!(discover(&no_origin, Ok("a".repeat(NOTE_MAX + 1))).unread);
+        assert!(discover(&|_| Err("timed out".into()), note()).unread);
     }
     #[test]
     fn a_failed_read_of_saved_reviews_is_a_warning_not_an_empty_section() {

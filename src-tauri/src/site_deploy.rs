@@ -1137,6 +1137,21 @@ pub fn unlisted(store: &Store, project: &str, hosted: Vec<Hosted>) -> Vec<Hosted
         .collect()
 }
 
+/// Keeps a project's preview changes in order: each holds it alone (`lock`), while reads of what
+/// is up share it, and wait for no change.
+#[derive(Default)]
+pub struct PreviewWrite(std::sync::RwLock<()>);
+
+impl PreviewWrite {
+    pub fn lock(&self) -> std::sync::LockResult<std::sync::RwLockWriteGuard<'_, ()>> {
+        self.0.write()
+    }
+
+    pub fn try_share(&self) -> std::sync::TryLockResult<std::sync::RwLockReadGuard<'_, ()>> {
+        self.0.try_read()
+    }
+}
+
 /// `unlisted`, with the list `read` from the relay, while no deploy or takedown of `project` holds
 /// `write`, and none starts until it's done: a deploy in flight can be up on the relay before its
 /// line is logged, and Take down would remove what is being deployed. None while one runs, or when
@@ -1144,11 +1159,11 @@ pub fn unlisted(store: &Store, project: &str, hosted: Vec<Hosted>) -> Vec<Hosted
 pub fn unlisted_while_quiet(
     store: &Store,
     project: &str,
-    write: &std::sync::Mutex<()>,
+    write: &PreviewWrite,
     read: impl FnOnce() -> Option<Vec<Hosted>>,
 ) -> Option<Vec<Hosted>> {
     // A deploy that panicked leaves the lock poisoned but nothing in flight.
-    let _quiet = match write.try_lock() {
+    let _quiet = match write.try_share() {
         Ok(guard) => guard,
         Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return None,
@@ -1180,13 +1195,7 @@ pub fn asked(local: bool, stopped: bool, ask: impl FnOnce() -> Asked) -> Asked {
 
 /// Asks the relay about preview `id`'s billing and, when `id` is a project's own preview, about
 /// the project's previews this Mac never logged (`unlisted_while_quiet`), both at once.
-pub fn ask_at(
-    base: &str,
-    token: &Token,
-    store: &Store,
-    id: &str,
-    write: &std::sync::Mutex<()>,
-) -> Asked {
+pub fn ask_at(base: &str, token: &Token, store: &Store, id: &str, write: &PreviewWrite) -> Asked {
     use crate::auth::NoToken;
     if let Err(e) = token(base) {
         return Asked {
@@ -3650,7 +3659,7 @@ pub(crate) mod tests {
         assert_eq!(refuse_unlisted_take_down(&store, "p1.c", true), None);
 
         // While p1's deploy is in flight, its preview may be up before the line is written.
-        let write = std::sync::Mutex::new(());
+        let write = PreviewWrite::default();
         let busy = write.lock().unwrap();
         let read = || Some(vec![found[1].clone()]);
         assert_eq!(unlisted_while_quiet(&store, "p1", &write, read), None);
@@ -3672,7 +3681,7 @@ pub(crate) mod tests {
     fn says_when_the_relay_couldnt_say_which_previews_are_up() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_path_buf());
-        let write = std::sync::Mutex::new(());
+        let write = PreviewWrite::default();
         // The two reads run at once and the stand-in answers in order, so both get one answer
         // that is good for both.
         let none = r#"{"previews":[],"state":"none","paid_until":null,"price_credits":5}"#;
@@ -3686,6 +3695,12 @@ pub(crate) mod tests {
         for answers in [[ok, down], [down, ok], [down, down]] {
             assert!(ask(answers, "p1").unread, "{answers:?}");
         }
+        // Another read of the list still out doesn't stand in this one's way.
+        let other = unlisted_while_quiet(&store, "p1", &write, || {
+            assert!(!ask([ok, ok], "p1").unread);
+            Some(Vec::new())
+        });
+        assert_eq!(other, Some(Vec::new()));
         // Only a project's own preview lists the others.
         assert!(!ask([ok, down], "p1.a").unread);
         assert!(ask([down, ok], "p1.a").unread);
