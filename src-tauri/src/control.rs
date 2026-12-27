@@ -373,7 +373,9 @@ fn computer_name() -> String {
 /// (`secrets::redact_lines`), except on a line the chat draws as an image, whose base64 would
 /// otherwise read as a key; its alt text is still screened, with the marker's brackets dropped so
 /// the line stays a picture. An image line also breaks the wrap: the lines around it aren't glued.
+/// A picture saved as only its data goes as a marked one.
 fn phone_text(text: &str) -> String {
+    let text = &*crate::chat::marked_images(text);
     let mut out: Vec<String> = Vec::new();
     let mut run: Vec<&str> = Vec::new();
     for line in text.split('\n') {
@@ -4199,6 +4201,16 @@ mod tests {
         assert_eq!(
             phone_text(&format!("![token {key}]({data})\r")),
             format!("![token REDACTED SECRET]({data})\r")
+        );
+    }
+
+    #[test]
+    fn a_picture_saved_as_bare_data_reaches_the_phone_marked_and_whole() {
+        let data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let key = format!("gh{}_Q7xZ9kLmP2wR8tY4uN6v", 'p');
+        assert_eq!(
+            phone_text(&format!("token {key}\n{data}\r\nDone")),
+            format!("token [REDACTED SECRET]\n![]({data})\r\nDone")
         );
     }
 

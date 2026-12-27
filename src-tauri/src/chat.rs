@@ -771,7 +771,9 @@ fn base64_bytes(b64: &str, start: usize, len: usize) -> Option<Vec<u8>> {
 /// An image's width and height from its header, for `data` (a `data:image/...;base64,` URL)
 /// in a format the window shows; None when the header can't be read.
 pub(crate) fn image_size(data: &str) -> Option<(u32, u32)> {
-    let (kind, b64) = data.strip_prefix("data:image/")?.split_once(";base64,")?;
+    let (head, b64) = data.split_once(',')?;
+    let head = head.to_ascii_lowercase();
+    let kind = head.strip_prefix("data:image/")?.strip_suffix(";base64")?;
     let at = |start: usize, len: usize| base64_bytes(b64, start, len);
     let be16 = |b: &[u8], i: usize| u32::from(u16::from_be_bytes([b[i], b[i + 1]]));
     let le16 = |b: &[u8], i: usize| u32::from(u16::from_le_bytes([b[i], b[i + 1]]));
@@ -909,9 +911,6 @@ pub(crate) fn nth_image(e: &Event, n: usize) -> Option<String> {
 /// share, one that won't get that small, a GIF (it may be animated), or one reached after
 /// `give_up` says so, stays as it was.
 pub fn shrink_images(text: &str, excess: usize, give_up: &dyn Fn() -> bool) -> String {
-    let marked = marked_images(text);
-    let excess = excess + (marked.len() - text.len());
-    let text = &*marked;
     let images = shown_images(text);
     let total: usize = images.iter().map(|i| i.data.len()).sum();
     let Some(left) = total.checked_sub(excess).filter(|_| !images.is_empty()) else {
@@ -6958,6 +6957,9 @@ exit 5
             None
         );
         assert_eq!(image_size("data:image/png;base64,iVBO"), None);
+        // A picture saved as bare data may start in capitals.
+        let capitals = url("webp", &vp8x).replace("data:image/webp", "DATA:IMAGE/WEBP");
+        assert_eq!(image_size(&capitals), Some((300, 200)));
 
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());

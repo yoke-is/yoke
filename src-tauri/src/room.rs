@@ -7043,6 +7043,7 @@ impl Gathered {
     pub fn shrink(&mut self, from: usize, give_up: &dyn Fn() -> bool) {
         let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
         for e in self.events.iter_mut().flatten().skip(from) {
+            mark_images(e);
             let excess = size(e).saturating_sub(MAX_PLAIN);
             if let Event::Sent { text, .. }
             | Event::Reply { text, .. }
@@ -7156,6 +7157,19 @@ fn fit_beads_within(list: &serde_json::Value, reserve: usize) -> serde_json::Val
     serde_json::json!({"beads": beads, "omitted": omitted, "omitted_open": omitted_open})
 }
 
+/// Write each picture an event holds as only its data the way every version of the app draws it.
+fn mark_images(e: &mut Event) {
+    if let Event::Sent { text, .. }
+    | Event::Reply { text, .. }
+    | Event::Posted { text, .. }
+    | Event::Bot { text, .. } = e
+    {
+        if let std::borrow::Cow::Owned(marked) = crate::chat::marked_images(text) {
+            *text = marked;
+        }
+    }
+}
+
 /// An event as the room gets it, small enough for one frame: an oversized context is left
 /// out, then an overlong text cut, each saying so. None if even that won't fit. A message's
 /// kitchen ticket id is the host's own bookkeeping and stays on the Mac.
@@ -7175,16 +7189,7 @@ pub(crate) fn fit_event(mut e: Event) -> Option<Event> {
     }
     // A ticket's link is for whoever filed it.
     crate::help_tickets::clean(&mut e);
-    if let Event::Sent { text, .. }
-    | Event::Reply { text, .. }
-    | Event::Posted { text, .. }
-    | Event::Bot { text, .. } = &mut e
-    {
-        // Older apps draw only this form.
-        if let std::borrow::Cow::Owned(marked) = crate::chat::marked_images(text) {
-            *text = marked;
-        }
-    }
+    mark_images(&mut e);
     let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
     if size(&e) <= MAX_PLAIN {
         return Some(e);
@@ -14640,6 +14645,26 @@ pub(crate) mod tests {
             share("A\r\n DATA:image/PNG;base64,aGVsbG8=\r\nB".into(), false),
             "A\r\n ![](data:image/png;base64,aGVsbG8=)\r\nB"
         );
+        // Marking one that only just fits takes it over the limit: it is made smaller, not left out.
+        let (_, url) = crate::chat::image_line(line).unwrap();
+        let near = |words: usize| format!("{}\n{}", "a".repeat(words), &line[url.clone()]);
+        let around = MAX_PLAIN - near(0).len();
+        let full = (0..around)
+            .rev()
+            .find(|&words| {
+                let event = Event::Posted {
+                    id: "M".into(),
+                    at: 1,
+                    file: "M.md".into(),
+                    text: near(words),
+                    by_concierge: false,
+                    answers: None,
+                };
+                serde_json::to_string(&event).unwrap().len() <= MAX_PLAIN
+            })
+            .unwrap();
+        let text = share(near(full), false);
+        assert!(crate::chat::image_line(text.lines().last().unwrap()).is_some());
         let kept = "```\ndata:image/png;base64,aGVsbG8=\n```\nsee data:image/png;base64,aGVsbG8=";
         assert_eq!(share(kept.into(), false), kept);
     }

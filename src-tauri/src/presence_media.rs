@@ -19,6 +19,7 @@ impl Drop for Media {
 }
 impl Media {
     pub fn from_markdown(root: &Path, text: &str) -> Result<Self> {
+        let text = &*crate::chat::marked_images(text);
         let dir = root.join("presence-media").join(crate::store::new_id());
         fs::create_dir_all(dir.parent().unwrap())?;
         #[cfg(unix)]
@@ -89,5 +90,24 @@ impl Media {
             out.files.push(file);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_saved_as_bare_data_is_attached_like_a_marked_one() {
+        let d = tempfile::tempdir().unwrap();
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let data = format!("data:image/png;base64,{}", STANDARD.encode(png));
+        let text = format!("Look:\n{data}\n```\n{data}\n```");
+        let media = Media::from_markdown(d.path(), &text).unwrap();
+        assert_eq!(media.files.len(), 1);
+        assert_eq!(fs::read(&media.files[0]).unwrap(), png);
+        assert!(media
+            .text
+            .starts_with("Look:\n[Image data omitted from text]\n```"));
     }
 }
