@@ -6,7 +6,8 @@
 
 use crate::site_deploy::project_of;
 use crate::store::Store;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::sync::Mutex;
 
@@ -27,10 +28,45 @@ impl Keys {
     pub fn names(&self) -> Vec<String> {
         self.0.keys().cloned().collect()
     }
+}
 
-    /// Whether `text` holds any of these keys, or enough of one to matter.
+/// Every key value one deploy of preview `id` has read, so what it says can be checked for a key
+/// that was removed or replaced while it ran. In memory only, and gone with the deploy.
+pub struct Seen {
+    id: String,
+    values: RefCell<BTreeSet<String>>,
+    unreadable: RefCell<Option<String>>,
+}
+
+impl Seen {
+    /// Starts with the keys saved now. Ones that can't be read are `unreadable`.
+    pub fn from_now(id: &str) -> Seen {
+        let seen = Seen {
+            id: id.into(),
+            values: RefCell::default(),
+            unreadable: RefCell::default(),
+        };
+        let _ = seen.read();
+        seen
+    }
+
+    /// The keys saved now, which are kept with those read before.
+    pub fn read(&self) -> Result<Keys, String> {
+        let keys = read(&self.id).inspect_err(|why| {
+            *self.unreadable.borrow_mut() = Some(why.clone());
+        })?;
+        self.values.borrow_mut().extend(keys.0.values().cloned());
+        Ok(keys)
+    }
+
+    /// Why some of the keys couldn't be read, if a read failed.
+    pub fn unreadable(&self) -> Option<String> {
+        self.unreadable.borrow().clone()
+    }
+
+    /// Whether `text` holds any key read, or enough of one to matter.
     pub fn show_in(&self, text: &str) -> bool {
-        self.0.values().any(|value| shows(value, text))
+        self.values.borrow().iter().any(|value| shows(value, text))
     }
 }
 

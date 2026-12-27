@@ -780,14 +780,11 @@ impl Ready {
     /// while the Worker was built counts. A static site gets none. Refused when a key is written
     /// in the Worker's code, its vars or its files, or in the name of one, where it wouldn't stay
     /// secret.
-    pub fn with_keys(
-        mut self,
-        read: impl FnOnce() -> Result<crate::worker_keys::Keys, String>,
-    ) -> Result<Ready, String> {
+    pub fn with_keys(mut self, seen: &crate::worker_keys::Seen) -> Result<Ready, String> {
         let (Some(worker), Some((settings, takes_keys))) = (&mut self.worker, &self.keyed) else {
             return Ok(self);
         };
-        let keys = read()?;
+        let keys = seen.read()?;
         crate::worker_deploy::check_keys(settings, &keys.names(), *takes_keys)?;
         let b64 = base64::engine::general_purpose::STANDARD;
         let modules: Vec<(String, Vec<u8>)> = worker["modules"]
@@ -819,7 +816,7 @@ impl Ready {
                 });
             if let Some(place) = place {
                 // A name that holds a key would carry it into the log and the window.
-                let place = match keys.show_in(place) {
+                let place = match seen.show_in(place) {
                     true => "a file or setting that has a key in its own name",
                     false => place,
                 };
@@ -848,6 +845,7 @@ pub fn prepare(
     id: &str,
     folder: &Path,
     stopped: &dyn Fn() -> bool,
+    seen: &crate::worker_keys::Seen,
 ) -> Result<Ready, String> {
     let takes_keys = std::cell::Cell::new(false);
     let hosts = || {
@@ -868,17 +866,9 @@ pub fn prepare(
             // The build takes a while, so a signed-out person hears it first.
             token(base).map_err(no_token)?;
             // So does someone whose key is missing or can't be used. `with_keys` checks again.
-            let keys = crate::worker_keys::read(id)?;
+            let keys = seen.read()?;
             crate::worker_deploy::check_keys(&settings, &keys.names(), takes_keys.get())?;
-            // Wrangler can quote the code. A key removed during the build is still hidden here.
-            let built = crate::worker_deploy::prepare(folder, &config, &settings, stopped)
-                .map_err(|why| {
-                    if keys.show_in(&why) {
-                        HIDDEN.into()
-                    } else {
-                        why
-                    }
-                })?;
+            let built = crate::worker_deploy::prepare(folder, &config, &settings, stopped)?;
             Ok(Ready {
                 files: built.assets,
                 worker: Some(built.worker),
@@ -896,15 +886,17 @@ pub fn prepare(
 /// Said in place of a reason that holds a key.
 const HIDDEN: &str = "The deploy didn't go through. The reason had one of this preview's keys in it, so Yoke doesn't show it. Take the key out of the project's files, file names and config, then deploy.";
 
-/// `outcome` of deploying preview `id` with no key in it, before it is logged or shown: a reason
-/// can quote a file's name, the config or the relay, and a file left out goes by its name.
-pub fn without_keys(id: &str, outcome: Outcome) -> Outcome {
-    let keys = crate::worker_keys::read(id);
+/// A deploy's `outcome` with no key in it, before it is logged or shown: a reason can quote a
+/// file's name, the config, wrangler or the relay, and a file left out goes by its name. Looks for
+/// the keys saved now and every one `seen` read before, which may since be removed or replaced.
+pub fn without_keys(seen: &crate::worker_keys::Seen, outcome: Outcome) -> Outcome {
+    let _ = seen.read();
     // Keys that can't be read can't be looked for, so nothing quoted is shown.
-    let shows = |text: &str| keys.as_ref().map_or(true, |keys| keys.show_in(text));
+    let unreadable = seen.unreadable();
+    let shows = |text: &str| unreadable.is_some() || seen.show_in(text);
     match outcome {
         Outcome::Refused { reason } if shows(&reason) => {
-            refused(keys.err().unwrap_or_else(|| HIDDEN.into()))
+            refused(unreadable.unwrap_or_else(|| HIDDEN.into()))
         }
         Outcome::Deployed { url, skipped } => Outcome::Deployed {
             url,
@@ -986,13 +978,14 @@ pub fn deploy_at(
     folder: &Path,
     stopped: &dyn Fn() -> bool,
 ) -> Outcome {
-    let ready = prepare(base, token, id, folder, stopped)
-        .and_then(|ready| ready.with_keys(|| crate::worker_keys::read(id)));
+    let seen = crate::worker_keys::Seen::from_now(id);
+    let ready =
+        prepare(base, token, id, folder, stopped, &seen).and_then(|ready| ready.with_keys(&seen));
     let outcome = match ready {
         Ok(ready) => send(base, token, id, ready, stopped, None),
         Err(reason) => refused(reason),
     };
-    without_keys(id, outcome)
+    without_keys(&seen, outcome)
 }
 
 /// Who can open the caller's preview, as the relay answers: `public`, `permissioned`, or `ungated`
@@ -1989,13 +1982,21 @@ pub(crate) mod tests {
 
     /// A fake relay answering each request in turn, recording its request line and body.
     pub(crate) fn relay(answers: Vec<(&'static str, &'static str)>) -> (String, Seen) {
+        relay_holding(answers, |_| {})
+    }
+
+    /// `relay`, which runs `hold` with each request's number once it has it all, before answering.
+    pub(crate) fn relay_holding(
+        answers: Vec<(&'static str, &'static str)>,
+        hold: impl Fn(usize) + Send + 'static,
+    ) -> (String, Seen) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         // one-shot: a stand-in relay that answers the test's requests, then ends
         std::thread::spawn(move || {
-            for (code, body) in answers {
+            for (n, (code, body)) in answers.into_iter().enumerate() {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut request = Vec::new();
                 let mut chunk = [0; 65536];
@@ -2023,6 +2024,7 @@ pub(crate) mod tests {
                 let line = text.lines().next().unwrap_or("").to_string();
                 let body_text = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
                 log.lock().unwrap().push((line, body_text));
+                hold(n);
                 let response = format!(
                     "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -2774,6 +2776,27 @@ pub(crate) mod tests {
         let var = format!("{WORKER_CONFIG}[vars]\nHEADER = \"Bearer sk_test_1234567890\"\n");
         assert!(refused("01INVAR", &var, BUILDS, TAKES_KEYS, key())
             .starts_with("The key API_KEY is written in HEADER,"));
+    }
+
+    #[test]
+    fn a_static_sites_result_hides_a_key_removed_during_its_upload() {
+        let d = site(&[("index.html", "hi"), ("secrets/sk_test_1234567890", "x")]);
+        save_keys(
+            "01STATICGONE",
+            serde_json::json!({ "API_KEY": "sk_test_1234567890" }),
+        );
+        let ok = ("200 OK", r#"{"url":"https://a.example"}"#);
+        let (base, _) = relay_holding(vec![ok], |_| {
+            crate::worker_keys::vault::delete("01STATICGONE").unwrap();
+        });
+        let out = deploy_at(&base, &token(), "01STATICGONE", d.path(), &|| false);
+        let Outcome::Deployed { skipped, .. } = out else {
+            panic!("{out:?}");
+        };
+        assert_eq!(skipped, ["a file whose name isn't shown"]);
+        assert!(crate::worker_keys::names("01STATICGONE")
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -3947,7 +3970,15 @@ pub(crate) mod tests {
         let p = project(d.path());
         let (id, _, folder) = new_product(&store, &p, &pick("Field Guide", "handbook")).unwrap();
         let (base, seen) = relay(vec![("200 OK", r#"{"url":"https://g.workers.dev"}"#)]);
-        let ready = prepare(&base, &token(), &id, &folder, &|| false).unwrap();
+        let ready = prepare(
+            &base,
+            &token(),
+            &id,
+            &folder,
+            &|| false,
+            &crate::worker_keys::Seen::from_now(&id),
+        )
+        .unwrap();
         let out = send(&base, &token(), &id, ready, &|| false, Some("room-1"));
         assert_eq!(out, deployed("https://g.workers.dev"));
         let (line, body) = seen.lock().unwrap()[0].clone();

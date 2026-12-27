@@ -2462,12 +2462,13 @@ fn deploy_preview(
         }
     };
     let stopped = || stop.is_stopped();
+    let seen = worker_keys::Seen::from_now(&id);
     let ready = match source {
         Ok(folder) => {
             // Said before a build that can take minutes, not after it.
             deploy_room(b.store(), &id)?;
             settled.and_then(|()| {
-                site_deploy::prepare(relay, &account.token(), &id, &folder, &stopped)
+                site_deploy::prepare(relay, &account.token(), &id, &folder, &stopped, &seen)
             })
         }
         Err(reason) => Err(reason),
@@ -2480,7 +2481,7 @@ fn deploy_preview(
     let p = b.store().get_project(&p.id).map_err(removed)?;
     let undone = site_deploy::undone_since(b.store(), pressed, &id).map_err(unread)?;
     // Read only now, so a key removed or replaced during the build isn't sent as it was.
-    let ready = ready.and_then(|ready| ready.with_keys(|| worker_keys::read(&id)));
+    let ready = ready.and_then(|ready| ready.with_keys(&seen));
     let outcome = match (ready, undone.as_deref()) {
         (Err(reason), _) => site_deploy::Outcome::Refused { reason },
         (Ok(_), Some("take_down")) => site_deploy::Outcome::Refused {
@@ -2494,7 +2495,7 @@ fn deploy_preview(
             site_deploy::send(relay, &account.token(), &id, ready, &stopped, room.as_deref())
         }
     };
-    let outcome = site_deploy::without_keys(&id, outcome);
+    let outcome = site_deploy::without_keys(&seen, outcome);
     let who = site_deploy::Who {
         by,
         commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
@@ -13440,20 +13441,25 @@ mod tests {
         }
     }
 
+    /// What someone does to preview `id`'s keys while it deploys.
+    type KeyChange = dyn Fn(&crate::store::Store, &str);
+
     /// Deploys a Worker whose key is saved as the window saves it. While it builds, `during` runs.
     /// Answers what was logged, the uploads sent and every file Yoke wrote, as one text.
     fn deploy_with_key(
         answer: (&'static str, &'static str),
         during: impl FnOnce(&crate::store::Store, &str) + Send,
     ) -> (crate::site_deploy::Entry, Vec<String>, String) {
-        deploy_built_with_key(crate::site_deploy::tests::BUILDS, answer, during)
+        deploy_built_with_key(crate::site_deploy::tests::BUILDS, answer, during, None)
     }
 
-    /// `deploy_with_key`, where the Worker's build runs `script`.
+    /// `deploy_with_key`, where the Worker's build runs `script`, and `uploading` runs while the
+    /// relay has the upload and hasn't answered it.
     fn deploy_built_with_key(
         script: &str,
         answer: (&'static str, &'static str),
         during: impl FnOnce(&crate::store::Store, &str) + Send,
+        uploading: Option<&KeyChange>,
     ) -> (crate::site_deploy::Entry, Vec<String>, String) {
         use crate::site_deploy::tests as deploys;
         fn written(dir: &std::path::Path) -> String {
@@ -13474,7 +13480,16 @@ mod tests {
         let project = rig.project(crate::store::LOCAL, "chef", &at);
         let store = rig.bridge.store();
         crate::worker_keys::set(store, &project.id, "API_KEY", "sk_test_1234567890", None).unwrap();
-        let (relay, seen) = deploys::relay(vec![deploys::TAKES_KEYS, answer]);
+        let (has_it, arrived) = std::sync::mpsc::channel();
+        let (go_on, answered) = std::sync::mpsc::channel::<()>();
+        let holds = uploading.is_some();
+        let (relay, seen) =
+            deploys::relay_holding(vec![deploys::TAKES_KEYS, answer], move |request| {
+                if holds && request == 1 {
+                    has_it.send(()).unwrap();
+                    answered.recv().unwrap();
+                }
+            });
         let source = std::sync::Arc::new(|_: &str| Ok(deploys::token_for("user_a", 1)));
         let account = crate::site_deploy::DeployAccount::asking(source, || None);
         let entry = std::thread::scope(|s| {
@@ -13495,6 +13510,12 @@ mod tests {
             });
             during(store, &project.id);
             std::fs::write(folder.path().join("go"), "").unwrap();
+            if let Some(uploading) = uploading {
+                let long = std::time::Duration::from_secs(60);
+                arrived.recv_timeout(long).expect("the upload arrives");
+                uploading(store, &project.id);
+                go_on.send(()).unwrap();
+            }
             deploy.join().unwrap().unwrap()
         });
         let seen = seen.lock().unwrap();
@@ -13559,7 +13580,7 @@ mod tests {
             ("echo '[ERROR] no sk_test_12'; exit 1", hidden),
         ] {
             let (entry, sent, files) =
-                deploy_built_with_key(&format!("{script}\n{builds}"), ok, |_, _| {});
+                deploy_built_with_key(&format!("{script}\n{builds}"), ok, |_, _| {}, None);
             let said = entry.reason.as_deref().unwrap_or_default();
             assert!(said.starts_with(reason), "{script}: {said}");
             assert!(sent.is_empty(), "{script}");
@@ -13572,6 +13593,7 @@ mod tests {
             |store, id| {
                 crate::worker_keys::remove(store, id, "API_KEY", None).unwrap();
             },
+            None,
         );
         clean(&entry, &files);
         // A relay that names a path with the key in it.
@@ -13589,11 +13611,51 @@ mod tests {
             ),
             ok,
             |_, _| {},
+            None,
         );
         assert!(entry.ok && sent.len() == 1, "{entry:?}");
         let shown = ["/credentials.js", "a file whose name isn't shown"];
         assert_eq!(entry.skipped, shown);
         clean(&entry, &files);
+    }
+
+    #[test]
+    fn a_key_removed_or_replaced_during_the_upload_stays_out_of_its_result() {
+        let builds = crate::site_deploy::tests::BUILDS;
+        let leaves_out = format!(
+            "mkdir -p public/secrets; echo x > public/secrets/sk_test_1234567890\n{builds}"
+        );
+        let ok = ("200 OK", r#"{"url":"https://a.example"}"#);
+        let quoting = (
+            "400 Bad Request",
+            r#"{"error":"invalid_path","path":"/sk_test_1234567890.js"}"#,
+        );
+        let remove = |store: &crate::store::Store, id: &str| {
+            assert!(crate::worker_keys::remove(store, id, "API_KEY", None)
+                .unwrap()
+                .is_empty());
+        };
+        let replace = |store: &crate::store::Store, id: &str| {
+            crate::worker_keys::set(store, id, "API_KEY", "sk_new_0987654321", None).unwrap();
+        };
+        let changes: [&KeyChange; 2] = [&remove, &replace];
+        for change in changes {
+            for answer in [ok, quoting] {
+                let (entry, sent, files) =
+                    deploy_built_with_key(&leaves_out, answer, |_, _| {}, Some(change));
+                assert!(sent[0].contains(r#""secrets":{"API_KEY":"sk_test_1234567890"}"#));
+                assert_eq!(entry.ok, answer == ok, "{entry:?}");
+                if entry.ok {
+                    let shown = ["/credentials.js", "a file whose name isn't shown"];
+                    assert_eq!(entry.skipped, shown);
+                }
+                let said = files + &serde_json::to_string(&entry).unwrap();
+                assert!(said.contains(r#""action":"deploy""#), "the log was read");
+                for part in ["sk_test_", "1234567890", "sk_new_", "0987654321"] {
+                    assert!(!said.contains(part), "{part} in {said}");
+                }
+            }
+        }
     }
 
     #[test]
