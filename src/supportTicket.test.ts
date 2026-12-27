@@ -448,6 +448,26 @@ describe("all of a person's tickets", () => {
     t.resetTicket();
   });
 
+  it.each([["user_a", "Half an ans"], ["user_b", ""]])("an answer half written in a ticket left for another is there after the sign-in ended for %s: '%s'", async (next, draft) => {
+    const { t } = await opened();
+    app.call.mockResolvedValue(read(9, "hi"));
+    t.showTicket(row(9));
+    await settle();
+    t.openTicket()!.draft = "Half an ans";
+    t.showTicket(row(7));
+    app.call.mockReset();
+    app.call.mockRejectedValueOnce({ kind: "auth", message: "Sign in to Yoke to see your tickets." });
+    t.openTicketList();
+    await settle();
+    expect(t.openTicket()).toBeNull();
+    app.call.mockResolvedValue(read(9, "hi"));
+    who.id = next;
+    t.startTicket(P, "");
+    t.showTicket(row(9));
+    expect(t.openTicket()?.draft).toBe(draft);
+    t.resetTicket();
+  });
+
   it("the sign-in's end counts though no redraw reaches the panel before the next sign-in", async () => {
     const t = await endedOn(9);
     who.id = "user_a";
