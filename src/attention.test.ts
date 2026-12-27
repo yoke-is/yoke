@@ -45,6 +45,12 @@ describe("itemsIn", () => {
     "a post nobody asked for: $name", ({ text, notifies }) => {
       expect(itemsIn([posted("p1", text)], HOST, "AD")).toEqual(notifies ? [{ key: "posted|p1", who: "AD", text, message: "p1#0" }] : []);
     });
+  it("an undelivered note marked as needing an answer notifies only the person who sent the request", () => {
+    const text = "<!-- yoke:needs-answer -->\nAgent message was not delivered.";
+    const note = (person?: true): ChatEvent => ({ type: "agent_chat", id: "not-delivered-r1", at: 4, from: { name: "Yoke", project: "Y" }, to: { name: "AD", project: "Y", person }, reply_to: "r1", is_final: true, text });
+    expect(itemsIn([note()], HOST, "AD")).toEqual([]);
+    expect(itemsIn([note(true)], HOST, "AD")).toEqual([{ key: "agent_chat|not-delivered-r1", who: "Yoke", text, message: "not-delivered-r1" }]);
+  });
 });
 
 describe("what one agent asks another", () => {
@@ -86,6 +92,7 @@ describe("firstLine", () => {
   it("takes the first line or heading as plain text, cut to fit", () => {
     expect(firstLine("\n## **Done**: the board pages now\n\nMore.")).toBe("Done: the board pages now");
     expect(firstLine(`${ROOM_MARKER}\n- one\n- two`)).toBe("one");
+    expect(firstLine("> ## **A. The agent** asks\nmore")).toBe("A. The agent asks");
     expect(firstLine("x".repeat(200), 10)).toBe(`${"x".repeat(9)}…`);
   });
   it("shows the words that start on the line after the task a message is about", () => {
