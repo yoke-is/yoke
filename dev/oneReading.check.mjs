@@ -26,7 +26,8 @@ try {
 
   const held = cards.filter({ has: page.locator('[data-bead-id="yoke-7k2.6"]') });
   const asks = held.locator('.reading-ask');
-  assert.match(await asks.nth(0).innerText(), /Priya Nair[\s\S]*invited[\s\S]*Make the countdown shorter when the transcript is confident/);
+  assert.match(await asks.nth(0).innerText(), /Priya Nair[\s\S]*Make the countdown shorter when the transcript is confident/);
+  assert.doesNotMatch(await asks.nth(0).innerText(), /invited/, 'someone who wrote has joined');
   assert.match(await asks.nth(1).innerText(), /owner[\s\S]*Keep the countdown a fixed 3 seconds/);
   assert.match(await held.innerText(), /Agents won't claim it until one reading is agreed\./);
   // The proposal is the Concierge's, under the card, and the marker itself never shows.
