@@ -169,7 +169,9 @@ it("still says the saved work couldn't be checked when the node then answers not
   expect(reads()).toBe(2);
   const el = nodeAgents(p)!;
   expect(el.hidden).toBe(false);
-  expect(el.querySelector(".node-stale")).not.toBeNull();
+  expect(el.querySelector(".node-stale")!.textContent).toBe(
+    "The node's agents can't be read now, so some may still be running, and whether their work is saved couldn't be checked. Yoke keeps trying.",
+  );
 });
 
 it("shows the question, and says the agents didn't answer, when only the read of the agents fails", async () => {

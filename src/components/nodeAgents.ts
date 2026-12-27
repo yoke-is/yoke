@@ -23,10 +23,11 @@ const showing = (project: string) =>
 /** Whether there is anything of `b` to show. */
 const says = (b?: NodeBackup) => !!b && (!!backupChoice(b) || !!b.not_saved?.length);
 
-/** What is said when the agents, or whether their work is saved, couldn't be read: one message for both. */
-const unread = (agents: boolean, saved: boolean) =>
+/** What is said when the agents, or whether their work is saved, couldn't be read: one message for both.
+ *  `here`: something of their saved work shows. */
+const unread = (agents: boolean, saved: boolean, here: boolean) =>
   agents
-    ? `The node's agents can't be read now, so some may still be running${saved ? ", and what is said here of their saved work may be out of date" : ""}. Yoke keeps trying.`
+    ? `The node's agents can't be read now, so some may still be running${!saved ? "" : here ? ", and what is said here of their saved work may be out of date" : ", and whether their work is saved couldn't be checked"}. Yoke keeps trying.`
     : saved
       ? "Whether agents' work is saved couldn't be checked just now, so anything here about it may be out of date. It is checked again every few seconds."
       : null;
@@ -78,7 +79,7 @@ export function nodeAgents(p: Project): HTMLElement | null {
   const got = read.get(p.id);
   if (!reading.has(p.id) && !next.has(p.id) && (!got || Date.now() - got.at >= READ_EVERY_MS)) void load(p.id);
   const agents = got?.agents ?? [];
-  const note = unread(!!got?.failed || !!got?.unanswered && !agents.length, !!got?.stale);
+  const note = unread(!!got?.failed || !!got?.unanswered && !agents.length, !!got?.stale, says(got?.backup));
   const el = h(
     "div",
     { class: "node-agents", "data-project": p.id },

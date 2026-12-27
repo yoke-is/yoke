@@ -1698,7 +1698,13 @@ mod tests {
         let log = r.wip.checkout(&agent).unwrap().join("logs/HEAD");
         fs::remove_file(&log).unwrap();
         assert!(Command::new("mkfifo").arg(&log).status().unwrap().success());
-        assert_eq!(r.wip.mark(&agent), None);
+        let (tell, told) = std::sync::mpsc::channel();
+        // one-shot: ends with the read, or with the test when that never does.
+        std::thread::spawn(move || {
+            let _ = tell.send(r.wip.mark(&agent));
+        });
+        let mark = told.recv_timeout(Duration::from_secs(30));
+        assert_eq!(mark.expect("it is read"), None);
     }
 
     #[test]

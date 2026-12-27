@@ -2301,6 +2301,8 @@ fn a_no_ends_a_push_that_is_under_way() {
     assert!(r.why().contains("You chose not to"), "{}", r.shown());
     assert_eq!(r.on_remote("t-1"), "");
     assert_eq!(r.log_count("work.saved"), 0);
+    // Asked, then refused: a push the owner ended isn't logged as one that didn't go through.
+    assert_eq!(r.log_count("work.not_saved"), 2);
 }
 
 #[test]
