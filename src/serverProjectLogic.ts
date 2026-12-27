@@ -4,7 +4,8 @@ import { ago } from "./agoLogic";
 import type { RoomRole } from "./room";
 import { roleName } from "./roleNames";
 
-export interface ServerPerson { id: string; name: string; photo: string | null; role: RoomRole; admitted: boolean; online: boolean; email?: string }
+/** `returning`: waiting after the creator removed them, which only the creator is told. */
+export interface ServerPerson { id: string; name: string; photo: string | null; role: RoomRole; admitted: boolean; online: boolean; email?: string; returning?: boolean }
 /** `domain`: the project is open to everyone with a verified email there, not invited by address. */
 export interface Invitation { project: string; name: string | null; role: string; host: string; domain?: string }
 

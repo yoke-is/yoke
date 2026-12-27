@@ -4,7 +4,7 @@
 import type { SharedOwnerAgent } from "./ownerAgentsLogic";
 import { listen } from "@tauri-apps/api/event";
 import { tellAboutRequest, tellOfWaiting } from "./attention";
-import { removing } from "./waitingAsks";
+import { forgetProject, removing } from "./waitingAsks";
 import { approveTip, denyTip, heldNews, heldTo, heldSince } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
@@ -16,7 +16,7 @@ import type { ChatEvent } from "./thread";
 import { awaitsSignIn, signInAgain, signedIn, signedInPerson } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
-import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, ROLE_CARDS, alreadyMade, inviteMade, inviteRows, inviteState, inviteTitle, joinedNote, lastsChangeable, lastsFrom, lastsValue, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
+import { ASKED_AGAIN, ASKED_AGAIN_CHECK, LINK_LASTS, REMOVED_BEFORE, REMOVED_BEFORE_NOTE, ROLE_CARDS, alreadyMade, inviteMade, inviteRows, inviteState, inviteTitle, joinedNote, lastsChangeable, lastsFrom, lastsValue, liveLinks, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { placeArrivals } from "./components/channelsPanel";
 import { beadLabel } from "./boardLogic";
@@ -50,6 +50,8 @@ export interface Member {
   role?: RoomRole;
   /** Let in before and asking for the room key again, as the host's app recorded it. */
   asked_again?: boolean;
+  /** Waiting after the host, or an Admin they invited, removed them. */
+  returning?: boolean;
 }
 export interface Held {
   member: string;
@@ -109,7 +111,8 @@ function setRoom(id: string, view: RoomView | null) {
   // Any change to the room may be someone joining, leaving or being removed, or an Owner making
   // or revoking a link: the invites are read again the next time Share draws (only it reads them).
   staleInvites.add(id);
-  tellOfWaiting(id, view?.members ?? []);
+  if (view) tellOfWaiting(id, view.members);
+  else forgetProject(id);
   if (view) return tellOfRequests(id, view);
   edited(id);
   for (const m of [links, history, inviteErrors]) m.delete(id);
@@ -332,7 +335,7 @@ function requestRows(p: Project, r: RoomView): HTMLElement[] {
       memberAvatar(initials(x.name), x.name, photoAt(x.photo), null),
       h("span", { class: "share-person-name" }, x.name, h("span", { class: "share-person-email" }, x.email)),
       h("span", { class: "share-person-role" }, requestFrom(x)),
-      x.returning ? h("span", { class: "share-person-role", title: "You removed them before" }, "Removed before") : null,
+      x.returning ? h("span", { class: "share-person-role", title: REMOVED_BEFORE_NOTE }, REMOVED_BEFORE) : null,
       ...(x.status === "open"
         ? [
             tag(button(`Admit ${x.name}`, () => answer(p, x, "admit"), "link"), `Send ${x.name} a Viewer invite; they're let in when they use it`),
@@ -988,6 +991,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
       h("span", { class: "share-person-name" }, m.name),
       h("span", { class: "share-person-role" }, roleLabel(m.role)),
       !m.admitted && m.asked_again ? h("span", { class: "share-person-role", title: ASKED_AGAIN_CHECK }, ASKED_AGAIN) : null,
+      !m.admitted && m.returning ? h("span", { class: "share-person-role", title: REMOVED_BEFORE_NOTE }, REMOVED_BEFORE) : null,
       m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Admit ${m.name} as ${roleLabel(m.role)}`),
       button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
     );
@@ -1177,7 +1181,7 @@ export function waitingCards(p: Project): HTMLElement[] {
       "section",
       { class: "agent-prompt", "aria-label": `${x.name} asked to join` },
       h("h3", {}, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null), `${x.name} asked to join`),
-      h("p", { class: "question" }, `${x.email}. ${requestFrom(x)}. Admit sends them a Viewer invite. ${x.returning ? "You removed them before, so once they use it they wait for your Admit again." : "They're let in when they use it."}`),
+      h("p", { class: "question" }, `${x.email}. ${requestFrom(x)}. Admit sends them a Viewer invite. ${x.returning ? `${REMOVED_BEFORE_NOTE}, so once they use it they wait for your Admit again.` : "They're let in when they use it."}`),
       h(
         "div",
         { class: "options" },
@@ -1192,7 +1196,7 @@ export function waitingCards(p: Project): HTMLElement[] {
       { class: "agent-prompt", "aria-label": waitingTitle(m) },
       h("h3", {}, memberAvatar(initials(m.name), m.name, photoAt(m.photo), null), waitingTitle(m)),
       // A Viewer can't send, so there are no messages to wait.
-      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : " Their messages wait until you admit them, then for your Approve."}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
+      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : " Their messages wait until you admit them, then for your Approve."}${m.returning ? ` ${REMOVED_BEFORE_NOTE}.` : ""}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
       h(
         "div",
         { class: "options" },

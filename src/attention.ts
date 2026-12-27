@@ -368,7 +368,7 @@ export function tellAboutRequest(thread: string, news: string, admitted: boolean
 
 /** `people` are all those in the project `thread` or waiting to be let in: one banner for each who waits while Yoke is in the
  *  background, also when they leave and come back. In front, the bar above the window says it (waitingPeople.ts). */
-export function tellOfWaiting(thread: string, people: readonly { id: string; name: string; admitted: boolean }[]) {
+export function tellOfWaiting(thread: string, people: readonly { id: string; name: string; admitted: boolean; returning?: boolean }[]) {
   forgetAnswered(thread, people);
   for (const m of people) {
     const key = askKey(thread, m.id);

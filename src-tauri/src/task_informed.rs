@@ -232,7 +232,7 @@ impl Look<'_> {
         let aliases = aliases.projects.get(&project.id);
         let host = self.bridge.host_author().name;
         let members = (self.rooms.view(&project.id))
-            .map(|r| r.members)
+            .map(|r| r.members.into_iter().map(|m| m.member).collect::<Vec<_>>())
             .unwrap_or_default();
         let mut told = std::collections::HashSet::new();
         deliver(

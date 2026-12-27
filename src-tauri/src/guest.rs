@@ -7666,7 +7666,7 @@ pub(crate) mod tests {
         // Each lets in whoever is waiting, as the Admit button does, until both see the other's project.
         let admit_waiting = || {
             let members = rooms.view(&own.id).unwrap().members;
-            for m in members.iter().filter(|m| !m.admitted) {
+            for m in members.iter().map(|m| &m.member).filter(|m| !m.admitted) {
                 let admitted = rooms.with(&own.id, |h, sous, api| {
                     let (frames, done) = h.admit(&m.id, sous, api);
                     (done, frames)

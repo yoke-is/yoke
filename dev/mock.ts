@@ -411,10 +411,10 @@ if (params.has("members") && params.has("requests"))
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
     { member: "user_omar", name: "Omar Haddad", email: "omar@example.com", photo: null, status: "invited", item: { kind: "epic", id: "yoke-7k2" } },
   ];
-// `__guestCame("mz", "Zoe Lind", project?)`: someone opened an invite and waits to be let in.
-(window as unknown as { __guestCame: (member: string, name: string, project?: string) => void }).__guestCame = (member, name, project = "01SEEDLOCAL") => {
+// `__guestCame("mz", "Zoe Lind", project?, returning?)`: someone opened an invite and waits to be let in; `returning` once removed.
+(window as unknown as { __guestCame: (member: string, name: string, project?: string, returning?: boolean) => void }).__guestCame = (member, name, project = "01SEEDLOCAL", returning = false) => {
   const room = (rooms.get(project) ?? { online: true, held: [], members: [] }) as { members: object[] };
-  room.members = [...room.members, { id: member, name, admitted: false, role: "collaborator" }];
+  room.members = [...room.members, { id: member, name, admitted: false, role: "collaborator", ...(returning && { returning }) }];
   rooms.set(project, room);
   void emit("room-changed", project);
 };
