@@ -5,7 +5,7 @@
     {
       "id": "mention-tint",
       "file": "mention-tint.png",
-      "alt": "Two chat messages that mention you, tinted light blue across their width, and one between them that isn’t",
+      "alt": "Two chat messages that mention you, tinted blue across their width, and one between them that isn’t",
       "steps": [
         {
           "text": "This message mentions you, so it’s tinted.",
