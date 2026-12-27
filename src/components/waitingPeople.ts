@@ -1,0 +1,122 @@
+// People waiting to be let in to the projects this person runs: a bar above every view with Let in
+// and Not now for each, and the same people at the top of People until they are answered.
+import { call, render, state } from "../app";
+import { controlContext, withContext } from "../context";
+import { button, focusKeyed, h } from "../dom";
+import type { Project, UiError } from "../logic";
+import { initials } from "../memberAvatarsLogic";
+import { memberAvatar, photoAt } from "../photos";
+import { isGuestIn, joinedIn, shutOut } from "../role";
+import { roleName } from "../roleNames";
+import { letIn, takeOut, waitingToJoin } from "../room";
+import { ASKED_AGAIN_CHECK } from "../shareLogic";
+import { toast } from "./toast";
+
+interface Waiter { project: Project; key: string; id: string; name: string; photo: string | null; role: string; again: boolean }
+
+/** How many the bar names; People lists the rest. */
+const SHOWN = 3;
+/** Put away with Not now, until they are answered or this window closes. */
+const later = new Set<string>();
+/** Being let in or removed, or let in with the list that says so still on its way. */
+const answering = new Set<string>();
+const problems = new Map<string, string>();
+
+/** Who waits in `p`, when it is this person's to answer: the project's creator lets people in. */
+function waitersIn(p: Project): Waiter[] {
+  const v = isGuestIn(p.id) ? joinedIn(p.id) : undefined;
+  const people = v ? (v.server?.mine && !shutOut(v) ? v.server.people.filter((m) => !m.admitted) : []) : p.on_mac ? [] : waitingToJoin(p);
+  return people.map((m) => ({
+    project: p, key: JSON.stringify([p.id, m.id]), id: m.id, name: m.name.trim() || "Someone with no name", photo: m.photo ?? null,
+    role: roleName(m.role ?? "collaborator"), again: "asked_again" in m && !!m.asked_again,
+  }));
+}
+
+/** Everyone waiting, once those no longer waiting are forgotten: someone who comes back is asked about again. */
+function waiters(): Waiter[] {
+  const all = state.projects.flatMap(waitersIn);
+  const keys = new Set(all.map((w) => w.key));
+  for (const kept of [later, answering]) for (const k of kept) if (!keys.has(k)) kept.delete(k);
+  for (const k of problems.keys()) if (!keys.has(k)) problems.delete(k);
+  return all;
+}
+
+async function answer(w: Waiter, act: "admit" | "remove"): Promise<void> {
+  if (answering.has(w.key)) return;
+  answering.add(w.key);
+  problems.delete(w.key);
+  render();
+  let problem: string | null = null;
+  if (isGuestIn(w.project.id)) {
+    try {
+      await call(act === "admit" ? "server_admit" : "server_remove", { id: w.project.id, member: w.id });
+    } catch (e) {
+      problem = (e as UiError | null)?.message || "That didn't go through. Try again.";
+    }
+  } else problem = await (act === "admit" ? letIn : takeOut)(w.project, w.id);
+  if (problem !== null) {
+    // Part of it may have gone through, or someone else answered: then there is no row to say it on.
+    if (waiters().some((x) => x.key === w.key)) {
+      answering.delete(w.key);
+      problems.set(w.key, problem);
+    } else toast(problem, { plain: true });
+  }
+  render();
+}
+
+function press(w: Waiter, label: string, name: string, purpose: string, go: () => void, cls: string): HTMLElement {
+  const b = focusKeyed(button(label, go, cls), `waiting ${name} ${w.key}`) as HTMLButtonElement;
+  b.setAttribute("aria-label", name);
+  b.disabled = answering.has(w.key);
+  return withContext(b, controlContext(purpose, w.project));
+}
+
+const admit = (w: Waiter) => press(w, "Let in", `Let ${w.name} in`, `Let ${w.name} in to ${w.project.name}`, () => void answer(w, "admit"), "btn primary");
+const said = (w: Waiter) => (problems.has(w.key) ? h("p", { class: "limit-problem", role: "alert" }, problems.get(w.key)!) : null);
+
+// The bar is made again on every redraw, so screen readers hear of each person from one region that stays.
+const live = document.body.appendChild(h("div", { class: "visually-hidden waiting-live", "aria-live": "polite" }));
+
+/** The bar above every view while someone waits; null when no one does, or each was put away. */
+export function waitingBar(): HTMLElement | null {
+  const now = waiters().filter((w) => !later.has(w.key));
+  const spoken = now.map((w) => `${w.name} is waiting to join ${w.project.name}.`).join(" ");
+  if (live.textContent !== spoken) live.textContent = spoken;
+  if (!now.length) return null;
+  const more = now.length - SHOWN;
+  return h(
+    "div",
+    { class: "limit-bar limit-info waiting-bar", role: "region", "aria-label": "Waiting to be let in" },
+    ...now.slice(0, SHOWN).flatMap((w) => [
+      h("div", { class: "limit-moved" },
+        memberAvatar(initials(w.name), w.name, photoAt(w.photo), null),
+        h("span", {}, h("strong", {}, `${w.name} ${w.again ? "asked to join" : "is waiting to join"} ${w.project.name}${w.again ? " again" : ""}`), ` as ${w.role}. ${w.again ? ASKED_AGAIN_CHECK : "Let them in if you know who they are: an invite link works for whoever opens it."}`),
+        h("div", { class: "limit-moved-actions" },
+          admit(w),
+          press(w, "Not now", `Not now: ${w.name}`, `Leave ${w.name} waiting to join ${w.project.name}`, () => {
+            later.add(w.key);
+            toast(`${w.name} is still waiting, at the top of People in ${w.project.name}.`, { plain: true });
+            render();
+          }, "btn"))),
+      said(w),
+    ]),
+    more > 0 ? h("p", { class: "limit-asked" }, `${more} more ${more === 1 ? "is" : "are"} waiting, at the top of People.`) : null,
+  );
+}
+
+/** The top of People: who waits in `p`, put away or not, with Let in and Remove. */
+export function waitingList(p: Project): HTMLElement | null {
+  const now = waitersIn(p);
+  if (!now.length) return null;
+  return h(
+    "section",
+    { class: "dir-waiting", "aria-label": "Waiting to be let in" },
+    h("h2", {}, "Waiting to be let in"),
+    h("ul", {}, ...now.map((w) => h("li", {},
+      memberAvatar(initials(w.name), w.name, photoAt(w.photo), null),
+      h("span", { class: "dir-waiting-name" }, h("strong", {}, w.name), h("span", { class: "muted" }, ` ${w.role}${w.again ? ` · ${ASKED_AGAIN_CHECK}` : ""}`)),
+      admit(w),
+      press(w, "Remove", `Remove ${w.name}`, `Remove ${w.name} from ${p.name}`, () => void answer(w, "remove"), "btn"),
+      said(w)))),
+  );
+}

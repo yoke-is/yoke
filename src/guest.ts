@@ -10,6 +10,7 @@ import { call, loadProjects, render, select, setMode, state, type GuestView, typ
 import { tellGuest } from "./arciTell";
 import { forgetList } from "./beadLists";
 import { tellOfAgentAsks } from "./components/agentAsks";
+import { tellOfWaiting } from "./attention";
 import { cancelMessage, chat, forgetThread, isCancelling, readJoined, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h, img } from "./dom";
@@ -37,7 +38,7 @@ import { invitationWords, uncountedWords, type Invitation } from "./serverProjec
 import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
-import { waitingRoom } from "./components/waitingRoom";
+import { askedName, waitingRoom } from "./components/waitingRoom";
 import { icon } from "./components/icons";
 import { LogOut } from "lucide";
 
@@ -733,6 +734,7 @@ async function refreshGuest(room: string) {
   await readJoined(room);
   if (!joinedIn(room) || (browserGuest && state.selected !== room)) return;
   tellOfAgentAsks(joinedIn(room)!);
+  if (v.server?.mine) tellOfWaiting(room, v.server.people.filter((m) => !m.admitted));
   if (thread.status === "fulfilled") replaceThread(room, thread.value);
   if (status.status === "fulfilled") {
     state.status.set(room, status.value);
@@ -778,7 +780,7 @@ export function guestBanner(p: Project): HTMLElement | null {
         : // Until Admit the relay passes nothing from the host, its presence included.
           !v.admitted
           // An empty chat says so itself, in full.
-          ? waitingRoom(p, "chat") ? null : `Waiting for the owner to let you in.${v.access === "viewer" ? "" : " Your messages wait until they do."}`
+          ? waitingRoom(p, "chat") ? null : `Waiting for ${askedName(v) ?? "the owner"} to let you in.${v.asked?.here === false ? " They aren't online now." : ""}${v.access === "viewer" ? "" : " Your messages wait until they do."}`
           : !v.host_online
             ? "Owner offline. Messages you send wait and go when they're back."
             : null;

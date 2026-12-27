@@ -11,6 +11,19 @@ function waitsForAdmit(v: GuestView): boolean {
   return !v.admitted && !shutOut(v) && !v.other_account && !v.not_let_in && !v.problem;
 }
 
+/** The name of who was asked to let this guest in, when it is known. */
+export const askedName = (v: GuestView): string | null => v.asked?.name.trim() || null;
+
+/** Whom the wait is for, and whether they can answer now, as far as the server has said. */
+function whoWasAsked(v: GuestView): string {
+  const name = askedName(v);
+  if (!v.asked) return "The person who shared it still has to let you in.";
+  const who = name ?? "The person who shared it";
+  return v.asked.here
+    ? `${who} has been asked to let you in and is online now.`
+    : `${who} has been asked to let you in but isn't online now. They'll see it when they open Yoke.`;
+}
+
 /** Whether a joined project's first data can still arrive: this guest is let in, and both ends are connected. */
 export function onItsWay(p: Project): boolean {
   const v = joinedIn(p.id);
@@ -26,7 +39,7 @@ export function waitingRoom(p: Project, where: "chat" | "board" | "library"): HT
     const writes = where === "chat" && v.access !== "viewer";
     return h("div", { class: "chat-start", role: "status" },
       h("h2", {}, "Waiting to be let in"),
-      h("p", { class: "muted" }, `You've joined ${p.name}. The person who shared it still has to let you in. Its chat and Board show here once they do. ${writes
+      h("p", { class: "muted" }, `You've joined ${p.name}. ${whoWasAsked(v)} Its chat and Board show here once they ${v.asked ? "let you in" : "do"}. ${writes
         ? "You can write a message now: it goes once they let you in."
         : "There's nothing more for you to do."}`));
   }

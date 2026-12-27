@@ -343,7 +343,32 @@ it("says to admit someone first when they aren't let in yet", async () => {
   const p = await openProject();
   answers((cmd) => (cmd === "room_view" ? { ...room({ member: andi.id, id: "m1", text: "Hi", held_at: Date.now() + 1000 }), members: [{ ...andi, admitted: false }] } : []));
   await changed(p.id);
-  expect(banners().map((b) => [b.title, b.body])).toEqual([["Andi wrote to the Concierge · Yoke", "Admit them in Share first, or deny it in the Inbox."]]);
+  expect(banners().map((b) => [b.title, b.body])).toEqual([["Andi is waiting to join Yoke", "Open Yoke to let them in."], ["Andi wrote to the Concierge · Yoke", "Admit them in Share first, or deny it in the Inbox."]]);
+});
+
+it("tells the host in the background of each person who starts waiting to join, once, and again if they come back", async () => {
+  const p = project();
+  const waiting = (...names: string[]) => answers((cmd) => (cmd === "room_view" ? { online: true, held: [], members: names.map((name) => ({ id: name, name, admitted: false })) } : []));
+  waiting("Wren Ito");
+  await changed(p.id);
+  await changed(p.id);
+  expect(banners()).toEqual([{ thread: p.id, title: "Wren Ito is waiting to join Yoke", body: "Open Yoke to let them in." }]);
+  waiting("Wren Ito", "Bo");
+  await changed(p.id);
+  expect(banners().map((b) => b.title)).toEqual(["Wren Ito is waiting to join Yoke", "Bo is waiting to join Yoke"]);
+  waiting("Bo");
+  await changed(p.id);
+  waiting("Bo", "Wren Ito");
+  await changed(p.id);
+  expect(banners()).toHaveLength(3);
+});
+
+it("sends no banner about someone waiting while Yoke is in front, where the bar says it", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const p = project();
+  answers((cmd) => (cmd === "room_view" ? { ...room(), members: [{ ...andi, admitted: false }] } : []));
+  await changed(p.id);
+  expect(banners()).toEqual([]);
 });
 
 it("tells the host of a new request once, with a banner that opens the Inbox", async () => {

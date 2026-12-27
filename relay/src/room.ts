@@ -218,6 +218,8 @@ interface Attachment {
   /** A client of the project's log, which gets its events and none of the room's frames: still being
    *  sent what it missed, up to `since`, or up to date and sent each event as it happens. */
   log?: "behind" | "live";
+  /** On the socket of someone waiting for Admit: whether it was last told the project's creator is here. */
+  toldHere?: boolean;
 }
 
 interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
@@ -1435,6 +1437,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     this.openLog()?.forget(member);
     this.noteRole(member, had);
+    this.tellPeople();
     return ended;
   }
 
@@ -2643,10 +2646,38 @@ export class Room extends DurableObject<RoomEnv> {
   private hello(ws: WebSocket, att: Attachment) {
     if (att.log) {
       post(ws, JSON.stringify({ type: "hello", member: att.member, host: this.meta("owner"), role: att.access ?? "owner", admitted: att.admitted }));
+      if (!att.admitted) this.tellWaiting(ws);
       return;
     }
     // `host` names the room's creator, so a guest can tell the host's frames from another guest's.
     post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true, channels: true, registry: this.meta("kind") === "project" }), ...(att.role !== "remote" && { dm: true }), host: this.meta("owner"), seq: this.seq }));
+    if (!att.admitted) this.tellWaiting(ws);
+  }
+
+  /** Tells people waiting for Admit whom that waits for, and whether they are here: at `greeted`'s
+   *  hello, and to every one of them whenever the creator comes or goes. The creator's phone can't
+   *  admit, so it doesn't count. `gone`: a socket that is closing, which may still read as open. */
+  private tellWaiting(greeted?: WebSocket, gone?: WebSocket) {
+    const waiting = this.ctx.getWebSockets().filter((ws) => {
+      const att = ws.deserializeAttachment() as Attachment;
+      return ws !== gone && ws.readyState === WebSocket.OPEN && !!att.member && !att.closed && !att.admitted;
+    });
+    if (!waiting.length) return;
+    const here = this.sockets(this.meta("owner")!).some((ws) => ws !== gone && (ws.deserializeAttachment() as Attachment).role === "host");
+    for (const ws of waiting) {
+      const att = ws.deserializeAttachment() as Attachment;
+      if (ws !== greeted && att.toldHere === here) continue;
+      ws.serializeAttachment({ ...att, toldHere: here } satisfies Attachment);
+      post(ws, JSON.stringify({ v: 1, type: "waiting", name: this.hostName(), here }));
+    }
+  }
+
+  /** Tells the creator's clients of the project's log to read who is in it again: the log itself never
+   *  says that someone waits for Admit, as everyone in the project reads it. */
+  private tellPeople() {
+    for (const ws of this.sockets(this.meta("owner")!)) {
+      if ((ws.deserializeAttachment() as Attachment).log) post(ws, JSON.stringify({ type: "people" }));
+    }
   }
 
   /** The host, or an invited person the host has admitted: who may be sent a direct message. */
@@ -2728,6 +2759,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (att.role === "host" && !this.meta("host_seen")) this.setMeta("host_seen", "1");
       this.hello(ws, att);
       this.replay(ws, att);
+      if (att.role === "host") this.tellWaiting();
       await this.schedule();
       if (!owner) await this.listFor(token.user);
       return;
@@ -2832,6 +2864,7 @@ export class Room extends DurableObject<RoomEnv> {
     for (const other of this.ctx.getWebSockets()) {
       if (other !== sender && deliverable(frame, other.deserializeAttachment() as Attachment)) post(other, text);
     }
+    if (frame.type === "member") this.tellPeople();
   }
 
   private reject(ws: WebSocket, code: string) {
@@ -2875,6 +2908,11 @@ export class Room extends DurableObject<RoomEnv> {
     } catch {
       // Already closed.
     }
+    this.tellWaiting(undefined, ws);
+  }
+
+  webSocketError(ws: WebSocket): void {
+    this.tellWaiting(undefined, ws);
   }
 }
 

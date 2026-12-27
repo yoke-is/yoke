@@ -76,7 +76,7 @@ export function serverPeople(room: string, me: string, mine: boolean, people: re
     return b;
   }
   return h("div", { class: "server-people" },
-    h("ul", {}, ...people.map(row)),
+    h("ul", {}, ...[...people].sort((a, b) => Number(a.admitted) - Number(b.admitted)).map(row)),
     mine ? form(room, s) : null,
     mine && s.invites?.length ? h("ul", { class: "server-invites", "aria-label": "Invites waiting" }, ...s.invites.map((i) => h("li", {},
       h("span", {}, `${i.email} · ${roleName(i.role)} · invited`),

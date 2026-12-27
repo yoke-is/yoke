@@ -365,6 +365,21 @@ export function tellAboutRequest(thread: string, news: string, admitted: boolean
   else if (!inboxShown()) toast(`${news}${name ? ` in ${name}` : ""}. ${body}`, { plain: true });
 }
 
+/** Who a banner already told of waiting to join, by project. */
+const waited = new Map<string, Set<string>>();
+/** `people` wait to be let in to the project `thread`: a banner for each new one while Yoke is in the
+ *  background. In front, the bar above the window says it (waitingPeople.ts). */
+export function tellOfWaiting(thread: string, people: readonly { id: string; name: string }[]) {
+  const told = waited.get(thread);
+  waited.set(thread, new Set(people.map((m) => m.id)));
+  for (const m of people) {
+    if (told?.has(m.id) || inFront()) continue;
+    const project = state.projects.find((p) => p.id === thread)?.name;
+    const news = `${m.name.trim() || "Someone"} is waiting to join`;
+    void call("notify", { thread, title: project ? `${news} ${project}` : news, body: "Open Yoke to let them in." }).catch(() => {});
+  }
+}
+
 let said: string | null = null;
 /** The last task news said in the window: shown with its line breaks, one task to a line. */
 export function saidNews(): string | null {

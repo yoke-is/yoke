@@ -423,3 +423,32 @@ it('asks for a lease event again when the read it called for failed', async () =
   f.say(leaseEvent(6, 'lease.taken'));
   await vi.waitFor(() => expect(f.sockets[0].close).toHaveBeenCalled());
 });
+
+it('says who was asked while this person waits, and drops it once they are let in or the connection goes', async () => {
+  const f = fixture({ admitted: false }); await f.start();
+  expect(f.p.view().asked).toBeNull();
+  f.say({ v: 1, type: 'waiting', name: 'Hana', here: false });
+  await vi.waitFor(() => expect(f.p.view().asked).toEqual({ name: 'Hana', here: false }));
+  f.say({ v: 1, type: 'waiting', name: 'Hana', here: true });
+  await vi.waitFor(() => expect(f.p.view().asked).toEqual({ name: 'Hana', here: true }));
+  f.say({ type: 'hello', role: 'collaborator', admitted: true });
+  await vi.waitFor(() => expect(f.p.view()).toMatchObject({ admitted: true, asked: null }));
+  f.say({ v: 1, type: 'waiting', name: 'Hana', here: false });
+  await new Promise(r => setTimeout(r));
+  expect(f.p.view().asked).toBeNull();
+});
+
+it("shows the project's creator who waits as soon as the server says so, and after being away", async () => {
+  const f = fixture({ role: 'owner' });
+  const people = f.answers['/members'];
+  people.host = ME;
+  await f.start();
+  const names = () => f.p.view().server!.people.filter(p => !p.admitted).map(p => p.name);
+  expect(names()).toEqual([]);
+  people.members = [...people.members, { id: 'user_wim', name: 'Wim', role: 'viewer', admitted: false }];
+  f.say({ type: 'people' });
+  await vi.waitFor(() => expect(names()).toEqual(['Wim']));
+  people.members = [...people.members, { id: 'user_bo', name: 'Bo', role: 'viewer', admitted: false }];
+  f.say({ type: 'hello', role: 'owner', admitted: true });
+  await vi.waitFor(() => expect(names()).toEqual(['Wim', 'Bo']));
+});

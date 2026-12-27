@@ -447,10 +447,10 @@ it("keeps the email invite's role pick across redraws, and lists each person wit
   const people = [...document.querySelectorAll(".share-person")].map((r) =>
     [...r.children].map((c) => c.textContent),
   );
-  // A member listed before roles existed reads as Collaborator; only one still waiting can be admitted.
+  // Whoever waits comes first, and only they can be admitted. A member listed before roles existed reads as Collaborator.
   expect(people).toEqual([
-    ["A", "Ada", "Viewer", "Remove"],
     ["B", "Bo", "Admin", "Admit Bo", "Remove"],
+    ["A", "Ada", "Viewer", "Remove"],
     ["C", "Cy", "Collaborator", "Remove"],
   ]);
   expect(controlContext).toHaveBeenCalledWith("Admit Bo as Admin", p);

@@ -15,6 +15,28 @@ it('validates relay before sending credentials and strips fragments synchronousl
   expect(() => parseLink(link.replace('yoke.is', 'evil.example'), relay, [relay])).toThrow('untrusted');
   let clean = ''; expect(takeFragment({ href: link, hash: '#secret' }, { replaceState: (_s, _t, url) => { clean = String(url); } })).toBe(link); expect(clean).not.toContain('#');
 });
+it('says who was asked while this person waits to be let in, until they are or the connection goes', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const env = { fetch, token: async () => 'test', socket: () => { throw Error('unused'); }, persist: async () => {}, changed: vi.fn(), stale: () => {}, now: () => 1000 };
+  const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm' }, env);
+  await store.write('A', g.record);
+  const hello = (admitted: boolean) => g.onFrame({ type: 'hello', host: 'host-id', member: 'm', admitted, access: 'collaborator' });
+  const waiting = (here: boolean) => g.onFrame({ v: 1, type: 'waiting', name: ' Hana Ito ', here });
+  await hello(false);
+  expect(g.view().asked).toBeNull();
+  await waiting(false);
+  expect(g.view().asked).toEqual({ name: 'Hana Ito', here: false });
+  env.changed.mockClear();
+  await waiting(true);
+  expect(g.view().asked).toEqual({ name: 'Hana Ito', here: true });
+  expect(env.changed).toHaveBeenCalled();
+  g.connected = false;
+  expect(g.view().asked).toBeNull();
+  await hello(true);
+  await waiting(false);
+  expect(g.view()).toMatchObject({ admitted: true, asked: null });
+});
+
 it('trusts only hello host, deduplicates replay, persists outbox and rejects Viewer sends', async () => {
   const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
   const record = { room, relay, key: encode(key), name: 'A', member: 'm' };

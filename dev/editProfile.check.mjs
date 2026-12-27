@@ -191,7 +191,8 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
     const directory = page.locator('main.directory');
     await directory.locator('.dir-person').nth(2).waitFor();
     if (!before) {
-      await round(directory, 4);
+      // One of them waits to be let in, at the top.
+      await round(directory, 5);
       await directory.locator('.dir-person').first().locator('.face').waitFor();
     }
     await shot('8-people');

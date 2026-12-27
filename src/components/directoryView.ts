@@ -15,6 +15,8 @@ import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { openAgent, openPerson, openPersonInbox } from "./directoryOpen";
 import { inboxView } from "./inboxView";
+import { waitingList } from "./waitingPeople";
+import { admittedMembers } from "../room";
 import { personDetails } from "./personPanel";
 import { authorOf } from "../personPanelLogic";
 import { shippingSection } from "./shippingStats";
@@ -28,13 +30,18 @@ const failed = new Map<string, string>();
 let hostName: string | null = null;
 /** The project whose room was read last, so picking another reads that one's. */
 let readFor: string | null = null;
+/** Who had been let in when it was read: someone let in since is read too. */
+let readWith = "";
 let reading = false;
+
+const letInNow = (p: Project | null) => (p ? JSON.stringify(admittedMembers(p).map((m) => [m.id, m.role])) : "");
 
 async function readPeople() {
   if (reading) return;
   reading = true;
   const shown = shownProject();
   readFor = shown?.id ?? null;
+  readWith = letInNow(shown);
   try {
     if (shown && isGuestIn(shown.id)) {
       // An Owner's Yoke asks the host's app for the room's people, as Share does.
@@ -207,7 +214,7 @@ function unread(project: string): HTMLElement | null {
 /** Who to ask in the selected project and what they can do: each person, their role there, and
  *  their agents in it under them. */
 export function directoryView(): HTMLElement {
-  if (hostName === null || readFor !== (shownProject()?.id ?? null)) void readPeople();
+  if (hostName === null || readFor !== (shownProject()?.id ?? null) || readWith !== letInNow(shownProject())) void readPeople();
   const p = selectedProject();
   if (!p) return h("main", { class: "form-view directory", "aria-label": "People" }, h("p", { class: "muted" }, "Add a project to see who's in it."));
   if (!shownProject())
@@ -227,6 +234,7 @@ export function directoryView(): HTMLElement {
     { class: "form-view directory", "aria-label": `People in ${p.name}` },
     // Without the room's list only the host and their agents show: say so rather than look complete.
     unread(p.id),
+    waitingList(p),
     ...people.map((x) => personCard(x, p.id)),
   );
 }

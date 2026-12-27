@@ -6,6 +6,7 @@ import { isLibrary, LibraryAsks, LIBRARY_OFFLINE, type LibraryAsk } from './libr
 import { channelRefusal, channelsView, noteJoined, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
 import { GENERAL } from '../channelsLogic';
 import { NO_NAME } from '../peopleMentionLogic';
+import type { GuestView } from '../app';
 import type { Member } from '../room';
 import type { Part } from '../canvas/canvasSync';
 import type { Seen } from '../canvas/presence';
@@ -69,6 +70,8 @@ const STORED = ['event', 'beads', 'agents', 'ack', 'registry', 'dm', 'channel'];
 const TOGETHER_CHARS = 4 << 20;
 /** Whether a frame only changes the stored room. A wrapped room key also starts the connection again. */
 const isStored = (f: Record<string, any> | null) => STORED.includes(f?.type) && !isKeywrap(String(f!.body));
+/** Whom a waiting guest's Admit waits for, from the relay's `waiting` frame. */
+export const askedOf = (f: Record<string, unknown>): NonNullable<GuestView['asked']> => ({ name: typeof f.name === 'string' ? f.name.trim().slice(0, 120) : '', here: f.here === true });
 const ASK_EVERY = 2 * 60 * 60 * 1000;
 export function takeFragment(location: Pick<Location, 'href' | 'hash'>, history: Pick<History, 'replaceState'>) {
   if (!location.hash) return null;
@@ -83,7 +86,7 @@ export interface GuestEnv {
   joined?: (room: GuestRoom) => void;
 }
 export class GuestRoom {
-  socket: WebSocket | null = null; connected = false; host: string | null = null; hostSeen = 0;
+  socket: WebSocket | null = null; connected = false; host: string | null = null; hostSeen = 0; asked: GuestView['asked'] = null;
   removed = false; deleted = false; left_org = false; problem: string | null = null;
   private stopped = false; private backoff = 1000; private timer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
@@ -212,7 +215,7 @@ export class GuestRoom {
     if (this.stopped) return;
     if (f.type === 'hello') {
       this.connected = true; this.backoff = 1000; this.host = typeof f.host === 'string' ? f.host : null;
-      this.dmRelay = f.dm === true;
+      this.dmRelay = f.dm === true; this.asked = null;
       const admitted = !!f.admitted; if (admitted && !this.record.admitted) this.sent.clear();
       let finishedJoin = false;
       if (!await this.save(record => {
@@ -242,6 +245,7 @@ export class GuestRoom {
       this.settle();
       return;
     }
+    if (f.type === 'waiting') { this.asked = this.record.admitted ? null : askedOf(f); this.env.changed(); return; }
     if (!this.host || f.from !== this.host) return;
     if (f.type === 'yjs') { await this.onCanvasPart(f.body, f.seq); return; }
     if (isStored(f) || (STORED.includes(f.type) && this.isOld(f))) return this.onStored([f]);
@@ -613,5 +617,5 @@ export class GuestRoom {
     const now = Array.isArray(choices) ? choices.find((c: any) => c?.id && c.id === this.record.member)?.name : null;
     return typeof now === 'string' && now.trim() && now !== NO_NAME ? now : this.record.name;
   }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, asked: this.connected ? this.asked : null, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
 }
