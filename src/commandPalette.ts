@@ -1,6 +1,8 @@
 import "./commandPalette.css";
 import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
+import { oneKeyOn } from "./oneKey";
+import { shortcut } from "./shortcutsLogic";
 import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
 import { button, focusKeyed, h } from "./dom";
@@ -26,9 +28,7 @@ import { openReport } from "./components/reportProblem";
 import { openShortClip } from "./components/shortClip";
 import { openCopyLogs } from "./components/copyLogs";
 import { focusSettingsSection } from "./settings";
-import { oneKeyOn } from "./oneKey";
 import { featuresIn, roleIn } from "./role";
-import { shortcut } from "./shortcutsLogic";
 
 interface Palette {
   el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
@@ -37,8 +37,6 @@ interface Palette {
   beforeActivate?: () => void;
 }
 let palette: Palette | null = null;
-/** What the app does before a result opens, however the palette was opened. */
-let beforeAny: (() => void) | undefined;
 const headings = { project: "Projects", task: "Tasks", person: "People", agent: "Agents", chat: "Chats", "agent-log": "Agent conversations", setting: "Settings", action: "Actions", inbox: "Inbox", message: "Messages" };
 /** Each kind's icon, as the @ menu draws its rows. */
 const icons: Record<keyof typeof headings, Icon> = {
@@ -99,6 +97,9 @@ function destinations(): PaletteEntry[] {
   action("copy-logs", "Copy logs", "Action", "help support diagnostics troubleshoot clipboard");
   return entries;
 }
+
+/** What the app does before a result opens, however the palette was opened. */
+let beforeAny: (() => void) | undefined;
 
 /** Stable element outside the app's redraw root, so polling cannot replace the search field. */
 export function openCommandPalette(beforeActivate = beforeAny) {
