@@ -150,6 +150,9 @@ impl Disk for FakeDisk {
     fn mounted(&self, at: &Path) -> bool {
         self.open.borrow().contains_key(at)
     }
+    fn busy_gap(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 /// Adds a line to a chat in `at`, as `chat.rs` and `dm.rs` do: opening the file each time, and
@@ -910,6 +913,45 @@ fn a_forced_close_told_the_volume_is_busy_goes_on_until_it_is_closed() {
         assert!(!disk.mounted(&p.at) && disk.attached.borrow().is_empty());
         assert!(append(&p.at).is_err());
     }
+}
+
+/// macOS kept a disk busy for 15 tries on a CI Mac, with the volume out of its folder already.
+#[test]
+fn a_forced_close_outlasts_macos_being_busy_and_says_which_part_stayed_busy() {
+    let opened = || {
+        let (d, keys, disk, p) = stand_ins();
+        make(&p, &keys, &disk).unwrap();
+        open(&p, &keys, &disk).unwrap();
+        (d, disk, p)
+    };
+    let (_d, disk, p) = opened();
+    disk.held.set(15);
+    assert_eq!(close(&p, &disk, true), Ok(()));
+    assert!(!disk.mounted(&p.at) && disk.attached.borrow().is_empty());
+
+    let failed = |disk: &FakeDisk, p: &Place| match close(p, disk, true) {
+        Err(Closing::Failed(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    // Never let go of: it ends, still in its folder.
+    let (_d, disk, p) = opened();
+    disk.held.set(u32::MAX);
+    let why = failed(&disk, &p);
+    assert!(why.contains("still busy after"), "{why}");
+    assert!(
+        why.ends_with("when taking the volume out of its folder"),
+        "{why}"
+    );
+    // Or out of it, and the next close finishes the job.
+    let (_d, disk, p) = opened();
+    disk.closing.set(FakeClosing::LeftUnlocked);
+    let _ = disk.detach(&p.at, true);
+    disk.held.set(u32::MAX);
+    let why = failed(&disk, &p);
+    assert!(why.ends_with("when ejecting its disk"), "{why}");
+    disk.held.set(0);
+    assert_eq!(close(&p, &disk, true), Ok(()));
+    assert!(disk.attached.borrow().is_empty());
 }
 
 #[test]
