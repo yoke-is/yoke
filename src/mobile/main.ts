@@ -16,13 +16,15 @@ import {
 } from "@tauri-apps/plugin-barcode-scanner";
 import { afterFailure, failure, type Account } from "./accountLogic";
 import { createChat } from "./chat";
+import { createDemo } from "./demo";
 import { shellView, stopBar, stopButtons, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
 import { createPushRegistration } from "./pushLogic";
 import { followControl, inboxFor, type Mirror } from "./controlLogic";
 import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
-import type { Link, Tab } from "./shellLogic";
+import { createNameAsk } from "./nameAsk";
+import { emptyState, type Link, type Tab } from "./shellLogic";
 import "../theme.css";
 import "./mobile.css";
 
@@ -54,7 +56,30 @@ function inboxViewId(item: string): string {
   return inboxViews.get(item)!;
 }
 
+/** The demo, while it is open. */
+let demo: HTMLElement | null = null;
+
+const names = createNameAsk({
+  needed: () => invoke<string | null>("name_needed"),
+  save: (account, name) => invoke<string>("save_name", { account, name }),
+  kept: (account, name) => {
+    if (state.account?.kind !== "signed_in" || state.account.person.sub !== account) return;
+    state.account = { kind: "signed_in", person: { ...state.account.person, name } };
+    render();
+  },
+});
+
+/** Who is signed in with their projects on screen; null while that isn't so. */
+function atProjects(): string | null {
+  if (state.tab !== "projects" || state.pending || state.scanning || state.account?.kind !== "signed_in") return null;
+  return emptyState("projects", state.link, state.control) ? null : state.account.person.sub;
+}
+
 function render() {
+  // The demo is for a phone with no Mac: one that turns out to be paired shows its own projects.
+  // A scan takes its place too: the camera shows through the page, with Cancel on it.
+  if (state.link.kind !== "unpaired" || state.scanning) demo = null;
+  if (demo) return;
   queueMicrotask(markInboxSeen);
   state.inboxPending = [...inboxStates.values()];
   document.documentElement.classList.toggle("scanning", state.scanning);
@@ -74,15 +99,23 @@ function render() {
       root.replaceChildren(chat.el);
       chat.shown();
     }
+    // The name question would cover the chat and take its keyboard: it waits for the list.
+    names.see(null);
     return;
   }
   const next = shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop,
     openItem, closeItem, draft: (text) => {
       state.inbox!.draft = text;
       if (state.inbox!.selected) inboxDrafts.set(state.inbox!.selected.id, text);
-    }, inboxAction, withdrawInbox });
+    }, inboxAction, withdrawInbox, demo: openDemo });
   const current = root.querySelector(".phone");
-  if (!current?.querySelector(".tabs") || !next.classList.contains("phone")) return root.replaceChildren(next);
+  // The demo's page has tabs too, but is its own page: none of it is kept.
+  if (!current?.querySelector(".tabs") || current.classList.contains("demo") || !next.classList.contains("phone")) root.replaceChildren(next);
+  else keepShell(current, next);
+  names.see(atProjects());
+}
+
+function keepShell(current: Element, next: HTMLElement) {
   // Keep the scrolling element mounted while its content or the header updates.
   // An unchanged page keeps its fields too, so a room update cannot dismiss the keyboard.
   keepingFocus(() => {
@@ -212,6 +245,18 @@ async function withdrawInbox() {
   render();
 }
 
+/** On the page once: the demo redraws itself until the person leaves it. */
+function openDemo() {
+  demo = createDemo(() => {
+    demo = null;
+    state.tab = "projects";
+    render();
+    // What coming back to the app does, which the demo held off.
+    invoke("link_wake").catch(() => {});
+  });
+  document.getElementById("app")!.replaceChildren(demo);
+}
+
 /** The project whose chat is open. */
 let openProject: string | null = null;
 const chat = createChat({
@@ -231,6 +276,7 @@ function open(project: string) {
 
 function go(tab: Tab) {
   if (tab !== "waiting") stopRenewingView();
+  if (tab !== "projects") names.leave();
   state.tab = tab;
   render();
   document.querySelector(".phone-page")!.scrollTop = 0;
@@ -299,6 +345,7 @@ async function unpair() {
 async function accountCall(cmd: "sign_in" | "sign_out", fallback: string) {
   if (state.pending) return;
   accountTurn++;
+  names.forget();
   state.pending = cmd;
   state.accountError = null;
   render();
@@ -414,7 +461,7 @@ followControl({
 }).catch(() => {});
 // iOS drops the connection in the background: coming back connects again and catches up.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible" || demo) return;
   notifications.reset();
   invoke("link_wake").catch(() => {});
   refreshStop();

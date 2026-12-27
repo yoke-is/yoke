@@ -456,6 +456,18 @@ impl<'a> Outgoing<'a> {
         Some((self.edit(e).filter(|_| of_gone)?, gone))
     }
 
+    /// What [`Place::deleted`] names the message sent at `i` by, when it was deleted here and never
+    /// went to the server: `place` has posted none of its sends, nor tried to.
+    fn never_went(&self, i: usize, place: &Place) -> Option<String> {
+        let sends = self
+            .gone()
+            .find(|sends| sends.iter().any(|(at, _)| *at == i))?;
+        let may_be = sends.iter().any(|(at, id)| {
+            place.tried.contains_key(*id) || (*at < i && place.went_as.values().any(|w| w == id))
+        });
+        (!may_be).then(|| sends[0].1.to_string())
+    }
+
     /// The host's messages deleted here, each one's sends: one to several agents once every send
     /// of it is, since the window shows it until then.
     fn gone(&self) -> impl Iterator<Item = &Vec<(usize, &'a str)>> {
@@ -661,14 +673,52 @@ fn post_deletes(
             (true, Some(_)) => tell(threads, project, words.gone)?,
             (true, None) => {}
         }
-        place.delete_told.retain(|t| *t != message);
-        for id in &ids {
-            place.tried.remove(id);
-        }
-        place.deleted.insert(message);
+        done_with(place, message, &ids);
         save(dir, project, place)?;
     }
     failed.map_or(Ok(()), |r| Err(r.why))
+}
+
+/// Nothing more is to be done, or said, of what was deleted as `name` and went as one of `ids`.
+fn done_with(place: &mut Place, name: String, ids: &[String]) {
+    place.delete_told.retain(|t| *t != name);
+    for id in ids {
+        place.tried.remove(id);
+    }
+    place.deleted.insert(name);
+}
+
+/// Be done with each of the host's messages the server says is gone, by its id there in `said`:
+/// asked again once the project is in another room, or can't be asked, it would be said to maybe
+/// still be there.
+fn said_gone(
+    dir: &Path,
+    threads: &Threads,
+    project: &str,
+    said: &[String],
+    place: &mut Place,
+) -> Result<(), String> {
+    if said.is_empty() {
+        return Ok(());
+    }
+    let events = threads.load(project).map_err(|e| e.to_string())?;
+    let (went_as, secret) = (place.went_as.clone(), place.secret.clone());
+    let outgoing = Outgoing::of(project, &events, place.start, &went_as, &secret);
+    for sends in outgoing.gone() {
+        let name = sends[0].1.to_string();
+        if place.deleted.contains(&name)
+            || !sends.iter().any(|(_, id)| said.iter().any(|s| s == id))
+        {
+            continue;
+        }
+        if place.delete_told.contains(&name) {
+            tell(threads, project, MESSAGE.gone)?;
+        }
+        let ids: Vec<String> = sends.iter().map(|(_, id)| id.to_string()).collect();
+        done_with(place, name, &ids);
+        save(dir, project, place)?;
+    }
+    Ok(())
 }
 
 /// The server of a project that can't be asked now.
@@ -935,6 +985,10 @@ fn post_each(
                 place.deleted.insert(id);
             }
         }
+        // Nor does a message deleted since this pass looked for deletes.
+        if let Some(name) = outgoing.never_went(i, place) {
+            place.deleted.insert(name);
+        }
         if let Some((id, mut body)) = goes {
             let mut channel = channels::GENERAL;
             if let Some(here) = channels::added_of(&view, e) {
@@ -1081,12 +1135,16 @@ fn read_new(
             .map_err(|e| e.to_string())?
             .placed;
         let mut new = Vec::new();
+        let mut said = Vec::new();
         for ev in page["events"].as_array().into_iter().flatten() {
             if ev["kind"] == "message_deleted" {
                 let names = match &names {
                     Some(n) => n,
                     None => names.insert(members(server)?),
                 };
+                if ev["by"] == names.host.as_str() {
+                    said.extend(ev["data"]["id"].as_str().map(str::to_string));
+                }
                 new.extend(deleted_here(
                     &events,
                     ev,
@@ -1148,6 +1206,7 @@ fn read_new(
         threads
             .add_from_server(project, &new)
             .map_err(|e| e.to_string())?;
+        said_gone(dir, threads, project, &said, place)?;
         if let Some(seq) = page["seq"].as_u64() {
             place.seq = place.seq.max(seq);
         }

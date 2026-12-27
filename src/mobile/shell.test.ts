@@ -29,6 +29,7 @@ function actions(): ShellActions {
     signOut: vi.fn(),
     stop: vi.fn(),
     openItem: vi.fn(), closeItem: vi.fn(), draft: vi.fn(), inboxAction: vi.fn(), withdrawInbox: vi.fn(),
+    demo: vi.fn(),
   };
 }
 
@@ -211,6 +212,16 @@ describe("pairing from an unpaired Projects or Inbox tab", () => {
       expect(el.textContent).toContain("Can't reach imac");
       expect(el.textContent).not.toMatch(/Scan the code|An old error/);
     }
+  });
+});
+
+describe("the demo's way in", () => {
+  it("is on the first screen while unpaired, and gone once paired", () => {
+    const act = actions();
+    tap(shellView(state({ tab: "projects" }), act), "Try a demo");
+    expect(act.demo).toHaveBeenCalled();
+    const paired = state({ tab: "projects", link: { kind: "connecting", mac: "imac" } });
+    expect(shellView(paired, actions()).textContent).not.toContain("Try a demo");
   });
 });
 
