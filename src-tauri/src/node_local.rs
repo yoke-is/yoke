@@ -19,6 +19,9 @@ use std::time::{Duration, Instant};
 
 /// How long one request to the node may take: a Stop waits out each agent's grace period.
 const ASK_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a read of every agent that may run waits for the node. The phone's look, which also
+/// carries its chats and questions, waits on it.
+const LIVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// What [`ask`] says when nothing listens on the node's socket: [`ensure`] then installs it.
 pub const NOT_RUNNING: &str = "This Mac's Yoke node isn't running.";
 
@@ -182,8 +185,18 @@ fn refused(body: &Map<String, Value>) -> String {
 /// Ask the node listening in `dir` one request, once: its response body when it answers `ok`, else
 /// its error in the node's words.
 pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>, String> {
+    ask_within(dir, method, params, None)
+}
+
+/// [`ask`], giving up after `limit` when that is sooner.
+fn ask_within(
+    dir: &Path,
+    method: &str,
+    params: Value,
+    limit: Option<Duration>,
+) -> Result<Map<String, Value>, String> {
     let id = new_id(method.split('.').next_back().unwrap_or("ask"));
-    match send(dir, &Message::request(&id, method, params)) {
+    match send_within(dir, &Message::request(&id, method, params), limit) {
         Sent::Answer { ok: true, body } => Ok(body),
         Sent::Answer { body, .. } => Err(refused(&body)),
         Sent::NotTaken(why) | Sent::Unanswered(why) => Err(why),
@@ -192,6 +205,11 @@ pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>
 
 /// Send the request `m` to the node listening in `dir`.
 fn send(dir: &Path, m: &Message) -> Sent {
+    send_within(dir, m, None)
+}
+
+/// [`send`], giving up after `limit` when that is sooner.
+fn send_within(dir: &Path, m: &Message, limit: Option<Duration>) -> Sent {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
     let Message::Request { id, .. } = m else {
         unreachable!("only requests are sent")
@@ -219,6 +237,7 @@ fn send(dir: &Path, m: &Message) -> Sent {
             return Sent::Unanswered(e.to_string());
         }
     }
+    let until = limit.map_or(until, |l| until.min(Instant::now() + l));
     let late = || Sent::Unanswered("This Mac's Yoke node didn't answer in time.".into());
     let mut input = BufReader::new(conn);
     let mut line = String::new();
@@ -836,9 +855,29 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
-/// Whether this Mac's node may be running an agent in `project`: also when the node can't say.
-pub fn may_run_any(home: &Path, project: &str) -> bool {
-    list_agents(home, project).map_or(true, |agents| agents.iter().any(|a| !ended(a)))
+/// This Mac's node agents that may still run, across its projects, as `agent.list` gives them, or
+/// why the node didn't say. A Mac with no node runs none, but agents can outlive a node that died.
+pub fn live_agents(home: &Path) -> Result<Vec<Value>, String> {
+    live_within(home, LIVE_TIMEOUT)
+}
+
+fn live_within(home: &Path, wait: Duration) -> Result<Vec<Value>, String> {
+    let dir = contract::dir(home);
+    let body = match ask_within(&dir, "agent.list", json!({}), Some(wait)) {
+        Ok(body) => body,
+        // A node never removes its socket, so one that nothing answers on is from a node that
+        // died, or that was uninstalled, which also takes its launchd agent away.
+        Err(e)
+            if e == NOT_RUNNING
+                && !(dir.join(contract::CALL_SOCKET).exists() && plist_of(home).exists()) =>
+        {
+            return Ok(Vec::new())
+        }
+        Err(e) => return Err(e),
+    };
+    let agents = body.get("agents").and_then(Value::as_array);
+    let agents = agents.ok_or("This Mac's Yoke node didn't say which agents it runs.")?;
+    Ok(agents.iter().filter(|a| !ended(a)).cloned().collect())
 }
 
 fn ended(agent: &Value) -> bool {
@@ -3203,9 +3242,42 @@ mod tests {
     }
 
     #[test]
+    fn a_node_that_died_is_a_failed_read_of_the_live_agents_until_it_is_uninstalled() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let dir = contract::dir(h);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(plist_of(h).parent().unwrap()).unwrap();
+        std::fs::write(plist_of(h), "plist").unwrap();
+        assert_eq!(live_agents(h), Ok(Vec::new()), "installed, never ran");
+        // A node leaves its socket behind when it dies, and its agents can outlive it.
+        drop(std::os::unix::net::UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap());
+        assert_eq!(live_agents(h), Err(NOT_RUNNING.into()));
+        std::fs::remove_file(plist_of(h)).unwrap();
+        assert_eq!(live_agents(h), Ok(Vec::new()), "uninstalled");
+    }
+
+    #[test]
     fn request_ids_are_valid_and_never_repeat() {
         let (a, b) = (new_id("start"), new_id("start"));
         assert_ne!(a, b);
         assert!(contract::valid_id(&a), "{a}");
+    }
+
+    #[test]
+    fn a_read_of_the_live_agents_gives_up_on_a_node_that_never_answers() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(live_agents(home.path()), Ok(Vec::new()), "no node runs");
+        let dir = contract::dir(home.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        // Takes connections, since it listens, and answers none.
+        let _node =
+            std::os::unix::net::UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+        let from = Instant::now();
+        assert_eq!(
+            live_within(home.path(), Duration::from_millis(200)),
+            Err("This Mac's Yoke node didn't answer in time.".into())
+        );
+        assert!(from.elapsed() < Duration::from_secs(30), "waited in full");
     }
 }
