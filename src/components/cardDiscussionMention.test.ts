@@ -223,3 +223,23 @@ it("says on a server project's card where a request to an agent stands, and noth
     app.state.joined = null;
   }
 });
+
+it("never says Sent for a message still being sent, or one that didn't go", async () => {
+  const { messageStatus } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const at = Date.now();
+  const sent = { type: "sent", id: "ask", at, to: "p", label: "Dragon", cook: "Dragon", text: "re: task-1 look?" };
+  const says = (state: string) => {
+    chat.threads.set("p", [sent, { type: "delivery", id: "ask", at, attempt: 1, state }] as never);
+    const status = messageStatus(p as never, ["ask"])!;
+    return [status.words, status.lines[0].textContent];
+  };
+  try {
+    expect(says("saved")).toEqual(["", expect.stringContaining("Sending to Dragon")]);
+    expect(says("sending")).toEqual(["", expect.stringContaining("Sending to Dragon")]);
+    expect(says("refused")).toEqual(["", expect.stringContaining("Not sent to Dragon.")]);
+    expect(says("queued")).toEqual(["Sent to Dragon", expect.stringContaining("Waiting for Dragon to pick it up")]);
+  } finally {
+    chat.threads.delete("p");
+  }
+});
