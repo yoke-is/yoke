@@ -264,10 +264,11 @@ function label(text: string): HTMLElement {
   return h("span", { class: "label" }, text);
 }
 
-/** The Yoke logo, which goes home: to the current project's chat, or to the first page with no project. */
+/** The Yoke logo, which goes home: to the current project's chat, or to the first page with no project.
+ *  A project still on its owner's Mac has no chat in the web app, only a page saying so. */
 function homeButton(navigate: Navigate): HTMLElement {
   const p = selectedProject();
-  const says = p ? `Open ${p.name}'s chat` : "Go to the start page";
+  const says = !p ? "Go to the start page" : p.on_mac ? `Show ${p.name}` : `Open ${p.name}'s chat`;
   const home = button([img(logoUrl, "lockup lockup-line")], () => navigate(() => (p ? showChat(p) : setMode({ kind: "view" }))), "side-home");
   home.setAttribute("aria-label", `Yoke: ${says}`);
   home.title = says;

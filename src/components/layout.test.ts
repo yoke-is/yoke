@@ -352,6 +352,18 @@ describe("sidebar", () => {
     }
   });
 
+  it("promises no chat from the logo for a project the web app can only name", async () => {
+    const { sidebar } = await import("./sidebar");
+    const saved = app.selectedProject;
+    try {
+      app.selectedProject = () => ({ ...p, on_mac: true }) as never;
+      const home = sidebar().querySelector<HTMLButtonElement>("button.side-home")!;
+      expect([home.getAttribute("aria-label"), home.title]).toEqual(["Yoke: Show Yoke", "Show Yoke"]);
+    } finally {
+      app.selectedProject = saved;
+    }
+  });
+
   it("goes to the first page from the logo, and has no Chat row, with no project", async () => {
     const { sidebar } = await import("./sidebar");
     const saved = app.selectedProject;

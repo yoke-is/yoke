@@ -44,6 +44,15 @@ const pages = [
   ['Memory', (p) => row(p, 'Memory').click(), 'main.memory', (p) => row(p, 'Memory'), 'aria-current', 'page'],
 ];
 
+/** Where `control` is, asked again when a redraw replaced it between finding and measuring it. */
+async function boxOf(control) {
+  for (let i = 0; i < 20; i++) {
+    const box = await control.boundingBox();
+    if (box) return box;
+  }
+  return assert.fail(`${control} is never on screen`);
+}
+
 async function chatShows(page, project, how) {
   await page.locator('main.chat').waitFor().catch(() => assert.fail(`${how}: the chat didn't open`));
   const at = await page.evaluate(async () => (await import('/src/app.ts')).selectedProject().name);
@@ -79,8 +88,8 @@ try {
           await page.waitForFunction(() => !document.querySelector('main.chat'));
           assert.equal(await mark(page).getAttribute(attr), value, `${how}: ${name} is marked`);
           assert.equal(await chatRow(page).getAttribute('aria-current'), null, `${how}: Chat isn't marked there`);
-          const box = await control(page).boundingBox();
-          assert.ok(box && box.x >= 0 && box.y >= 0 && box.y + box.height <= 860, `${how}: in view on the left`);
+          const box = await boxOf(control(page));
+          assert.ok(box.x >= 0 && box.y >= 0 && box.y + box.height <= 860, `${how}: in view on the left`);
           if (!key && what !== 'logo') await page.screenshot({ path: join(out, `${tag}-${folded ? 'folded-' : ''}${name.toLowerCase()}.png`) });
           if (key) {
             await control(page).focus();
@@ -121,8 +130,8 @@ try {
   for (const width of [160, 232, 400]) {
     await page.evaluate((w) => document.documentElement.style.setProperty('--side-w', `${w}px`), width);
     await page.waitForFunction((w) => Math.round(document.querySelector('nav.side').getBoundingClientRect().width) === w, width);
-    const top = await side(page).locator('.side-top').boundingBox();
-    const boxes = await Promise.all(['.side-home', '.command-launch', '.side-toggle'].map((s) => side(page).locator(s).boundingBox()));
+    const top = await boxOf(side(page).locator('.side-top'));
+    const boxes = await Promise.all(['.side-home', '.command-launch', '.side-toggle'].map((s) => boxOf(side(page).locator(s))));
     boxes.reduce((left, b) => {
       assert.ok(b.x >= left - 0.5 && b.x + b.width <= top.x + top.width + 0.5, `the top fits a ${width}px sidebar`);
       return b.x + b.width;
