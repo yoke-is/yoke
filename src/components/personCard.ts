@@ -23,6 +23,9 @@ const PILL = ":is(.person-pill, .person-mention)[data-person-role]";
 const FACE = ".who > .member-avatar";
 /** Where words are written, and the names and emoji offered above it: the card never covers these. */
 const WRITING = ".composer-wrap, .dm-compose, .vc, .mentions, .emoji-suggestions, .emoji-picker";
+/** The actions on the name's own message, and one of any message's menus while it is open. */
+const TOOLS = ":scope > .who > .who-tools";
+const OPEN_MENU = ".who-tools > details[open]";
 const FIELD = "input, textarea, [contenteditable=''], [contenteditable='true']";
 
 /** Which of a person's names in the page one is: the same message can be in the chat and in the thread
@@ -77,9 +80,9 @@ const boxOf = (el: Element): Box => {
 };
 const moved = (a: Box, b: Box) => Math.abs(a.left - b.left) > 2 || Math.abs(a.top - b.top) > 2;
 
-function keepClear(): Box[] {
+function keepClear(tools: Box[]): Box[] {
   const field = document.activeElement?.matches(FIELD) ? [document.activeElement] : [];
-  return [...document.querySelectorAll(WRITING), ...field].map(boxOf).filter((b) => b.right > b.left && b.bottom > b.top);
+  return [...tools, ...[...document.querySelectorAll(WRITING), ...field].map(boxOf)].filter((b) => b.right > b.left && b.bottom > b.top);
 }
 
 /** Whether the pointer or the keyboard is on the card itself. */
@@ -145,14 +148,20 @@ function fill(s: Shown): boolean {
   return true;
 }
 
-/** Put the card beside the name, or take it away when there is no room that covers nothing being
- *  written in. One in use stays where it is while it can: it mustn't move from under the pointer. */
+/** Put the card beside the name, or take it away while a message's menu is open, or when there is no
+ *  room clear of what is being written and of the message's own actions. One in use stays where it is
+ *  while it can: it mustn't move from under the pointer. */
 function place(s: Shown) {
+  if (document.querySelector(OPEN_MENU)) return close();
   const at = boxOf(s.beside);
-  const clear = keepClear();
+  const tools = [...s.pill.closest(".msg")?.querySelectorAll(TOOLS) ?? []].map(boxOf);
+  const clear = keepClear(tools);
   const now = boxOf(s.el);
   if (inUse(s) && !clear.some((k) => overlaps(now, k))) return;
-  const spot = placeCard(at, { width: now.right - now.left, height: now.bottom - now.top }, { width: window.innerWidth, height: window.innerHeight }, clear);
+  const spotBy = (by: Box) => placeCard(by, { width: now.right - now.left, height: now.bottom - now.top }, { width: window.innerWidth, height: window.innerHeight }, clear);
+  // In a narrow chat the actions sit just above the name: with the message box close below, the card goes above them.
+  const above = tools.find((t) => t.top < at.top && at.top - t.bottom < at.bottom - at.top);
+  const spot = spotBy(at) ?? (above ? spotBy({ ...at, top: above.top }) : null);
   if (!spot) return close();
   s.at = at;
   s.el.style.left = `${spot.left}px`;
@@ -271,7 +280,7 @@ function shifted() {
   place(shown);
 }
 
-/** What is being written may have grown under the card. */
+/** What is being written may have grown under the card, or a message's menu opened. */
 function typed() {
   if (shown) place(shown);
 }
@@ -285,6 +294,7 @@ export function installPersonCard(): void {
   window.addEventListener("keydown", keyDown, true);
   document.addEventListener("scroll", shifted, { capture: true, passive: true });
   document.addEventListener("input", typed);
+  document.addEventListener("toggle", typed, true);
   window.addEventListener("resize", shifted);
 }
 

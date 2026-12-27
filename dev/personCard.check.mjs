@@ -1,7 +1,8 @@
 // python3 scripts/check-ui.py -- node dev/personCard.check.mjs OUT_DIR
 // Resting the pointer on a person's name or picture in chat opens their card: a larger picture, their
 // name and Message. It stays while the pointer moves onto it and through redraws, never covers the
-// message box, closes on Escape or on leaving, and the keyboard reaches Message. In Chromium and WebKit.
+// message box or the message's own tools, stays away while a message's More is open, closes on Escape or on
+// leaving, and the keyboard reaches Message. In Chromium and WebKit.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -135,6 +136,61 @@ async function check(kind, name) {
     await page.locator('aside.dm-panel').waitFor();
     await gone('Message closes the card');
     await page.locator('.dm-panel .side-panel-close').click();
+
+    // In a narrow chat a message's tools sit just above its name: the card leaves every one of them in sight.
+    await page.setViewportSize({ width: 760, height: 820 });
+    await page.locator('main.chat.narrow').waitFor();
+    await pill.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(500);
+    let beside = 0;
+    for (const who of await page.locator('.thread .msg .who .person-pill').all()) {
+      await who.scrollIntoViewIfNeeded();
+      await away();
+      await gone('the card closes when the pointer leaves');
+      await who.hover();
+      await page.waitForTimeout(700);
+      assert.equal(await card.count(), 1, 'every name in the narrow chat opens its card');
+      beside++;
+      const hidden = await who.evaluate((el) => {
+        const c = document.querySelector('.person-card').getBoundingClientRect();
+        return [...el.closest('.msg').querySelectorAll('.who-tools, .who-tools > button, .who-tools > details > summary')].filter((x) => {
+          const r = x.getBoundingClientRect();
+          return r.width && c.left < r.right && r.left < c.right && c.top < r.bottom && r.top < c.bottom;
+        }).map((x) => x.className || x.getAttribute('aria-label'));
+      });
+      await page.screenshot({ path: join(output, `${name}-6-narrow-${beside}.png`) });
+      assert.deepEqual(hidden, [], "the card covers the message's tools");
+    }
+    assert.ok(beside > 0, 'a card opened in the narrow chat');
+    // The last one is above the tools, a little further from the name: the pointer still reaches it.
+    const far = await card.boundingBox();
+    await page.mouse.move(far.x + 60, far.y + far.height - 20, { steps: 12 });
+    await page.waitForTimeout(700);
+    assert.equal(await card.count(), 1, 'the card stays while the pointer goes to it past the tools');
+
+    // With More open on a message near the top, where its card would open below, no card opens over the
+    // menu; once it is closed, one does.
+    const top = page.locator('.thread .msg .who .person-pill', { hasText: 'Priya Nair' }).first();
+    const more = top.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " msg ")][1]').locator('.msg-menu');
+    await top.scrollIntoViewIfNeeded();
+    await away();
+    await gone('the card closes when the pointer leaves');
+    await top.hover();
+    await card.waitFor();
+    await more.locator('summary').click();
+    await more.locator('.items').waitFor();
+    await top.hover();
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: join(output, `${name}-7-more.png`) });
+    assert.equal(await card.count(), 0, 'no card opens while More is open');
+    await more.locator('summary').click();
+    await away();
+    await top.hover();
+    await card.waitFor();
+    await away();
+    await gone('the card closes when the pointer leaves');
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await page.waitForTimeout(500);
 
     // A press still opens their panel, and Message by mouse opens the same conversation as the panel's.
     await away();

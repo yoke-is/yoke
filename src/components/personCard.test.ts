@@ -50,6 +50,7 @@ function line(who: { id?: string; name: string; role: "host" | "guest" }, top = 
   const face = memberAvatar("SL", "Sam Lee", null, null);
   const words = document.createElement("div");
   const el = document.createElement("div");
+  el.className = "msg";
   el.dataset.msg = `m${top}`;
   const head = document.createElement("div");
   head.className = "who";
@@ -330,6 +331,71 @@ describe("a person's card", () => {
     // Nowhere left: the card goes.
     at(box, 0, 90, 1000, 610);
     box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    expect(card()).toBeNull();
+  });
+
+  /** A message's actions, with its More menu. */
+  function toolsOn(el: HTMLElement, ...box: [number, number, number, number]) {
+    const tools = document.createElement("div");
+    tools.className = "who-tools";
+    const more = document.createElement("details");
+    more.className = "msg-menu";
+    tools.append(more);
+    el.querySelector(".who")!.append(tools);
+    at(tools, ...box);
+    return more;
+  }
+
+  it("opens below the name when the message's own actions are above it", () => {
+    const { el, pill } = line(sam);
+    toolsOn(el, 400, 377, 160, 22);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("426px");
+  });
+
+  it("opens above the message's own actions when the message box is close below", () => {
+    const { el, pill } = line(sam);
+    toolsOn(el, 400, 377, 160, 22);
+    const box = document.createElement("div");
+    box.className = "composer-wrap";
+    document.body.append(box);
+    at(box, 200, 480, 800, 220);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("211px");
+  });
+
+  it("stays above the name when only another message's actions are there", () => {
+    const { pill } = line(sam);
+    toolsOn(line(ana, 300).el, 400, 377, 160, 22);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("234px");
+  });
+
+  it("doesn't open while a message's More is open, and opens once it is closed", () => {
+    const { pill, words } = line(sam);
+    const more = toolsOn(line(ana, 300).el, 600, 300, 160, 22);
+    more.open = true;
+    over(pill);
+    rest();
+    expect(card()).toBeNull();
+    more.open = false;
+    over(words);
+    over(pill);
+    rest();
+    expect(card()).not.toBeNull();
+  });
+
+  it("goes when a message's More opens", () => {
+    const { pill } = line(sam);
+    const more = toolsOn(line(ana, 300).el, 600, 300, 160, 22);
+    over(pill);
+    rest();
+    expect(card()).not.toBeNull();
+    more.open = true;
+    more.dispatchEvent(new Event("toggle"));
     expect(card()).toBeNull();
   });
 
