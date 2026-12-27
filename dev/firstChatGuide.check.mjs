@@ -1,5 +1,5 @@
-// Headless check: a project's empty chat starts with examples that fill the message box, send nothing,
-// and stay hidden once closed.
+// Headless check: a project's empty chat opens with its heading and first example in view, and its
+// examples fill the message box, send nothing, and stay hidden once closed.
 //   python3 scripts/check-ui.py -- node dev/firstChatGuide.check.mjs OUT_DIR
 // Mock: ?relay=up&signedin=1&silent=1&update=none, whose Yoke project opens on its empty chat.
 import { chromium, webkit } from 'playwright-core';
@@ -25,6 +25,27 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       const guide = page.locator('.chat-guide'), box = page.locator('.composer-wrap .vc-text').first();
       const examples = guide.locator('li button');
       assert.equal(await examples.count(), 4);
+      const thread = page.locator('main.chat .thread');
+      // How far each is from the nearest edge of what the thread shows: below zero is out of view.
+      const inView = () => thread.evaluate((el) => {
+        const { top } = el.getBoundingClientRect(), end = top + el.clientHeight;
+        return ['.chat-start h2', '.chat-guide li button'].map((q) => {
+          const at = document.querySelector(q).getBoundingClientRect();
+          return Math.min(at.top - top, end - at.bottom);
+        });
+      });
+      const seen = async (when) => {
+        const room = await inView();
+        assert.ok(room.every((px) => px >= 0), `${name} ${width}: the heading and the first example are in view ${when}: ${room}`);
+      };
+      await seen('as the chat opens');
+      const lastLine = await guide.locator('.chat-guide-try p').evaluate((el) => {
+        const words = document.createRange();
+        words.selectNodeContents(el);
+        const lines = [...words.getClientRects()];
+        return lines.length > 1 ? lines.at(-1).width : null;
+      });
+      assert.ok(lastLine === null || lastLine > 40, `${name} ${width}: the hint's last line isn't one short word: ${lastLine}`);
       const column = await page.locator('main.chat').boundingBox();
       for (const part of [...await examples.all(), page.getByRole('button', { name: 'Hide these examples for good' })]) {
         const at = await part.boundingBox();
@@ -38,6 +59,12 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       // Past a redraw, nothing was sent: the guide would be gone.
       await page.waitForTimeout(4500);
       assert.equal(await examples.count(), 4, 'nothing was sent');
+      // Someone who scrolls to the end stays there through redraws.
+      await thread.hover();
+      await page.mouse.wheel(0, 2000);
+      await page.waitForTimeout(4500);
+      const left = await thread.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+      assert.ok(left <= 1, `${name} ${width}: still at the end they scrolled to: ${left}`);
       await page.screenshot({ path: `${out}/${name}-${width}-filled.png` });
       await page.getByRole('button', { name: 'Hide these examples for good' }).focus();
       await page.keyboard.press('Enter');

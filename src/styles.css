@@ -1240,6 +1240,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .chat-start .actions { gap: 10px; margin-top: 6px; }
 .chat-guide { display: grid; gap: 10px; max-width: 560px; }
 .chat-guide-try { display: flex; align-items: center; gap: 8px; }
+.chat-guide p { text-wrap: pretty; }
 .chat-guide ul { display: grid; gap: 6px; justify-items: start; margin: 0 0 6px; padding: 0; list-style: none; }
 .chat-example { padding: 6px 10px; border-radius: var(--radius-control); background: var(--side); color: var(--ink); font: inherit; text-align: left; }
 .chat-example:hover { background: var(--side-sel); }

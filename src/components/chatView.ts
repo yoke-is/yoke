@@ -145,8 +145,9 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  (see `step`); `callOff` stops waiting for that. `pressed`: something in the thread is being
  *  pressed, whose redraw doesn't wait for a scroll to end. `filling` calls off the
  *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended.
- *  `places`: where the reader left each channel, by its id (see `changeChannel`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  `places`: where the reader left each channel, by its id (see `changeChannel`).
+ *  `guideAt`: the scrollTop that put the first-chat guide's heading at the top, while that is where `pinned` is. */
+interface Scroller { el: HTMLElement; rail: Rail; top: number; guideAt?: number; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -1606,14 +1607,29 @@ function scroller(id: string): Scroller {
   return s;
 }
 
-/** Go to the end, above any `room` made below it. By the distance left, and not at all when there:
- *  see `holdAnchor`. */
+/** Room left above the first-chat guide's heading when the view starts there. */
+const GUIDE_GAP_PX = 12;
+
+/** How far the first-chat guide's heading is from the top of the view, or null when the view belongs at
+ *  the end: no guide, something under it that waits on the person, or they scrolled past the heading. */
+function toGuide({ el, col, guideAt }: Scroller): number | null {
+  const start = col?.lastElementChild;
+  if (!start?.querySelector(".chat-guide")) return null;
+  const shift = start.getBoundingClientRect().top - el.getBoundingClientRect().top - GUIDE_GAP_PX;
+  return shift > -1 || el.scrollTop === guideAt ? shift : null;
+}
+
+/** Go to the end, above any `room` made below it, or to the first-chat guide's heading when the end
+ *  would hide it. By the distance left, and not at all when there: see `holdAnchor`. */
 function pin(s: Scroller, room = 0) {
   const { el } = s;
-  const short = el.scrollHeight - room - el.clientHeight - el.scrollTop;
+  const end = el.scrollHeight - room - el.clientHeight - el.scrollTop;
+  const guide = toGuide(s);
+  const short = guide === null ? end : Math.min(end, guide);
   if (Math.abs(short) >= 1) el.scrollBy({ top: short, behavior: "instant" });
   if (room) dropRoom(s);
   s.pinned = el.scrollTop;
+  s.guideAt = guide === null ? undefined : s.pinned;
 }
 
 /** Forget thread views of projects that are gone. */

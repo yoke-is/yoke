@@ -355,6 +355,44 @@ describe("following the end", () => {
   };
   afterEach(() => vi.unstubAllGlobals());
 
+  it("opens an empty chat at the first-chat guide's heading, and at the end once something waits below it", async () => {
+    const { chat } = await import("../chat");
+    const { box, redraw } = await setup();
+    // The heading sits 300 px down a thread that shows 100 of its 1000.
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, this.classList.contains("chat-start") ? 300 - box.scrollTop : 0, 100, 100);
+    });
+    try {
+      chat.threads.set("w", []);
+      box.scrollTop = 0;
+      box.dispatchEvent(new Event("scroll"));
+      box.scrollTop = 900;
+      box.dispatchEvent(new Event("scroll"));
+      await redraw();
+      expect(box.querySelector(".chat-guide")).not.toBeNull();
+      expect(box.scrollTop, "someone who scrolled past it stays at the end").toBe(900);
+      const { dropScrollers, chatView } = await import("./chatView");
+      dropScrollers(new Set());
+      document.body.replaceChildren(chatView(p as never));
+      const fresh = document.body.querySelector<HTMLElement>(".thread")!;
+      Object.defineProperty(fresh, "scrollHeight", { get: () => 1000 });
+      Object.defineProperty(fresh, "clientHeight", { get: () => 100 });
+      rects.mockImplementation(function (this: HTMLElement) {
+        return new DOMRect(0, this.classList.contains("chat-start") ? 300 - fresh.scrollTop : 0, 100, 100);
+      });
+      await redraw();
+      expect(fresh.scrollTop).toBe(288);
+      grow();
+      expect(fresh.scrollTop).toBe(288);
+      chat.sendError.set("w", "offline");
+      await redraw();
+      expect(fresh.scrollTop, "what waits under the guide is shown").toBe(900);
+    } finally {
+      chat.sendError.delete("w");
+      rects.mockRestore();
+    }
+  });
+
   it("restores the end or saved reading position when switching back triggers two renders", async () => {
     const { box } = await setup();
     const { chatView } = await import("./chatView");
