@@ -94,6 +94,7 @@ impl Log {
         if id.is_some() && at.is_none() {
             return no("no_channel");
         }
+        let was = at.map(|at| channels[at].clone());
         let kind = match (method, at) {
             ("DELETE", Some(at)) => {
                 let said = |e: &Value| e["kind"] == "message" || e["kind"] == "message_deleted";
@@ -127,7 +128,10 @@ impl Log {
         let id = id.map_or_else(|| channels.last().unwrap()["id"].clone(), |id| json!(id));
         drop(channels);
         self.raw(json!({"kind": kind, "ref": id, "by": "user_host", "data": {}}));
-        let answer = json!({ "id": id });
+        let mut answer = json!({ "id": id });
+        if let Some(was) = was {
+            answer["was"] = was;
+        }
         let key = request.unwrap_or_else(crate::store::new_id);
         self.added.borrow_mut().insert(key, answer.clone());
         if self.lose_answer.replace(false) {
@@ -770,7 +774,7 @@ impl crate::room::Sous for OneMessage {
         _: Option<&str>,
         _: &Author,
         _: Option<String>,
-    ) -> Result<Event, String> {
+    ) -> Result<Event, crate::room::Undelivered> {
         unreachable!()
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
