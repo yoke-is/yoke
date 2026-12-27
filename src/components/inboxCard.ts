@@ -28,6 +28,7 @@ import { readingMarker } from "../readingLogic";
 import { chatTurns, showInChat } from "./chatView";
 import { closeX } from "./closeX";
 import { markdown } from "./markdownView";
+import { closeThreadLeft } from "../threadOpen";
 import { leaveInboxFor } from "./inboxArrival";
 import { messageReferences } from "./messageReference";
 import { prPill, prText } from "./prPill";
@@ -367,6 +368,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   }
   closeInboxCard();
   leaveInboxFor(p.id);
+  closeThreadLeft();
   setMode({ kind: "view" });
   select(p.id);
   showChannel(p.id, channel || GENERAL);
@@ -455,6 +457,8 @@ const inThread = (projectId: string) => (id: string) => shownTurns(projectId).so
 function openChat(projectId: string, key?: string) {
   closeInboxCard();
   leaveInboxFor(projectId);
+  // Before the first draw, which can be of the chat with the thread back in it.
+  closeThreadLeft();
   setMode({ kind: "view" });
   select(projectId);
   if (key) showInChat(projectId, key);

@@ -400,6 +400,19 @@ describe("following the end", () => {
     expect(box.scrollTop).toBe(400);
   });
 
+  it("keeps a reader at the end through a change of layout that moves the view up, and changes nothing off the page", async () => {
+    const { box } = await setup();
+    const { keepingPlace } = await import("./chatView");
+    expect(box.scrollTop).toBe(900);
+    // WebKit moves the view up as the layout changes.
+    keepingPlace("w", () => { box.scrollTop = 866; });
+    expect(box.scrollTop).toBe(900);
+    document.body.replaceChildren();
+    const change = vi.fn();
+    keepingPlace("w", change);
+    expect(change).not.toHaveBeenCalled();
+  });
+
   it("stops following once the reader scrolls up, even a little", async () => {
     const { box, size } = await setup();
     expect(box.scrollTop).toBe(900);
@@ -1469,4 +1482,16 @@ describe("unopened messages that @-mention the viewer, far from what's drawn", (
     expect(view.querySelector('[data-msg="t10"].shown')).not.toBeNull();
     expect(blue(view)).toEqual([]);
   });
+});
+
+it("closes a thread left open behind another view when a message is shown in the chat", async () => {
+  const { showInChat } = await import("./chatView");
+  const { resetThreads, setThread, setThreadLeft } = await import("../threadOpen");
+  setThread("w", "t1");
+  showInChat("w", "t2");
+  expect(openThread("w")?.root).toBe("t1");
+  setThreadLeft(true);
+  showInChat("w", "t2");
+  expect(openThread("w")).toBeFalsy();
+  resetThreads();
 });

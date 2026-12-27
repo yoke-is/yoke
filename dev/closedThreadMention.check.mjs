@@ -1,6 +1,7 @@
 // Headless check: an @-mention in a closed thread of the open channel is a notice in the window, and
 // stays on the badge until its thread is opened; one in the open thread, or in a message of the
-// channel itself, is neither. For the host and an invited person.
+// channel itself, is neither. One in a thread left open for another view is unread until the thread
+// is back. For the host and an invited person.
 //   python3 scripts/check-ui.py -- node dev/closedThreadMention.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -44,6 +45,16 @@ try {
     await page.waitForTimeout(1000);
     assert.equal(await toasts.count(), 0, `${who}: a mention on screen has no notice`);
     assert.equal(await badge(), before, `${who}: a mention on screen is read`);
+
+    // The thread stays open behind another view, where its words aren't on screen.
+    await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+    await record(page, { type: 'reply', id, at: Date.now(), file: `${id}-3.md`, seq: null, is_final: true, from: 'Dragon', text: `@${me} while on the Board` });
+    await toasts.waitFor({ timeout: 15000 });
+    assert.equal(await badge(), before + 1, `${who}: unread in a thread left open for the Board`);
+    await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
+    await page.locator('.thread-panel .msg', { hasText: 'while on the Board' }).waitFor();
+    await page.waitForTimeout(500);
+    assert.equal(await badge(), before, `${who}: read once the thread is back`);
     assert.deepEqual(errors, []);
     console.log('ok', who);
     await page.close();

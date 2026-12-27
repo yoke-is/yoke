@@ -42,6 +42,7 @@ vi.mock("./profile", () => ({ escapeProfile: () => shut("profile") }));
 const settingsMod = vi.hoisted(() => ({ focusSettingsSearch: vi.fn(() => true) }));
 vi.mock("./settings", () => settingsMod);
 import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
+import { openThread, setThread, setThreadLeft } from "./threadOpen";
 
 let dispose = () => {};
 let now = 0;
@@ -437,12 +438,26 @@ it("shows the chat on ⌘⇧C with an open sketch closed and its drawing kept, a
   expect(sketches.keep).toHaveBeenCalledWith("a");
 });
 
+it("goes back to the message box on ⌘L from another view, with the thread it is in still open", () => {
+  dispose = installShortcuts();
+  Object.assign(app.state, { view: "board" });
+  setThread("a", "m1");
+  setThreadLeft(true);
+  press("KeyL", { metaKey: true });
+  expect(app.setView).toHaveBeenCalledWith("chat");
+  expect(openThread("a")?.root).toBe("m1");
+});
+
 const pressedAnywhere = () => (events.listen.mock.calls.find(([n]) => n === "capture-anywhere")![1] as () => void)();
 
 it("takes a screenshot into the message box on screen when ⌘⇧2 is pressed in any app", () => {
   dispose = installShortcuts();
   Object.assign(app.state, { view: "board" });
+  setThread("a", "m1");
+  setThreadLeft(true);
   pressedAnywhere();
+  // The box is in the thread left open, so the picture goes there too.
+  expect(openThread("a")?.root).toBe("m1");
   expect(app.setView).toHaveBeenCalledWith("chat");
   expect(attachments.screenshot).toHaveBeenCalledWith({ id: "a" });
 });

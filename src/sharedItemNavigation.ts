@@ -4,6 +4,7 @@ import { openSharedBead } from "./board";
 import { isGuestIn, joinedIn } from "./role";
 import { showInChat } from "./components/chatView";
 import { threadLinked } from "./threadLogic";
+import { closeThreadLeft } from "./threadOpen";
 import { toast } from "./components/toast";
 
 export type SharedItemDestination = { project: string; kind: "message" | "task" | "epic"; id: string };
@@ -13,6 +14,7 @@ export function openSharedItem({ project, kind, id }: SharedItemDestination): bo
   if (state.role === "fresh" || state.setup || !state.projects.some((p) => p.id === project)) return false;
   const room = joinedIn(project);
   if (isGuestIn(project) && (!room?.admitted || room.removed || room.deleted || room.left_org)) return false;
+  if (kind === "message") closeThreadLeft();
   select(project);
   const missing = () => toast("This item isn't available in the project.");
   if (kind === "message") {

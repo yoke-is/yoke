@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
 import type { BeadDetail } from "../boardLogic";
+import { openThread, setThread, setThreadLeft } from "../threadOpen";
 import { decodeReply } from "../replyLogic";
 
 const app = vi.hoisted(() => ({
@@ -388,12 +389,16 @@ it("Discuss on a question goes in the channel for chosen people it was asked in,
   await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(1));
   expect(channels.channelOfMessage).toHaveBeenCalledWith("p", "q5#1");
   expect(chat.sendToLead.mock.calls[0][3]).toBe("c1");
+  setThread("p", "m1");
+  setThreadLeft(true);
   buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!.click();
   await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(2));
   expect(chat.sendToLead.mock.calls[1][3]).toBe("c1");
   // The chat opens on the channel it was posted in.
   await vi.waitFor(() => expect(app.setView).toHaveBeenCalledWith("chat"));
   expect(channels.showChannel).toHaveBeenCalledWith("p", "c1");
+  // What was taken there isn't covered by a thread left open.
+  expect(openThread("p")).toBeFalsy();
 
   // A channel of chosen agents doesn't hold the lead, and is open to everyone: General.
   chat.sendToLead.mockClear();
@@ -702,9 +707,14 @@ it("a blocked task whose step is in a chat message leads there, only while this 
   let el = await shown();
   expect(actions(el)[0]).toEqual(["Show in the chat", ""]);
   expect(el.querySelector(".inbox-card-part .msg-pill")!.textContent).toBe("msg-0TJJ6WP");
+  setThread("p", "m1");
+  setThreadLeft(true);
+  // Going there draws the chat, and a thread left open with it.
+  app.setMode.mockImplementationOnce(() => setThreadLeft(false));
   buttonNamed(el, "Show in the chat")!.click();
   expect(chatView.showInChat).toHaveBeenCalledWith("p", MSG);
   expect(app.select).toHaveBeenCalledWith("p");
+  expect(openThread("p")).toBeFalsy();
   // The chat it opens names its project, noted while the Inbox was still the page.
   expect(arrival.leaveInboxFor.mock.invocationCallOrder[0]).toBeLessThan(app.setMode.mock.invocationCallOrder[0]);
   expect((await import("./inboxCard")).inboxCardOverlay()).toBeNull();
