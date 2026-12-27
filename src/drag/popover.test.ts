@@ -54,6 +54,38 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("says as a detail of its wait that a question may not have arrived, also once the note comes later", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const asked = { type: "sent", id: "u1", at: Date.now() + 1000, text: "What is this?", to: "p", label: "Concierge", context: "[Selected] u" } as const;
+    chat.threads.set("p", [asked]);
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] u", () => {});
+    const wait = () => pop.el.querySelector<HTMLElement>(".working")!.title;
+    expect(wait()).toBe("");
+    chat.threads.set("p", [asked, { type: "posted", id: "un", at: asked.at, file: "send-unconfirmed-u1.md", text: "x" }]);
+    await vi.waitFor(() => expect(wait()).toMatch(/^Yoke couldn't confirm that Concierge got this message\./), { timeout: 2000 });
+    await pop.close();
+  });
+
+  it("says when a question is still being sent, and when it couldn't be", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const at = Date.now() + 1000;
+    const step = (state: string) => ({ type: "delivery", id: "s1", at, attempt: 1, state });
+    const says = async (...steps: object[]) => {
+      chat.threads.set("p", [{ type: "sent", id: "s1", at, text: "What is this?", to: "p", label: "Concierge", context: "[Selected] s" }, ...steps] as never);
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] s", () => {});
+      const words = pop.el.querySelector(".working")!.textContent!.replace(/, .*$/, "");
+      await pop.close();
+      return words;
+    };
+    expect(await says(step("saved"))).toBe("Sending to Concierge");
+    expect(await says(step("saved"), step("refused"))).toBe("Not sent to Concierge. Ask again in the chat.");
+    expect(await says(step("saved"), step("queued"))).toBe("Waiting for Concierge");
+  });
+
   it("counts its project's room-conversation answers while open, and hides the marker", async () => {
     const { chat } = await import("../chat");
     const { ROOM_MARKER } = await import("../thread");

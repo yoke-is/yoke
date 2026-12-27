@@ -1,5 +1,6 @@
 import { conciergeName } from "./agentLogic";
 import type { Project } from "./logic";
+import { previewWords } from "./markdown";
 import { authorName, turns, type ChatEvent } from "./thread";
 
 // Searchable destinations; selecting one navigates through the existing UI.
@@ -58,7 +59,7 @@ interface Indexed extends MessageHit { norm: string }
 // Built once per thread array, and again if it grew in place. Threads are append-only: an event
 // is never edited or replaced where it stands.
 const indexes = new WeakMap<ChatEvent[], { length: number; messages: Indexed[] }>();
-const plain = (s: string) => s.replace(/<!--[\s\S]*?-->/g, " ").replace(/\s+/g, " ").trim();
+const plain = (s: string) => previewWords(s.replace(/<!--[\s\S]*?-->/g, " ")).replace(/\s+/g, " ").trim();
 
 function messagesOf(p: Pick<Project, "id" | "chief">, events: ChatEvent[]): Indexed[] {
   const had = indexes.get(events);
