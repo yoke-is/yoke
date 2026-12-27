@@ -13,6 +13,7 @@ const call = vi.fn(async (cmd: string): Promise<unknown> => {
   if (cmd === "room_view") return { online: true, members, held: [] };
   if (cmd === "auth_person") return { user_id: "user_1", name: "Ana Lee", email: "ana@example.com", org: null, org_name: null };
   if (cmd === "auth_photo") return photo;
+  if (cmd === "host_name") return "Ana at the Mac";
   return null;
 });
 const app = {
@@ -59,6 +60,8 @@ async function open() {
   }
   const on = (id: string, part: "face" | "pill") => document.querySelector<HTMLElement>(`[data-msg="${id}"] > .who > .person-${part}`)!;
   return {
+    on,
+    draw,
     press(id: string, part: "face" | "pill") { on(id, part).click(); draw(); },
     title: () => document.querySelector(".person-panel .side-panel-head h3")?.textContent ?? null,
     pressed: (id: string) => on(id, "pill").getAttribute("aria-pressed"),
@@ -94,6 +97,29 @@ it("your own picture and name open your panel, under the name and photo you sign
     }
   } finally {
     signin.resetSignIn();
+  }
+}, 20_000);
+
+it("signed out, your messages say You and your panel has this Mac's name for you", async () => {
+  const { on, press, draw, title } = await open();
+  expect(on("own", "pill").textContent).toBe("You");
+  press("own", "face");
+  // The Mac's name is read once the panel asks for it.
+  await new Promise((r) => setTimeout(r, 0));
+  draw();
+  expect(title()).toBe("Ana at the Mac");
+}, 20_000);
+
+it("a message still on its way opens your panel too", async () => {
+  const { chat } = await import("../chat");
+  const { sendingTurns } = await import("./sendingTurns");
+  const { personPanelOpen } = await import("./personPanel");
+  chat.sending.set("p", [{ id: "s", at: 1, text: "Ship it", channel: "general" }] as never);
+  for (const part of ["face", "pill"]) {
+    const [row] = sendingTurns(p as never);
+    const before = personPanelOpen("p", { name: "", role: "host" });
+    row.querySelector<HTMLElement>(`.who > .person-${part}`)!.click();
+    expect(personPanelOpen("p", { name: "", role: "host" })).toBe(!before);
   }
 }, 20_000);
 

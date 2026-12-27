@@ -21,14 +21,16 @@ export function asFace(el: HTMLElement): HTMLElement {
 const ownName = (author: Author): string => signedInPerson()?.name.trim() || author.name.trim();
 
 /** The viewer's own picture and name, with "you" beside it so their messages can be told apart in words.
- *  With `p`, the message's project, both open the viewer's side panel there, as anyone else's do. */
-export function ownSpeaker(author: Author, p?: Project): Child[] {
+ *  Both open the viewer's side panel in `p`, as anyone else's do. */
+export function ownSpeaker(p: Project, author: Author): Child[] {
   const name = ownName(author);
-  const who = { ...author, name: name || "You" };
-  const face = asFace(memberAvatar(initials(who.name), who.name, ownPhoto(), null));
+  const who = { ...author, name };
+  const pill = personPill(p, who);
+  // Without a name the project would call them by their role.
+  if (!name) pill.querySelector("b")!.textContent = "You";
   return [
-    p ? personFace(p, who, face) : face,
-    p ? personPill(p, who) : h("b", {}, who.name),
+    personFace(p, who, asFace(memberAvatar(initials(name || "You"), name || "You", ownPhoto(), null))),
+    pill,
     name ? h("span", { class: "who-you" }, "you") : null,
   ];
 }
