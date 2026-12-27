@@ -1658,15 +1658,16 @@ pub fn act(
                 let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
                 let previous = load(&b)?;
                 let engines_owned = owned_engines(&b)?;
+                let made_here = |id: &str| {
+                    (engines_owned.iter()).any(|e| e.host == target.host && e.kitchen == id)
+                };
                 let owned = matching.is_some_and(|k| {
                     previous.iter().any(|c| {
                         c.host == target.host
                             && c.folder == target.folder
                             && c.kitchen == k.id
                             && c.created_engine
-                    }) || engines_owned
-                        .iter()
-                        .any(|e| e.host == target.host && e.kitchen == k.id)
+                    }) || made_here(&k.id)
                 });
                 if matching.is_some_and(|k| !k.running) && !owned {
                     return Err(failed(
@@ -1733,7 +1734,9 @@ pub fn act(
                     )?;
                     // From here a failed Start suspends this engine by its id: with --no-wait, the
                     // receipt's status was read before the supervisor settled and may not name it.
-                    if new_engine.armed && !new_engine.before.contains(&engine.id) {
+                    if new_engine.armed
+                        && (!new_engine.before.contains(&engine.id) || made_here(&engine.id))
+                    {
                         new_engine.id = Some(engine.id.clone());
                     }
                     let cancelled = || stop.is_stopped() || cancel.load(Ordering::SeqCst);
@@ -1748,6 +1751,8 @@ pub fn act(
                 } else {
                     matching.unwrap().clone()
                 };
+                // A saved swarm the open went on with: Yoke's only if Yoke made it.
+                let owned = owned || made_here(&engine.id);
                 if created_engine && !owned && new_engine.before.contains(&engine.id) {
                     created_engine = false;
                     new_engine.armed = false;
@@ -4429,6 +4434,29 @@ esac
         assert!(
             dir.path().join("engine.started").exists(),
             "Disconnect suspended a swarm Yoke didn't make"
+        );
+
+        // One Yoke did make, for an earlier worker here, is still Yoke's when it goes on.
+        std::fs::remove_file(dir.path().join("engine.started")).unwrap();
+        remember_engine(&b, &target, "mine").unwrap();
+        assert_eq!(run(Action::Start).unwrap().phase, "running");
+        assert!(load(&b).unwrap()[0].created_engine);
+        run(Action::Disconnect).unwrap();
+        assert!(
+            !dir.path().join("engine.started").exists(),
+            "Disconnect left Yoke's own swarm running"
+        );
+        // So is one whose supervisor then gets stuck.
+        let kitchen = dir.path().join("kitchen");
+        let stuck = std::fs::read_to_string(&kitchen).unwrap().replace(
+            r#""role":"sous""#,
+            r#""role":"sous","ready":false,"blocked":{"since":9999999999,"reason":"Sign in"}"#,
+        );
+        std::fs::write(&kitchen, stuck).unwrap();
+        assert!(run(Action::Start).is_err());
+        assert!(
+            !dir.path().join("engine.started").exists(),
+            "a failed Start left Yoke's own swarm running"
         );
     }
     /// SSH drops right after `kitchen open` runs, before Yoke learns the new engine's id. After
