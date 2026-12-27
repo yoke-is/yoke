@@ -12291,22 +12291,26 @@ mod tests {
             ["(terminal session)\ntwo"]
         );
         assert_eq!(
-            look("i1", Some(&["three"]), 121_000),
+            look("i1", Some(&["one", "three"]), 121_000),
             ["(terminal session)\nthree"]
+        );
+        assert_eq!(
+            look("i2", Some(&["two", "four"]), 181_000),
+            ["(terminal session)\nfour"]
         );
         // A read while the log can't be read forgets nothing either.
         let log = d.path().join("memory/transcripts-p1.json");
         let aside = d.path().join("aside.json");
         std::fs::rename(&log, &aside).unwrap();
         std::fs::create_dir(&log).unwrap();
-        assert_eq!(look("i1", None, 122_000), [] as [&str; 0]);
+        assert_eq!(look("i1", None, 182_000), [] as [&str; 0]);
         std::fs::remove_dir(&log).unwrap();
         std::fs::rename(&aside, &log).unwrap();
-        assert_eq!(look("i1", None, 123_000), [] as [&str; 0]);
-        assert_eq!(look("i2", None, 124_000), [] as [&str; 0]);
+        assert_eq!(look("i1", None, 183_000), [] as [&str; 0]);
+        assert_eq!(look("i2", None, 184_000), [] as [&str; 0]);
         // A piece the log no longer holds is forgotten here too.
         std::fs::write(&log, "{}").unwrap();
-        look("i1", None, 200_000);
+        look("i1", None, 300_000);
         let kept = std::fs::read_to_string(d.path().join("memory/p1.json")).unwrap();
         assert!(
             kept.contains(r#""turn_ids":[]"#) || kept.contains(r#""turn_ids": []"#),

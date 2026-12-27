@@ -55,6 +55,28 @@ struct Log {
     read_at: u64,
     #[serde(default)]
     chunks: Vec<Chunk>,
+    /// The swarm runtime's id for the swarm `seen` is from. None in a log from before it was
+    /// kept, whose `seen` is taken to be of the swarm read next.
+    #[serde(default)]
+    seen_of: Option<String>,
+    /// `seen` of each swarm the project left, by its runtime id, while the log has chunks of it.
+    #[serde(default)]
+    left: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+impl Log {
+    /// Make `seen` that of `swarm`: an agent there can share its name with one in another swarm,
+    /// and its screen can still show what was taken from it before the project left.
+    fn look_at(&mut self, swarm: &str) {
+        let before = self.seen_of.replace(swarm.to_string());
+        if let Some(before) = before.filter(|b| b != swarm) {
+            let back = self.left.remove(swarm).unwrap_or_default();
+            let seen = std::mem::replace(&mut self.seen, back);
+            self.left.insert(before, seen);
+        }
+        let chunks = &self.chunks;
+        (self.left).retain(|s, _| chunks.iter().any(|c| c.swarm.as_ref() == Some(s)));
+    }
 }
 
 fn path(dir: &Path, project: &str) -> PathBuf {
@@ -322,6 +344,7 @@ fn add(
         }
         Err(e) => return Err(e),
     };
+    log.look_at(swarm);
     log.read_at = now;
     for (cook, raw) in screens {
         // Redacted first, so neither what is kept to compare with nor a chunk holds a secret.
