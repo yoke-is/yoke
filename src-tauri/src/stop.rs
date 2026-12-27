@@ -1504,6 +1504,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "knightwatch_settings",
     "list_plow_chats",
     "log_copy_text",
+    "progress_pictures",
     // Deleting a link only takes back what was sent; listing reads this Mac's own file.
     "log_link_delete",
     "log_links",

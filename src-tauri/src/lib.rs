@@ -112,6 +112,7 @@ mod preview_cleanup;
 pub mod private_image;
 pub mod product_links;
 pub mod products;
+pub mod progress_pictures;
 pub mod project_channels;
 pub mod project_chat;
 mod project_forget;
@@ -412,6 +413,7 @@ const HOST_ONLY: &[&str] = &[
     "phone_pair",
     "phone_unpair",
     "point_claude_md",
+    "progress_pictures",
     "project_registry",
     "reading_answer",
     "reading_retry",
@@ -7166,6 +7168,23 @@ async fn agent_peek(
     .await
 }
 
+/// Each agent's newest progress picture; `have` is the stamps the window already holds.
+#[tauri::command]
+async fn progress_pictures(
+    b: State<'_, Bridge>,
+    id: String,
+    have: std::collections::BTreeMap<String, String>,
+) -> R<Vec<progress_pictures::Picture>> {
+    blocking(&b, move |b| {
+        Ok(progress_pictures::latest(
+            b,
+            &b.store().get_project(&id)?,
+            &have,
+        )?)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn agent_brief(b: State<'_, Bridge>, id: String) -> R<agents::Brief> {
     blocking(&b, move |b| {
@@ -11065,6 +11084,7 @@ pub fn run() {
             session_connect,
             session_disconnect,
             agent_peek,
+            progress_pictures,
             agent_brief,
             agent_type,
             agent_press,
