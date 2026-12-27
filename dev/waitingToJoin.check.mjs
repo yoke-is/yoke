@@ -91,6 +91,14 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
     assert.ok(seen.tops.at(-1) >= seen.full - 1, `the scroll runs its length: ${seen.tops.at(-1)} of ${seen.full}`);
     assert.ok(seen.tops.every((t, n) => n === 0 || t >= seen.tops[n - 1] - 1), 'and never jumps back');
     await fits(small); await shot(small, 'owner-narrow');
+    const beside = await list.evaluate((el) => {
+      const other = Object.assign(document.createElement('div'), { style: 'flex: none; height: 600px' }), was = el.offsetHeight;
+      el.before(other);
+      const now = el.offsetHeight;
+      other.remove();
+      return [was, now];
+    });
+    assert.equal(beside[1], beside[0], 'another tall bar above it leaves its height alone');
     await list.getByRole('button', { name: 'Not now: Zed' }).click();
     await list.getByText('Zed is waiting').waitFor({ state: 'detached', timeout: SOON });
     // One fewer at the end leaves it as far down as it still goes, not back at the top.
