@@ -228,7 +228,7 @@ export function installDragToChat(): void {
 
   function endDrag() {
     start = null;
-    document.documentElement.classList.remove("yk-dragging");
+    document.documentElement.classList.remove("yk-dragging", "yk-still");
     box?.remove();
     box = null;
   }
@@ -320,7 +320,11 @@ export function installDragToChat(): void {
       const at = { x: e.clientX, y: e.clientY };
       if (start.still) {
         start.still.moved ||= isDrag(start, at);
-        if (start.still.moved) window.getSelection()?.removeAllRanges();
+        if (start.still.moved) {
+          // WebKit selects after this event, so clearing alone would leave what the last move passed.
+          document.documentElement.classList.add("yk-still");
+          window.getSelection()?.removeAllRanges();
+        }
         return;
       }
       if (!box) {
