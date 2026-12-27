@@ -2864,7 +2864,12 @@ mod tests {
                 asked
             });
             let token: Token = std::sync::Arc::new(|_| Ok("t".into()));
-            let said = call(&base, &token, "r1", &Ask::Join { id: "c_1".into() });
+            let join = Ask::Join {
+                id: "c_1".into(),
+                seat: "s_1".into(),
+                again: false,
+            };
+            let said = call(&base, &token, "r1", &join);
             (said, asked.join().unwrap())
         };
         let fixtures: serde_json::Value =
@@ -2872,10 +2877,10 @@ mod tests {
         let (said, asked) = ask("200 OK", &fixtures["pass"].to_string());
         assert!(matches!(said, Ok(Some(Answer::Pass(_)))), "{said:?}");
         assert!(asked.starts_with("POST /api/rooms/r1/call "), "{asked}");
-        assert!(
-            asked.ends_with(r#"{"id":"c_1","op":"join"}"#)
-                || asked.ends_with(r#"{"op":"join","id":"c_1"}"#),
-            "{asked}"
+        let body = asked.split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({"op": "join", "id": "c_1", "seat": "s_1"})
         );
         assert_eq!(ask("204 No Content", "").0, Ok(None));
         let changing = r#"{"error":"changing","retry_ms":1000}"#;

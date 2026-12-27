@@ -5589,7 +5589,7 @@ pub(crate) mod tests {
     /// The relay's word that a call is on in generation `gen`, with `keeper` to hand out its key.
     fn calling(gen: u64, keeper: &str) -> Option<crate::calls::News> {
         let people: Vec<_> = (["host-1", "m1", "m2"].iter())
-            .map(|m| serde_json::json!({"member": m, "p": "p", "can": "speak", "joined": 1, "key": false}))
+            .map(|m| serde_json::json!({"member": m, "p": "p", "can": "speak", "seat": "s", "key": false}))
             .collect();
         let frame = serde_json::json!({"type": "call", "v": 1, "call": {
             "id": "c_1", "gen": gen, "state": "live", "started_by": keeper, "started_at": 1,

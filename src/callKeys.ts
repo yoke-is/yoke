@@ -42,10 +42,12 @@ export type CallLink = {
  *  `joining`: on the way in, or back in after the call was replaced: nothing is sent. `on`: in it. */
 export type Stage = "off" | "none" | "join" | "joining" | "on";
 
-const freshKey = () =>
-  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const random = (bytes: number) =>
+  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(bytes)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 export class CallSeat {
+  /** Tells this app from the person's others: the relay keeps which one they joined from last. */
+  readonly seat = `s_${random(16)}`;
   private heard: Heard | null = null;
   /** The call this person is in or on the way into, and nothing once they left. */
   private id: string | null = null;
@@ -58,13 +60,8 @@ export class CallSeat {
   /** When each thing was last tried: by person for a key handed out. */
   private tried = { join: -Infinity, held: -Infinity, missing: -Infinity, given: new Map<string, number>() };
   private joining = false;
-  /** The call was replaced, and this app hasn't yet asked to join the new generation: whether that
-   *  has been seen live. */
-  private replaced: "changing" | "live" | null = null;
-  /** The generation there was at the last ask to join, and the same if that was refused because the
-   *  call was changing. */
-  private askedAt = 0;
-  private refusedAt: number | null = null;
+  /** It has been in this call, so from now on it comes back in by itself. */
+  private been = false;
   /** Goes up each time this person leaves, so an answer to an earlier ask isn't taken for this one's. */
   private turn = 0;
 
@@ -81,8 +78,7 @@ export class CallSeat {
   private get here(): CallPerson | null {
     const { call, pass } = this;
     if (!pass || !call || call.id !== pass.id || call.gen !== pass.gen || call.state !== "live") return null;
-    // A frame from before this pass, or after another of their Macs got one, isn't about this one.
-    return call.people.find((x) => x.member === this.heard!.me && x.joined === pass.joined) ?? null;
+    return call.people.find((x) => x.member === this.heard!.me && x.seat === this.seat) ?? null;
   }
 
   private get lost() { return !this.heard || this.now() - this.heard.at >= LOST_MS; }
@@ -115,7 +111,7 @@ export class CallSeat {
   async start(): Promise<CallRefusal | null> {
     if (this.id || this.joining) return null;
     this.over = null;
-    const answer = await this.enter({ op: "start" });
+    const answer = await this.enter({ op: "start", seat: this.seat });
     return answer && "error" in answer ? answer : null;
   }
 
@@ -132,7 +128,7 @@ export class CallSeat {
   leave() {
     const { id } = this;
     this.drop();
-    if (id) this.say({ op: "leave", id });
+    if (id) this.say({ op: "leave", id, seat: this.seat });
   }
 
   /** Forgets the pass and the key at once without telling the relay, which notices within a minute:
@@ -142,9 +138,7 @@ export class CallSeat {
     this.id = this.pass = this.key = null;
     this.waiting = { keeper: null, since: 0 };
     this.tried = { join: -Infinity, held: -Infinity, missing: -Infinity, given: new Map() };
-    this.joining = false;
-    this.replaced = null;
-    this.refusedAt = null;
+    this.joining = this.been = false;
     this.changed();
   }
 
@@ -161,12 +155,10 @@ export class CallSeat {
   private async enter(ask: CallAsk & { op: "start" | "join" }): Promise<CallPass | CallRefusal | null> {
     const { turn } = this;
     this.joining = true;
-    this.replaced = null;
-    this.refusedAt = null;
     const answer = await this.link.ask(ask).catch(() => null);
     if (turn !== this.turn) {
       // They left meanwhile, and the relay may have let them in after that.
-      if (answer && !("error" in answer) && this.id !== answer.id) this.say({ op: "leave", id: answer.id });
+      if (answer && !("error" in answer) && this.id !== answer.id) this.say({ op: "leave", id: answer.id, seat: this.seat });
       return null;
     }
     this.joining = false;
@@ -174,6 +166,7 @@ export class CallSeat {
       this.id = answer.id;
       this.pass = answer;
       this.passAt = this.now();
+      this.been = true;
       if (this.key?.gen !== answer.gen) this.key = null;
       if (answer.key.from === "relay") this.key = { gen: answer.gen, bytes: answer.key.bytes };
       this.waiting = { keeper: null, since: this.passAt };
@@ -183,8 +176,6 @@ export class CallSeat {
       this.end(answer.error);
     } else if (answer?.error === "changing") {
       this.tried.join = this.now() - AGAIN_MS + answer.retry_ms;
-      this.refusedAt = this.askedAt;
-      this.tick();
     }
     return answer;
   }
@@ -200,39 +191,28 @@ export class CallSeat {
     const at = this.now();
     if (!frame || !me) return;
     if (frame.ended?.id === id) return this.end(frame.ended.why);
-    const { call } = frame;
-    if (call?.id === id && this.pass && call.gen > this.pass.gen) {
+    const call = frame.call?.id === id ? frame.call : null;
+    if (call && this.pass && call.gen > this.pass.gen) {
       // Replaced: what this person holds is for a call that is gone.
       this.pass = null;
-      this.replaced = "changing";
+      this.tried.join = -Infinity;
     }
-    if (this.replaced === "changing" && call?.id === id && call.state === "live") {
-      // Joining from a second Mac replaces the call too. That Mac asks the moment it is live, so this
-      // one waits to see it there: if both asked, each would replace the call under the other.
-      this.replaced = "live";
-      this.tried.join = at - AGAIN_MS + 200 + Math.random() * 300;
-    }
-    if (this.replaced && call?.id === id && call.people.some((x) => x.member === me)) return this.end("elsewhere");
-    if (call?.id === id && this.key && call.gen > this.key.gen) this.key = null;
-    if (!this.pass) {
-      if (this.joining || (call?.id === id && call.state === "changing")) return;
-      // Refused as the call was changing, and it has: no need to wait out the rest.
-      if (this.refusedAt !== null && call?.id === id && call.gen > this.refusedAt) this.tried.join = -Infinity;
-      if (at - this.tried.join < AGAIN_MS) return;
-      this.tried.join = at;
-      this.askedAt = call?.id === id ? call.gen : 0;
-      void this.enter({ op: "join", id });
-      return;
-    }
-    if (call?.id === id && call.gen === this.pass.gen && call.people.some((x) => x.member === me && x.joined > this.pass!.joined)) {
+    if (call && this.key && call.gen > this.key.gen) this.key = null;
+    // The last word heard can be from before this app joined, and name the one they moved from.
+    if (this.been && this.heard!.at - this.passAt >= AGAIN_MS && call?.people.some((x) => x.member === me && x.seat !== this.seat)) {
       return this.end("elsewhere");
+    }
+    if (!this.pass) {
+      if (this.joining || call?.state === "changing" || at - this.tried.join < AGAIN_MS) return;
+      this.tried.join = at;
+      void this.enter({ op: "join", id, seat: this.seat, ...(this.been && { again: true }) });
+      return;
     }
     const mine = this.here;
     if (!mine) {
       // The pass can be ahead of the frame that says so. Longer than that, and the relay has let this
       // person go, or the call has ended: joining again says which. Counted to when the relay was last
-      // heard: while it can't be, this person may have joined from another Mac, and this one would
-      // take the call back from it.
+      // heard: while it can't be, what it last said is no reason.
       if (this.heard!.at - this.passAt >= AGAIN_MS) this.pass = null;
       return;
     }
@@ -253,16 +233,15 @@ export class CallSeat {
           this.pass = null;
           return;
         }
-        this.key = { gen, bytes: freshKey() };
+        this.key = { gen, bytes: random(32) };
       } else if (got && got.id === id && got.gen === gen && got.from === keeper && got.to === mine.member) {
         this.key = { gen, bytes: got.bytes };
       } else {
         if (this.heard!.at - this.waiting.since >= KEY_MISSING_MS && at - this.tried.missing >= AGAIN_MS) {
           this.tried.missing = at;
-          // The relay thinks this app has it, as when another of their Macs said so just as this one
-          // joined, so nobody would send it.
+          // The relay thinks this app has it, so nobody would send it.
           if (mine.key) this.pass = null;
-          else this.say({ op: "key_missing", id, gen });
+          else this.say({ op: "key_missing", id, gen, seat: this.seat });
         }
         return;
       }
@@ -270,7 +249,7 @@ export class CallSeat {
     }
     if (!mine.key && at - this.tried.held >= AGAIN_MS) {
       this.tried.held = at;
-      this.say({ op: "key_held", id, gen });
+      this.say({ op: "key_held", id, gen, seat: this.seat });
     }
     const { given } = this.tried;
     for (const { member, key } of people) {

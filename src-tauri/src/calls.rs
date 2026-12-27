@@ -32,10 +32,9 @@ pub struct Person {
     /// Names them to the call server, which never sees a member id. Each generation has its own.
     pub p: String,
     pub can: Can,
-    /// How many times they have joined this generation. Their pass has the same number, so a higher
-    /// one here means another of their apps has joined since.
-    pub joined: u64,
-    /// Their app has said it holds this generation's key.
+    /// The app they joined from last, by the name it gave itself (`Ask`).
+    pub seat: String,
+    /// That app has said it holds this generation's key.
     pub key: bool,
 }
 
@@ -80,15 +79,37 @@ pub struct News {
 }
 
 /// The body of `POST /api/rooms/<room>/call`. It never says who asks or as what.
+/// `seat` is a random name the asking window gave itself when it opened, so one person's apps can be
+/// told apart, and `again` is one coming back in by itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Ask {
-    Start,
-    Join { id: String },
-    KeyHeld { id: String, gen: u64 },
-    KeyMissing { id: String, gen: u64 },
-    Leave { id: String },
-    End { id: String },
+    Start {
+        seat: String,
+    },
+    Join {
+        id: String,
+        seat: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
+    },
+    KeyHeld {
+        id: String,
+        gen: u64,
+        seat: String,
+    },
+    KeyMissing {
+        id: String,
+        gen: u64,
+        seat: String,
+    },
+    Leave {
+        id: String,
+        seat: String,
+    },
+    End {
+        id: String,
+    },
 }
 
 /// Where a pass's holder gets the key: in the pass, or from the keeper's app in a `dm` frame.
@@ -120,7 +141,6 @@ pub struct Pass {
     pub expires_at: u64,
     pub p: String,
     pub can: Can,
-    pub joined: u64,
     pub key: KeyFrom,
 }
 
@@ -149,6 +169,8 @@ pub enum Refusal {
     Changing {
         retry_ms: u64,
     },
+    /// They have joined from another of their apps since.
+    Elsewhere,
     ServerUnreachable,
 }
 
@@ -352,11 +374,11 @@ mod tests {
         for why in each("ended_why") {
             whole::<Why>(&why);
         }
-        assert_eq!(each("asks").len(), 6);
+        assert_eq!(each("asks").len(), 7);
         for ask in each("asks") {
             whole::<Ask>(&ask);
         }
-        assert_eq!(each("refusals").len(), 7);
+        assert_eq!(each("refusals").len(), 8);
         for refusal in each("refusals") {
             whole::<Refusal>(&refusal["body"]);
         }

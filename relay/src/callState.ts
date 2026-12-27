@@ -49,7 +49,10 @@ export type Call = {
   /** Who is in the call, longest first. */
   people: Person[];
   /** Everyone given a pass to this generation. It outlives their hanging up, as the pass does. */
-  passes: Record<string, { p: string; can: Can; joined: number }>;
+  passes: Record<string, { p: string; can: Can }>;
+  /** The app each person joined this call from last, kept when they leave and when it is replaced: an
+   *  app of theirs that was away doesn't know they have joined from another since. */
+  seats: Record<string, string>;
   changing_since: number | null;
   empty_since: number | null;
 };
@@ -69,11 +72,11 @@ export const NO_CALL: State = { call: null, closing: [] };
 /** `member` in each is who the relay's own sign-in check says they are, let in to the project. */
 export type CallEvent =
   | { is: "start"; member: string; can: Can; key_from: Call["key_from"] }
-  /** `there`: the call server says they are in it on the pass they have, so nobody is given another. */
-  | { is: "join"; member: string; can: Can; id: string; there?: true }
-  | { is: "leave"; member: string; id: string }
+  /** Without a `seat`, here and below, it is the relay's own word on whichever app they are in with. */
+  | { is: "join"; member: string; can: Can; id: string; seat?: string; again?: true }
+  | { is: "leave"; member: string; id: string; seat?: string }
   | { is: "end"; member: string; owner: boolean; id: string }
-  | { is: "key_held" | "key_missing"; member: string; id: string; gen: number }
+  | { is: "key_held" | "key_missing"; member: string; id: string; gen: number; seat?: string }
   /** A member's role changed, or they are out of the project (`can: null`), however that came about. */
   | { is: "role"; member: string; can: Can | null }
   /** The call server confirmed a deletion: `id` is its entry's in `closing`. */
@@ -90,6 +93,8 @@ export type Next = { state: State; ended?: Ended; refused?: CallRefusal };
 /** `at` is now, and `fresh` makes a new random id that starts with what it is given. */
 export function step(state: State, event: CallEvent, at: number, fresh: (prefix: string) => string): Next {
   const { call, closing } = state;
+  /** This came from an app of `member`'s other than the one they joined from last. */
+  const elsewhere = (member: string, seat?: string) => seat !== undefined && call?.seats[member] !== undefined && call.seats[member] !== seat;
   const same: Next = { state };
   const refuse = (refused: CallRefusal): Next => ({ state, refused });
   const to = (next: Call): Next => ({ state: { call: next, closing } });
@@ -116,13 +121,17 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
       return to({
         id: fresh("c_"), gen: 1, state: "changing", room: fresh("r_"), made: false, started_by: event.member, started_at: at,
         key_from: event.key_from, keeper: null, keeper_since: at, not_keeper: null, key_misses: 0,
-        people: [], passes: {}, changing_since: at, empty_since: null,
+        people: [], passes: {}, seats: {}, changing_since: at, empty_since: null,
       });
 
     case "join": {
-      if (call?.id !== event.id) return refuse({ error: "call_ended" });
-      if (call.state === "changing") return refuse({ error: "changing", retry_ms: RETRY_MS });
-      const { member, can } = event;
+      if (state.call?.id !== event.id) return refuse({ error: "call_ended" });
+      const { member, can, seat } = event;
+      if (event.again && elsewhere(member, seat)) return refuse({ error: "elsewhere" });
+      // Even when it is refused for now: they have moved to this app, so the one before stays out.
+      const call = seat === undefined || state.call.seats[member] === seat ? state.call
+        : { ...state.call, seats: { ...state.call.seats, [member]: seat } };
+      if (call.state === "changing") return { state: { call, closing }, refused: { error: "changing", retry_ms: RETRY_MS } };
       // Their role changed and this came before word of it: the pass to speak they hold still works.
       if (call.passes[member]?.can === "speak" && can !== "speak") {
         return { ...replace(call), refused: { error: "changing", retry_ms: RETRY_MS } };
@@ -131,23 +140,22 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
       if (was && call.key_from === "keeper") {
         // Their app may have restarted and lost the key, so they come in as if they had left. An app
         // that still has it says so again.
-        const left = step(state, { is: "leave", member, id: call.id }, at, fresh).state;
+        const left = step({ call, closing }, { is: "leave", member, id: call.id }, at, fresh).state;
         return left.call?.state === "changing"
           ? { state: left, refused: { error: "changing", retry_ms: RETRY_MS } }
           : step(left, event, at, fresh);
       }
       const p = call.passes[member]?.p ?? fresh("p_");
-      const joined = (call.passes[member]?.joined ?? 0) + (event.there ? 0 : 1);
       return to(withKeeper({
         ...call,
-        passes: { ...call.passes, [member]: { p, can, joined } },
+        passes: { ...call.passes, [member]: { p, can } },
         people: was ? call.people.map((x) => (x.member === member ? { ...x, since: at } : x)) : [...call.people, { member, key: call.key_from === "relay", since: at }],
         empty_since: null,
       }, at));
     }
 
     case "leave": {
-      if (call?.id !== event.id || !call.people.some((x) => x.member === event.member)) return same;
+      if (call?.id !== event.id || !call.people.some((x) => x.member === event.member) || elsewhere(event.member, event.seat)) return same;
       const people = call.people.filter((x) => x.member !== event.member);
       const rest: Call = { ...call, people, empty_since: people.length ? null : at };
       if (call.keeper !== event.member) return to(rest);
@@ -162,14 +170,14 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
       return event.owner || event.member === call.started_by ? end(call, "ended") : refuse({ error: "not_yours" });
 
     case "key_held": {
-      if (call?.id !== event.id || call.gen !== event.gen) return same;
+      if (call?.id !== event.id || call.gen !== event.gen || elsewhere(event.member, event.seat)) return same;
       const people = call.people.map((x) => (x.member === event.member ? { ...x, key: true } : x));
       const all = people.length > 1 && people.every((x) => x.key);
       return to({ ...call, people, ...(all && { key_misses: 0, not_keeper: null }) });
     }
 
     case "key_missing": {
-      if (call?.id !== event.id || call.gen !== event.gen || call.key_from !== "keeper") return same;
+      if (call?.id !== event.id || call.gen !== event.gen || call.key_from !== "keeper" || elsewhere(event.member, event.seat)) return same;
       const me = call.people.find((x) => x.member === event.member);
       if (!me || me.key || at - Math.max(me.since, call.keeper_since) < KEY_WAIT_MS) return same;
       if (call.keeper === null) {
@@ -247,6 +255,6 @@ export function due({ call }: State): number | null {
 export function frame({ call }: State, ended?: Ended): CallFrame {
   if (!call) return { type: "call", v: 1, call: null, ...(ended && { ended }) };
   const { id, gen, state, started_by, started_at, keeper } = call;
-  const people = call.people.map(({ member, key }) => ({ member, ...call.passes[member], key }));
+  const people = call.people.map(({ member, key }) => ({ member, ...call.passes[member], seat: call.seats[member], key }));
   return { type: "call", v: 1, call: { id, gen, state, started_by, started_at, keeper, people } };
 }

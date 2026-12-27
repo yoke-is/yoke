@@ -207,7 +207,7 @@ export class Calls {
       if (!there.includes(call.passes[member].p) && since + ARRIVE_MS < at) this.apply({ is: "leave", member, id });
     }
     for (const [member, { p, can }] of Object.entries(call.passes)) {
-      if (there.includes(p) && !call.people.some((x) => x.member === member)) this.apply({ is: "join", member, can, id, there: true });
+      if (there.includes(p) && !call.people.some((x) => x.member === member)) this.apply({ is: "join", member, can, id });
     }
   }
 
@@ -273,32 +273,32 @@ export class Calls {
         if (next.refused) return refused(next.refused);
         const { id, state } = next.state.call!;
         if (state === "changing") await Promise.race([this.work(), new Promise((r) => setTimeout(r, START_WAIT_MS))]);
-        return this.join(server, member, id, access);
+        return this.join(server, member, { id, seat: ask.seat }, access);
       }
       case "join":
-        return this.join(server, member, ask.id, access);
+        return this.join(server, member, ask, access);
       case "end": {
         const next = this.act({ is: "end", member, owner: role === "owner", id: ask.id });
         return next.refused ? refused(next.refused) : { status: 204 };
       }
       case "leave":
-        this.act({ is: "leave", member, id: ask.id });
+        this.act({ is: "leave", member, id: ask.id, seat: ask.seat });
         return { status: 204 };
       default:
-        this.act({ is: ask.op, member, id: ask.id, gen: ask.gen });
+        this.act({ is: ask.op, member, id: ask.id, gen: ask.gen, seat: ask.seat });
         return { status: 204 };
     }
   }
 
-  private async join(server: CallServer, member: string, id: string, access: () => RoomRole | undefined): Promise<CallAnswer> {
+  private async join(server: CallServer, member: string, { id, seat, again }: { id: string; seat: string; again?: true }, access: () => RoomRole | undefined): Promise<CallAnswer> {
     const role = access();
     if (!role) return refused({ error: "not_member" });
-    const next = this.act({ is: "join", member, can: canOf(role), id });
+    const next = this.act({ is: "join", member, can: canOf(role), id, seat, ...(again && { again }) });
     if (next.refused) return refused(next.refused);
     const { gen, room, passes, key_from } = next.state.call!;
-    const { p, can, joined } = passes[member];
+    const { p, can } = passes[member];
     // Read before the wait below, so the key and the pass are of one generation.
     const key: CallPass["key"] = key_from === "relay" ? { from: "relay", bytes: this.now.key!.bytes } : { from: "keeper" };
-    return { status: 200, body: { v: 1, id, gen, server: server.url, ...await server.pass(room, p, can), p, can, joined, key } };
+    return { status: 200, body: { v: 1, id, gen, server: server.url, ...await server.pass(room, p, can), p, can, key } };
   }
 }

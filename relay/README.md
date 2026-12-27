@@ -431,11 +431,17 @@ who asks, and as what, are their sign-in's and the room's own records, and anyth
 
 | Body | Result |
 |---|---|
-| `{op: "start"}` | 200, a pass to the call, which is made when none is on; two at once make one. 403 `viewer`; 409 `changing` when its room took too long to make: ask again |
-| `{op: "join", id}` | 200, a pass; a Viewer's can't speak. 409 `call_ended`, or `changing` with `retry_ms` |
-| `{op: "leave", id}` | 204 |
+| `{op: "start", seat}` | 200, a pass to the call, which is made when none is on; two at once make one. 403 `viewer`; 409 `changing` when its room took too long to make: ask again |
+| `{op: "join", id, seat}` | 200, a pass; a Viewer's can't speak. 409 `call_ended`, or `changing` with `retry_ms`. With `again: true`, 409 `elsewhere` when they have joined from another seat since |
+| `{op: "leave", id, seat}` | 204 |
 | `{op: "end", id}` | 204 for who started it or an Owner, else 403 `not_yours`; 409 `call_ended` |
-| `{op: "key_held" \| "key_missing", id, gen}` | 204. In a project shared from a Mac the people in the call hand out its key; on the project server the relay makes it and it comes with the pass |
+| `{op: "key_held" \| "key_missing", id, gen, seat}` | 204. In a project shared from a Mac the people in the call hand out its key; on the project server the relay makes it and it comes with the pass |
+
+`seat` is a random name an app gives itself each time it opens (1 to 64 of `A-Za-z0-9_-`). A person is in a call from one
+app at a time: the relay keeps the seat they joined from last until the call ends, through hanging up and each new
+generation, and the call's state names it. An app that comes back in by itself, after losing the relay or when the call is
+replaced, says `again`, so one that was away can't take the call back from the app its person moved to, or bring back
+someone who has hung up there. A `leave` or key message from any other seat of theirs changes nothing.
 
 Every one can also answer 401, 403 `not_member` (someone waiting for Admit included), 404 `calls_off`, 400 `bad_request`,
 and 503 `identity_unavailable` (Clerk) or `server_unreachable` (the call server).
@@ -456,9 +462,6 @@ In a project shared from a Mac the call state names a `keeper`, whose app makes 
 other person in the call as a `dm` whose body starts with `dl-`. The relay passes that on and never stores it: a key is no
 use to someone who comes back later, and the keeper sends it again to anyone the state lists with `key: false`
 (`src/callKeys.ts`).
-
-A pass has a number, `joined`: how many times that person has joined this generation. The call state gives each person's
-latest, so an app whose pass has a lower one knows its person has joined from another of their devices, and leaves.
 
 The call server learns a random name for each person in each generation, never an account's id or name.
 `LIVEKIT_BIN=… npm run test:calls` runs a removal and a demotion against a real one, as CI does.

@@ -120,8 +120,10 @@ const keys = new Set<string>();
 async function calling(options?: Parameters<typeof project>[0]) {
   const p = await project(options);
   await set(p, SET);
+  /** From the one app each person has, unless `body` names another. */
   const ask = async (who: Someone | null, body: unknown) => {
-    const got = await call(who, "POST", `/api/rooms/${p.room}/call`, body);
+    const from = typeof body === "object" && body && !Array.isArray(body) ? { seat: `s_${who?.user}`, ...body } : body;
+    const got = await call(who, "POST", `/api/rooms/${p.room}/call`, from);
     if (got.status !== 200) return { ...got, pass: undefined };
     const pass = readCallPass(got.body)!;
     expect(pass, JSON.stringify(got.body)).toBeTruthy();
@@ -201,7 +203,7 @@ describe("a call", () => {
   it("gives the shared formats, and never an account's id or name to the call server", async () => {
     const p = await calling();
     const ann = await p.member("ann");
-    const res = await SELF.fetch(`${BASE}/api/rooms/${p.room}/call`, { method: "POST", headers: { authorization: `Bearer ${ann.token}` }, body: JSON.stringify({ op: "start" }) });
+    const res = await SELF.fetch(`${BASE}/api/rooms/${p.room}/call`, { method: "POST", headers: { authorization: `Bearer ${ann.token}` }, body: JSON.stringify({ op: "start", seat: "s_1" }) });
     expect(res.headers.get("cache-control")).toBe("no-store");
     const pass = readCallPass(await res.json())!;
     expect(pass).toMatchObject({ gen: 1, server: "wss://calls.test", can: "speak", key: { from: "relay" } });
@@ -240,7 +242,7 @@ describe("a call", () => {
     const { sub, video } = await server.claims(pass!.pass);
     expect([sub, video.room, video.canPublish]).toEqual([(await calls(p)).call!.passes[vic.user].p, (await calls(p)).call!.room, false]);
     expect(await p.ask(ann, { op: "end", id, member: p.host.user, owner: true })).toMatchObject({ status: 403, body: { error: "not_yours" } });
-    for (const body of [{}, { op: "remove", id }, { op: "join" }, "start", null]) expect(await p.ask(ann, body)).toMatchObject({ status: 400 });
+    for (const body of [{}, { op: "remove", id }, { op: "join" }, { op: "start", seat: undefined }, { op: "join", id, seat: "s".repeat(65) }, { op: "leave", id, seat: "<b>" }, "start", null]) expect(await p.ask(ann, body)).toMatchObject({ status: 400 });
     expect((await call(ann, "GET", `/api/rooms/${p.room}/call`)).status).toBe(405);
   });
 
@@ -593,8 +595,8 @@ describe("who is in the call", () => {
     server.rooms.get(room)!.add(b.p);
     await later(p, 61_000);
     expect(await here()).toEqual([ada.user, bo.user]);
-    // On the pass they have, so their app doesn't take it that they joined from another one.
-    expect((await calls(p)).call!.passes[bo.user].joined).toBe(b.joined);
+    // From the app they have, so it doesn't take it that they joined from another one.
+    expect((await calls(p)).call!.seats[bo.user]).toBe(`s_${bo.user}`);
     expect((await p.ask(bo, { op: "leave", id: a.id })).status).toBe(204);
     server.rooms.get(room)!.clear();
     await later(p, 61_000);
@@ -995,7 +997,7 @@ describe("the key of a call in a project shared from a Mac", () => {
       cy.seat.join();
       await p.until((s) => s.call?.people.length === 3);
       expect(cy.seat.use).toBeNull();
-      await p.ask(ann.who, { op: "leave", id: (await calls(p)).call!.id });
+      await p.ask(ann.who, { op: "leave", id: (await calls(p)).call!.id, seat: ann.seat.seat });
       expect(await talking(1, bo, cy)).toBe(first);
       expect(given.at(-1)).toMatchObject({ from: bo.who.user, to: cy.who.user, gen: 1 });
       done();
@@ -1076,9 +1078,9 @@ describe("the key of a call in a project shared from a Mac", () => {
     }
   });
 
-  it("isn't taken back by a Mac that was away while its person joined from another", async () => {
-    // Whether or not the Mac that was away had the key.
-    for (const had of [true, false]) {
+  // Whether or not the Mac that was away had the key, and even once they have left on the other.
+  it.each([[true, false], [false, false], [true, true]])("isn't taken back by a Mac that was away while its person joined from another (had the key: %s, hung up there: %s)", async (had, hungUp) => {
+    {
       const { app, ann, bo, start, talking, soon, done, p } = await three();
       // On from the start, so a key sent to this person reaches it too.
       const next = await app(bo.who);
@@ -1091,12 +1093,35 @@ describe("the key of a call in a project shared from a Mac", () => {
       next.seat.join();
       expect(await talking(1, ann, next)).toBe(key);
       await p.until((s) => s.call!.people.every((x) => x.key));
+      if (hungUp) {
+        next.seat.leave();
+        await p.until((s) => s.call!.people.length === 1);
+      }
       await bo.connect();
+      await later(p, AGAIN_MS);
       await soon(() => bo.seat.over === "elsewhere");
-      await new Promise((r) => setTimeout(r, 300));
-      expect([bo.seat.use, next.seat.stage, next.seat.over]).toEqual([null, "on", null]);
+      expect([bo.seat.use, next.seat.stage, next.seat.over]).toEqual([null, hungUp ? "join" : "on", null]);
+      expect((await calls(p)).call).toMatchObject({ gen: 1, seats: { [bo.who.user]: next.seat.seat }, people: { length: hungUp ? 1 : 2 } });
       done();
     }
+  });
+
+  it("is said to be held, or missing, and the call left, only by the app its person joined from last", async () => {
+    const p = await calling({ moved: false });
+    const [ann, bo] = [await p.member("ann"), await p.member("bo")];
+    const { id, gen } = await p.enter(ann);
+    await p.ask(ann, { op: "key_held", id, gen });
+    await p.enter(bo);
+    const there = async () => (await calls(p)).call!.people.map((x) => [x.member, x.key]);
+    for (const op of ["key_held", "key_missing", "leave"]) {
+      await later(p, KEY_MISSING_MS);
+      expect((await p.ask(bo, { op, id, gen, seat: "s_old" })).status).toBe(204);
+      expect(await there()).toEqual([[ann.user, true], [bo.user, false]]);
+    }
+    await p.ask(bo, { op: "key_held", id, gen });
+    expect(await there()).toEqual([[ann.user, true], [bo.user, true]]);
+    await p.ask(bo, { op: "leave", id });
+    expect(await there()).toEqual([[ann.user, true]]);
   });
 
   it("settles on one of a person's two Macs when the call takes long to replace", async () => {
