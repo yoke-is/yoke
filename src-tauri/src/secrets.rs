@@ -832,6 +832,25 @@ mod tests {
     }
 
     #[test]
+    fn a_coloured_key_that_starts_a_line_is_hidden_though_the_line_before_ends_in_a_word() {
+        for code in crate::redact::tests::CODES {
+            let text = format!("and so\nAKIAABCD{code}EFGHIJKLMNOP done");
+            for (screen, out) in screens(&text) {
+                assert_eq!(out, format!("and so\n{MARKER} done"), "{screen} {code:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_whose_first_letter_could_end_a_code_is_hidden_on_every_screen() {
+        for cut in ["\u{1b}[", "\u{1b}("] {
+            for (screen, out) in screens(&format!("{cut}AKIAABCDEFGHIJKLMNOP done")) {
+                assert_eq!(out, format!("{cut}{MARKER} done"), "{screen}");
+            }
+        }
+    }
+
+    #[test]
     fn a_key_in_a_line_of_many_colours_is_hidden_and_the_rest_stays() {
         let line =
             "\u{1b}[34msrc\u{1b}[0m/\u{1b}[1mmain\u{1b}[0m.\u{1b}[33mrs\u{1b}[0m ".repeat(12);
@@ -850,6 +869,7 @@ mod tests {
         for text in [
             "password: \u{1b}[31mhunter22zqx\u{1b}[0m done",
             "\u{1b}[1mpassword\u{1b}[0m: hunter22zqx done",
+            "so\u{1b}[1mpassword is hunter22zqx",
             "DB_\u{1b}[1mPASSWORD\u{1b}[0m=\u{1b}[31mhunter\u{1b}[7m22zqx\u{1b}[0m",
         ] {
             let out = redact_for_memory(text);

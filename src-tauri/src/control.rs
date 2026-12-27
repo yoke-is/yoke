@@ -4432,11 +4432,12 @@ mod tests {
 
     #[test]
     fn a_coloured_key_in_the_chat_never_reaches_the_phone() {
-        let sent = phone_text("It printed:\n\u{1b}[31mAKIAABCD\u{1b}[1mEFGHIJKLMNOP\u{1b}[0m\nok");
+        let sent =
+            phone_text("It printed:\n\u{1b}[31mAKIAABCD\u{1b}[1mEFGHIJKLMNOP\u{1b}[0m\n(ok)");
         assert_eq!(
             sent,
             format!(
-                "It printed:\n\u{1b}[31m{}\u{1b}[0m\nok",
+                "It printed:\n\u{1b}[31m{}\u{1b}[0m\n(ok)",
                 crate::secrets::MARKER
             )
         );
