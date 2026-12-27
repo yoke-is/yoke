@@ -99,7 +99,11 @@ async function run(engine, width, height) {
     await shot('4-dm');
     await picture.click();
     await page.locator('.image-scrim').waitFor();
+    // A redraw behind the open picture replaces its button: closing goes back to the new one.
+    await page.evaluate(async () => { document.querySelector('.dm-picture').dataset.old = '1'; (await import('/src/app.ts')).render(); });
+    await page.locator('.dm-picture:not([data-old])').waitFor({ state: 'attached' });
     await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.activeElement?.matches('.dm-picture:not([data-old])'));
     assert.deepEqual(errors, []);
     console.log(`${name}: PASS`);
   } finally {
