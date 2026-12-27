@@ -1006,6 +1006,13 @@ fn bring_forward<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     let _ = window.set_focus();
 }
 
+fn bring_main_forward<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        bring_forward(&window);
+    }
+}
+
 /// ⌘⇧2 from any app: the window takes a screenshot into the message box on screen. While
 /// stopped, or without Screen Recording, Yoke comes forward to say why it can't. A key macOS
 /// refuses (another app holds it) leaves the composer's own screenshot button.
@@ -1191,9 +1198,11 @@ async fn auth_available() -> bool {
     on_auth(auth::configured).await.is_ok()
 }
 
-/// Sign in through the system browser; returns once the person is back, or fails.
+/// Sign in through the system browser; returns once the person is signed in, with Yoke in front
+/// again whether or not the browser lets its page open Yoke, or fails.
 #[tauri::command]
 async fn auth_sign_in(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     g: GuestState<'_>,
@@ -1206,6 +1215,7 @@ async fn auth_sign_in(
         Ok(person)
     })
     .await?;
+    bring_main_forward(&app);
     preview_cleanup::start(Arc::clone(b.inner()), Arc::clone(s.inner()));
     Ok(person)
 }
@@ -1645,11 +1655,8 @@ fn same_kind(saved: item_shares::Kind, asked: shared_item_link::ItemKind) -> boo
 
 fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
     use tauri::{Emitter, Manager};
-    if let (true, Some(window)) = (
-        urls.iter().any(|url| url.as_str() == auth::OPEN_YOKE_URL),
-        app.get_webview_window("main"),
-    ) {
-        bring_forward(&window);
+    if urls.iter().any(|url| url.as_str() == auth::OPEN_YOKE_URL) {
+        bring_main_forward(app);
     }
     keep_join_link(app, urls);
     if let Some(link) = urls.iter().find_map(shared_item_link::Opened::parse) {

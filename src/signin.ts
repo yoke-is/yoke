@@ -13,6 +13,9 @@ import { browserGuest } from "./platform";
 import { connectionsRunning } from "./stopSignal";
 import { plainWords } from "./logic";
 
+/** Said for a sign-in that failed, or whose browser page was left until the wait ran out. */
+export const NOT_FINISHED = "Sign-in didn't finish in the browser. Check your connection, then try again.";
+
 /** What the Sign in step says when this build can't sign in; the reason is in the log. */
 export const UNAVAILABLE = "Sign-in isn't available yet. We'll turn it on soon.";
 
@@ -36,6 +39,10 @@ let from: HTMLElement | null = null;
 let waiting = false;
 /** Whether the wait began from Log in, so its button gets focus back if the sign-in fails. */
 let waitingLogIn = false;
+/** The browser page waited on now; one opened before it, or cancelled, has an older number. */
+let attempt = 0;
+/** What the step says while it waits, kept so a redraw doesn't have it read out again. */
+let doing: HTMLElement | null = null;
 let error: string | null = null;
 let welcomeName: string | null = null;
 /** The account confirmation on screen, and whose account it was opened for. */
@@ -167,9 +174,11 @@ export function signInAgain(e: unknown, what: string, then: () => void): boolean
   return true;
 }
 
-/** `logIn`: the browser page opens on Log in rather than Sign up. */
-async function signIn(logIn = false) {
-  if (waiting) return;
+/** `logIn`: the browser page opens on Log in rather than Sign up. `again`: open another page while
+ *  one is waited on; finishing either signs in. */
+async function signIn(logIn = false, again = false) {
+  if (waiting && !again) return;
+  const mine = ++attempt;
   waiting = true;
   waitingLogIn = logIn;
   error = null;
@@ -178,7 +187,11 @@ async function signIn(logIn = false) {
     // Every sign-in goes through the relay's sign-in page, which sets up a first team and asks
     // which team when there are several; a sign-in that still has none is fine, since sharing
     // then makes the person one of their own.
-    person = await call<Person>("auth_sign_in", { logIn });
+    const who = await call<Person>("auth_sign_in", { logIn });
+    // An earlier page finished while a later one was waited on: that wait is over too.
+    if (mine !== attempt && waiting) stopWaiting();
+    waiting = false;
+    person = who;
     unchecked = false;
     welcomeName = shownName(person).split(/\s+/)[0];
     const next = pending;
@@ -186,16 +199,29 @@ async function signIn(logIn = false) {
     next?.then();
   } catch (e) {
     if ((e as UiError).kind === "not_configured") available = false;
-    // After Cancel the step is gone, and so is anything to say.
-    else if (pending) error = (e as UiError).message;
+    // A page opened again replaced this one, or Cancel ended it: nothing to say.
+    else if (mine === attempt && pending) error = signInFailure(e);
   } finally {
-    waiting = false;
+    if (mine === attempt) waiting = false;
     render();
   }
 }
 
+/** The backend words only an account failure for people; the browser's own sign-in words them all. */
+function signInFailure(e: unknown): string {
+  const err = e as Partial<UiError> | null;
+  return (browserGuest || err?.kind === "account") && err?.message ? err.message : NOT_FINISHED;
+}
+
+/** Give up on the browser page waited on; what it still answers is ignored unless it signs in. */
+function stopWaiting() {
+  attempt++;
+  waiting = false;
+  void call("auth_cancel_sign_in").catch(() => {});
+}
+
 function cancel() {
-  if (waiting || browserGuest) void call("auth_cancel_sign_in").catch(() => {});
+  if (waiting || browserGuest) stopWaiting();
   pending = null;
   error = null;
   render();
@@ -381,6 +407,25 @@ function title(what: string): string {
   return what.charAt(0).toUpperCase() + what.slice(1);
 }
 
+/** Why the step is there, said before the browser opens. */
+function reason(what: string): string {
+  const needs = /^share /i.test(what) ? "Sharing needs a free Yoke account" : /^sign up/i.test(what) ? "A Yoke account is free" : "This needs a free Yoke account";
+  return `${needs}: it's your own, and your agents don't need one.`;
+}
+
+/** What to do in the browser while the step waits for it. */
+function inBrowser(): string {
+  if (browserGuest) return "Opening the sign-in page…";
+  return `${waitingLogIn ? "Log in" : "Sign up"} on the page Yoke opened in your browser. Yoke comes back here by itself when you're done.`;
+}
+
+/** A button that ignores the second half of a double click: it takes the place of the one first pressed. */
+function calmButton(label: string, press: () => void, cls = "btn"): HTMLButtonElement {
+  const b = button(label, () => {}, cls);
+  b.addEventListener("click", (e) => e.detail < 2 && press());
+  return b;
+}
+
 /** The Sign in step, over whatever asked for it, or an account confirmation. */
 export function signInOverlay(): HTMLElement | null {
   if (account) return accountDialog(account);
@@ -401,15 +446,25 @@ export function signInOverlay(): HTMLElement | null {
     s.box.replaceChildren(close, heading, h("p", { class: "help" }, UNAVAILABLE));
     return s.scrim;
   }
+  if (waiting) {
+    // It carries the key of the button pressed, so it takes focus from that button and gives it back
+    // when the wait ends; on a button, the next Enter would cancel or open a second page.
+    const pressed = waitingLogIn ? "sign-in:log-in" : "sign-in:go";
+    if (doing?.textContent !== inBrowser()) doing = h("p", { class: "help", role: "status", tabindex: "-1" }, inBrowser());
+    focusKeyed(doing, pressed, "sign-in:close");
+    const stop = focusKeyed(calmButton("Cancel", cancel, "link"), "sign-in:cancel", pressed);
+    const again = browserGuest ? null : focusKeyed(calmButton("Open it again", () => void signIn(waitingLogIn, true)), "sign-in:again", pressed);
+    s.alert = null;
+    mount(s.box, [close, heading, doing, h("div", { class: "actions" }, stop, again)]);
+    return s.scrim;
+  }
+  doing = null;
   // One browser page serves both: it signs in a known email and signs up a new one. The button says which it opens on.
-  // While it waits it carries the key of the button pressed, which gets focus back when the wait ends.
-  const go = focusKeyed(button(waiting ? "Waiting for your browser…" : "Sign up", () => void signIn(), "btn primary"), waiting && waitingLogIn ? "sign-in:log-in" : "sign-in:go", "sign-in:close");
-  // It keeps focus while it waits: disabled, it would hand focus to the X, and the next Enter would cancel.
-  if (waiting) go.setAttribute("aria-disabled", "true");
-  const logIn = waiting ? null : focusKeyed(button("Log in", () => void signIn(true), "link"), "sign-in:log-in", "sign-in:go");
+  const go = focusKeyed(button("Sign up", () => void signIn(), "btn primary"), "sign-in:go", "sign-in:close");
+  const logIn = focusKeyed(button("Log in", () => void signIn(true), "link"), "sign-in:log-in", "sign-in:go");
   // The same element while it says the same: put in again on each redraw, it would be read out again each time.
   s.alert = !error ? null : s.alert?.textContent === error ? s.alert : h("p", { class: "error", role: "alert" }, error);
-  mount(s.box, [close, heading, s.alert, h("div", { class: "actions" }, logIn, go)]);
+  mount(s.box, [close, heading, h("p", { class: "help" }, reason(pending.what)), s.alert, h("div", { class: "actions" }, logIn, go)]);
   return s.scrim;
 }
 
@@ -482,6 +537,8 @@ export function resetSignIn() {
   step = from = null;
   checking.clear();
   waiting = false;
+  attempt++;
+  doing = null;
   account = null;
   error = null;
   available = undefined;

@@ -101,8 +101,8 @@ try {
   assert.equal(await at('button.copy-logs-make-link'), true, 'focus goes back to Make a secret link');
   await page.keyboard.press('Enter');
   await step.getByRole('button', { name: 'Log in' }).click();
-  await step.getByRole('button', { name: 'Waiting for your browser…' }).waitFor();
-  assert.equal(await at('.signin .primary'), true, 'Log in hands focus to the waiting button, not the X');
+  await step.getByRole('button', { name: 'Open it again' }).waitFor();
+  assert.equal(await at('.signin [role="status"]'), true, 'Log in hands focus to what to do in the browser, not the X');
   await page.screenshot({ path: `${out}/copy-logs-waiting.png` });
   await dialog.locator('li.copy-logs-link').waitFor();
   await step.waitFor({ state: 'detached' });
@@ -136,9 +136,9 @@ try {
     const step = page.locator('.signin');
     await step.getByRole('button', { name: 'Log in' }).focus();
     await page.keyboard.press('Enter');
-    await step.getByRole('button', { name: 'Waiting for your browser…' }).waitFor();
+    await step.getByRole('button', { name: 'Open it again' }).waitFor();
     await step.getByRole('alert').waitFor();
-    assert.match(await step.ariaSnapshot(), /- alert: Sign-in didn't finish\. Try again\./, `${where}: the reason is an alert`);
+    assert.match(await step.ariaSnapshot(), /- alert: Sign-in didn't finish in the browser\. Check your connection, then try again\./, `${where}: the reason is an alert`);
     assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Log in', `${where}: focus is back on Log in`);
     await page.screenshot({ path: `${out}/sign-in-failed-${where.replace(' ', '-')}.png` });
     const moved = await page.evaluate(async () => {
