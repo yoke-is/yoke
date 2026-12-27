@@ -156,8 +156,7 @@ pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> boo
 /// with "#" and the reply's place for an answer to it, as the window names a row, or with "thread-"
 /// before it for the thread under it (`threadLinkId` in src/threadLogic.ts).
 pub(crate) fn stays_with_host(events: &[Event], key: &str) -> bool {
-    let key = key.strip_prefix("thread-").unwrap_or(key);
-    let id = key.split('#').next().unwrap_or_default();
+    let id = shared_id(key);
     let ids = private_ids(events);
     ids.contains(id)
         || events.iter().any(|e| {
@@ -268,6 +267,13 @@ fn invisible(c: char) -> bool {
         || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}' | '\u{200E}' | '\u{200F}'
             | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{17B4}' | '\u{17B5}' | '\u{FFF0}'..='\u{FFF8}'
             | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E00FF}' | '\u{E01F0}'..='\u{E0FFF}')
+}
+
+/// The message that a shared item's key names: an answer goes by its row, `id#0`, and a thread by
+/// its first message, `thread-id`.
+pub(crate) fn shared_id(key: &str) -> &str {
+    let key = key.strip_prefix("thread-").unwrap_or(key);
+    key.split('#').next().unwrap_or_default()
 }
 
 /// A message quoted in a reply, as `encodeReply` in src/replyLogic.ts writes it.

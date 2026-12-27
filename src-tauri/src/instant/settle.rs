@@ -10,7 +10,7 @@ use regex::Regex;
 use super::record::{reply_file, Target};
 use super::scope::{Writer, LEAD};
 use crate::channels::{Channel, View};
-use crate::chat::{quote_of, Author, Event, Role, Threads};
+use crate::chat::{quote_of, shared_id, Author, Event, Role, Threads};
 
 /// Whom the person addressed, by an @mention or as the composer's recipient. A name in plain
 /// words doesn't count.
@@ -410,11 +410,7 @@ fn person(author: &Author) -> Person {
 /// The id of the message that `context` quotes, by a reply or from a shared item's page.
 fn quoted(context: &str) -> Option<String> {
     match context.trim().strip_prefix("Reply on the shared message ") {
-        // A shared answer is named by its row, `id#0`, and a shared thread by its first message.
-        Some(key) => {
-            let id = key.split('#').next().unwrap_or_default().trim();
-            Some(id.strip_prefix("thread-").unwrap_or(id).into())
-        }
+        Some(key) => Some(shared_id(key.trim()).into()),
         None => quote_of(context).map(|q| q.id),
     }
 }
