@@ -24,6 +24,7 @@ import { openJobs } from "./components/dialogs";
 import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { forgetProjectDrafts } from "./settingsDrafts";
+import { moveDrafts, ownAgain } from "./projectMoves";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
@@ -59,6 +60,7 @@ export const canvasOf = (link: string) => fragmentField(link, "c", /^[0-9a-z][0-
  *  stays a host, and is a guest only in the projects it joined (role.ts). Any other is a guest from now on: who "me" is, and voice that doesn't send on a
  *  pause (D10). */
 export function becomeGuest(v: GuestView) {
+  ownAgain(v.room);
   keepView(v);
   const viewer = v.access === "viewer";
   watched(v.room).wasViewer = viewer;
@@ -687,6 +689,16 @@ function watched(room: string): Watched {
   return w;
 }
 
+/** What was typed in a project whose host moved it goes with it, for each of `rooms`, which are joined:
+ *  the words at once, and then the forms already made for its room are made again, with them. */
+export async function followMoves(rooms: GuestView[]) {
+  const moved = rooms.flatMap(({ room, moved_from = [] }) => {
+    const from = moved_from.filter((id) => !joinedIn(id) && moveDrafts(id, room));
+    return from.length ? [...from, room] : [];
+  });
+  if (moved.length) await import("./components/libraryView").then((m) => moved.forEach(m.forgetLibrary));
+}
+
 /** The joined rooms are not the ones this window knows: a host moved a project to a new room, whose
  *  id is the project's from then on. */
 async function rereadRooms() {
@@ -698,9 +710,11 @@ async function rereadRooms() {
   const from = gone.find((v) => v.room === state.selected)?.room;
   for (const v of gone) forgetGuestRoom(v.room);
   for (const v of came) becomeGuest(v);
+  const followed = followMoves(m.rooms);
   // It moved to a room this Mac was already in, or to a new one.
   const to = from && (m.rooms.find((v) => v.moved_from?.includes(from)) ?? (came.length === 1 ? came[0] : undefined));
   if (to) state.selected = to.room;
+  await followed;
   await loadProjects();
   await Promise.all(came.map((v) => refreshGuest(v.room)));
 }

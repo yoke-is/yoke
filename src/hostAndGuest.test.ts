@@ -500,29 +500,75 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     await launch();
     const { state: now } = await import("./app");
     await open("Rocket");
+    const { cardDraft, keepCardDraft } = await import("./cardDrafts");
+    keepCardDraft(ROOM, "demo-1", "Half a thought");
+    const { keepSettingsDraft, projectBox } = await import("./settingsDrafts");
+    keepSettingsDraft(projectBox("library-url", ROOM), "https://example.com/minutes");
+    // Its form there was already made, and empty.
+    const { setView } = await import("./app");
+    const url = () => root().querySelector<HTMLInputElement>(".lib-url");
+    await open("Comet");
+    setView("library");
+    await waitFor(() => press("", "Add a URL"));
+    await waitFor(() => expect(url()?.value).toBe(""));
+    setView("chat");
+    await open("Rocket");
     joined = false;
     Object.assign(otherRoom, { moved_from: [ROOM] });
     listeners.get("guest-changed")!({ payload: ROOM });
     await waitFor(() => expect(now.joined.map((v) => v.room)).toEqual([OTHER]));
     await waitFor(() => expect(now.selected).toBe(OTHER));
+    expect([cardDraft(OTHER, "demo-1"), localStorage.getItem(`yoke.card-drafts.${ROOM}`)]).toEqual(["Half a thought", null]);
+    setView("library");
+    await waitFor(() => expect(url()?.value).toBe("https://example.com/minutes"));
+    setView("chat");
+    // Joined again, the old room is a project of its own.
+    joined = true;
+    listeners.get("guest-changed")!({ payload: "x" });
+    await waitFor(() => expect(now.joined.map((v) => v.room).sort()).toEqual([ROOM, OTHER].sort()));
+    keepCardDraft(ROOM, "demo-1", "New here");
+    expect([cardDraft(ROOM, "demo-1"), cardDraft(OTHER, "demo-1")]).toEqual(["New here", "Half a thought"]);
+    const kept = async () => {
+      await launch();
+      return [ROOM, OTHER].map((id) => localStorage.getItem(`yoke.card-drafts.${id}`));
+    };
+    expect(await kept(), "a launch in both").toEqual(['{"demo-1":"New here"}', '{"demo-1":"Half a thought"}']);
+    joined = false;
+    expect(await kept(), "a launch after it moved").toEqual([null, '{"demo-1":"New here Half a thought"}']);
+    for (const k of Object.keys({ ...localStorage })) if (k.includes("drafts")) localStorage.removeItem(k);
     delete otherRoom.moved_from;
+    await launch();
     expect(state).not.toBe(now);
   });
 
-  it("follows a project its host moved to a new room", async () => {
+  it("follows a project its host moved to a new room, with the words typed there and not sent", async () => {
     const { state } = await import("./app");
     await open("Comet");
+    const { cardDraft, keepCardDraft } = await import("./cardDrafts");
+    keepCardDraft(OTHER, "demo-1", "Half a thought");
+    const paste = () => root().querySelector<HTMLTextAreaElement>(".lib-paste")!;
+    const { setView } = await import("./app");
+    setView("library");
+    await waitFor(() => press("", "Paste content"));
+    await waitFor(() => expect(paste()).not.toBeNull());
+    paste().value = "Minutes of the meeting";
+    paste().dispatchEvent(new Event("input"));
     const to = "e".repeat(32);
     const was = { ...otherRoom };
     threads[to] = threads[OTHER];
-    Object.assign(otherRoom, { room: to });
+    Object.assign(otherRoom, { room: to, moved_from: [OTHER] });
     Object.assign(other, { id: to });
     listeners.get("guest-changed")!({ payload: to });
     await waitFor(() => expect(state.selected).toBe(to));
     expect(state.joined.map((v) => v.room)).toEqual([to]);
     expect(texts(".projects .name-text")).toEqual(["Harbor", "Comet"]);
+    await waitFor(() => expect(paste()?.value).toBe("Minutes of the meeting"));
+    expect(cardDraft(to, "demo-1")).toBe("Half a thought");
+    expect(Object.entries({ ...localStorage }).filter(([k, v]) => k.includes("drafts") && `${k} ${v}`.includes(OTHER))).toEqual([]);
     Object.assign(otherRoom, was);
+    delete otherRoom.moved_from;
     Object.assign(other, { id: OTHER });
+    setView("chat");
   });
 });
 

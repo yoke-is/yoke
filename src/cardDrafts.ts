@@ -2,11 +2,13 @@
 // so it is there when the card is opened again, after a restart too. A browser, which others may
 // use, holds it only until its tab closes.
 import { browserGuest } from "./platform";
+import { homeOf, movedInto } from "./projectHome";
 
 const key = (project: string) => `yoke.card-drafts.${project}`;
 const cache = new Map<string, Record<string, string>>();
 
-function draftsOf(project: string): Record<string, string> {
+function draftsOf(of: string): Record<string, string> {
+  const project = homeOf(of);
   let all = cache.get(project);
   if (all) return all;
   if (!browserGuest) try {
@@ -33,16 +35,17 @@ const going = new Set<{ project: string; card: string; words: string }>();
 /** A post about a card is on its way. Until the returned function is called, its words are saved
  *  with the card's draft, so they come back with it if Yoke quits first. */
 export function cardPostGoing(project: string, card: string, words: string): () => void {
-  const post = { project, card, words };
+  const post = { project: homeOf(project), card, words };
   going.add(post);
-  save(project);
+  save(post.project);
   return () => {
-    if (going.delete(post)) save(project);
+    if (going.delete(post)) save(post.project);
   };
 }
 
-function save(project: string) {
+function save(of: string) {
   if (browserGuest) return;
+  const project = homeOf(of);
   const all: Record<string, string> = {};
   for (const post of going) if (post.project === project) all[post.card] = [all[post.card], post.words].filter(Boolean).join(" ");
   for (const [card, words] of Object.entries(draftsOf(project))) all[card] = [all[card], words].filter(Boolean).join(" ");
@@ -55,15 +58,16 @@ function save(project: string) {
 /** Why the last post about each card didn't go, by project and card, until its words change. */
 const failures = new Map<string, Map<string, string>>();
 
-export const cardFailure = (project: string, card: string) => failures.get(project)?.get(card);
+export const cardFailure = (project: string, card: string) => failures.get(homeOf(project))?.get(card);
 
-export function setCardFailure(project: string, card: string, why: string) {
+export function setCardFailure(of: string, card: string, why: string) {
+  const project = homeOf(of);
   if (!failures.has(project)) failures.set(project, new Map());
   failures.get(project)!.set(card, why);
 }
 
 /** True when there was one. */
-export const clearCardFailure = (project: string, card: string): boolean => failures.get(project)?.delete(card) ?? false;
+export const clearCardFailure = (project: string, card: string): boolean => failures.get(homeOf(project))?.delete(card) ?? false;
 
 /** How many times each project's drafts were forgotten. */
 const forgotten = new Map<string, number>();
@@ -75,8 +79,29 @@ export function cardDraftsStand(project: string): () => boolean {
   return () => forgotten.get(project) === at;
 }
 
-/** A project removed from Yoke, or left, takes its unsent words with it. */
+/** The words kept for room `from`, whose project is now in `to`, go there, before any typed there. True
+ *  when there were some. */
+export function takeCardDrafts(from: string, to: string): boolean {
+  const words = Object.entries(draftsOf(from));
+  const there = draftsOf(to);
+  for (const [card, said] of words) there[card] = [said, there[card]].filter(Boolean).join(" ");
+  for (const post of going) if (post.project === from) post.project = to;
+  for (const [card, why] of failures.get(from) ?? []) if (!cardFailure(to, card)) setCardFailure(to, card, why);
+  cache.delete(from);
+  failures.delete(from);
+  save(to);
+  try { localStorage.removeItem(key(from)); } catch { /* nothing kept */ }
+  return words.length > 0;
+}
+
+/** A project removed from Yoke, or left, takes its unsent words with it, and what may still settle for
+ *  a room it moved from. */
 export function forgetCardDrafts(project: string) {
+  for (const id of [project, ...movedInto(project)]) dropCardDrafts(id);
+}
+
+/** Forget what is kept for the one room `project`. */
+export function dropCardDrafts(project: string) {
   forgotten.set(project, (forgotten.get(project) ?? 0) + 1);
   cache.delete(project);
   failures.delete(project);

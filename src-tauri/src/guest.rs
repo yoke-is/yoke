@@ -574,8 +574,8 @@ pub struct GuestView {
     /// This Owner's new agents the host kept for their Approve, with how each went. Kept in
     /// memory only, so a quit forgets them.
     pub hires: Vec<HeldHire>,
-    /// The rooms this project moved here from while this Mac was already in this one, so the
-    /// window goes on showing the project it had open. Kept in memory only.
+    /// The rooms this project moved here from, so the window goes on showing the project it had
+    /// open, with what was typed there. Kept in memory only.
     pub moved_from: Vec<String>,
     /// This Mac's own agents offered to the project, and how each stands.
     pub offers: Vec<OfferView>,
@@ -615,7 +615,7 @@ pub struct GuestRoom {
     closed: bool,
     /// Left for good: nothing reads or changes it any more.
     left: bool,
-    /// The rooms `fold` put into this one.
+    /// The rooms this one moved from, or `fold` put into it.
     moved_from: Vec<String>,
     /// The relay refused this Yoke's sign-in: another account than the one that joined. Not
     /// saved, and cleared by the next `hello`: signing in as that account lets the guest back.
@@ -2525,6 +2525,7 @@ impl GuestRoom {
             a.frame = f;
             a.before.push(was.room.clone());
         }
+        self.moved_from.push(was.room);
         self.problem = None;
         Ok(())
     }
@@ -3544,6 +3545,7 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
             // Their answers have no room to go to.
             runs = r.runs();
         }
+        o.moved_from.append(&mut r.moved_from);
         o.moved_from.push(r.j.room.clone());
     }
     let mut list = rooms.lock().unwrap();
@@ -13220,6 +13222,7 @@ pub(crate) mod tests {
         g.put(moving);
         assert!(follow_first(&g, &MoveRelay::default()).is_some());
         assert_eq!(rooms_of(&g), [NEW_ROOM]);
+        assert_eq!(g.view(NEW_ROOM).unwrap().moved_from, [ROOM]);
         assert_eq!(g.mode_in(NEW_ROOM), Mode::Guest);
         assert!(!g.hosts(NEW_ROOM));
         assert!(g.with(ROOM, |_| ()).is_err());
@@ -13270,6 +13273,10 @@ pub(crate) mod tests {
         let (dms, me) = g.dms(NEW_ROOM).unwrap();
         let there = crate::dm::compose(&me, "host-me", "written in the new room", 1).unwrap();
         dms.keep(&me, &there, 1).unwrap();
+        // It had moved once already.
+        lock_room(&g.rooms.lock().unwrap()[0].room)
+            .moved_from
+            .push(SECOND.into());
         assert!(follow_first(&g, &MoveRelay::default()).is_none());
         assert_eq!(rooms_of(&g), [NEW_ROOM]);
         let mut texts: Vec<_> = dms
@@ -13280,7 +13287,7 @@ pub(crate) mod tests {
             .collect();
         texts.sort();
         assert_eq!(texts, ["before the move", "written in the new room"]);
-        assert_eq!(g.view(NEW_ROOM).unwrap().moved_from, [ROOM]);
+        assert_eq!(g.view(NEW_ROOM).unwrap().moved_from, [SECOND, ROOM]);
     }
 
     #[test]

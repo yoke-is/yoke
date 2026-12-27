@@ -2,6 +2,7 @@
 // Kept on this Mac, so it is there when the form is opened again, after a restart too. A browser, which others may use, holds it only
 // until its tab closes. Never given a password or a key: those boxes start empty.
 import { browserGuest } from "./platform";
+import { homeOf } from "./projectHome";
 
 const KEY = "yoke.settings-drafts";
 /** Longer words are here only until Yoke quits: the window's storage is small, and other settings share it. */
@@ -17,11 +18,18 @@ function all(): Record<string, string> {
   return (drafts ??= {});
 }
 
+/** The name box `name` goes by now: that of a project's form follows the project to a new room. */
+const nameNow = (name: string) => {
+  const project = name.slice(name.lastIndexOf(":") + 1);
+  return name.slice(0, name.length - project.length) + homeOf(project);
+};
+
 /** The unsaved words of box `name`; an emptied box has "". */
-export const settingsDraft = (name: string): string | undefined => all()[name];
+export const settingsDraft = (name: string): string | undefined => all()[nameNow(name)];
 
 /** Keep `words` as box `name`'s unsaved ones, or drop what is kept for it. */
-export function keepSettingsDraft(name: string, words: string | null) {
+export function keepSettingsDraft(box: string, words: string | null) {
+  const name = nameNow(box);
   if (words === null) delete all()[name];
   else all()[name] = words;
   if (!browserGuest) try {
@@ -37,6 +45,18 @@ export const projectBox = (what: string, project: string) => `${what}:${project}
 /** A project removed from Yoke, or left, takes its unsent words with it. */
 export function forgetProjectDrafts(project: string) {
   for (const name of Object.keys(all())) if (name.endsWith(projectBox("", project))) keepSettingsDraft(name, null);
+}
+
+/** The words kept for room `from`, whose project is now in `to`, go there, before any typed there. True
+ *  when there were some. */
+export function takeProjectDrafts(from: string, to: string): boolean {
+  const names = Object.keys(all()).filter((name) => name.endsWith(projectBox("", from)));
+  for (const name of names) {
+    const there = projectBox(name.slice(0, -projectBox("", from).length), to);
+    keepSettingsDraft(there, [settingsDraft(name), settingsDraft(there)].filter(Boolean).join(" "));
+    keepSettingsDraft(name, null);
+  }
+  return names.length > 0;
 }
 
 type Box = HTMLInputElement | HTMLTextAreaElement;
