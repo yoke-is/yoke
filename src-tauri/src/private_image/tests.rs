@@ -1054,6 +1054,7 @@ fn a_link_where_an_image_opens_is_refused() {
 }
 
 mod moving;
+mod shared;
 
 /// Whether the tests of the real `hdiutil` may run: on CI's Mac, when its step asks, never on a
 /// person's.
