@@ -109,6 +109,7 @@ import { CanvasIcon, icon } from "./components/icons";
 import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { docLink } from "./components/docLink";
+import { dragCaptureOn } from "./drag/capturePreference";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnconfirmed, isUnreachable, plainWords, type Project, type UiError } from "./logic";
@@ -1500,9 +1501,10 @@ class Board {
     return h("div", { class: "drawer-head" }, chip, heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
   }
 
-  /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask. */
+  /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask,
+   *  unless the person turned that off. */
   private press(down: PointerEvent, b: Bead, card: HTMLElement) {
-    if (down.button !== 0 || down.altKey || down.metaKey || down.ctrlKey || this.fixed || (this.room && isEpic(b))) return;
+    if (down.button !== 0 || (down.altKey && dragCaptureOn()) || down.metaKey || down.ctrlKey || this.fixed || (this.room && isEpic(b))) return;
     const start = { x: down.clientX, y: down.clientY };
     let ghost: HTMLElement | null = null;
     const laneAt = (e: PointerEvent) => (e.target instanceof Element ? e.target.closest<HTMLElement>(".board-view .lane") : null);

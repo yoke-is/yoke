@@ -62,6 +62,14 @@ try {
         await viewer.getByRole('button', { name: 'Cancel' }).click();
         await note.waitFor();
       }
+      if (time === 2) {
+        // The note's link closes the picture and opens Settings at the switch.
+        await note.getByRole('link', { name: 'Settings' }).click();
+        await viewer.waitFor({ state: 'detached' });
+        await page.getByRole('checkbox', { name: 'Dragging over empty space' }).waitFor();
+        assert.equal(await page.getByRole('checkbox', { name: 'Dragging over empty space' }).isChecked(), true);
+        continue;
+      }
       await page.keyboard.press('Escape');
       await viewer.waitFor({ state: 'detached' });
     }
@@ -84,11 +92,10 @@ try {
     await drag();
     await note.getByRole('button', { name: 'Turn off' }).click();
     await viewer.waitFor({ state: 'detached' });
-    const link = page.locator('.toast .settings-link');
-    await link.waitFor();
+    await page.locator('.toast', { hasText: 'Settings, under Drag to capture' }).waitFor();
     await shot('off');
-    // The toast's link opens the switch, and it is off.
-    await link.click();
+    // The switch is off too.
+    await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
     const box = page.getByRole('checkbox', { name: 'Dragging over empty space' });
     await box.waitFor();
     assert.equal(await box.isChecked(), false);

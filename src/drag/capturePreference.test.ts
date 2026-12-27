@@ -41,8 +41,7 @@ it("Turn off closes the picture, stays off after a restart, and says where to tu
   const close = vi.fn();
   press(m.captureNote(close)!, "Turn off");
   expect(close).toHaveBeenCalledOnce();
-  expect(document.querySelector(".toast")?.textContent).toBe("Drag to capture is off. You can turn it back on in Settings → Drag to capture.");
-  expect(document.querySelector(".toast .settings-link")).not.toBeNull();
+  expect(document.querySelector(".toast")?.textContent).toBe("Drag to capture is off. You can turn it back on in Settings, under Drag to capture.");
   vi.resetModules();
   const again = await import("./capturePreference");
   expect(again.dragCaptureOn()).toBe(false);
@@ -76,4 +75,16 @@ it("an open Settings shows a choice made on the note", () => {
   document.body.append(box);
   m.setDragCapture(false);
   expect(box.checked).toBe(false);
+});
+
+it("the note's Settings link closes the picture and opens the switch", () => {
+  const close = vi.fn();
+  const opened = vi.fn();
+  window.addEventListener("yoke:open-settings", (e) => opened((e as CustomEvent).detail), { once: true });
+  const note = m.captureNote(close)!;
+  document.body.append(note);
+  expect(note.textContent).toContain("any time in Settings, under Drag to capture.");
+  note.querySelector<HTMLElement>(".settings-link")!.click();
+  expect(close).toHaveBeenCalledOnce();
+  expect(opened).toHaveBeenCalledWith("Drag to capture");
 });

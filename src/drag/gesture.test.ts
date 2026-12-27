@@ -129,6 +129,32 @@ it("turned off, no drag draws the box or takes a picture, Option held or not, an
   }
 });
 
+it("an Option-drag beside words selects them only once drag to capture is off", async () => {
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+  await installed();
+  const { setDragCapture } = await import("./capturePreference");
+  const p = document.createElement("p");
+  p.className = "beside";
+  p.textContent = "Hello reply text";
+  document.body.append(p);
+  const selects = () => {
+    p.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, altKey: true, clientX: 10, clientY: 20 }));
+    const range = document.createRange();
+    range.selectNodeContents(p.firstChild!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    p.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, altKey: true, clientX: 90, clientY: 20 }));
+    return !!document.querySelector(".yk-copy");
+  };
+  try {
+    expect(selects()).toBe(false);
+    setDragCapture(false);
+    expect(selects()).toBe(true);
+  } finally {
+    localStorage.removeItem("yoke.drag-capture");
+  }
+});
+
 it("asks nothing about a box over a row only the host sees, or over its words drawn elsewhere", async () => {
   const { chat } = await import("../chat");
   await installed();

@@ -18,12 +18,12 @@ export interface Viewed {
   name: string;
   /** The picture to show (a PDF's first page), as a data URL. */
   picture: string;
+  /** Makes what shows under the picture's actions, if anything, given what closes the viewer. */
+  extra?: (close: () => void) => HTMLElement | null;
   /** A PDF, and where it is on this Mac when it is. */
   pdf?: { path?: string };
   /** For a sketch: opens its drawing in the sketch editor, once the viewer has closed. */
   edit?: () => void;
-  /** Makes what shows under the picture's actions, if anything, given what closes the viewer. */
-  extra?: (close: () => void) => HTMLElement | null;
 }
 
 export interface ViewerActions {

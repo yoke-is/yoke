@@ -3,7 +3,7 @@
 import { toast } from "../components/toast";
 import { h } from "../dom";
 import { guestWindow } from "../role";
-import { withSettingsLinks } from "../settingsLink";
+import { settingsLink } from "../settingsLink";
 
 const KEY = "yoke.drag-capture";
 /** How many pictures come with the note, unless the person answers it sooner. */
@@ -55,12 +55,13 @@ export function captureNote(close: () => void): HTMLElement | null {
   if (known || noted >= NOTE_TIMES) return null;
   save({ noted: noted + 1 });
   // A guest's window has no Settings.
-  const place = guestWindow() ? "the account menu" : "Settings → Drag to capture";
+  const guest = guestWindow();
   const got = h("button", { type: "button", class: "btn" }, "Got it");
   const off = h("button", { type: "button", class: "btn capture-note-off" }, "Turn off");
   const note = h("section", { class: "capture-note", "aria-label": "About drag to capture" },
     h("p", {}, h("b", {}, "You dragged, so Yoke took a picture"), h("span", { class: "capture-note-tag" }, "Experimental")),
-    h("p", { class: "capture-note-more" }, ...withSettingsLinks(`Copy it, save it or draw on it. You can change this any time in ${place}.`, close)),
+    h("p", { class: "capture-note-more" }, "Copy it, save it or draw on it. You can change this any time in ",
+      ...(guest ? ["the account menu."] : [settingsLink("Settings", "Drag to capture", close), ", under Drag to capture."])),
     h("div", { class: "capture-note-actions" }, got, off));
   got.addEventListener("click", () => {
     save({ known: true });
@@ -71,7 +72,7 @@ export function captureNote(close: () => void): HTMLElement | null {
   off.addEventListener("click", () => {
     setDragCapture(false);
     close();
-    toast(`Drag to capture is off. You can turn it back on in ${place}.`);
+    toast(`Drag to capture is off. You can turn it back on in ${guest ? "the account menu" : "Settings, under Drag to capture"}.`);
   });
   return note;
 }
