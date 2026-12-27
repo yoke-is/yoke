@@ -966,12 +966,12 @@
 {"input":"## Notes\n\n- **line one\nDEBUG=verbose mode on\nlast line**\n\n> quoted line\n","level":"full","output":"## Notes\n\n- **line one\nDEBUG=v16\nlast line**\n\n> quoted line\n"},
 {"input":"```\nline one\nDEBUG=verbose mode on\nlast line\n```","level":"full","output":"```\nline one\nDEBUG=v16\nlast line\n```"},
 {"input":"{\"id\":7,\"note\":\"line one\\nDEBUG=verbose mode on\\nlast line\"}","level":"full","output":"{\"id\":7,\"note\":\"line one\\nDEBUG=verbose mode on\\nlast line\"}"},
-{"input":"TOKEN\u005fA=abcdnext and NOTE: ok","level":"floor","output":"TOKEN\u005fA=v24"},
-{"input":"TOKEN\u005fA=abcdnext and NOTE: ok","level":"full","output":"TOKEN\u005fA=v24"},
+{"input":"TOKEN\u005fA=abcdnext and NOTE: ok","level":"floor","output":"TOKEN\u005fA=v24"},
+{"input":"TOKEN\u005fA=abcdnext and NOTE: ok","level":"full","output":"TOKEN\u005fA=v24"},
 {"input":"Before the call, TOKEN\u005fA=abcdnext and NOTE: ok - and then we shipped it.","level":"floor","output":"Before the call, TOKEN\u005fA=v48"},
 {"input":"Before the call, TOKEN\u005fA=abcdnext and NOTE: ok - and then we shipped it.","level":"full","output":"Before the call, TOKEN\u005fA=v48"},
 {"input":"## Notes\n\n- **TOKEN\u005fA=abcdnext and NOTE: ok**\n\n> quoted line\n","level":"full","output":"## Notes\n\n- **TOKEN\u005fA=v28\n\n> quoted line\n"},
-{"input":"```\nTOKEN\u005fA=abcdnext and NOTE: ok\n```","level":"full","output":"```\nTOKEN\u005fA=v24\n```"},
+{"input":"```\nTOKEN\u005fA=abcdnext and NOTE: ok\n```","level":"full","output":"```\nTOKEN\u005fA=v24\n```"},
 {"input":"{\"id\":7,\"note\":\"TOKEN\u005fA=abcdnext and NOTE: ok\"}","level":"full","output":"{\"id\":7,\"note\":\"TOKEN\u005fA=v28"},
 {"input":"Meet at ٤٢ Main Street today","level":"floor","output":"Meet at ٤٢ Main Street today"},
 {"input":"Meet at ٤٢ Main Street today","level":"full","output":"Meet at a16 today"},
@@ -1001,5 +1001,12 @@
 {"input":"## Notes\n\n- **split key ghp\u005fABCDEF\u0001GHIJKLMNOPQRSTUVWX and API\u005fTOKEN=abc123**\n\n> quoted line\n","level":"full","output":"## Notes\n\n- **split key s32 and API\u005fTOKEN=v8\n\n> quoted line\n"},
 {"input":"```\nsplit key ghp\u005fABCDEF\u0001GHIJKLMNOPQRSTUVWX and API\u005fTOKEN=abc123\n```","level":"full","output":"```\nsplit key s32 and API\u005fTOKEN=v8\n```"},
 {"input":"{\"id\":7,\"note\":\"split key ghp\u005fABCDEF\\u0001GHIJKLMNOPQRSTUVWX and API\u005fTOKEN=abc123\"}","level":"full","output":"{\"id\":7,\"note\":\"split key ghp\u005fABCDEF\\u0001GHIJKLMNOPQRSTUVWX and API\u005fTOKEN=v8"},
+{"input":"split key ghp\u005fABCDEFGHIJKLMNOPQRSTUVWX, so​ghp\u005fABCDEF؀GHIJKLMNOPQRSTUVWX","level":"floor","output":"split key s32, so​s32"},
+{"input":"split key ghp\u005fABCDEFGHIJKLMNOPQRSTUVWX, so​ghp\u005fABCDEF؀GHIJKLMNOPQRSTUVWX","level":"full","output":"split key s32, so​s32"},
+{"input":"Before the call, split key ghp\u005fABCDEFGHIJKLMNOPQRSTUVWX, so​ghp\u005fABCDEF؀GHIJKLMNOPQRSTUVWX - and then we shipped it.","level":"floor","output":"Before the call, split key s32, so​s32 - and then we shipped it."},
+{"input":"Before the call, split key ghp\u005fABCDEFGHIJKLMNOPQRSTUVWX, so​ghp\u005fABCDEF؀GHIJKLMNOPQRSTUVWX - and then we shipped it.","level":"full","output":"Before the call, split key s32, so​s32 - and then we shipped it."},
+{"input":"## Notes\n\n- **split key ghp\u005fABCDEFGHIJKLMNOPQRSTUVWX, so​ghp\u005fABCDEF؀GHIJKLMNOPQRSTUVWX**\n\n> quoted line\n","level":"full","output":"## Notes\n\n- **split key s32, so​s32**\n\n> quoted line\n"},
+{"input":"```\nsplit key ghp\u005fABCDEFGHIJKLMNOPQRSTUVWX, so​ghp\u005fABCDEF؀GHIJKLMNOPQRSTUVWX\n```","level":"full","output":"```\nsplit key s32, so​s32\n```"},
+{"input":"{\"id\":7,\"note\":\"split key ghp\u005fABCDEFGHIJKLMNOPQRSTUVWX, so​ghp\u005fABCDEF؀GHIJKLMNOPQRSTUVWX\"}","level":"full","output":"{\"id\":7,\"note\":\"split key s32, so​s32\"}"},
 {"input":"Deploy 🚀 to https://staging.example.com/admin then ping Dana Example 👋🏽","level":"none","output":"Deploy 🚀 to https://staging.example.com/admin then ping Dana Example 👋🏽"}
 ]}
