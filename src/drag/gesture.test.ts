@@ -292,6 +292,47 @@ it("Esc cancels a box drag at any point, from the press on: the box goes and not
   expect(ask).not.toHaveBeenCalled();
 });
 
+it("a right-click during a drag ends it, whether or not the release still comes", async () => {
+  await installed();
+  const blank = withContext(document.createElement("div"), { kind: "region", text: "under the box" });
+  document.body.append(blank);
+  const clicked = vi.fn();
+  blank.addEventListener("click", clicked);
+  const send = (type: string, at: number, button = 0) => {
+    const e = new MouseEvent(type, { bubbles: true, cancelable: true, button, clientX: at, clientY: at });
+    blank.dispatchEvent(e);
+    return e;
+  };
+  const drawn = () => [document.querySelectorAll(".yk-box").length, document.documentElement.className];
+  // WebKit's menu takes the release; Chromium still sends it.
+  for (const released of [false, true]) {
+    send("pointerdown", 205);
+    send("pointermove", 280);
+    expect(drawn()).toEqual([1, "yk-dragging"]);
+    expect(send("contextmenu", 280, 2).defaultPrevented).toBe(false);
+    expect(drawn()).toEqual([0, ""]);
+    if (released) for (const type of ["pointerup", "click"]) send(type, 280);
+    send("pointermove", 300);
+    expect(drawn()).toEqual([0, ""]);
+  }
+  // Pressed, and not yet moved far enough for a box: moving on draws none.
+  send("pointerdown", 205);
+  send("contextmenu", 205, 2);
+  send("pointermove", 280);
+  expect(drawn()).toEqual([0, ""]);
+  await new Promise((r) => setTimeout(r, 5));
+  expect([app.call.mock.calls.length, view.mock.calls.length, clicked.mock.calls.length]).toEqual([0, 0, 0]);
+  // A right-click by itself holds back no later click.
+  send("pointerdown", 205, 2);
+  send("contextmenu", 205, 2);
+  send("pointerup", 205, 2);
+  send("click", 205);
+  expect(clicked).toHaveBeenCalledTimes(1);
+  // And the next drag takes its picture.
+  for (const [type, at] of [["pointerdown", 205], ["pointermove", 280], ["pointerup", 280]] as const) send(type, at);
+  await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+});
+
 it("discards a pending screenshot when Escape ends the selection", async () => {
   await installed();
   let reply!: (data: string) => void;

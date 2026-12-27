@@ -346,6 +346,18 @@ export function installDragToChat(): void {
     true,
   );
 
+  // A right-click during the drag. WebKit's context menu takes the release, so no pointerup ends it; a
+  // release that does come does nothing, as after Esc.
+  window.addEventListener(
+    "contextmenu",
+    () => {
+      if (!start) return;
+      endDrag();
+      cancelled = true;
+    },
+    true,
+  );
+
   window.addEventListener(
     "pointercancel",
     () => {
