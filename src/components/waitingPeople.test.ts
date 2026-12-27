@@ -12,6 +12,7 @@ const harbor = { id: "h", name: "Harbor", kitchen: { host: "local", name: "h" } 
 const garden = { id: "g", name: "Garden", kitchen: { host: "local", name: "g" } };
 const ana = { id: "ana", name: "Ana", admitted: true, role: "owner" };
 const wren = { id: "wren", name: "Wren Ito", admitted: false, role: "collaborator" };
+const gil = { id: "gil", name: "Gil", admitted: false, role: "viewer" };
 const bo = { id: "bo", name: "Bo", admitted: false, role: "viewer" };
 interface Room { members: { id: string; admitted: boolean }[] }
 let rooms: Record<string, Room>;
@@ -19,7 +20,9 @@ let rooms: Record<string, Room>;
 let hold: Promise<void> | null;
 let heard: ((e: { payload: string }) => void) | undefined;
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (event: string, on: typeof heard) => (event === "room-changed" && (heard = on), () => {})) }));
-const { watchRooms } = await import("../room");
+const { watchRooms, waitingCards } = await import("../room");
+const { tellOfWaiting } = await import("../attention");
+const { told, putAway } = await import("../waitingAsks");
 watchRooms();
 
 const settle = () => new Promise((r) => setTimeout(r));
@@ -28,7 +31,11 @@ const changed = async (id: string) => { heard!({ payload: id }); await settle();
 const rows = () => [...(waitingBar()?.querySelectorAll(".limit-moved strong") ?? [])].map((e) => e.textContent);
 const press = (name: string, el = waitingBar()) => [...el!.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === name)!;
 
+/** A button by the words on it. */
+const byWords = (words: string, el: Element) => [...el.querySelectorAll("button")].find((b) => b.textContent === words)!;
+
 beforeEach(async () => {
+  told.clear(); putAway.clear();
   hold = null;
   rooms = { h: { members: [ana] }, g: { members: [] } };
   Object.assign(app.state, { projects: [harbor, garden], joined: [], role: "host" });
@@ -84,6 +91,38 @@ it("Not now puts them away, removes no one, and leaves them at the top of People
   rooms.h = { members: [ana, wren] };
   await changed("h");
   expect(rows()).toEqual(["Wren Ito is waiting to join Harbor"]);
+});
+
+// Every way someone put away can be answered, outside the bar and People too.
+const answers: [string, () => Promise<void> | void][] = [
+  ["Admit on their card in the chat", () => byWords("Admit Gil", waitingCards(harbor as never)[0]).click()],
+  ["Remove on their card in the chat", () => byWords("Remove", waitingCards(harbor as never)[0]).click()],
+  ["another of the host's devices", async () => { rooms.h = { members: [ana, { ...gil, admitted: true }] }; await changed("h"); }],
+];
+for (const [how, answered] of answers) it(`asks again about someone put away who waits again after ${how}`, async () => {
+  rooms.h = { members: [ana, gil] };
+  await changed("h");
+  press("Not now: Gil").click();
+  expect(waitingBar()).toBeNull();
+  await answered(); await settle();
+  rooms.h = { members: [ana] };
+  await changed("h");
+  rooms.h = { members: [ana, gil] };
+  await changed("h");
+  expect(rows()).toEqual(["Gil is waiting to join Harbor"]);
+});
+
+it("a Remove that fails leaves them put away", async () => {
+  rooms.h = { members: [ana, gil] };
+  await changed("h");
+  press("Not now: Gil").click();
+  hold = Promise.reject({ message: "Can't reach Yoke's server." });
+  press("Remove Gil", waitingList(harbor as never)).click(); await settle();
+  rooms.h = { members: [ana] };
+  await changed("h");
+  rooms.h = { members: [ana, gil] };
+  await changed("h");
+  expect(waitingBar()).toBeNull();
 });
 
 it("Remove in People takes them out", async () => {
@@ -169,7 +208,8 @@ it("in a project on the server, asks its creator alone", async () => {
 it("keeps Not now, and an answer under way, while the web app has another project open", async () => {
   const view = (room: string, people: object[]) => ({ room, member: "ana", admitted: true, access: "owner", server: { mine: true, people, requests: {} } });
   const all = [{ ...ana, online: true }, { ...wren, online: true }, { ...bo, online: true }];
-  const show = (room: string, people: object[]) => { app.state.joined = [view(room, people)]; return rows(); };
+  // As guest.ts does on each read.
+  const show = (room: string, people: object[]) => { app.state.joined = [view(room, people)]; tellOfWaiting(room, people as never); return rows(); };
   app.state.role = "guest";
   expect(show("h", all)).toHaveLength(2);
   press("Not now: Wren Ito").click();
@@ -189,7 +229,7 @@ it("keeps Not now, and an answer under way, while the web app has another projec
   // Really gone, then back: still put away, until let in and waiting once more.
   show("h", [ana]);
   expect(show("h", all)).toEqual(["Bo is waiting to join Harbor"]);
-  press("Let Wren Ito in", waitingList(harbor as never)).click(); await settle();
+  press("Remove Wren Ito", waitingList(harbor as never)).click(); await settle();
   expect(show("h", all)).toEqual(["Bo is waiting to join Harbor"]);
   show("h", [ana]);
   expect(show("h", all)).toHaveLength(2);

@@ -12,6 +12,7 @@ import type { Project } from "./logic";
 import { drawnPlaces } from "./thread";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
+import { askKey, forgetAnswered, told } from "./waitingAsks";
 import { asksPerson, authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
@@ -365,15 +366,15 @@ export function tellAboutRequest(thread: string, news: string, admitted: boolean
   else if (!inboxShown()) toast(`${news}${name ? ` in ${name}` : ""}. ${body}`, { plain: true });
 }
 
-/** Who a banner already told of waiting to join, by project. */
-const waited = new Map<string, Set<string>>();
-/** `people` wait to be let in to the project `thread`: one banner for each while Yoke is in the
+/** `people` are all those in the project `thread` or waiting to be let in: one banner for each who waits while Yoke is in the
  *  background, also when they leave and come back. In front, the bar above the window says it (waitingPeople.ts). */
-export function tellOfWaiting(thread: string, people: readonly { id: string; name: string }[]) {
-  const told = waited.get(thread) ?? new Set<string>();
-  waited.set(thread, new Set([...told, ...people.map((m) => m.id)]));
+export function tellOfWaiting(thread: string, people: readonly { id: string; name: string; admitted: boolean }[]) {
+  forgetAnswered(thread, people);
   for (const m of people) {
-    if (told.has(m.id) || inFront()) continue;
+    const key = askKey(thread, m.id);
+    if (m.admitted || told.has(key)) continue;
+    told.add(key);
+    if (inFront()) continue;
     const project = state.projects.find((p) => p.id === thread)?.name;
     const news = `${m.name.trim() || "Someone"} is waiting to join`;
     void call("notify", { thread, title: project ? `${news} ${project}` : news, body: "Open Yoke to let them in." }).catch(() => {});

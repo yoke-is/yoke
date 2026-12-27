@@ -361,6 +361,12 @@ it("tells the host in the background of each person who starts waiting to join, 
   waiting("Bo", "Wren Ito");
   await changed(p.id);
   expect(banners()).toHaveLength(2);
+  // Let in, then waiting once more: that is news.
+  answers((cmd) => (cmd === "room_view" ? { online: true, held: [], members: [{ id: "Bo", name: "Bo", admitted: true }] } : []));
+  await changed(p.id);
+  waiting("Bo");
+  await changed(p.id);
+  expect(banners().slice(2).map((b) => b.title)).toEqual(["Bo is waiting to join Yoke"]);
 });
 
 it("sends no banner about someone waiting while Yoke is in front, where the bar says it", async () => {

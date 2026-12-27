@@ -1,5 +1,6 @@
 // Who is in a project on the server, and for the person who made it: inviting by email address,
 // letting in, and removing. The server checks each of these; this only draws and asks.
+import { removing } from "../waitingAsks";
 import { call, render } from "../app";
 import { button, h } from "../dom";
 import { initials } from "../memberAvatarsLogic";
@@ -71,7 +72,7 @@ export function serverPeople(room: string, me: string, mine: boolean, people: re
   function remove(p: ServerPerson) {
     const b = off(button(`Remove ${p.name}`, () => confirmDialog({
       title: `Remove ${p.name}?`, detail: "They're out at once, and any invite waiting for them ends. To bring them back, invite them again and let them in.",
-      yes: "Remove", from: b, act: () => void act(room, async () => (await call("server_remove", { id: room, member: p.id }), `Removed ${p.name}.`)),
+      yes: "Remove", from: b, act: () => void act(room, async () => (await removing(room, p.id, () => call("server_remove", { id: room, member: p.id })), `Removed ${p.name}.`)),
     }), "link server-remove"));
     return b;
   }

@@ -4,6 +4,7 @@
 import type { SharedOwnerAgent } from "./ownerAgentsLogic";
 import { listen } from "@tauri-apps/api/event";
 import { tellAboutRequest, tellOfWaiting } from "./attention";
+import { removing } from "./waitingAsks";
 import { approveTip, denyTip, heldNews, heldTo, heldSince } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
@@ -108,7 +109,7 @@ function setRoom(id: string, view: RoomView | null) {
   // Any change to the room may be someone joining, leaving or being removed, or an Owner making
   // or revoking a link: the invites are read again the next time Share draws (only it reads them).
   staleInvites.add(id);
-  tellOfWaiting(id, view?.members.filter((m) => !m.admitted) ?? []);
+  tellOfWaiting(id, view?.members ?? []);
   if (view) return tellOfRequests(id, view);
   edited(id);
   for (const m of [links, history, inviteErrors]) m.delete(id);
@@ -278,9 +279,15 @@ export function watchRooms() {
   });
 }
 
+/** `room_act`: a removal is noted, so they are asked about if they wait again. */
+function actOn(p: Project, act: string, args: Record<string, unknown> = {}) {
+  const go = () => call<RoomView | null>("room_act", { id: p.id, act, ...args });
+  return act === "revoke" ? removing(p.id, String(args.member), go) : go();
+}
+
 const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
   run(p, async () => {
-    const v = await call<RoomView | null>("room_act", { id: p.id, act, ...args });
+    const v = await actOn(p, act, args);
     // Its canvases stop being shared; a room opened later starts again from the files.
     if (act === "close") void import("./canvas/live").then((m) => m.hostClosed(p.id));
     return v;
@@ -291,7 +298,7 @@ async function settle(p: Project, act: "admit" | "revoke", member: string): Prom
   let problem: string | null = null;
   await run(p, async () => {
     try {
-      return await call<RoomView | null>("room_act", { id: p.id, act, member });
+      return await actOn(p, act, { member });
     } catch (e) {
       problem = (e as UiError).message;
       throw e;

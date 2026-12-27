@@ -734,7 +734,7 @@ async function refreshGuest(room: string) {
   await readJoined(room);
   if (!joinedIn(room) || (browserGuest && state.selected !== room)) return;
   tellOfAgentAsks(joinedIn(room)!);
-  if (v.server?.mine) tellOfWaiting(room, v.server.people.filter((m) => !m.admitted));
+  if (v.server?.mine) tellOfWaiting(room, v.server.people);
   if (thread.status === "fulfilled") replaceThread(room, thread.value);
   if (status.status === "fulfilled") {
     state.status.set(room, status.value);

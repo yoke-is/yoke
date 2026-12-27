@@ -10,12 +10,11 @@ import { isGuestIn, joinedIn, shutOut } from "../role";
 import { roleName } from "../roleNames";
 import { letIn, takeOut, waitingToJoin } from "../room";
 import { ASKED_AGAIN_CHECK } from "../shareLogic";
+import { askKey, putAway, removing } from "../waitingAsks";
 import { toast } from "./toast";
 
 interface Waiter { project: Project; key: string; id: string; name: string; photo: string | null; role: string; again: boolean }
 
-/** Put away with Not now, until they are answered or this window closes. */
-const later = new Set<string>();
 /** Being let in or removed, or let in with the list that says so still on its way. */
 const answering = new Set<string>();
 const problems = new Map<string, string>();
@@ -25,7 +24,7 @@ function waitersIn(p: Project): Waiter[] {
   const v = isGuestIn(p.id) ? joinedIn(p.id) : undefined;
   const people = v ? (v.server?.mine && !shutOut(v) ? v.server.people.filter((m) => !m.admitted) : []) : p.on_mac ? [] : waitingToJoin(p);
   return people.map((m) => ({
-    project: p, key: JSON.stringify([p.id, m.id]), id: m.id, name: m.name.trim() || "Someone with no name", photo: m.photo ?? null,
+    project: p, key: askKey(p.id, m.id), id: m.id, name: m.name.trim() || "Someone with no name", photo: m.photo ?? null,
     role: roleName(m.role ?? "collaborator"), again: "asked_again" in m && !!m.asked_again,
   }));
 }
@@ -34,14 +33,13 @@ function waitersIn(p: Project): Waiter[] {
  *  once they are read its creator is always among them. */
 const peopleRead = (p: Project) => !isGuestIn(p.id) || !!joinedIn(p.id)?.server?.people.length;
 
-/** Everyone waiting. Someone answered and gone is forgotten, so they are asked about if they wait again;
- *  someone put away who only left and came back stays put away. */
+/** Everyone waiting, once the answers and problems of those no longer waiting are forgotten. */
 function waiters(): Waiter[] {
   const all = state.projects.flatMap(waitersIn);
   const keys = new Set(all.map((w) => w.key));
   const read = new Set(state.projects.filter(peopleRead).map((p) => p.id));
   const gone = (k: string) => !keys.has(k) && read.has((JSON.parse(k) as [string, string])[0]);
-  for (const k of answering) if (gone(k)) { answering.delete(k); later.delete(k); }
+  for (const k of answering) if (gone(k)) answering.delete(k);
   for (const k of problems.keys()) if (gone(k)) problems.delete(k);
   return all;
 }
@@ -54,7 +52,8 @@ async function answer(w: Waiter, act: "admit" | "remove"): Promise<void> {
   let problem: string | null = null;
   if (isGuestIn(w.project.id)) {
     try {
-      await call(act === "admit" ? "server_admit" : "server_remove", { id: w.project.id, member: w.id });
+      const to = { id: w.project.id, member: w.id };
+      await (act === "admit" ? call("server_admit", to) : removing(w.project.id, w.id, () => call("server_remove", to)));
     } catch (e) {
       problem = (e as UiError | null)?.message || "That didn't go through. Try again.";
     }
@@ -88,7 +87,7 @@ let drawn: { from: string; bar: HTMLElement } | null = null;
 
 /** The bar above every view while someone waits; null when no one does, or each was put away. */
 export function waitingBar(): HTMLElement | null {
-  const now = waiters().filter((w) => !later.has(w.key));
+  const now = waiters().filter((w) => !putAway.has(w.key));
   const spoken = now.map((w) => `${w.name} is waiting to join ${w.project.name}.`).join(" ");
   if (live.textContent !== spoken) live.textContent = spoken;
   if (!now.length) return (drawn = null);
@@ -104,7 +103,7 @@ export function waitingBar(): HTMLElement | null {
         h("div", { class: "limit-moved-actions" },
           admit(w, "bar"),
           press(w, "bar", "Not now", `Not now: ${w.name}`, `Leave ${w.name} waiting to join ${w.project.name}`, () => {
-            later.add(w.key);
+            putAway.add(w.key);
             toast(`${w.name} is still waiting, at the top of People in ${w.project.name}.`, { plain: true });
             render();
           }, "btn"))),
