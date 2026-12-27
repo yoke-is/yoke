@@ -78,7 +78,7 @@ fn restart_within(
             // It may be under way after any other failure, such as a command that gave up on a slow
             // engine, or an engine that couldn't save that it took it.
             Some(BridgeError::Refused(
-                "The swarm engine didn't answer, and the agent hasn't restarted so far. Look at its row in a minute before you try again.".into(),
+                "The swarm engine didn't confirm the restart, and the agent hasn't restarted so far. Look at its row in a minute before you try again.".into(),
             ))
         }
         Some(Err(e)) => return Err(e),
@@ -488,6 +488,10 @@ mod tests {
                 true,
                 "restart refused: No space left on device (os error 28)",
             ),
+            (
+                false,
+                "restart refused: No space left on device (os error 28)",
+            ),
             (false, "Resource temporarily unavailable (os error 35)"),
         ] {
             let take = if taken {
@@ -503,7 +507,7 @@ mod tests {
                 assert_eq!(end, Ok(End::Back), "{said}");
             } else {
                 assert!(
-                    matches!(&end, Err(BridgeError::Refused(why)) if why.contains("didn't answer")),
+                    matches!(&end, Err(BridgeError::Refused(why)) if why.contains("didn't confirm the restart")),
                     "{end:?}"
                 );
             }
