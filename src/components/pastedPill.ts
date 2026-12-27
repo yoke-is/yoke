@@ -68,6 +68,9 @@ export function showPasted(text: string, n: number, asText: () => void, from?: H
     h("div", { class: "paste-actions" }, regular, copy),
     body,
   );
+  // Outside every pane, so it says for itself which joined project its words are from (`inAskScope`).
+  const project = from?.closest<HTMLElement>("[data-ask-project]")?.dataset.askProject;
+  if (project) dialog.dataset.askProject = project;
   const scrim = h("div", { class: "paste-scrim" }, dialog);
   scrim.addEventListener("click", (e) => e.target === scrim && close());
   const release = modal(dialog, { escape: () => close(), from });

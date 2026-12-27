@@ -257,6 +257,45 @@ it("a box drawn in someone else's project says nothing of this Mac's own: not th
   }
 });
 
+it("in someone else's project, words in a paste opened from its pane can be asked about, and one opened from outside it can't", async () => {
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+  await installed();
+  const { sentPaste } = await import("../components/pastedPill");
+  const main = document.createElement("main");
+  main.dataset.askProject = "p";
+  const outside = document.createElement("div");
+  document.body.append(main, outside);
+  /** Opens a paste from `pane`, selects its words, and gives the button beside them. */
+  const askIn = (pane: HTMLElement) => {
+    pane.replaceChildren(sentPaste("Notes from the call", 1, ""));
+    pane.querySelector<HTMLButtonElement>(".paste-open")!.click();
+    const body = document.querySelector<HTMLElement>(".paste-body")!;
+    body.classList.add("plain");
+    body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+    const words = document.createRange();
+    words.selectNodeContents(body);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(words);
+    body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+    return document.querySelector<HTMLButtonElement>(".yk-copy-ask")!;
+  };
+  app.state.joined = [{ room: "p" }];
+  try {
+    expect(askIn(outside).disabled).toBe(true);
+    const button = askIn(main);
+    expect(button.disabled).toBe(false);
+    button.click();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0]?.[2]).toContain('"text":"Notes from the call"');
+    // Nor can one opened from a pane that shows another project.
+    main.dataset.askProject = "q";
+    expect(askIn(main).disabled).toBe(true);
+  } finally {
+    app.state.joined = [];
+    document.querySelector<HTMLButtonElement>(".paste-close")?.click();
+  }
+});
+
 it("Esc cancels a box drag at any point, from the press on: the box goes and nothing is asked or clicked", async () => {
   await installed();
   ask.mockClear();
