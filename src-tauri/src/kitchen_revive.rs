@@ -239,34 +239,39 @@ fn drop_old(starts: &mut Vec<u64>) {
     starts.retain(|at| now.saturating_sub(*at) < STARTS_IN.as_millis() as u64);
 }
 
-/// Kitchen `id` as `kitchen ls` on `host` shows it now, and whether that Kitchen can bring it back
-/// safely.
+/// Kitchen `id` as `kitchen ls` on `host` shows it now, null when it lists none, and whether that
+/// Kitchen can bring it back safely. None when it couldn't be asked.
 fn listed(b: &KitchenBridge, host: &str, id: &str) -> Option<(serde_json::Value, bool)> {
-    let ls = b.kitchen_call(host, "", &["ls"]).ok()?;
-    let ls: serde_json::Value = serde_json::from_str(&ls).ok()?;
-    let can = |op: &str| {
-        ls["operations"]
-            .as_array()
-            .is_some_and(|all| all.iter().any(|o| o == op))
-    };
-    let kitchen = ls["kitchens"].as_array()?.iter().find(|k| k["id"] == id)?;
-    Some((kitchen.clone(), can("resume-only") && can("start-delivery")))
+    let ls = b.kitchen_call(host, "", &["ls"]).map_err(|e| e.to_string());
+    let ls = ls.and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()));
+    let ls: serde_json::Value = ls
+        .map_err(|e| eprintln!("yoke: couldn't list the kitchens on {host}: {e}"))
+        .ok()?;
+    let all = |of: &str| ls[of].as_array().cloned().unwrap_or_default();
+    let operations = all("operations");
+    let can = |op: &str| operations.iter().any(|o| o == op);
+    let kitchen = all("kitchens").into_iter().find(|k| k["id"] == id);
+    Some((
+        kitchen.unwrap_or_default(),
+        can("resume-only") && can("start-delivery"),
+    ))
 }
 
 /// Whether `s`, found down, crashed: it was last asked to run, its agents can come back, and the
-/// very supervisor Yoke saw running it is gone. Anything else, or no answer, isn't Yoke's to start.
-fn crashed(b: &KitchenBridge, s: &Seen) -> bool {
+/// very supervisor Yoke saw running it is gone. None when that can't be told now.
+fn crashed(b: &KitchenBridge, s: &Seen) -> Option<bool> {
     let (Some(id), Some(supervisor)) = (&s.id, &s.supervisor) else {
-        return false;
+        return Some(false);
     };
-    listed(b, &s.host, id).is_some_and(|(k, can_resume)| {
+    let (k, can_resume) = listed(b, &s.host, id)?;
+    Some(
         can_resume
             && k["running"] == false
             && k["lifecycle"] == "running"
             && k["resumable"] == true
             && k["supervisor"]["id"] == supervisor.as_str()
-            && k["supervisor"]["alive"] == false
-    })
+            && k["supervisor"]["alive"] == false,
+    )
 }
 
 fn now_ms() -> u64 {
@@ -498,10 +503,16 @@ pub fn on_down(
         (Some(was), Some(now)) => now > was + RESTART_GAP,
         _ => false,
     };
-    let gone = remembered
+    let gone = match remembered
         .filter(|s| saved && !held && s.phase == Phase::Running && !restarted(s.boot))
-        .filter(|s| crashed(b, s))
-        .and_then(|s| s.supervisor);
+    {
+        Some(s) => match crashed(b, &s) {
+            Some(yes) => s.supervisor.filter(|_| yes),
+            // A later read decides.
+            None => return Down::NotRunning(e.to_string()),
+        },
+        None => None,
+    };
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = load(&dir);
     let Some(i) = seen.iter().position(|s| s.is(k)) else {
@@ -583,14 +594,43 @@ fn still_starting(since: u64, why: &str) -> Down {
     ))
 }
 
+/// Enter in `project`'s audit log what Yoke did by itself.
+fn log(dir: &Path, project: &str, action: &str) {
+    let yoke = crate::audit::Actor {
+        name: "Yoke".into(),
+        kind: "yoke".into(),
+        id: None,
+    };
+    let fact = crate::audit::Fact::new(now_ms(), "restart", action.into(), yoke);
+    if let Err(e) = crate::audit::record(dir, project, &[fact]) {
+        crate::applog::write(&format!("A restart's audit entry wasn't kept: {e}"));
+    }
+}
+
 /// Start `s`, the kitchen of `project`, after a crash, off the caller's thread. `before` is how it
 /// was remembered until then.
 fn start_later(b: &Arc<KitchenBridge>, stop: &Arc<Stop>, project: &str, s: Seen, before: Seen) {
     let (b, stop, project) = (Arc::clone(b), Arc::clone(stop), project.to_string());
     crate::stop::spawn("kitchen-restart", move || {
         let k = s.kitchen();
-        let started = agents_start::start(&b, &stop, &project);
         let dir = b.store().dir().to_path_buf();
+        log(
+            &dir,
+            &project,
+            "Starting this project's agents again after they crashed. Stop suspends them.",
+        );
+        let started = agents_start::start(&b, &stop, &project);
+        log(
+            &dir,
+            &project,
+            match &started {
+                Started::Up { .. } => "The agents are back after a crash. Stop suspends them.",
+                Started::Busy { .. } => "The agents were already being started after a crash.",
+                Started::Stopped => "Everything was stopped, so the crashed agents stay down.",
+                Started::Unknown { .. } => "Couldn't confirm that the crashed agents came back.",
+                _ => "The agents couldn't be started again after a crash.",
+            },
+        );
         {
             let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let mut seen = load(&dir);
@@ -607,7 +647,8 @@ fn start_later(b: &Arc<KitchenBridge>, stop: &Arc<Stop>, project: &str, s: Seen,
                 Started::Stopped if ours => {
                     (seen[i].phase, seen[i].starts) = (before.phase, before.starts);
                 }
-                Started::Unreachable { .. } if ours => seen[i].phase = before.phase,
+                // Nothing was started.
+                Started::Unreachable { .. } if ours => seen[i] = before,
                 Started::Refused { code, text } => {
                     seen[i].release_due = before.release_due;
                     if ours && matches!(code.as_str(), "suspended" | "closed" | "stopped") {
@@ -619,11 +660,18 @@ fn start_later(b: &Arc<KitchenBridge>, stop: &Arc<Stop>, project: &str, s: Seen,
                     }
                 }
                 Started::Mismatch { problem } | Started::Failed { problem } if ours => {
+                    // `Failed` may be a stop whose Mac hasn't confirmed it: that one came up.
+                    if matches!(started, Started::Mismatch { .. }) {
+                        seen[i].release_due = before.release_due;
+                    }
                     seen[i].phase = Phase::Failed {
                         problem: problem.clone(),
                     };
                 }
-                Started::Unsupported if ours => leave(&mut seen, i),
+                Started::Unsupported if ours => {
+                    seen[i].release_due = before.release_due;
+                    leave(&mut seen, i);
+                }
                 _ => {}
             }
             save(&dir, &seen);
@@ -1579,6 +1627,7 @@ mod tests {
   suspend) root=$(dirname "$0"); rm -f "$root/up"; echo suspended > "$root/lifecycle"; exit 0 ;;
   ls)
     root=$(dirname "$0"); up=false; [ -e "$root/up" ] && up=true
+    if [ -e "$root/no-ls" ]; then echo "Connection closed" >&2; exit 1; fi
     alive=$up; [ -e "$root/survives" ] && alive=true
     can=true; [ -e "$root/cant" ] && can=false
     ops='"resume-only","start-delivery"'; [ -e "$root/old-kitchen" ] && ops='"open"'
@@ -1666,6 +1715,16 @@ mod tests {
             assert_eq!(f.asked("resume-only"), 1, "{host}");
             assert_eq!(fs::read_to_string(f.path("delivered")).unwrap(), "a1\n");
             assert_eq!(f.opens(), 0, "never `open`, which can replace an agent");
+            let project = f.b.store().load_projects().unwrap().unwrap()[0].id.clone();
+            let log = crate::audit::read(f.b.store().dir(), &project).unwrap();
+            let log: Vec<_> = log.entries.iter().map(|e| e.action.as_str()).collect();
+            assert_eq!(
+                log,
+                [
+                    "Starting this project's agents again after they crashed. Stop suspends them.",
+                    "The agents are back after a crash. Stop suspends them."
+                ]
+            );
         }
     }
 
@@ -1722,6 +1781,42 @@ mod tests {
         f.crash();
         f.comes_back(&k);
         assert_eq!(f.asked("resume-only"), 3);
+    }
+
+    #[test]
+    fn a_mac_that_cannot_be_asked_what_happened_is_asked_again() {
+        let (f, k) = modern("box");
+        f.crash();
+        f.set("no-ls", "");
+        f.stays_down(&k, "nobody knows yet");
+        f.unset("no-ls");
+        f.comes_back(&k);
+    }
+
+    #[test]
+    fn a_connection_lost_before_the_start_does_not_count_as_one() {
+        let (f, k) = modern("box");
+        f.crash();
+        // The connection goes once Yoke has seen the crash, as the start begins.
+        let real = fs::read_to_string(f.path("ssh")).unwrap();
+        f.set("ssh-real", &real);
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(f.path("ssh-real"), fs::Permissions::from_mode(0o755)).unwrap();
+        f.set(
+            "ssh",
+            "#!/bin/sh\nroot=$(dirname \"$0\")\n[ -e \"$root/offline\" ] && { echo 'ssh: connect to host box: timed out' >&2; exit 255; }\nexec \"$root/ssh-real\" \"$@\"\n",
+        );
+        let before = f.seen();
+        let mut after = before.clone();
+        after.phase = Phase::Reopening { since: now_ms() };
+        (after.starts, after.release_due) = (vec![now_ms()], true);
+        save(f.b.store().dir(), &[after.clone()]);
+        f.set("offline", "");
+        let project = f.b.store().load_projects().unwrap().unwrap()[0].id.clone();
+        start_later(&f.b, &f.stop, &project, after, before.clone());
+        until("it is as it was", || f.seen() == before);
+        f.unset("offline");
+        f.comes_back(&k);
     }
 
     #[test]
