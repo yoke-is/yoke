@@ -111,7 +111,7 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
     ask.pulls.length ? null : h("p", {}, "No open pull requests."),
   ];
 }
-type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; draft?: string; saving?: boolean; saveError?: string;
+type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; draft?: string; saving?: "Saving…" | "Saved"; saveError?: string;
   /** The saved note open for editing, as typed so far. */ editing?: string; changing?: boolean; changeError?: string;
   /** The last edit or clear: the note before it, which Undo puts back, and the note it left (null when cleared). */ undo?: { was: string; left: string | null } };
 /** How often, and for how long, the tab looks for the note the Concierge was asked to write. */
@@ -150,16 +150,16 @@ function writeNote(p: Project, state: Loaded, refresh: () => void | Promise<void
   box.addEventListener("input", () => keepSettingsDraft(noteDraft(p.id), box.value || null));
   // The form goes once the saved note is read back, and words typed meanwhile would go with it.
   box.readOnly = !!state.saving;
-  const save = button(state.saving ? "Saving…" : "Save note", () => {
+  const save = button(state.saving ?? "Save note", () => {
     const text = box.value.trim();
     if (!text) return box.focus();
-    state.saving = true;
+    state.saving = "Saving…";
     state.saveError = undefined;
     render();
     call("deploy_note_save", { id: p.id, text }).then(
-      () => { keepSettingsDraft(noteDraft(p.id), null); return refresh(); },
+      () => { keepSettingsDraft(noteDraft(p.id), null); state.saving = "Saved"; return refresh(); },
       (e) => { state.saveError = plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't save the note." }); },
-    ).finally(() => { state.saving = false; render(); });
+    ).finally(() => { state.saving = undefined; render(); });
   }, "deploy-note-save");
   save.disabled = !!state.saving;
   return h("details", { class: "deploy-note-write", ...(state.draft ? { open: "" } : {}) },

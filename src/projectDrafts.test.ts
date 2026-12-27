@@ -173,7 +173,7 @@ it("the deployment note stays as saved, and can't be changed, until its form goe
   answers.deploy_inspect = () => new Promise((r) => (inspected = r));
   await s.press("Save note");
   const box = s.box(".deploy-note-text")!;
-  expect([box.readOnly, box.value]).toEqual([true, "By hand"]);
+  expect([box.readOnly, box.value, s.box(".deploy-note-save")!.textContent]).toEqual([true, "By hand", "Saved"]);
   expect(store.size, "saved, so no longer kept").toBe(0);
   inspected({ ...NO_NOTE, instructions: "By hand", needs_instructions: false });
   await tick();
@@ -198,7 +198,7 @@ it("the deployment note can't be changed while it is being saved, and can when t
   const s = await open();
   s.type(".deploy-note-text", "By hand");
   await s.press("Save note");
-  expect(s.box(".deploy-note-text")!.readOnly).toBe(true);
+  expect([s.box(".deploy-note-text")!.readOnly, s.box(".deploy-note-save")!.textContent]).toEqual([true, "Saving…"]);
   fail({ kind: "invalid", message: "No room." });
   await tick();
   await tick();
