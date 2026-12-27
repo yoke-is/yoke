@@ -17,11 +17,11 @@ import { plainWords, type KitchenStatus, type Project, type UiError } from "./lo
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
 import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
-import { dropScrollers, showInChat, time } from "./components/chatView";
+import { dropScrollers, knownMentions, sentWords, showInChat, time } from "./components/chatView";
 import { ownSpeaker } from "./components/messageFace";
 import { dropComposers, editAgain } from "./components/composer";
 import { openJobs } from "./components/dialogs";
-import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, viewerIn, viewerOf } from "./role";
+import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, shutOutWhy, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
@@ -678,12 +678,24 @@ interface Watched {
   telling?: ReturnType<typeof setTimeout>;
   /** When the guest is told of tasks at the latest, while that is waiting; else 0. */
   tellBy: number;
+  /** The newest chat and status reads shown, by their place in `reads`. */
+  shown: { thread: number; status: number };
 }
+/** How many times this window has read a joined room's chat and status. */
+let reads = 0;
 const watchedRooms = new Map<string, Watched>();
 function watched(room: string): Watched {
   let w = watchedRooms.get(room);
-  if (!w) watchedRooms.set(room, (w = { hostWasOnline: true, wasViewer: false, tellBy: 0 }));
+  if (!w) watchedRooms.set(room, (w = { hostWasOnline: true, wasViewer: false, tellBy: 0, shown: { thread: 0, status: 0 } }));
   return w;
+}
+
+/** Whether read number `read` may show: refreshes overlap, and an older read can be answered last. */
+function showsRead(room: string, what: "thread" | "status", read: number): boolean {
+  const { shown } = watched(room);
+  if (read < shown[what]) return false;
+  shown[what] = read;
+  return true;
 }
 
 /** The joined rooms are not the ones this window knows: a host moved a project to a new room, whose
@@ -729,12 +741,13 @@ async function refreshGuest(room: string) {
     void import("./canvas/live").then((m) => m.guestHostOnline(room, v.host_online));
   }
   const began = Date.now();
+  const read = ++reads;
   const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: room }), call<KitchenStatus>("kitchen_status", { id: room })]);
   await readJoined(room);
   if (!joinedIn(room) || (browserGuest && state.selected !== room)) return;
   tellOfAgentAsks(joinedIn(room)!);
-  if (thread.status === "fulfilled") replaceThread(room, thread.value);
-  if (status.status === "fulfilled") {
+  if (thread.status === "fulfilled" && showsRead(room, "thread", read)) replaceThread(room, thread.value);
+  if (status.status === "fulfilled" && showsRead(room, "status", read)) {
     state.status.set(room, status.value);
     state.statusReadAt?.set(room, began);
   }
@@ -759,14 +772,9 @@ async function refreshGuest(room: string) {
 export function guestBanner(p: Project): HTMLElement | null {
   const v = joinedIn(p.id);
   if (!v || !isGuestIn(p.id)) return null;
-  const why = v.server && v.deleted
-    ? "This project was deleted. Leave it to close it here."
-    : v.deleted
-    ? "The owner stopped sharing this project. Leave it to take it off your projects."
-    : v.left_org
-    ? "This project no longer lets your Yoke account in. Ask the owner for a new link, or leave it."
-    : v.removed
-      ? "The owner removed you from this project. Leave it to take it off your projects."
+  const ended = shutOutWhy(v);
+  const why = ended
+    ? `${ended}. ${v.server && v.deleted ? "Leave it to close it here." : v.left_org && !v.deleted ? "Ask the owner for a new link, or leave it." : "Leave it to take it off your projects."}`
       : v.other_account
       ? "You joined this project as another Yoke account. Log in as that account, ask the owner for a new invite, or leave it."
       : v.not_let_in
@@ -1056,7 +1064,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
-      h("div", { class: "bubble" }, m.text),
+      h("div", { class: "bubble" }, ...sentWords(p, m.text, knownMentions(p, "guest"), `${p.id}:${m.id}`)),
       h(
         "div",
         { class: "working note" },

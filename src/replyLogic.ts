@@ -56,7 +56,7 @@ export function quoteText(text: string): string {
     if (block.kind === "image") return `[Image: ${block.alt || "image"}]`;
     if (block.kind === "quote") return block.blocks.map(blockText).join("\n\n").split("\n").map((line) => line ? `> ${line}` : ">").join("\n");
     if (block.kind === "code") return pageSummary(block) ?? block.text;
-    if (block.kind === "p") return inline(block.inline);
+    if (block.kind === "p" || block.kind === "heading") return inline(block.inline);
     if (block.kind === "table") return [block.header, ...block.rows].map((row) => row.map(inline).join(" | ")).join("\n");
     return block.items.map((item, i) => `${block.kind === "ol" ? `${block.start + i}.` : "-"} ${inline(item)}`).join("\n");
   };

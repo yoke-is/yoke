@@ -69,6 +69,15 @@ pub struct Ask {
     pub route: Option<crate::prompt_route::Route>,
 }
 
+impl Ask {
+    /// Whether it waits on the person: not an optional offer or tip, which waits on nobody, nor a
+    /// prompt the project's lead has or just answered (`forPerson` in `src/promptLogic.ts`).
+    pub fn for_person(&self) -> bool {
+        use crate::prompt_route::Route;
+        !self.optional && !matches!(self.route, Some(Route::Lead | Route::Answered))
+    }
+}
+
 /// A numbered choice on a screen: the question above it and each option's
 /// label (which is also what must still be on screen to press it).
 #[derive(Debug, Clone, PartialEq)]
