@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadNote, loadedTimeout, timeoutNote } from "./vitest-slot.mjs";
+import { loadNote, loadedTimeout, slowTests, timeoutNote } from "./vitest-slot.mjs";
 
 describe("the load note at the end of a test run", () => {
   it("names the load and what to do when it ran past the core count", () => {
@@ -30,5 +30,29 @@ describe("the per-test timeout on a loaded Mac", () => {
     expect(timeoutNote(60000, 18)).toBe(
       "This Mac's load is past its 18 cores, so each test may take up to 60 s instead of 5 s.",
     );
+  });
+});
+
+describe("the tests CI would have stopped", () => {
+  const ran = (name: string, duration: number, timeout = 15000, state = "pass") => ({ type: "test", name, timeout, result: { state, duration } });
+  const files = [{ name: "src/a.test.ts", tasks: [
+    ran("quick", 4900),
+    ran("waits", 8200),
+    ran("fails", 9000, 15000, "fail"),
+    ran("asks for longer", 9000, 60000),
+    { type: "test", name: "skipped", timeout: 15000 },
+    { type: "suite", name: "a group", tasks: [ran("waits too", 5100)] },
+  ] }];
+
+  it("are those that passed past vitest's default without a timeout of their own", () => {
+    expect(slowTests(files, 15000)).toEqual([
+      { file: "src/a.test.ts", name: "waits", ms: 8200 },
+      { file: "src/a.test.ts", name: "a group > waits too", ms: 5100 },
+    ]);
+  });
+
+  it("are none when the run kept vitest's default", () => {
+    expect(slowTests(files, 5000)).toEqual([]);
+    expect(slowTests(files, undefined)).toEqual([]);
   });
 });

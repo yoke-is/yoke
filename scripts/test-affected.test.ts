@@ -363,6 +363,23 @@ describe("on a real checkout", () => {
     expect(good.stdout).not.toContain("Rust modules:");
   }, 60_000);
 
+  it("names the slow tests of the changed files after a run that passed, without failing it", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"cp slow.json $YOKE_SLOW_TESTS; exit ${UI_STATUS:-0} #"}}' });
+    const run = (env = {}) => spawnSync("node", [script, "--base", "main", "--ui"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
+    const slow = [{ file: "src/price.test.ts", name: "price > waits", ms: 8240 }, { file: "src/cart.test.ts", name: "cart", ms: 7000 }];
+    write(dir, { "src/price.test.ts": 'import { price } from "./price"; //', "slow.json": JSON.stringify(slow) });
+    mkdirSync(join(dir, "node_modules"));
+    const good = run();
+    expect(good.stdout).toContain("\n  src/price.test.ts: price > waits (8.2 s)\n    npx vitest run src/price.test.ts --testTimeout=5000\n");
+    expect(good.stdout.indexOf("8.2 s")).toBeGreaterThan(good.stdout.indexOf("The UI tests picked passed"));
+    expect(good.stdout).not.toContain("--testTimeout=5000\n  src/cart");
+    expect(good.stdout).not.toContain("(7.0 s)");
+    expect(good.status).toBe(0);
+    const bad = run({ UI_STATUS: "1" });
+    expect(bad.status).toBe(1);
+    expect(bad.stdout).not.toContain("8.2 s");
+  }, 60_000);
+
   it("doesn't take a node_modules link to a file for installed packages", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "helper/node-modules": "#!/bin/sh\n" });
     symlinkSync(join(dir, "helper/node-modules"), join(dir, "node_modules"));
