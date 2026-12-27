@@ -654,7 +654,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
       const suggested = nextCookName(taken);
       for (const a of all ?? []) if (a.life !== "exited" && a.life !== "stopped") taken.add(a.name);
       if (name.value === suggested) name.value = nextCookName(taken);
-    }, () => {}); // The start asks the node again.
+    }, () => {}); // Unread, its names aren't checked: the node takes a second agent of one name.
   }
   const folder = h("input", { name: "folder", value: p.folder, "aria-label": "Working folder", autocomplete: "off", spellcheck: "false" });
   // A folder picker only for this Mac: it can't browse another Mac's disk.
