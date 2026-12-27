@@ -187,8 +187,9 @@ afterAll(async () => {
   try {
     const { render } = await import("./app");
     const { SOON } = await import("./renderSoon");
-    render();
+    // Before the redraw: one that itself asks for a background redraw has set the timer already.
     const armed = timeouts.mock.calls.length;
+    render();
     render(SOON);
     waiting = timeouts.mock.calls.length - armed;
   } finally {
