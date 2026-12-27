@@ -1955,7 +1955,10 @@ impl HostRoom {
             h.remove("in_private");
             h.remove("spell");
         }
-        let mut h = HostRoom::new(app_dir, serde_json::from_value(saved).unwrap()).unwrap();
+        write_room(&self.path, &serde_json::from_value(saved).unwrap()).unwrap();
+        let mut h = HostRoom::load(app_dir, &self.room.project)
+            .unwrap()
+            .unwrap();
         (h.me, h.dm_relay, h.channel_relay) = (self.me.clone(), self.dm_relay, self.channel_relay);
         h
     }
@@ -1973,9 +1976,8 @@ impl HostRoom {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable key"))?;
         for h in &mut room.held {
             let Some(c) = &h.channel else { continue };
-            // Held by a Yoke that didn't note its channel was private, and noted nothing of that
-            // channel either.
-            h.in_private |= crate::channels::private_unnoted(app_dir, &room.project, c);
+            // Held by a Yoke that may not have noted that its channel was private.
+            h.in_private |= crate::channels::always_private(app_dir, &room.project, c);
             // By one that didn't keep which time that was: known while there was only one.
             if h.in_private && h.spell.is_none() {
                 h.spell = only_spell(app_dir, &room.project, &room.channel_keys, c);
@@ -2036,6 +2038,16 @@ impl HostRoom {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Keep what `open` told of the messages held in private: once their channels are opened, it
+    /// can't be told again.
+    pub(crate) fn keep_private(&self) {
+        if self.room.held.iter().any(|h| h.in_private) {
+            if let Err(e) = self.save() {
+                eprintln!("yoke: which waiting messages are private isn't kept yet: {e}");
+            }
+        }
     }
 
     /// The saved room, read without writing anything.

@@ -1537,10 +1537,12 @@ pub fn only_spell(dir: &Path, project: &str, channel: &str, keyed: bool) -> Opti
     }
 }
 
-/// Whether `channel` is private and nothing of that was ever noted, as a Yoke that didn't leaves it.
-pub fn private_unnoted(dir: &Path, project: &str, channel: &str) -> bool {
-    load(dir, project).is_ok_and(|saved| {
-        !saved.private.contains_key(channel)
+/// Whether `channel` is private and was never known to be open, so whatever waits in it counts as
+/// written in private, though the Yoke that held it noted nothing of that. So when it can't be read.
+pub fn always_private(dir: &Path, project: &str, channel: &str) -> bool {
+    load(dir, project).map_or(true, |saved| {
+        let from_the_start = |p: &Private| p.since == Some(0) && p.ended.is_empty();
+        saved.private.get(channel).is_none_or(from_the_start)
             && (saved.channels.iter()).any(|c| c.id == channel && c.people.is_some())
     })
 }

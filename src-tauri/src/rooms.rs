@@ -158,6 +158,7 @@ fn saved(
         match HostRoom::load(dir, project) {
             Ok(Some(h)) if projects.iter().any(|p| p.id == project) => {
                 if relay::trusted(&h.room.relay, relay) {
+                    h.keep_private();
                     start.push(h)
                 } else {
                     eprintln!("yoke: the room for {project} is on a relay this app no longer uses; not connecting")
@@ -4323,6 +4324,33 @@ mod tests {
 
     fn untouched(l: &TcpListener) -> bool {
         matches!(l.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    }
+
+    #[test]
+    fn what_an_older_yoke_held_in_private_is_known_for_good_once_its_room_starts() {
+        let d = tempfile::tempdir().unwrap();
+        let people = Some(vec!["m1".to_string()]);
+        let (c, _) = crate::channels::add(d.path(), "P", "Plans", None, people, "Dan").unwrap();
+        // As a Yoke that noted nothing of what was private left both files.
+        let file = d.path().join("channels/P.json");
+        let read = std::fs::read(&file).unwrap();
+        let mut channels: serde_json::Value = serde_json::from_slice(&read).unwrap();
+        channels.as_object_mut().unwrap().remove("private");
+        std::fs::write(&file, channels.to_string()).unwrap();
+        let mut room = room::new_room("P", NOWHERE, ROOM, "org_1", 0);
+        let held = serde_json::json!({"member": "m1", "id": "a", "text": "x", "channel": c.id});
+        room.held.push(serde_json::from_value(held).unwrap());
+        std::fs::create_dir_all(d.path().join("rooms")).unwrap();
+        let file = room::path(d.path(), "P");
+        std::fs::write(&file, serde_json::to_string(&room).unwrap()).unwrap();
+
+        let (start, _) = saved(d.path(), Ok(Some(vec![project("P")])), NOWHERE);
+        assert!(start[0].room.held[0].in_private);
+        // Opened, and the app quits before anything else of the room is saved.
+        crate::channels::set_people(d.path(), "P", &c.id, None, "Dan").unwrap();
+        let again = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(again.room.held[0].in_private);
+        assert_eq!(again.room.held[0].spell, Some(0));
     }
 
     #[test]

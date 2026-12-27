@@ -14472,7 +14472,16 @@ pub(crate) mod tests {
 
     #[test]
     fn a_message_an_older_yoke_held_stays_with_the_people_of_a_channel_that_was_private() {
-        for private in [true, false] {
+        // Whether it was private, and what came before this Yoke read the room: another channel
+        // saved, or a moment when the channels couldn't be read.
+        for (private, saved_first, unread) in [
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+            (false, false, false),
+            (false, false, true),
+        ] {
+            let case = format!("private {private}, saved first {saved_first}, unread {unread}");
             let d = tempfile::tempdir().unwrap();
             let (mut seq, mut sent) = (0, 0);
             let (mut h, mut g, plans) = shown_channel(d.path(), &["m1"], &mut seq);
@@ -14491,7 +14500,16 @@ pub(crate) mod tests {
             }
             // As such a Yoke, which kept no record of what was private either, left it.
             forget_private(&host_dir);
+            if saved_first {
+                crate::channels::add(&host_dir, "P", "Other", None, None, "Dan").unwrap();
+            }
+            let file = host_dir.join("channels/P.json");
+            let kept = std::fs::read(&file).unwrap();
+            if unread {
+                std::fs::write(&file, "not json").unwrap();
+            }
             h = h.as_an_older_yoke_saved_it(&host_dir);
+            std::fs::write(&file, kept).unwrap();
             if private {
                 open();
             }
@@ -14502,7 +14520,7 @@ pub(crate) mod tests {
                 "event"
             };
             let kinds = shared_as(&host_dir, &mut h, &mut g, &mut seq, "wait");
-            assert_eq!(kinds, [kind]);
+            assert_eq!(kinds, [kind], "{case}");
         }
     }
 
