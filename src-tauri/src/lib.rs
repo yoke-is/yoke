@@ -1210,7 +1210,12 @@ async fn auth_sign_in(
 ) -> R<auth::Person> {
     let g = Arc::clone(g.inner());
     let person = on_auth(move || {
-        let person = auth::sign_in(log_in.unwrap_or(false))?;
+        // The window says only that it didn't finish; an AuthError never carries a token.
+        let person = auth::sign_in(log_in.unwrap_or(false)).inspect_err(|e| {
+            if *e != auth::AuthError::Cancelled {
+                eprintln!("yoke: {e}");
+            }
+        })?;
         g.signed_in();
         Ok(person)
     })

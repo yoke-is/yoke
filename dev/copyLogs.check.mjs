@@ -138,7 +138,7 @@ try {
     await page.keyboard.press('Enter');
     await step.getByRole('button', { name: 'Open it again' }).waitFor();
     await step.getByRole('alert').waitFor();
-    assert.match(await step.ariaSnapshot(), /- alert: Sign-in didn't finish in the browser\. Check your connection, then try again\./, `${where}: the reason is an alert`);
+    assert.match(await step.ariaSnapshot(), /- alert: Sign-in didn't finish\. Try again\./, `${where}: the reason is an alert`);
     assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Log in', `${where}: focus is back on Log in`);
     await page.screenshot({ path: `${out}/sign-in-failed-${where.replace(' ', '-')}.png` });
     const moved = await page.evaluate(async () => {

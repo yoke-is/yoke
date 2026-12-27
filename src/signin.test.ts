@@ -32,7 +32,7 @@ const ANA: { user_id: string; name: string; email: string; org: string | null; o
 };
 const SIGN_UP_THERE = "Sign up on the page Yoke opened in your browser. Yoke comes back here by itself when you're done.";
 const LOG_IN_THERE = "Log in on the page Yoke opened in your browser. Yoke comes back here by itself when you're done.";
-const DID_NOT_FINISH = "Sign-in didn't finish in the browser. Check your connection, then try again.";
+const DID_NOT_FINISH = "Sign-in didn't finish. Try again.";
 const project = { id: "p1", name: "Site", folder: "/x", kitchen: { host: "local", name: "site" } };
 const calls = () => app.call.mock.calls.map((c) => c[0]);
 const click = (root: ParentNode, text: string) => [...root.querySelectorAll("button")].find((b) => b.textContent === text)!.click();

@@ -13,8 +13,8 @@ import { browserGuest } from "./platform";
 import { connectionsRunning } from "./stopSignal";
 import { plainWords } from "./logic";
 
-/** Said for a sign-in that failed, or whose browser page was left until the wait ran out. */
-export const NOT_FINISHED = "Sign-in didn't finish in the browser. Check your connection, then try again.";
+/** Said for a sign-in that failed, or whose browser page was left until the wait ran out; the reason is in the log. */
+export const NOT_FINISHED = "Sign-in didn't finish. Try again.";
 
 /** What the Sign in step says when this build can't sign in; the reason is in the log. */
 export const UNAVAILABLE = "Sign-in isn't available yet. We'll turn it on soon.";
