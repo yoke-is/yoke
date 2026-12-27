@@ -641,6 +641,50 @@ describe("a person's card across redraws", () => {
     expect(document.activeElement).toBe(box);
   });
 
+  it("takes no focus that has gone elsewhere unheard, as in a window in the back", () => {
+    const was = line(sam);
+    const box = document.createElement("input");
+    document.body.append(box);
+    tabTo(was.pill);
+    rest();
+    const silent = (e: Event) => e.stopImmediatePropagation();
+    window.addEventListener("focusin", silent, true);
+    box.focus();
+    window.removeEventListener("focusin", silent, true);
+    was.el.remove();
+    line(sam);
+    redrawPersonCard();
+    expect(card()).not.toBeNull();
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("gives the name no focus back that a click on plain text took from it", () => {
+    const was = line(sam);
+    tabTo(was.pill);
+    rest();
+    send(was.words, "pointerdown");
+    was.pill.blur();
+    over(document.body);
+    over(was.pill);
+    rest();
+    expect(card()).not.toBeNull();
+    was.el.remove();
+    line(sam);
+    redrawPersonCard();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("scrolls nothing to the name it gives the focus to", () => {
+    const was = line(sam);
+    tabTo(was.pill);
+    rest();
+    was.el.remove();
+    const now = line(sam);
+    const focus = vi.spyOn(now.pill, "focus");
+    redrawPersonCard();
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+  });
+
   it("stays beside the picture when it was opened from the picture", () => {
     const was = line(sam);
     over(was.face);

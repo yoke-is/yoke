@@ -152,15 +152,20 @@ describe("a person's name on a kept message", () => {
     vi.restoreAllMocks();
   }, 20_000);
 
-  it("keeps the keyboard on it when the chat puts the changed message on the page a moment after the redraw", async () => {
+  it.each([
+    ["the keyboard's card follows their name", true, 60, true],
+    ["the pointer's card stays while their name does", false, 0, true],
+    ["the pointer's card goes once their name has moved from under it", false, 60, false],
+  ])("when the chat puts the changed message on the page a moment after the redraw, %s", async (_, keys, moves, stays) => {
     const { STILL } = await import("../scrollStill");
     const { chat } = await import("../chat");
     const { keepingFocus, mount } = await import("../dom");
     const view = await import("./chatView");
     const { installPersonCard, redrawPersonCard, CARD_OPEN_MS } = await import("./personCard");
     installPersonCard();
+    let first: HTMLElement | undefined;
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-      return this.isConnected && this.classList.contains("person-pill") ? new DOMRect(300, 400, 80, 20) : new DOMRect(0, 0, 0, 0);
+      return this.isConnected && this.classList.contains("person-pill") ? new DOMRect(300, this === first ? 400 : 400 - moves, 80, 20) : new DOMRect(0, 0, 0, 0);
     });
     const matches = Element.prototype.matches;
     vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, s: string) {
@@ -180,8 +185,9 @@ describe("a person's name on a kept message", () => {
     }
     STILL.ms = 10;
     const name = () => document.querySelector<HTMLElement>(".msg .who .person-pill")!;
-    const first = name();
-    first.focus();
+    first = name();
+    if (keys) first.focus();
+    else first.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
     await new Promise((r) => setTimeout(r, CARD_OPEN_MS + 50));
     const card = document.querySelector(".person-card");
     expect(card).not.toBeNull();
@@ -189,10 +195,10 @@ describe("a person's name on a kept message", () => {
     draw();
     // The window's redraw is over, and the message is still the old one.
     expect(name()).toBe(first);
-    await vi.waitFor(() => expect(first.isConnected).toBe(false));
-    expect(document.activeElement).toBe(name());
+    await vi.waitFor(() => expect(first!.isConnected).toBe(false));
+    expect(document.activeElement).toBe(keys ? name() : document.body);
     document.dispatchEvent(new Event("scroll"));
-    expect(document.querySelector(".person-card")).toBe(card);
+    expect(document.querySelector(".person-card")).toBe(stays ? card : null);
     vi.restoreAllMocks();
   }, 20_000);
 

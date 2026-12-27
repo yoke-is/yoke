@@ -213,6 +213,8 @@ function pointerOver(e: PointerEvent) {
 
 /** A press anywhere else sends the card away; one on the name is its panel's. */
 function press(e: Event) {
+  // A click on plain text takes the focus from a name, and nothing says it went.
+  focusedLast = null;
   if (shown && e.target instanceof Node && shown.el.contains(e.target)) return;
   const name = nameAt(e.target);
   close();
@@ -304,8 +306,9 @@ function placeOf(pill: HTMLElement): Place {
 /** The name's copy in the page now, when its message was drawn again. */
 const drawnAgain = ({ pill, place }: Shown): HTMLElement | undefined => namesIn(place.msg, place.thread, keyOf(pill))[place.nth];
 
-/** After each draw: say what is known now, and follow the name or go with it. */
-export function redrawPersonCard(): void {
+/** After each draw: say what is known now, and follow the name or go with it. `scrolled`: the chat has
+ *  moved its messages by itself, so a card the pointer opened goes when its name has, as after a scroll. */
+export function redrawPersonCard(scrolled = false): void {
   const s = shown;
   if (!s) return;
   if (!s.pill.isConnected) {
@@ -323,5 +326,6 @@ export function redrawPersonCard(): void {
     }
   }
   if (!fill(s)) return close();
-  place(s);
+  if (scrolled) shifted();
+  else place(s);
 }
