@@ -21,6 +21,8 @@ export interface DismissItem {
   since?: number;
   /** The words it is listed by. */
   title: string;
+  /** Those words are from a line only the host sees. */
+  hostOnly?: boolean;
   /** The project it is in, as listed. */
   where: string;
   /** What the core's log calls it: never what someone wrote, which would outlive its message. */

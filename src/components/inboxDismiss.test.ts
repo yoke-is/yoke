@@ -991,6 +991,26 @@ it("Yoke's notes about two messages are two items, though they read the same", a
   expect(dismissButtons()).toHaveLength(1);
 });
 
+it("a dismissed line only the host sees stays marked as theirs, in the note and in the list, and no other is", async () => {
+  chat.threads.set("p", [
+    { type: "sent", id: "i1", at: 10, text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook it', to: "p", label: "AD" },
+    { type: "reply", id: "i1", at: 20, file: "f", seq: 1, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nTuesday?` },
+    question("Deploy now?", 30),
+  ]);
+  const w = await open();
+  pick("dismissed");
+  await w.settle();
+  const dismissOne = async (words: string) => {
+    dismissButtons().find((b) => b.getAttribute("aria-label")!.endsWith(words))!.click();
+    await w.settle();
+    return $(".inbox-dismissed-note")!.hasAttribute("data-host-only");
+  };
+  expect(await dismissOne("Deploy now?")).toBe(false);
+  expect(await dismissOne("Tuesday?")).toBe(true);
+  expect(all(".inbox-dismissed-row").map((r) => [r.querySelector(".inbox-text")!.textContent, r.hasAttribute("data-host-only")]).sort())
+    .toEqual([["AD: Deploy now?", false], ["AD: Tuesday?", true]]);
+});
+
 it("a dismissed question stays dismissed when the Concierge is renamed", async () => {
   kinds.question.wait();
   const w = await open();

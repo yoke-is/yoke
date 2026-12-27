@@ -1,8 +1,12 @@
 /** Dismiss on an Inbox item, the Undo offered right after, and the list to put items back from. */
 import { render } from "../app";
 import { button, focusKeyed, h } from "../dom";
+import { HOST_ONLY } from "../imessageLogic";
 import { dismiss, dismissNotice, INBOX, named, putBack } from "../inboxDismissed";
 import type { DismissItem } from "../inboxDismissLogic";
+
+/** `HOST_ONLY` where the words of `shown` are drawn, when only the host sees one of them. */
+const privateMark = (shown: readonly DismissItem[]): Record<string, string> => (shown.some((i) => i.hostOnly) ? { [HOST_ONLY]: "" } : {});
 
 /** What each Dismiss button dismisses. */
 const items = new WeakMap<Element, DismissItem>();
@@ -57,10 +61,10 @@ let note: { from: string; el: HTMLElement } | null = null;
 export function dismissedNote(at = INBOX): HTMLElement | null {
   const { problem, back, undo: last } = dismissNotice(at);
   if (!back.length && !problem) return null;
-  const from = JSON.stringify([at, back.map((i) => [i.key, i.title]), problem]);
+  const from = JSON.stringify([at, back.map((i) => [i.key, i.title, !!i.hostOnly]), problem]);
   if (note?.from === from) return note.el;
   const undo = back.length ? focusKeyed(button(last ? "Undo" : "Put back", () => void restore(dismissNotice(at).back), "link"), "inbox-dismiss-undo") : null;
-  const el = h("p", { class: "inbox-dismissed-note", role: "status" }, [problem, last && back.length ? `Dismissed ${named(back)}.` : ""].filter(Boolean).join(" "), undo ? " " : null, undo);
+  const el = h("p", { class: "inbox-dismissed-note", role: "status", ...privateMark(back) }, [problem, last && back.length ? `Dismissed ${named(back)}.` : ""].filter(Boolean).join(" "), undo ? " " : null, undo);
   note = { from, el };
   return el;
 }
@@ -106,7 +110,7 @@ export function dismissedSection(gone: readonly DismissItem[]): HTMLElement | nu
       const next = gone[n + 1] ?? gone[n - 1];
       const back = focusKeyed(button("Put back", () => void restore([item], next && `inbox-put-back ${next.key}`), "link inbox-put-back"), `inbox-put-back ${item.key}`);
       back.setAttribute("aria-label", `Put back ${item.title}`);
-      return h("li", { class: "inbox-dismissed-row" },
+      return h("li", { class: "inbox-dismissed-row", ...privateMark([item]) },
         h("span", { class: "inbox-project" }, item.where),
         h("span", { class: "inbox-text" }, item.title, item.why ? h("span", { class: "inbox-dismissed-why" }, item.why) : null),
         back);

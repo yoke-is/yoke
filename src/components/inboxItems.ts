@@ -2,8 +2,10 @@
 import { state } from "../app";
 import { embeddedPicture } from "../attachLogic";
 import { firstLine } from "../attention";
+import { chat } from "../chat";
 import type { DmInboxItem } from "../dmLogic";
 import { fingerprint, itemKey, type Dismissed, type DismissItem } from "../inboxDismissLogic";
+import { hostOnlyIds } from "../imessageLogic";
 import type { InboxItem } from "../inboxLogic";
 import { projectLabel, type Project } from "../logic";
 import type { KeptAsk } from "../mergeAskStore";
@@ -24,15 +26,18 @@ const where = (project: string) => {
   return p ? projectLabel(p, state.projects) : "";
 };
 
+/** Whether only the host sees the line `i` quotes. */
+const hostOnly = (i: InboxItem) => hostOnlyIds(chat.threads.get(i.project) ?? []).has(i.key.split("#")[0]!);
+
 /** A question waiting on the person. The same words from the same agent are the same question, whatever
  *  the agent is called now. Yoke's own notes can read the same for two messages, so theirs say which. */
 export function questionItem(i: InboxItem): DismissItem {
   const said = stripMarkers(i.text);
-  return { key: itemKey("ask", i.project, i.asker ?? "", fingerprint(said), ...(i.about ? [i.about] : [])), ask: "", title: `${i.who}: ${firstLine(said, TITLE)}`, where: i.projectName, logged: `A question in ${i.projectName}` };
+  return { key: itemKey("ask", i.project, i.asker ?? "", fingerprint(said), ...(i.about ? [i.about] : [])), ask: "", title: `${i.who}: ${firstLine(said, TITLE)}`, hostOnly: hostOnly(i), where: i.projectName, logged: `A question in ${i.projectName}` };
 }
 
 /** A mention of the person, or a reply in their thread. */
-export const messageItem = (i: InboxItem): DismissItem => ({ key: itemKey("msg", i.project, i.key, i.at), ask: "", title: `${i.who}: ${firstLine(stripMarkers(i.text), TITLE)}`, where: i.projectName, logged: `A message in ${i.projectName}` });
+export const messageItem = (i: InboxItem): DismissItem => ({ key: itemKey("msg", i.project, i.key, i.at), ask: "", title: `${i.who}: ${firstLine(stripMarkers(i.text), TITLE)}`, hostOnly: hostOnly(i), where: i.projectName, logged: `A message in ${i.projectName}` });
 
 /** A task waiting on the person, whichever section lists it: it asks what its latest Unblock note
  *  says (`note`, when a card showed another), and being blocked again asks anew. */
