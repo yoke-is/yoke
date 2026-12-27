@@ -68,8 +68,8 @@ import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
-import { closeThreadList, dropThread, openThread, setThread, threadsListed, threadUnread } from "../threadOpen";
+import { answersInThread, groupTurns, mentionsFirst, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { closeThreadList, dropThread, openThread, pickThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
@@ -639,6 +639,29 @@ const THREADS_PAGE = 50;
 /** `drawn`: the threads listed since it was opened, which stay however far down they are. */
 let list: { project: string; main: HTMLElement; box: HTMLElement; el: HTMLElement; drawn: Set<string> } | null = null;
 
+/** The threads the list shows, as picked above it. */
+function pickedThreads(p: Project): MyThread[] {
+  const { all, mentions } = threadsPick();
+  const threads = all ? myThreads(p) : myThreads(p).filter((t) => listedUnread(p, t));
+  return mentions ? mentionsFirst(threads) : threads;
+}
+
+/** Two of the list's choices side by side, the one in use pressed. */
+function threadsChoice(label: string, sides: [string, Partial<ThreadsPick>][]): HTMLElement {
+  const now = threadsPick();
+  return h("div", { class: "modes", role: "group", "aria-label": label }, ...sides.map(([words, change]) => {
+    const on = (Object.keys(change) as (keyof ThreadsPick)[]).every((k) => now[k] === change[k]);
+    const b = focusKeyed(button(words, () => {
+      pickThreads(change);
+      // The new list starts from its first page.
+      list?.drawn.clear();
+      render();
+    }, ""), `threads-pick:${words}`);
+    b.setAttribute("aria-pressed", String(on));
+    return b;
+  }));
+}
+
 /** The threads the viewer is in, in every channel, in place of the channel: each opens beside them. */
 export function threadsView(p: Project): HTMLElement {
   if (list?.project !== p.id) {
@@ -648,7 +671,7 @@ export function threadsView(p: Project): HTMLElement {
   const { main, box, el } = list;
   const now = list;
   if (!main.isConnected) now.drawn = new Set();
-  const all = myThreads(p);
+  const all = pickedThreads(p);
   const answerIds = new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
   const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, answerIds) || listedUnread(p, t));
@@ -657,11 +680,14 @@ export function threadsView(p: Project): HTMLElement {
   chatHidden();
   mount(el, sameAsBefore(el, [
     h("h2", {}, "Threads"),
-    ...(all.length ? [] : [h("p", { class: "note" }, "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
+    h("div", { class: "threads-picks" },
+      threadsChoice("Which threads", [["Unread", { all: false }], ["All", { all: true }]]),
+      threadsChoice("Order", [["Most recent", { mentions: false }], ["Mentions first", { mentions: true }]])),
+    ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
     ...shown.map((t) => threadRow(p, t, answerIds)),
     ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
       // Read at the press: a redraw keeps a button that looks the same, with this handler.
-      for (const t of myThreads(p).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
+      for (const t of pickedThreads(p).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
       render();
     }, "link threads-more")] : []),
   ]));
@@ -697,7 +723,7 @@ function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTM
       h("span", { class: "thread-faces" }, ...sum.who.slice(0, 5).map((w) => participantFace(p, w))),
       repliesLabel(sum.count),
       unread ? h("span", { class: "threads-new" }, "New") : null,
-      waiting ? h("span", { class: "thread-waiting" }, "Needs your answer") : null),
+      waiting ? h("span", { class: "threads-needs-you" }, "Needs you") : null),
   ], () => openListed(p.id, channel, root.id), `threads-item${unread ? " unread" : ""}${open ? " current" : ""}`), `thread:${p.id}|${root.id}`);
   row.dataset.thread = root.id;
   const hostOnly = hostOnlyIds(chat.threads.get(p.id) ?? []);
