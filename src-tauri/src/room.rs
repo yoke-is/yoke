@@ -5546,10 +5546,9 @@ impl HostRoom {
         let fate = sous.fate(&message);
         self.forget_going(&h.member, &h.id);
         if !matches!(fate, Some(Fate::Sent)) {
-            // Given back once saved: quitting between the two leaves it counted, never given
-            // back twice.
-            self.owed.borrow_mut().extend(spent);
+            // Saved first: quitting between the two leaves it counted, never given back twice.
             self.persist();
+            self.refund(spent);
         }
         Some(match fate? {
             Fate::Sent => Ack::Sent { message },
@@ -10273,6 +10272,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_request_that_couldnt_go_gives_back_its_place_once_though_yoke_quits_before_saving() {
+        for approved in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = admitted(d.path(), &sous);
+            limit_of(d.path(), 2, 0);
+            let take = || {
+                let (role, day) = (RoomRole::Collaborator, sous.today());
+                crate::request_cap::take(d.path(), "P", "gone", role, &day).unwrap()
+            };
+            // Someone else's, which stays counted.
+            assert!(!is_full(&take()));
+            h.room.auto_approve = !approved;
+            let f = send(
+                &h,
+                1,
+                "m1",
+                "c1",
+                serde_json::json!({"text": "hi", "cook": "gone"}),
+            );
+            if approved {
+                h.on_frame(f.clone(), &sous, &sam());
+            }
+            // Once it is on its way, a folder where the room's file goes: it can't be saved.
+            let (file, aside) = (path(d.path(), "P"), d.path().join("aside"));
+            let (from, to) = (file.clone(), aside.clone());
+            *sous.sending.borrow_mut() = Some(Box::new(move || {
+                std::fs::rename(&from, &to).unwrap();
+                std::fs::create_dir(&from).unwrap();
+            }));
+            let go = |h: &mut HostRoom| match approved {
+                true => h.approve("m1", "c1", &sous).0,
+                false => h.on_frame(f.clone(), &sous, &sam()),
+            };
+            let out = go(&mut h);
+            assert!(matches!(acks(&h, &out)[..], [Ack::Refused { .. }]));
+            *sous.sending.borrow_mut() = None;
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::rename(&aside, &file).unwrap();
+            let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            assert_eq!(h.room.going.len(), 1);
+            go(&mut h);
+            let left = (0..3).take_while(|_| !is_full(&take())).count();
+            assert_eq!(left, 1, "approved {approved}");
+        }
+    }
+
+    #[test]
     fn a_request_the_relay_brings_again_after_yoke_quit_sending_it_goes_once() {
         for saved in [true, false] {
             let d = tempfile::tempdir().unwrap();
@@ -10413,54 +10460,6 @@ pub(crate) mod tests {
                 })
                 .count();
             assert_eq!(left, 2 - counted, "{case}");
-        }
-    }
-
-    #[test]
-    fn a_request_that_couldnt_go_gives_back_its_place_once_though_yoke_quits_before_saving() {
-        for approved in [false, true] {
-            let d = tempfile::tempdir().unwrap();
-            let sous = FakeSous::default();
-            let mut h = admitted(d.path(), &sous);
-            limit_of(d.path(), 2, 0);
-            let take = || {
-                let (role, day) = (RoomRole::Collaborator, sous.today());
-                crate::request_cap::take(d.path(), "P", "gone", role, &day).unwrap()
-            };
-            // Someone else's, which stays counted.
-            assert!(!is_full(&take()));
-            h.room.auto_approve = !approved;
-            let f = send(
-                &h,
-                1,
-                "m1",
-                "c1",
-                serde_json::json!({"text": "hi", "cook": "gone"}),
-            );
-            if approved {
-                h.on_frame(f.clone(), &sous, &sam());
-            }
-            // Once it is on its way, a folder where the room's file goes: it can't be saved.
-            let (file, aside) = (path(d.path(), "P"), d.path().join("aside"));
-            let (from, to) = (file.clone(), aside.clone());
-            *sous.sending.borrow_mut() = Some(Box::new(move || {
-                std::fs::rename(&from, &to).unwrap();
-                std::fs::create_dir(&from).unwrap();
-            }));
-            let go = |h: &mut HostRoom| match approved {
-                true => h.approve("m1", "c1", &sous).0,
-                false => h.on_frame(f.clone(), &sous, &sam()),
-            };
-            let out = go(&mut h);
-            assert!(matches!(acks(&h, &out)[..], [Ack::Refused { .. }]));
-            *sous.sending.borrow_mut() = None;
-            std::fs::remove_dir(&file).unwrap();
-            std::fs::rename(&aside, &file).unwrap();
-            let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
-            assert_eq!(h.room.going.len(), 1);
-            go(&mut h);
-            let left = (0..3).take_while(|_| !is_full(&take())).count();
-            assert_eq!(left, 1, "approved {approved}");
         }
     }
 
