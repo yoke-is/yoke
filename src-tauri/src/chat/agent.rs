@@ -988,18 +988,14 @@ impl Threads {
         let Some(from) = from.filter(|_| deliver()) else {
             return Ok(());
         };
-        // A file read again, as after an ack that failed, was told about the first time; other
-        // words in a file of the same name are another request.
-        let hash = Sha256::digest(post.text.as_bytes());
-        let key = format!("{}/{}/refused/{hash:x}", source.id, post.file);
-        if !self
-            .outbox_notes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key)
-        {
+        // A file read again, as after an ack that failed, was told about the first time, even
+        // before a restart; other words in a file of the same name are another request.
+        let request = Sha256::digest(format!("{}\n{}\n{}", source.id, post.file, post.text));
+        let told = self.dispatch_path(&format!("refused-{request:x}"));
+        if told.exists() {
             return Ok(());
         }
+        crate::store::write_json(&told, &true)?;
         // Only a name on the roster is ticketed: `from` is a claim. Reading the roster may have
         // waited on SSH, and a stop that landed meanwhile holds here too.
         if !matches!(member(bridge, source, from), Ok(Member::Agent)) || !deliver() {
@@ -1945,8 +1941,9 @@ mod tests {
             )),
             "{body}"
         );
-        // The same file read again, as after an ack that failed, tells nobody twice.
+        // The same file read again after a restart, its ack having failed, tells nobody twice.
         request(&rig, &source, "bad.md", "cedar", "@Nobody hello");
+        let t = Threads::new(rig.bridge.store().dir());
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert_eq!(t.load(&source.id).unwrap().len(), 1);
         assert_eq!(refused_tickets(&rig).len(), 1);
