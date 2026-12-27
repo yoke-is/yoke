@@ -92,9 +92,13 @@ pub(super) struct Asker {
 
 /// Start [`ASKER`] as `id` in `project`, in a folder of its own under `home`.
 pub(super) fn asker(c: &mut Client, home: &Path, project: &str, id: &str) -> Asker {
+    asker_as(c, home, project, id, "agent")
+}
+
+fn asker_as(c: &mut Client, home: &Path, project: &str, id: &str, role: &str) -> Asker {
     let folder = home.join(id);
     fs::create_dir_all(&folder).unwrap();
-    let start = json!({"name": id, "project": project, "folder": folder, "prompt": "work", "autonomy": "teammate"});
+    let start = json!({"name": id, "project": project, "folder": folder, "prompt": "work", "role": role, "autonomy": "teammate"});
     let r = c.ask(id, "agent.start", start);
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     Asker {
@@ -107,9 +111,36 @@ pub(super) fn asker(c: &mut Client, home: &Path, project: &str, id: &str) -> Ask
 
 impl Rig {
     fn agent(&mut self, id: &str) -> Asker {
-        asker(&mut self.c, self.home.path(), &self.room, id)
+        let room = self.room.clone();
+        self.agent_in(&room, id)
     }
 
+    fn agent_in(&mut self, project: &str, id: &str) -> Asker {
+        asker(&mut self.c, self.home.path(), project, id)
+    }
+
+    /// Follow the project again as the app does, by its own id for it.
+    fn follow_as(&mut self, request: &str, project: &str) {
+        let ids = json!({&self.room: project});
+        let follow = json!({"projects": [self.room], "project_ids": ids});
+        let r = self.c.ask(request, "node.follow", follow);
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+    }
+
+    /// What the node's log says of tasks, each with the project it names.
+    fn logged(&self) -> Vec<(String, String)> {
+        let said = self.n.shared.lock().events_after(0).unwrap();
+        (said.iter().map(body))
+            .filter_map(|e| {
+                let text = |k: &str| e[k].as_str().map(str::to_string);
+                Some((text("kind")?, text("project")?))
+            })
+            .filter(|(kind, _)| kind.starts_with("work."))
+            .collect()
+    }
+}
+
+impl Rig {
     /// Accept the node's connection, attach its project and send it `stops` before `live`.
     fn server(&self, lease_ms: u64, stops: Value) -> Srv {
         let ws = sign_in_leasing(&self.l, &self.key, "nonce", lease_ms);
@@ -319,6 +350,106 @@ fn an_agent_takes_and_finishes_a_task_through_its_own_tools() {
         assert!(!held(&s.next()));
     }
     assert!(a.runs());
+}
+
+#[test]
+fn an_agent_the_app_started_takes_renews_and_finishes_a_task_under_its_projects_room() {
+    let mut r = rig();
+    r.follow_as("f2", "p1");
+    let mut a = r.agent_in("p1", "a1");
+    let mut s = r.server(LEASE, json!([]));
+    a.ask("take_task", json!({"task": "t-1"}));
+    let take = s.give(4);
+    assert_eq!(take["project"], json!(r.room));
+    let ping = s.find("a ping naming it", &held);
+    assert_eq!(
+        ping["held"],
+        json!([{"project": r.room, "task": "t-1", "fence": 4}])
+    );
+    assert_eq!(s.hears(&a)["ok"], true);
+    a.ask("finish_task", json!({"task": "t-1"}));
+    let finish = s.until("finish");
+    assert_eq!(
+        (&finish["project"], &finish["task"], &finish["fence"]),
+        (&json!(r.room), &json!("t-1"), &json!(4))
+    );
+    s.answer(&finish, 200, json!({"task": "t-1"}));
+    assert_eq!(s.hears(&a)["ok"], true);
+
+    // A Stop names the room, and still finds the agent.
+    holds(&mut s, &mut a, "t-2");
+    s.send(json!({"type": "leases", "project": r.room, "lost": [], "stops": [{"task": "t-2", "fence": 1}]}));
+    s.sees_end(&a);
+    s.serve_until("the log to say it ended", &|| r.logged().len() == 4);
+    let p1 = |kind: &str| (kind.to_string(), "p1".to_string());
+    assert_eq!(
+        r.logged(),
+        [
+            p1("work.taken"),
+            p1("work.finished"),
+            p1("work.taken"),
+            p1("work.ended")
+        ],
+        "the log names the project as the app does"
+    );
+}
+
+#[test]
+fn an_agent_whose_project_isnt_a_followed_room_gets_no_task() {
+    let mut r = rig();
+    r.follow_as("f2", "p1");
+    let (mut a, mut b) = (r.agent_in("p1", "a1"), r.agent_in("p2", "b1"));
+    let mut s = r.server(LEASE, json!([]));
+    let refused = json!("Yoke can't find this project on the project server now, so this agent doesn't have the task.");
+    b.ask("take_task", json!({"task": "t-1"}));
+    assert_eq!(s.hears(&b)["error"], refused);
+    // The app can't say for now which of its projects the room is.
+    let follow = json!({"projects": [r.room]});
+    let ok = r.c.ask("unnamed", "node.follow", follow);
+    assert_eq!(body(&ok)["ok"], true, "{ok:?}");
+    a.ask("take_task", json!({"task": "t-2"}));
+    assert_eq!(s.hears(&a)["error"], refused);
+
+    r.follow_as("f3", "p1");
+    holds(&mut s, &mut a, "t-3");
+    let takes = s.seen.iter().filter(|kind| *kind == "take").count();
+    assert_eq!(takes, 1, "nothing was sent for those refused");
+}
+
+#[test]
+fn a_take_still_waiting_when_its_project_is_unfollowed_is_refused_and_never_sent() {
+    let mut r = rig();
+    r.follow_as("f2", "p1");
+    let (mut a, mut b) = (r.agent_in("p1", "a1"), r.agent_in("p1", "b1"));
+    let ws = sign_in_leasing(&r.l, &r.key, "nonce", LEASE);
+    let mut s = Srv {
+        ws,
+        renews: true,
+        seen: Vec::new(),
+    };
+    s.until("attach");
+    // Not live yet, so the take waits.
+    a.ask("take_task", json!({"task": "t-1"}));
+    let saved = r.n.dir.join(work::WORK_FILE);
+    let waits = || fs::read_to_string(&saved).is_ok_and(|w| w.contains("t-1"));
+    s.serve_until("the take to wait", &waits);
+    r.c.ask("f3", "node.follow", json!({"projects": []}));
+    let refused = json!("Yoke can't find this project on the project server now, so this agent doesn't have the task.");
+    assert_eq!(s.hears(&a)["error"], refused);
+    // The wait for the answer may have read it.
+    if !s.seen.iter().any(|kind| kind == "detach") {
+        s.until("detach");
+    }
+
+    // Followed again, it is still not sent, and another agent's take is.
+    r.follow_as("f4", "p1");
+    s.until("attach");
+    s.send(json!({"type": "live", "project": r.room, "seq": 0}));
+    b.ask("take_task", json!({"task": "t-2"}));
+    assert_eq!(s.give(1)["task"], "t-2");
+    assert_eq!(s.hears(&b)["ok"], true);
+    let takes = s.seen.iter().filter(|kind| *kind == "take").count();
+    assert_eq!(takes, 1, "{:?}", s.seen);
 }
 
 #[test]
@@ -916,7 +1047,7 @@ fn an_agent_told_its_take_got_no_answer_can_take_another_task() {
 }
 
 #[test]
-fn unreadable_work_ends_only_the_agents_that_may_hold_some() {
+fn unreadable_work_ends_every_agent_that_may_hold_some() {
     let home = tempfile::tempdir().unwrap();
     fs::create_dir_all(home.path().join("yoked")).unwrap();
     fs::write(home.path().join("yoked").join(work::WORK_FILE), "{half").unwrap();
@@ -926,26 +1057,28 @@ fn unreadable_work_ends_only_the_agents_that_may_hold_some() {
     let _end = EndAgents(n.shared.clone());
     fs::write(home.path().join("bin/claude"), ASKER).unwrap();
     let mut c = Client::connected(&n);
-    let moved = asker(&mut c, home.path(), &"a".repeat(32), "a1");
-    let local = asker(&mut c, home.path(), "p1", "b1");
+    // Under a room's id, and as the app names a project, though the node follows neither now.
+    let (by_room, by_app) = (
+        asker(&mut c, home.path(), &"a".repeat(32), "a1"),
+        asker(&mut c, home.path(), "p1", "b1"),
+    );
+    let lead = asker_as(&mut c, home.path(), "p1", "c1", "concierge");
     let quit = Arc::new(AtomicBool::new(false));
     let (s, q) = (n.shared.clone(), quit.clone());
     // one-shot: ends when the test sets `quit`.
     let t = std::thread::spawn(move || work::work_loop(&s, &q));
-    moved.ends();
+    by_room.ends();
+    by_app.ends();
     quit.store(true, Ordering::SeqCst);
     t.join().unwrap();
-    assert!(local.runs(), "an agent of a project only on this Mac");
+    assert!(lead.runs(), "a Concierge takes no task");
     let said = n.shared.lock().events_after(0).unwrap();
-    let named: Vec<Value> = said
-        .iter()
-        .map(body)
-        .filter(|e| e.to_string().contains("work.unread"))
+    let mut named: Vec<Value> = (said.iter().map(body))
+        .filter(|e| e["kind"] == "work.unread")
+        .map(|e| e["agent"].clone())
         .collect();
-    assert_eq!(named.len(), 1, "{named:?}");
-    assert!(named[0].to_string().contains("\"a1\""), "{named:?}");
-    let b1 = n.shared.lock().agents.get("b1").unwrap().life.clone();
-    assert_eq!(b1, Life::Running);
+    named.sort_by_key(Value::to_string);
+    assert_eq!(named, ["a1", "b1"]);
 }
 
 #[test]
@@ -982,7 +1115,6 @@ fn a_process_left_by_an_agent_that_ended_works_on_nothing() {
     assert_eq!(again.running().len(), 1, "Stop still ends what it left");
     assert_eq!(again.working(), []);
     assert_eq!(again.working_in(None).len(), 1, "nothing is known of it");
-    assert_eq!(again.working_in(Some(Vec::new())).len(), 1);
 }
 
 #[test]

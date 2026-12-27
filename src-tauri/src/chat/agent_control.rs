@@ -423,6 +423,7 @@ mod tests {
                 file: "shot.md".into(),
                 text: image,
                 by_concierge: false,
+                answers: None,
             }],
         )
         .unwrap();

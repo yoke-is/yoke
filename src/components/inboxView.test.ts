@@ -739,8 +739,8 @@ it("lists a joined project for its own tasks and questions too, which have no ot
   const why = () => [...inboxView().querySelectorAll("section[aria-label='Projects that need you'] .inbox-text")].map((t) => t.textContent);
   wholeLights.set("p", { color: "red", why: "1 question waits on your answer" });
   expect(why()).toEqual([]);
-  const app = (await import("../app")) as unknown as { state: { joined?: { room: string } } };
-  app.state.joined = { room: "p" };
+  const app = (await import("../app")) as unknown as { state: { joined?: { room: string }[] } };
+  app.state.joined = [{ room: "p" }];
   try {
     expect(why()).toEqual(["1 question waits on your answer"]);
   } finally {
@@ -779,6 +779,19 @@ it("a message from someone you invited waits under Requests to your agents, coun
   await vi.waitFor(() => expect(inboxView().querySelector(".inbox-request [role=alert]")?.textContent).toBe("admit them first"));
 });
 
+it("a request with a picture shows it between its words, never its data, and keeps the keyboard's place on it", async () => {
+  const { inboxView } = await import("./inboxView");
+  const picture = "data:image/png;base64,iVBORw0KGgo=";
+  room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: `The totals overlap\n\n![Totals.png](${picture})\n\nCan you fix it?` }, who: "Sam", admitted: true }];
+  const words = () => inboxView().querySelector<HTMLElement>(".inbox-request-text")!;
+  const drawn = words();
+  expect([...drawn.querySelectorAll("img")].map((i) => i.getAttribute("src"))).toEqual([picture]);
+  expect(drawn.textContent).toBe("The totals overlapTotals.pngCan you fix it?");
+  const key = drawn.querySelector<HTMLElement>(".message-image")!.dataset.focusKey;
+  expect(key).toBeTruthy();
+  expect(words().querySelector<HTMLElement>(".message-image")!.dataset.focusKey).toBe(key);
+});
+
 it("an Owner's new agent waits under Requests to your agents as the agent to add, for Approve or Deny", async () => {
   const { inboxView } = await import("./inboxView");
   const mark = { project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "a1", text: "Add a Codex agent called eng2", hire: { name: "eng2", backend: "codex" } }, who: "Mark", admitted: true };
@@ -815,7 +828,7 @@ it("counts and lists a message to this person's own agent in a project they join
   const mine = app.state.projects;
   state.projects = [...mine, { id: "r", name: "Garden", chief: "", kitchen: { host: "x" } }];
   const ask = { id: "a1", agent: "finch", text: "@finch check the page", name: "Kim", at: Date.now(), waiting: true };
-  state.joined = { room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] };
+  state.joined = [{ room: "s", agent_asks: [] }, { room: "r", agent_asks: [ask, { ...ask, id: "a2", waiting: false }] }];
   try {
     expect([inboxBadge(), inboxUnreadCount()]).toEqual([before[0] + 1, before[1] + 1]);
     const section = inboxView().querySelector("section[aria-label='Requests to your agents']")!;
@@ -936,6 +949,17 @@ it("a priority filter never hides a request waiting on your Approve; the project
   expect(requests()).toBe(0);
   [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
   room.held = [];
+});
+
+it("marks a row about the host's iMessage as only theirs, and no other", async () => {
+  const { inboxView } = await import("./inboxView");
+  chat.threads.set("p", [
+    ...events,
+    { type: "sent", id: "i1", at: 10, text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook it', to: "p", label: "AD" },
+    { type: "reply", id: "i1", at: 20, file: "f", seq: 1, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nTuesday?` },
+  ]);
+  const only = inboxView().querySelectorAll("li[data-host-only]");
+  expect([...only].map((li) => li.querySelector(".inbox-text")!.textContent)).toEqual(["Tuesday?"]);
 });
 
 it("says how long a task labelled needs-you has been blocked, on its row", async () => {

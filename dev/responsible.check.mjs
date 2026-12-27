@@ -54,7 +54,9 @@ try {
   await option.waitFor();
   await option.click();
   await page.waitForFunction(() => !document.querySelector('.drawer button.start-task')?.disabled);
-  await page.locator('.drawer .arci-rows').screenshot({ path: `${out}/start-enabled.png` });
+  // The save and the reads after it redraw the rows, which can replace them while the shot waits on them.
+  const enabled = () => page.locator('.drawer .arci-rows').screenshot({ path: `${out}/start-enabled.png` });
+  await enabled().catch(enabled).catch(enabled);
   await page.locator('.drawer button.start-task').click();
   await page.locator('.board-view [data-column="in_progress"] [data-bead="yoke-7k2.6"]').waitFor();
   await page.screenshot({ path: `${out}/started.png` });
