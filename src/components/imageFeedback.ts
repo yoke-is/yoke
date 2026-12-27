@@ -8,6 +8,7 @@ import { focusKeyed, h } from "../dom";
 import { annotationScene, choiceText, chosenImage, imageReactions, imageReference, REACTION_TEXT, type Reaction } from "../imageFeedbackLogic";
 import type { Project } from "../logic";
 import { encodeReply } from "../replyLogic";
+import { read } from "../messageReads";
 import { sourceAt } from "../replySources";
 import { turns, type ChatEvent, type Turn } from "../thread";
 import { roleIn, viewerIn } from "../role";
@@ -37,15 +38,20 @@ const sending = new Map<string, HTMLButtonElement[]>();
  *  `panel`: drawn in the thread panel, where a message the chat behind it shows too has its own buttons. */
 export function imageTools(p: Project, key: string, panel = false): ImageTools {
   return ({ src, alt, index, img }) => {
-    const events = chat.threads.get(p.id) ?? [];
-    const message = sourceAt(events, key);
-    if (!message) return null;
-    const ref = imageReference(message, index, alt);
-    const all = folded(events);
-    const counts = imageReactions(all, ref.source, index, viewerIn(p.id));
-    const latest = ref.option ? chosenImage(all, ref.id, viewerIn(p.id)) : null;
-    const chosen = latest?.source === ref.source && latest.image === index;
+    const said = read(() => {
+      const events = chat.threads.get(p.id) ?? [];
+      const message = sourceAt(events, key);
+      if (!message) return null;
+      const ref = imageReference(message, index, alt);
+      const all = folded(events);
+      const latest = ref.option ? chosenImage(all, ref.id, viewerIn(p.id)) : null;
+      return { ref, counts: imageReactions(all, ref.source, index, viewerIn(p.id)), chosen: latest?.source === ref.source && latest.image === index };
+    });
+    if (!said) return null;
+    const { ref, counts, chosen } = said;
     const image = `${p.id}:${ref.source}:${index}`;
+    // Read, so the message's other copy on the page is drawn again when the send starts and ends.
+    const waits = read(() => sending.has(image));
     /** Send `text` as a reply quoting this image; `what` names it in the error a failed send shows. */
     const reply = async (text: string, what: string) => {
       if (sending.has(image)) return;
@@ -69,7 +75,7 @@ export function imageTools(p: Project, key: string, panel = false): ImageTools {
     const buttons = (["up", "down"] as Reaction[]).map((r) => {
       const b = iconButton(r === "up" ? ThumbsUp : ThumbsDown, r === "up" ? "Thumbs up" : "Thumbs down", react(r), "image-tool");
       b.setAttribute("aria-pressed", String(counts.mine === r));
-      if (sending.has(image)) b.setAttribute("aria-disabled", "true");
+      if (waits) b.setAttribute("aria-disabled", "true");
       return focusKeyed(b, `image-${r}:${panel ? "thread" : "chat"}:${image}`);
     });
     // An image captioned as an option can be chosen: the reply names its letter and quotes this image.
@@ -79,7 +85,7 @@ export function imageTools(p: Project, key: string, panel = false): ImageTools {
         if (!chosen) void reply(choiceText(option), "choice");
       }, "image-choose");
       choose.setAttribute("aria-pressed", String(chosen));
-      if (sending.has(image)) choose.setAttribute("aria-disabled", "true");
+      if (waits) choose.setAttribute("aria-disabled", "true");
       buttons.unshift(focusKeyed(choose, `image-choose:${panel ? "thread" : "chat"}:${image}`));
     }
     sending.get(image)?.push(...buttons);

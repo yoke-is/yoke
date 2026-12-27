@@ -2928,17 +2928,41 @@ impl GuestRoom {
         (!host.name.is_empty()).then_some(host)
     }
 
-    /// The thread as the window draws it: every message, steer and interrupt went to this room, and the host's own
-    /// go by the name they share now, not the one each was sent under. What was said in a channel
-    /// this person can't read any more is left out, rather than shown as said in General.
-    pub fn thread(&self) -> Vec<Event> {
-        let host = self.shared_host();
+    /// `lines` without their numbers, pictures in full: the window's copy is `Guest::window_thread`.
+    #[cfg(test)]
+    pub(crate) fn thread(&self) -> Vec<Event> {
+        self.lines().into_iter().map(|(_, e)| e).collect()
+    }
+
+    /// Whether an event was said in a channel this person can't read any more.
+    fn closed(&self) -> impl Fn(&Event) -> bool + '_ {
         let placed = self.placed();
-        let closed = |e: &Event| {
+        move |e| {
             let channel = crate::channels::message_of(e).and_then(|m| placed.get(m));
             (channel.zip(self.j.shared.as_ref()))
                 .is_some_and(|(id, s)| !s.channels.iter().any(|c| &c.id == id))
-        };
+        }
+    }
+
+    /// The data URL behind an image reference in the window's copy of this thread
+    /// (`Guest::window_thread`). It reads only what `lines` shows of this room: a message here can
+    /// name any thread on this Mac, or a channel this person can't read.
+    fn image(&self, reference: &str) -> Option<String> {
+        let (thread, at, n) = crate::chat::image_place(reference)?;
+        let e = self.j.events.get(&at).filter(|_| thread == self.j.room)?;
+        (!self.closed()(e))
+            .then(|| crate::chat::nth_image(e, n))
+            .flatten()
+    }
+
+    /// The thread as the window draws it: every message, steer and interrupt went to this room, and the host's own
+    /// go by the name they share now, not the one each was sent under. What was said in a channel
+    /// this person can't read any more is left out, rather than shown as said in General.
+    /// Each event comes with the number the host gave it, which names its images. A cancel the host
+    /// hasn't sent back yet has none, and no images either.
+    fn lines(&self) -> Vec<crate::chat::Line> {
+        let host = self.shared_host();
+        let closed = self.closed();
         let came = |c: &str| {
             self.j
                 .events
@@ -2946,17 +2970,16 @@ impl GuestRoom {
                 .any(|e| matches!(e, Event::Cancelled { id, .. } if id == c))
         };
         let cancelled = self.cancelled.iter().filter(|(id, _)| !came(id));
-        self.j
-            .events
-            .values()
-            .cloned()
-            .chain(cancelled.map(|(id, at)| Event::Cancelled {
-                id: id.clone(),
-                at: *at,
-                deleted: false,
-            }))
-            .filter(|e| !closed(e))
-            .map(|mut e| {
+        let cancelled = cancelled.map(|(id, at)| Event::Cancelled {
+            id: id.clone(),
+            at: *at,
+            deleted: false,
+        });
+        (self.j.events.iter())
+            .filter(|(_, e)| !closed(e))
+            .map(|(n, e)| (*n, e.clone()))
+            .chain(cancelled.filter(|e| !closed(e)).map(|e| (0, e)))
+            .map(|(n, mut e)| {
                 if let Event::Sent { to, .. }
                 | Event::Steered { to, .. }
                 | Event::Interrupted { to, .. } = &mut e
@@ -2972,7 +2995,7 @@ impl GuestRoom {
                         author.name.clone_from(&host.name);
                     }
                 }
-                e
+                (n, e)
             })
             .collect()
     }
@@ -3962,6 +3985,19 @@ impl Guest {
             return Err(NOT_JOINED.into());
         }
         Ok(f(&mut r))
+    }
+
+    /// Room `id`'s thread as the window gets it: each image by reference, so a refresh doesn't
+    /// carry their bytes and the window asks for one when it shows it (`window_image`).
+    pub fn window_thread(&self, id: &str) -> Result<Vec<Event>, String> {
+        let (room, lines) = self.with(id, |r| (r.j.room.clone(), r.lines()))?;
+        Ok(crate::chat::window_copy(&room, lines))
+    }
+
+    /// The image a reference in room `id`'s `window_thread` names; None when that room shows no
+    /// such image.
+    pub fn window_image(&self, id: &str, reference: &str) -> Result<Option<String>, String> {
+        self.with(id, |r| r.image(reference))
     }
 
     pub fn view(&self, id: &str) -> Option<GuestView> {
@@ -9409,6 +9445,108 @@ pub(crate) mod tests {
         g.connect(room);
         assert_eq!(g.mode_in(ROOM), Mode::Guest);
         (g, dir)
+    }
+
+    /// What a refresh and a picture cost an invited person's window, on a chat of 64 pictures as
+    /// large as sharing lets them be.
+    #[test]
+    fn a_joined_rooms_refresh_moves_no_picture_until_the_window_asks_for_one() {
+        let picture = |n: usize| {
+            // A PNG's header for 1600 by 900, then filler: only the header is read.
+            let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x06\x40\0\0\x03\x84".to_vec();
+            png.resize(97_500, n as u8);
+            use base64::Engine as _;
+            let body = base64::engine::general_purpose::STANDARD.encode(png);
+            format!("data:image/png;base64,{body}")
+        };
+        let d = tempfile::tempdir().unwrap();
+        for (g, _) in [
+            guest_that_joined(&d.path().join("guest-only")),
+            host_that_joined(&d.path().join("also-hosts")),
+        ] {
+            g.with(ROOM, |r| {
+                for n in 0..64 {
+                    let text = format!("Shot {n}\n![shot]({})", picture(n));
+                    r.j.events
+                        .insert(n as u64 + 5, said(&format!("s{n}"), &text));
+                }
+            })
+            .unwrap();
+            let inline = serde_json::to_string(&g.with(ROOM, |r| r.thread()).unwrap()).unwrap();
+            assert!(inline.len() > 8_000_000, "{}", inline.len());
+            let events = g.window_thread(ROOM).unwrap();
+            let refresh = serde_json::to_string(&crate::chat::Polled::whole(events)).unwrap();
+            assert!(refresh.len() < 20_000, "{}", refresh.len());
+            assert!(!refresh.contains("base64"));
+            for n in 0..64 {
+                let reference = format!(
+                    "yoke-image:{ROOM}.{}.0.{}.1600.900",
+                    n + 5,
+                    picture(n).len()
+                );
+                assert!(
+                    refresh.contains(&format!("![shot]({reference})")),
+                    "{reference}"
+                );
+                assert_eq!(g.window_image(ROOM, &reference), Ok(Some(picture(n))));
+            }
+            // The only joined project, asked for without its id, is named in its references.
+            let unnamed = g.window_thread("").unwrap();
+            assert_eq!(unnamed, g.window_thread(ROOM).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_reference_in_a_joined_room_reads_only_what_that_room_shows() {
+        const GIF: &str = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+        let d = tempfile::tempdir().unwrap();
+        let (g, _) = host_that_joined(d.path());
+        // This Mac's own chat holds a picture at the same place.
+        let own = crate::chat::Threads::new(d.path());
+        own.append("mine", &[said("m", &format!("![own]({GIF})"))])
+            .unwrap();
+        assert!(own.image("yoke-image:mine.0.0.1").is_ok());
+        g.with(ROOM, |r| {
+            r.j.events.insert(0, said("a", &format!("![a]({GIF})")));
+            r.j.events.insert(1, said("b", &format!("![b]({GIF})")));
+            // A message can name any chat; its words stay as they were written.
+            r.j.events
+                .insert(2, said("c", "![c](yoke-image:mine.0.0.1)"));
+        })
+        .unwrap();
+        let image = |reference: String| g.window_image(ROOM, &reference).unwrap();
+        assert_eq!(
+            image(format!("yoke-image:{ROOM}.1.0.1")).as_deref(),
+            Some(GIF)
+        );
+        for refused in [
+            "yoke-image:mine.0.0.1".to_string(),
+            "yoke-image:.0.0.1".to_string(),
+            format!("yoke-image:{ROOM}.1.1.1"), // past the message's images
+            format!("yoke-image:{ROOM}.2.0.1"), // names another chat, and holds no image
+            format!("yoke-image:{ROOM}.9.0.1"), // no such message
+            format!("yoke-image:{ROOM}.x.0.1"),
+            format!("{ROOM}.1.0.1"),
+        ] {
+            assert_eq!(image(refused.clone()), None, "{refused}");
+        }
+        assert!(
+            g.window_image("mine", "yoke-image:mine.0.0.1").is_err(),
+            "not a joined project"
+        );
+        // Said in a channel this person can't read any more: the chat leaves it out, and so does this.
+        g.with(ROOM, |r| {
+            r.j.in_channel.insert(1, "plans".into());
+            r.j.shared = Some(
+                serde_json::from_value(
+                    serde_json::json!({ "channels": [], "names": {}, "placed": {} }),
+                )
+                .unwrap(),
+            );
+        })
+        .unwrap();
+        assert_eq!(image(format!("yoke-image:{ROOM}.1.0.1")), None);
+        assert!(image(format!("yoke-image:{ROOM}.0.0.1")).is_some());
     }
 
     #[test]
