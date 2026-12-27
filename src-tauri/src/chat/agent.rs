@@ -379,7 +379,8 @@ impl Threads {
         )
     }
 
-    pub(crate) fn agent_outbox_with_transport(
+    /// [`Self::agent_outbox_with_transport`], less telling the sender of an agent that missed it.
+    fn send_outbox_request(
         &self,
         bridge: &KitchenBridge,
         source: &Project,
@@ -415,9 +416,7 @@ impl Threads {
                     crate::remote_recovery::running(bridge).is_ok(),
                     &mut false,
                 )?;
-                if deliver() && !self.leave_undelivered(bridge, source, post) {
-                    return Ok(false);
-                }
+                self.mark_untold(source, post);
             } else if !self.dispatch_confirmed(id) {
                 self.uncertain_note(&source.id, id)?;
             } else {
@@ -510,9 +509,7 @@ impl Threads {
             .filter(|route| !sent(&events, &route.to))
             .collect();
         if routes.is_empty() {
-            if deliver() && !self.leave_undelivered(bridge, source, post) {
-                return Ok(false);
-            }
+            self.mark_untold(source, post);
             self.agent_note(
                 &source.id,
                 &format!("agent-replay-{post_id}.md"),
@@ -589,8 +586,10 @@ impl Threads {
                 return Ok(false);
             }
         }
-        // A copy that an earlier read couldn't deliver, nor say so.
-        Ok(!started || deliver() && self.leave_undelivered(bridge, source, post))
+        if started {
+            self.mark_untold(source, post);
+        }
+        Ok(true)
     }
 
     /// The host posts `text` into the project's agent thread as `name`. It goes, as an agent's
@@ -766,16 +765,15 @@ impl Threads {
             }
             self.append(&source.id, &[event])?;
         }
-        let mut told = true;
         match transport.send(&route.project, &route.cook, &message) {
             Err(error) => {
                 eprintln!("yoke: agent request {id}: {error}");
                 if matches!(error, BridgeError::NotDelivered(_)) {
-                    let mut failed = false;
-                    self.not_delivered_note(bridge, source, &id, deliver(), &mut failed)?;
+                    let mut untold = false;
+                    self.not_delivered_note(bridge, source, &id, deliver(), &mut untold)?;
                     // A resend's file is Yoke's own, not one its sender wrote.
-                    if failed && resend_of.is_none() {
-                        told = self.leave_undelivered(bridge, source, post);
+                    if untold && resend_of.is_none() {
+                        self.mark_untold(source, post);
                     }
                     if message.from.session {
                         let why = format!("Agent message was not delivered to {}. It was not resent automatically; check before submitting it again.", message.to.name);
@@ -820,7 +818,7 @@ impl Threads {
             )?,
             Ok(None) => crate::store::write_json(&self.dispatch_path(&id), &true)?,
         }
-        Ok(told)
+        Ok(true)
     }
 
     pub(super) fn resend_agent(
@@ -1000,15 +998,14 @@ impl Threads {
     /// Records once that agent request `request` wasn't delivered. The note waits on the person
     /// only when the person sent the request; an agent's own is its sender's to handle, so while
     /// Yoke may `tell`, that agent is ticketed one line saying so (a session hears through its
-    /// inbox, where its sending code tells it). Sets `ticket_failed` when that ticket may not have
-    /// reached it.
+    /// inbox, where its sending code tells it). Sets `untold` when that agent may not have heard.
     fn not_delivered_note(
         &self,
         bridge: &KitchenBridge,
         source: &Project,
         request: &str,
         tell: bool,
-        ticket_failed: &mut bool,
+        untold: &mut bool,
     ) -> Result<()> {
         let thread = source.id.as_str();
         let write = self.write.lock().unwrap_or_else(|e| e.into_inner());
@@ -1060,21 +1057,54 @@ impl Threads {
         }])?;
         // The ticket can wait on a slow Mac: the thread takes other writes meanwhile.
         drop(write);
+        *untold = sender.is_some() && !tell;
         if let Some(cook) = sender.filter(|_| tell) {
             let line = format!("Your agent request msg-{request} to {} was not delivered, and Yoke did not resend it. {check} before you send it again.", recipient.name);
             if let Err(error) = bridge.send_yoke_ask(source, &cook, &line) {
                 crate::report::record(&format!(
                     "couldn't tell {cook} its agent request wasn't delivered: {error}"
                 ));
-                *ticket_failed = true;
+                *untold = true;
             }
         }
         Ok(())
     }
 
+    /// Sends what `post` asks, and answers whether the file is done with. It isn't while its
+    /// sender hasn't been told of an agent that didn't get it: a later read then only does that.
+    pub(crate) fn agent_outbox_with_transport(
+        &self,
+        bridge: &KitchenBridge,
+        source: &Project,
+        post: &Outgoing,
+        deliver: &dyn Fn() -> bool,
+        transport: &dyn crate::agent_transport::Transport,
+    ) -> Result<bool> {
+        let key = untold_key(source, post);
+        let untold = || self.untold.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = untold().get(&key) == Some(&true);
+        if !sent && !self.send_outbox_request(bridge, source, post, deliver, transport)? {
+            return Ok(false);
+        }
+        if let Some(only_this_left) = untold().get_mut(&key) {
+            *only_this_left = true;
+        } else {
+            return Ok(true);
+        }
+        let told = deliver() && self.leave_undelivered(bridge, source, post);
+        if told {
+            untold().remove(&key);
+        }
+        Ok(told)
+    }
+
+    fn mark_untold(&self, source: &Project, post: &Outgoing) {
+        (self.untold.lock().unwrap_or_else(|e| e.into_inner()))
+            .insert(untold_key(source, post), false);
+    }
+
     /// Leaves beside agent request file `post` a line for each agent it didn't reach, for a sender
-    /// whose ticket saying so may have failed. False when one couldn't be left: the file then stays
-    /// in `claimed/`, so Yoke reads it again and tries this again.
+    /// that may not have heard. False when one couldn't be left.
     fn leave_undelivered(&self, bridge: &KitchenBridge, source: &Project, post: &Outgoing) -> bool {
         let left = self.try_leave_undelivered(bridge, source, post);
         if let Err(error) = &left {
@@ -1145,6 +1175,12 @@ impl Threads {
         let text = format!("{}Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.", crate::reply_review::URGENT_MARKER);
         self.agent_note(thread, &format!("{UNCERTAIN_NOTE}{id}.md"), &text)
     }
+}
+
+/// Names outbox file `post` by its words too: a corrected request may reuse a file's name.
+fn untold_key(source: &Project, post: &Outgoing) -> String {
+    let words = Sha256::digest(post.text.as_bytes());
+    format!("{}/{}/{words:x}", source.id, post.file)
 }
 
 /// What the file name of a note that request `id` may not have arrived starts with; `id` follows.
@@ -1703,7 +1739,7 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_post_whose_last_copies_go_out_later_still_says_who_missed_it() {
+    fn a_thread_post_one_agent_missed_goes_to_the_rest_and_is_kept_until_its_sender_is_told() {
         use crate::agent_transport::{Message, Transport};
         use std::os::unix::fs::PermissionsExt;
         struct NotEng1;
@@ -1725,14 +1761,51 @@ mod tests {
             t.agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &NotEng1)
                 .unwrap()
         };
+        let copies = || thread_copies(&t, &source.id, "@eng1 @eng2 plan it").len();
         mode(0o555);
         assert!(!read(), "it stays claimed");
+        assert_eq!(copies(), 2, "one agent's trouble holds up no other");
+        // What is left needs nothing of the swarm, which can be down by then.
+        rig.kitchen_cases("  *) echo no >&2; exit 1 ;;");
         mode(0o755);
         assert!(read());
         let why = fs::read_to_string(claimed.join("ask.md.why")).unwrap();
         assert!(why.contains("to eng1.") && !why.contains("eng2"), "{why}");
-        let copies = thread_copies(&t, &source.id, "@eng1 @eng2 plan it");
-        assert_eq!(copies.len(), 2, "each participant once");
+        assert_eq!(copies(), 2, "each participant once");
+        assert!(!(t.load(&source.id).unwrap().iter()).any(|e| matches!(e, Event::Posted { .. })));
+    }
+
+    #[test]
+    fn a_sender_stop_kept_from_being_told_finds_the_reason_after_resume() {
+        use crate::agent_transport::{Message, Transport};
+        struct StopsMeanwhile<'a>(&'a std::cell::Cell<bool>);
+        impl Transport for StopsMeanwhile<'_> {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                self.0.set(false);
+                Err(BridgeError::NotDelivered("Yoke is stopped.".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let claimed = claimed(&rig, &source);
+        let going = std::cell::Cell::new(true);
+        let post = Outgoing {
+            file: "ask.md".into(),
+            text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
+        };
+        let read = |t: &Threads| {
+            let (deliver, transport) = (|| going.get(), StopsMeanwhile(&going));
+            t.agent_outbox_with_transport(&rig.bridge, &source, &post, &deliver, &transport)
+                .unwrap()
+        };
+        let t = Threads::new(rig.bridge.store().dir());
+        assert!(!read(&t));
+        assert!(!claimed.join("ask.md.why").exists());
+        // Yoke may have been started again since.
+        going.set(true);
+        assert!(read(&Threads::new(rig.bridge.store().dir())));
+        assert!(claimed.join("ask.md.why").exists());
+        assert!(tickets(&rig).is_empty());
     }
 
     #[test]
