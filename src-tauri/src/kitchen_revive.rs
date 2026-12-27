@@ -375,16 +375,17 @@ pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
     };
     // Asked as seldom as the boot time: a supervisor that took over unseen since then isn't the
     // one saved, so its crash leaves the kitchen down.
-    let supervisor = if id.is_empty() {
-        None
-    } else if running.is_some() && done_within(&LOOKED, dir, k, BOOT_FRESH_FOR) {
-        running.and_then(|s| s.supervisor)
+    let known = running.as_ref().and_then(|s| s.supervisor.clone());
+    let fresh = running.is_some() && done_within(&LOOKED, dir, k, BOOT_FRESH_FOR);
+    let supervisor = if id.is_empty() || fresh {
+        known
     } else {
-        let read = listed(b, &k.host, id);
-        if read.is_some() {
-            done_now(&LOOKED, dir, k);
+        done_now(&LOOKED, dir, k);
+        match listed(b, &k.host, id) {
+            Some((k, _)) => k["supervisor"]["id"].as_str().map(str::to_string),
+            // The one saved still has to match before anything is started.
+            None => known,
         }
-        read.and_then(|(k, _)| k["supervisor"]["id"].as_str().map(str::to_string))
     };
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = load(dir);
@@ -532,8 +533,14 @@ pub fn on_down(
         // A swarm the stop suspended is Stop's and Resume's to bring back: a status read that
         // raced the suspend may have remembered it again, and a restart while stopped must not
         // make it Yoke's to reopen once Resume leaves it out.
+        // One that crashed before the stop is still Yoke's to start after Resume: `crashed` tells
+        // it from one the stop suspended. Without its boot time, a restart alone doesn't.
         if stop.suspended(k) {
-            leave(&mut seen, i);
+            if seen[i].phase == Phase::Running && seen[i].supervisor.is_some() {
+                seen[i].boot = None;
+            } else {
+                leave(&mut seen, i);
+            }
             save(&dir, &seen);
         }
         return Down::NotRunning(e.to_string());
@@ -678,6 +685,10 @@ fn start_later(b: &Arc<KitchenBridge>, stop: &Arc<Stop>, project: &str, s: Seen,
         }
         if matches!(started, Started::Up { .. }) {
             hand_out(&b, &stop, &project, &k);
+            // Seen running now, so that a crash before the next look is a crash too.
+            if let Ok(p) = b.store().get_project(&project) {
+                let _ = status(&b, &stop, &p);
+            }
         }
     });
 }
@@ -1791,6 +1802,55 @@ mod tests {
         f.stays_down(&k, "nobody knows yet");
         f.unset("no-ls");
         f.comes_back(&k);
+    }
+
+    #[test]
+    fn a_supervisor_that_cannot_be_read_again_is_still_the_one_known() {
+        let (f, k) = modern("local");
+        f.relaunch();
+        f.set("no-ls", "");
+        read(&f, &k).unwrap();
+        f.unset("no-ls");
+        f.crash();
+        f.comes_back(&k);
+    }
+
+    #[test]
+    fn a_crash_right_after_a_restart_is_seen_as_one() {
+        let (f, k) = modern("local");
+        f.crash();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        // No status is read from here on until it has crashed again.
+        until("it is seen running", || f.seen().phase == Phase::Running);
+        f.crash();
+        f.comes_back(&k);
+        assert_eq!(f.asked("resume-only"), 2);
+    }
+
+    #[test]
+    fn a_crash_before_a_stop_is_started_after_resume_and_a_suspend_is_not() {
+        for crashed in [true, false] {
+            let (f, k) = modern("local");
+            if crashed {
+                f.crash();
+            }
+            f.stop.stop_and_wait("key", Duration::from_secs(20));
+            if !crashed {
+                // A read that raced the suspend remembers it as running.
+                f.set("up", "");
+                seen_running(&f.b, &k, "i1");
+                f.crash();
+            }
+            f.stays_down(&k, "everything is stopped");
+            // Resume's own `open` brings nothing up here, so only a crash restart could.
+            f.stop.resume(&[]).unwrap();
+            f.stop.wait_for_reopens();
+            if crashed {
+                f.comes_back(&k);
+            } else {
+                f.stays_down(&k, "the stop suspended it");
+            }
+        }
     }
 
     #[test]
