@@ -1070,7 +1070,18 @@ fn a_channel_put_back_keeps_who_joined_it() {
     // The channel a removal answers with says who had joined too.
     let (c, _) = add(d, PROJECT, Some(&log), "Quiet", None, None, "Hana").unwrap();
     channels::join(d, PROJECT, &c.id, "user_web", "Web").unwrap();
-    let (_, was) = remove(d, PROJECT, Some(&log), &c.id, "Hana").unwrap();
+    /// Someone else leaves while the server removes the channel.
+    struct Leaves<'a>(&'a Log, &'a Path, &'a str);
+    impl Server for Leaves<'_> {
+        fn ask(&self, m: &str, p: &str, b: Option<Value>) -> std::result::Result<Value, Refusal> {
+            if m == "DELETE" {
+                channels::leave(self.1, PROJECT, self.2, "user_eve", "Eve").unwrap();
+            }
+            self.0.ask(m, p, b)
+        }
+    }
+    channels::join(d, PROJECT, &c.id, "user_eve", "Eve").unwrap();
+    let (_, was) = remove(d, PROJECT, Some(&Leaves(&log, d, &c.id)), &c.id, "Hana").unwrap();
     assert_eq!(was.joined, some(&["user_web"]));
 
     // Undo of the removal puts them back in the one added in its place, and logs it.

@@ -1029,7 +1029,14 @@ pub fn remove_from(
     // There may be room for the others now.
     saved.refused.clear();
     save(dir, project, &saved)?;
-    let channel = was.and_then(|w| w.there).unwrap_or(channel);
+    let channel = match was.and_then(|w| w.there) {
+        // Who joined it is known only here, and may have changed while the server was asked.
+        Some(there) => Channel {
+            joined: channel.joined,
+            ..there
+        },
+        None => channel,
+    };
     log_removed(dir, project, &channel, by);
     Ok((view_of(dir, project, saved), channel))
 }
