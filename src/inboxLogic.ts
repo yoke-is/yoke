@@ -3,7 +3,7 @@
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent, goneFrom } from "./thread";
+import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent, goneFrom, unconfirmedSend } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
 
 export interface InboxItem {
@@ -201,8 +201,9 @@ export function inboxOf(
 }
 
 /** An agent's line it marked quiet, left for Hands: an urgent one, or one asking the viewer, isn't.
- *  Only agents' lines can be quiet, so a person's message that starts with the marker still counts. */
-const quiet = (e: ChatEvent) => (e.type === "reply" || e.type === "posted" || e.type === "agent_chat") && isQuiet(e.text);
+ *  Only agents' lines can be quiet, so a person's message that starts with the marker still counts.
+ *  Yoke's note that a message may not have arrived is no news either. */
+const quiet = (e: ChatEvent) => (e.type === "reply" || e.type === "posted" || e.type === "agent_chat") && (isQuiet(e.text) || unconfirmedSend(e) !== undefined);
 
 /** Cursors for projects that have none yet: read up to their last event, so only what comes after
  *  shows. Returns the cursors to add, or null when every loaded project has one. */

@@ -128,7 +128,6 @@ try {
       await (await import('/src/components/hands.ts')).refreshHands(true);
     });
     const only = list.locator("section[aria-label='Only you can do']");
-    await only.locator('.needs-toggle').click();
     await only.locator('[data-hands-id="token"] .pill-open').first().click();
     await page.locator('.drawer[data-card="dro-2"]').waitFor();
     assert.equal(await only.count(), 1, 'Only you can do opens it over the Inbox too');

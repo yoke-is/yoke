@@ -54,7 +54,6 @@ async function inbox(browser, [, width, height]) {
     app.setMode({ kind: 'inbox' });
     await (await import('/src/components/hands.ts')).refreshHands(true);
   }, [HERE, OTHER]);
-  await page.locator("section[aria-label='Only you can do'] .needs-toggle").click();
   return { page, context, errors };
 }
 

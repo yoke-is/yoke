@@ -84,7 +84,17 @@ impl std::error::Error for BridgeError {}
 
 impl From<std::io::Error> for BridgeError {
     fn from(e: std::io::Error) -> Self {
+        // Worded for the person, so it goes without "settings:" ahead of it.
+        if e.get_ref().is_some_and(|e| e.is::<preamble::HelpName>()) {
+            return BridgeError::Invalid(e.to_string());
+        }
         BridgeError::Store(e.to_string())
+    }
+}
+
+impl From<preamble::HelpName> for BridgeError {
+    fn from(e: preamble::HelpName) -> Self {
+        BridgeError::Invalid(e.to_string())
     }
 }
 
@@ -199,12 +209,13 @@ pub struct Reply {
     pub text: String,
 }
 
-/// What a note Yoke leaves beside an outbox post says: that Yoke holds it for now, or that it
-/// was not sent.
+/// What a note Yoke leaves beside an outbox post says: that Yoke holds it for now, that it was
+/// not sent, or the secret link it asked for, for its sender alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboxNote {
     Held,
     Refused,
+    Link,
 }
 
 /// A message the Concierge left in `~/.yoke/outbox/<project id>/` to post unprompted.
@@ -261,12 +272,34 @@ pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
 }
 
+/// No swarm on that Mac has the name or id a call went to.
+pub(crate) fn unknown_kitchen(error: &BridgeError) -> bool {
+    matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown kitchen"))
+}
+
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
 /// that doesn't exist. The message certainly wasn't delivered.
 fn refused_before_queueing(detail: &str) -> bool {
     detail.contains("ERR_USAGE ")
         || detail.contains("ERR_KITCHEN unknown kitchen")
         || detail.contains("ERR_KITCHEN unknown cook ")
+}
+
+/// Whether ssh says it never got in, so the command it was given didn't run. Anything else it says,
+/// such as a connection that closed, can come after the command ran.
+fn never_connected(said: &str) -> bool {
+    [
+        "connect to host",
+        "Could not resolve hostname",
+        "Permission denied",
+        "Too many authentication failures",
+        "Host key",
+        HOST_KEY_UNCONFIRMED,
+        "kex_exchange_identification",
+        "banner exchange",
+    ]
+    .iter()
+    .any(|words| said.contains(words))
 }
 
 /// What the chief of staff is told when the human cancels message `id`: the
@@ -489,6 +522,15 @@ impl KitchenBridge {
         } else {
             failures.remove(id);
         }
+    }
+
+    /// This Mac's home folder, or the stand-in a test's bridge has.
+    pub(crate) fn home(&self) -> PathBuf {
+        #[cfg(test)]
+        if let Some(home) = &self.local_home {
+            return home.clone();
+        }
+        store::home()
     }
 
     pub(crate) fn swarm_pending(&self, id: &str, pending: bool) {
@@ -1895,6 +1937,7 @@ impl KitchenBridge {
     ) -> Result<()> {
         let (_, agent) = chief_of_staff(project);
         self.send_review_to(project, agent, id, text, threads)
+            .map(|_| ())
     }
 
     pub(crate) fn send_review_to(
@@ -1904,7 +1947,7 @@ impl KitchenBridge {
         id: &str,
         text: &str,
         threads: &crate::chat::Threads,
-    ) -> Result<()> {
+    ) -> Result<Sent> {
         crate::agents::check_cook(agent)?;
         let author = Author {
             role: Role::Automatic,
@@ -1922,7 +1965,6 @@ impl KitchenBridge {
             threads,
             false,
         )
-        .map(|_| ())
     }
 
     /// Withdraw a scheduled review without attributing the request to a person.
@@ -2148,7 +2190,24 @@ impl KitchenBridge {
         let sent = match joined {
             Some(sent) => sent,
             None => {
-                let sent = self.queue_message(&k, agent, id, &body)?;
+                let sent = self.queue_message(&k, agent, id, &body);
+                let unknown = match &sent {
+                    Ok(sent) => sent.ticket_id().is_none(),
+                    Err(e) => matches!(
+                        e,
+                        BridgeError::Unconfirmed(_)
+                            | BridgeError::Unreachable(_)
+                            | BridgeError::Timeout(_)
+                    ),
+                };
+                if person && unknown {
+                    if let Err(e) = crate::waiting::may_have_gone(self.store.dir(), id) {
+                        crate::report::record(&format!(
+                            "waiting messages: {id} may have gone, and that wasn't kept: {e}"
+                        ));
+                    }
+                }
+                let sent = sent?;
                 if let Some(ticket) = sent.ticket_id().filter(|_| person) {
                     if let Err(e) = crate::waiting::set_last_ticket(
                         self.store.dir(),
@@ -2260,10 +2319,6 @@ impl KitchenBridge {
         crate::remote_recovery::running(self)
             .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
         self.queue_message(&kitchen, cook, id, body)
-            .map_err(|error| match error {
-                BridgeError::Unreachable(detail) => BridgeError::Unconfirmed(detail),
-                other => other,
-            })
     }
 
     fn queue_message(
@@ -2279,6 +2334,7 @@ impl KitchenBridge {
             .map_err(|e| match e {
                 BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
                 BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
+                BridgeError::Unreachable(d) if !never_connected(&d) => BridgeError::Unconfirmed(d),
                 e => e,
             })?;
         Ok(Sent {
@@ -2304,17 +2360,19 @@ impl KitchenBridge {
         if self.ticket_status(k, &ahead).ok()?.as_deref() != Some(crate::waiting::QUEUED) {
             return None;
         }
+        let before = crate::waiting::kept(dir, id);
         let entry = crate::waiting::Entry {
             id: id.into(),
             thread: thread.into(),
             project: project.id.clone(),
             agent: agent.into(),
             ticket: ahead.clone(),
-            at: crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms),
+            at: (before.as_ref()).map_or_else(crate::chat::now_ms, |e| e.at),
             body: body.into(),
             resent: false,
             first: false,
             copy: crate::waiting::Copied::No,
+            maybe_sent: false,
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
@@ -2322,7 +2380,18 @@ impl KitchenBridge {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
-            let _ = crate::waiting::take(dir, id);
+            // Sent before, it may have a file there, which only what was kept can name. The write
+            // may have landed too, though it failed.
+            let _ = match before {
+                Some(e) => crate::waiting::keep(
+                    dir,
+                    crate::waiting::Entry {
+                        copy: crate::waiting::Copied::Maybe,
+                        ..e
+                    },
+                ),
+                None => crate::waiting::take(dir, id).map(drop),
+            };
             return None;
         }
         Some(Sent {
@@ -2357,6 +2426,7 @@ impl KitchenBridge {
                 resent: false,
                 first: true,
                 copy: crate::waiting::Copied::No,
+                maybe_sent: false,
             },
         );
         if let Err(e) = kept {
@@ -2418,6 +2488,19 @@ impl KitchenBridge {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// The swarm's id for the ticket whose text names message `id`, or `None` when it has none.
+    /// Reads the swarm's whole ticket history, so it is for a send that couldn't be confirmed.
+    pub(crate) fn ticket_naming(&self, k: &KitchenRef, id: &str) -> Result<Option<String>> {
+        check_id(id)?;
+        let text = self.kitchen_call(&k.host, &k.name, &["status", "--full"])?;
+        let listed: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| BridgeError::Parse(format!("kitchen status --full: {e}")))?;
+        Ok((listed["tickets"].as_array().into_iter().flatten())
+            .find(|t| t["text"].as_str().is_some_and(|text| text.contains(id)))
+            .and_then(|t| t["id"].as_str())
+            .map(str::to_string))
     }
 
     /// Writes message `id` into `agent`'s waiting folder on the Mac it runs on.
@@ -2799,6 +2882,7 @@ impl KitchenBridge {
         let kind = match note {
             OutboxNote::Held => "held",
             OutboxNote::Refused => "why",
+            OutboxNote::Link => "link",
         };
         let script = format!(
             "set -- {} {} {kind} {}\n{OUTBOX_NOTE_SCRIPT}",
@@ -2997,9 +3081,10 @@ impl KitchenBridge {
         fs::create_dir_all(&self.control_dir)?;
         set_private(&self.control_dir);
         let mut last = (host.to_string(), None::<String>);
+        let mut revoked = false;
         let reached = self.ssh_resolving(host, timeout, &mut |address, alias, timeout| {
             last = (address.to_string(), alias.map(str::to_string));
-            exec::run_until(
+            let out = exec::run_until(
                 Spec {
                     program: &ssh,
                     args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
@@ -3011,7 +3096,9 @@ impl KitchenBridge {
                 cancelled,
             )
             .map_err(|_| BridgeError::Failed("Yoke couldn't reach that Mac over SSH.".into()))?
-            .ok_or_else(|| BridgeError::Failed("Stopped.".into()))
+            .ok_or_else(|| BridgeError::Failed("Stopped.".into()))?;
+            revoked = host_key_revoked(&out.stderr);
+            Ok(out)
         });
         let (address, alias) = last;
         let step = match reached {
@@ -3022,10 +3109,17 @@ impl KitchenBridge {
             Err(e) => return Err(e),
         };
         Ok(WorkerReach {
+            revoked: revoked && step == ReachStep::HostKey,
             step,
             address,
             alias,
         })
+    }
+
+    /// ssh's arguments to print how it would reach `address`: those of `worker_reach` with `-G`, so
+    /// a config that goes by the host key alias, the command or the session answers the same.
+    pub(crate) fn resolve_args(&self, address: &str, alias: Option<&str>) -> Vec<String> {
+        resolve_args(&self.control_dir, address, alias)
     }
 
     /// The ssh program the bridge runs.
@@ -3121,7 +3215,11 @@ impl KitchenBridge {
                 .into_iter()
                 .filter(|k| k.running)
                 .map(|k| store::SeedProject {
-                    name: title_case(&k.name),
+                    // Yoke picks this name, so a swarm called "help" gets one its Help doesn't use.
+                    name: match preamble::refuse_help(&k.name) {
+                        Ok(()) => title_case(&k.name),
+                        Err(_) => format!("{} project", title_case(&k.name)),
+                    },
                     folder: k.cwd.unwrap_or_default(),
                     kitchen: KitchenRef {
                         host: LOCAL.into(),
@@ -3424,6 +3522,9 @@ const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
       if [ -x "$d/$t" ]; then p="$d/$t"; break; fi
     done
   fi
+  # Yoke's own bd comes last: a newer bd can't open the task databases an older one made.
+  own="$HOME/.local/share/yoke-worker/bd/bin/bd"
+  [ "$t" != bd ] || [ -n "$p" ] || [ ! -x "$own" ] || p="$own"
   printf '%s=%s\n' "$t" "$p"
 done
 "#;
@@ -3492,10 +3593,12 @@ done
 /// Claimed files are printed until acked, oldest first by when they were written (a rename keeps
 /// that time): agents name them with `mktemp`, so their names say nothing of their order, and an
 /// answer must not go out before the post it answers. `outbox_name` allows no space or newline
-/// in a name, so `ls` lists one per line.
+/// in a name, so `ls` lists one per line. Each look, at an empty outbox too, deletes the secret
+/// links left for agents more than a day ago.
 const OUTBOX_POLL_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; c="$d/claimed"
 [ -d "$d" ] || exit 0
 mkdir -p "$c" || exit 1
+find "$c" "$d/sent" -maxdepth 1 -name '*.md.link' -mmin +1440 -exec rm -f {} + 2>/dev/null
 for f in "$d"/*.md; do
   [ -f "$f" ] || continue
   [ -e "$c/${f##*/}" ] || mv "$f" "$c/" || exit 1
@@ -3520,8 +3623,9 @@ printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit
 "#;
 
 /// `set -- PROJECT FILE KIND TEXT`: leaves TEXT in `claimed/FILE.KIND` while FILE is still claimed
-/// there, replaced whole so its sender never reads half of it. The ack removes a `held` note and
-/// moves a `why` note into `sent/` with its file.
+/// there, replaced whole so its sender never reads half of it, and readable by its account alone, as
+/// `mktemp` makes it. The ack removes a `held` note and moves a `why` or `link` note into `sent/`
+/// with its file.
 const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
 [ -e "$c/$2" ] || exit 0
 t=$(mktemp "$c/.note.XXXXXXXX") || exit 1
@@ -3538,11 +3642,12 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
   n=$1; shift
   [ -e "$d/claimed/$n" ] || continue
   mv -f "$d/claimed/$n" "$d/sent/$n" || exit 1
-  rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/claimed/$n.held"
+  rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/sent/$n.link" "$d/claimed/$n.held"
   # A note is only advice: one that won't move is dropped, never a reason to stop the ack.
-  if [ -e "$d/claimed/$n.why" ]; then
-    mv -f "$d/claimed/$n.why" "$d/sent/$n.why" 2>/dev/null || rm -f "$d/claimed/$n.why"
-  fi
+  for k in why link; do
+    [ -e "$d/claimed/$n.$k" ] || continue
+    mv -f "$d/claimed/$n.$k" "$d/sent/$n.$k" 2>/dev/null || rm -f "$d/claimed/$n.$k"
+  done
 done
 [ $# -gt 0 ] && shift
 while [ $# -gt 1 ]; do
@@ -3607,6 +3712,8 @@ fn local_path(tools: &ToolPaths) -> String {
 /// channels open through background children. On failure keep the inherited PATH. Either way,
 /// the usual tool folders follow it: a bare SSH PATH would start a kitchen supervisor that
 /// can't find tmux, and keeps that PATH for as long as it runs.
+/// They are in RESOLVE_SCRIPT's order, so agents find the same bd as the app, Yoke's own last, except
+/// where the login shell isn't one of these (fish) and only `.zprofile` adds the bd the app finds.
 fn login_script(script: &str) -> String {
     let capture = format!(
         "exec /bin/sh -c {}",
@@ -3631,7 +3738,7 @@ fn login_script(script: &str) -> String {
   trap - EXIT HUP INT TERM
 }}
 yoke_bridge_login_path
-for yoke_bridge_dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin; do
+for yoke_bridge_dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin" "$HOME/bin" "$HOME/.local/share/yoke-worker/bd/bin"; do
   case ":$PATH:" in *":$yoke_bridge_dir:"*) ;; *) PATH=${{PATH:+$PATH:}}$yoke_bridge_dir ;; esac
 done
 export PATH
@@ -3740,6 +3847,8 @@ pub enum ReachStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerReach {
     pub step: ReachStep,
+    /// At `HostKey`: ssh refused the Mac's key as revoked here.
+    pub revoked: bool,
     /// The address ssh dialled (a short name may have become `<name>.local`).
     pub address: String,
     /// The `HostKeyAlias` Yoke gave ssh for it, if any.
@@ -3775,6 +3884,12 @@ fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
     ]
 }
 
+pub(crate) fn resolve_args(control_dir: &Path, address: &str, alias: Option<&str>) -> Vec<String> {
+    let mut args = ssh_key_args(ssh_args(control_dir, address), alias);
+    args.insert(0, "-G".into());
+    args
+}
+
 fn ssh_hostname(host: &str) -> &str {
     host.rsplit_once('@').map_or(host, |(_, name)| name)
 }
@@ -3789,6 +3904,16 @@ fn mdns_address(host: &str) -> Option<String> {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
     .then(|| format!("{host}.local"))
+}
+
+/// The other names the Mac at `reach` goes by here: `host` as the person gave it, and the name its
+/// key is saved under. Their ssh config can treat each apart.
+pub(crate) fn other_names(host: &str, reach: &WorkerReach) -> Vec<String> {
+    let alias = reach.alias.as_deref().map(|a| with_user(host, a));
+    [Some(host.to_string()), alias]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// The Bonjour name in `host` (`mini` in `mini`, `pat@mini` or `mini.local`), which may be
@@ -3891,6 +4016,13 @@ fn worker_unreachable(host: &str, why: &str) -> BridgeError {
 /// `e` is ssh refusing a Mac whose host key nobody has confirmed: only a person can fix it.
 pub(crate) fn host_key_unconfirmed_error(e: &BridgeError) -> bool {
     matches!(e, BridgeError::Unreachable(d) if d.contains(HOST_KEY_UNCONFIRMED))
+}
+
+/// ssh's own words that it refused a host key as revoked, by a `@revoked` known_hosts line or the
+/// config's `RevokedHostKeys`.
+pub(crate) fn host_key_revoked(stderr: &str) -> bool {
+    stderr.contains("Host key verification failed")
+        && (stderr.contains("REVOKED HOST KEY DETECTED") || stderr.contains(" revoked by file "))
 }
 
 /// What to do when ssh refuses a Mac whose key this Mac hasn't saved, or saved differently:
@@ -4887,6 +5019,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn yokes_own_bd_is_found_only_where_the_mac_has_no_other() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        // Only this folder's tools: not the ones on the Mac running the test.
+        let script = RESOLVE_SCRIPT
+            .replace("/bin/zsh -lc", "false")
+            .replace(" /opt/homebrew/bin /usr/local/bin ", " ");
+        let found = || {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            parse_resolved(&String::from_utf8(out.stdout).unwrap()).bd
+        };
+        assert_eq!(found(), None);
+        for at in [".local/share/yoke-worker/bd/bin/bd", "bin/bd"] {
+            let bd = home.path().join(at);
+            std::fs::create_dir_all(bd.parent().unwrap()).unwrap();
+            std::fs::write(&bd, "").unwrap();
+            std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(found(), Some(bd.display().to_string()));
+        }
+    }
+    #[test]
     fn resolved_tools_ignore_blank_and_non_absolute() {
         let t = parse_resolved("kitchen=/a/kitchen\nbd=\nplow=alias plow=x\nssh=/usr/bin/ssh\n");
         assert_eq!(t.kitchen.as_deref(), Some("/a/kitchen"));
@@ -5473,6 +5630,39 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
     }
 
     #[test]
+    fn a_key_ssh_refuses_as_revoked_is_told_apart_from_an_unknown_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new();
+        let ssh = rig.dir.path().join("ssh");
+        let said = [
+            ("@  WARNING: REVOKED HOST KEY DETECTED!  @\nHost key verification failed.", true),
+            ("Host key ED25519 SHA256:x revoked by file /r\nHost key verification failed.", true),
+            ("No ED25519 host key is known for m and you have requested strict checking.\nHost key verification failed.", false),
+        ];
+        for (words, revoked) in said {
+            fs::write(
+                &ssh,
+                format!("#!/bin/sh\ncat >&2 <<'E'\n{words}\nE\nexit 255\n"),
+            )
+            .unwrap();
+            fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+            let reach = rig
+                .bridge
+                .worker_reach("mini.local", Duration::from_secs(20), &|| false)
+                .unwrap();
+            assert_eq!(
+                (reach.step, reach.revoked),
+                (ReachStep::HostKey, revoked),
+                "{words}"
+            );
+        }
+        // A Mac's own banner can talk of revoked keys; ssh's refusal always ends in this line.
+        assert!(!host_key_revoked(
+            "REVOKED HOST KEY DETECTED! Permission denied (password)."
+        ));
+    }
+
+    #[test]
     fn tailnet_says_what_to_try_when_nothing_finds_the_mac() {
         let cases = [
             (None, "This Mac may be on another network than mini: connect both to the same network, or turn on Tailscale on both Macs"),
@@ -5895,6 +6085,17 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             Rig { dir, bridge }
         }
 
+        /// Yoke already knows where `host` keeps its tools: where `box` does, with its kitchen at
+        /// `kitchen` when given.
+        pub(crate) fn tools_known_on(&self, host: &str, kitchen: Option<&str>) {
+            let mut config = self.bridge.config.lock().unwrap();
+            let mut tools = config.remote_tools["box"].clone();
+            if let Some(kitchen) = kitchen {
+                tools.kitchen = Some(kitchen.into());
+            }
+            config.remote_tools.insert(host.into(), tools);
+        }
+
         pub(crate) fn review_replies(&self) {
             self.bridge.config.lock().unwrap().no_reply_review = false;
         }
@@ -6285,8 +6486,8 @@ esac
             assert_eq!(
                 out.stdout,
                 format!(
-                    "/usr/bin:/bin:{}/.local/bin:/opt/homebrew/bin:/usr/local/bin",
-                    rig.dir.path().display()
+                    "/usr/bin:/bin:{h}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{h}/.cargo/bin:{h}/bin:{h}/.local/share/yoke-worker/bd/bin",
+ h = rig.dir.path().display()
                 ),
                 "profile exit {code}"
             );
@@ -6310,6 +6511,50 @@ esac
         );
     }
 
+    #[test]
+    fn a_kitchen_setup_kept_finds_yokes_bd_only_where_the_mac_has_no_other() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let put = |at: &str, body: &str| {
+            let file = home.path().join(at);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file.display().to_string()
+        };
+        // The person's own, and Yoke's launcher from before it knew of bd.
+        let kitchens = [
+            put("theirs/kitchen", "command -v bd"),
+            put(
+                "shim/kitchen",
+                "export PATH=\"$HOME/none:$PATH\"\ncommand -v bd",
+            ),
+        ];
+        // Leave out this test Mac's own tools.
+        let found = |kitchen: &str| {
+            let body =
+                login_script(&sh_quote(kitchen)).replace(" /opt/homebrew/bin /usr/local/bin", "");
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &body])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .env("SHELL", "/bin/none")
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        for at in [
+            ".local/share/yoke-worker/bd/bin/bd",
+            "bin/bd",
+            ".cargo/bin/bd",
+        ] {
+            let bd = put(at, "");
+            for kitchen in &kitchens {
+                assert_eq!(found(kitchen), bd);
+            }
+        }
+    }
     #[test]
     fn remote_calls_add_the_tool_folders_after_the_login_path_even_when_it_fails() {
         let rig = Rig::new();
@@ -6336,12 +6581,12 @@ esac
         assert_eq!(
             path("exit 3\n"),
             format!(
-                "/usr/bin:/bin:/usr/sbin:/sbin:{h}/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+                "/usr/bin:/bin:/usr/sbin:/sbin:{h}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{h}/.cargo/bin:{h}/bin:{h}/.local/share/yoke-worker/bd/bin"
             )
         );
         assert_eq!(
             path("export PATH=/opt/homebrew/bin:/login/bin\n"),
-            format!("/opt/homebrew/bin:/login/bin:{h}/.local/bin:/usr/local/bin")
+            format!("/opt/homebrew/bin:/login/bin:{h}/.local/bin:/usr/local/bin:{h}/.cargo/bin:{h}/bin:{h}/.local/share/yoke-worker/bd/bin")
         );
     }
 
@@ -7643,6 +7888,19 @@ esac
         // Seeding happens once: the saved list is returned from then on.
         let again = rig.bridge.ensure_seeded().unwrap();
         assert_eq!(again, ps);
+    }
+
+    #[test]
+    fn a_running_swarm_called_help_is_seeded_under_a_name_help_doesnt_use() {
+        let rig = Rig::new();
+        rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i1","name":"help","cwd":"/work/help","running":true}]}' ;;"#,
+        );
+        let ps = rig.bridge.ensure_seeded().unwrap();
+        assert_eq!(
+            (ps[0].name.as_str(), ps[0].kitchen.name.as_str()),
+            ("Help project", "help")
+        );
     }
 
     #[test]

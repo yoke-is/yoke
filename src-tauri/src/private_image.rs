@@ -37,6 +37,11 @@ const MADE: &str = "made";
 /// How long one `hdiutil` run may take before it is ended.
 const HDIUTIL_LIMIT: Duration = Duration::from_secs(120);
 
+/// How many looks in a row at `hdiutil`'s list must miss an image before it counts as not attached,
+/// and how far apart they are.
+const LOOKS: usize = 3;
+const LOOK_GAP: Duration = Duration::from_millis(100);
+
 /// Where an image's keys are kept: the Keychain in the app, a stand-in in tests.
 pub trait Keys {
     fn get(&self, id: &str) -> Result<Option<Vec<u8>>, String>;
@@ -127,6 +132,12 @@ impl Hdiutil {
 impl Hdiutil {
     /// The device `bundle` is attached as, if it is.
     fn attached(bundle: &Path) -> Result<Option<String>, String> {
+        seen_attached(|| Self::listed(bundle), LOOK_GAP)
+    }
+
+    /// The device `bundle` has in one look at the list, which can miss an attached image
+    /// ([`seen_attached`]).
+    fn listed(bundle: &Path) -> Result<Option<String>, String> {
         let list = crate::exec::run(crate::exec::Spec {
             program: "/usr/bin/hdiutil",
             args: &["info".into(), "-plist".into()],
@@ -141,6 +152,25 @@ impl Hdiutil {
         }
         device_of(&list.stdout, bundle)
     }
+}
+
+/// What [`LOOKS`] looks say, `gap` apart. While any other image is being opened or closed,
+/// `hdiutil info` can leave out one that is open, and still succeed. The next look has it again. So
+/// one look that finds the image settles it, and only all of them missing it mean it isn't attached:
+/// taking an unlocked image for a locked one would leave it open without its key.
+fn seen_attached(
+    look: impl Fn() -> Result<Option<String>, String>,
+    gap: Duration,
+) -> Result<Option<String>, String> {
+    for n in 0..LOOKS {
+        if n > 0 {
+            std::thread::sleep(gap);
+        }
+        if let Some(device) = look()? {
+            return Ok(Some(device));
+        }
+    }
+    Ok(None)
 }
 
 /// The device `bundle` is attached as in `list`, which `hdiutil info -plist` wrote.
@@ -415,12 +445,19 @@ fn folder_id(private: &Path) -> Result<String, String> {
 }
 
 fn read_id(file: &Path) -> Result<String, String> {
-    let id = std::fs::read_to_string(file)
-        .map_err(|e| format!("couldn't read {}: {e}", file.display()))?;
-    match id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()) {
-        true => Ok(id),
-        false => Err(format!("{} can't be read as an id", file.display())),
+    match id_in(file) {
+        Ok(Some(id)) => Ok(id),
+        Ok(None) => Err(format!("{} can't be read as an id", file.display())),
+        Err(e) => Err(format!("couldn't read {}: {e}", file.display())),
     }
+}
+
+/// The id `file` holds, a line break an editor added aside, or `None` when what it holds isn't one.
+fn id_in(file: &Path) -> std::io::Result<Option<String>> {
+    let held = std::fs::read(file)?;
+    let id = held.trim_ascii();
+    let whole = id.len() == 32 && id.iter().all(u8::is_ascii_hexdigit);
+    Ok(whole.then(|| String::from_utf8_lossy(id).into_owned()))
 }
 
 /// `id` in a file of its own in `private`, on the disk, to be given its name.
@@ -441,17 +478,34 @@ fn flush_names(folder: &Path) -> Result<(), String> {
         .map_err(|e| format!("couldn't flush {}: {e}", folder.display()))
 }
 
-/// Keeps `id`'s copy ([`MADE`]), for good. A copy of another id may be the last word on what names
-/// the keys of the images here, so it is never written over; a damaged one is.
-fn note_made(private: &Path, id: &str) -> Result<(), String> {
-    let copy = private.join(MADE);
-    if there(&copy)? && read_id(&copy).is_ok_and(|kept| kept != id) {
-        return Err(format!(
-            "{} names different keys than {}: put back the right one from a backup",
-            private.join("id").display(),
-            copy.display()
-        ));
+/// Refuses when `id`'s copy ([`MADE`]) is of another id, or can't be read and so may be: it may be the
+/// last word on what names the keys of the images here. A damaged one names nothing.
+fn check_copy(private: &Path, id: &str) -> Result<(), String> {
+    let (file, copy) = (private.join("id"), private.join(MADE));
+    if !there(&copy)? {
+        return Ok(());
     }
+    let (id_at, copy_at) = (file.display(), copy.display());
+    let (why, now) = match id_in(&copy) {
+        Ok(Some(kept)) if kept != id => (
+            format!("{id_at} names different keys than {copy_at}"),
+            format!("put the right one back in {id_at}, from there or from a backup"),
+        ),
+        Err(e) => (
+            format!("couldn't read {copy_at}: {e}"),
+            "make it readable, and don't delete it".into(),
+        ),
+        Ok(_) => return Ok(()),
+    };
+    Err(format!(
+        "{why}. The right id may still be in {copy_at}: {now}"
+    ))
+}
+
+/// Keeps `id`'s copy ([`MADE`]), for good, unless [`check_copy`] refuses.
+fn note_made(private: &Path, id: &str) -> Result<(), String> {
+    check_copy(private, id)?;
+    let copy = private.join(MADE);
     (write_id(private, id)?.persist(&copy))
         .map_err(|e| format!("couldn't keep {}: {}", copy.display(), e.error))?;
     flush_names(private)
@@ -604,6 +658,8 @@ fn steps(
 ) -> Result<(), String> {
     // Read once: were it lost partway, what is made here still goes by one id.
     let folder = folder_id(&place.private)?;
+    // Before any key is saved: one under the wrong id would stay once the right id is back.
+    check_copy(&place.private, &folder)?;
     let id = format!("{folder}/{}", place.whose);
     let making_id = format!("{id}/making");
     let key = new_key()?;
