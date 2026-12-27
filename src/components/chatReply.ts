@@ -1,10 +1,10 @@
 import type { ChatEvent } from "../thread";
+import { read } from "../messageReads";
 import { decodeReply, type ReplyReference } from "../replyLogic";
-import { sourceAnchor, sourceAt, sourceImage } from "../replySources";
-import type { IconNode } from "lucide";
+import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { button, h } from "../dom";
 import { decodeCardChat } from "../cardChatLogic";
-import { maskUrl } from "./icons";
+import { maskUrl, ThreadIcon } from "./icons";
 import { msgMenu, type MessageMenuDelete } from "./msgMenu";
 import { replyQuote } from "./replyQuote";
 import { selectionTagLine } from "../drag/tag";
@@ -20,12 +20,6 @@ export interface ReplyThread {
   show: (anchor: string) => void;
 }
 
-/** A round speech bubble with two lines of words, as Slack marks a thread. */
-export const ThreadIcon: IconNode = [
-  ["path", { d: "M12 3a9 9 0 1 0 0 18h7.6c.8 0 1.2-.9.7-1.5L18.9 18A9 9 0 0 0 12 3Z" }],
-  ["path", { d: "M8.5 10h7" }],
-  ["path", { d: "M8.5 14h5" }],
-];
 document.documentElement.style.setProperty("--reply-icon", maskUrl(ThreadIcon));
 
 /** Reply in thread opens the thread under this message. The Secret link sits between Reply and More. */
@@ -50,6 +44,10 @@ export function quotedContext(context: string, thread: ReplyThread): HTMLElement
   if (card) return h("div", { class: "sel-tag", title: card.about }, h("span", {}, "From an Inbox card"));
   const ref = decodeReply(context);
   if (!ref) return selectionTagLine(context);
-  const anchor = sourceAnchor(thread.events(), ref);
-  return replyQuote(ref, anchor ? () => thread.show(anchor) : null, undefined, sourceImage(thread.events(), ref), thread.project);
+  const anchor = () => sourceAnchor(thread.events(), ref);
+  const show = () => {
+    const at = anchor();
+    if (at) thread.show(at);
+  };
+  return replyQuote(ref, read(anchor) ? show : null, undefined, read(() => sourceImage(thread.events(), ref)), thread.project, read(() => sourceWords(thread.events(), ref)));
 }

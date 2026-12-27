@@ -58,7 +58,7 @@ describe("window update safety", () => {
     expect(updateSafety().editing).toBe(true);
   });
   it("protects a task's unsent discussion message and live-terminal input even when they are not focused", () => {
-    const input = document.createElement("textarea"); input.name = "discussion"; input.value = "not sent"; document.body.append(input);
+    const input = document.createElement("textarea"); input.dataset.updateDraft = ""; input.value = "not sent"; document.body.append(input);
     expect(updateSafety().draft).toBe(true); input.value = ""; expect(updateSafety().draft).toBe(false);
   });
 });

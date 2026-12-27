@@ -21,6 +21,7 @@ function state(over: Partial<ShellState> = {}): ShellState {
 function actions(): ShellActions {
   return {
     go: vi.fn(),
+    open: vi.fn(),
     scan: vi.fn(),
     cancelScan: vi.fn(),
     unpair: vi.fn(),
@@ -133,7 +134,7 @@ describe("pairing in Settings", () => {
   it("offers a scan while unpaired, with where to find the code", () => {
     const act = actions();
     const el = shellView(state(), act);
-    expect(el.querySelector(".hint")!.textContent).toContain("Pair iPhone");
+    expect(el.querySelector(".hint")!.textContent).toMatch(/Pair iPhone.*not the Camera app/);
     tap(el, "Scan the code");
     expect(act.scan).toHaveBeenCalled();
     expect(el.textContent).not.toContain("Unpair");
@@ -163,6 +164,35 @@ describe("pairing in Settings", () => {
   });
 });
 
+describe("pairing from an unpaired Projects or Waiting tab", () => {
+  const tabs = ["projects", "waiting"] as const;
+
+  it("opens the scanner in one tap, and says to scan here rather than with the Camera app", () => {
+    for (const tab of tabs) {
+      const act = actions();
+      const el = shellView(state({ tab }), act);
+      expect(el.querySelector(".empty")!.textContent).toMatch(/Pair iPhone.*not the Camera app/);
+      tap(el, "Scan the code");
+      expect(act.scan).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("shows why a pairing didn't happen, where it was started", () => {
+    for (const tab of tabs) {
+      const el = shellView(state({ tab, pairError: "That isn't a Yoke pairing code." }), actions());
+      expect(el.querySelector('[role="alert"]')?.textContent).toBe("That isn't a Yoke pairing code.");
+    }
+  });
+
+  it("offers no scan once paired, even while the Mac can't be reached", () => {
+    for (const tab of tabs) {
+      const el = shellView(state({ tab, link: { kind: "offline", mac: "imac" }, pairError: "An old error." }), actions());
+      expect(el.textContent).toContain("Can't reach imac");
+      expect(el.textContent).not.toMatch(/Scan the code|An old error/);
+    }
+  });
+});
+
 describe("what the Mac said", () => {
   const control = {
     version: 4,
@@ -185,6 +215,13 @@ describe("what the Mac said", () => {
     expect(rows(shellView(state({ tab: "waiting", link, control }), actions()))).toEqual([
       "Do you want to run this?yoke, eng1",
     ]);
+  });
+
+  it("opens a project's chat on a tap", () => {
+    const act = actions();
+    const el = shellView(state({ tab: "projects", link: { kind: "connected", mac: "imac" }, control }), act);
+    el.querySelectorAll<HTMLButtonElement>(".rows button")[1].click();
+    expect(act.open).toHaveBeenCalledWith("p2");
   });
 
   it("keeps the last word under a header that says the Mac isn't answering", () => {

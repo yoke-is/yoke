@@ -18,6 +18,7 @@ describe("log rows", () => {
   const row = (text: string, activity?: AgentChat["activity"]) => logRow({ ...agent, text, activity }, known);
 
   it("takes a ticket's task out of the text it opens with, by its id or its shown name", () => {
+    expect(row("## Testing\nNow")).toEqual({ task: null, text: "Testing Now" });
     expect(row("yoke-7k2.4: Detect **when** speech starts", "ticket")).toEqual({ task: "yoke-7k2.4", text: "Detect when speech starts" });
     expect(row("task-7k2.4 · Detect speech", "ticket")).toEqual({ task: "yoke-7k2.4", text: "Detect speech" });
   });
@@ -66,7 +67,7 @@ it("keeps marked agent questions visible and in human attention in the project c
   const { NEEDS_ANSWER_MARKER, waitingOnYou } = await import("./thread");
   const urgent = { ...agent, id: "needs", text: `${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt` };
   expect(projectChatEvents([agent, urgent], HOST, here)).toEqual([urgent]);
-  expect(itemsIn([agent, urgent], HOST)).toEqual([{ key: "agent_chat|needs", who: "AD", text: urgent.text }]);
+  expect(itemsIn([agent, urgent], HOST)).toEqual([{ key: "agent_chat|needs", who: "AD", text: urgent.text, message: "needs" }]);
   expect(waitingOnYou([agent, urgent], HOST, here)).toBe(1);
   expect(waitingOnYou([urgent, { ...sent, cook: "AD" }], HOST, here)).toBe(0);
 });

@@ -2,7 +2,7 @@ import { call, showNotice } from "./app";
 import { onResume } from "./stopSignal";
 import { button, h } from "./dom";
 import { openSecretShare } from "./components/secretShare";
-import { endedText, liveStatus, openingStream, streamLink, type StreamEnded, type StreamView } from "./liveStreamLogic";
+import { endedText, FORGOTTEN, liveStatus, openingStream, streamLink, type StreamEnded, type StreamView } from "./liveStreamLogic";
 import "./liveStream.css";
 
 /** Told whenever this window changes a project's streams, so its status shows the change at once. */
@@ -123,12 +123,15 @@ export function liveStreamStatus(project: string): { element: HTMLElement; dispo
   const stop = async () => {
     stopping = true;
     render();
+    let forgot = false;
     try {
       for (const s of streams.filter((s) => s.state !== "stopping")) {
         await call<StreamView | null>("stream_stop", { id: project, stream: s.id });
+        forgot ||= !!s.other_server;
       }
+      if (forgot) showNotice(FORGOTTEN);
     } catch {
-      showNotice("Couldn't stop the live stream. Try again.");
+      showNotice(`${forgot ? `${FORGOTTEN} ` : ""}Couldn't stop the live stream. Try again.`);
     } finally {
       stopping = false;
       changed(project);

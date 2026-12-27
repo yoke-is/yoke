@@ -58,7 +58,7 @@ describe("closing", () => {
   it("calls a closing quiet only when it names no merge and doesn't say the task was given up", () => {
     for (const reason of ["Closed", "", null, "Done", "Lesson recorded", "Babysat the PR through review"]) expect(closing(task("a", reason)), String(reason)).toBe("quiet");
     for (const reason of [
-      "Closed as duplicate of x", "Closed: won't do", "Cancelled", "Rejected by the host", "Abandoned", "Invalid",
+      "Closed as duplicate of x", "Closed: won't do", "Cancelled", "Rejected by the owner", "Abandoned", "Invalid",
       "Cannot reproduce", "Already done in x", "No longer needed", "superseded by x",
       "Merged into memory foo", "Not merged: the PR was closed", "Won’t do", "Can’t reproduce",
       "Wasn’t deployed", "Hasn’t been merged yet",

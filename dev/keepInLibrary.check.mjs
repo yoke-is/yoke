@@ -26,7 +26,8 @@ try {
   const keep = tile.locator('.attach-actions-slot .lib-keep');
   await keep.waitFor();
   assert.match(await keep.getAttribute('aria-label'), /^Keep .+ in the Library$/);
-  await sent.screenshot({ path: `${out}/1-keep-on-a-sent-picture.png` });
+  // Of the page, not the message: the chat may redraw it while an element's screenshot waits on it.
+  await page.screenshot({ path: `${out}/1-keep-on-a-sent-picture.png`, clip: await sent.boundingBox() });
   await keep.click();
   await page.getByText(/^Kept .+ in the Library\.$/).first().waitFor();
 
