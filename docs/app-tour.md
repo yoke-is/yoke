@@ -16,7 +16,7 @@ Follow tasks, owners and progress together.
 
 ## Library
 
-Normal and Expanded Library cards show images and the first page of PDFs. Yoke draws the thumbnails on the Mac where the files are kept. For a file added through a shared room or with no recorded origin, choose **Preview** on that Mac to show it.
+Normal and Expanded Library cards show images and the first page of PDFs. Yoke draws the thumbnails on the Mac where the files are kept. Images show on their own whoever added them. For a PDF added through a shared room or with no recorded origin, or an image too large to draw on its own (over 64 megapixels), choose **Preview** on that Mac to show it.
 
 ## Memory
 

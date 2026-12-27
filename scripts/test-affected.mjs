@@ -3,6 +3,7 @@
 //   npm run test:affected                  for what changed since origin/main, committed or not
 //   npm run test:affected -- --list        name the tests without running them
 //   npm run test:affected -- --base REF    compare with REF instead of origin/main
+//   npm run test:affected -- --ui          only the UI tests among them
 //
 // A test is picked when it changed, when it uses a changed file, or when it uses a file that uses
 // one. A file uses what it imports; a test or script also uses the files it names; a Rust module
@@ -11,10 +12,11 @@
 // is. A change to a package, a build setting or the test setup picks everything. The rest is left
 // to CI. The browser checks in dev/, almost none of which CI runs, are named with their commands, not run.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, posix as path } from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, stripVTControlCharacters } from "node:util";
 
 /** How many uses away from the change a test may be. */
 const STEPS = 2;
@@ -190,6 +192,15 @@ export function knownFlakes(output, list) {
   return [...failed].filter((t) => beads.has(t)).map((t) => `${t} is a known flake: ${beads.get(t)} tracks it.`);
 }
 
+/** Whether a Vitest run failed only because its worker gave up waiting for the main process, as on a
+ *  busy Mac: every test passed, and every error it caught is that timeout, whichever call it names. */
+export function onlyWorkerTimedOut(output) {
+  const text = stripVTControlCharacters(output);
+  const errors = Number(text.match(/^ +Errors +(\d+) errors?$/m)?.[1] ?? 0);
+  const timeouts = text.match(/^Error: \[vitest-worker\]: Timeout calling "/gm)?.length ?? 0;
+  return errors > 0 && timeouts === errors && /^ +Tests +\d+ passed/m.test(text) && !/^ +(Test Files|Tests) .*failed/m.test(text);
+}
+
 /** The files that differ from where this branch left `base`, including uncommitted and deleted
  *  ones, and every file here. Null when `base` isn't a commit in this checkout. During a merge that
  *  isn't committed yet, "where it left" counts the commit being merged in, as the merge commit will:
@@ -270,7 +281,7 @@ function lacksWasmTarget(root) {
 const WASM_ADVICE = "\nThe relay tests need relay/src/redact.wasm, and Rust's wasm32-unknown-unknown target, which builds it, doesn't seem to be installed. If that is what failed, whoever looks after this computer runs `rustup target add wasm32-unknown-unknown` once; then run this again, which builds the file itself. Until then, CI's relay job runs these tests.";
 
 function main() {
-  const { values } = parseArgs({ options: { base: { type: "string", default: "origin/main" }, list: { type: "boolean", default: false } } });
+  const { values } = parseArgs({ options: { base: { type: "string", default: "origin/main" }, list: { type: "boolean", default: false }, ui: { type: "boolean", default: false } } });
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
   const since = changedSince(root, values.base);
   if (!since) {
@@ -289,6 +300,7 @@ function main() {
     return texts.get(f);
   };
   const picked = pick(files, read, changed, diff);
+  if (values.ui) Object.assign(picked, { shell: [], integration: [], rust: [], voice: [], voiceLeftToCi: [], relay: false, binaries: false, phone: false });
   // A deleted file counts as changed, but there is nothing left of it to run.
   const here = (tests) => (tests === "all" ? tests : tests.filter((f) => existsSync(join(root, f))));
   const ui = here(picked.ui), shell = here(picked.shell), integration = integrationArgs(here(picked.integration), read);
@@ -296,8 +308,11 @@ function main() {
   const say = (name, tests, total) => console.log(`${name}: ${tests === "all" ? `all ${total}` : `${tests.length} of ${total}${values.list && tests.length ? `: ${tests.join(" ")}` : ""}`}`);
   console.log(`${changed.length} ${changed.length === 1 ? "file" : "files"} changed since ${values.base} (${from.slice(0, 8)}). Tests that use ${changed.length === 1 ? "it" : "them"}, directly or through one other file:`);
   say("UI test files", ui, here(files.filter(isUiTest)).length);
-  say("Rust modules", picked.rust, new Set(files.map(moduleOf).filter(Boolean)).size);
-  say("Script tests", shell, here(files.filter(isShellTest)).length);
+  if (values.ui) console.log(`Only the UI tests (--ui): the Rust, script and relay tests that use ${changed.length === 1 ? "it" : "them"} aren't looked at.`);
+  else {
+    say("Rust modules", picked.rust, new Set(files.map(moduleOf).filter(Boolean)).size);
+    say("Script tests", shell, here(files.filter(isShellTest)).length);
+  }
   if (picked.voice.length) console.log(`Rust modules in the voice build: ${picked.voice.join(" ")}`);
   for (const args of integration) console.log(`Rust integration tests: ${args.join(" ")}`);
   if (picked.relay) console.log("Relay: all of its tests");
@@ -328,11 +343,23 @@ function main() {
   // still shows as it goes; the tests' own output, kept to read the failures, prints when they end.
   const cargo = (name, args, filters = []) =>
     run(name, "src-tauri", "../scripts/cargo-slot.sh", ["test", ...args, "--", "--quiet", ...filters], (out) => flakes.push(...knownFlakes(out, read("scripts/known-flaky.txt"))));
+  // Its output shows as it comes, and a copy is kept to tell a failed test from a worker that timed out.
+  const uiTests = (args) => {
+    const kept = mkdtempSync(join(tmpdir(), "test-affected-"));
+    const command = ["npm", "--silent", "test", ...args];
+    console.log(`\n$ ${[...command.slice(0, 10), ...(command.length > 10 ? [`… ${command.length - 10} more`] : [])].join(" ")}`);
+    const r = spawnSync("bash", ["-c", 'set -o pipefail; log=$1; shift; "$@" 2>&1 | tee "$log"', "-", join(kept, "log"), ...command], { cwd: root, stdio: "inherit", env: process.stdout.isTTY && !process.env.NO_COLOR ? { FORCE_COLOR: "1", ...process.env } : process.env });
+    const timedOut = r.status !== 0 && existsSync(join(kept, "log")) && onlyWorkerTimedOut(readFileSync(join(kept, "log"), "utf8"));
+    rmSync(kept, { recursive: true, force: true });
+    if (!timedOut) return void (r.status !== 0 && failed.push("UI tests"));
+    failed.push("UI tests (every test passed, but Vitest's worker timed out)");
+    advice.push(`No UI test failed: this Mac was too busy to answer Vitest's worker in time. That isn't a clean run yet. Run the UI tests again by themselves: npm run test:affected -- --ui${values.base === "origin/main" ? "" : ` --base ${values.base}`}`);
+  };
   const usual = ["--features", USUAL.join()];
   if ((ui === "all" || ui.length) && !hasPackages(root)) {
     cantRun("UI tests", installAdvice(root));
-  } else if (ui === "all") run("UI tests", "", "npm", ["--silent", "test"]);
-  else if (ui.length) run("UI tests", "", "npm", ["--silent", "test", "--", ...ui]);
+  } else if (ui === "all") uiTests([]);
+  else if (ui.length) uiTests(["--", ...ui]);
   for (const f of shell) run(f, "", "bash", [f]);
   if (picked.relay && !hasPackages(join(root, "relay"))) cantRun("relay tests", installAdvice(root, "relay/"));
   else if (picked.relay) {
@@ -347,7 +374,7 @@ function main() {
   // Every Rust test in the usual build includes its integration tests.
   for (const args of integration) if (picked.rust !== "all" || args[1] !== usual[1]) cargo("Rust integration tests", args);
   if (picked.voice.length) cargo("voice build's tests", ["--lib", "--features", "voice,dev-tools"], rustFilters(picked.voice, read));
-  console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : `\nEverything picked passed${picked.untested.length ? `, but no test was found for: ${picked.untested.join(" ")}` : "."}`);
+  console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : `\n${values.ui ? "The UI tests picked passed; --ui runs no others" : "Everything picked passed"}${picked.untested.length ? `, but no test was found for: ${picked.untested.join(" ")}` : "."}`);
   // Said again here: the Rust tests' output may have pushed it out of sight.
   for (const text of [...new Set(flakes), ...advice]) console.log(text);
   return failed.length ? 1 : 0;

@@ -1,0 +1,48 @@
+// Headless check that Help is in the sidebar, and only there, wide, folded and narrow, for a host and a guest,
+// and that a click asks Help in the project's chat, or for a guest, whose project's Concierge is the host's, opens
+// Report a problem.
+//   python3 scripts/check-ui.py -- node dev/sidebarHelp.check.mjs OUT_DIR
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+
+const out = process.argv[2] ?? '.';
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const errors = [];
+  const open = async (query, width, name) => {
+    const page = await browser.newPage({ viewport: { width, height: 800 }, deviceScaleFactor: 2 });
+    page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
+    await page.goto(`${process.env.YOKE_MOCK_URL}?${query}`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    return page;
+  };
+  const help = (page) => page.locator('nav.side').getByRole('button', { name: 'Help', exact: true });
+
+  for (const [name, query, width] of [['host', 'update=none', 1280], ['host-narrow', 'update=none', 800], ['guest', 'mode=guest&update=none', 1280], ['guest-narrow', 'mode=guest&update=none', 600]]) {
+    const page = await open(query, width, name);
+    if (width < 720) await page.getByRole('button', { name: 'Projects', exact: true }).first().click();
+    await help(page).waitFor();
+    assert.equal(await help(page).count(), 1, `${name}: one Help`);
+    await page.mouse.move(width - 20, 400);
+    await page.screenshot({ path: `${out}/${name}.png` });
+    await help(page).click();
+    if (name.startsWith('guest')) await page.getByRole('dialog', { name: 'Report a problem' }).waitFor({ timeout: 5000 });
+    else await page.getByText('How can I help?').first().waitFor({ timeout: 5000 });
+    if (width < 720) assert.equal(await help(page).isVisible(), false, `${name}: the drawer closed`);
+    await page.screenshot({ path: `${out}/${name}-opened.png` });
+    await page.close();
+  }
+
+  // Folded to icons, the preserver stays, named in its tooltip.
+  const page = await open('update=none', 1280, 'folded');
+  await page.locator('nav.side').getByRole('button', { name: 'Collapse the sidebar' }).click();
+  await page.locator('nav.side.collapsed').waitFor();
+  assert.equal(await help(page).getAttribute('title'), 'Help');
+  await page.mouse.move(700, 400);
+  await page.screenshot({ path: `${out}/folded.png` });
+
+  assert.deepEqual(errors, []);
+  console.log('sidebar help: OK');
+} finally {
+  await browser.close();
+}

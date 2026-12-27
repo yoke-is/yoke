@@ -69,13 +69,40 @@ pub enum AuthError {
 impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AuthError::NotConfigured(why) => write!(f, "Yoke sign-in isn't set up: {why}"),
+            AuthError::NotConfigured(why) => write!(f, "{NOT_SET_UP}: {why}"),
             AuthError::SignedOut => f.write_str(SIGNED_OUT),
             AuthError::Refused(why) => write!(f, "sign-in refused: {why}"),
             AuthError::Cancelled => write!(f, "sign-in cancelled"),
             AuthError::Failed(why) => write!(f, "sign-in failed: {why}"),
             AuthError::Account(why) => f.write_str(why),
         }
+    }
+}
+
+const NOT_SET_UP: &str = "Yoke sign-in isn't set up";
+
+/// Why there is no access token, as far as what the person can do about it differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoToken {
+    SignedOut,
+    /// This build has no sign-in settings.
+    NotSetUp,
+    /// The sign-in couldn't be read from the Keychain or saved there.
+    Keychain,
+    /// Clerk couldn't be reached, or gave no usable answer.
+    Unchecked,
+}
+
+/// Which `NoToken` an `access_token` error's words say.
+pub fn no_token(error: &str) -> NoToken {
+    if error == SIGNED_OUT {
+        NoToken::SignedOut
+    } else if error.starts_with(NOT_SET_UP) {
+        NoToken::NotSetUp
+    } else if error.contains("Keychain") {
+        NoToken::Keychain
+    } else {
+        NoToken::Unchecked
     }
 }
 
@@ -162,14 +189,20 @@ pub struct Keychain {
     pub service: String,
 }
 
+const NOT_TEXT: &str = "the Keychain item isn't text";
+
+fn keychain_failed(what: &str, code: impl std::fmt::Display) -> String {
+    format!("Keychain {what} failed ({code})")
+}
+
 impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
         match crate::keychain::get(&self.service, "refresh") {
             Ok(Some(bytes)) => String::from_utf8(bytes)
                 .map(Some)
-                .map_err(|_| "the Keychain item isn't text".into()),
+                .map_err(|_| NOT_TEXT.into()),
             Ok(None) => Ok(None),
-            Err(code) => Err(format!("Keychain read failed ({code})")),
+            Err(code) => Err(keychain_failed("read", code)),
         }
     }
     fn set(&self, token: &str) -> Result<(), String> {
@@ -177,11 +210,11 @@ impl Vault for Keychain {
             return self.clear();
         }
         crate::keychain::set(&self.service, "refresh", token.as_bytes())
-            .map_err(|code| format!("Keychain write failed ({code})"))
+            .map_err(|code| keychain_failed("write", code))
     }
     fn clear(&self) -> Result<(), String> {
         crate::keychain::delete(&self.service, "refresh")
-            .map_err(|code| format!("Keychain delete failed ({code})"))
+            .map_err(|code| keychain_failed("delete", code))
     }
 }
 
@@ -191,6 +224,9 @@ pub struct Person {
     pub user_id: String,
     pub name: String,
     pub email: String,
+    /// Clerk says this account proved it holds `email`.
+    #[serde(skip)]
+    pub email_verified: bool,
     /// Where their photo is: `None` without one, or until `read_profile` has asked.
     pub photo: Option<String>,
     /// The `org_…` id of the org picked at consent: what rooms are created under.
@@ -355,6 +391,7 @@ impl Auth {
                 given_name: Option<String>,
                 family_name: Option<String>,
                 email: Option<String>,
+                email_verified: Option<bool>,
             }
             let url = format!("{}/oauth/userinfo", self.cfg.issuer);
             let info: Info = self
@@ -381,6 +418,7 @@ impl Auth {
                 user_id: info.sub,
                 name,
                 email: info.email.unwrap_or_default(),
+                email_verified: info.email_verified == Some(true),
                 photo: None,
                 org,
                 org_name,
@@ -1106,6 +1144,11 @@ pub fn sign_out() -> Result<(), AuthError> {
     with(|a| a.sign_out())
 }
 
+/// The signed-in person as this launch last read them, never asking Clerk: `None` until it has.
+pub fn known_person() -> Option<Person> {
+    with(|a| Ok(a.person.clone())).ok().flatten()
+}
+
 /// Who is signed in, without a network call; see `Auth::local_user`. A build without
 /// sign-in is signed out, and an unreadable Keychain is unresolved rather than a guess.
 pub fn local_user() -> LocalUser {
@@ -1203,6 +1246,7 @@ pub(crate) mod tests {
             user_id: sub_claim(token).unwrap(),
             name: name.into(),
             email: String::new(),
+            email_verified: false,
             photo: None,
             org: org_claim(token),
             org_name: None,
@@ -1290,30 +1334,55 @@ pub(crate) mod tests {
             match path {
             "/oauth/token" if body.contains("grant_type=authorization_code") => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-1"}}"#)),
             "/oauth/token" => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-2"}}"#)),
-            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com"}"#.into()),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com","email_verified":true}"#.into()),
             _ => (200, "{}".into()),
         }
         }
     }
 
-    /// A Clerk address nothing listens on yet, so a call there can't connect.
-    fn unreachable_clerk() -> (Config, u16) {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let cfg = Config {
-            issuer: format!("http://127.0.0.1:{port}"),
+    /// A Clerk that refuses every connection: no port a test is given is as low as 9.
+    fn unreachable_clerk() -> Config {
+        Config {
+            issuer: "http://127.0.0.1:9".into(),
             client_id: "client_yoke".into(),
-        };
-        (cfg, port)
+        }
+    }
+
+    /// A port that refuses connections until `listen`. The open connection on it keeps it from every
+    /// other test, which a port only looked up and let go is free to be given to.
+    struct HeldPort {
+        port: u16,
+        _open: (TcpStream, TcpStream),
+    }
+
+    impl HeldPort {
+        fn new() -> Self {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            let near = TcpStream::connect(addr).unwrap();
+            let (far, _) = l.accept().unwrap();
+            HeldPort {
+                port: addr.port(),
+                _open: (near, far),
+            }
+        }
+
+        fn clerk(&self) -> Config {
+            Config {
+                issuer: format!("http://127.0.0.1:{}", self.port),
+                client_id: "client_yoke".into(),
+            }
+        }
+
+        fn listen(&self) -> TcpListener {
+            TcpListener::bind(("127.0.0.1", self.port)).unwrap()
+        }
     }
 
     #[test]
     fn a_sign_in_whose_connection_to_clerk_fails_at_first_tries_again_and_finishes() {
-        let (cfg, port) = unreachable_clerk();
-        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        let held = HeldPort::new();
+        let mut auth = Auth::new(held.clerk(), Box::new(Mem::default()));
         let waits: Arc<Mutex<Vec<Duration>>> = Arc::default();
         let seen: Arc<Mutex<Option<Seen>>> = Arc::default();
         let (w, s) = (waits.clone(), seen.clone());
@@ -1322,8 +1391,7 @@ pub(crate) mod tests {
             w.lock().unwrap().push(d);
             let mut s = s.lock().unwrap();
             if s.is_none() {
-                let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
-                *s = Some(serve_clerk(l, clerk_ok_answers()));
+                *s = Some(serve_clerk(held.listen(), clerk_ok_answers()));
             }
         });
         let grant = (
@@ -1350,8 +1418,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_clerk_that_stays_unreachable_is_tried_three_times_then_named() {
-        let (cfg, _) = unreachable_clerk();
-        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        let mut auth = Auth::new(unreachable_clerk(), Box::new(Mem::default()));
         let waits: Arc<Mutex<Vec<Duration>>> = Arc::default();
         let w = waits.clone();
         auth.pause = Box::new(move |d| w.lock().unwrap().push(d));
@@ -1374,9 +1441,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_sign_in_retries_its_profile_read_too() {
-        let (cfg, port) = unreachable_clerk();
+        let held = HeldPort::new();
+        let cfg = held.clerk();
         // Clerk takes the code, then can't be reached until the first wait.
-        let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let l = held.listen();
         std::thread::spawn(move || {
             let (mut c, _) = l.accept().unwrap();
             drop(l);
@@ -1394,8 +1462,7 @@ pub(crate) mod tests {
         let seen: Arc<Mutex<Option<Seen>>> = Arc::default();
         let s = seen.clone();
         auth.pause = Box::new(move |_| {
-            let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
-            *s.lock().unwrap() = Some(serve_clerk(l, clerk_ok_answers()));
+            *s.lock().unwrap() = Some(serve_clerk(held.listen(), clerk_ok_answers()));
         });
         let grant = (
             "c-1".into(),
@@ -1415,10 +1482,9 @@ pub(crate) mod tests {
 
     #[test]
     fn outside_a_sign_in_a_failed_connection_is_tried_once() {
-        let (cfg, _) = unreachable_clerk();
         let vault = Mem::default();
         vault.set("rt-1").unwrap();
-        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        let mut auth = Auth::new(unreachable_clerk(), Box::new(vault.clone()));
         auth.pause = Box::new(|_| panic!("no second try"));
         let unreached = |e: AuthError| {
             let e = e.to_string();
@@ -1637,6 +1703,7 @@ pub(crate) mod tests {
                 user_id: "user_1".into(),
                 name: "Jane Doe".into(),
                 email: "jane@example.com".into(),
+                email_verified: true,
                 photo: None,
                 org: Some("org_9".into()),
                 org_name: None,
@@ -1863,6 +1930,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_missing_token_says_whether_the_keychain_or_the_connection_failed() {
+        #[derive(Clone)]
+        struct Broken(Result<Option<String>, String>, Result<(), String>);
+        impl Vault for Broken {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.clone()
+            }
+            fn set(&self, _: &str) -> Result<(), String> {
+                self.1.clone()
+            }
+            fn clear(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let saved = || Ok(Some("rt-1".to_string()));
+        let kind = |cfg: Config, vault: Broken| {
+            let e = Auth::new(cfg, Box::new(vault)).access_token().unwrap_err();
+            no_token(&e.to_string())
+        };
+        for vault in [
+            Broken(Err(keychain_failed("read", -128)), Ok(())),
+            Broken(Err(NOT_TEXT.into()), Ok(())),
+            Broken(saved(), Err(keychain_failed("write", -25308))),
+        ] {
+            assert_eq!(kind(clerk_ok().0, vault), NoToken::Keychain);
+        }
+        let nowhere = Config {
+            issuer: "http://127.0.0.1:9".into(),
+            client_id: "c".into(),
+        };
+        assert_eq!(kind(nowhere, Broken(saved(), Ok(()))), NoToken::Unchecked);
+        assert_eq!(
+            kind(clerk_ok().0, Broken(Ok(None), Ok(()))),
+            NoToken::SignedOut
+        );
+        let unset = AuthError::NotConfigured("no issuer".into());
+        assert_eq!(no_token(&unset.to_string()), NoToken::NotSetUp);
+    }
+
+    #[test]
     fn a_sign_out_the_keychain_refuses_keeps_the_session_and_says_so() {
         #[derive(Clone, Default)]
         struct Stuck(Mem);
@@ -2071,19 +2178,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_saved_sign_in_that_cant_reach_clerk_is_a_failure_not_signed_out() {
-        // Nothing listens on the port once the listener is dropped: the connect is refused.
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let cfg = Config {
-            issuer: format!("http://127.0.0.1:{port}"),
-            client_id: "client_yoke".into(),
-        };
         let vault = Mem::default();
         vault.set("rt-1").unwrap();
-        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        let mut auth = Auth::new(unreachable_clerk(), Box::new(vault.clone()));
         assert!(matches!(auth.person(), Err(AuthError::Failed(_))));
         assert_eq!(
             vault.get(),

@@ -2,19 +2,19 @@
 // Someone with only an email address, start to finish: invited, signed in at app.yoke.is, joined, and at
 // work in a project that is on the server, in Chromium and WebKit at desktop and phone width. The web app
 // is the built one and the relay is the real Worker under `wrangler dev`, both on their production
-// addresses; only Clerk is stood in for. YOKE_RELAY_DIR runs another checkout's relay/.
+// addresses; only Clerk is stood in for. YOKE_RELAY_DIR runs another checkout's relay/; PART=landing runs only the signed-in landing.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID, sign as signed } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { webBuild } from './webBuild.mjs';
+import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
 
-const dist = webBuild(), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
+const dist = webBuild(), proxy = await noNetwork(), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
 const out = process.argv[2] ?? 'evidence/web/project';
 const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
@@ -59,8 +59,8 @@ const api = async (who, method, path, body) => {
   return text ? JSON.parse(text) : {};
 };
 
-/** A project Hana made, with tasks, a channel and some talk in it, and Vera's address invited. */
-async function project(host, role) {
+/** A project Hana made, with tasks, a channel and some talk in it, and Vera's address, or another, invited. */
+async function project(host, role, email = 'vera@example.com') {
   const { room } = await api(host, 'POST', 'rooms', { org: host.org, guest_scope: 'project' });
   const at = `projects/${room}`;
   const { tasks, comments, memories, import: run } = await api(host, 'POST', `${at}/import`, { tasks: [], first: true });
@@ -70,12 +70,41 @@ async function project(host, role) {
   const { id: design } = await api(host, 'POST', `${at}/channels`, { name: 'Design' });
   await api(host, 'POST', `${at}/messages`, { text: 'Welcome. The beds go in on Monday.', channel: 'general' });
   await api(host, 'POST', `${at}/messages`, { text: 'Drawings go here.', channel: design });
-  await api(host, 'POST', `${at}/invites`, { email: 'vera@example.com', role });
+  await api(host, 'POST', `${at}/invites`, { email, role });
   return { room, at, design };
 }
 
+/** `who`'s Mac, as its node joins: paired, then on its control connection, following `room`. */
+async function mac(who, room) {
+  const { user } = who, machine = randomUUID();
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const { x: key } = publicKey.export({ format: 'jwk' });
+  const sign = text => signed(null, Buffer.from(text), privateKey).toString('base64url');
+  const { nonce } = await api(who, 'POST', 'nodes/challenge', {});
+  const { node } = await api(who, 'POST', 'nodes', { key, machine, name: 'Mac', nonce, sig: sign(`yoke-node-pair/1\n${user}\n${nonce}\n${machine}\n${key}`) });
+  const ws = new WebSocket(`${local.replace('http', 'ws')}/api/nodes/connect?user=${user}`), got = [];
+  ws.onmessage = e => got.push(JSON.parse(e.data));
+  const heard = (type, is = () => true) => until(`${type} on the Mac, among ${JSON.stringify(got)}`, async () => got.find(m => m.type === type && is(m)));
+  const challenge = await heard('challenge');
+  ws.send(JSON.stringify({ type: 'auth', node: node.id, sig: sign(`yoke-node-connect/1\n${local}\n${user}\n${node.id}\n${challenge.nonce}`) }));
+  await heard('hello');
+  ws.send(JSON.stringify({ type: 'attach', project: room, since: 0 }));
+  await heard('live');
+  return {
+    async say(type, fields) {
+      const id = randomUUID();
+      ws.send(JSON.stringify({ type, project: room, id, ...fields }));
+      const { status, body } = await heard('answer', m => m.id === id);
+      assert.equal(status, 200, `${type}: ${JSON.stringify(body)}`);
+      return body;
+    },
+    // Its person unpairs it: what it held goes back to the board at once.
+    gone: () => api(who, 'DELETE', `nodes/${node.id}`),
+  };
+}
+
 async function browserFor(type, viewport, who) {
-  const browser = await type.launch();
+  const browser = await type.launch({ proxy });
   const context = await browser.newContext({ viewport });
   const problems = [];
   const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
@@ -115,7 +144,7 @@ async function browserFor(type, viewport, who) {
     return route.abort();
   });
   const page = await context.newPage();
-  page.on('pageerror', e => problems.push(e.message));
+  collectErrors(page, problems);
   return { browser, page, problems };
 }
 
@@ -169,7 +198,7 @@ async function check(name, type, viewport, host, visitor) {
     await until('where the task stands', async () => (await made()).status === 'in_progress');
     // Writing about the task posts in the project chat, naming the task.
     await page.getByRole('textbox', { name: 'Message about this task' }).fill('White, two coats.');
-    await page.locator('.drawer .discussion-box').getByRole('button', { name: 'Send', exact: true }).click();
+    await page.locator('.drawer .task-compose .vc-send').click();
     const said = await until('the message about the task', async () => (await api(host, 'GET', `${p.at}/channels/general/messages`)).messages.find(m => m.data.text?.endsWith('White, two coats.')));
     assert.match(said.data.text, /^re: task-\S+ White, two coats\.$/);
     assert.equal(said.by, 'user_visitor');
@@ -179,6 +208,45 @@ async function check(name, type, viewport, host, visitor) {
     assert.equal(await page.getByText(/Concierge|project owner/).count(), 0, 'nothing speaks of a Mac this project is not on');
     await fits(); await shot('5-task');
 
+    // Agents on two Macs: one takes a task, its Mac goes, the other takes it over, and it is stopped and allowed again.
+    await page.locator('.drawer button.close').click();
+    const { id: hedge } = await api(host, 'POST', `${p.at}/tasks`, { title: 'Trim the hedge' });
+    const hanas = await mac({ ...host, user: 'user_host' }, p.room), veras = await mac({ ...visitor, user: 'user_visitor' }, p.room);
+    await hanas.say('take', { task: hedge, agent: 'app' });
+    const card = page.locator(`.card[data-bead="${hedge}"]`), lease = page.locator('.drawer .task-lease');
+    await card.click();
+    await lease.getByText("app on Hana Host's Mac has this task.").waitFor();
+    assert.equal(await lease.getByRole('button').count(), 0, "someone else's work isn't theirs to stop");
+    await hanas.gone();
+    await lease.getByText("Nobody can say whether app's work on this on Hana Host's Mac ended. Another agent may take it over.").waitFor();
+    const { fence } = await veras.say('take', { task: hedge, agent: 'web' });
+    const over = "web on your Mac took this over from app on Hana Host's Mac just now.";
+    await lease.getByText(over).waitFor();
+    await until('who has it, on the open task', async () => await page.getByRole('combobox', { name: 'Responsible' }).inputValue() === 'web');
+    await fits(); await shot('6-taken-over');
+    await lease.getByRole('button', { name: 'Stop: Trim the hedge' }).press('Enter');
+    await lease.getByText("Not stopped yet: your Mac hasn't answered, and web may still be working.").waitFor();
+    await until('the keyboard on how the Stop stands', () => page.evaluate(() => document.activeElement?.matches('.task-lease-lines')));
+    await card.getByText('Not stopped yet').waitFor({ state: 'attached' });
+    assert.equal((await api(host, 'GET', `${p.at}/leases`)).leases[0].state, 'stopping');
+    await fits(); await shot('7-not-stopped');
+    await veras.say('stopped', { task: hedge, fence, outcome: 'cancelled' });
+    await lease.getByText('Stopped: web is no longer working on this.').waitFor();
+    assert.ok(await page.evaluate(() => document.activeElement?.matches('.task-lease-lines')), 'the keyboard is not on Allow again');
+    await fits(); await shot('8-stopped');
+    // Someone who opens the project now reads the same.
+    await page.reload();
+    await page.locator('.view-toggle button[aria-label^="Build"]').click();
+    await card.getByText('Stopped', { exact: true }).waitFor({ timeout: 20_000 });
+    await shot('9-stopped-card');
+    await card.click();
+    await lease.getByText("web on your Mac took this over from app on Hana Host's Mac").waitFor();
+    await lease.getByRole('button', { name: 'Allow again: Trim the hedge' }).press('Enter');
+    await lease.waitFor({ state: 'detached' });
+    assert.ok(await page.evaluate(() => document.activeElement?.matches('.drawer-head .pill-open')), 'the keyboard stays in the task');
+    await until('the task back on the board', async () => (await api(host, 'GET', `${p.at}/tasks/${hedge}`)).task.status === 'open');
+    await veras.gone();
+
     // A new window has it under the person's own projects, on this account alone.
     await page.reload();
     await page.getByText('Garden').first().waitFor({ timeout: 20_000 });
@@ -186,9 +254,9 @@ async function check(name, type, viewport, host, visitor) {
     await api(host, 'DELETE', `${p.at}/members/user_visitor`);
     await page.getByText("You're no longer in Garden.").waitFor({ timeout: 20_000 });
     assert.equal(await page.getByText('Welcome. The beds go in on Monday.').count(), 0);
-    await shot('6-removed');
+    await shot('10-removed');
     assert.deepEqual(problems, []);
-    console.log(`${name} ${size}: invited, joined, chat, channel, board, its tasks, reload and removal passed.`);
+    console.log(`${name} ${size}: invited, joined, chat, channel, board, its tasks, a takeover, a Stop, reload and removal passed.`);
   } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size}: ${e.message}\n${problems.join('\n')}` }); } finally { await browser.close(); }
 }
 
@@ -227,7 +295,7 @@ async function creator(name, type, viewport, host, visitor) {
     await people.getByRole('button', { name: 'Withdraw the invite to vera@example.com' }).waitFor({ state: 'detached' });
     assert.equal(await page.getByText('Leave project').count(), 0);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
-    await shot('7-people');
+    await shot('11-people');
     await people.getByRole('button', { name: 'Remove Vera Visitor' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
     await until('the removal', async () => !(await api(host, 'GET', `${p.at}/members`)).members.some(m => m.id === 'user_visitor'));
@@ -236,11 +304,110 @@ async function creator(name, type, viewport, host, visitor) {
   } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} creator: ${e.message}\n${problems.join('\n')}` }); } finally { await browser.close(); }
 }
 
+/** Someone signing in with no project, then with one on the server and one still on their Mac: always the app's own layout. */
+async function landing(name, type, viewport, host, gus) {
+  const size = `${viewport.width}x${viewport.height}`, phone = viewport.width < 600;
+  const { browser, page, problems } = await browserFor(type, viewport, gus);
+  const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
+  const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
+  const menu = page.locator('.project-menu');
+  const openMenu = async () => {
+    if (phone) await page.getByRole('button', { name: 'Projects', exact: true }).click();
+    await page.locator('nav.side .project-switch').click();
+    await menu.waitFor();
+  };
+  const made = [];
+  try {
+    await page.goto(app);
+    await page.getByRole('button', { name: 'Sign up or log in', exact: true }).click();
+    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await page.locator('.app-bar').waitFor({ timeout: 20_000 });
+    await page.locator('main .web-no-projects').getByText('No projects yet').waitFor();
+    for (const word of ['Create project', 'Join project']) await page.locator('main .web-choice', { hasText: word }).waitFor();
+    if (!phone) await page.locator('nav.side').waitFor();
+    await fits(); await shot('8-landing-none');
+
+    const p = await project(host, 'collaborator', 'gus@example.com');
+    await api(gus, 'POST', `${p.at}/join`, {});
+    made.push([host, `${p.at}/members/user_guest`]);
+    const { room: mac } = await api(gus, 'POST', 'rooms', { org: gus.org });
+    made.push([gus, `rooms/${mac}`]);
+    await api(gus, 'PATCH', `projects/${mac}/name`, { name: 'Flower shop' });
+    // Their Mac connects once, as Yoke for Mac does: until then the relay lists the project nowhere.
+    await new Promise((up, down) => {
+      const ws = new WebSocket(`${local.replace('http', 'ws')}/api/rooms/${mac}/ws`);
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token: gus.token, since: 0 }));
+      ws.onmessage = e => { if (JSON.parse(e.data).type === 'hello') { ws.close(); up(); } };
+      ws.onclose = e => down(new Error(`the Mac's connection closed: ${e.code} ${e.reason}`));
+    });
+
+    await page.reload();
+    await page.locator('main').getByText('Welcome. The beds go in on Monday.').waitFor({ timeout: 20_000 });
+    assert.equal(await page.locator('.web-welcome').count(), 0, 'no page before the app');
+    await openMenu();
+    await menu.getByText('Garden').waitFor(); await menu.getByText('Flower shop').waitFor();
+    await fits(); await shot('9-landing-projects');
+
+    await menu.getByText('Flower shop').click();
+    const later = page.locator('main').getByText("This project is still on Gus Guest's Mac. It opens fully here once it moves to Yoke's server.");
+    await later.waitFor();
+    assert.equal(await page.locator('.vc-box').count(), 0, 'nowhere to write in a project that is not open');
+    await page.waitForTimeout(5_000);
+    assert.ok(await later.isVisible(), 'the line stays');
+    await fits(); await shot('10-landing-mac');
+
+    await openMenu();
+    await menu.getByText('Garden').click();
+    const composer = page.locator('.vc-box [contenteditable]').first();
+    await composer.fill(`Gus says hello from ${name}`); await composer.press('Enter');
+    await page.locator('.msg.me:not(.pending)').getByText(`Gus says hello from ${name}`).waitFor({ timeout: 20_000 });
+    await api(host, 'POST', `${p.at}/messages`, { text: 'Hello Gus.', channel: 'general' });
+    await page.locator('main').getByText('Hello Gus.').waitFor();
+
+    // Create and Join from the sidebar, and back to the project.
+    await openMenu();
+    await page.getByRole('button', { name: 'Add project' }).first().click();
+    for (const word of ['Create project', 'Join project']) await page.locator('main .web-choice', { hasText: word }).waitFor();
+    await fits(); await shot('11-landing-add');
+    await openMenu();
+    await menu.getByText('Garden').click();
+    await page.locator('main').getByText('Hello Gus.').waitFor();
+
+    // Leaving to sign in for a new project comes back to naming it, with a project of theirs and an invite waiting.
+    const waiting = await project(host, 'collaborator', 'gus@example.com');
+    const other = await browserFor(type, viewport, gus);
+    try {
+      const start = other.page.locator('main.web-welcome');
+      await other.page.goto(app);
+      for (const word of ['Create project', 'Hosted', 'On yoke.is']) await start.locator('button', { hasText: word }).first().click();
+      await start.locator('.web-start-yoke').getByRole('button', { name: 'Sign up or log in' }).click();
+      await other.page.getByRole('button', { name: 'Log in', exact: true }).click();
+      await other.page.locator('.app-bar').waitFor({ timeout: 20_000 });
+      await other.page.locator('.web-invites').getByText('Hana Host invited you to Garden').waitFor({ timeout: 20_000 });
+      await other.page.locator('main input[name=project-name]').waitFor().catch(() => assert.fail('the name form is lost through sign-in'));
+      assert.equal(await other.page.evaluate(() => sessionStorage.getItem('yoke.web.createAfterSignIn')), null, 'taken from the tab once used');
+      await other.page.screenshot({ path: `${out}/${name}-${size}-12-create-after-sign-in.png` });
+      await other.page.reload();
+      await other.page.locator('.vc-box').first().waitFor({ timeout: 20_000 });
+      assert.deepEqual(other.problems, []);
+    } catch (e) { await other.page.screenshot({ path: `${out}/${name}-${size}-failed-create.png` }).catch(() => {}); throw e; } finally { await other.browser.close(); }
+    await api(gus, 'POST', `${waiting.at}/join`, {});
+    made.push([host, `${waiting.at}/members/user_guest`]);
+    assert.deepEqual(problems, []);
+    console.log(`${name} ${size}: the signed-in landing, with no project and with one on the server and one on a Mac, passed.`);
+  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} landing: ${e.message}\n${problems.join('\n')}` }); } finally {
+    await browser.close();
+    // The next round starts with no project again.
+    for (const [who, path] of made) await api(who, 'DELETE', path);
+  }
+}
+
 await mkdir(out, { recursive: true });
 try {
   run(process.execPath, ['scripts/fake-clerk.mjs', dir, String(clerkPort)]);
   const [host, visitor] = await until('the stand-in Clerk', () => Promise.all(['host.json', 'visitor.json'].map(async f => JSON.parse(await readFile(join(dir, f), 'utf8')))));
-  run(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '--env=', '--env-file', join(dir, 'relay.env'), '--port', String(port), '--ip', '127.0.0.1', '--persist-to', join(dir, 'state'), '--show-interactive-dev-session=false']);
+  const guest = { token: /TEST_GUEST_TOKEN=(\S+)/.exec(await readFile(join(dir, 'app.env'), 'utf8'))[1], org: host.org, name: 'Gus Guest' };
+  run(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '--env=', '--env-file', join(dir, 'relay.env'), '--port', String(port), '--inspector-port', '0', '--ip', '127.0.0.1', '--persist-to', join(dir, 'state'), '--var', `NODE_SERVER_ORIGIN:${local}`, '--show-interactive-dev-session=false']);
   await until('the relay', async () => (await fetch(`${local}/api/health`)).ok);
   const only = process.env.ONLY;
   let first = true;
@@ -250,6 +417,8 @@ try {
         // One person asks for their projects in every round, and the relay takes 10 asks a minute.
         if (!first) await new Promise(r => setTimeout(r, 61_000));
         first = false;
+        await landing(name, type, viewport, { ...host, name: 'Hana Host' }, guest);
+        if (process.env.PART === 'landing') continue;
         await check(name, type, viewport, { ...host, name: 'Hana Host' }, { ...visitor, name: 'Vera Visitor' });
         await creator(name, type, viewport, { ...host, name: 'Hana Host' }, visitor);
       }

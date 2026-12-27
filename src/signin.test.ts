@@ -1,20 +1,20 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: [] as unknown[], status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("./chat", () => ({ agentGroupsFrom: vi.fn(), replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
+vi.mock("./chat", () => ({ agentGroupsFrom: vi.fn(), ownerAgentsFrom: vi.fn(), replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 vi.mock("./setup", () => ({ startSetup: vi.fn(), SETUP_PENDING: "yoke.setupPending" }));
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
 const board = vi.hoisted(() => ({ landOn: vi.fn() }));
 vi.mock("./board", () => board);
 
-vi.mock("./components/helpCard", () => ({ openHelp: vi.fn() }));
 vi.mock("./components/versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
 
-const { loadPerson, resetSignIn, signedIn, signedInPerson, signInOverlay } = await import("./signin");
+const { awaitsSignIn, dropSignIn, loadPerson, resetSignIn, signedIn, signedInPerson, signInOverlay } = await import("./signin");
+const { focusKeyed, keepingFocus } = await import("./dom");
 const { accountMenu, resetAccountMenu } = await import("./components/accountMenu");
 /** The sidebar's account row, or null while signed out. */
 const personChip = () => (signedInPerson() ? accountMenu() : null);
@@ -68,13 +68,112 @@ beforeEach(async () => {
 });
 
 describe("sign-in", () => {
-  it("never asks while hosting: Host on this Mac and the sidebar work signed out", async () => {
-    click(welcome(() => {}), "Host on this Mac");
+  it("never asks while hosting: Set up this Mac and the sidebar work signed out", async () => {
+    click(welcome(() => {}), "Set up this Mac");
     await settle();
     expect(calls()).toContain("choose_host");
     expect(signInOverlay()).toBeNull();
     expect(personChip()).toBeNull();
     expect(calls()).not.toContain("auth_sign_in");
+  });
+
+  it("is modal: focus moves in and stays through redraws, Escape cancels only it, and focus goes back", async () => {
+    const draw = () => {
+      const o = signInOverlay();
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    };
+    app.render.mockImplementation(() => keepingFocus(draw));
+    const opener = document.body.appendChild(document.createElement("button"));
+    opener.focus();
+    const then = vi.fn();
+    signedIn("make a thing", then);
+    await settle();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+    app.render();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+    const under = vi.fn();
+    window.addEventListener("keydown", under);
+    const key = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    for (let i = 0; i < 4; i++) {
+      key("Tab");
+      expect(document.activeElement?.closest(".signin")).not.toBeNull();
+    }
+    under.mockClear();
+    key("Escape");
+    window.removeEventListener("keydown", under);
+    expect(under).not.toHaveBeenCalled();
+    expect(document.querySelector(".signin")).toBeNull();
+    await settle();
+    expect(document.activeElement).toBe(opener);
+    expect(then).not.toHaveBeenCalled();
+
+    // Waiting for the browser, the button keeps focus and another press does nothing.
+    signedIn("make a thing", then);
+    await settle();
+    let fail = (_: unknown) => {};
+    app.call.mockImplementation((cmd: string) => (cmd === "auth_sign_in" ? new Promise((_, no) => (fail = no)) : Promise.resolve(null)));
+    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+    (document.activeElement as HTMLElement).click();
+    expect(document.activeElement?.textContent).toBe("Waiting for your browser…");
+    (document.activeElement as HTMLElement).click();
+    expect(calls().filter((c) => c === "auth_sign_in")).toHaveLength(1);
+    fail({ kind: "auth", message: "It didn't work." });
+    await settle();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+
+    // Off the page through a key press and back, it is still modal.
+    document.querySelector(".whats-new-scrim")!.remove();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    app.render();
+    await settle();
+    expect(document.activeElement?.textContent).toBe("Sign up");
+    key("Escape");
+    expect(document.querySelector(".signin")).toBeNull();
+    opener.remove();
+    app.render.mockReset();
+  });
+
+  it("gives focus to what a redraw put in place of the control that had it", async () => {
+    let bar = document.body.appendChild(document.createElement("button"));
+    app.render.mockImplementation(() => keepingFocus(() => {
+      const o = signInOverlay();
+      const next = focusKeyed(document.createElement("button"), "bar");
+      bar.replaceWith(next);
+      bar = next;
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    }));
+    app.render();
+    bar.focus();
+    signedIn("make a thing", () => {});
+    await settle();
+    expect(document.activeElement?.closest(".signin")).not.toBeNull();
+    dropSignIn("make a thing");
+    await settle();
+    expect(document.activeElement).toBe(bar);
+    bar.remove();
+    app.render.mockReset();
+  });
+
+  it("forgets what was dropped, whether it waits on the step or on a look at the saved session", async () => {
+    const then = vi.fn();
+    signedIn("make a thing", then);
+    dropSignIn("something else");
+    expect(signInOverlay()).not.toBeNull();
+    dropSignIn("make a thing");
+    expect(signInOverlay()).toBeNull();
+    resetSignIn();
+    void loadPerson();
+    signedIn("make a thing", then);
+    expect(awaitsSignIn("make a thing")).toBe(true);
+    dropSignIn("make a thing");
+    expect(awaitsSignIn("make a thing")).toBe(false);
+    await settle();
+    expect(signInOverlay()).toBeNull();
+    expect(then).not.toHaveBeenCalled();
   });
 
   it("puts Sign in before Create room, then creates it", async () => {
@@ -338,7 +437,7 @@ describe("sign-in", () => {
     expect(chip.textContent).toBe("Welcome, AnaAAna Lee");
     openMenu();
     // Project access lives in the Invite dialog; the org page no longer controls project rooms.
-    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["AAna LeeHooli hackathon", "Edit profile", "Settings", "Help", "Sign out", "AAna Lee"]);
+    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["AAna LeeHooli hackathon", "Edit profile", "Settings", "Sign out", "AAna Lee"]);
     click(personChip()!, "Sign out");
     await settle();
     expect(calls()).toContain("auth_sign_out");

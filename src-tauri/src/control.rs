@@ -396,7 +396,8 @@ fn phone_event(e: &Event) -> Event {
         Event::Interrupted { .. }
         | Event::Cancelled { .. }
         | Event::Reaction { .. }
-        | Event::AskedAgain { .. } => {}
+        | Event::AskedAgain { .. }
+        | Event::Delivery { .. } => {}
     }
     e
 }
@@ -1011,8 +1012,9 @@ impl Control {
             seen
         };
         let mut out = Vec::new();
+        let private = crate::chat::private_ids(events);
         for e in &events[from..] {
-            if crate::chat::stays_on_this_mac(e) {
+            if crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private) {
                 continue;
             }
             out.push(self.out(
@@ -1476,6 +1478,10 @@ pub struct Phones {
     pub test_server: bool,
 }
 
+/// Why the phones of a pairing on a relay this app doesn't trust aren't listed.
+const OTHER_SERVER: &str =
+    "this pairing is on a server Yoke doesn't use. Unpair, then pair your iPhone again";
+
 /// Whether a control room saved on `relay` sits on Yoke's test server while the app uses the
 /// live one (`base`), so pairing again moves it there.
 fn on_test_server(relay: &str, base: &str) -> bool {
@@ -1560,16 +1566,41 @@ impl Controls {
         ctl
     }
 
-    /// Connect the saved control room, if this Mac has one on a relay it trusts.
+    /// Carry out a stop the phone was told is done but that isn't saved as run, or connect the
+    /// saved control room.
     pub fn start_saved(&self) {
+        // Nothing connects after the stop: Resume starts the room again through `Halt::resume`.
+        if !self.run_pending_stop() {
+            self.connect_saved();
+        }
+    }
+
+    /// Run the phone's stop if it was acked but Yoke quit before it ran, or couldn't save that it
+    /// did; whether there was one. Stopping while stopped changes nothing, so one that did run is
+    /// harmless. Never called from `Halt::resume`: the stop halts every governed piece, which
+    /// waits for the lock a resuming piece holds.
+    fn run_pending_stop(&self) -> bool {
+        let pending = || {
+            let saved = Control::load(&self.dir).ok().flatten();
+            saved.filter(Control::stop_pending)
+        };
+        if pending().is_none() {
+            return false;
+        }
+        // Not under `creating`, which a resuming piece takes while the stop waits for it.
+        let st = self.stop.stop("phone");
+        let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        // Read again: the room may have been unpaired meanwhile.
+        if let Some(mut c) = pending() {
+            c.stop_ran(&st);
+        }
+        true
+    }
+
+    /// Connect the saved control room, if this Mac has one on a relay it trusts.
+    fn connect_saved(&self) {
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         match Control::load(&self.dir) {
-            // The phone's stop was acked but Yoke quit before it ran: run it now. Stopping while
-            // stopped changes nothing, so one that did run is harmless. Nothing connects now:
-            // the Mac is stopped, and Resume starts the room again through `Halt::resume`.
-            Ok(Some(mut c)) if c.stop_pending() => {
-                c.stop_ran(&self.stop.stop("phone"));
-            }
             Ok(Some(c)) if crate::relay::trusted(&c.rec.relay, &crate::relay::base()) => {
                 if self.running().is_none() {
                     self.start(c);
@@ -1631,6 +1662,11 @@ impl Controls {
     /// Whether a pairing code has been made since the last unpair, and the phones that get alerts.
     /// A phone that turned alerts off holds the key too, so `paired` doesn't wait on the list.
     pub fn phones(&self) -> Result<Phones, String> {
+        self.phones_with(&crate::relay::base(), &crate::relay::clerk_token())
+    }
+
+    /// `phones`, for an app that uses the relay `base` and signs in with `token`.
+    fn phones_with(&self, base: &str, token: &crate::relay::Token) -> Result<Phones, String> {
         let (relay, room) = match Control::load(&self.dir) {
             Ok(Some(c)) => (c.rec.relay, c.rec.room),
             Ok(None) => {
@@ -1653,13 +1689,19 @@ impl Controls {
                 });
             }
         };
-        let (devices, error) = match api::devices(&relay, &room, &crate::relay::clerk_token()) {
+        // The sign-in goes only to a relay this app trusts, never to one a file names.
+        let listed = if crate::relay::trusted(&relay, base) {
+            api::devices(&relay, &room, token)
+        } else {
+            Err(OTHER_SERVER.into())
+        };
+        let (devices, error) = match listed {
             Ok(d) => (d, None),
             Err(e) => (Vec::new(), Some(e)),
         };
         Ok(Phones {
             paired: true,
-            test_server: on_test_server(&relay, &crate::relay::base()),
+            test_server: on_test_server(&relay, base),
             devices,
             error,
         })
@@ -1697,14 +1739,16 @@ impl crate::stop::Halt for Controls {
         }
     }
 
-    /// Waits for the halted connection to end, so two never handle one command.
+    /// Waits for the halted connection to end, so two never handle one command. Then a phone's
+    /// stop still saved as not run runs, and `resume` finds the Mac stopped again.
     fn settle(&self) {
         crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
+        self.run_pending_stop();
     }
 
     fn resume(&self) {
         self.halted.store(false, Ordering::SeqCst);
-        self.start_saved();
+        self.connect_saved();
     }
 }
 
@@ -2195,6 +2239,56 @@ mod tests {
     }
 
     #[test]
+    fn phones_paired_on_an_untrusted_relay_are_not_asked_for_and_can_still_be_unpaired() {
+        let d = tempfile::tempdir().unwrap();
+        let cs = Controls::new(
+            d.path().to_path_buf(),
+            Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().to_path_buf(),
+            ))),
+            Arc::new(Threads::new(d.path())),
+            Arc::new(crate::stop::Stop::load(d.path())),
+        );
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let relay = format!("http://{}", l.local_addr().unwrap());
+        let rec = serde_json::json!({
+            "relay": relay, "room": "r", "key": RoomKey::random().encode(), "last_seq": 0,
+        });
+        std::fs::write(path(d.path()), rec.to_string()).unwrap();
+        let asked = Arc::new(AtomicBool::new(false));
+        let token: crate::relay::Token = {
+            let asked = Arc::clone(&asked);
+            Arc::new(move || {
+                asked.store(true, Ordering::SeqCst);
+                Ok("tok".into())
+            })
+        };
+        let phones = cs.phones_with("https://yoke.is", &token).unwrap();
+        assert_eq!(
+            l.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "nothing reached the relay"
+        );
+        assert!(!asked.load(Ordering::SeqCst), "the sign-in wasn't read");
+        assert!(phones.paired, "Unpair stays on offer");
+        assert!(phones.devices.is_empty());
+        assert_eq!(
+            phones.error.as_deref(),
+            Some(
+                "this pairing is on a server Yoke doesn't use. Unpair, then pair your iPhone again"
+            )
+        );
+        assert_eq!(
+            cs.phones().unwrap().error,
+            phones.error,
+            "with this app's own relay"
+        );
+        cs.unpair().unwrap();
+        assert!(!cs.phones_with("https://yoke.is", &token).unwrap().paired);
+    }
+
+    #[test]
     fn a_phone_list_the_room_failed_is_not_blamed_on_sign_in() {
         let listed = |header: &'static str| {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2518,6 +2612,49 @@ mod tests {
         stop.resume(&[]).unwrap();
         cs.start_saved();
         assert!(!stop.is_stopped());
+    }
+
+    #[test]
+    fn a_phone_stop_left_pending_runs_on_resume_without_blocking_the_next_stop() {
+        fn until(what: &str, f: impl Fn() -> bool) {
+            let end = Instant::now() + Duration::from_secs(10);
+            while !f() {
+                assert!(Instant::now() < end, "timed out waiting: {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let stop = Arc::new(crate::stop::Stop::load(d.path()));
+        let cs = Arc::new(Controls::new(
+            d.path().to_path_buf(),
+            Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().to_path_buf(),
+            ))),
+            Arc::new(Threads::new(d.path())),
+            Arc::clone(&stop),
+        ));
+        stop.govern(Arc::clone(&cs) as Arc<dyn crate::stop::Halt>);
+        stop.stop("key");
+        // The phone's stop is acked and saved, and that it ran never is.
+        let (mut c, h) = (control(d.path()), Fake::new());
+        c.on_frame(cmd(&c, 1, "s1", serde_json::json!({"op": "stop"})), &h);
+        drop(c);
+        stop.resume(&[]).unwrap();
+        until("the phone's stop is saved as run", || {
+            !Control::load(d.path()).unwrap().unwrap().stop_pending()
+        });
+        assert_eq!(stop.state().by.as_deref(), Some("phone"));
+        assert!(cs.halted.load(Ordering::SeqCst));
+        // The next Resume starts the room, and a stop after it still halts it.
+        stop.resume(&[]).unwrap();
+        until("the control room resumed", || {
+            !cs.halted.load(Ordering::SeqCst)
+        });
+        assert!(!stop.is_stopped());
+        let again = Arc::clone(&stop);
+        let stopping = std::thread::spawn(move || again.stop("key"));
+        until("the next stop finished", || stopping.is_finished());
+        assert!(cs.halted.load(Ordering::SeqCst));
     }
 
     /// The Mac as the control loop sees it: no projects, and a stop that is the real one,
@@ -4038,6 +4175,15 @@ mod tests {
     }
 
     #[test]
+    fn a_help_tickets_link_doesnt_reach_the_phone() {
+        let secret = "0123456789abcdef0123456789abcdef0123456789abcdef";
+        let sent = phone_text(&format!(
+            "Filed. Your ticket is at https://yoke.is/support/t/#{secret}. The Yoke team replies."
+        ));
+        assert!(!sent.contains(secret), "{sent}");
+    }
+
+    #[test]
     fn a_tasks_ids_reach_the_phone_as_they_are_however_long() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -4095,6 +4241,39 @@ mod tests {
         let out = c.tick(&h);
         let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
         assert_eq!(events.len(), 1, "the message goes, the notice doesn't");
+        assert_eq!(open(&c, events[0])["event"]["id"], "human");
+    }
+
+    #[test]
+    fn the_hosts_imessages_and_their_answers_are_not_sent_to_the_phone() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let text = crate::chat::imessage_text(&from, "private words");
+        h.thread
+            .borrow_mut()
+            .push(sent("i", &text, Author::default()));
+        h.thread.borrow_mut().push(
+            serde_json::from_value(
+                serde_json::json!({"type":"reply","id":"i","at":2,"file":"i.md",
+                "seq":null,"is_final":true,"text":"private answer"}),
+            )
+            .unwrap(),
+        );
+        h.thread
+            .borrow_mut()
+            .push(sent("human", "Public update", Author::default()));
+        let out = c.tick(&h);
+        let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
+        assert_eq!(
+            events.len(),
+            1,
+            "the message goes, the iMessage and its answer don't"
+        );
         assert_eq!(open(&c, events[0])["event"]["id"], "human");
     }
 

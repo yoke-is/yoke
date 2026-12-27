@@ -14,6 +14,8 @@ current owner's autonomy policy, which can answer with `human_only: {title, step
 reviewed again when its title, description, labels or comments change. Audit-log notes
 (comments that start with `Log:` and ask nothing) are left out of the review,
 so a new one doesn't repeat it, and neither does a changed status or claim.
+While a review waits, the sweep reads its task again only once the task's list entry
+changes, and it reads the comments of more than two tasks at once in one tracker call.
 Evidence the reviewer needs belongs in the Unblock itself. Closed or unlabelled
 tasks leave the active list on the next successful sweep. Incomplete scans show
 a status rather than treating the list as fully checked.
@@ -46,6 +48,13 @@ One that @-mentions them also raises a banner and counts on the badge. Any other
 routine update: it shows in Chat and notifies no one. An ask gets its banner even right after
 another. Answers to the host's own messages and other people's messages notify as before
 (`itemsIn` in `src/attention.ts`, `feedback` in `src-tauri/src/presence.rs`).
+
+While Away, iMessage leaves out one thing the Mac still announces: that an agent's request to
+another agent wasn't delivered, or may not have been. The agents settle that themselves. A copy
+holds the message's own words, never a review status such as "Shown before review."; one a reviewer objected to
+ends by saying so. Two or more
+go as one text with a line each: what the message is about, then what it asks of the host
+(`in_brief` in `src-tauri/src/presence.rs`). When nothing is left, no text goes.
 
 ## When the list opens
 

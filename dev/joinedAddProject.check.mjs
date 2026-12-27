@@ -33,7 +33,7 @@ try {
   await add.click();
   await page.getByText('Set up this Mac to create projects of your own').waitFor();
   await shot('2-add-project');
-  await page.getByRole('button', { name: 'Host on this Mac' }).click();
+  await page.getByRole('button', { name: 'Set up this Mac' }).click();
   // Hosting opens the setup checklist, which ends at opening a local folder (the mock picks new-thing).
   const choose = page.getByRole('button', { name: /Choose a folder and open its lead agent/ });
   await choose.waitFor();

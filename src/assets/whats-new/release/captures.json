@@ -1,68 +1,36 @@
 {
-  "version": "0.1.35",
-  "source": "f61b0d6f6c5742d92e44e18bf917884a09cc580f",
+  "version": "0.1.37",
+  "source": "626cf875eb57c0898da419d09dbd5c7df7ed1c90",
   "images": [
     {
-      "id": "build-deploy-shipped",
-      "file": "build-deploy-shipped.png",
-      "alt": "The Discuss, Build, Ship and Use tabs in the top bar, with Chat and Sketch under Discuss",
+      "id": "several-shared-projects",
+      "file": "several-shared-projects.png",
+      "alt": "The project list with two projects shared by other people, the second just joined",
       "steps": [
         {
-          "text": "Chat and Sketch sit under Discuss. Click either one to switch.",
-          "x": 26.6,
-          "y": 10.4
+          "text": "Each project you joined is in your list, with who shared it.",
+          "x": 9.6,
+          "y": 56.7
         },
         {
-          "text": "Ship shows how this project ships.",
-          "x": 64.6,
-          "y": 3.8
-        },
-        {
-          "text": "Use lists what your projects have deployed.",
-          "x": 70.3,
-          "y": 3.8
+          "text": "Leave one here. The others stay.",
+          "x": 40.1,
+          "y": 43
         }
       ]
     },
     {
-      "id": "help-ticket",
-      "file": "help-ticket.png",
-      "alt": "A support ticket open beside the chat, with its number and an answer from support",
+      "id": "yoke-team-mention",
+      "file": "yoke-team-mention.png",
+      "alt": "The @ list with a person marked Yoke support, beside a conversation with that person",
       "steps": [
         {
-          "text": "Your ticket’s number. Click it to open the ticket’s page.",
-          "x": 76.4,
-          "y": 22.6
+          "text": "Type @ and a name. People on the Yoke team are marked Yoke support.",
+          "x": 26.3,
+          "y": 78.1
         },
         {
-          "text": "Support’s answers show here, under what you wrote.",
-          "x": 80.1,
-          "y": 51.1
-        },
-        {
-          "text": "Write here to answer.",
-          "x": 82.5,
-          "y": 85.6
-        }
-      ]
-    },
-    {
-      "id": "yoke-team-messages",
-      "file": "yoke-team-messages.png",
-      "alt": "A conversation with DROdio, the founder of Yoke, beside the chat",
-      "steps": [
-        {
-          "text": "yoke.is keeps this conversation, and your agents don’t see it.",
-          "x": 82.3,
-          "y": 76.6
-        },
-        {
-          "text": "Answers show here, and in your Inbox.",
-          "x": 80.1,
-          "y": 42.8
-        },
-        {
-          "text": "Write your message here.",
+          "text": "Pick one and write here. It goes to that person, not into the project’s chat.",
           "x": 82.5,
           "y": 86.9
         }
