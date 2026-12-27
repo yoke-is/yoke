@@ -325,6 +325,9 @@ struct Logged<'a> {
     /// Who joined or left it, on a join or a leave.
     #[serde(skip_serializing_if = "Option::is_none")]
     member: Option<&'a str>,
+    /// Who is in it (`null` for everyone), when a removed channel's members are put back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    joined: Option<Option<&'a [String]>>,
     /// The agents or people it had before a change of them, which its Undo sets back.
     #[serde(skip_serializing_if = "Option::is_none")]
     before: Option<Option<&'a [String]>>,
@@ -643,12 +646,13 @@ pub fn add(
 }
 
 /// Put those who had `joined` a removed channel, or everyone (`None`), in channel `id`, just added
-/// in its place, beside whoever joined it since. The channel, and the channels after it.
+/// in its place, as `by`, beside whoever joined it since. The channel, and the channels after it.
 pub(crate) fn rejoin(
     dir: &Path,
     project: &str,
     id: &str,
     joined: Option<Vec<String>>,
+    by: &str,
 ) -> Result<(Channel, View)> {
     let joined = chosen_people(joined)?;
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
@@ -666,6 +670,23 @@ pub(crate) fn rejoin(
     });
     let channel = channel.clone();
     save(dir, project, &saved)?;
+    logged(
+        dir,
+        &Logged {
+            at: crate::chat::now_ms(),
+            project,
+            action: "channel_put_back",
+            channel: &channel.id,
+            name: &channel.name,
+            by,
+            agents: None,
+            people: None,
+            member: None,
+            joined: Some(channel.joined.as_deref()),
+            before: None,
+            undo: "remove the channel while nothing was sent in it",
+        },
+    );
     Ok((channel, view_of(dir, project, saved)))
 }
 
@@ -732,6 +753,7 @@ fn log_add(dir: &Path, project: &str, channel: &Channel, by: &str) {
             agents: channel.agents.as_deref().map(Some),
             people: Some(channel.people.as_deref()),
             member: None,
+            joined: None,
             before: None,
             undo: "remove the channel while nothing was sent in it",
         },
@@ -1052,6 +1074,7 @@ fn log_add_again(dir: &Path, project: &str, channel: &Channel) {
             agents: channel.agents.as_deref().map(Some),
             people: Some(channel.people.as_deref()),
             member: None,
+            joined: None,
             before: None,
             undo:
                 "none: messages were sent in the channel, so Yoke asks the server to add it again",
@@ -1072,6 +1095,7 @@ fn log_removed(dir: &Path, project: &str, channel: &Channel, by: &str) {
             agents: channel.agents.as_deref().map(Some),
             people: None,
             member: None,
+            joined: None,
             before: None,
             undo: "add a channel of the same name again",
         },
@@ -1138,6 +1162,7 @@ pub fn set_people_from(
             agents: None,
             people: Some(channel.people.as_deref()),
             member: None,
+            joined: None,
             before: Some(before.as_deref()),
             undo: if stays {
                 "none: a private channel on the project server stays private"
@@ -1206,6 +1231,7 @@ pub fn set_agents_from(
             agents: Some(channel.agents.as_deref()),
             people: None,
             member: None,
+            joined: None,
             before: Some(before.as_deref()),
             undo: "set the agents the channel holds back to before",
         },
@@ -1293,6 +1319,7 @@ fn membership(
             agents: None,
             people: None,
             member: Some(member),
+            joined: None,
             before: None,
             undo: if join {
                 "leave the channel"

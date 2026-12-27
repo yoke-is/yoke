@@ -3745,11 +3745,20 @@ async fn channel_add(
     back: Option<Back>,
 ) -> R<serde_json::Value> {
     change_channel(app, &b, id, move |dir, id, server, by| {
-        let (mut channel, mut view) =
-            project_channels::add(dir, id, server, &name, agents, people, by)?;
-        if let Some(back) = back {
-            (channel, view) = channels::rejoin(dir, id, &channel.id, back.joined)?;
-        }
+        let (channel, view) = match back {
+            None => project_channels::add(dir, id, server, &name, agents, people, by)?,
+            Some(Back { joined }) => {
+                let was = channels::Channel {
+                    id: String::new(),
+                    name,
+                    at: 0,
+                    agents,
+                    people,
+                    joined,
+                };
+                project_channels::put_back(dir, id, server, was, by)?
+            }
+        };
         Ok(serde_json::json!({ "channel": channel, "view": view }))
     })
     .await

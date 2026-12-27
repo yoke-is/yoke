@@ -394,6 +394,18 @@ pub fn add(
     Ok((channel, view))
 }
 
+/// Undo of `remove`: `add` a channel as `was`, under a new id, with those who had joined it in it.
+pub fn put_back(
+    dir: &Path,
+    project: &str,
+    server: Option<&dyn Server>,
+    was: Channel,
+    by: &str,
+) -> Result<(Channel, View)> {
+    let (channel, _) = add(dir, project, server, &was.name, was.agents, was.people, by)?;
+    channels::rejoin(dir, project, &channel.id, was.joined, by)
+}
+
 /// Channel `here` as it was before a change to it that the server `said` it made, which answers with
 /// the channel as it was there. It keeps its id here, and who joined it, which the server doesn't know.
 fn was_there(here: Option<Channel>, said: Option<Value>) -> Option<Was> {

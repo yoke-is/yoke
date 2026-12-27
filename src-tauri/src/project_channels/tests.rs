@@ -1073,16 +1073,31 @@ fn a_channel_put_back_keeps_who_joined_it() {
     let (_, was) = remove(d, PROJECT, Some(&log), &c.id, "Hana").unwrap();
     assert_eq!(was.joined, some(&["user_web"]));
 
-    // Undo of the removal puts them in the channel added in its place, with whoever joined that.
-    let (again, _) = add(d, PROJECT, Some(&log), "Quiet", None, None, "Hana").unwrap();
-    assert_eq!(again.joined, some(&[]));
-    channels::join(d, PROJECT, &again.id, "user_eve", "Eve").unwrap();
-    let (back, _) = channels::rejoin(d, PROJECT, &again.id, was.joined).unwrap();
-    assert_eq!(back.joined, some(&["user_web", "user_eve"]));
-    // One added before joining was has everyone in it again.
-    let (back, view) = channels::rejoin(d, PROJECT, &again.id, None).unwrap();
-    assert_eq!(back.joined, None);
+    // Undo of the removal puts them back in the one added in its place, and logs it.
+    let (back, view) = put_back(d, PROJECT, Some(&log), was, "Hana").unwrap();
+    assert_eq!(back.joined, some(&["user_web"]));
     assert!(view.channels.contains(&back) && here(d).contains(&back));
+    let line = last_logged(d);
+    assert_eq!(line["action"], "channel_put_back");
+    assert_eq!(
+        (&line["by"], &line["joined"]),
+        (&json!("Hana"), &json!(["user_web"]))
+    );
+
+    // Whoever joined since stays, and one added before joining was has everyone in it again.
+    channels::join(d, PROJECT, &back.id, "user_eve", "Eve").unwrap();
+    let (both, _) = channels::rejoin(d, PROJECT, &back.id, back.joined, "Hana").unwrap();
+    assert_eq!(both.joined, some(&["user_web", "user_eve"]));
+    let old = Channel {
+        name: "Old".into(),
+        joined: None,
+        ..both
+    };
+    let (old, _) = put_back(d, PROJECT, None, old, "Hana").unwrap();
+    assert_eq!(old.joined, None);
+    assert_eq!(last_logged(d)["joined"], Value::Null);
+    let (new, _) = add(d, PROJECT, Some(&log), "New", None, None, "Hana").unwrap();
+    assert_eq!(new.joined, some(&[]));
 }
 
 #[test]
