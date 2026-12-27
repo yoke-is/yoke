@@ -84,12 +84,18 @@ it("Remove in People takes them out", async () => {
   expect(waitingList(harbor as never)).toBeNull();
 });
 
-it("shows three and counts the rest", async () => {
-  rooms.h = { members: ["Ada", "Bea", "Cy", "Dot", "Eli"].map((name) => ({ id: name, name, admitted: false, role: "viewer" })) };
+it("shows everyone who waits, however many, and the same bar until something about them changes", async () => {
+  const five = ["Ada", "Bea", "Cy", "Dot", "Eli"].map((name) => ({ id: name, name, admitted: false, role: "viewer" }));
+  rooms.h = { members: five };
   await changed("h");
-  expect(rows()).toHaveLength(3);
-  expect(waitingBar()!.querySelector(".limit-asked")!.textContent).toBe("2 more are waiting, at the top of People.");
+  expect(rows()).toHaveLength(5);
+  expect(waitingBar()!.querySelectorAll("button")).toHaveLength(10);
   expect(waitingList(harbor as never)!.querySelectorAll("li")).toHaveLength(5);
+  const bar = waitingBar();
+  expect(waitingBar()).toBe(bar);
+  rooms.h = { members: five.map((m) => (m.id === "Ada" ? { ...m, name: "Ada Moss" } : m)) };
+  await changed("h");
+  expect(rows()[0]).toBe("Ada Moss is waiting to join Harbor");
 });
 
 /** The button pressed, as it was drawn before the press. */

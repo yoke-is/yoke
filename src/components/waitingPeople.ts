@@ -14,8 +14,6 @@ import { toast } from "./toast";
 
 interface Waiter { project: Project; key: string; id: string; name: string; photo: string | null; role: string; again: boolean }
 
-/** How many the bar names; People lists the rest. */
-const SHOWN = 3;
 /** Put away with Not now, until they are answered or this window closes. */
 const later = new Set<string>();
 /** Being let in or removed, or let in with the list that says so still on its way. */
@@ -70,44 +68,50 @@ async function answer(w: Waiter, act: "admit" | "remove"): Promise<void> {
   render();
 }
 
-function press(w: Waiter, label: string, name: string, purpose: string, go: () => void, cls: string): HTMLElement {
-  const b = focusKeyed(button(label, go, cls), `waiting ${name} ${w.key}`) as HTMLButtonElement;
+/** `where` it is drawn: the bar and People can both offer the same thing, and focus stays in the one it was in. */
+function press(w: Waiter, where: "bar" | "people", label: string, name: string, purpose: string, go: () => void, cls: string): HTMLElement {
+  const b = focusKeyed(button(label, go, cls), `waiting ${where} ${name} ${w.key}`) as HTMLButtonElement;
   b.setAttribute("aria-label", name);
   b.disabled = answering.has(w.key);
   return withContext(b, controlContext(purpose, w.project));
 }
 
-const admit = (w: Waiter) => press(w, "Let in", `Let ${w.name} in`, `Let ${w.name} in to ${w.project.name}`, () => void answer(w, "admit"), "btn primary");
+const admit = (w: Waiter, where: "bar" | "people") => press(w, where, "Let in", `Let ${w.name} in`, `Let ${w.name} in to ${w.project.name}`, () => void answer(w, "admit"), "btn primary");
 const said = (w: Waiter) => (problems.has(w.key) ? h("p", { class: "limit-problem", role: "alert" }, problems.get(w.key)!) : null);
 
 // The bar is made again on every redraw, so screen readers hear of each person from one region that stays.
 const live = document.body.appendChild(h("div", { class: "visually-hidden waiting-live", "aria-live": "polite" }));
+
+/** The bar as last drawn, and from what: kept while that holds, so a redraw doesn't stop its scroll. */
+let drawn: { from: string; bar: HTMLElement } | null = null;
 
 /** The bar above every view while someone waits; null when no one does, or each was put away. */
 export function waitingBar(): HTMLElement | null {
   const now = waiters().filter((w) => !later.has(w.key));
   const spoken = now.map((w) => `${w.name} is waiting to join ${w.project.name}.`).join(" ");
   if (live.textContent !== spoken) live.textContent = spoken;
-  if (!now.length) return null;
-  const more = now.length - SHOWN;
-  return h(
+  if (!now.length) return (drawn = null);
+  const from = JSON.stringify(now.map((w) => [w.key, w.name, w.project.name, w.role, w.again, photoAt(w.photo), answering.has(w.key), problems.get(w.key)]));
+  if (drawn?.from === from) return drawn.bar;
+  const bar = h(
     "div",
     { class: "limit-bar limit-info waiting-bar", role: "region", "aria-label": "Waiting to be let in" },
-    ...now.slice(0, SHOWN).flatMap((w) => [
+    ...now.flatMap((w) => [
       h("div", { class: "limit-moved" },
         memberAvatar(initials(w.name), w.name, photoAt(w.photo), null),
         h("span", {}, h("strong", {}, `${w.name} ${w.again ? "asked to join" : "is waiting to join"} ${w.project.name}${w.again ? " again" : ""}`), ` as ${w.role}. ${w.again ? ASKED_AGAIN_CHECK : "Let them in if you know who they are: an invite link works for whoever opens it."}`),
         h("div", { class: "limit-moved-actions" },
-          admit(w),
-          press(w, "Not now", `Not now: ${w.name}`, `Leave ${w.name} waiting to join ${w.project.name}`, () => {
+          admit(w, "bar"),
+          press(w, "bar", "Not now", `Not now: ${w.name}`, `Leave ${w.name} waiting to join ${w.project.name}`, () => {
             later.add(w.key);
             toast(`${w.name} is still waiting, at the top of People in ${w.project.name}.`, { plain: true });
             render();
           }, "btn"))),
       said(w),
     ]),
-    more > 0 ? h("p", { class: "limit-asked" }, `${more} more ${more === 1 ? "is" : "are"} waiting, at the top of People.`) : null,
   );
+  drawn = { from, bar };
+  return bar;
 }
 
 /** The top of People: who waits in `p`, put away or not, with Let in and Remove. */
@@ -121,8 +125,8 @@ export function waitingList(p: Project): HTMLElement | null {
     h("ul", {}, ...now.map((w) => h("li", {},
       memberAvatar(initials(w.name), w.name, photoAt(w.photo), null),
       h("span", { class: "dir-waiting-name" }, h("strong", {}, w.name), h("span", { class: "muted" }, ` ${w.role}${w.again ? ` · ${ASKED_AGAIN_CHECK}` : ""}`)),
-      admit(w),
-      press(w, "Remove", `Remove ${w.name}`, `Remove ${w.name} from ${p.name}`, () => void answer(w, "remove"), "btn"),
+      admit(w, "people"),
+      press(w, "people", "Remove", `Remove ${w.name}`, `Remove ${w.name} from ${p.name}`, () => void answer(w, "remove"), "btn"),
       said(w)))),
   );
 }

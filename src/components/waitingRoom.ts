@@ -21,7 +21,7 @@ function whoWasAsked(v: GuestView): string {
   const who = name ?? "The person who shared it";
   return v.asked.here
     ? `${who} has been asked to let you in and is online now.`
-    : `${who} has been asked to let you in but isn't online now. They'll see it when they open Yoke.`;
+    : `${who} has been asked to let you in but isn't online in this project now. They'll see it when they open it in Yoke.`;
 }
 
 /** Whether a joined project's first data can still arrive: this guest is let in, and both ends are connected. */

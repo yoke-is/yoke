@@ -780,7 +780,7 @@ export function guestBanner(p: Project): HTMLElement | null {
         : // Until Admit the relay passes nothing from the host, its presence included.
           !v.admitted
           // An empty chat says so itself, in full.
-          ? waitingRoom(p, "chat") ? null : `Waiting for ${askedName(v) ?? "the owner"} to let you in.${v.asked?.here === false ? " They aren't online now." : ""}${v.access === "viewer" ? "" : " Your messages wait until they do."}`
+          ? waitingRoom(p, "chat") ? null : `Waiting for ${askedName(v) ?? "the owner"} to let you in.${v.asked?.here === false ? " They aren't online in this project now." : ""}${v.access === "viewer" ? "" : " Your messages wait until they do."}`
           : !v.host_online
             ? "Owner offline. Messages you send wait and go when they're back."
             : null;

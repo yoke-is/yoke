@@ -331,7 +331,7 @@ async function waiting(name, type, viewport, host, visitor) {
     await come();
     await signIn(them);
     const main = them.page.locator('main').first();
-    await main.getByText("Hana Host has been asked to let you in but isn't online now.").waitFor({ timeout: 20_000 });
+    await main.getByText("Hana Host has been asked to let you in but isn't online in this project now.").waitFor({ timeout: 20_000 });
     await shot(them, '13-waiting-away');
     await signIn(owner);
     await main.getByText('Hana Host has been asked to let you in and is online now.').waitFor({ timeout: 20_000 });

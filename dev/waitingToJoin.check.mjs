@@ -56,20 +56,49 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
     assert.equal(await page.locator('.dir-waiting').count(), 0);
     await shot(page, 'owner-let-in');
 
-    // The narrowest window, with names long enough to wrap and more people than the bar names.
+    // Keyboard focus in People stays there when a redraw makes the buttons again.
+    await come('mf', 'Ida Fox');
+    await top.getByRole('button', { name: 'Let Ida Fox in' }).focus();
+    await page.evaluate(async () => (await import('/src/app.ts')).render());
+    await page.waitForTimeout(100);
+    assert.ok(await page.evaluate(() => !!document.activeElement?.closest('.dir-waiting')), 'focus stays in People');
+
+    // The narrowest window, with a name long enough to wrap and more people than fit: the bar scrolls
+    // to each of them, a redraw midway doesn't stop it, and the window keeps its place.
     const small = await open('relay=up', { width: 480, height: 700 });
-    for (const [i, who] of ['Maximiliana Featherstonehaugh-Cholmondeley', 'Bo', 'Ada', 'Eli'].entries())
-      await small.evaluate((a) => window.__guestCame(...a), [`s${i}`, who]);
-    await small.locator('.waiting-bar').getByText('1 more is waiting, at the top of People.').waitFor({ timeout: SOON });
-    // Read in one go: a redraw replaces the bar.
-    const edges = await small.locator('.waiting-bar').evaluate((el) => [...el.querySelectorAll('button')].map((b) => b.getBoundingClientRect()).map((b) => [b.left, b.right]));
-    assert.equal(edges.length, 6);
-    for (const [left, right] of edges) assert.ok(left >= 0 && right <= 480, `every button is inside the window: ${left} to ${right}`);
+    const many = ['Maximiliana Featherstonehaugh-Cholmondeley', 'Bo', 'Ada', 'Eli', 'Cy', 'Dot', 'Zed'];
+    for (const [i, who] of many.entries()) await small.evaluate((a) => window.__guestCame(...a), [`s${i}`, who]);
+    const list = small.locator('.waiting-bar');
+    await list.getByText('Zed is waiting to join').waitFor({ timeout: SOON });
+    const seen = await list.evaluate(async (el) => {
+      const { render } = await import('/src/app.ts');
+      const edges = [...el.querySelectorAll('button')].map((b) => b.getBoundingClientRect()).map((b) => [b.left, b.right]);
+      const full = el.scrollHeight - el.clientHeight, height = el.offsetHeight;
+      el.scrollBy({ top: full, behavior: 'smooth' });
+      const tops = [];
+      for (let n = 0; n < 150; n++) {
+        await new Promise(requestAnimationFrame);
+        const now = document.querySelector('.waiting-bar');
+        tops.push(now.scrollTop);
+        if (tops.length % 5 === 0) render();
+        if (now.scrollTop >= full - 1) break;
+      }
+      return { edges, full, height, tops };
+    });
+    assert.equal(seen.edges.length, 2 * many.length);
+    for (const [left, right] of seen.edges) assert.ok(left >= 0 && right <= 480, `every button is inside the window: ${left} to ${right}`);
+    assert.ok(seen.full > 0 && seen.height <= 281, `the bar scrolls and takes at most two fifths of the window: ${seen.height}`);
+    assert.ok(seen.tops.at(-1) >= seen.full - 1, `the scroll runs its length: ${seen.tops.at(-1)} of ${seen.full}`);
+    assert.ok(seen.tops.every((t, n) => n === 0 || t >= seen.tops[n - 1] - 1), 'and never jumps back');
     await fits(small); await shot(small, 'owner-narrow');
+    await list.getByRole('button', { name: 'Not now: Zed' }).click();
+    await list.getByText('Zed is waiting').waitFor({ state: 'detached', timeout: SOON });
+    // One fewer at the end leaves it as far down as it still goes, not back at the top.
+    assert.ok(await list.evaluate((el) => el.scrollTop) > 0, 'an answer keeps the place in the list');
 
     const guest = await open('mode=guest&askedin=away', { width: 1280, height: 800 });
     const main = guest.locator('main').first();
-    await main.getByText("DROdio has been asked to let you in but isn't online now. They'll see it when they open Yoke.").waitFor();
+    await main.getByText("DROdio has been asked to let you in but isn't online in this project now. They'll see it when they open it in Yoke.").waitFor();
     await shot(guest, 'guest-away');
     await guest.evaluate(() => { window.__notReloaded = true; window.__hostHere(true); });
     await main.getByText('DROdio has been asked to let you in and is online now.').waitFor({ timeout: SOON });
