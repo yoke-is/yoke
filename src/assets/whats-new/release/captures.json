@@ -1,6 +1,6 @@
 {
   "version": "0.1.45",
-  "source": "daa2cc64bda5929add300d380c4f8456da7412ad",
+  "source": "51d221fed24ab91a79e2297a63f5c3b0f5e67213",
   "images": [
     {
       "id": "latest-pictures",
@@ -21,6 +21,28 @@
           "text": "Going the wrong way? Write to the agent from here.",
           "x": 82.5,
           "y": 54.2
+        }
+      ]
+    },
+    {
+      "id": "threads-choices",
+      "file": "threads-choices.png",
+      "alt": "The Threads list with Unread and Mentions first picked: a thread that mentions you on top, and one marked Needs you",
+      "steps": [
+        {
+          "text": "Show only the threads with something new, or all of them.",
+          "x": 38.9,
+          "y": 23.8
+        },
+        {
+          "text": "Put the ones that mention you on top.",
+          "x": 59.8,
+          "y": 23.8
+        },
+        {
+          "text": "Someone is waiting for you here. It stays listed until you answer.",
+          "x": 49.7,
+          "y": 76.3
         }
       ]
     },
