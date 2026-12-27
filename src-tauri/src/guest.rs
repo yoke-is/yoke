@@ -14221,7 +14221,8 @@ pub(crate) mod tests {
             let g = &mut self.guests[0].1;
             g.queue_for("wait", None, None, None, Some(&plans)).unwrap();
             let (id, f) = g.unacked().remove(0);
-            let f = relayed(vec![f], "m1", &mut 0).remove(0);
+            // After the frames about them (`relays_word_on_sam`).
+            let f = relayed(vec![f], "m1", &mut 20).remove(0);
             let out = self.h.on_frame(f, sous, &sam());
             self.give(out);
             id
@@ -14668,14 +14669,22 @@ pub(crate) mod tests {
     #[test]
     fn someone_out_of_the_project_and_back_is_owed_no_line_from_before() {
         // The channel was Sam's and Cy's when the line was written. Who it is for next: before Sam
-        // is out, while they are, and once they are back; whether the line goes after the host's
-        // Admit; and who reads it, whether Sam was removed or left. Still in the channel
-        // when they are back, they read what goes from then on.
+        // is out, while they are, and while they wait for Admit; whether the line goes after the
+        // host's Admit; and who reads it, whether Sam was removed or left. A channel that still has
+        // Sam in it when they come back is theirs again once they are let in.
         type Turns = &'static [&'static [&'static str]];
-        let cases: [(Turns, Turns, Turns, bool, &[&str]); 8] = [
+        let cases: [(Turns, Turns, Turns, bool, &[&str]); 10] = [
             (&[&["m2"]], &[], &[&[]], false, &["m2", "m3"]),
             (&[&["m2"]], &[], &[&[]], true, &["m2", "m3"]),
+            (&[&["m1", "m2"]], &[], &[], true, &["m1", "m2", "m3"]),
             (&[&["m1", "m2"]], &[], &[&[]], true, &["m1", "m2", "m3"]),
+            (
+                &[&["m1", "m2"]],
+                &[],
+                &[&["m2"], &[]],
+                true,
+                &["m1", "m2", "m3"],
+            ),
             (&[&["m1", "m2"]], &[&["m2"]], &[&[]], true, &["m2", "m3"]),
             (&[&["m1", "m2"]], &[&["m2"]], &[&[]], false, &["m2", "m3"]),
             // Over before they are out.
@@ -14705,6 +14714,29 @@ pub(crate) mod tests {
                 let case = format!("removed {removed}: {before:?} {away:?} {back:?} {after_admit}");
                 assert_eq!(t.readers(&id), readers, "{case}");
             }
+        }
+    }
+
+    #[test]
+    fn someone_back_reads_what_they_wrote_waiting_though_the_channel_was_opened_before_admit() {
+        for removed in [true, false] {
+            let mut t = Trio::new(&["m1"]);
+            t.sam_is_out(removed);
+            t.sam_is_back(removed);
+            let sous = FakeSous::default();
+            t.sam_writes(&sous);
+            assert_eq!(t.h.room.held.len(), 1);
+            t.make_for(&[&["m2"], &[]]);
+            let (out, let_in) = t.h.admit("m1", &sous, &sam_back());
+            let_in.unwrap();
+            t.give(out);
+            let id = match sous.ids.borrow().first() {
+                Some(id) => id.clone(),
+                None => panic!("it never went: {:?}", t.h.room.held.len()),
+            };
+            t.arrives(&id);
+            t.round();
+            assert_eq!(t.readers(&id), ["m1", "m2"], "removed {removed}");
         }
     }
 
