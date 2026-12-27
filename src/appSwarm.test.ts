@@ -157,13 +157,6 @@ it("draws a project once when it's selected, without waiting for any read of it"
  expect(invoke).toHaveBeenCalledWith("kitchen_status",{id:"next"});
 });
 
-it("hands the window Kitchen's error as plain words, with Kitchen's own apart",async()=>{
- const raw="command failed: kitchen ticket on local: ERR_KITCHEN supervisor unavailable: kitchen p is not open; run kitchen open --resume in /p";
- invoke.mockImplementation(async()=>{throw {kind:"failed",message:raw};});
- await expect((await import("./app")).call("rename_project",{id:"p"})).rejects.toEqual({kind:"failed",message:"This project's agents aren't running.",details:raw});
- expect(invoke).toHaveBeenCalledWith("log_ui",{line:`the window left out: failed: ${raw}`});
-});
-
 it("tells a waiter each of this Mac's own projects once it can be read for good, and again after a time it couldn't",async()=>{
  vi.resetModules();
  const {state,loadProjects,onProjectReadable,projectReadable,call}=await import("./app");
@@ -239,4 +232,11 @@ it("tells of a project again after a check that failed outright, since what came
  fails=true;
  await loadProjects();
  expect(told).toEqual(["p","p"]);
+});
+
+it("hands the window Kitchen's error as plain words, with Kitchen's own apart",async()=>{
+ const raw="command failed: kitchen ticket on local: ERR_KITCHEN supervisor unavailable: kitchen p is not open; run kitchen open --resume in /p";
+ invoke.mockImplementation(async()=>{throw {kind:"failed",message:raw};});
+ await expect((await import("./app")).call("rename_project",{id:"p"})).rejects.toEqual({kind:"failed",message:"This project's agents aren't running.",details:raw});
+ expect(invoke).toHaveBeenCalledWith("log_ui",{line:`the window left out: failed: ${raw}`});
 });

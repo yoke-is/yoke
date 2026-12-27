@@ -220,7 +220,8 @@ export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingS
 /** The last check of this Mac's swarms ran to its end: a project it didn't block may be read, though it isn't ready. */
 let swarmsChecked = false;
 /** Whether project `id` of this Mac's own may be read: its swarm is ready, or was checked and not
- *  blocked. Before that check `call` can let one read through and refuse the next. */
+ *  blocked. Before that check `call` can let one read through and refuse the next; it does so too
+ *  when the projects are loaded again while one that isn't ready is being read. */
 export const projectReadable = (id: string) => !state.swarmFailures.has(id) && (swarmsChecked || !!swarmReady(id));
 const readableWaiters = new Set<(id: string) => void>();
 const readableTold = new Set<string>();
