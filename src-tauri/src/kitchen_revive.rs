@@ -1649,9 +1649,9 @@ mod tests {
     root=$(dirname "$0")
     if [ -e "$root/lose" ]; then echo "Connection closed" >&2; exit 1; fi
     rm -f "$root/waiting"; echo "$2" >> "$root/delivered"; echo '{"code":"released"}'; exit 0 ;;
-  suspend) root=$(dirname "$0"); rm -f "$root/up"; echo suspended > "$root/lifecycle"; exit 0 ;;
+  suspend) root=$(dirname "$0"); rm -f "$root/up" "$root/alone"; echo suspended > "$root/lifecycle"; exit 0 ;;
   ls)
-    root=$(dirname "$0"); up=false; [ -e "$root/up" ] && up=true
+    root=$(dirname "$0"); up=false; { [ -e "$root/up" ] || [ -e "$root/alone" ]; } && up=true
     if [ -e "$root/no-ls" ]; then echo "Connection closed" >&2; exit 1; fi
     alive=$up; [ -e "$root/survives" ] && alive=true
     can=true; [ -e "$root/cant" ] && can=false
@@ -1938,7 +1938,8 @@ mod tests {
 
     #[test]
     fn a_stop_during_the_start_ends_suspended_with_nothing_handed_out() {
-        for quit in [false, true] {
+        // While Yoke runs, or after it quit, with the Concierge back over there or not yet.
+        for (quit, back) in [(false, "up"), (true, "up"), (true, "alone")] {
             let (f, k) = modern("box");
             f.crash();
             if quit {
@@ -1949,7 +1950,7 @@ mod tests {
                 save(f.b.store().dir(), &seen);
                 f.relaunch();
                 f.stop.stop_and_wait("key", Duration::from_secs(20));
-                f.set("up", "");
+                f.set(back, "");
                 f.set("waiting", "");
                 let _ = read(&f, &k);
             } else {
@@ -1960,7 +1961,7 @@ mod tests {
                 f.unset("block");
             }
             until("it is suspended", || {
-                f.asked("suspend") > 0 && !f.path("up").exists() && f.stop.suspended(&k)
+                f.asked("suspend") > 0 && !f.path(back).exists() && f.stop.suspended(&k)
             });
             assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
             assert_eq!(f.asked("start-delivery"), 0, "quit {quit}");
