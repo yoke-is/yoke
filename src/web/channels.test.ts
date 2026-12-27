@@ -119,11 +119,19 @@ it('says a message was written in a private channel, though it goes after the ch
   await vi.waitFor(() => expect(g.sockets).toHaveLength(3), { timeout: 4000 });
   g.hello();
   await vi.waitFor(() => expect(bodies()).toHaveLength(4));
+  expect(bodies()[3].to).toBe('channel_people');
   expect(bodies()[2]).toEqual({ text: 'plans', cook: 'app', channel: 'c-plans', to: noted });
   // What is written in it from now on is everyone's.
   await g.bridge.invoke('chat_send', { id: room, text: 'all', channel: 'c-plans', cook: 'app' });
   await vi.waitFor(() => expect(bodies()).toHaveLength(5));
   expect(bodies()[4]).toEqual({ text: 'all', cook: 'app', channel: 'c-plans' });
+  // And stays so though the channel is private again before it is sent.
+  g.frame('dm', 'dk-10', step(1).frames[0].plain); await g.settled();
+  g.sockets.at(-1).onclose({ code: 1006, reason: '' });
+  await vi.waitFor(() => expect(g.sockets).toHaveLength(4), { timeout: 4000 });
+  g.hello();
+  await vi.waitFor(() => expect(bodies()).toHaveLength(8));
+  expect(bodies().slice(5).map(b => [b.text, b.to])).toEqual([['plans', noted], ['older', 'channel_people'], ['all', undefined]]);
 });
 
 it('takes channels only from the host, whole and addressed to this person', async () => {

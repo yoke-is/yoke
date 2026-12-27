@@ -412,7 +412,7 @@ pub struct Pending {
     pub channel: Option<String>,
     /// That channel was private when it was written: what the host is told of that
     /// (`room::to_people`), so it stays its people's though the channel is opened, or is for others,
-    /// before the host's app gets it.
+    /// before the host's app gets it. Empty when it was open; none from a Yoke that didn't note it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
     pub at: u64,
@@ -1207,7 +1207,10 @@ impl GuestRoom {
         if self.newer.is_some() {
             return Err(crate::device::epochs::WAITING.into());
         }
-        let to = (channel.as_deref().filter(|c| self.in_private(c))).map(|c| {
+        let to = channel.as_deref().map(|c| {
+            if !self.in_private(c) {
+                return String::new();
+            }
             let keys = self.j.channel_keys.get(c);
             crate::room::to_people(keys.and_then(|k| k.last()).map(String::as_str))
         });
@@ -1870,7 +1873,7 @@ impl GuestRoom {
         if let Some(c) = &p.channel {
             body["channel"] = c.clone().into();
             let to = p.to.clone().or_else(|| self.to_older(p));
-            if let Some(to) = to {
+            if let Some(to) = to.filter(|to| !to.is_empty()) {
                 body["to"] = to.into();
             }
         }
@@ -14387,6 +14390,35 @@ pub(crate) mod tests {
             (spell.nth, spell.people),
             (1, &["m1".into(), "m2".into()][..])
         );
+    }
+
+    #[test]
+    fn a_message_written_in_an_open_channel_isnt_taken_for_an_older_private_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut seq, mut sent) = (0, 0);
+        let (mut h, mut g, plans) = shown_channel(d.path(), &["m1"], &mut seq);
+        let host_dir = d.path().join("host");
+        let mut set = |g: &mut GuestRoom, people| {
+            crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+            for f in delivered_to(h.broadcast(&[]), "m1", &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+        };
+        set(&mut g, None);
+        g.queue_for("wait", None, None, None, Some(&plans)).unwrap();
+        // Private for the second time before it goes.
+        set(&mut g, Some(vec!["m1".into(), "m2".into()]));
+        let (_, f) = g.unacked().remove(0);
+        let sous = FakeSous::default();
+        let out = h.on_frame(relayed(vec![f], "m1", &mut sent).remove(0), &sous, &sam());
+        assert_eq!(sous.sent.borrow().len(), 1);
+        for f in delivered_to(out, "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(!matches!(
+            g.j.outbox.first().and_then(|p| p.ack.clone()),
+            Some(Ack::Refused { .. })
+        ));
     }
 
     #[test]

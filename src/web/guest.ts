@@ -28,7 +28,7 @@ const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value
 const decode = (value: Uint8Array): unknown => JSON.parse(new TextDecoder().decode(value));
 
 function encodeSend({ text, context, cook, agent, channel, to }: Pending) {
-  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook, agent, channel, to }));
+  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook, agent, channel, to: to || undefined }));
 }
 
 export function parseLink(link: string, defaultRelay: string, trusted: string[], strictRelay = false) {
@@ -568,8 +568,7 @@ export class GuestRoom {
       else if (!record.admitted && (record.outbox?.length ?? 0) >= 20) refusal = 'Wait for the owner to let you in before sending more.';
       else if ((refusal = channelRefusal(record, channel, cook))) return;
       else {
-        const to = toPeople(record, channel, true);
-        (record.outbox ??= []).push(to ? { ...pending, to } : pending);
+        (record.outbox ??= []).push(pending.channel ? { ...pending, to: toPeople(record, channel, true) ?? '' } : pending);
       }
     })) throw new RoomChangedError();
     if (refusal) throw new Error(refusal);
@@ -582,7 +581,7 @@ export class GuestRoom {
   }
   async flush() {
     // An app that didn't note it may have left some in the outbox, from any time their channel was private.
-    const unnoted = (record: RoomRecord) => (record.outbox ?? []).filter(p => !p.ack && !p.to && toPeople(record, p.channel));
+    const unnoted = (record: RoomRecord) => (record.outbox ?? []).filter(p => !p.ack && p.to === undefined && toPeople(record, p.channel));
     if (unnoted(this.record).length) await this.save(record => { for (const p of unnoted(record)) p.to = toPeople(record, p.channel); });
     if (!this.connected || !await this.save() || this.waiting() || this.record.access === 'viewer') return;
     for (const p of this.record.outbox ?? []) {
