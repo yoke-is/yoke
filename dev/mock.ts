@@ -102,6 +102,7 @@
 //   kwfork=N            pull request N comes from a fork, so Knightwatch refuses it
 //   leads               Marketing and Engineering jobs are on, one with a refusal and one with an exception
 //   library=demo        the Library starts with demo items
+//   library=draft       the demo items, and a sketch kept as a draft
 //   lifecycle           history from a short-lived agent that is gone
 //   codex=old|new       two saved Codex accounts, on a swarm that can't run agents on them yet, or can (with accounts)
 //   limit=N             the first account's 5-hour use in percent (with accounts; default 62)
@@ -1932,7 +1933,13 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
-    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel") };
+    const carried = (file: string) => {
+      const events = thread(a.id);
+      const gone = new Set(events.flatMap((e) => (e.type === "cancelled" && e.deleted ? [e.id] : [])));
+      return events.some((e) => e.type === "sent" && e.author?.role !== "guest" && !gone.has(e.id) && e.text.split("\n").some((l) => l.startsWith("- /") && l.endsWith(file)));
+    };
+    const library = params.get("library");
+    const opts = { carried, demo: library === "demo" || library === "draft", draft: library === "draft", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel") };
     const available = () => !guest && sparkle().projects.includes(a.id) && localStorage.getItem("yoke-mock-ai") !== "off";
     if (cmd === "library_memory_available") return available();
     if (cmd === "library_make_memories") {
