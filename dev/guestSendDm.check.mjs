@@ -16,8 +16,9 @@ try {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const project = await page.evaluate(async () => {
       const { state, select } = await import('/src/app.ts');
-      select(state.joined.room);
-      return state.projects.find((p) => p.id === state.joined.room).name;
+      const [{ room }] = state.joined;
+      select(room);
+      return state.projects.find((p) => p.id === room).name;
     });
     await page.locator('nav.side').getByRole('button', { name: 'Help', exact: true }).click();
     const report = page.getByRole('dialog', { name: 'Report a problem' });
@@ -26,6 +27,8 @@ try {
     await report.getByRole('button', { name: 'Send DM' }).click();
     await report.waitFor({ state: 'detached' });
     const panel = page.locator('.dm-panel');
+    // The report gives focus back to what opened it as it closes; the message box takes it from there.
+    assert.ok(await panel.locator('textarea').evaluate((box) => box === document.activeElement), 'the caret is in the message box');
     const groups = await panel.getByLabel('To', { exact: true }).locator('optgroup').evaluateAll((gs) => gs.map((g) => [g.label, [...g.children].map((o) => o.textContent)]));
     console.log(name, JSON.stringify(groups));
     assert.deepEqual(groups.map(([l]) => l), ['People in this project']);

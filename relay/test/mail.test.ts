@@ -130,6 +130,23 @@ describe("a mailbox socket", () => {
   });
 });
 
+it("takes a sign-in of up to 16 KB on a mailbox socket, and closes on a longer one", async () => {
+  const m = await enroll();
+  const auth = async (nonce: string, length: number) => {
+    const a = { type: "auth", token: m.tok, sig: await sign(m.key, authMessage(m.id, nonce)), pad: "" };
+    return { ...a, pad: "x".repeat(length - JSON.stringify(a).length) };
+  };
+  const fits = await connect(m.id);
+  fits.send(await auth(fits.nonce, 16_384));
+  expect(await fits.next()).toEqual({ v: 1, type: "hello", mac: m.id });
+  const long = await connect(m.id);
+  long.send(await auth(long.nonce, 16_385));
+  expect(await long.closed).toBe(1009);
+  // Signed in, a frame may be longer.
+  const id = ulid();
+  expect(await send(fits, "0".repeat(32), id, "x".repeat(20_000))).toMatchObject({ id });
+});
+
 describe("a slow client", () => {
   it("gets in when it signs a moment after the challenge, as a loaded Mac or test runner does", async () => {
     const m = await enroll();
