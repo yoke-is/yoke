@@ -105,7 +105,7 @@ it("shows a plain sharing error and Retry, retries once, then clears the error o
   expect(attempts).toBe(2);
   expect(retry!.disabled).toBe(true);
   finish();
-  await vi.waitFor(() => expect(find("Create secret link")?.disabled).toBe(false));
+  await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
   expect(find("Retry")).toBeUndefined();
   expect(document.querySelector(".room-note")).toBeNull();
 });
@@ -120,10 +120,17 @@ function choose(label: string, value: string) {
   pick.value = value;
   pick.dispatchEvent(new Event("change"));
 }
-/** Pick a role and press Create secret link. */
+/** The role picked for the next invite. */
+const picked = () => document.querySelector<HTMLInputElement>(".share-role input:checked")!.value;
+function pickRole(role: string) {
+  const pick = document.querySelector<HTMLInputElement>(`.share-role input[value="${role}"]`)!;
+  pick.checked = true;
+  pick.dispatchEvent(new Event("change"));
+}
+/** Pick a role and press Copy secret link. */
 function create(role: string) {
-  choose("Secret link role", role);
-  find("Create secret link")!.click();
+  pickRole(role);
+  find("Copy secret link")!.click();
 }
 
 it("retries a throttled secret link for its role and copies it opening on the card it was shared from", async () => {
@@ -141,13 +148,13 @@ it("retries a throttled secret link for its role and copies it opening on the ca
   });
   const p = project("sharing-throttled-link");
   mount(p, "card-7");
-  await vi.waitFor(() => expect(find("Create secret link")?.disabled).toBe(false));
+  await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
   create("viewer");
   await vi.waitFor(() => expect(find("Retry")).toBeDefined());
   expect(copy).not.toHaveBeenCalled();
-  expect(find("Create secret link")).toBeDefined();
+  expect(find("Copy secret link")).toBeDefined();
   // Retry makes the link that failed, whatever is picked by then for the next one.
-  choose("Secret link role", "owner");
+  pickRole("owner");
   find("Retry")!.click();
   await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=viewer&b=card-7"));
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_link")).toEqual([
@@ -157,23 +164,29 @@ it("retries a throttled secret link for its role and copies it opening on the ca
   expect(find("Retry")).toBeUndefined();
 });
 
-it("offers one Create secret link with a role dropdown, and says what the picked role can do", async () => {
+it("leads with who to invite as, each role with what it can do, and one main action", async () => {
   vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
   answers.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" ? openRoom : cmd === "room_link" ? link(a.role) : cmd === "room_links" ? [] : null));
   const p = project("sharing-form");
   mount(p);
-  await vi.waitFor(() => expect(find("Create secret link")?.disabled).toBe(false));
-  expect([...document.querySelectorAll("button")].filter((b) => b.textContent === "Create secret link")).toHaveLength(1);
-  expect(find("Create secret link")!.className).toContain("primary");
-  expect([...select("Secret link role").options].map((o) => o.textContent)).toEqual(["Admin", "Team lead", "Collaborator", "Viewer"]);
-  const can = () => document.querySelector(".share-role-can")!.textContent;
-  expect([select("Secret link role").value, can()]).toEqual(["collaborator", "Can add, can't delete"]);
-  choose("Secret link role", "lead");
-  expect(can()).toBe("Can add, like a Collaborator for now");
-  // The pick stays across a redraw, apart from the email invite's own.
+  await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
+  expect([...document.querySelectorAll("button")].filter((b) => b.textContent === "Copy secret link")).toHaveLength(1);
+  expect(find("Copy secret link")!.className).toContain("primary");
+  expect([...document.querySelectorAll(".share-role")].map((r) => [...r.querySelectorAll("span")].map((x) => x.textContent))).toEqual([
+    ["Admin", "Full access"],
+    ["Team lead", "Can add, like a Collaborator for now"],
+    ["Collaborator", "Can add, can't delete"],
+    ["Viewer", "Can only view"],
+  ]);
+  expect(document.querySelectorAll(".btn.primary")).toHaveLength(1);
+  // The rest is folded: the first card alone is open.
+  expect(document.querySelector(".share")!.firstElementChild!.querySelector("h3")!.textContent).toBe("Invite people");
+  expect([...document.querySelectorAll<HTMLDetailsElement>(".share details")].map((d) => [d.querySelector("summary")!.textContent, d.open])).toEqual([["Link settings: new links never expire", false]]);
+  expect(picked()).toBe("collaborator");
+  pickRole("lead");
   app.render();
-  expect([select("Secret link role").value, can(), select("Invite as").value]).toEqual(["lead", "Can add, like a Collaborator for now", "collaborator"]);
-  find("Create secret link")!.click();
+  expect(picked()).toBe("lead");
+  find("Copy secret link")!.click();
   await vi.waitFor(() => expect(row("Team lead secret link")).toBeDefined());
   expect(app.call).toHaveBeenCalledWith("room_link", { id: p.id, role: "lead", name: p.name, lasts: null });
 });
@@ -183,12 +196,12 @@ it("makes one link however often Create is pressed while it is being made", asyn
   let answer!: (v: unknown) => void;
   answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_link" ? new Promise((r) => (answer = r)) : cmd === "room_links" ? [] : null));
   mount(project("sharing-create-once"));
-  await vi.waitFor(() => expect(find("Create secret link")?.disabled).toBe(false));
+  await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
   create("viewer");
-  await vi.waitFor(() => expect(find("Creating…")?.getAttribute("aria-disabled")).toBe("true"));
-  find("Creating…")!.click();
+  await vi.waitFor(() => expect(find("Getting the link…")?.getAttribute("aria-disabled")).toBe("true"));
+  find("Getting the link…")!.click();
   answer(link("viewer"));
-  await vi.waitFor(() => expect(find("Create secret link")?.getAttribute("aria-disabled")).toBe("false"));
+  await vi.waitFor(() => expect(find("Copied")?.getAttribute("aria-disabled")).toBe("false"));
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_link")).toHaveLength(1);
   expect(row("Viewer secret link")).toBeDefined();
 });
@@ -208,7 +221,7 @@ it("says so when the role already had a link, which keeps its own length", async
   expect(document.querySelectorAll(".share-invite")).toHaveLength(1);
   // Said too when that link couldn't be copied.
   copy.mockRejectedValueOnce(new Error("NotAllowedError"));
-  find("Create secret link")!.click();
+  document.querySelector<HTMLButtonElement>(".share-create")!.click();
   await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toMatch(/^Admin already had a secret link, so no new one was made\. .*Couldn't copy\./));
 });
 
@@ -249,20 +262,63 @@ it("each link's row copies and revokes that link alone, and says who joined only
   expect(inRow("Collaborator secret link", "Revoke Collaborator secret link")).toBeDefined();
 });
 
-it("the history starts open, stays folded once folded, and opens for a link just made", async () => {
+it("the history starts folded, and stays as the host leaves it when a link is made", async () => {
   vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
   answers.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [link("owner")] : cmd === "room_link" ? link(a.role) : null));
   mount(project("sharing-fold"));
   const fold = () => document.querySelector<HTMLDetailsElement>(".share-history")!;
   await vi.waitFor(() => expect(fold()).not.toBeNull());
-  expect(fold().open).toBe(true);
-  fold().open = false;
-  fold().dispatchEvent(new Event("toggle"));
-  app.render();
   expect(fold().open).toBe(false);
   create("viewer");
   await vi.waitFor(() => expect(row("Viewer secret link")).toBeDefined());
+  expect(fold().open).toBe(false);
+  fold().open = true;
+  fold().dispatchEvent(new Event("toggle"));
+  app.render();
+  create("lead");
+  await vi.waitFor(() => expect(row("Team lead secret link")).toBeDefined());
   expect(fold().open).toBe(true);
+});
+
+it("after a copy the button reads Copied for a moment, and a line says what to do with the link until another role is picked", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => void vi.useRealTimers());
+  const copy = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+  answers.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null));
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  mount(project("sharing-next-step"));
+  await settle();
+  const main = () => document.querySelector(".share-create")!.textContent;
+  const next = () => document.querySelector('.share-next[role="status"]')?.textContent;
+  expect([main(), next()]).toEqual(["Copy secret link", undefined]);
+  create("viewer");
+  await settle();
+  const said = "Link copied. Paste it in a message to whoever you're inviting: anyone who opens it joins as Viewer. It works until you revoke it.";
+  expect([main(), next()]).toEqual(["Copied", said]);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect([main(), next()]).toEqual(["Copy secret link", said]);
+  // It is about the Viewer link, so not said beside another role.
+  pickRole("owner");
+  expect(next()).toBeUndefined();
+  // A refused copy never reads Copied, and opens the history to select the link in.
+  copy.mockRejectedValue(new Error("NotAllowedError"));
+  document.querySelector<HTMLButtonElement>(".share-create")!.click();
+  await settle();
+  expect([main(), next()]).toEqual(["Copy secret link", undefined]);
+  expect(document.querySelector<HTMLDetailsElement>(".share-history")!.open).toBe(true);
+  expect(document.querySelector<HTMLInputElement>(".share-url")!.value).toBe("https://example.test/join/r#k=K&i=owner");
+});
+
+it("copying a role's link again says nothing about a length unless the host picked one", async () => {
+  const soon = Date.now() + 7 * 86_400_000;
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [{ ...link("viewer", 1), expires: soon }] : cmd === "room_link" ? { ...link("viewer", null), expires: soon } : null));
+  mount(project("sharing-copy-again"));
+  await vi.waitFor(() => expect(row("Viewer secret link")).toBeDefined());
+  create("viewer");
+  await vi.waitFor(() => expect(document.querySelector(".share-next")?.textContent).toContain("It stops working "));
+  expect(document.querySelector(".room-note")).toBeNull();
 });
 
 it("a links read that started before Create doesn't undo the new link", async () => {
@@ -396,7 +452,7 @@ it("has no Open, Check for guests, Close room or Hold setting: every room asks b
   answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom } : cmd === "room_links" ? [] : null));
   const p = project("sharing-plain");
   mount(p);
-  await vi.waitFor(() => expect(find("Create secret link")?.disabled).toBe(false));
+  await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
   const text = document.body.textContent!;
   for (const gone of ["Open ·", "Check for guests", "Close room", "Hold guest messages", "Works once"]) expect(text).not.toContain(gone);
   expect(document.querySelector("input[type=checkbox]")).toBeNull();
@@ -421,10 +477,10 @@ it("tells a host the relay no longer counts as the owner that guests can't reach
   mount(project("cut-off"));
   await vi.waitFor(() => expect(document.body.textContent).toContain("The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Log in as whoever shared it and reopen Yoke; if that's you, use Report a problem."));
   expect(document.body.textContent).not.toContain("Connecting");
-  expect(find("Create secret link")).toBeUndefined();
+  expect(find("Copy secret link")).toBeUndefined();
 });
 
-it("keeps the email invite's role pick across redraws, and lists each person with their role", async () => {
+it("keeps the role pick across redraws, and lists each person with their role", async () => {
   const room = {
     ...openRoom,
     members: [
@@ -436,14 +492,11 @@ it("keeps the email invite's role pick across redraws, and lists each person wit
   answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? room : cmd === "room_links" ? [] : null));
   const p = project("sharing-roles");
   mount(p);
-  await vi.waitFor(() => expect(document.querySelector<HTMLSelectElement>("select.room-role")?.disabled).toBe(false));
-  const pick = () => document.querySelector<HTMLSelectElement>("select.room-role")!;
-  expect([...pick().options].map((o) => o.textContent)).toEqual(["Admin", "Team lead", "Collaborator", "Viewer"]);
-  expect(pick().value).toBe("collaborator");
-  pick().value = "viewer";
-  pick().dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".share-role input")?.disabled).toBe(false));
+  expect(picked()).toBe("collaborator");
+  pickRole("viewer");
   app.render();
-  expect(pick().value).toBe("viewer");
+  expect(picked()).toBe("viewer");
   const people = [...document.querySelectorAll(".share-person")].map((r) =>
     [...r.children].map((c) => c.textContent),
   );
@@ -573,9 +626,7 @@ it("opens an invite with the picked role in the host's mail app, and asks for an
   const p = project("sharing-email");
   mount(p, "card-2");
   await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
-  const pick = document.querySelector<HTMLSelectElement>("select.room-role")!;
-  pick.value = "owner";
-  pick.dispatchEvent(new Event("change"));
+  pickRole("owner");
   sendButton().click();
   expect(app.call.mock.calls.some(([cmd]) => cmd === "room_invite_email")).toBe(false);
   document.querySelector<HTMLInputElement>("input.room-email")!.value = " ada@example.com ";
@@ -594,8 +645,7 @@ it("opens an invite with the picked role in the host's mail app, and asks for an
   expect(invited()).toEqual([["ada@example.com", "Admin", "Mail opened", ""], ["bo@example.com", "Admin", "Mail opened", ""]]);
   expect(document.querySelector(".room-note")).toBeNull();
   // The same address again is another invite, and the first one's link still works: both stay.
-  pick.value = "viewer";
-  pick.dispatchEvent(new Event("change"));
+  pickRole("viewer");
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
   sendButton().click();
   await vi.waitFor(() => expect(invited()).toEqual([
@@ -674,7 +724,7 @@ it("opened from a canvas, copies and emails a link that opens on that canvas", a
   answers.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null));
   const p = project("sharing-canvas");
   mount(p, "card-2", "c2");
-  await vi.waitFor(() => expect(find("Create secret link")?.disabled).toBe(false));
+  await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
   create("collaborator");
   await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=collaborator&b=card-2&c=c2"));
   await vi.waitFor(() => expect(row("Collaborator secret link")?.querySelector(".share-copied")?.textContent).toBe("Copied"));
@@ -745,7 +795,7 @@ describe("copying a secret link", () => {
       cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? new Promise((r) => (answer = r)) : null,
     );
     mount(project("copy-in-click"));
-    await vi.waitFor(() => expect(find("Create secret link")?.disabled).toBe(false));
+    await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
     create("viewer");
     // WebKit refuses a write that starts after the relay's answer: it must already be under way.
     expect(clip.write).toHaveBeenCalledTimes(1);
@@ -810,7 +860,7 @@ describe("copying a secret link", () => {
       cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null,
     );
     mount(project("create-copy-refused"));
-    await vi.waitFor(() => expect(find("Create secret link")?.disabled).toBe(false));
+    await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
     create("owner");
     await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Couldn't copy. Select the link in Invite history and copy it."));
     expect(clip.writeText).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=owner");
@@ -825,7 +875,7 @@ describe("copying a secret link", () => {
       cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null,
     );
     mount(project("create-plain-write"));
-    await vi.waitFor(() => expect(find("Create secret link")?.disabled).toBe(false));
+    await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
     create("viewer");
     await vi.waitFor(() => expect(row("Viewer secret link")!.querySelector(".share-copied")?.textContent).toBe("Copied"));
     expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=viewer");
@@ -838,7 +888,7 @@ describe("copying a secret link", () => {
       return cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : null;
     });
     mount(project("create-fails"));
-    await vi.waitFor(() => expect(find("Create secret link")?.disabled).toBe(false));
+    await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
     create("viewer");
     await expect(clip.written[0]).rejects.toEqual({ kind: "failed", message: "Sharing can't make links right now." });
     await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Sharing can't make links right now."));
@@ -881,7 +931,7 @@ it("lists every invite with who made it, where it stands and who joined, and rea
   mount(p);
   await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history (2)"));
   const fold = document.querySelector<HTMLDetailsElement>(".share-history")!;
-  expect(fold.open).toBe(true);
+  fold.querySelector("summary")!.click();
   const rows = () => [...document.querySelectorAll(".share-invite")].map((r) => r.textContent);
   expect(rows()).toEqual([
     "Admin secret linkOpen · never expiresMade by Ana · Dec 14Change to…1 minute1 hour1 day1 week1 month1 yearNeverBoIn the projectCyWaiting for Admit",
@@ -932,7 +982,7 @@ it("makes a link that lasts the length picked, shows when it stops, and changes 
   });
   const p = project("sharing-lasts");
   mount(p);
-  await vi.waitFor(() => expect(find("Create secret link")?.disabled).toBe(false));
+  await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
   const pick = select("Secret link expiry");
   expect([...pick.options].map((o) => o.textContent)).toEqual(["1 minute", "1 hour", "1 day", "1 week", "1 month", "1 year", "Never"]);
   expect(pick.value).toBe("never");
@@ -1241,7 +1291,7 @@ describe("opening Share for a project that isn't shared yet", () => {
   };
   /** What the dialog shows: its sections, and whether the way to start sharing by hand is there. */
   const surface = () => [[...document.querySelectorAll(".share-card h3")].map((x) => x.textContent), !!find("Invite someone to this project")];
-  const share = [["Share a secret link", "Invite by email"], false];
+  const share = [["Invite people"], false];
   /** Press Invite people: prepare, then draw, as openDialog does, with every later draw noted. */
   function open(p: Project) {
     const seen: unknown[] = [];
@@ -1266,7 +1316,7 @@ describe("opening Share for a project that isn't shared yet", () => {
     box.value = "sam@example.com";
     box.dispatchEvent(new Event("input"));
     create.answer(openRoom);
-    await vi.waitFor(() => expect(find("Create secret link")?.disabled).toBe(false));
+    await vi.waitFor(() => expect(find("Copy secret link")?.disabled).toBe(false));
     expect(document.querySelector(".room")!.hasAttribute("aria-busy")).toBe(false);
     expect(document.querySelector<HTMLInputElement>(".room-email")!.value).toBe("sam@example.com");
     expect(seen.every((x) => JSON.stringify(x) === JSON.stringify(share))).toBe(true);
@@ -1283,7 +1333,7 @@ describe("opening Share for a project that isn't shared yet", () => {
     // Closed and opened again while the room is still being made.
     expect(open(p)).toEqual([share]);
     create.answer(openRoom);
-    await vi.waitFor(() => expect(find("Create secret link")).toBeDefined());
+    await vi.waitFor(() => expect(find("Copy secret link")).toBeDefined());
     expect(answers.mock.calls.filter(([cmd]) => cmd === "room_create")).toHaveLength(1);
   });
 
@@ -1308,7 +1358,7 @@ describe("opening Share for a project that isn't shared yet", () => {
     expect(surface()).toEqual(share);
     expect(open(p)).toEqual([share]);
     create.answer(openRoom);
-    await vi.waitFor(() => expect(find("Create secret link")).toBeDefined());
+    await vi.waitFor(() => expect(find("Copy secret link")).toBeDefined());
     expect(tries).toBe(2);
   });
 

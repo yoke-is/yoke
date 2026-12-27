@@ -17,7 +17,7 @@ try {
   await dialog.locator('input.room-email').waitFor();
   const rows = () => dialog.locator('.share-person.invited').allInnerTexts();
   const invite = async (email, role) => {
-    await dialog.locator('select.room-role').selectOption(role);
+    await dialog.locator(`.share-role input[value="${role}"]`).check();
     await dialog.locator('input.room-email').fill(email);
     await dialog.getByRole('button', { name: 'Email invite' }).click();
     await dialog.locator('.share-sent', { hasText: `Emailed to ${email}` }).waitFor();
@@ -36,7 +36,7 @@ try {
       return invoke(cmd, ...rest);
     };
   });
-  await dialog.locator('select.room-role').selectOption('owner');
+  await dialog.locator('.share-role input[value="owner"]').check();
   await dialog.locator('input.room-email').fill('ada@example.com');
   await send.click();
   await dialog.locator('button.share-send[aria-disabled="true"]', { hasText: 'Sending…' }).waitFor();

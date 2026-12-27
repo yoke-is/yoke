@@ -1,5 +1,6 @@
-// Headless check of Share's secret links: one role dropdown and one Create secret link button,
-// worked from the keyboard; Invite history open with each link's people, length and Revoke; and
+// Headless check of Share's secret links: every role with what it can do and one main button,
+// Copy secret link, worked from the keyboard, which reads Copied and says what to do with the link; the
+// rest folded; Invite history with each link's people, length and Revoke; and
 // all of it inside the dialog at the window's default size and its narrowest.
 //   python3 scripts/check-ui.py -- node dev/inviteDialog.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
@@ -33,25 +34,32 @@ try {
   });
   await page.locator('.side button.people-invite').click();
   const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
-  const role = dialog.getByRole('combobox', { name: 'Secret link role' });
-  const create = dialog.getByRole('button', { name: 'Create secret link' });
-  await role.waitFor();
-  assert.equal(await create.count(), 1);
+  const role = (name) => dialog.getByRole('radio', { name });
+  const create = dialog.locator('button.share-create');
+  await role(/^Collaborator/).waitFor();
+  assert.equal(await dialog.locator('.btn.primary').count(), 1, 'one main action');
+  assert.deepEqual(await dialog.locator('.share-role').allInnerTexts().then((t) => t.map((x) => x.split('\n')[0].trim())), ['Admin', 'Team lead', 'Collaborator', 'Viewer']);
+  assert.equal(await dialog.locator('details[open]').count(), 0, 'the rest is folded');
+  await dialog.screenshot({ path: `${out}/0-first.png` });
 
-  // From the keyboard: pick Viewer, pass the length, press the button. Focus stays on it.
-  await role.focus();
-  await page.keyboard.type('Viewer');
-  assert.equal(await role.inputValue(), 'viewer');
-  await page.keyboard.press('Tab');
+  // From the keyboard: pick Viewer, press the button. Focus stays on it.
+  await role(/^Collaborator/).focus();
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await role(/^Viewer/).isChecked());
   await page.keyboard.press('Tab');
   await page.keyboard.press('Enter');
   const row = (title) => dialog.locator('.share-invite.active', { hasText: title });
+  await create.filter({ hasText: 'Copied' }).waitFor();
+  assert.ok(await create.evaluate((b) => b === document.activeElement));
+  assert.match(await dialog.locator('.share-next').innerText(), /^Link copied\. Paste it in a message .* joins as Viewer\./);
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^https:/);
+  await dialog.screenshot({ path: `${out}/0-copied.png` });
+  assert.equal(await dialog.locator('details[open]').count(), 0, 'a copy leaves the history folded');
+  await dialog.locator('.share-history > summary').click();
   await row('Viewer secret link').waitFor();
-  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Create secret link');
-  await role.selectOption('collaborator');
+  await role(/^Collaborator/).check();
   await create.click();
   await row('Collaborator secret link').locator('.share-invite-people').waitFor();
-  assert.ok(await dialog.locator('.share-history').evaluate((d) => d.open), 'the history is open without a press');
   const names = await row('Collaborator secret link').locator('.share-person-name').allInnerTexts();
   assert.equal(names.length, 1);
   assert.equal(await row('Viewer secret link').locator('.share-invite-people, .share-joined').count(), 0);
@@ -61,14 +69,13 @@ try {
     await page.setViewportSize({ width, height: 900 });
     const fit = await dialog.evaluate((d) => {
       const box = d.getBoundingClientRect();
-      const out = [...d.querySelectorAll('.share-link-form > *, .share-invite-acts > *, .share-invite-state')].filter((e) => {
+      const out = [...d.querySelectorAll('.share-role, .share-link-form > *, .share-email *, .share-invite-acts > *, .share-invite-state')].filter((e) => {
         const r = e.getBoundingClientRect();
         return r.left < box.left || r.right > box.right;
       });
-      const mid = [...d.querySelectorAll('.share-link-form > *')].map((e) => { const r = e.getBoundingClientRect(); return Math.round(r.top + r.height / 2); });
-      return { over: d.scrollWidth - d.clientWidth, out: out.length, rows: new Set(mid).size };
+      return { over: d.scrollWidth - d.clientWidth, out: out.length };
     });
-    assert.deepEqual(fit, { over: 0, out: 0, rows: 1 }, `the form is one line and nothing leaves the dialog at ${width}`);
+    assert.deepEqual(fit, { over: 0, out: 0 }, `nothing leaves the dialog at ${width}`);
     await dialog.screenshot({ path: `${out}/1-dialog-${width}.png` });
   }
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -85,7 +92,10 @@ try {
   assert.equal(await row('Collaborator secret link').count(), 1);
   await dialog.screenshot({ path: `${out}/2-revoked.png` });
 
-  // A role with a link gets that one, and Share says so; a failure says why.
+  // A role with a link gets that one, and Share says so when a length was picked; a failure says why.
+  await dialog.locator('.share-settings > summary').click();
+  await dialog.getByRole('combobox', { name: 'Secret link expiry' }).selectOption({ label: '1 week' });
+  assert.equal(await dialog.locator('.share-settings > summary').innerText(), 'Link settings: new links last 1 week');
   await create.click();
   await dialog.locator('.share-note', { hasText: 'Collaborator already had a secret link' }).waitFor();
   await page.evaluate(() => (window.__fail = true));
@@ -94,9 +104,9 @@ try {
   assert.ok(await create.isEnabled());
   await dialog.screenshot({ path: `${out}/3-failed.png` });
   const asked = await page.evaluate(() => window.__asked.map(([c, a, l]) => (c === 'room_link' ? [c, a, l] : [c, l])));
-  assert.deepEqual(asked, [['room_link', 'viewer', null], ['room_link', 'collaborator', null], ['room_link_lasts', 3_600_000], ['room_link_revoke', null], ['room_link', 'collaborator', null], ['room_link', 'collaborator', null]]);
+  assert.deepEqual(asked, [['room_link', 'viewer', null], ['room_link', 'collaborator', null], ['room_link_lasts', 3_600_000], ['room_link_revoke', null], ['room_link', 'collaborator', 604_800_000], ['room_link', 'collaborator', 604_800_000]]);
   assert.deepEqual(errors, []);
-  console.log('ok: one Create secret link by role, and a history that shows and changes each link');
+  console.log('ok: every role shown, one Copy secret link that says it copied, and a history that shows and changes each link');
 } finally {
   await browser.close();
 }

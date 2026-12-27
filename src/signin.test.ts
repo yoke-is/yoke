@@ -257,7 +257,7 @@ describe("sign-in", () => {
     void prepareInvite(p);
     await settle();
     expect(signInOverlay()).not.toBeNull();
-    expect(shown()).toEqual(["Share a secret link", "Invite by email"]);
+    expect(shown()).toEqual(["Invite people"]);
     signInOverlay()!.querySelector<HTMLButtonElement>(".dialog-x")!.click();
     expect(signInOverlay()).toBeNull();
     expect(shown()).toEqual(["Invite someone to this project"]);
@@ -269,7 +269,7 @@ describe("sign-in", () => {
     await loadRoom({ online: true, members: [], held: [] }, "p2");
     roomFacts({ ...project, id: "p2" });
     await settle();
-    click(roomFacts({ ...project, id: "p2" }), "Create secret link");
+    click(roomFacts({ ...project, id: "p2" }), "Copy secret link");
     expect(calls()).not.toContain("room_link");
     await signInFromStep("Share the Site project");
     await settle();
@@ -285,7 +285,7 @@ describe("sign-in", () => {
     await loadRoom({ online: true, members: [], held: [] }, "p9");
     roomFacts({ ...project, id: "p9" }, "t-1");
     await settle();
-    click(roomFacts({ ...project, id: "p9" }, "t-1"), "Create secret link");
+    click(roomFacts({ ...project, id: "p9" }, "t-1"), "Copy secret link");
     if (signInOverlay()) await signInFromStep("Share the Site project");
     await settle();
     expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "collaborator", name: "Site", lasts: null });
@@ -344,7 +344,7 @@ describe("sign-in", () => {
     } else {
       roomFacts({ ...project, id });
       await settle();
-      click(roomFacts({ ...project, id }), command === "room_create" ? "Invite someone to this project" : "Create secret link");
+      click(roomFacts({ ...project, id }), command === "room_create" ? "Invite someone to this project" : "Copy secret link");
     }
     await vi.waitFor(() => expect(signInOverlay()?.querySelector("h2")?.textContent).toBe(heading));
     expect(personChip()).toBeNull();
@@ -378,7 +378,7 @@ describe("sign-in", () => {
     } else {
       roomFacts({ ...project, id });
       await settle();
-      click(roomFacts({ ...project, id }), command === "room_create" ? "Invite someone to this project" : "Create secret link");
+      click(roomFacts({ ...project, id }), command === "room_create" ? "Invite someone to this project" : "Copy secret link");
     }
     await vi.waitFor(() => expect(signInOverlay()?.querySelector("h2")?.textContent).toBe(heading));
     await signInFromStep(heading);

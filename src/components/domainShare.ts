@@ -138,6 +138,12 @@ export function domainShare(p: Project): (HTMLElement | null)[] | null {
   return [top, ...list.domains.map((d) => row(p, d)), noted];
 }
 
+/** How many domains project `p` is open to, as last read. */
+export function domainsOpen(p: Project): number {
+  const list = lists.get(p.id);
+  return list && list !== "off" ? list.domains.length : 0;
+}
+
 /** Forget what was read (tests). */
 export function forgetDomains() {
   for (const m of [lists, drafts, roles, confirming, notes]) m.clear();
