@@ -255,7 +255,7 @@ export function installDragToChat(): void {
       const picture = await call<string>("selection_capture", { rect });
       if (capture !== rect || !stillHere()) return;
       const name = "Yoke selection.png";
-      openViewer({ name: "Selection", picture }, opener, pngViewerActions(name, (shown) => {
+      openViewer({ name: "Selection", picture, extra: captureNote }, opener, pngViewerActions(name, (shown) => {
         const current = selectedProject();
         if (!current || !stillHere()) return;
         const attachment = shown === picture ? undefined : (text: string) => attachQuestionImage(current, text, name, shown);
@@ -267,7 +267,7 @@ export function installDragToChat(): void {
           if (popover === pop) popover = null;
         }, attachment);
         popover = pop;
-      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))), null, captureNote);
+      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))));
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {

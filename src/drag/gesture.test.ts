@@ -69,7 +69,7 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   expect(document.querySelector(".yk-box")).not.toBeNull();
   blank.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 250 }));
   await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
-  expect(view.mock.calls[0]?.[0]).toEqual({ name: "Selection", picture });
+  expect(view.mock.calls[0]?.[0]).toMatchObject({ name: "Selection", picture });
   expect(ask).toHaveBeenCalledTimes(1);
   expect(app.call).toHaveBeenCalledWith("selection_capture", { rect: { left: 205, top: 205, right: 280, bottom: 250 } });
   expect(document.querySelector(".yk-box")).toBeNull();
