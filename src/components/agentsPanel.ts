@@ -388,7 +388,8 @@ const agentNames = (p: Project): string[] | null => {
   return st && typeof st === "object" && "agents" in st ? st.agents.map((x) => x.name) : null;
 };
 
-/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac.
+/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac, and those beside it in `r`
+ *  when the panel doesn't list `r` (its agents open in the side panel all the same).
  *  A project that shares `r`'s swarm lists `a` itself again. */
 function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
   const here = state.projects.find((x) => x.id === panel);
@@ -397,7 +398,7 @@ function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
     const same = x.kitchen.host === r.kitchen.host && x.kitchen.name === r.kitchen.name;
     return same ? (agentNames(x) ?? []).filter((n) => n !== a.name) : agentNames(x);
   };
-  return [here, ...otherMacs(here)].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
+  return [...new Set([here, ...otherMacs(here), r])].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
 }
 
 /** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark

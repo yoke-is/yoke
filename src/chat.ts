@@ -214,8 +214,9 @@ export function resetTracker(p: Project) {
   noted.delete(p.id);
   noteBeads(p.id, []);
   noted.delete(p.id);
-  // Which asks the new tracker's tasks cite isn't known until it is read.
+  // Which asks the new tracker's tasks cite, and who has which, isn't known until it is read.
   chat.filedFor.delete(p.id);
+  chat.beadClaims.delete(p.id);
   void loadBeadIds(p.id);
 }
 
