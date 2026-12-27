@@ -6,6 +6,7 @@ import { holdForPress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
 import { called } from "./called";
 import { rememberRemote } from "./remoteStatus";
+import { forgetProjectDrafts } from "./settingsDrafts";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
 import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
@@ -414,6 +415,7 @@ export async function removeProject(p: Project) {
   try {
     note = await call<string | null>("remove_project", { id: p.id });
     forgetCardDrafts(p.id);
+    forgetProjectDrafts(p.id);
   } catch (e) {
     showNotice((e as UiError).message);
     return;
@@ -432,6 +434,7 @@ export async function forgetMac(p: Project): Promise<boolean> {
   try {
     note = await call<string | null>("remove_project", { id: p.id });
     forgetCardDrafts(p.id);
+    forgetProjectDrafts(p.id);
   } catch (e) {
     showNotice((e as UiError).message);
     return false;
