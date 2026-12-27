@@ -148,8 +148,10 @@ async function say(words: string) {
   return sent().at(-1)!;
 }
 
-/** Starts the window, as a launch does. */
+/** Starts the window, as a launch does. The one before it stops first, as quitting stops it:
+ *  left running, its polls go on asking the same backend. */
 async function launch() {
+  stopAppTimers();
   vi.resetModules();
   asked.length = 0;
   document.body.innerHTML = '<div id="app"></div>';
@@ -164,9 +166,18 @@ const quiet = (["log", "warn", "error"] as const).map((level) => vi.spyOn(consol
 // redraw still waiting when the file ends would reach for a requestAnimationFrame that's gone.
 const timeouts = vi.spyOn(globalThis, "setTimeout");
 const intervals = vi.spyOn(globalThis, "setInterval");
+const cleared = vi.spyOn(globalThis, "clearInterval");
 function stopAppTimers() {
   for (const r of timeouts.mock.results) if (r.type === "return") clearTimeout(r.value);
   for (const r of intervals.mock.results) if (r.type === "return") clearInterval(r.value);
+}
+/** Makes every poll still running come due now, as any of them can on a busy Mac. */
+async function pollsComeDue() {
+  const stopped = new Set(cleared.mock.calls.map(([timer]) => timer));
+  intervals.mock.calls.forEach(([poll], i) => {
+    if (!stopped.has(intervals.mock.results[i].value)) (poll as () => void)();
+  });
+  await new Promise((r) => setTimeout(r, 50));
 }
 beforeAll(async () => {
   // Without an observer, each picture loads as soon as it is drawn.
@@ -193,7 +204,7 @@ afterAll(async () => {
     stopAppTimers();
     vi.stubGlobal("requestAnimationFrame", frame);
     await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 200));
-    [...quiet, timeouts, intervals].forEach((spy) => spy.mockRestore());
+    [...quiet, timeouts, intervals, cleared].forEach((spy) => spy.mockRestore());
     vi.unstubAllGlobals();
   }
   expect(waiting, "render(SOON) right after a redraw should wait on a timer").toBeGreaterThan(0);
@@ -546,6 +557,7 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", TES
     expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
     for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, false]);
     await (await import("./agentPrompts")).readPrompts(shared, busy("comet") as never);
+    await pollsComeDue();
     expect(asked.some((a) => a.cmd === "agent_prompts" && a.args.id === ROOM)).toBe(false);
     expect(root().querySelector(".agent-prompt")).toBeNull();
   });
@@ -586,6 +598,8 @@ describe("a Mac that hosts a project, waiting to be let in to someone else's", T
     await launch();
   }, 60_000);
   afterAll(() => {
+    // Left on the Board by a failure here, the next launches would open there, with no agents listed.
+    localStorage.removeItem("yoke.view");
     Object.assign(room, { admitted: true });
     threads[ROOM] = said;
   });
@@ -605,7 +619,7 @@ describe("a Mac that hosts a project, waiting to be let in to someone else's", T
     await new Promise((r) => setTimeout(r, 50));
     const after = ownReads();
     window.dispatchEvent(new Event("focus"));
-    await new Promise((r) => setTimeout(r, 50));
+    await pollsComeDue();
     expect(ownReads()).toBe(after);
     app.setView("chat");
   });
