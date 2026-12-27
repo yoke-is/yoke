@@ -1,12 +1,13 @@
 // python3 scripts/check-ui.py -- node dev/personCard.check.mjs OUT_DIR
 // Resting the pointer on a person's name or picture in chat opens their card: a larger picture, their
 // name and Message. It stays while the pointer moves onto it and through redraws, never covers the
-// message box or the message's own tools, stays away while a message's More is open, closes on Escape or on
-// leaving, and the keyboard reaches Message. In Chromium and WebKit.
+// message box, covers the message's own tools only when nowhere else is free, stays away while a message's More
+// is open, closes on Escape or on leaving, and the keyboard reaches Message. In Chromium and WebKit.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
+import { ID, inApp } from './threadFixture.mjs';
 
 const output = process.argv[2];
 assert.ok(output && process.env.YOKE_MOCK_URL, 'Use check-ui.py and pass a screenshot directory.');
@@ -206,11 +207,37 @@ async function check(kind, name) {
     await card.getByRole('button').click();
     await page.locator('aside.dm-panel').waitFor();
     await page.screenshot({ path: join(output, `${name}-4-message.png`) });
+    await mention(browser, name);
     assert.deepEqual(errors, []);
     console.log(`${name}: passed`);
   } finally {
     await browser.close();
   }
+}
+
+/** In a narrow chat, a mention near the top of the newest message has its tools above and the message box
+ *  below: its card opens over the tools, the only place left, and still leaves the message box in sight. */
+async function mention(browser, name) {
+  const page = await browser.newPage({ viewport: { width: 760, height: 820 }, colorScheme: 'light' });
+  const at = Date.now() - 3_600_000;
+  const texts = [...Array.from({ length: 9 }, (_, i) => `Older ${i}.`), '@Sam Lee can you take a look at this today?'];
+  await page.addInitScript(([key, events]) => localStorage.setItem(key, JSON.stringify(events)), [`yoke-mock-thread-${ID}`,
+    texts.map((text, i) => ({ type: 'sent', id: `m${i}`, at: at + i * 60_000, to: ID, label: 'Concierge', text, author: { role: 'guest', id: 'm1', name: 'Sam Lee' } }))]);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none&relay=up&people&photos`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await inApp(page, '/src/app.ts', (app, id) => { app.select(id); void app.setView('chat'); }, ID);
+  await page.locator('main.chat.narrow').waitFor();
+  const named = page.locator('.thread [data-msg="m9"] .person-mention').first();
+  await named.waitFor();
+  await page.waitForTimeout(900);
+  await named.hover();
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: join(output, `${name}-8-mention.png`) });
+  const card = page.locator('.person-card');
+  assert.equal(await card.count(), 1, 'a mention near the top of the newest message opens its card');
+  const [c, box] = [await card.boundingBox(), await page.locator('.composer-wrap').boundingBox()];
+  assert.ok(c.y + c.height <= box.y, 'the card leaves the message box in sight');
+  await page.close();
 }
 
 await Promise.all([[chromium, 'chromium'], [webkit, 'webkit']].map(([kind, name]) => check(kind, name)));

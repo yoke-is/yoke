@@ -366,6 +366,30 @@ describe("a person's card", () => {
     expect(card()!.style.top).toBe("211px");
   });
 
+  it("opens over the message's own actions when nowhere else is free, and never over the message box", () => {
+    const { el, pill, words } = line(sam);
+    // A mention under the name, two lines below the actions.
+    words.append(pill);
+    at(pill, 300, 428, 80, 20);
+    toolsOn(el, 400, 377, 160, 22);
+    const box = document.createElement("div");
+    box.className = "composer-wrap";
+    document.body.append(box);
+    at(box, 200, 480, 800, 220);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("262px");
+    leave();
+    // At the top of the screen there is only the message box to cover.
+    at(pill, 300, 100, 80, 20);
+    at(el.querySelector(".who-tools")!, 400, 49, 160, 22);
+    at(box, 200, 152, 800, 220);
+    over(words);
+    over(pill);
+    rest();
+    expect(card()).toBeNull();
+  });
+
   it("stays above the name when only another message's actions are there", () => {
     const { pill } = line(sam);
     toolsOn(line(ana, 300).el, 400, 377, 160, 22);

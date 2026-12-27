@@ -148,9 +148,9 @@ function fill(s: Shown): boolean {
   return true;
 }
 
-/** Put the card beside the name, or take it away while a message's menu is open, or when there is no
- *  room clear of what is being written and of the message's own actions. One in use stays where it is
- *  while it can: it mustn't move from under the pointer. */
+/** Put the card beside the name, clear of the message's own actions where it can be, or take it away while
+ *  a message's menu is open, or when there is no room clear of what is being written. One in use stays
+ *  where it is while it can: it mustn't move from under the pointer. */
 function place(s: Shown) {
   if (document.querySelector(OPEN_MENU)) return close();
   const at = boxOf(s.beside);
@@ -158,10 +158,10 @@ function place(s: Shown) {
   const clear = keepClear(tools);
   const now = boxOf(s.el);
   if (inUse(s) && !clear.some((k) => overlaps(now, k))) return;
-  const spotBy = (by: Box) => placeCard(by, { width: now.right - now.left, height: now.bottom - now.top }, { width: window.innerWidth, height: window.innerHeight }, clear);
+  const spotBy = (by: Box, off = clear) => placeCard(by, { width: now.right - now.left, height: now.bottom - now.top }, { width: window.innerWidth, height: window.innerHeight }, off);
   // In a narrow chat the actions sit just above the name: with the message box close below, the card goes above them.
   const above = tools.find((t) => t.top < at.top && at.top - t.bottom < at.bottom - at.top);
-  const spot = spotBy(at) ?? (above ? spotBy({ ...at, top: above.top }) : null);
+  const spot = spotBy(at) ?? (above ? spotBy({ ...at, top: above.top }) : null) ?? spotBy(at, keepClear([]));
   if (!spot) return close();
   s.at = at;
   s.el.style.left = `${spot.left}px`;
