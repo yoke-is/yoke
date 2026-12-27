@@ -206,8 +206,8 @@ function merge(baseText, oursText, theirsText) {
     keep(p.lo);
     next = after = undefined;
     if (p.clash) {
-      // A list or heading marker just before the clash goes with the text on both sides.
-      const marker = out.match(/(?<=^|\n)[ \t]*(?:[-+*]|#+|\d+[.)])$/)?.[0];
+      // A list or heading marker just before the clash goes with the text on both sides, when both have any.
+      const marker = p.ours[1] > p.ours[0] && p.theirs[1] > p.theirs[0] && out.match(/(?<=^|\n)[ \t]*(?:[-+*]|#+|\d+[.)])$/)?.[0];
       if (marker) out = out.slice(0, -marker.length);
       const lead = marker ? `${marker} ` : [theirs, ours].map((side, i) => side.space[p[i ? "ours" : "theirs"][0]] ?? "").find((s) => s.includes("\n")) ?? (out ? "\n" : "");
       const indent = lead.replace(/^[^]*\n/, "");
