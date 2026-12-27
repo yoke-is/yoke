@@ -3,9 +3,8 @@
 # the Linux clippy leg, marked "linux": true.
 #   cache-warm-plan.sh CACHES_JSON RUST_INPUTS_CHANGED_AT NOW TMUX_KEY
 # CACHES_JSON is GitHub's cache list for refs/heads/main. A leg's Rust cache is rebuilt when main
-# has none, when it predates the last change to the Rust key's inputs (Cargo files), or when it's
-# over a week old (rust-cache's key also carries the stable toolchain's version, which can't be
-# read here). The tmux bundle's key is exact, so it is rebuilt only when that key is missing.
+# has none, when it predates the last change to the Rust key's inputs (Cargo files and the pinned
+# Rust version), or when it's over a week old. The tmux bundle's key is exact, so it is rebuilt only when that key is missing.
 # The Linux leg's cache uses rust-cache's shared-key, so its key carries no job id.
 set -euo pipefail
 caches=$1 changed=$2 now=$3 tmux=$4

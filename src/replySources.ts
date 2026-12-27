@@ -1,7 +1,7 @@
 // Match the folded thread's display anchors back to durable source events.
 import { authorName, readPart, stripMarkers, talkIn, turns, type ChatEvent, type ReplyPart, type Turn } from "./thread";
 import { parseMarkdown } from "./markdown";
-import { quoteText, compactQuote, type ReplyReference } from "./replyLogic";
+import { quoteText, compactQuote, MAX_QUOTE, type ReplyReference } from "./replyLogic";
 
 /** `from` is null for an answer that doesn't say: who answers `turn` is named when asked. */
 type Row = Omit<ReplyReference, "text" | "from"> & { from: string | null; anchor: string; turn: Turn; part: Turn | ReplyPart };
@@ -71,6 +71,15 @@ const rowOf = (events: ChatEvent[], ref: ReplyReference) => rowsOf(events, ref.i
 export function sourceAt(events: ChatEvent[], anchor: string, answerer: (t: Turn) => string = (t) => t.label || "Concierge"): ReplyReference | null {
   const row = rowAt(events, anchor);
   return row ? { id: row.id, source: row.source, from: row.from ?? answerer(row.turn), text: readPart(row.part, "quote", (text) => compactQuote(quoteText(text))) } : null;
+}
+
+/** The quoted message as it was written, for a quote to draw as the chat draws it; null for a quote of
+ *  one image, when the message isn't in `events`, or when it is too long to quote whole: cut short, an
+ *  inline picture would show its encoded data, which the snapshot never holds. */
+export function sourceWords(events: ChatEvent[], ref: ReplyReference): string | null {
+  const row = ref.image === undefined ? rowOf(events, ref) : undefined;
+  const words = row && stripMarkers(row.part.text);
+  return words && words.length <= MAX_QUOTE ? words : null;
 }
 
 /** The picture a quote of one image points at, numbered as its message shows them; null when the

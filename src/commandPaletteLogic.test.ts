@@ -89,3 +89,9 @@ it("credits each answer to the lead of the project asked, and again when a proje
   expect(who("Birch")).toEqual(["Concierge (Cedar)", "Concierge (Birch)"]);
   expect(who("Elm")).toEqual(["Concierge (Cedar)", "Concierge (Elm)"]);
 });
+
+it("shows a message's words without its heading, quote and bold marks", () => {
+  const events: ChatEvent[] = [{ type: "sent", id: "m1", at: 1, text: "## Testing (ignore)\n> **A. The agent** waits, see https://x.test/a", to: "p", label: "AP" }];
+  const [hit] = messageMatches([{ id: "p", name: "Yoke" }], new Map([["p", events]]), "x.test agent");
+  expect(hit.text).toBe("Testing (ignore) A. The agent waits, see https://x.test/a");
+});

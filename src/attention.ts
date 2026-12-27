@@ -13,7 +13,7 @@ import type { Project } from "./logic";
 import { drawnPlaces } from "./thread";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
-import { authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { asksPerson, authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export interface Item {
   key: string;
@@ -39,7 +39,7 @@ export interface Banner {
 
 /** Whether an agent's message needs the person to see it: it asks them something, warns of
  *  something urgent, or holds two people's asks that need one reading. */
-const needsPerson = (text: string) => needsAnswer(text) || isUrgent(text) || readingMarker(text) !== undefined;
+export const needsPerson = (text: string) => needsAnswer(text) || isUrgent(text) || readingMarker(text) !== undefined;
 
 const NO_AGENTS: AgentNames = { leads: [], agents: [], viewer: [] };
 
@@ -88,7 +88,7 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
     .filter((t) => !isMine(t, viewer) && (!t.posted || (t.replies[0] && (readPart(t.replies[0], "forPerson", asks) || readPart(t.replies[0], names, namesMe)))))
     .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(!!t.replies[0] && readPart(t.replies[0], names, namesMe), spot(t.replies[0]?.key ?? "", `${t.id}#0`)), ...(t.replies[0] && !readPart(t.replies[0], names, namesMe) && readPart(t.replies[0], forAgent, asksAgent) ? { forAgent: true as const } : {}) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(readPart(t, names, namesMe), t.id) }));
   for (const e of events) {
-    if (e.type === "agent_chat" && (eventAsks(e, e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text, ...(eventAsks(e, e.text) ? { message: e.id } : {}) });
+    if (e.type === "agent_chat" && (asksPerson(e) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text, ...(asksPerson(e) ? { message: e.id } : {}) });
     const t = byId.get(e.id);
     if (!t || t.posted) continue;
     // An agent's answer counts when it answers the viewer, or when it @-mentions them whoever it
@@ -116,7 +116,7 @@ export function firstLine(text: string, max = 140): string {
     stripMarkers(text)
       .replace(REF_LINE, "")
       .split("\n")
-      .map((l) => l.replace(/^\s*(#+|[-*>]|\d+[.)])\s+/, "").replace(/[*_`]/g, "").trim())
+      .map((l) => l.replace(/^\s*(?:(?:#+|[-*>]|\d+[.)])\s+)+/, "").replace(/[*_`]/g, "").trim())
       .find((l) => l && !l.startsWith("<!--")) ?? "";
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
