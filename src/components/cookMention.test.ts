@@ -344,6 +344,19 @@ describe("@ a cook", () => {
     expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
   });
 
+  it("still says an agent interrupted while it was being asked again gives no answer", async () => {
+    const m = await load();
+    const sent = Date.now() - 60_000;
+    // The retry's line comes after the interrupt but holds when the retry began.
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: sent, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" },
+      { type: "interrupted", id: "i1", at: sent + 12_000, to: "p", label: "Builder", cook: "codex-1" },
+      { type: "asked_again", id: "m1", at: sent + 10_000, resent: false, ticket: "t2", retry: 1 },
+    ] as never);
+    m.chat.stillAsking.set("p", new Set());
+    expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
+  });
+
   it("names the prompt an agent is stopped at, though it still looks busy", async () => {
     const m = await load();
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);

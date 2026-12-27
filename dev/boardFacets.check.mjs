@@ -26,6 +26,8 @@ try {
     const c = getComputedStyle(el);
     return { text: el.textContent, border: c.borderTopColor, background: c.backgroundColor };
   }, sel)).jsonValue();
+  // The words come once the risk line is read, just after the tasks.
+  await page.locator('.card[data-bead="yoke-7k2.6"] .risk-pill', { hasText: '·' }).waitFor();
   const onCard = await look('.card[data-bead="yoke-7k2.6"] .risk-pill');
   console.log({ onCard });
   assert.equal(onCard.text, 'Medium · Asks first');
@@ -68,6 +70,10 @@ try {
   const meanings = async (p, asks, shot) => {
     const panel = p.locator('.drawer');
     const help = panel.getByRole('button', { name: 'What is a risk level?' });
+    // On the pill's own line, clear of it, however long the level's name.
+    const [pillBox, helpBox] = await Promise.all([panel.locator('.task-labels .risk-pill'), help].map((l) => l.boundingBox()));
+    assert(Math.abs(pillBox.y + pillBox.height / 2 - helpBox.y - helpBox.height / 2) < 3, 'the ? is on the risk\'s line');
+    assert(helpBox.x + helpBox.width <= pillBox.x || pillBox.x + pillBox.width <= helpBox.x, 'the ? is clear of the pill');
     await help.focus();
     await p.keyboard.press('Enter');
     const levels = panel.locator('.risk-levels');
