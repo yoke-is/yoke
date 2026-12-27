@@ -150,6 +150,31 @@ it("in a project on the server, asks its creator alone", async () => {
   expect(press("Let Wren Ito in").disabled).toBe(true);
 });
 
+it("keeps Not now, and an answer under way, while the web app has another project open", async () => {
+  const view = (room: string, people: object[]) => ({ room, member: "ana", admitted: true, access: "owner", server: { mine: true, people, requests: {} } });
+  const all = [{ ...ana, online: true }, { ...wren, online: true }, { ...bo, online: true }];
+  const show = (room: string, people: object[]) => { app.state.joined = [view(room, people)]; return rows(); };
+  app.state.role = "guest";
+  expect(show("h", all)).toHaveLength(2);
+  press("Not now: Wren Ito").click();
+  let fail!: (e: unknown) => void;
+  app.call.mockImplementationOnce(() => new Promise((_, j) => (fail = j)));
+  press("Let Bo in").click();
+  // The other project, then this one again before its people have been read.
+  expect(show("g", [ana])).toEqual([]);
+  expect(show("h", [])).toEqual([]);
+  expect(show("h", all)).toEqual(["Bo is waiting to join Harbor"]);
+  expect(press("Let Bo in").disabled).toBe(true);
+  show("g", [ana]);
+  fail({ message: "Can't reach Yoke's server." }); await settle();
+  expect(document.querySelector(".toast:last-of-type")!.textContent).toBe("Can't reach Yoke's server.");
+  show("h", all);
+  expect(press("Let Bo in").disabled).toBe(false);
+  // Really gone, then back: asked about again.
+  show("h", [ana]);
+  expect(show("h", all)).toHaveLength(2);
+});
+
 it("asks nothing of someone invited to a project on another person's Mac", () => {
   Object.assign(app.state, { projects: [harbor], role: "guest", joined: [{ room: "h", member: "ana", admitted: true, access: "owner" }] });
   expect(waitingBar()).toBeNull();

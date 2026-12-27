@@ -32,12 +32,18 @@ function waitersIn(p: Project): Waiter[] {
   }));
 }
 
+/** Whether it is known who is in `p`. The web app reads the people of the project it has open alone, and
+ *  once they are read its creator is always among them. */
+const peopleRead = (p: Project) => !isGuestIn(p.id) || !!joinedIn(p.id)?.server?.people.length;
+
 /** Everyone waiting, once those no longer waiting are forgotten: someone who comes back is asked about again. */
 function waiters(): Waiter[] {
   const all = state.projects.flatMap(waitersIn);
   const keys = new Set(all.map((w) => w.key));
-  for (const kept of [later, answering]) for (const k of kept) if (!keys.has(k)) kept.delete(k);
-  for (const k of problems.keys()) if (!keys.has(k)) problems.delete(k);
+  const read = new Set(state.projects.filter(peopleRead).map((p) => p.id));
+  const gone = (k: string) => !keys.has(k) && read.has((JSON.parse(k) as [string, string])[0]);
+  for (const kept of [later, answering]) for (const k of kept) if (gone(k)) kept.delete(k);
+  for (const k of problems.keys()) if (gone(k)) problems.delete(k);
   return all;
 }
 
@@ -55,9 +61,9 @@ async function answer(w: Waiter, act: "admit" | "remove"): Promise<void> {
     }
   } else problem = await (act === "admit" ? letIn : takeOut)(w.project, w.id);
   if (problem !== null) {
+    answering.delete(w.key);
     // Part of it may have gone through, or someone else answered: then there is no row to say it on.
     if (waiters().some((x) => x.key === w.key)) {
-      answering.delete(w.key);
       problems.set(w.key, problem);
     } else toast(problem, { plain: true });
   }
