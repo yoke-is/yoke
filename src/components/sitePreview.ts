@@ -24,7 +24,8 @@ type Busy = Action | null;
 const COMMAND: Record<Action, string> = { deploying: "site_deploy", taking_down: "site_take_down", rolling_back: "site_roll_back" };
 /** `skipped`: the files the latest deploy left out because they look private. `asking`: the person
  * chose Public and hasn't confirmed it. */
-export type Preview = { value?: SiteState; loading: boolean; request?: symbol; busy: Busy; accessBusy?: boolean; asking?: boolean; error?: string; skipped?: string[]; stale?: boolean };
+export type Preview = { value?: SiteState; loading: boolean; request?: symbol; busy: Busy; accessBusy?: boolean; asking?: boolean; error?: string; skipped?: string[]; stale?: boolean;
+  /** The last read of the site failed, whatever `error` says now: a deploy sets and clears that too. */ unread?: boolean };
 const previews = new Map<string, Preview>();
 // What was read while stopped says so, and the stop held back the relay's answers: each one is read
 // again the next time it is shown (Resume draws the window again). So is a picked folder's plan.
@@ -71,7 +72,7 @@ export async function readAccess<T>(project: string, ask: () => Promise<T>): Pro
 export const readSite = (id: string) => readAccess(projectOf(id), () => call<SiteState>("site_deploy_state", { id }));
 
 /** A read that failed can't vouch for what the relay said before it: that may have just changed. */
-const unread = (s: Preview) => { if (s.value) s.value = { ...s.value, access: null, pack: null }; };
+const unread = (s: Preview) => { s.unread = true; if (s.value) s.value = { ...s.value, access: null, pack: null }; };
 
 async function load(id: string, s: Preview) {
   const request = s.request = Symbol();
@@ -80,7 +81,7 @@ async function load(id: string, s: Preview) {
   render();
   try {
     const value = await readSite(id);
-    if (s.request === request) { s.value = value; s.skipped = value.skipped; s.error = undefined; }
+    if (s.request === request) { s.value = value; s.skipped = value.skipped; s.error = undefined; s.unread = false; }
   } catch {
     if (s.request === request) { s.error = "Couldn't read this project's site. Try again."; unread(s); }
   } finally {
@@ -94,6 +95,7 @@ async function load(id: string, s: Preview) {
 async function refreshHistory(id: string, s: Preview) {
   try {
     const { history, can_roll_back, access, pack, site, worker, without_worker, refused } = await readSite(id);
+    s.unread = false;
     if (s.value) s.value = { ...s.value, history, can_roll_back, access, pack, site, worker, without_worker, refused };
   } catch { unread(s); }
   render();
@@ -296,8 +298,8 @@ export function unlistedSection(projectId: string, preview: Unlisted, removal: R
 /** Where `p` stands on its first deploy from Yoke: null until that is read, or when the last read failed, "shipped" once there has been one,
  *  "ready" with something in its folder to deploy, "nothing" without, "elsewhere" when it isn't deployed from here. */
 export function firstDeploy(p: Project): "shipped" | "ready" | "nothing" | "elsewhere" | null {
-  const { value: v, error } = previewFor(p.id);
-  if (!v || error) return null;
+  const { value: v, unread } = previewFor(p.id);
+  if (!v || unread) return null;
   if (v.live || v.history?.length || v.products?.length || v.unlisted?.length || (v.pack && v.pack.state !== "none")) return "shipped";
   if (!v.local) return "elsewhere";
   return v.site !== null || v.worker || v.without_worker || v.refused ? "ready" : "nothing";

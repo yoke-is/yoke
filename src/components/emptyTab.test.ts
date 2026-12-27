@@ -132,3 +132,26 @@ it.each(["deploy_inspect", "site_deploy_state"])("takes back that nothing has sh
   await settle();
   expect(says()).toBe("Nothing shipped from Yoke yet");
 });
+
+it("goes by the last read of the site, not by how a deploy went", async () => {
+  let deploy: () => Promise<object> = async () => ({ ok: false, reason: "No credits left." });
+  let fails = false;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "site_deploy") return deploy();
+    if (cmd === "site_deploy_state" && fails) throw new Error("offline");
+    return cmd === "deploy_inspect" ? value : cmd === "site_deploy_state" ? { ...folder, site: "dist" } : null;
+  });
+  const settle = () => new Promise((done) => setTimeout(done));
+  const press = async (what: string) => { deployView(project).querySelector<HTMLButtonElement>(what)!.click(); await settle(); };
+  const says = () => deployView(project).querySelector("h2")!.textContent;
+  deployView(project);
+  await settle();
+  await press(".deploy-site");
+  expect(deployView(project).textContent).toContain("No credits left.");
+  expect(says()).toBe("Nothing shipped from Yoke yet");
+  fails = true;
+  await press(".deploy-refresh");
+  deploy = () => new Promise(() => {});
+  await press(".deploy-site");
+  expect(says()).toBe("Document how the Garden project ships");
+});
