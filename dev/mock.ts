@@ -311,7 +311,7 @@ const rooms = new Map<string, unknown>();
 const workerKeyNames = new Map<string, Set<string>>();
 function workerKeysOf(id: string): Set<string> {
   let names = workerKeyNames.get(id);
-  if (!names) workerKeyNames.set(id, names = new Set(["WEATHER_API_KEY"]));
+  if (!names) workerKeyNames.set(id, names = new Set(id.includes(".") ? [] : ["WEATHER_API_KEY"]));
   return names;
 }
 const previewAccess = new Map<string, string>();
@@ -4076,6 +4076,8 @@ mockIPC(async (cmd, args) => {
         const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${id}\n${normalized(name)}`));
         const key = [...new Uint8Array(hash, 0, 8)].map(n => n.toString(16).padStart(2, "0")).join("");
         id = `${id}.${key}`;
+        // A picked folder named for an API needs a key: its first deploy is refused until it has one.
+        if (/api/i.test(folder) && !workerKeysOf(id).has("API_KEY")) return { at: Date.now() / 1000, project: id, action: "deploy", ok: false, reason: "This Worker needs a key named API_KEY. Add it under Keys, then deploy." };
         namedPreviews.set(id, { id, name, folder: folder.slice(prefix.length) });
       }
       previewOnline.set(id, true);

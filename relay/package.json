@@ -5,7 +5,7 @@
   "scripts": {
     "build:redact": "../scripts/cargo-slot.sh build --release --locked --target wasm32-unknown-unknown --manifest-path redact-wasm/Cargo.toml --target-dir redact-wasm/target && cp redact-wasm/target/wasm32-unknown-unknown/release/yoke_redact_wasm.wasm src/redact.wasm",
     "pretest": "npm run build:redact",
-    "test": "node --test scripts/vitest-cache.node-test.mjs scripts/worker-keys.node-test.mjs && vitest run",
+    "test": "node --test scripts/vitest-cache.node-test.mjs && vitest run",
     "pretest:workerd": "npm run build:redact",
     "test:workerd": "node scripts/workerd-local.mjs",
     "pretest:calls": "npm run build:redact",
@@ -19,6 +19,7 @@
     "test:preview-access": "node scripts/preview-access-local.mjs",
     "test:shared-item": "../scripts/slot.sh -- node scripts/shared-item-local.mjs",
     "test:hosting": "node scripts/hosting-local.mjs",
+    "posttest": "node --test scripts/worker-keys.node-test.mjs",
     "test:hosting-setup": "node --test ../hosting/scripts/namespace.node-test.mjs",
     "check:hosting": "tsc --project tsconfig.hosting.json && wrangler deploy --dry-run --env=\"\" --config ../hosting/wrangler.toml --outdir ../hosting/dist && wrangler deploy --dry-run --env=\"\" --config ../hosting/outbound.toml --outdir ../hosting/dist-outbound && wrangler deploy --dry-run --env production --config ../hosting/wrangler.toml --outdir ../hosting/dist/production && wrangler deploy --dry-run --env production --config ../hosting/outbound.toml --outdir ../hosting/dist-outbound/production",
     "typecheck": "tsc --noEmit",

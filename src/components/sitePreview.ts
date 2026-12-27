@@ -7,7 +7,7 @@ import { packLine, type Pack } from "./deployPackLogic";
 import { onResume } from "../stopSignal";
 import { historyLines, undoesRollBack, type DeployEntry } from "./deployHistoryLogic";
 import { sendsLine, type Sends } from "./deployPlanLogic";
-import { keysDeployed, workerKeys } from "./workerKeys";
+import { deployWithKeys, workerKeys } from "./workerKeys";
 
 /** GitHub check runs on the commit the project folder has checked out. */
 export interface HeadChecks { sha: string; state: "passing" | "failing" | "pending" | "none" | "unknown"; failing: string[]; pending: string[] }
@@ -106,13 +106,12 @@ async function act(id: string, s: Preview, busy: Action) {
   s.error = undefined;
   render();
   try {
-    const entry = await call<DeployEntry>(COMMAND[busy], { id }).finally(() => noteChanged(id));
+    const entry = await (busy === "deploying" ? deployWithKeys(id) : call<DeployEntry>(COMMAND[busy], { id })).finally(() => noteChanged(id));
     if (!entry.ok) s.error = entry.reason ?? "That didn't go through. Try again.";
     else {
       if (s.value) s.value = { ...s.value, live: entry.action === "take_down" ? null : entry.url ?? null };
       // A rollback's files are an earlier upload's, whose skipped list the log doesn't repeat.
       s.skipped = entry.action === "deploy" ? entry.skipped ?? [] : undefined;
-      if (entry.action === "deploy") keysDeployed(id);
       const project = projectOf(id);
       if (project !== id && entry.action === "take_down") {
         const main = previews.get(project);
@@ -169,8 +168,9 @@ function productSection(id: string, state: Preview, title: string, checks?: Head
   }, () => { void call("site_preview_open", { id }).catch(() => { state.error = "Couldn't open the preview. Log in and try again."; render(); }); }, title, id);
 }
 
-/** `sends`: what the picked folder's deploy sends, once read; `asked`: how many reads were asked. */
-type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string; sends?: string; asked?: number; stale?: boolean };
+/** `worker`: the picked folder deploys as a Worker; `keys`: the preview id its refused deploy had, whose
+ * keys can then be saved before it is ever up. `sends`: what the picked folder's deploy sends, once read; `asked`: how many reads were asked. */
+type Draft = { name: string; folder: string; busy?: boolean; choosing?: boolean; error?: string; sends?: string; asked?: number; stale?: boolean; worker?: boolean; keys?: string };
 const drafts = new Map<string, Draft>();
 
 /** Read what `folder` would deploy as a product of `p`, for the form to say before a name is given.
@@ -181,14 +181,19 @@ async function readSends(p: Project, draft: Draft, folder: string, keep = false)
   draft.asked = asked;
   draft.stale = false;
   if (!keep) draft.sends = undefined;
-  let line: string;
-  try { line = sendsLine(await call<Sends>("site_product_plan", { id: p.id, folder })); }
+  let line: string, worker = false;
+  try {
+    const plan = await call<Sends>("site_product_plan", { id: p.id, folder });
+    line = sendsLine(plan);
+    worker = !!plan.worker;
+  }
   catch (e) {
     const err = e as { kind?: string; message?: string } | null;
     line = (err?.kind === "invalid" || err?.kind === "stopped") && err.message ? err.message : "Couldn't read what this folder deploys. Choose it again.";
   }
   if (drafts.get(p.id) !== draft || draft.asked !== asked) return;
   draft.sends = line;
+  draft.worker = worker;
   render();
 }
 
@@ -199,8 +204,10 @@ async function deployProduct(p: Project, state: Preview, draft: Draft) {
   render();
   try {
     const entry = await call<DeployEntry>("site_deploy", { id: p.id, product: { name: draft.name, folder: draft.folder } }).finally(() => noteChanged(p.id));
-    if (!entry.ok) draft.error = entry.reason ?? "That didn't go through. Try again.";
-    else {
+    if (!entry.ok) {
+      draft.error = entry.reason ?? "That didn't go through. Try again.";
+      if (draft.worker) draft.keys = entry.project;
+    } else {
       drafts.delete(p.id);
       previews.delete(entry.project);
       await load(p.id, state);
@@ -239,7 +246,12 @@ function addProduct(p: Project, state: Preview): HTMLElement {
   const submit = focusKeyed(h("button", { class: "deploy-site", type: "submit" }, draft.busy ? "Deploying…" : "Deploy preview"), "deploy-product-submit", "deploy-product-name");
   const allowSubmit = () => { submit.disabled = !!draft.busy || !!draft.choosing || !draft.name.trim() || !draft.folder; };
   allowSubmit();
-  name.addEventListener("input", () => { draft.name = name.value; allowSubmit(); });
+  name.addEventListener("input", () => {
+    draft.name = name.value;
+    allowSubmit();
+    // Another name is another preview, with keys of its own.
+    if (draft.keys) { draft.keys = undefined; render(); }
+  });
   const cancel = focusKeyed(button("Cancel", () => { drafts.delete(p.id); render(); }, "btn"), "deploy-product-cancel", "deploy-add-product");
   cancel.disabled = !!draft.busy;
   const price = state.value?.pack;
@@ -251,7 +263,8 @@ function addProduct(p: Project, state: Preview): HTMLElement {
     h("div", { class: "deploy-actions" }, submit, cancel),
     draft.error ? h("p", { role: "alert" }, draft.error) : null);
   form.addEventListener("submit", e => { e.preventDefault(); void deployProduct(p, state, draft); });
-  return form;
+  // Beside the form, not in it: Keys has a form of its own.
+  return draft.keys ? h("div", {}, form, h("section", { class: "deploy-note deploy-preview", "aria-label": `Keys for ${draft.name.trim()}` }, workerKeys(draft.keys, false))) : form;
 }
 
 type Removal = { busy: boolean; error?: string };
@@ -348,7 +361,6 @@ export function siteLine(v: SiteState, readAgain = "Refresh to check it."): stri
  *  its way may have started before the deploy; `load` supersedes it. */
 export function noteDeployed(id: string) {
   noteChanged(id);
-  keysDeployed(id);
   const state = previews.get(id);
   if (state && !state.busy && !state.accessBusy) void load(id, state);
 }
@@ -409,7 +421,7 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
     notice ? h("p", { class: `deploy-checks ${checks!.state}`, role: "status" }, notice) : null,
     h("div", { class: "deploy-actions" }, deployBtn, backBtn, downBtn),
     s.error ? h("p", { role: "alert" }, s.error) : null,
-    id && v.worker ? workerKeys(id, !!live) : null,
+    id && (v.worker || v.refused || v.without_worker) ? workerKeys(id, !!live, !!v.worker) : null,
     history ? h("h4", {}, "History") : null,
     history,
   );

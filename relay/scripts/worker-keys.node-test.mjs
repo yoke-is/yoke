@@ -2,9 +2,13 @@
 // the upload, and Miniflare (the runtime Cloudflare runs) runs exactly what that upload holds. Nothing leaves this machine.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { build } from "esbuild";
-import { Miniflare, Response as Answer } from "miniflare";
+
+// The Miniflare that the relay's own wrangler runs on.
+const wrangler = createRequire(createRequire(import.meta.url).resolve("wrangler/package.json"));
+const { Miniflare, Response: Answer } = wrangler("miniflare");
 
 const KEY = "sk_test_only-the-worker-reads-this";
 const b64 = (s) => Buffer.from(s).toString("base64");

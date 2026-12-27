@@ -2480,7 +2480,7 @@ fn deploy_preview(
     let p = b.store().get_project(&p.id).map_err(removed)?;
     let undone = site_deploy::undone_since(b.store(), pressed, &id).map_err(unread)?;
     // Read only now, so a key removed or replaced during the build isn't sent as it was.
-    let ready = ready.and_then(|ready| ready.with_keys(worker_keys::read(&id)?));
+    let ready = ready.and_then(|ready| ready.with_keys(|| worker_keys::read(&id)));
     let outcome = match (ready, undone.as_deref()) {
         (Err(reason), _) => site_deploy::Outcome::Refused { reason },
         (Ok(_), Some("take_down")) => site_deploy::Outcome::Refused {

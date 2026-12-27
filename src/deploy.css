@@ -58,6 +58,7 @@
 .deploy-product-form label { display: grid; gap: 5px; max-width: 320px; }
 .deploy-product-form input, .epic-deploy-target { min-width: 0; border: 1px solid var(--rule); border-radius: 6px; padding: 7px 9px; }
 .deploy-product-folder { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; overflow-wrap: anywhere; }
+.deploy-preview > .worker-keys:first-child h4 { margin-top: 0; }
 .worker-keys ul { list-style: none; padding: 0; margin: 0 0 10px; }
 .worker-keys li { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--rule); padding: 6px 0; }
 .worker-keys code { flex: 1; min-width: 0; overflow-wrap: anywhere; font: 12px var(--mono, ui-monospace, monospace); }

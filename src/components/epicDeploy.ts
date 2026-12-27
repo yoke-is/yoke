@@ -5,7 +5,8 @@ import type { Project } from "../logic";
 import { roleIn } from "../role";
 import { connectionPauseReason, connectionsRunning } from "../stopSignal";
 import { packLine } from "./deployPackLogic";
-import { noteDeployed, onPreviewChange, readSite, siteLine, type DeployEntry, type SiteState } from "./sitePreview";
+import { deployWithKeys } from "./workerKeys";
+import { noteDeployed, onPreviewChange, readSite, siteLine, type SiteState } from "./sitePreview";
 
 /** A preview an epic can deploy to: the project's own, or one of its named products. */
 export interface Target { preview: string; name: string }
@@ -139,7 +140,7 @@ async function deploy(project: string, epic: string, target: Target) {
   redrawEpic(project, epic);
   let status = `${target.name} wasn't deployed. Try again.`;
   try {
-    const entry = await call<DeployEntry>("site_deploy", { id: target.preview });
+    const entry = await deployWithKeys(target.preview);
     const skipped = entry.ok ? entry.skipped ?? [] : [];
     status = entry.ok && entry.url ? `Deployed to ${target.name}: ${entry.url}` : entry.reason ?? status;
     if (skipped.length) status += `\n${skipped.length} ${skipped.length === 1 ? "file" : "files"} skipped because ${skipped.length === 1 ? "it looks" : "they look"} private: ${skipped.join(", ")}`;

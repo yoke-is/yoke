@@ -38,6 +38,24 @@ try {
     await shot("saved");
     await keys.getByRole("button", { name: "Remove WEATHER_API_KEY" }).click();
     await keys.getByText("WEATHER_API_KEY", { exact: true }).waitFor({ state: "detached" });
+    // A new product that needs a key gets it before it is ever up.
+    await page.getByRole("button", { name: "Add a product" }).click();
+    await page.keyboard.type("Sales");
+    await page.getByRole("button", { name: "Choose folder" }).click();
+    const form = page.getByRole("form", { name: "Add a product" });
+    await form.getByText("Builds the Worker in wrangler.toml").waitFor();
+    await form.getByRole("button", { name: "Deploy preview" }).click();
+    const own = page.getByRole("region", { name: "Keys for Sales" });
+    await own.getByRole("button", { name: "Add a key" }).click();
+    await page.keyboard.type("API_KEY");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type(KEY);
+    await page.keyboard.press("Enter");
+    await own.getByText("API_KEY", { exact: true }).waitFor();
+    await page.screenshot({ path: `${out}/product-${width}.png`, fullPage: true });
+    await form.getByRole("button", { name: "Deploy preview" }).click();
+    await form.waitFor({ state: "detached" });
+    await page.getByRole("region", { name: "Sales", exact: true }).waitFor();
     await page.close();
   }
   console.log("worker keys check passed:", out);

@@ -3,12 +3,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn() }));
 vi.mock("../app", () => app);
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
-import { keysDeployed, workerKeys } from "./workerKeys";
+import { deployWithKeys, workerKeys } from "./workerKeys";
 import { previewSection, type SiteState } from "./sitePreview";
 
 const KEY = "sk_test_only-the-worker-reads-this";
 let id = "", n = 0;
-const draw = () => document.body.replaceChildren(workerKeys(id, true));
+const draw = () => document.body.replaceChildren(workerKeys(id, true)!);
 const settle = () => vi.waitFor(() => expect(button("Add a key")?.disabled ?? false).toBe(false));
 const button = (name: string) => [...document.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") ?? b.textContent) === name);
 const field = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
@@ -44,8 +44,44 @@ it("saves a pasted key once, empties the field and shows its name alone", async 
   expect(rows()).toEqual(["API_KEY", "OLD_KEY"]);
   expect(document.body.innerHTML).not.toContain(KEY);
   expect(document.querySelector('[role="status"]')!.textContent).toContain("Deploy again to update the live Worker.");
-  keysDeployed(id); draw();
-  expect(document.querySelector('[role="status"]')).toBeNull();
+});
+
+it("says to deploy again until a deploy that had the change goes through", async () => {
+  draw(); await settle();
+  const waiting = () => document.querySelector('[role="status"]') !== null;
+  const remove = async () => { app.call.mockResolvedValue(["OLD_KEY"]); button("Remove OLD_KEY")!.click(); await settle(); };
+  const deploy = (answer: unknown) => { app.call.mockImplementation(async () => answer); return deployWithKeys(id).then(draw); };
+  await remove();
+  expect(waiting()).toBe(true);
+  await deploy({ ok: false });
+  expect(waiting()).toBe(true);
+  // One made while a deploy is on its way may have missed it.
+  const deploying = deferred<unknown>();
+  app.call.mockImplementation(() => deploying.promise);
+  const done = deployWithKeys(id);
+  await remove();
+  deploying.resolve({ ok: true });
+  await done; draw();
+  expect(waiting()).toBe(true);
+  await deploy({ ok: true });
+  expect(waiting()).toBe(false);
+});
+
+it("saves a pasted key of several lines as it is, until something else is typed over it", async () => {
+  draw(); await settle();
+  const saved = () => app.call.mock.calls.filter(([c]) => c === "worker_key_set").map(([, a]) => a.value);
+  for (const retype of [false, true]) {
+    button("Add a key")!.click();
+    type("Key name", "PEM");
+    const paste = Object.assign(new Event("paste", { cancelable: true }), { clipboardData: { getData: () => "-----BEGIN-----\nabc\n-----END-----\n" } });
+    field("Key value")!.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    draw();
+    if (retype) type("Key value", "plain");
+    submit();
+    await vi.waitFor(() => expect(field("Key value")).toBeNull());
+  }
+  expect(saved()).toEqual(["-----BEGIN-----\nabc\n-----END-----", "plain"]);
 });
 
 it("keeps what was typed when a save is refused, and drops it on Cancel", async () => {
@@ -97,6 +133,20 @@ it("says when the keys can't be read, and reads them again", async () => {
   button("Try again")!.click();
   await vi.waitFor(() => expect(rows()).toEqual(["OLD_KEY"]));
   expect(document.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("still lists saved keys where no Worker deploys now, so they can be removed", async () => {
+  const show = (names: string[]) => {
+    id = `q${n++}`;
+    app.call.mockResolvedValue(names);
+    app.render.mockImplementation(() => document.body.replaceChildren(...[workerKeys(id, false, false)].filter(k => k !== null)));
+    app.render();
+    return vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("worker_keys", { id })).then(() => new Promise(r => setTimeout(r)));
+  };
+  await show([]);
+  expect(document.querySelector(".worker-keys")).toBeNull();
+  await show(["OLD_KEY"]);
+  expect(button("Remove OLD_KEY")).toBeDefined();
 });
 
 it("shows Keys only for a preview that deploys as a Worker", () => {

@@ -782,10 +782,14 @@ impl Ready {
     /// Give the Worker the keys saved for its preview, as they are now: one changed or removed
     /// while the Worker was built counts. A static site gets none. Refused when a key is written
     /// in the Worker's code, its vars or its files, where it wouldn't stay secret.
-    pub fn with_keys(mut self, keys: crate::worker_keys::Keys) -> Result<Ready, String> {
+    pub fn with_keys(
+        mut self,
+        read: impl FnOnce() -> Result<crate::worker_keys::Keys, String>,
+    ) -> Result<Ready, String> {
         let (Some(worker), Some((settings, takes_keys))) = (&mut self.worker, &self.keyed) else {
             return Ok(self);
         };
+        let keys = read()?;
         crate::worker_deploy::check_keys(settings, &keys.names(), *takes_keys)?;
         let b64 = base64::engine::general_purpose::STANDARD;
         let modules: Vec<(String, Vec<u8>)> = worker["modules"]
@@ -938,7 +942,7 @@ pub fn deploy_at(
     stopped: &dyn Fn() -> bool,
 ) -> Outcome {
     let ready = prepare(base, token, id, folder, stopped)
-        .and_then(|ready| ready.with_keys(crate::worker_keys::read(id)?));
+        .and_then(|ready| ready.with_keys(|| crate::worker_keys::read(id)));
     match ready {
         Ok(ready) => send(base, token, id, ready, stopped, None),
         Err(reason) => refused(reason),
@@ -2737,6 +2741,16 @@ pub(crate) mod tests {
         let out = deploy_at(&base, &token(), "01STATICKEY", d.path(), &|| false);
         assert!(matches!(out, Outcome::Deployed { .. }), "{out:?}");
         assert!(!seen.lock().unwrap()[0].1.contains("sk_test_"));
+        // Nor is it held up by keys that can't be read, as a Worker's deploy is.
+        crate::worker_keys::vault::set("01STATICKEY", b"torn").unwrap();
+        let (base, _) = relay(vec![("200 OK", r#"{"url":"https://a.example"}"#)]);
+        let out = deploy_at(&base, &token(), "01STATICKEY", d.path(), &|| false);
+        assert!(matches!(out, Outcome::Deployed { .. }), "{out:?}");
+        let d = worker_project(WORKER_CONFIG, BUILDS);
+        let (base, seen) = relay(vec![TAKES_KEYS]);
+        let out = deploy_at(&base, &token(), "01STATICKEY", d.path(), &|| false);
+        assert!(matches!(out, Outcome::Refused { .. }), "{out:?}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]

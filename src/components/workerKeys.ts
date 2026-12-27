@@ -1,11 +1,15 @@
 import { call, render } from "../app";
 import { button, focusKeyed, h } from "../dom";
+import type { DeployEntry } from "./deployHistoryLogic";
 
 /** A preview's keys as the Ship tab shows them: names only, since no command answers with a value.
  * `name` and `value` are the form's own fields, kept across redraws so half-typed words and the
- * caret stay; `value` is emptied as soon as a key is saved or the form closes. */
-interface State { names?: string[]; loading?: boolean; busy?: string; error?: string; changed?: boolean; form?: { name: HTMLInputElement; value: HTMLInputElement } }
+ * caret stay; `value` is emptied as soon as a key is saved or the form closes. `lines` is a pasted
+ * key of several lines (a PEM file), which a password field can't hold as it is. `changed` numbers the
+ * last change a live Worker doesn't have yet. */
+interface State { names?: string[]; loading?: boolean; busy?: string; error?: string; changed?: number; form?: { name: HTMLInputElement; value: HTMLInputElement; lines?: string } }
 const states = new Map<string, State>();
+let edits = 0;
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
 const said = (e: unknown, otherwise: string) => (e as { message?: string } | null)?.message || otherwise;
@@ -18,7 +22,7 @@ async function load(id: string, s: State) {
 }
 
 function close(s: State) {
-  if (s.form) s.form.value.value = "";
+  if (s.form) { s.form.value.value = ""; s.form.lines = undefined; }
   s.form = undefined;
 }
 
@@ -27,20 +31,25 @@ async function change(s: State, busy: string, ask: () => Promise<string[]>) {
   s.busy = busy;
   s.error = undefined;
   render();
-  try { s.names = await ask(); s.changed = true; return true; }
+  try { s.names = await ask(); s.changed = ++edits; return true; }
   catch (e) { s.error = said(e, "That didn't go through. Try again."); return false; }
   finally { s.busy = undefined; render(); }
 }
 
-/** A preview was deployed: its Worker has the keys as they were then. */
-export function keysDeployed(id: string) {
+/** Deploy preview `id` again. Once that goes through, its Worker has every key change made before
+ *  Deploy was pressed; one made since may have missed it, so its line stays. */
+export async function deployWithKeys(id: string): Promise<DeployEntry> {
+  const before = edits;
+  const entry = await call<DeployEntry>("site_deploy", { id });
   const s = states.get(id);
-  if (s) s.changed = false;
+  if (entry.ok && s?.changed && s.changed <= before) s.changed = undefined;
+  return entry;
 }
 
 /** The Keys part of a Worker preview's section: each saved key's name, with Replace and Remove, and
- *  a form to add one. */
-export function workerKeys(id: string, live: boolean): HTMLElement {
+ *  a form to add one. A preview that deploys no Worker now (`deploys` false: signed out, stopped, or a
+ *  config that can't be read) shows it only when it has keys, so they can still be removed. */
+export function workerKeys(id: string, live: boolean, deploys = true): HTMLElement | null {
   let s = states.get(id);
   if (!s) {
     const fresh: State = s = { loading: true };
@@ -48,6 +57,7 @@ export function workerKeys(id: string, live: boolean): HTMLElement {
     queueMicrotask(() => void load(id, fresh));
   }
   const state = s;
+  if (!deploys && !state.names?.length && !state.form && !state.changed) return null;
   const open = (name = "") => {
     close(state);
     const field = (type: string, label: string, placeholder: string) => h("input", { type, "aria-label": label, placeholder, autocomplete: "off", spellcheck: "false", autocapitalize: "off", required: "" });
@@ -82,7 +92,16 @@ function form(id: string, s: State, fields: NonNullable<State["form"]>, addKey: 
   const save = focusKeyed(h("button", { type: "submit", class: "btn" }, s.busy === "save" ? "Saving…" : "Save key"), `worker-key-save:${id}`, addKey);
   const allow = () => { save.disabled = !!s.busy || !NAME.test(name.value.trim()) || !value.value.trim(); };
   allow();
-  name.oninput = value.oninput = allow;
+  name.oninput = allow;
+  value.oninput = () => { fields.lines = undefined; allow(); };
+  value.onpaste = e => {
+    const text = e.clipboardData?.getData("text/plain").trim() ?? "";
+    if (!/[\r\n]/.test(text)) return;
+    e.preventDefault();
+    value.value = text.replace(/\s+/g, " ");
+    fields.lines = text;
+    allow();
+  };
   name.readOnly = value.readOnly = !!s.busy;
   focusKeyed(name, `worker-key-name:${id}`, addKey);
   focusKeyed(value, `worker-key-value:${id}`, addKey);
@@ -92,7 +111,7 @@ function form(id: string, s: State, fields: NonNullable<State["form"]>, addKey: 
   el.addEventListener("submit", e => {
     e.preventDefault();
     if (save.disabled) return;
-    void change(s, "save", () => call<string[]>("worker_key_set", { id, name: name.value.trim(), value: value.value }))
+    void change(s, "save", () => call<string[]>("worker_key_set", { id, name: name.value.trim(), value: fields.lines ?? value.value }))
       .then(ok => { if (ok) { close(s); render(); } });
   });
   return el;
