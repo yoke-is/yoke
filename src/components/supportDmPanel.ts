@@ -1,18 +1,21 @@
 // A conversation with Yoke's customer success group, beside any project: who the other person is,
-// the messages, and a box to write the next. yoke.is keeps it and can read it, which the panel says.
+// the messages, and a box to write the next. yoke.is keeps it and can read it, which the privacy page
+// (yoke.is/docs/privacy) says, not the panel.
 import { MessageCircle } from "lucide";
 import { render, state } from "../app";
 import { button, h } from "../dom";
-import { blockSupport, closeSupport, markSupportRead, openConversation, sendSupport, supportAccount, supportOpen, supportReadError } from "../supportDm";
+import { blockSupport, closeSupport, isFounder, markSupportRead, openConversation, sendSupport, supportAccount, supportOpen, supportReadError, whenKnown } from "../supportDm";
 import { closeDm } from "../dm";
 import { putSettingsBehind, settingsInFront } from "../settingsFront";
 import { hideAgentChatLog } from "./agentChatLogPanel";
 import { closeAgentPanel } from "./agentPanel";
 import { closePersonPanel } from "./personPanel";
-import type { SupportConversation, SupportMessage } from "../supportDmLogic";
+import { founderOf, type SupportConversation, type SupportMessage } from "../supportDmLogic";
+import { FINDING, toTeam } from "../sendDm";
+import { selfOpen } from "../selfDm";
+import { selfDmPanel } from "./selfDmPanel";
 import { sidePanel } from "./sidePanel";
-
-export const SITE_READS = "yoke.is keeps this conversation and can read it: unlike messages in a shared project, it isn't sealed. No agent sees it, and a message you send can't be recalled.";
+import { syncTo } from "./toRow";
 
 interface Drawn {
   key: string;
@@ -45,11 +48,29 @@ function keepWords(d: Drawn, error: string | null = null) {
   unsent.set(d.draft, { words: had ? `${d.box.value}\n\n${had.words}` : d.box.value, error: error ?? had?.error ?? null });
 }
 
+/** The words kept as `draft`, which are then in a box and no longer kept. */
+function takeWords(draft: string) {
+  const kept = unsent.get(draft);
+  unsent.delete(draft);
+  return kept;
+}
+
+const NOBODY = "null:";
+whenKnown((account) => {
+  const own = (k: string) => (k.startsWith(NOBODY) ? `${account}:${k.slice(NOBODY.length)}` : k);
+  if (drawn) [drawn.key, drawn.draft] = [own(drawn.key), own(drawn.draft)];
+  for (const [k, kept] of [...unsent]) {
+    if (!k.startsWith(NOBODY)) continue;
+    unsent.delete(k);
+    const had = unsent.get(own(k));
+    unsent.set(own(k), had ? { words: `${had.words}\n\n${kept.words}`, error: had.error ?? kept.error } : kept);
+  }
+});
+
 /** Put kept words back in `d`'s box, before any typed there since. Returns why their send failed. */
 function restoreWords(d: Drawn): string | null {
-  const kept = unsent.get(d.draft);
+  const kept = takeWords(d.draft);
   if (!kept) return null;
-  unsent.delete(d.draft);
   const since = d.box.value === d.start ? "" : d.box.value;
   d.box.value = since.trim() ? `${kept.words}\n\n${since}` : kept.words;
   return kept.error;
@@ -109,8 +130,7 @@ function make(key: string, prefill: string): Drawn {
       go();
     }
   });
-  const notice = h("p", { class: "note dm-notice support-dm-notice" }, SITE_READS);
-  const form = h("div", { class: "dm-compose support-dm-compose" }, notice, box, h("div", { class: "dm-actions" }, error, d.send));
+  const form = h("div", { class: "dm-compose support-dm-compose" }, box, h("div", { class: "dm-actions" }, error, d.send));
   d.panel = sidePanel({ name: "support-dm", label: "Message to the Yoke team", kicker: "Yoke team", icon: MessageCircle, title: "", onClose: () => { closeSupport(); render(); } }, d.card, d.list, form);
   d.panel.classList.add("dm-panel", "support-dm-panel");
   return d;
@@ -126,25 +146,29 @@ export function clearForSupport(): void {
   closeAgentPanel();
 }
 
-/** The open conversation with the Yoke team, beside whichever project is on screen. Under a channel's
- *  settings it isn't drawn: drawing it marks it read. */
+/** The open conversation with the Yoke team, or the person's notes to themselves, beside whichever
+ *  project is on screen. Under a channel's settings it isn't drawn: drawing it marks it read. */
 export function supportDmPanel(): HTMLElement | null {
   if (state.selected && settingsInFront(state.selected)) return null;
   const o = supportOpen();
   if (!o) {
     if (drawn) keepWords(drawn);
     drawn = null;
-    return null;
+    const me = supportAccount();
+    // The founder has no founder to write to: what they typed while the team was looked up is a note.
+    const early = me && selfOpen() === me && isFounder() ? takeWords(`${me}:founder`) : null;
+    return selfDmPanel(me, early?.words);
   }
   const c = openConversation();
   // Tied to the account, so one person's unsent words never show for the next.
   const key = `${supportAccount()}:${c ? `c${c.id}` : o.to ? `to${o.to.handle}` : "finding"}`;
-  // The same panel, with what is typed in it, only while it is the same conversation: found once the
-  // team list came, or made by the site on the first send to that member.
+  // What is typed while the team is looked up is for the founder, whom Help's words name.
+  const with_ = c?.as === "user" ? c.with : c ? null : o.to;
+  const founder = !!with_?.handle && founderOf([{ handle: with_.handle, name: with_.name }]) !== null;
+  // The same panel, with what is typed in it, only while it is the same conversation: the founder's
+  // once the team list came, or made by the site on the first send to that member.
   const mine = (k: string) => `${supportAccount()}:${k}`;
-  // One drawn before anyone was known is the signed-in person's own once they are.
-  if (drawn?.key.startsWith("null:") && supportAccount()) drawn.key = mine(drawn.key.slice("null:".length));
-  const same = drawn && (drawn.key === key || drawn.key === mine("finding") && o.to !== null
+  const same = drawn && (drawn.key === key || drawn.key === mine("finding") && founder
     || (drawn.key === mine(`to${o.to?.handle}`) && c?.as === "user" && c.with.handle === o.to?.handle));
   if (!same) {
     if (drawn) keepWords(drawn);
@@ -153,7 +177,7 @@ export function supportDmPanel(): HTMLElement | null {
   const d = drawn!;
   d.key = key;
   const to = c?.as === "user" ? c.with.handle : o.to?.handle;
-  d.draft = mine(to ? `to${to}` : c ? `c${c.id}` : `finding${o.conversation ?? ""}`);
+  d.draft = mine(founder ? "founder" : to ? `to${to}` : c ? `c${c.id}` : o.conversation === null ? "founder" : `finding${o.conversation}`);
   // Not while a send from this box is out: once it goes, only its own words may leave the box.
   if (!d.sending) {
     const why = restoreWords(d);
@@ -182,15 +206,25 @@ export function supportDmPanel(): HTMLElement | null {
   d.lines = lines;
   for (const li of [...d.list.children]) if (![...lines.values()].includes(li as HTMLElement)) li.remove();
   [...lines.values()].forEach((li, at) => { if (d.list.children[at] !== li) d.list.insertBefore(li, d.list.children[at] ?? null); });
+  syncTo(d.panel, to ? toTeam(to) : name ? "" : FINDING);
   const error = o.error ?? supportReadError();
   d.error.textContent = error ?? "";
   d.error.hidden = !error;
   // Nobody to write to yet, or a send on its way.
   d.send.disabled = !name || o.sending;
+  if (o.toBox) {
+    o.toBox = false;
+    queueMicrotask(() => {
+      if (!d.box.isConnected) return;
+      d.box.focus();
+      d.box.selectionStart = d.box.selectionEnd = d.box.value.length;
+    });
+  }
   // On screen and in front is read; a window in the background leaves it unread.
   const visible = typeof document === "undefined" || (document.visibilityState === "visible" && document.hasFocus());
   if (c && visible) markSupportRead(c.id);
-  if (messages.length !== d.count) {
+  // As in dmPanel.ts: a new message scrolls to the newest, and so does coming back to the page.
+  if (messages.length !== d.count || !d.panel.isConnected) {
     d.count = messages.length;
     queueMicrotask(() => {
       const body = d.list.parentElement;

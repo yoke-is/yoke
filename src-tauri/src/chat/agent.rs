@@ -29,28 +29,44 @@ struct Request {
     /// The chat channel it is posted in, for people to read, rather than sent to an agent.
     #[serde(default)]
     channel: Option<String>,
+    /// The message (msg-ID) whose thread it is posted in, for people to read likewise.
+    #[serde(default)]
+    answers: Option<String>,
 }
 
-/// An agent-chat request that names a channel, as the plain post it is, and the agent it is from
-/// (None for the project's lead). None for any other request, and for one `agent_outbox` refuses
-/// with the reason.
+/// An agent-chat request that names a channel or the message it answers: where it goes, the text as
+/// a post, and the agent it is from (None for the project's lead). None for any other request, and
+/// for one `agent_outbox` refuses with the reason.
 pub(super) fn channel_post(
     bridge: &KitchenBridge,
     source: &Project,
     text: &str,
-) -> Option<(String, Option<String>)> {
+) -> Option<(channel_post::Goes, String, Option<String>)> {
     let request = serde_json::from_str::<Request>(text.strip_prefix(MARKER)?.trim()).ok()?;
-    let channel = request.channel.as_deref()?;
-    if request.thread || channel.trim().is_empty() || request.text.trim().is_empty() {
+    let (channel, answers) = (request.channel.as_deref(), request.answers.as_deref());
+    let blank = |name: &str| name.trim().is_empty();
+    if channel.or(answers).is_none()
+        || request.thread
+        || channel.is_some_and(blank)
+        || answers.is_some_and(blank)
+        || blank(&request.text)
+    {
         return None;
     }
     let from = sender(bridge, source, &request.from).ok()?.name;
     let from = (from != chief(source) && from != "sous").then_some(from);
-    let text = channel_post::plain(channel, from.as_deref(), &request.text);
-    Some((text, from))
+    use channel_post::Goes;
+    // Naming both leaves it unclear which is meant.
+    let to = match (channel, answers) {
+        (Some(name), None) => Goes::To(name.trim().to_string()),
+        (None, Some(id)) => Goes::Answers(channel_post::message_id(id.trim()).to_string()),
+        _ => Goes::Unreadable,
+    };
+    let text = channel_post::signed(from.as_deref(), &request.text);
+    Some((to, text, from))
 }
 
-pub(super) fn chief(project: &Project) -> &str {
+pub(crate) fn chief(project: &Project) -> &str {
     if project.chief.trim().is_empty() {
         "Concierge"
     } else {
@@ -393,7 +409,8 @@ impl Threads {
                 .any(|event| matches!(event, Event::AgentChat { id, .. } if id == &result_id))
             {
                 self.not_delivered_note(
-                    &source.id,
+                    bridge,
+                    source,
                     id,
                     crate::remote_recovery::running(bridge).is_ok(),
                 )?;
@@ -411,9 +428,9 @@ impl Threads {
         let parsed = serde_json::from_str::<Request>(post.text[MARKER.len()..].trim())
             .map_err(|_| invalid("invalid agent request JSON; expected from and text"))
             .and_then(|request| {
-                if request.channel.is_some() {
+                if request.channel.is_some() || request.answers.is_some() {
                     sender(bridge, source, &request.from)?;
-                    return Err(invalid("a post in a channel needs the channel's name and some text, and can't be a thread post too"));
+                    return Err(invalid("a post for people needs its channel's name or the msg-ID it answers, and some text, and can't be a thread post too"));
                 }
                 let routes = if request.thread {
                     thread_routes(bridge, source, &request)?
@@ -550,6 +567,7 @@ impl Threads {
                 text: request.text.clone(),
                 thread: true,
                 channel: None,
+                answers: None,
             };
             if !self.dispatch_agent(
                 bridge,
@@ -630,6 +648,7 @@ impl Threads {
                 text: text.into(),
                 thread: true,
                 channel: None,
+                answers: None,
             };
             let went = self.dispatch_agent(
                 bridge,
@@ -743,7 +762,7 @@ impl Threads {
             Err(error) => {
                 eprintln!("yoke: agent request {id}: {error}");
                 if matches!(error, BridgeError::NotDelivered(_)) {
-                    self.not_delivered_note(&source.id, &id, deliver())?;
+                    self.not_delivered_note(bridge, source, &id, deliver())?;
                     if message.from.session {
                         let why = format!("Agent message was not delivered to {}. It was not resent automatically; check before submitting it again.", message.to.name);
                         // A host's resend names the file the session wrote for the original.
@@ -813,6 +832,7 @@ impl Threads {
             text: text.clone(),
             thread: thread.is_some(),
             channel: None,
+            answers: None,
         };
         // A thread copy goes again to its own participant, with the thread as it is now.
         let route = if from.person {
@@ -950,6 +970,7 @@ impl Threads {
                 file: file.into(),
                 text: text.into(),
                 by_concierge: false,
+                answers: None,
             }],
         )?;
         Ok(())
@@ -962,8 +983,19 @@ impl Threads {
         self.dir.join("agent-dispatches").join(format!("{id}.json"))
     }
 
-    fn not_delivered_note(&self, thread: &str, request: &str, attention: bool) -> Result<()> {
-        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+    /// Records once that agent request `request` wasn't delivered. The note waits on the person
+    /// only when the person sent the request; an agent's own is its sender's to handle, so while
+    /// Yoke may `tell`, that agent is ticketed one line saying so (a session hears through its
+    /// inbox, where its sending code tells it).
+    fn not_delivered_note(
+        &self,
+        bridge: &KitchenBridge,
+        source: &Project,
+        request: &str,
+        tell: bool,
+    ) -> Result<()> {
+        let thread = source.id.as_str();
+        let write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let events = self.load(thread)?;
         let id = format!("not-delivered-{request}");
         if events
@@ -979,7 +1011,7 @@ impl Threads {
                 to,
                 reply_to: None,
                 ..
-            } if id == request => Some((from.clone(), to)),
+            } if id == request => Some((from.clone(), to.clone())),
             _ => None,
         }) else {
             return Err(invalid("missing agent request"));
@@ -992,11 +1024,34 @@ impl Threads {
         } else {
             format!("Check {}'s live screen", recipient.name)
         };
+        let ask = if tell && to.person {
+            "<!-- yoke:needs-answer -->\n"
+        } else {
+            ""
+        };
+        let sender = (!to.person && !to.session).then(|| {
+            if to.name == chief(source) {
+                crate::bridge::CHIEF_OF_STAFF
+            } else {
+                to.name.as_str()
+            }
+            .to_string()
+        });
         self.append(thread, &[Event::AgentChat {
             id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None, session: false, person: false }, to,
-            text: format!("{}Agent message was not delivered. {check} before submitting a new request. It was not resent automatically.", if attention { "<!-- yoke:needs-answer -->\n" } else { "" }),
+            text: format!("{ask}Agent message was not delivered. {check} before submitting a new request. It was not resent automatically."),
             file: None, reply_to: Some(request.into()), is_final: true, request_hash: None, activity: None, observed: None, resend_of: None, thread: None,
         }])?;
+        // The ticket can wait on a slow Mac: the thread takes other writes meanwhile.
+        drop(write);
+        if let Some(cook) = sender.filter(|_| tell) {
+            let line = format!("Your agent request msg-{request} to {} was not delivered, and Yoke did not resend it. {check} before you send it again.", recipient.name);
+            if let Err(error) = bridge.send_yoke_ask(source, &cook, &line) {
+                crate::report::record(&format!(
+                    "couldn't tell {cook} its agent request wasn't delivered: {error}"
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -1020,8 +1075,16 @@ impl Threads {
 
     fn uncertain_note(&self, thread: &str, id: &str) -> Result<()> {
         let text = format!("{}Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.", crate::reply_review::URGENT_MARKER);
-        self.agent_note(thread, &format!("agent-uncertain-{id}.md"), &text)
+        self.agent_note(thread, &format!("{UNCERTAIN_NOTE}{id}.md"), &text)
     }
+}
+
+/// What the file name of a note that request `id` may not have arrived starts with; `id` follows.
+const UNCERTAIN_NOTE: &str = "agent-uncertain-";
+
+/// The agent request a post in `file` says may not have been delivered, when it is such a note.
+pub(crate) fn uncertain_request(file: &str) -> Option<&str> {
+    file.strip_prefix(UNCERTAIN_NOTE)?.strip_suffix(".md")
 }
 
 /// How many one-shot agent requests still wait for an answer. Thread posts don't count.
@@ -1061,7 +1124,9 @@ fn person_spoke(event: &Event) -> Option<&str> {
         } if from.person => Some(id),
         Event::Bot {
             id, role, author, ..
-        } if role == "me" && host(author) && !id.starts_with("plow-outbox-") => Some(id),
+        } if role == "me" && host(author) && !id.starts_with(crate::audit::PLOW_HANDOFF) => {
+            Some(id)
+        }
         _ => None,
     }
 }
@@ -1349,6 +1414,117 @@ mod tests {
     }
 
     #[test]
+    fn an_undelivered_agent_request_tells_its_sender_and_never_asks_the_person() {
+        use crate::agent_transport::{Message, Transport};
+        struct Refused;
+        impl Transport for Refused {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::NotDelivered("no kitchen".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let post = Outgoing {
+            file: "refused.md".into(),
+            text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
+        };
+        for _ in 0..2 {
+            assert!(threads
+                .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Refused)
+                .unwrap());
+        }
+        let events = threads.load(&source.id).unwrap();
+        let Some(Event::AgentChat { id, text, .. }) = events
+            .iter()
+            .find(|e| matches!(e, Event::AgentChat { from, .. } if from.name == "Yoke"))
+        else {
+            panic!("expected the not-delivered note: {events:?}")
+        };
+        assert_eq!(
+            text,
+            "Agent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically."
+        );
+        // The sender, the Concierge (`sous` in its swarm), is told once, as Yoke.
+        let request = id.trim_start_matches("not-delivered-");
+        let notices: Vec<_> = rig
+            .calls()
+            .into_iter()
+            .filter(|c| c[0] == "ticket")
+            .collect();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0][4], "sous");
+        assert_eq!(
+            notices[0][5],
+            format!(
+                "Yoke, not a person, asks: Your agent request msg-{request} to AP was not delivered, and Yoke did not resend it. Check AP's live screen before you send it again.\n\n{}",
+                crate::waiting::ahead(&source.id, "sous")
+            )
+        );
+    }
+
+    #[test]
+    fn an_undelivered_request_from_an_agent_other_than_the_concierge_tickets_that_agent() {
+        use crate::agent_transport::{Message, Transport};
+        struct Refused;
+        impl Transport for Refused {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::NotDelivered("no kitchen".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"cedar","role":"eng","state":"idle"}]}"#,
+        );
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let post = Outgoing {
+            file: "cedar.md".into(),
+            text: format!("{MARKER}\n{{\"from\":\"cedar\",\"text\":\"@AP hello\"}}"),
+        };
+        threads
+            .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Refused)
+            .unwrap();
+        let told: Vec<String> = tickets(&rig).into_iter().map(|t| t[4].clone()).collect();
+        assert_eq!(told, ["cedar"]);
+    }
+
+    #[test]
+    fn the_hosts_own_undelivered_post_waits_on_the_host_and_tickets_no_agent() {
+        use crate::agent_transport::{Message, Transport};
+        struct Refused;
+        impl Transport for Refused {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::NotDelivered("no kitchen".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let _ = threads.host_thread_post(
+            &rig.bridge,
+            &source,
+            "DROdio",
+            "@AP hello",
+            &|| true,
+            &Refused,
+            None,
+        );
+        let events = threads.load(&source.id).unwrap();
+        let Some(Event::AgentChat { text, to, .. }) = events
+            .iter()
+            .find(|e| matches!(e, Event::AgentChat { from, .. } if from.name == "Yoke"))
+        else {
+            panic!("expected the not-delivered note: {events:?}")
+        };
+        assert!(to.person, "{to:?}");
+        assert_eq!(
+            text,
+            "<!-- yoke:needs-answer -->\nAgent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically."
+        );
+        assert!(tickets(&rig).is_empty(), "the person isn't ticketed");
+    }
+
+    #[test]
     fn selected_transport_gets_the_durable_canonical_request_once() {
         use crate::agent_transport::{Message, Transport};
         struct Capture<'a> {
@@ -1565,6 +1741,7 @@ mod tests {
                     text: text.into(),
                     thread: false,
                     channel: None,
+                    answers: None,
                 },
             )
         };
@@ -1627,6 +1804,7 @@ mod tests {
                         text: text.clone(),
                         thread: false,
                         channel: None,
+                        answers: None,
                     }
                 )
                 .is_ok(),
@@ -2754,7 +2932,9 @@ mod tests {
                 if text.contains("was not delivered. Yoke couldn't write to Dragon's inbox.")),
             "{events:?}"
         );
-        assert!(tickets(&rig).is_empty());
+        // Only its sender, the Concierge, hears of it.
+        let told: Vec<String> = tickets(&rig).into_iter().map(|t| t[4].clone()).collect();
+        assert_eq!(told, ["sous"]);
     }
 
     #[test]

@@ -61,7 +61,7 @@ it("names the one-time step a new worker Mac needs, by the name it was picked by
   expect(contactStep(contact("changed"), "Studio Mac mini")?.say).toContain("won't connect");
   expect(contactStep(contact("revoked"), "Studio Mac mini")).toEqual({
     title: "Studio Mac mini's key is revoked on this Mac",
-    say: "A key Studio Mac mini (Mini.local) offers is marked revoked in this Mac's known_hosts, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys. Find out why it was revoked before you connect it.",
+    say: "A key Studio Mac mini (Mini.local) offers is marked revoked on this Mac, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys or send it your password. Find out why it was revoked before you connect it.",
   });
   expect(contactStep(contact("login"), "Studio Mac mini")?.say).toContain("isn't saved");
   expect([contactStep(contact("ready"), "x"), contactStep(contact("unreachable"), "x")]).toEqual([null, null]);
@@ -94,11 +94,20 @@ it("gives a proxied Mac one copyable command that lets ssh itself confirm its ke
 });
 
 it("says why a Mac Yoke won't send the password to has its key set up by the person", () => {
-  const own = (no_password: "proxied" | "not_own_key"): WorkerContact => ({ ...contact("own_key"), no_password });
+  const own = (no_password: WorkerContact["no_password"]): WorkerContact => ({ ...contact("own_key"), no_password });
   expect(contactStep(own("proxied"), "Studio")).toEqual({
     title: "Set up this Mac's key on Studio yourself",
     say: "Your ssh config reaches Studio through another machine, so Yoke won't send your password there. Put this Mac's SSH key on Studio yourself (ssh-copy-id in Terminal does it), then go on.",
   });
+  expect(contactStep(own({ cant_check: "/etc/ssh/ssh_known_hosts" }), "Studio")?.say).toBe(
+    "Yoke can't read /etc/ssh/ssh_known_hosts, one of the files ssh uses on this Mac, so it can't tell whether Studio's key was revoked, and won't send your password there. Make that file readable and check this Mac again. Or make sure of the key yourself, put this Mac's SSH key on Studio (ssh-copy-id in Terminal does it), then go on.",
+  );
+  expect(contactStep(own("lists_apart"), "Studio")?.say).toBe(
+    "Your ssh config names several lists of revoked keys (RevokedHostKeys) for Studio that Yoke can't check together, so it won't send your password there. Make sure of Studio's key yourself, put this Mac's SSH key on Studio (ssh-copy-id in Terminal does it), then go on.",
+  );
+  expect(contactStep(own("known_hosts_command"), "Studio")?.say).toBe(
+    "Your ssh config gets host keys from a command (KnownHostsCommand), which Yoke doesn't run, so it can't tell whether Studio's key was revoked, and won't send your password there. Make sure of the key yourself, put this Mac's SSH key on Studio (ssh-copy-id in Terminal does it), then go on.",
+  );
   expect(contactStep(own("not_own_key"), "Studio")?.say).toBe(
     "Yoke sends your password only to a Mac whose key is in your own known_hosts file, and Studio's isn't there; it may be only in this Mac's shared list. Put this Mac's SSH key on Studio yourself (ssh-copy-id in Terminal does it), then go on.",
   );

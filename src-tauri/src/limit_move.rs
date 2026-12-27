@@ -96,6 +96,9 @@ pub struct Cook {
     /// for the turn to end ([`Live::apply`]), so [`pick_at`] passes it over and the pass goes on
     /// to the next agent. Never set for a lead, or for an agent on another Mac.
     pub busy: bool,
+    /// How full its account is, in percent, when Yoke hasn't saved that account and its agents
+    /// report it: only to say why the agent stays, since [`pick_at`] never moves it.
+    pub unsaved_used: Option<f64>,
 }
 
 /// A move [`pick`] chose.
@@ -408,6 +411,7 @@ fn counted_before(accts: &[Listed], v: &AccountView) -> bool {
 }
 
 /// An agent paused on a usage limit that a watcher pass left where it is.
+/// Also one still running on an account past the switch threshold.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stay {
     pub project: String,
@@ -415,6 +419,8 @@ pub struct Stay {
     pub from: String,
     pub from_label: String,
     pub why: StayWhy,
+    /// How full its account is, in percent, when it still runs; `None` when it is paused.
+    pub at_percent: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -455,7 +461,8 @@ impl StayWhy {
 
     /// The reason in words. `held_by` is the `how` of the log line that holds the agent, and
     /// `retry_in` the seconds until the watcher tries it again, for a move that didn't start.
-    fn words(&self, held_by: Option<&str>, retry_in: Option<i64>) -> String {
+    /// Move paused agents is offered only to an agent that isn't `running`: it moves no other.
+    fn words(&self, held_by: Option<&str>, retry_in: Option<i64>, running: bool) -> String {
         match self {
             StayWhy::Held if retry_in.is_some() => {
                 let minutes = (retry_in.unwrap_or(0) + 59).max(60) / 60;
@@ -464,14 +471,24 @@ impl StayWhy {
                 } else {
                     format!("{minutes} minutes")
                 };
-                format!("its last move didn't start. Yoke tries again on its own in {when}, or press Move paused agents to move it now")
+                let press = if running {
+                    ""
+                } else {
+                    ", or press Move paused agents to move it now"
+                };
+                format!("its last move didn't start. Yoke tries again on its own in {when}{press}")
             }
             StayWhy::Held => format!(
-                "{}. Press Move paused agents to move it",
+                "{}{}",
                 match held_by {
                     Some("undo") => "you moved it back, so Yoke leaves it there",
                     Some("failed") => "its last move failed",
                     _ => "its last move was never confirmed",
+                },
+                if running {
+                    ""
+                } else {
+                    ". Press Move paused agents to move it"
                 }
             ),
             StayWhy::Lead => "the lead keeps its account until the limit resets".into(),
@@ -483,7 +500,12 @@ impl StayWhy {
             }
             StayWhy::NoRoom(each) => format!("no other account can take it: {}", each.join("; ")),
             StayWhy::CantSwitch(host) => format!(
-                "an agent on {host} keeps its account, as its conversation can't follow it to another one. It waits there for its limit to reset"
+                "an agent on {host} keeps its account, as its conversation can't follow it to another one{}",
+                if running {
+                    ""
+                } else {
+                    ". It waits there for its limit to reset"
+                }
             ),
             StayWhy::ResetsSoon(secs) => {
                 let minutes = (secs + 59).max(60) / 60;
@@ -498,18 +520,56 @@ impl StayWhy {
     }
 }
 
-fn stay(c: &Cook, accts: &[Listed], why: StayWhy) -> Stay {
-    let from = c
-        .account
+/// The account `c` runs on, whichever runtime it is.
+fn own_account(c: &Cook) -> String {
+    c.account
         .clone()
-        .unwrap_or_else(|| accounts::default_id(c.backend.as_deref().unwrap_or("claude")));
+        .unwrap_or_else(|| accounts::default_id(c.backend.as_deref().unwrap_or("claude")))
+}
+
+fn stay(c: &Cook, accts: &[Listed], why: StayWhy, at_percent: Option<u8>) -> Stay {
+    let from = own_account(c);
     Stay {
         project: c.project.clone(),
         cook: c.name.clone(),
         from_label: shown_label(accts, &from),
         from,
         why,
+        at_percent,
     }
+}
+
+/// How full the account of a still-running `c` is, when that is `at` percent or more. As in
+/// [`pick_at`], a limit [`remember_limits`] added doesn't count.
+fn over(c: &Cook, accts: &[Listed], at: f64, now: i64) -> Option<u8> {
+    if c.paused.is_some() || !c.running {
+        return None;
+    }
+    let id = own_account(c);
+    let used = match accts.iter().find(|a| a.view.account.id == id) {
+        Some(a) => reported_fullness(a, now),
+        None => c.unsaved_used,
+    };
+    used.filter(|f| *f >= at).map(whole_percent)
+}
+
+/// Whether another account than `from` can take one of its agents, by the rules of [`pick_at`].
+fn another_takes(
+    accts: &[Listed],
+    from: &str,
+    full: &BTreeSet<String>,
+    room: f64,
+    now: i64,
+) -> bool {
+    let other = twin(accts, from);
+    accts.iter().any(|a| {
+        let id = a.view.account.id.as_str();
+        a.view.account.provider == "claude"
+            && id != from
+            && other.as_deref() != Some(id)
+            && !counted_before(accts, &a.view)
+            && no_room(a, full, room, now).is_none()
+    })
 }
 
 /// Each account of `accts` but `from`, and why it can't take an agent. `checks` is what asking
@@ -530,7 +590,12 @@ fn no_room_words(
         .filter(|a| other.as_deref() != Some(a.view.account.id.as_str()))
         .filter_map(|a| {
             let label = &a.view.account.label;
-            Some(match no_room(a, full, room, now)? {
+            let Some(why) = no_room(a, full, room, now) else {
+                let same =
+                    (a.view.duplicate_of.as_ref()).filter(|_| counted_before(accts, &a.view));
+                return same.map(|earlier| format!("{label} is the same login as {earlier}"));
+            };
+            Some(match why {
                 NoRoom::SignedOut => match checks.get(&a.view.account.id) {
                     Some(SignIn::Out) => format!("{label}'s sign-in has expired"),
                     Some(_) => format!("Yoke couldn't check {label}'s sign-in"),
@@ -611,7 +676,7 @@ pub trait Mover {
     fn log_refused(&self, m: &Move, _why: SignIn) -> Result<()> {
         self.log(m, REFUSED)
     }
-    /// Record why the watcher left an agent paused on a limit where it is.
+    /// Record why the watcher left an agent where it is.
     fn log_stay(&self, _stay: &Stay) -> Result<()> {
         Ok(())
     }
@@ -654,9 +719,10 @@ pub enum Outcome {
 /// acting, so a Stop pressed meanwhile still prevents the move. Only the watcher
 /// (`auto`) moves running agents at the switch threshold, and paused ones only when the host
 /// turned that on; the Move paused agents button moves paused ones only. An agent the person
-/// keeps paused never moves. The watcher also records why each agent paused on a limit stays
-/// where it is, except one that waits only for its turn or that it was told to leave. On its own
-/// it lets an agent whose limit resets within [`RESETS_SOON`] wait, and says so.
+/// keeps paused never moves. The watcher also records why each agent paused on a limit, or still
+/// running past the threshold, stays where it is, except one that waits only for its turn, that
+/// just moved, or that it was told to leave. On its own it lets an agent whose limit resets
+/// within [`RESETS_SOON`] wait, and says so.
 pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     if m.stopped() {
         return Ok(Outcome::Stopped);
@@ -704,7 +770,14 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         .filter(|c| how == "auto" && c.paused.as_deref().is_some_and(is_limit_pause))
         .cloned()
         .collect();
-    // After `paused` is taken: its copies keep why each was kept, so one held only by its runtime
+    let switch_at = if how == "auto" { m.switch_at() } else { None };
+    let mut running: Vec<(Cook, u8)> = switch_at.map_or_else(Vec::new, |at| {
+        cooks
+            .iter()
+            .filter_map(|c| over(c, &accts, at, now).map(|p| (c.clone(), p)))
+            .collect()
+    });
+    // After these are taken: their copies keep why each was kept, so one held only by its runtime
     // still says so below.
     for c in &mut cooks {
         if m.cant_switch(c).is_some() {
@@ -724,6 +797,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
             c.paused.as_deref().is_some_and(is_limit_pause)
                 || !settling.contains(&(c.project.clone(), c.name.clone()))
         });
+        running.retain(|(c, _)| !settling.contains(&(c.project.clone(), c.name.clone())));
     }
     // One not resumed here (signed out, or the release failed) is moved by the next pass. One the
     // person moved back is resumed too: a release keeps it on the account they chose.
@@ -750,7 +824,6 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
             Err(e) => eprintln!("yoke: couldn't resume {} on its own account: {e}", c.name),
         }
     }
-    let switch_at = if how == "auto" { m.switch_at() } else { None };
     // An account whose sign-in has expired takes no agent: one started there stops at once
     // with 'Login expired'. Nor does one whose check failed (a loaded Mac can time it out).
     // Say so and try the next account.
@@ -778,7 +851,8 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     }
     let full = paused_accounts(&cooks, &accts);
     let room = room_below(switch_at);
-    for c in &paused {
+    let left = (paused.iter().map(|c| (c, None))).chain(running.iter().map(|(c, p)| (c, Some(*p))));
+    for (c, at_percent) in left {
         let saved = accts.iter().any(|a| a.view.account.id == account_of(c));
         let mine = mine(c);
         let waits = soon.get(&(c.project.clone(), c.name.clone()));
@@ -798,14 +872,18 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
             StayWhy::ResetsSoon(*secs)
         } else if let Some(why) = m.cant_switch(c) {
             why
-        } else if mv.is_none() {
+        } else if match at_percent {
+            None => mv.is_none(),
+            // A busy one that an account can take only waits for its turn to end.
+            Some(_) => !another_takes(&accts, &account_of(c), &full, room, now),
+        } {
             let from = account_of(c);
             StayWhy::NoRoom(no_room_words(&accts, &from, &full, room, now, &checks))
         } else {
             continue;
         };
-        if let Err(e) = m.log_stay(&stay(c, &accts, why)) {
-            eprintln!("yoke: couldn't log why {} stays paused: {e}", c.name);
+        if let Err(e) = m.log_stay(&stay(c, &accts, why, at_percent)) {
+            eprintln!("yoke: couldn't log why {} stays: {e}", c.name);
         }
     }
     match mv {
@@ -1015,9 +1093,9 @@ fn append(store: &Store, line: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-/// Append why an agent paused on a limit stays, at most one line an hour for each agent and
-/// reason: `logged` is when each was last written. It names no account to move to, and
-/// everything that reads the log for moves skips a refused line.
+/// Append why an agent stays, at most one line an hour for each agent and reason, counted apart
+/// while it runs and once it is paused: `logged` is when each was last written. It names no
+/// account to move to, and everything that reads the log for moves skips a refused line.
 fn log_stay(
     store: &Store,
     stay: &Stay,
@@ -1025,7 +1103,8 @@ fn log_stay(
     logged: &mut BTreeMap<String, i64>,
 ) -> Result<()> {
     let why = stay.why.key();
-    let key = format!("{}\t{}\t{why}", stay.project, stay.cook);
+    let running = stay.at_percent.is_some();
+    let key = format!("{}\t{}\t{why}\t{running}", stay.project, stay.cook);
     if logged.get(&key).is_some_and(|at| now - at < 3600) {
         return Ok(());
     }
@@ -1035,16 +1114,19 @@ fn log_stay(
         _ => None,
     };
     let held_by = held.as_ref().and_then(|v| v["how"].as_str());
+    let retry_in = held.as_ref().and_then(retry_at).map(|at| at - now);
+    let stayed = match stay.at_percent {
+        Some(p) => format!("stayed on {}, which is {p}% used", stay.from_label),
+        None => format!("stayed paused on {}", stay.from_label),
+    };
     let mut line = serde_json::json!({
         "at": now, "how": REFUSED, "project": stay.project, "cook": stay.cook,
         "from": stay.from, "from_label": stay.from_label, "why": why,
-        "outcome": format!(
-            "{} stayed paused on {}: {}.",
-            stay.cook,
-            stay.from_label,
-            stay.why.words(held_by, held.as_ref().and_then(retry_at).map(|at| at - now))
-        ),
+        "outcome": format!("{} {stayed}: {}.", stay.cook, stay.why.words(held_by, retry_in, running)),
     });
+    if let Some(p) = stay.at_percent {
+        line["at_percent"] = p.into();
+    }
     if let Some(v) = &held {
         line["held_since"] = v["at"].clone();
         line["held_by"] = v["how"].clone();
@@ -2106,6 +2188,7 @@ fn cook_of(project: &str, a: crate::bridge::AgentState) -> Cook {
         lead_stays: false,
         kept: false,
         busy: false,
+        unsaved_used: None,
         owner: a.owner.map(|o| Who {
             name: o.name,
             user_id: o.user_id,
@@ -2341,8 +2424,17 @@ impl Mover for Live<'_> {
                 }
             }
         }
-        let accts =
-            crate::spend::annotate(accounts::list(store, &self.b.cook_usage())?, self.stopped());
+        let usage = self.b.cook_usage();
+        let accts = crate::spend::annotate(accounts::list(store, &usage)?, self.stopped());
+        let now = now_secs();
+        for c in &mut cooks {
+            let Some(name) = c.account.as_deref() else {
+                continue;
+            };
+            if !accts.iter().any(|a| a.view.account.id == name) {
+                c.unsaved_used = fullness(&remote::view(name, name, name, &usage, now), now);
+            }
+        }
         Ok((cooks, accts, me))
     }
 
@@ -2864,6 +2956,7 @@ mod tests {
             lead_stays: false,
             kept: false,
             busy: false,
+            unsaved_used: None,
         }
     }
 
@@ -3270,7 +3363,7 @@ mod tests {
             ("claude-default", "Personal")
         );
         assert_eq!(
-            stay(&cooks[0], &accts, StayWhy::Held).from_label,
+            stay(&cooks[0], &accts, StayWhy::Held, None).from_label,
             "Personal"
         );
         // An agent moved onto this Mac's login is named the same way.
@@ -3280,7 +3373,7 @@ mod tests {
         let mut lapsed = accts.clone();
         lapsed[1].view.sign_in = Some(SignIn::Out);
         assert_eq!(
-            stay(&cooks[0], &lapsed, StayWhy::Held).from_label,
+            stay(&cooks[0], &lapsed, StayWhy::Held, None).from_label,
             "This Mac's Claude login"
         );
         assert_eq!(shown_label(&lapsed, "personal"), "Personal");
@@ -3469,7 +3562,7 @@ mod tests {
             ["eng", "qa"].map(|c| (c.to_string(), StayWhy::ResetsSoon(RESETS_SOON)))
         );
         assert_eq!(
-            f.stays.borrow()[0].why.words(None, None),
+            f.stays.borrow()[0].why.words(None, None, false),
             "its limit resets in 15 minutes, so Yoke lets it wait. Press Move paused agents to move it now"
         );
         // The person's press moves it anyway.
@@ -3598,6 +3691,7 @@ mod tests {
             lead_stays: false,
             kept: false,
             busy: false,
+            unsaved_used: None,
         };
         let problem = "Yoke couldn't confirm it sent the message it was on again: check its queue before sending it again.";
         record_release(
@@ -3797,7 +3891,7 @@ mod tests {
     fn the_watcher_says_why_each_paused_agent_stays_where_it_is() {
         let why = |f: &Fake, how: &str| -> Vec<(String, String)> {
             move_next(f, NOW, how).unwrap();
-            let words = |s: &Stay| (s.cook.clone(), s.why.words(None, None));
+            let words = |s: &Stay| (s.cook.clone(), s.why.words(None, None, false));
             f.stays.borrow().iter().map(words).collect()
         };
         // Work takes eng; qa only waits for its turn.
@@ -3874,6 +3968,266 @@ mod tests {
         assert_eq!(why(&fake(true, false), "auto"), []);
     }
 
+    /// Agents a watcher pass reads with the switch threshold at 90%, and what it logged.
+    struct Watched {
+        cooks: Vec<Cook>,
+        accts: Vec<Listed>,
+        held: BTreeSet<(String, String)>,
+        settling: BTreeSet<(String, String)>,
+        full: BTreeMap<String, i64>,
+        stays: RefCell<Vec<Stay>>,
+        moved: RefCell<Vec<String>>,
+    }
+
+    impl Mover for Watched {
+        fn full_until(&self) -> Result<BTreeMap<String, i64>> {
+            Ok(self.full.clone())
+        }
+        fn stopped(&self) -> bool {
+            false
+        }
+        fn watcher(&self) -> String {
+            "watched".into()
+        }
+        fn held(&self) -> Result<BTreeSet<(String, String)>> {
+            Ok(self.held.clone())
+        }
+        fn just_moved(&self) -> Result<BTreeSet<(String, String)>> {
+            Ok(self.settling.clone())
+        }
+        fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
+            Ok((self.cooks.clone(), self.accts.clone(), Some(me())))
+        }
+        fn switch_at(&self) -> Option<f64> {
+            Some(90.0)
+        }
+        fn apply(&self, m: &Move, _: &str) -> Result<Applied> {
+            self.moved.borrow_mut().push(m.cook.clone());
+            Ok(Applied::Moved(None))
+        }
+        fn log(&self, _: &Move, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn log_stay(&self, stay: &Stay) -> Result<()> {
+            self.stays.borrow_mut().push(stay.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_watcher_says_why_a_running_agent_past_the_threshold_stays() {
+        let runs = |name: &str| cook(name, None, None, Some(me()));
+        let watched = |cooks: Vec<Cook>, spare: f64| Watched {
+            cooks,
+            accts: vec![
+                acct("claude-default", "Main", Some(95.0)),
+                acct("w", "Work", Some(spare)),
+            ],
+            held: [("p".to_string(), "held".to_string())].into(),
+            settling: [("p".to_string(), "new".to_string())].into(),
+            full: BTreeMap::new(),
+            stays: RefCell::default(),
+            moved: RefCell::default(),
+        };
+        let said = |f: &Watched, how: &str| -> Vec<(String, &'static str, Option<u8>)> {
+            f.stays.borrow_mut().clear();
+            move_next(f, NOW, how).unwrap();
+            let line = |s: &Stay| (s.cook.clone(), s.why.key(), s.at_percent);
+            f.stays.borrow().iter().map(line).collect()
+        };
+        let sam = Who {
+            name: "Sam".into(),
+            user_id: Some("u2".into()),
+        };
+        let elsewhere = |name: &str, used: Option<f64>| Cook {
+            unsaved_used: used,
+            ..cook(name, Some("elsewhere"), None, Some(me()))
+        };
+        let stuck = vec![
+            cook("sams", None, None, Some(sam)),
+            cook("nobodys", None, None, None),
+            elsewhere("unsaved", Some(97.6)),
+            runs("held"),
+            // Nothing to say: below the threshold, not read, just moved, not running, or only
+            // waiting for its turn to end.
+            elsewhere("roomy", Some(20.0)),
+            elsewhere("unread", None),
+            cook("low", Some("w"), None, Some(me())),
+            runs("new"),
+            Cook {
+                running: false,
+                ..runs("stopped")
+            },
+            Cook {
+                busy: true,
+                ..runs("busy")
+            },
+        ];
+        let want = [
+            ("sams", "not_yours", 95),
+            ("nobodys", "not_yours", 95),
+            ("unsaved", "unsaved", 97),
+            ("held", "held", 95),
+        ]
+        .map(|(c, why, p)| (c.to_string(), why, Some(p)));
+        let f = watched(stuck.clone(), 5.0);
+        assert_eq!(said(&f, "auto"), want);
+        assert!(f.moved.borrow().is_empty());
+        // The same while another agent moves, which itself gets no line.
+        let f = watched([stuck, vec![runs("eng")]].concat(), 5.0);
+        assert_eq!(said(&f, "auto"), want);
+        assert_eq!(*f.moved.borrow(), ["eng"]);
+        // The button moves only paused agents, so it says nothing of these.
+        assert_eq!(said(&f, "button"), []);
+
+        // No account has room, whether or not it is busy.
+        let busy = Cook {
+            busy: true,
+            ..runs("busy")
+        };
+        let f = watched(vec![runs("eng"), busy], 85.0);
+        assert_eq!(
+            said(&f, "auto"),
+            ["eng", "busy"].map(|c| (c.to_string(), "no_room", Some(95)))
+        );
+        assert_eq!(
+            f.stays.borrow()[0].why.words(None, None, true),
+            "no other account can take it: Work is 85% used, and Yoke needs it under 80%"
+        );
+        // One still working on another Mac isn't waiting for a reset.
+        let there = StayWhy::CantSwitch("box".into());
+        let keeps =
+            "an agent on box keeps its account, as its conversation can't follow it to another one";
+        assert_eq!(there.words(None, None, true), keeps);
+        assert_eq!(
+            there.words(None, None, false),
+            format!("{keeps}. It waits there for its limit to reset")
+        );
+    }
+
+    #[test]
+    fn a_running_agent_whose_only_other_account_is_the_same_login_gets_its_line() {
+        let mut copy = acct("copy", "Copy", None);
+        copy.view.duplicate_of = Some("Main".into());
+        let mut f = Watched {
+            cooks: vec![cook("eng", None, None, Some(me()))],
+            accts: vec![acct("claude-default", "Main", Some(95.0)), copy],
+            held: BTreeSet::new(),
+            settling: BTreeSet::new(),
+            full: BTreeMap::new(),
+            stays: RefCell::default(),
+            moved: RefCell::default(),
+        };
+        let said = |f: &Watched| -> Vec<(Option<u8>, String)> {
+            f.stays.borrow_mut().clear();
+            move_next(f, NOW, "auto").unwrap();
+            let line = |s: &Stay| (s.at_percent, s.why.words(None, None, true));
+            f.stays.borrow().iter().map(line).collect()
+        };
+        let same = "no other account can take it: Copy is the same login as Main";
+        assert_eq!(said(&f), [(Some(95), same.to_string())]);
+        assert!(f.moved.borrow().is_empty());
+        // Paused there, it stays for the same reason.
+        f.cooks[0].paused = Some(WINDOW.into());
+        assert_eq!(said(&f), [(None, same.to_string())]);
+    }
+
+    #[test]
+    fn a_running_agent_gets_no_line_for_a_limit_only_remembered_of_its_login() {
+        // The login refused an agent on its old account's limit; it now runs on another, at 9%.
+        let f = Watched {
+            cooks: vec![cook("nobodys", None, None, None)],
+            accts: vec![acct("claude-default", "Main", Some(9.0))],
+            held: BTreeSet::new(),
+            settling: BTreeSet::new(),
+            full: [("claude-default".to_string(), NOW + 86_400)].into(),
+            stays: RefCell::default(),
+            moved: RefCell::default(),
+        };
+        move_next(&f, NOW, "auto").unwrap();
+        assert_eq!(*f.stays.borrow(), []);
+    }
+
+    #[test]
+    fn a_running_agents_line_is_written_hourly_and_says_how_full_its_account_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        log_move(&store, &eng_to_work(), "undo", NOW).unwrap();
+        let running = Stay {
+            project: "p".into(),
+            cook: "eng".into(),
+            from: "claude-default".into(),
+            from_label: "Main".into(),
+            why: StayWhy::Held,
+            at_percent: Some(95),
+        };
+        let mut logged = BTreeMap::new();
+        let mut lines = |s: &Stay, at: i64| {
+            log_stay(&store, s, at, &mut logged).unwrap();
+            let text = move_log(&store).unwrap();
+            let last = serde_json::from_str::<serde_json::Value>(text.lines().last().unwrap());
+            (text.lines().count(), last.unwrap())
+        };
+        let (count, line) = lines(&running, NOW + 60);
+        assert_eq!(count, 2);
+        // Move paused agents wouldn't move it, so the line doesn't offer that.
+        assert_eq!(
+            line,
+            serde_json::json!({
+                "at": NOW + 60, "how": "refused", "project": "p", "cook": "eng",
+                "from": "claude-default", "from_label": "Main", "why": "held", "at_percent": 95,
+                "held_since": NOW, "held_by": "undo",
+                "outcome": "eng stayed on Main, which is 95% used: you moved it back, so Yoke leaves it there.",
+            })
+        );
+        // A fuller account is no new reason; the pause that follows is.
+        let fuller = Stay {
+            at_percent: Some(97),
+            ..running.clone()
+        };
+        assert_eq!(lines(&fuller, NOW + 120).0, 2);
+        let paused = Stay {
+            at_percent: None,
+            ..running.clone()
+        };
+        assert_eq!(lines(&paused, NOW + 180).0, 3);
+        assert_eq!(lines(&running, NOW + 60 + 3600).0, 4);
+
+        // One whose move didn't start is told only when Yoke tries again.
+        let api = Move {
+            cook: "api".into(),
+            ..eng_to_work()
+        };
+        log_failed(&store, &api, &failed("busy"), None, NOW).unwrap();
+        let retrying = Stay {
+            cook: "api".into(),
+            ..running
+        };
+        assert_eq!(
+            lines(&retrying, NOW + 60 * 20).1["outcome"],
+            "api stayed on Main, which is 95% used: its last move didn't start. Yoke tries again on its own in 40 minutes."
+        );
+    }
+
+    #[test]
+    fn a_running_agent_on_an_account_yoke_hasnt_saved_is_read_with_how_full_that_is() {
+        use crate::bridge::tests::Rig;
+        let resets = now_secs() + 3600;
+        let rig = Rig::with_status(&format!(
+            r#"{{"agents":[{{"name":"eng","role":"eng","state":"busy","account":"elsewhere","rate_limits":{{"five_hour":{{"used_percentage":96,"resets_at":{resets}}}}}}},{{"name":"qa","role":"eng","state":"idle"}}]}}"#
+        ));
+        rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let stop = crate::stop::Stop::load(rig.bridge.store().dir());
+        let live = Live {
+            b: &rig.bridge,
+            stop: &stop,
+            threads: None,
+        };
+        let (cooks, _, _) = live.read().unwrap();
+        let used = |name: &str| cooks.iter().find(|c| c.name == name).unwrap().unsaved_used;
+        assert_eq!((used("eng"), used("qa")), (Some(96.0), None));
+    }
+
     #[test]
     fn an_account_is_as_full_as_the_fuller_of_its_window_and_its_spend_cap() {
         let account = |used: Option<f64>, spend: Option<f64>| {
@@ -3930,6 +4284,7 @@ mod tests {
             from: "claude-default".into(),
             from_label: "Main".into(),
             why: StayWhy::Held,
+            at_percent: None,
         };
         let mut logged = BTreeMap::new();
         let mut lines = |s: &Stay, at: i64| {

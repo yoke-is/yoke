@@ -18,7 +18,7 @@ import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
 import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
-import { isGuestIn } from "../role";
+import { isGuestIn, joinedIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
 
 const files = new Map<string, DraftAttachment[]>();
@@ -44,13 +44,13 @@ const unplacedTracker = {
 };
 
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
-export function messageFor(id: string, text: string): Outgoing {
-  const sent = attached(id);
+export function messageFor(id: string, text: string, exclude: readonly DraftAttachment[] = []): Outgoing {
+  const sent = attached(id).filter((f) => !exclude.includes(f));
   return { message: withAttachments(text, sent), sent, note: notes.get(id) };
 }
 
 /** A Viewer in a joined project only views it. */
-export const viewing = (id: string) => isGuestIn(id) && state.joined?.access === "viewer";
+export const viewing = (id: string) => isGuestIn(id) && joinedIn(id)?.access === "viewer";
 
 export interface Outgoing {
   message: string;
