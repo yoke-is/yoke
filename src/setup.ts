@@ -1,5 +1,5 @@
 import { projectStorage } from "./components/projectStorage";
-/** Host setup: the first-launch checklist that gets a fresh Mac ready to host. */
+/** Host setup: the first-launch screen that gets a fresh Mac ready to host. */
 import { open } from "@tauri-apps/plugin-dialog";
 import { call, loadProjects, render, select, state } from "./app";
 import { button, h } from "./dom";
@@ -18,17 +18,20 @@ const LABELS: Record<string, [string, string]> = {
 
 let steps: Step[] = [];
 let working: string | null = null;
-let error: string | null = null;
+/** What went wrong and what to do about it, with the tool's own words for Details. */
+let error: { say: string; why?: string } | null = null;
 /** Why the steps couldn't be checked, if they couldn't. */
 let checkError: string | null = null;
 let signingIn = false;
 let storage: ReturnType<typeof projectStorage> | undefined;
+/** Whether Details is open: each redraw makes it anew. */
+let details = false;
 
 /** Set while a host that chose to host hasn't finished or skipped setup: a later launch resumes it. */
 export const SETUP_PENDING = "yoke.setupPending";
 const PENDING = SETUP_PENDING;
 
-/** After choosing to host: the checklist, with a folder to open even when every tool is there.
+/** After choosing to host: the setup screen, with a folder to open even when every tool is there.
  *  Pending until a folder is opened or setup is skipped, so a later launch resumes it. */
 export async function startSetup() {
   localStorage.setItem(PENDING, "1");
@@ -59,6 +62,7 @@ export async function refreshSetup(): Promise<boolean> {
 
 function leave() {
   storage = undefined;
+  details = false;
   localStorage.removeItem(PENDING);
   state.setup = false;
 }
@@ -72,7 +76,12 @@ async function run(id: string) {
     await call("setup_install", { step: id });
     if (id === "sign_in") signingIn = true;
   } catch (e) {
-    error = `${LABELS[id]?.[0] ?? id}: ${(e as UiError).message}`;
+    error = {
+      say: id === "sign_in"
+        ? "Yoke couldn't open the sign-in to Claude. Try again. If it keeps happening, the reason is under Details."
+        : "Setup stopped before it finished. Check that this Mac is online and has free space, then try again. If it keeps happening, the reason is under Details.",
+      why: `${LABELS[id]?.[0] ?? id}: ${(e as UiError).message}`,
+    };
   } finally {
     // Still busy until the row shows the result, so it can't be started twice.
     await refreshSetup();
@@ -101,7 +110,9 @@ async function openSous() {
   if (working || all) return;
   const issue = storage?.error();
   if (issue) {
-    error = issue;
+    error = { say: issue };
+    // The field it asks for is in there.
+    details = true;
     render();
     return;
   }
@@ -117,7 +128,7 @@ async function openSous() {
     await loadProjects();
     select(p.id);
   } catch (e) {
-    error = `Opening the swarm: ${(e as UiError).message}`;
+    error = { say: `Yoke couldn't open that folder. ${(e as UiError).message}` };
   } finally {
     working = null;
     render();
@@ -127,6 +138,16 @@ async function openSous() {
 function disable(b: HTMLButtonElement, off: boolean) {
   b.disabled = off;
   return b;
+}
+
+/** The one sentence and the one main button for where setup has got to. */
+function next(ready: boolean, busy: boolean): [sentence: string, act: HTMLButtonElement] {
+  const main = (label: string, act: () => void, off = busy) => disable(button(label, act, "btn primary"), off);
+  if (checkError) return ["Yoke couldn't check what this Mac still needs.", main("Check again", () => void refreshSetup())];
+  if (!steps.length) return ["Checking this Mac…", main("Set up this Mac", () => void installAll(), true)];
+  if (ready) return ["This Mac is ready. Choose the folder for your first project.", main(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous())];
+  if (steps.every((s) => s.done || s.id === "sign_in")) return ["Almost there: sign in to Claude.", main("Sign in to Claude", () => void run("sign_in"))];
+  return ["Yoke adds everything its agents need to this Mac, with nothing for you to choose.", main(busy ? "Setting up…" : error ? "Try again" : "Set up this Mac", () => void installAll())];
 }
 
 export function setupView(): HTMLElement {
@@ -144,25 +165,34 @@ export function setupView(): HTMLElement {
       s.done || busy ? null : button(act, () => void run(s.id), "link"),
     );
   };
+  const [sentence, act] = next(ready, busy);
+  const done = steps.filter((s) => s.done).length;
+  const count = `${done} of ${steps.length} steps done`;
+  const fold = h(
+    "details",
+    details ? { open: "" } : {},
+    h("summary", {}, ready ? "I'm technical, let me decide" : "Details"),
+    h("p", { class: "note" }, "Yoke runs your swarms with Claude Code and local tools. It installs what's missing into ~/.local/bin; no Homebrew or admin rights needed."),
+    h("ul", { class: "setup-steps" }, ...steps.map(row)),
+    error?.why ? h("p", { class: "error" }, error.why) : null,
+    checkError ? h("p", { class: "error" }, checkError) : null,
+    ready ? storage?.element : null,
+  );
+  fold.addEventListener("toggle", () => (details = fold.open));
   return h(
     "div",
     { class: "add-form setup" },
     h("h2", {}, "Set up this Mac"),
-    h("p", { class: "note" }, "Yoke runs your swarms with Claude Code and local tools. It installs what's missing into ~/.local/bin; no Homebrew or admin rights needed."),
-    steps.length === 0 && !checkError ? h("p", { class: "note" }, "Checking this Mac…") : h("ul", { class: "setup-steps" }, ...steps.map(row)),
+    h("p", { class: "setup-say" }, sentence),
+    steps.length && !ready
+      ? h("div", { class: "setup-progress" }, h("progress", { value: `${done}`, max: `${steps.length}`, "aria-label": "Setup" }), h("span", { class: "note" }, count))
+      : null,
     signingIn && !steps.find((s) => s.id === "sign_in")?.done
       ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", button("Check again", () => void refreshSetup(), "link"))
       : null,
-    checkError ? h("p", { class: "error" }, `Couldn't check the steps: ${checkError} `, button("Check again", () => void refreshSetup(), "link")) : null,
-    ready ? storage?.element : null,
-    error ? h("p", { class: "error" }, error) : null,
+    error ? h("p", { class: "error" }, error.say) : null,
     ready ? h("p", { class: "note" }, "Opening a folder tells Claude to trust it: its agents can read, edit and run what's in it, including its own Claude settings. Open only a folder you trust.") : null,
-    h(
-      "div",
-      { class: "actions" },
-      ready ? null : disable(button(all ? "Installing…" : "Install what's missing", () => void installAll(), "btn"), busy || steps.length === 0),
-      ready ? disable(button(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous(), "btn"), busy) : null,
-      button("Skip", () => (leave(), render()), "link"),
-    ),
+    h("div", { class: "actions" }, act, button("Skip", () => (leave(), render()), "link")),
+    steps.length || checkError ? fold : null,
   );
 }

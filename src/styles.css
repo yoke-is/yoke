@@ -1241,7 +1241,16 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .msg.pending .bubble { opacity: 0.6; }
 .msg.pending .note { margin-top: 4px; }
 
-/* Host setup checklist */
+/* Host setup: one sentence and one button; the tools' own list is under Details */
+.form-view .setup h2 { font-size: 22px; }
+.setup-say { margin: 0; font-size: 17px; line-height: 1.45; }
+.setup-progress { display: flex; align-items: center; gap: 10px; }
+.setup-progress progress { flex: 1; accent-color: var(--amber); }
+.setup > p { margin: 0; }
+.setup > .actions .btn { padding: 9px 18px; font-size: 15px; }
+.setup details { margin-top: 8px; }
+.setup summary { color: var(--muted); cursor: pointer; }
+.setup details[open] > summary { margin-bottom: 8px; }
 .setup-steps { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
 .setup-steps li { display: grid; grid-template-columns: 1.4em 9em 1fr auto; gap: 8px; align-items: baseline; }
 .setup-steps li.done .note { opacity: 0.7; }

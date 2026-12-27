@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), state: { setup: true as boolean } }));
 vi.mock("./app", () => app);
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+const dialog = vi.hoisted(() => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => dialog);
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
@@ -11,6 +12,15 @@ const { installAll, resumeSetup, setupView, startSetup } = await import("./setup
 
 const steps = (done: Record<string, boolean>) =>
   ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => ({ id, done: !!done[id], detail: done[id] ? `/x/${id}` : "not installed" }));
+
+/** What the screen says with Details closed. */
+const plain = () => {
+  const view = setupView().cloneNode(true) as HTMLElement;
+  view.querySelector("details")?.remove();
+  return view.textContent!;
+};
+const main = () => [...setupView().querySelectorAll(".btn")].map((b) => b.textContent);
+const press = (label: string) => [...setupView().querySelectorAll("button")].find((b) => b.textContent === label)!.click();
 
 describe("host setup", () => {
   it("installs only what's missing, in order, and leaves the sign-in to the host", async () => {
@@ -36,7 +46,10 @@ describe("host setup", () => {
     await startSetup();
     await installAll();
     expect(installed).toEqual(["kitchen"]);
-    expect(setupView().textContent).toContain("Swarm engine: SHA256SUMS isn't signed");
+    expect(plain()).toContain("Check that this Mac is online and has free space, then try again.");
+    expect(plain()).not.toContain("SHA256SUMS");
+    expect(setupView().querySelector("details")!.textContent).toContain("Swarm engine: SHA256SUMS isn't signed");
+    expect(main()).toEqual(["Try again"]);
   });
 
   it("is pending from the moment hosting is chosen, before the check returns", async () => {
@@ -70,9 +83,57 @@ describe("host setup", () => {
   it("clears a failed check once a later one works", async () => {
     app.call.mockRejectedValueOnce({ kind: "failed", message: "timed out" });
     await startSetup();
-    expect(setupView().textContent).toContain("Couldn't check the steps: timed out");
+    expect(plain()).toContain("Yoke couldn't check what this Mac still needs.");
+    expect(plain()).not.toContain("timed out");
+    expect(setupView().querySelector("details")!.textContent).toContain("timed out");
+    expect(main()).toEqual(["Check again"]);
     app.call.mockResolvedValue(steps({}));
     [...setupView().querySelectorAll("button")].find((b) => b.textContent === "Check again")!.click();
-    await vi.waitFor(() => expect(setupView().textContent).not.toContain("Couldn't check"));
+    await vi.waitFor(() => expect(setupView().textContent).not.toContain("couldn't check"));
+  });
+
+  it("shows one sentence, one main button and the progress; tools, paths and storage are only under Details", async () => {
+    const shown = async (done: Record<string, boolean>) => {
+      app.call.mockResolvedValue(steps(done));
+      await startSetup();
+      expect(plain()).not.toMatch(/swarm runtime|tmux|bd|beads|\/x\/|~\/|not installed|Claude Code|Postgres/i);
+      const view = setupView();
+      const outside = [...view.querySelectorAll("select, .setup-steps")].filter((e) => !e.closest("details"));
+      expect(outside).toEqual([]);
+      expect(view.querySelector("details")!.open).toBe(false);
+      // Before main() draws again: the storage choices are one element, which each redraw moves.
+      const pickers = view.querySelectorAll("details select").length;
+      return { say: view.querySelector(".setup-say")!.textContent, main: main(), count: view.querySelector(".setup-progress")?.textContent, fold: view.querySelector("summary")!.textContent, pickers };
+    };
+    expect(await shown({})).toEqual({ say: "Yoke adds everything its agents need to this Mac, with nothing for you to choose.", main: ["Set up this Mac"], count: "0 of 5 steps done", fold: "Details", pickers: 0 });
+    const tools = { kitchen: true, bd: true, claude: true, tmux: true };
+    expect(await shown(tools)).toEqual({ say: "Almost there: sign in to Claude.", main: ["Sign in to Claude"], count: "4 of 5 steps done", fold: "Details", pickers: 0 });
+    expect(await shown({ ...tools, sign_in: true })).toEqual({ say: "This Mac is ready. Choose the folder for your first project.", main: ["Choose a folder and open its lead agent…"], count: undefined, fold: "I'm technical, let me decide", pickers: 4 });
+  });
+
+  it("keeps Details open across a redraw, and opens the project with the storage nobody changed", async () => {
+    app.call.mockImplementation(async (cmd: string) => (cmd === "setup_status" ? steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }) : { id: "p1" }));
+    await startSetup();
+    const fold = setupView().querySelector("details")!;
+    fold.open = true;
+    fold.dispatchEvent(new Event("toggle"));
+    expect(setupView().querySelector("details")!.open).toBe(true);
+    dialog.open.mockResolvedValue("/x/shop");
+    press("Choose a folder and open its lead agent…");
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("setup_open", { folder: "/x/shop", storage: { tasks: "beads", memories: "beads", chat: "jsonl", credentials: {} } }));
+    await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
+    app.state.setup = true;
+    expect(setupView().querySelector("details")!.open).toBe(false);
+  });
+
+  it("opens Details when a storage choice in it still needs something", async () => {
+    app.call.mockResolvedValue(steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }));
+    await startSetup();
+    const tasks = setupView().querySelector<HTMLSelectElement>("select[name=tasks]")!;
+    tasks.value = "postgres";
+    tasks.dispatchEvent(new Event("change", { bubbles: true }));
+    press("Choose a folder and open its lead agent…");
+    expect(plain()).toContain("Enter a Postgres connection URL.");
+    expect(setupView().querySelector("details")!.open).toBe(true);
   });
 });
