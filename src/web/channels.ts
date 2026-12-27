@@ -1,6 +1,9 @@
 // The channels an invited person can read, as guest.rs keeps them on a Mac: the host's app hands
 // each person their own list and the keys of their private channels in a sealed `dm` frame, and a
 // private channel's messages come as `channel` frames sealed with that channel's key.
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
+import { cleanTicketLink } from './helpTickets';
 import { GENERAL, ONLY_GENERAL, type Channel, type ChannelsView } from '../channelsLogic';
 import { encode, open, parseKey, seal, validId } from './seal';
 import type { RoomRecord } from './store';
@@ -18,7 +21,7 @@ const isMap = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 
 const isWords = (x: unknown): x is string[] => Array.isArray(x) && x.every(v => typeof v === 'string');
 const isNames = (x: unknown): x is Record<string, string> => isMap(x) && Object.values(x).every(v => typeof v === 'string');
 const isChannel = (x: unknown): x is Channel => isMap(x) && typeof x.id === 'string' && typeof x.name === 'string'
-  && (x.agents == null || isWords(x.agents)) && (x.people == null || isWords(x.people));
+  && (x.agents == null || isWords(x.agents)) && (x.people == null || isWords(x.people)) && (x.joined == null || isWords(x.joined));
 const isKeys = (x: unknown): x is Record<string, string[]> => isMap(x)
   && Object.entries(x).every(([id, keys]) => validId(id) && isWords(keys) && keys.length > 0 && keys.every(k => parseKey(k)));
 const json = (plain: Uint8Array): unknown => JSON.parse(new TextDecoder().decode(plain));
@@ -39,6 +42,13 @@ export function takeHandout(record: RoomRecord, host: string, body: string): boo
   record.channel_keys = said.keys;
   record.sealed = (record.sealed ?? []).filter(kept => !openPrivate(record, kept));
   return true;
+}
+
+/** Whether this person is in `channel`, as the host's app answered their own change, until it next
+ *  hands them their channels. */
+export function noteJoined(record: RoomRecord, channel: string, joined: boolean) {
+  const c = record.shared?.channels.find(c => c.id === channel);
+  if (c?.joined) c.joined = joined && record.member ? [record.member] : [];
 }
 
 /** A private channel's message. One no key opens is kept: its key can come after it. */
@@ -88,17 +98,20 @@ export function channelsView(record: RoomRecord): (ChannelsView & { names: Recor
 
 /** The thread's events in order. What was said in a channel this person can't read any more is left
  *  out, rather than shown as said in General. */
-export function readableEvents(record: RoomRecord | undefined): Record<string, any>[] {
+export const readableEvents = (record: RoomRecord | undefined): Record<string, any>[] => numberedEvents(record).map(([, event]) => event);
+
+/** `readableEvents`, each with the number the host's app gave it. */
+export function numberedEvents(record: RoomRecord | undefined): [number, Record<string, any>][] {
   const at = record ? placed(record) : {};
   const readable = record?.shared && new Set(record.shared.channels.map(c => c.id));
   return Object.entries(record?.events ?? {})
-    .sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))
-    .map(([, event]) => event as Said)
-    .filter(event => {
+    .map(([key, event]) => [Number(key.slice(1)), event as Said] as const)
+    .sort(([a], [b]) => a - b)
+    .filter(([, event]) => {
       const channel = at[messageOf(event) ?? ''];
       return !readable || !channel || readable.has(channel);
     })
-    .map(({ channel: _channel, ...event }) => event);
+    .map(([n, { channel: _channel, ...event }]) => { cleanTicketLink(event); return [n, event]; });
 }
 
 /** Why a message to `cook` can't go in `channel`, or undefined when it can. The host's app checks again. */
@@ -110,8 +123,15 @@ export function channelRefusal(record: RoomRecord, channel?: string, cook?: stri
   return `Only ${c.agents.map(a => `@${a}`).join(', ')} can be asked in ${c.name}. Write to one of them, or send this in General.`;
 }
 
-/** Whether `channel` is private, by the last list the host's app gave. */
-export const isPrivate = (record: RoomRecord, channel?: string) => !!record.shared?.channels.find(c => c.id === channel)?.people;
+/** What the host's app is told of a message in `channel`, when that is private by the last list it
+ *  gave: `to_people` in room.rs, with the newest of its keys when it is being `written` now. */
+export function toPeople(record: RoomRecord, channel?: string, written = false): string | undefined {
+  if (!channel || !record.shared?.channels.find(c => c.id === channel)?.people) return undefined;
+  const key = written ? record.channel_keys?.[channel]?.at(-1) : undefined;
+  return 'channel_people' + (key ? `:${bytesToHex(sha256(new TextEncoder().encode(key))).slice(0, 16)}` : '');
+}
+/** As long as any of those. */
+export const LONGEST_TO = `channel_people:${'0'.repeat(16)}`;
 
 /** Whether it is time to tell the host's app again that this one reads private channels: the relay
  *  keeps the word a day, so one said to a host away longer is lost. A clock set back counts too. */

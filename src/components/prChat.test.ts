@@ -9,7 +9,7 @@ vi.mock("../app", () => app);
 vi.mock("../board", () => ({ openBead: vi.fn() }));
 it("renders PR references in both people's messages and agent replies with project context", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const p = { id: "p", name: "App", folder: "/app", kitchen: { host: "local", name: "app" } };
   app.state.projects = [p];
   chat.threads.set("p", [

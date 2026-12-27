@@ -457,7 +457,7 @@ describe("hands-free sends (yoke-07q)", () => {
     }
   });
 
-  it("a send queued behind one in flight doesn't go empty once the attachment has gone", async () => {
+  it("a second empty press doesn't send again once the attachment has gone", async () => {
     const fb = fakeBackend();
     let attached = true;
     let finish: () => void = () => {};
@@ -480,6 +480,38 @@ describe("hands-free sends (yoke-07q)", () => {
     await flush();
     expect(c.view().draft).toBe("");
     expect(c.view().problem?.kind).toBe("send");
+  });
+
+  it.each([
+    [false, ["first.png"], ["later.png"]],
+    [true, ["first.png", "later.png"], []],
+  ] as const)("a later attachment needs its own Send (pressed: %s)", async (pressAgain, sentAfter, left) => {
+    const fb = fakeBackend();
+    const attached = ["first.png"];
+    const sent: string[] = [];
+    let finish = () => {};
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: () => {
+        sent.push(attached.shift()!);
+        if (sent.length === 1) return new Promise<void>((done) => { finish = done; });
+      },
+      canSendEmpty: () => attached.length > 0,
+      prefs: prefs("send"),
+    });
+    await c.init();
+    c.sendNow();
+    c.sendNow();
+    expect(sent).toEqual(["first.png"]);
+    attached.push("later.png");
+    if (pressAgain) c.sendNow();
+    finish();
+    await flush();
+    expect(sent).toEqual(sentAfter);
+    expect(attached).toEqual(left);
+    if (!pressAgain) c.sendNow();
+    await flush();
+    expect(sent).toEqual(["first.png", "later.png"]);
   });
 
   it("says press Send for words a failed send handed back", async () => {
@@ -1045,6 +1077,19 @@ describe("Push to talk", () => {
     expect(attempts).toHaveLength(1);
     expect(c.view().draft).toBe("https://chief.bot/shared/capture/e123");
     expect(fb.logged).toContain("ptt-skipped-handed-back");
+  });
+
+  it("a hold that hears nothing doesn't send words handed back to the box, which go ahead of its draft", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.typed("Then tell Ana.");
+    c.handBack("Ship the memo.");
+    expect(c.view().draft).toBe("Ship the memo. Then tell Ana.");
+    await holdSaying(c, fb, "", advance);
+    expect(sent).toEqual([]);
+    expect(fb.logged).toContain("ptt-skipped-handed-back");
+    c.sendNow();
+    await flush();
+    expect(sent).toEqual(["Ship the memo. Then tell Ana."]);
   });
 
   /** One hold that hears `words`, released; returns once the release has settled. */

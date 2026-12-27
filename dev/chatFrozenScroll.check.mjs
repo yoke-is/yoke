@@ -21,8 +21,7 @@ const STEP_PX = 30;
 function inPage(ID, TURNS, ABOVE, WAITING) {
   const text = (s, n) => s.repeat(n);
   localStorage.setItem(`yoke-mock-thread-${ID}`, JSON.stringify(Array.from({ length: TURNS }, (_, i) => [
-    { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
-    { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}.\n\n${text('A long paragraph of the answer. ', 20)}` },
+    { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n${text('A long paragraph of the answer. ', 20)}` },
     ...(i >= ABOVE - WAITING && i < ABOVE ? [{ type: 'sent', id: `w${i}`, at: Date.now() - 3_600_000, to: ID, label: 'Concierge', text: `Still waiting on ${i}` }] : []),
   ]).flat()));
   const thread = () => document.querySelector('.thread');
@@ -83,7 +82,7 @@ function inPage(ID, TURNS, ABOVE, WAITING) {
     },
     result: () => {
       const t = thread();
-      return JSON.stringify({ moved: Math.round(msg(read.key).getBoundingClientRect().top - read.top), fromEnd: Math.round(t.scrollHeight - t.clientHeight - t.scrollTop), drawn: !!(msg('fresh') ?? msg(`w${ABOVE - 1}#0`)), writes });
+      return JSON.stringify({ moved: Math.round(msg(read.key).getBoundingClientRect().top - read.top), fromEnd: Math.round(t.scrollHeight - t.clientHeight - t.scrollTop), drawn: !!(msg('fresh') ?? t.querySelector(`.thread-bar[data-thread="w${ABOVE - 1}"]`)), writes });
     },
   };
 }

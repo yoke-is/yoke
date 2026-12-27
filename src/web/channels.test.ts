@@ -1,3 +1,4 @@
+import { readableEvents } from './channels';
 import fixture from '../../test-fixtures/guest-channels.json';
 import { afterEach, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
@@ -5,10 +6,16 @@ import { SEALED_KEPT } from './channels';
 import { encode, open, parseKey, seal } from './seal';
 import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
+import { LONGEST_TO, toPeople } from './channels';
+
+/** No test here reaches the real server: opening a project asks it for the project list. */
+const fetch = (async () => { throw new Error('offline'); }) as typeof globalThis.fetch;
 
 const room = 'a'.repeat(32), relay = 'https://yoke.is', person = 'sam', { host, member } = fixture;
 const key = new Uint8Array(32).fill(7);
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+/** What a message written in a private channel says of when that was. */
+const noted = expect.stringMatching(/^channel_people:[0-9a-f]{16}$/);
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const done of cleanups.splice(0)) done(); });
 
@@ -64,7 +71,7 @@ it('sends a message in the channel it names, and refuses one they were not told 
   await send('plans', { channel: 'c-plans', cook: 'app' });
   await send('to all', { channel: 'general' });
   const bodies = g.sent.filter(f => f.type === 'send').map(f => JSON.parse(new TextDecoder().decode(open(key, 'guest', 'send', room, f.body).plain)));
-  expect(bodies).toEqual([{ text: 'for launch', channel: 'c-launch' }, { text: 'plans', cook: 'app', channel: 'c-plans', to: 'channel_people' }, { text: 'to all' }]);
+  expect(bodies).toEqual([{ text: 'for launch', channel: 'c-launch' }, { text: 'plans', cook: 'app', channel: 'c-plans', to: noted }, { text: 'to all' }]);
   expect((await g.view()).outbox.map((p: any) => p.channel)).toEqual(['c-launch', 'c-plans', undefined]);
   await expect(send('hi', { channel: 'c-hiring' })).rejects.toThrow('That channel is gone');
   for (const cook of [undefined, 'sous', 'rev']) await expect(send('hi', { channel: 'c-plans', cook })).rejects.toThrow('Only @app can be asked in Plans.');
@@ -77,6 +84,16 @@ it('sends a message in the channel it names, and refuses one they were not told 
   const now = await g.view();
   expect(now.outbox.map((p: any) => p.text)).toEqual(['for launch', 'to all']);
   expect(now.channels.placed.s9).toBe('c-plans');
+});
+
+it('tells which private time a message is of as the Mac app does', () => {
+  // The same key and words as in guest.rs.
+  const key = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=';
+  const record = { shared: { channels: [{ id: 'c1', name: 'Plans', at: 0, people: ['m1'] }, { id: 'c2', name: 'Open', at: 0 }], names: {}, placed: {} }, channel_keys: { c1: ['older', key] } } as any;
+  expect(toPeople(record, 'c1', true)).toBe('channel_people:905f28def18eaac0');
+  expect(LONGEST_TO).toHaveLength(toPeople(record, 'c1', true)!.length);
+  expect(toPeople(record, 'c1')).toBe('channel_people');
+  expect([toPeople(record, 'c2', true), toPeople(record, undefined, true)]).toEqual([undefined, undefined]);
 });
 
 it('says a message was written in a private channel, though it goes after the channel is opened', async () => {
@@ -94,7 +111,7 @@ it('says a message was written in a private channel, though it goes after the ch
   await vi.waitFor(() => expect(g.sockets).toHaveLength(2), { timeout: 4000 });
   g.hello();
   await vi.waitFor(() => expect(bodies()).toHaveLength(2));
-  expect(bodies().map(b => b.to)).toEqual(['channel_people', 'channel_people']);
+  expect(bodies().map(b => b.to)).toEqual([noted, 'channel_people']);
   // The list says it is open now, and the connection is lost before the answer: it still says so.
   g.frame('dm', 'dk-9', opened); await g.settled();
   expect((await g.view()).channels.channels.find((c: any) => c.id === 'c-plans').people).toBeUndefined();
@@ -102,7 +119,7 @@ it('says a message was written in a private channel, though it goes after the ch
   await vi.waitFor(() => expect(g.sockets).toHaveLength(3), { timeout: 4000 });
   g.hello();
   await vi.waitFor(() => expect(bodies()).toHaveLength(4));
-  expect(bodies()[2]).toEqual({ text: 'plans', cook: 'app', channel: 'c-plans', to: 'channel_people' });
+  expect(bodies()[2]).toEqual({ text: 'plans', cook: 'app', channel: 'c-plans', to: noted });
   // What is written in it from now on is everyone's.
   await g.bridge.invoke('chat_send', { id: room, text: 'all', channel: 'c-plans', cook: 'app' });
   await vi.waitFor(() => expect(bodies()).toHaveLength(5));
@@ -163,4 +180,9 @@ it.each([{ admitted: false }, { dm: false }])('says nothing to a host who has no
   const g = await joined(over);
   g.frame('event', 'e1', { type: 'sent', id: 's1' }); await g.settled();
   expect(g.said()).toEqual([]);
+});
+it("shows no Help ticket's link, in General or a channel", () => {
+  const line = { type: 'bot', id: 'm1', alias: 'help', role: 'bot', text: 'Filed. Your ticket is at https://yoke.is/support/t/#0123456789abcdef.' };
+  const shown = readableEvents({ events: { e1: line, e2: { ...line, channel: 'c1' } } } as never);
+  expect(shown.map(e => e.text)).toEqual(Array(2).fill('Filed. Your ticket is at a private link.'));
 });

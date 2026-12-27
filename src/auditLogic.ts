@@ -38,16 +38,102 @@ export interface AuditLog {
   broken_at: number | null;
 }
 
+/** A stretch of an entry's words. `agents`: it may name agents; otherwise it is a person's name or
+ *  plain words, even when an agent is called the same. */
+export interface Run { text: string; agents: boolean }
+
 export interface AuditRow {
   id: string;
   at: number;
   action: string;
+  /** `action` and `who`, split where they may name agents. */
+  actionRuns: Run[];
+  whoRuns: Run[];
   /** Who acted, whose agent, who asked and who is Accountable, as far as known. */
   who: string;
   /** The approval in force and the kind of login, as far as known. */
   terms: string;
   /** What it links to, such as "message 01J…". */
   link: string;
+  /** Where it happened, as the end of `action`'s sentence: " in Dragon Swarm", or "". */
+  place: string;
+  /** It names an agent that isn't this project's own: another project's, or one an Owner offered. */
+  elsewhere: boolean;
+  /** Whose agent it names isn't recorded: it may be another project's. */
+  unsure: boolean;
+  /** The message it is about, when it is about one. */
+  message: AuditMessage | null;
+  /** That message has words to show: an interruption is a line in the chat, with none. */
+  words: boolean;
+  /** An agent wrote those words. */
+  byAgent: boolean;
+}
+
+/** A message an entry is about. `agents`: one agent's to another, which the chat doesn't show.
+ *  `posted`: written unasked, so always in General. */
+export interface AuditMessage { id: string; agents?: true; posted?: true }
+
+/** The message a link names: a reaction's is the one it is on. */
+export function linkedMessage(link: string | undefined): AuditMessage | null {
+  const [kind, id = "", on = ""] = (link ?? "").split(":");
+  const [source, target = ""] = kind === "reaction" ? on.split("|") : [kind, id];
+  if (!target) return null;
+  if (source === "agent") return { id: target, agents: true };
+  if (source === "posted") return { id: target, posted: true };
+  return ["message", "reply", "bot"].includes(source) ? { id: target } : null;
+}
+
+/** The kinds of entry that end in the project they went to. */
+const PLACED = ["message", "notice", "steer", "interrupt"];
+
+/** What happened, apart from the place it ends in: a message's entry ends in the id of the project
+ *  it went to, which says nothing in that project's own log and otherwise stands for its name. */
+function placed(e: AuditEntry, projectName: (id: string) => string | undefined): Pick<AuditRow, "action" | "place" | "elsewhere"> {
+  const to = PLACED.includes(e.kind) ? / in ([0-9A-Za-z]+)$/.exec(e.action) : null;
+  if (!to) return { action: e.action, place: "", elsewhere: false };
+  const action = e.action.slice(0, to.index);
+  if (to[1] === e.project) return { action, place: "", elsewhere: false };
+  const name = projectName(to[1]);
+  if (name) return { action, place: ` in ${name}`, elsewhere: true };
+  // A project's id with no project behind it any more; anything else is words, kept as written.
+  if (/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(to[1])) return { action, place: " in another project", elsewhere: true };
+  return { action, place: to[0], elsewhere: false };
+}
+
+/** An Owner's own agent joining, which runs on their Mac: the ask, the host's answer, or its arrival. */
+const offers = (e: AuditEntry) => !!e.agent && (e.action.includes(` their agent ${e.agent} join`) || e.action.includes(` their own agent ${e.agent},`));
+
+/** `action` split at the names of the people it is about. A person and an agent called the same
+ *  both stay text, since the sentence can't say which is which; `who` still names the agent. */
+function actionRuns(e: AuditEntry, action: string): Run[] {
+  const byAgent = e.actor.kind === "agent";
+  // An agent that wrote or asked is its own requester; one that a message was let through to isn't.
+  const people = new Set([byAgent ? "" : e.actor.name, byAgent && e.kind !== "approval" ? "" : e.requester ?? ""].filter(Boolean));
+  if (!people.size) return [{ text: action, agents: true }];
+  // Longest first, so a person Iris isn't found inside the agent Iris-2.
+  const names = [...new Set([...people, ...(e.agent ? [e.agent] : [])])].sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(${names.map((n) => n.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")).join("|")})(?![\\p{L}\\p{N}])`, "u");
+  const runs: Run[] = [];
+  for (const text of action.split(pattern)) {
+    const agents = !people.has(text);
+    const last = runs.at(-1);
+    if (last?.agents === agents) last.text += text;
+    else if (text) runs.push({ text, agents });
+  }
+  return runs;
+}
+
+/** Who acted, whose agent, who asked and who is Accountable. */
+function whoRuns(e: AuditEntry): Run[] {
+  const words = (text: string): Run => ({ text, agents: false });
+  const owner = e.agent_owner?.name;
+  const parts: Run[][] = [];
+  if (e.actor.name) parts.push([words("By "), { text: e.actor.name, agents: e.actor.kind === "agent" }]);
+  if (e.agent && (e.agent !== e.actor.name || e.actor.kind !== "agent")) parts.push([words("Agent "), { text: e.agent, agents: true }, ...(owner ? [words(` (${owner}'s agent)`)] : [])]);
+  else if (e.agent && owner) parts.push([words(`${owner}'s agent`)]);
+  if (e.requester && e.requester !== e.actor.name) parts.push([words(`Asked by ${e.requester}`)]);
+  if (e.accountable) parts.push([words(`Accountable: ${e.accountable}`)]);
+  return parts.flatMap((p, i) => (i ? [words(" · "), ...p] : p));
 }
 
 export function approvalText(a: Approval | undefined): string {
@@ -74,22 +160,49 @@ export function linkText(link: string | undefined): string {
   if (!link) return "";
   const [kind, ...rest] = link.split(":");
   const id = rest.join(":");
+  // A task or epic goes by the name people see, not the tracker's own prefix.
+  if (kind === "task" || kind === "epic") return `${kind}-${id.slice(id.lastIndexOf("-") + 1)}`;
   const word = { message: "Message", agent: "Agent message", posted: "Post", bot: "Bot line", reaction: "Reaction" }[kind] ?? kind;
   return `${word} ${id}`;
 }
 
-export function auditRows(log: AuditLog): AuditRow[] {
+export function auditRows(log: AuditLog, projectName: (id: string) => string | undefined = () => undefined): AuditRow[] {
+  // A reply names an agent of the project its message went to.
+  const sent = new Map(log.entries.filter((e) => e.kind === "message" || e.kind === "notice").map((e) => [e.link, placed(e, projectName).elsewhere]));
+  // A withdrawn offer doesn't say it was one; it links to what the ask did.
+  const offered = new Set(log.entries.filter((e) => e.link && offers(e)).map((e) => e.link));
   return log.entries.map((e) => {
-    const agent = e.agent ? `${e.agent}${e.agent_owner?.name ? ` (${e.agent_owner.name}'s agent)` : ""}` : "";
-    const who = [
-      e.actor.name ? `By ${e.actor.name}` : "",
-      !e.agent ? "" : e.agent !== e.actor.name ? `Agent ${agent}` : e.agent_owner?.name ? `${e.agent_owner.name}'s agent` : "",
-      e.requester && e.requester !== e.actor.name ? `Asked by ${e.requester}` : "",
-      e.accountable ? `Accountable: ${e.accountable}` : "",
-    ].filter(Boolean).join(" · ");
+    const by = whoRuns(e);
+    const who = by.map((r) => r.text).join("");
     const terms = [approvalText(e.approval), CREDENTIAL[e.credential] ?? ""].filter(Boolean).join(" · ");
-    return { id: e.id, at: e.at, action: e.action, who, terms, link: linkText(e.link) };
+    const message = linkedMessage(e.link);
+    const byAgent = !!message && (!!message.agents || !!message.posted || e.kind === "reply" || (e.kind === "bot" && e.actor.kind === "agent") || /^reaction:[^:]*:reply\|/.test(e.link ?? ""));
+    const at = placed(e, projectName);
+    const elsewhere = at.elsewhere || (e.kind === "reply" && sent.get(e.link) === true) || offers(e) || offered.has(e.link);
+    // Older steers and interruptions, and agents' own chat, keep only the agent's name.
+    const unsure = !!message?.agents || (e.kind === "reply" ? !sent.has(e.link) : ["steer", "interrupt"].includes(e.kind) && at.action === e.action);
+    return { id: e.id, at: e.at, ...at, actionRuns: actionRuns(e, at.action), whoRuns: by, elsewhere, unsure, who, terms, link: linkText(e.link), message, words: !!message && e.kind !== "interrupt", byAgent };
   }).reverse();
+}
+
+/** A name as Markdown shows it, whatever characters it holds. */
+const plain = (text: string) => text.replace(/[\\`*_[\]<>#|~]/g, "\\$&").replace(/\s+/g, " ");
+
+/** The log as a Markdown file, newest first: `rows` of it, with the channel each one's message is
+ *  in. It holds what the window shows, so never a message's words. */
+export function auditMarkdown(project: string, log: AuditLog, rows: AuditRow[], channel: (r: AuditRow) => string, now: number): string {
+  const time = (at: number) => new Date(at).toLocaleString();
+  const broken = brokenText(log);
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return [
+    `# Audit log for ${plain(project)}`,
+    `Saved ${time(now)}${zone ? ` (${zone})` : ""}. ${rows.length} ${rows.length === 1 ? "entry" : "entries"}, newest first.`,
+    ...(broken ? [`**${broken}**`] : []),
+    rows.map((r) => {
+      const more = [r.who, r.terms, channel(r), r.link].filter(Boolean).map(plain).join(" · ");
+      return `- ${time(r.at)}: **${plain(r.action + r.place)}**${more ? `\n  ${more}` : ""}`;
+    }).join("\n"),
+  ].join("\n\n") + "\n";
 }
 
 /** What to say when the log doesn't check out, or null when it does. */

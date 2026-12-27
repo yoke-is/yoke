@@ -34,8 +34,8 @@ describe("leases", () => {
     expect(leases.renew({ ...ana, node: "ana-other" }, [{ task: "t-1", fence }]).lost).toEqual(["t-1"]);
   }));
 
-  it("goes back to the board after 10 minutes, or as set, and not before", async () => {
-    for (const [setting, minutes] of [[undefined, 10], ["3", 3], ["0", 10], ["soon", 10]] as const) {
+  it("goes back to the board after 10 minutes, or as set but no sooner than 3, and not before", async () => {
+    for (const [setting, minutes] of [[undefined, 10], ["4", 4], ["3", 3], ["1", 3], ["0.1", 3], ["0", 10], ["-1", 10], ["soon", 10]] as const) {
       await within(({ leases, clock, log }) => {
         leases.take(ana, "t-1", "app", "ana");
         clock.now += minutes * MINUTE - 1;

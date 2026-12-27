@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import { closeReplies, openReplies } from './threadFixture.mjs';
 
 const output = process.argv[2];
 assert.ok(output && process.env.YOKE_MOCK_URL, 'Start this check with check-ui.py and pass a screenshot directory.');
@@ -41,9 +42,9 @@ try {
   const share = (scope) => scope.getByRole('button', { name: 'Secret link', exact: true });
   const own = page.locator(`.msg.me[data-msg="${turn}"]`);
   await own.waitFor();
-  assert.equal(await share(own).count(), 1, 'The host toolbar has a registered publisher');
+  assert.equal(await share(own).count(), 1, 'The owner toolbar has a registered publisher');
   const copy = (row) => row.getByRole('button', { name: 'Copy message', exact: true });
-  const replyTo = (row) => row.getByRole('button', { name: 'Reply', exact: true });
+  const replyTo = (row) => row.getByRole('button', { name: 'Reply in thread', exact: true });
   const more = (row) => row.locator('.msg-menu > summary');
   const lefts = async (buttons) => {
     const boxes = await Promise.all(buttons.map((button) => button.boundingBox()));
@@ -52,23 +53,25 @@ try {
   };
   const ascending = (boxes) => boxes.every((box, i) => i === 0 || box.x > boxes[i - 1].x);
 
-  // Without a publisher, a sent message keeps its earlier toolbar: More, Reply, then Copy on the outer corner.
+  // Without a publisher, a sent message has the same toolbar less the Secret link.
   await page.evaluate(async () => {
     const { registerSecretItemPublisher } = await import('/src/components/secretLinkButton.ts');
     registerSecretItemPublisher({ canShare: () => false, open() {} });
   });
+  // The chat draws its rows again a moment after the publisher changes.
+  await share(own).waitFor({ state: 'detached' });
   await own.hover();
-  assert.equal(await share(own).count(), 0, 'No Secret link without a publisher');
-  const plain = await lefts([more(own), replyTo(own), copy(own)]);
-  assert.ok(ascending(plain), 'More, Reply, Copy without a Secret link');
-  const bubble = await own.locator('.bubble').boundingBox();
-  assert.ok(plain[2].x + plain[2].width > bubble.x + bubble.width, 'Copy sits on the outer corner');
+  const plain = await lefts([copy(own), replyTo(own), more(own)]);
+  assert.ok(ascending(plain), 'Copy, Reply, More without a Secret link');
+  const row = await own.boundingBox();
   await page.screenshot({ path: join(output, 'sent-message-no-publisher.png'), clip: {
-    x: Math.max(0, bubble.x - 120), y: Math.max(0, bubble.y - 24), width: Math.min(width - Math.max(0, bubble.x - 120), bubble.width + 150), height: bubble.height + 40,
+    x: Math.max(0, row.x - 20), y: Math.max(0, row.y - 24), width: Math.min(width - Math.max(0, row.x - 20), row.width + 40), height: row.height + 40,
   } });
-  const incoming = page.locator(`.msg[data-msg="${turn}#1"]`);
+  // In a thread the message box is right there, so its messages have no Reply.
+  const incoming = (await openReplies(page, text)).locator(`.msg[data-msg="${turn}#1"]`);
   await incoming.hover();
-  assert.ok(ascending(await lefts([copy(incoming), replyTo(incoming), more(incoming)])), 'Copy, Reply, More on an incoming row');
+  assert.ok(ascending(await lefts([copy(incoming), more(incoming)])), 'Copy, More on an incoming row');
+  await closeReplies(page);
   await page.evaluate(async (project) => {
     const { registerSecretItemPublisher } = await import('/src/components/secretLinkButton.ts');
     const { openSecretShare } = await import('/src/components/secretShare.ts');
@@ -89,6 +92,7 @@ try {
       },
     });
   }, project);
+  await share(own).waitFor({ state: 'attached' });
 
   const dialog = page.getByRole('dialog', { name: 'Share a secret link', exact: true });
   const lastTarget = () => page.evaluate(() => window.secretItems.targets.at(-1));
@@ -97,16 +101,16 @@ try {
     await dialog.waitFor({ state: 'hidden' });
   };
 
-  async function messageActions(row) {
+  async function messageActions(row, reply = true) {
     await row.hover();
     const buttons = [
       row.getByRole('button', { name: 'Copy message', exact: true }),
-      row.getByRole('button', { name: 'Reply', exact: true }),
+      ...(reply ? [row.getByRole('button', { name: 'Reply in thread', exact: true })] : []),
       share(row),
       row.locator('.msg-menu > summary'),
     ];
     const boxes = await Promise.all(buttons.map((button) => button.boundingBox()));
-    assert.ok(boxes.every(Boolean), 'All four actions are visible');
+    assert.ok(boxes.every(Boolean), 'Every action is visible');
     const x = boxes.map((box) => box.x);
     assert.ok(x.every((value, i) => i === 0 || value > x[i - 1]), 'Copy, Reply, Secret link, More');
   }
@@ -138,8 +142,8 @@ try {
   await messageActions(own);
   await styledTip(own);
   await messageScreenshot(own, 'sent-message-secret-link.png');
-  const received = page.locator(`.msg[data-msg="${turn}#1"]`);
-  await messageActions(received);
+  const received = (await openReplies(page, text)).locator(`.msg[data-msg="${turn}#1"]`);
+  await messageActions(received, false);
   await styledTip(received);
   await messageScreenshot(received, 'message-secret-link.png');
   await share(received).click();
@@ -148,6 +152,7 @@ try {
   assert.deepEqual({ project: item.project, kind: item.kind, id: item.id, text: item.text },
     { project, kind: 'message', id: `${turn}#1`, text: reply });
   await closeDialog();
+  await closeReplies(page);
   await own.hover();
   await share(own).click();
   await dialog.waitFor();
@@ -155,7 +160,7 @@ try {
   assert.equal((await lastTarget()).text, text);
   await closeDialog();
 
-  await page.getByText('Board', { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   const drawer = page.locator('.drawer');
   const talk = drawer.getByRole('button', { name: 'Write about this in the chat', exact: true });
   async function boardItem(kind, id, title) {

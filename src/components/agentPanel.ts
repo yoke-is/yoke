@@ -6,7 +6,7 @@ import { render, state } from "../app";
 import { agents } from "../agents";
 import { ago } from "../agoLogic";
 import { agentName, heldDetails, heldLine, stateWord } from "../agentLogic";
-import { atTip } from "../agentPrompts";
+import { atTip, leadAgents } from "../agentPrompts";
 import { recentActivity } from "../agentPanelLogic";
 import { firstLine } from "../attention";
 import { chat } from "../chat";
@@ -23,6 +23,7 @@ import { agentChatLogOpen, hideAgentChatLog, openAgentChatLog } from "./agentCha
 import { chatTaskRequest } from "./chatTaskPanel";
 import { openLive } from "./liveView";
 import { sidePanel } from "./sidePanel";
+import { hostOnlyMark } from "../imessageLogic";
 
 /** Past this many, only the newest lines are listed; the whole thread is in the chat log. */
 const ACTIVITY_SHOWN = 8;
@@ -37,14 +38,22 @@ export function openAgentPanel(p: Project, cook: string): void {
   const view = state.selected ?? p.id;
   const shown = agentPanelFor(view);
   const same = shown?.project === p.id && shown.cook === cook;
-  openFor = same ? null : { view, project: p.id, cook, over: chatTaskRequest(view) };
-  if (openFor) {
-    putSettingsBehind(view);
-    hideAgentChatLog();
-    if (dmOpen(view)) closeDm();
-    if (personPanelShown(view)) closePersonPanel();
+  if (same) openFor = null;
+  else {
+    closeSidePanels(view);
+    openFor = { view, project: p.id, cook, over: chatTaskRequest(view) };
   }
   render();
+}
+
+/** Closes the agents' log, a conversation, and an agent's or a person's panel beside `view`, and puts a
+ *  channel's settings behind, for a panel that takes the column in their place. */
+export function closeSidePanels(view: string): void {
+  putSettingsBehind(view);
+  openFor = null;
+  hideAgentChatLog();
+  if (dmOpen(view)) closeDm();
+  if (personPanelShown(view)) closePersonPanel();
 }
 
 /** Closes the panel when `selected` isn't the project it opened beside, so coming back to that
@@ -91,7 +100,7 @@ function details(p: Project, a: AgentState, shown: string, view: string): HTMLEl
   const { bead, beadProject, first, named, doing } = agentWork(p, a, p.id !== view, view);
   // An agent held only at an optional tip reads as it does in the Agents panel, not as needing you.
   const tip = atTip(p, a.name);
-  const held = heldLine(a, tip);
+  const held = heldLine(a, tip, leadAgents(p).includes(a.name));
   const why = heldDetails(a, tip);
   const facts = [stateWord(a), a.role, modelText(a.model, a.effort)].filter(Boolean).join(" · ");
   const work = h("section", { class: "agent-panel-work" },
@@ -112,7 +121,7 @@ function details(p: Project, a: AgentState, shown: string, view: string): HTMLEl
 function activity(p: Project, a: AgentState, shown: string): HTMLElement {
   const lines = recentActivity(chat.threads.get(p.id) ?? [], p.id, a.name, ACTIVITY_SHOWN);
   const now = Date.now();
-  const rows = lines.map(({ event, way, other }) => h("li", { class: "agent-panel-line" },
+  const rows = lines.map(({ event, way, other }) => h("li", { class: "agent-panel-line", ...hostOnlyMark(chat.threads.get(p.id), event.id) },
     h("span", { class: "muted" }, `${way === "to" ? "To" : "From"} ${other} · ${ago(now - event.at)}`),
     h("span", {}, firstLine(event.text, 160))));
   const log = button("Agent-to-agent chat log", () => { openFor = null; openAgentChatLog(p.id); }, "link");

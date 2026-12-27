@@ -1,17 +1,19 @@
 // The toolbar on an image in a chat message: thumbs up, thumbs down and Annotate. Each one
 // answers with a reply quoting that image, so the thread keeps it and the agent gets it.
-import { ThumbsDown, ThumbsUp } from "lucide";
+import { Check, ThumbsDown, ThumbsUp } from "lucide";
 import { render } from "../app";
 import { chat, sendMessage } from "../chat";
 import { imageData, imageRef } from "../chatImages";
 import { h } from "../dom";
-import { annotationScene, imageReactions, imageReference, REACTION_TEXT, type Reaction } from "../imageFeedbackLogic";
+import { annotationScene, choiceText, chosenImage, imageReactions, imageReference, REACTION_TEXT, type Reaction } from "../imageFeedbackLogic";
 import type { Project } from "../logic";
 import { encodeReply } from "../replyLogic";
+import { read } from "../messageReads";
 import { sourceAt } from "../replySources";
 import { turns, type ChatEvent, type Turn } from "../thread";
 import { roleIn, viewerIn } from "../role";
-import { draw } from "./attachments";
+import { openThread } from "../threadOpen";
+import { draw, moveSketch } from "./attachments";
 import { currentChannel } from "./channelsPanel";
 import { replyTo } from "./composer";
 import { CanvasIcon, icon, iconButton } from "./icons";
@@ -30,33 +32,52 @@ function folded(events: ChatEvent[]): Turn[] {
 /** The toolbar for each image of the message at `key` (a turn id, or `turn#n` for a reply) in `p`'s thread. */
 export function imageTools(p: Project, key: string): ImageTools {
   return ({ src, alt, index, img }) => {
-    const events = chat.threads.get(p.id) ?? [];
-    const message = sourceAt(events, key);
-    if (!message) return null;
-    const ref = imageReference(message, index, alt);
-    const counts = imageReactions(folded(events), ref.source, index, viewerIn(p.id));
+    const said = read(() => {
+      const events = chat.threads.get(p.id) ?? [];
+      const message = sourceAt(events, key);
+      if (!message) return null;
+      const ref = imageReference(message, index, alt);
+      const all = folded(events);
+      const latest = ref.option ? chosenImage(all, ref.id, viewerIn(p.id)) : null;
+      return { ref, counts: imageReactions(all, ref.source, index, viewerIn(p.id)), chosen: latest?.source === ref.source && latest.image === index };
+    });
+    if (!said) return null;
+    const { ref, counts, chosen } = said;
     let sending = false;
-    const react = (reaction: Reaction) => async () => {
-      if (sending || counts.mine === reaction) return;
+    /** Send `text` as a reply quoting this image; `what` names it in the error a failed send shows. */
+    const reply = async (text: string, what: string) => {
+      if (sending) return;
       sending = true;
       buttons.forEach((b) => (b.disabled = true));
       let sent = false;
       try {
-        sent = (await sendMessage(p, REACTION_TEXT[reaction], encodeReply(ref), false, REACTION_TEXT[reaction], [], true)) === true;
+        sent = (await sendMessage(p, text, encodeReply(ref), false, text, [], true)) === true;
       } catch (e) {
-        console.error("reaction failed", e);
+        console.error(`${what} failed`, e);
       } finally {
-        if (!sent && !chat.sendError.has(p.id)) chat.sendError.set(p.id, "Couldn't send your reaction. Try again.");
+        if (!sent && !chat.sendError.has(p.id)) chat.sendError.set(p.id, `Couldn't send your ${what}. Try again.`);
         sending = false;
         buttons.forEach((b) => (b.disabled = false));
         render();
       }
     };
+    const react = (reaction: Reaction) => () => {
+      if (counts.mine !== reaction) void reply(REACTION_TEXT[reaction], "reaction");
+    };
     const buttons = (["up", "down"] as Reaction[]).map((r) => {
-      const b = iconButton(r === "up" ? ThumbsUp : ThumbsDown, r === "up" ? "Thumbs up" : "Thumbs down", () => void react(r)(), "image-tool");
+      const b = iconButton(r === "up" ? ThumbsUp : ThumbsDown, r === "up" ? "Thumbs up" : "Thumbs down", react(r), "image-tool");
       b.setAttribute("aria-pressed", String(counts.mine === r));
       return b;
     });
+    // An image captioned as an option can be chosen: the reply names its letter and quotes this image.
+    const option = ref.option;
+    if (option) {
+      const choose = iconButton(Check, `Choose option ${option}`, () => {
+        if (!chosen) void reply(choiceText(option), "choice");
+      }, "image-choose");
+      choose.setAttribute("aria-pressed", String(chosen));
+      buttons.unshift(choose);
+    }
     // Attaching a drawing is the host's: a guest's window attaches nothing.
     const annotate = roleIn(p.id) === "host"
       ? iconButton(CanvasIcon, "Annotate", () => void annotateImage(p, ref, src, img), "image-tool")
@@ -81,7 +102,11 @@ async function annotateImage(p: Project, ref: Parameters<typeof replyTo>[1], src
     const data = imageRef(src) ? await imageData(src, p.id) : src;
     const size = img.naturalWidth ? { width: img.naturalWidth, height: img.naturalHeight } : imageRef(src)?.size ?? await naturalSize(data);
     // Quoted only once the canvas opens on it: a sketch already under way keeps the composer as it was.
-    if (await draw(p, annotationScene(data, size.width, size.height), channel)) replyTo(p, ref, channel);
+    if (!(await draw(p, annotationScene(data, size.width, size.height), channel))) return;
+    replyTo(p, ref, channel);
+    // The quote is in the image's thread, so the sketch goes there with it.
+    moveSketch(p.id, openThread(p.id)?.root ?? "");
+    render();
   } catch (e) {
     chat.sendError.set(p.id, "Couldn't open that image to annotate. Try again once it has loaded.");
     console.error("annotate failed", e);

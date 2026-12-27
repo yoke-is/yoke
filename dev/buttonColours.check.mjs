@@ -17,12 +17,13 @@ const PAGES = [
   ['task', '', async (page) => {
     await view('board')(page);
     await page.locator('.board-view .card:has-text("Ask for microphone access") > button.t').click();
-  }, { '.unblock-actions .approve': CALL_OUT, '.unblock-actions button:not(.approve)': REGULAR }],
+    await page.locator('.drawer .blocked-button').click();
+  }, { '.unblock-actions .approve': CALL_OUT }],
   ['deploy', '', view('deploy'), { '.deploy-refresh': REGULAR, '.deploy-site': CALL_OUT }],
   ['deploy-stop', '?site=live&ci=pr', view('deploy'), { '.deploy-take-down': RED, '.ci-close': RED }],
   ['waiting', '?members=1&relay=up', async () => {}, { '.agent-prompt[aria-label$="waiting to join"] .options .btn:not(.primary)': RED }],
   ['node-agent', '', async (page) => {
-    await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+    await page.locator('.panel-add-agent').click();
     const dialog = page.getByRole('dialog', { name: 'Add agents' });
     await dialog.locator('.where-here').click();
     await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
