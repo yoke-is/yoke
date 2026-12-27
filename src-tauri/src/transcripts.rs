@@ -403,6 +403,18 @@ pub fn events(dir: &Path, project: &str, swarm: &str) -> Vec<Event> {
         .collect()
 }
 
+/// The event id of every chunk in the project's log, whichever swarm it was read from; None when
+/// the log can't be read.
+pub fn ids(dir: &Path, project: &str) -> Option<BTreeSet<String>> {
+    let log = read_json::<Log>(&path(dir, project)).ok()?;
+    let chunks = log.unwrap_or_default().chunks;
+    Some(
+        (chunks.iter())
+            .map(|c| format!("{ID_PREFIX}{}", c.id))
+            .collect(),
+    )
+}
+
 pub fn forget(dir: &Path, project: &str) {
     let file = path(dir, project);
     let _ = std::fs::remove_file(&file);
