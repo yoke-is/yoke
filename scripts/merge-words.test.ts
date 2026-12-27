@@ -134,6 +134,9 @@ it("keeps the breaks after a clash when the branch deleted or added words just b
     const { run, file } = merged(base, mine.replace("sends records", "sends sealed records"), theirs);
     expect(run.status).toBe(1);
     expect(file).toMatch(/\n>>>>>>> theirs\n\n- \*\*Links:\*\* A link opens once\.\n$/);
+    const yours = mine.includes("Unless") ? "Unless stopped, The host sends sealed records." : "The host sends sealed records.";
+    expect(file).toContain(`<<<<<<< yours\n  ${yours}\n=======\n  The host sends short records.\n>>>>>>> theirs`);
+    expect(file.match(/Unless/g)?.length ?? 0).toBe(mine.includes("Unless") ? 1 : 0);
   }
 });
 
