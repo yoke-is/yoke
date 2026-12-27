@@ -569,11 +569,13 @@ it.each(["<input>", "<textarea></textarea>", '<div contenteditable="true"></div>
   expect(palette.openCommandPalette).not.toHaveBeenCalled();
 });
 
-it("⌘F opens nothing while a sketch is open, wherever the keyboard is", () => {
+it("⌘F is left to a sketch only while the keyboard is in it", () => {
   dispose = installShortcuts();
-  put('<div class="canvas-host"></div>');
-  expect(press("KeyF", { metaKey: true }, document.body).defaultPrevented).toBe(false);
+  const sketch = put('<div class="canvas-host"><button>Pencil</button></div>');
+  expect(press("KeyF", { metaKey: true }, sketch.querySelector("button")!).defaultPrevented).toBe(false);
   expect(palette.openCommandPalette).not.toHaveBeenCalled();
+  expect(press("KeyF", { metaKey: true }, document.body).defaultPrevented).toBe(true);
+  expect(palette.openCommandPalette).toHaveBeenCalledOnce();
 });
 
 const put = (html: string) => {
