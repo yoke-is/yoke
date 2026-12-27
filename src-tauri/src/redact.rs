@@ -181,9 +181,9 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
     // only a colour counts, with the `[K` that `grep --color` writes after each.
     static CODE: LazyLock<Regex> = LazyLock::new(|| {
         re(
-            r"(?x) (?: (?: \x1b | \\u001[bB] | \\x1[bB] | \\0?33 | \\e | \^\[ )
+            r"(?x) (?: (?: \x1b | \\+ (?: u001[bB] | u\{1[bB]\} | x1[bB] | 0?33 | [eE] ) | \^\[ )
                        (?: \[ [0-?]* [\x20-/]* [@-Z\\-~] | [()*+] [0-9A-Z] )
-                     | \x{9b} [0-?]* [\x20-/]* [@-Z\\-~]
+                     | (?: \x{9b} | \\+ u009[bB] ) [0-?]* [\x20-/]* [@-Z\\-~]
                      | (?: \(B )? \[ [0-9;]* m )
                    (?: \[ [0-2]? K )*",
         )
@@ -1400,7 +1400,7 @@ mod tests {
     }
 
     /// Terminal codes: colours short and long, a cursor move, and what `tput sgr0` writes.
-    const CODES: [&str; 20] = [
+    const CODES: [&str; 25] = [
         "\u{1b}[31m",
         "\u{1b}[0m",
         "\u{1b}[m",
@@ -1414,6 +1414,11 @@ mod tests {
         r"\x1b[31m",
         r"\033[0;31m",
         r"\e[31m",
+        r"\33[31m",
+        r"\E[2K",
+        r"\u{1b}[31m",
+        r"\\u001b[31m",
+        "\u{1b})0",
         "^[[31m",
         "[1;31m",
         // What `grep --color` writes before and after a match, whole and with the escapes lost.
@@ -1471,6 +1476,18 @@ mod tests {
                 ),
                 format!("{cut}\u{1b}[31m\u{E000}s20\u{E001} and {cut}[31m\u{E000}s20\u{E001}")
             );
+        }
+    }
+
+    #[test]
+    fn a_key_beside_a_code_that_reads_as_a_word_is_hidden() {
+        // Written out, an 8-bit code can be hidden along with the key.
+        for text in [
+            r"so \u009b31mAKIAABCDEFGHIJKLMNOP done",
+            r"so AKIAABCD\u009B1mEFGHIJKLMNOP done",
+        ] {
+            let out = redact(text, Level::Floor, &People::default());
+            assert!(!out.contains("ABCD") && !out.contains("EFGH"), "{out:?}");
         }
     }
 
