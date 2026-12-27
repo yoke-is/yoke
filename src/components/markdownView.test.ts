@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatMarkdownCases, chatMarkdownShape } from "../chatMarkdownShape";
 
 const call = vi.fn(async (..._a: unknown[]) => null as unknown);
-const state = { role: "host", selected: "P", joined: null as { room: string } | null };
+const state = { role: "host", selected: "P", joined: [] as { room: string }[] };
 vi.mock("../app", () => ({ call, state }));
 
 describe("links in chat messages", () => {
@@ -45,7 +45,7 @@ describe("links to a document in the project's folder", () => {
     dialog()?.querySelector<HTMLElement>(".doc-close")?.click();
     document.body.replaceChildren();
     state.role = "host";
-    state.joined = null;
+    state.joined = [];
     call.mockImplementation(async () => null);
   });
 
@@ -113,7 +113,7 @@ describe("links to a document in the project's folder", () => {
   });
 
   it("tell a guest it isn't shared, ask for nothing, and don't show where it is", async () => {
-    state.joined = { room: "P" };
+    state.joined = [{ room: "elsewhere" }, { room: "P" }];
     call.mockClear();
     const at = await drawn(`See [the evaluation](${PATH}).`);
     expect(at.textContent).toBe("See the evaluation (not shared with you).");

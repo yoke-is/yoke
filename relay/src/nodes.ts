@@ -7,7 +7,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { verifyToken, type ClerkEnv } from "./clerk";
-import { jsonWithin } from "./body";
+import { jsonWithin, pastSignIn } from "./body";
 import { senderAddress } from "./senderAddress";
 import type { Room } from "./room";
 import type { Answer, NodeWork, Page } from "./projectLog";
@@ -508,6 +508,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const att = ws.deserializeAttachment() as Attachment;
     if (att.closed) return;
+    if (!att.node && pastSignIn(message)) return shut(ws, 1009, "sign in first");
     let msg: Record<string, unknown>;
     try {
       if (typeof message !== "string") throw new Error("binary");

@@ -5,7 +5,7 @@ import type { AgentAsk } from "../ownerAgentsLogic";
 const p = { id: "r", name: "Garden", folder: "", kitchen: { host: "x", name: "k" } } as never;
 const ask = (id: string, over: Partial<AgentAsk> = {}): AgentAsk => ({ id, agent: "finch", text: `@finch ${id}`, name: "Kim", at: 1, waiting: true, ...over });
 const view = (room: string, ...agent_asks: AgentAsk[]) => ({ room, agent_asks });
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "host", projects: [], joined: null as unknown } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "host", projects: [], joined: [] as unknown[] } }));
 vi.mock("../app", () => app);
 const tell = vi.hoisted(() => vi.fn());
 vi.mock("../attention", () => ({ tellAboutRequest: tell }));
@@ -25,7 +25,7 @@ beforeEach(() => {
   answered = deferred();
   app.call.mockReset().mockImplementation((cmd: string) => (cmd === "guest_answer_agent_ask" ? answered.promise : Promise.resolve(now)));
   tell.mockReset();
-  app.state.joined = view("r", ask("a1"), ask("a2", { waiting: false }), ask("a0", { at: 0 }));
+  app.state.joined = [view("s", ask("b1")), view("r", ask("a1"), ask("a2", { waiting: false }), ask("a0", { at: 0 }))];
 });
 const cards = async () => (await import("./agentAsks")).agentAskCards(p);
 const press = (c: HTMLElement, name: string) => [...c.querySelectorAll("button")].find((b) => b.textContent === name)!;
@@ -40,6 +40,7 @@ describe("a message to one of this person's own agents", () => {
     ]);
     const { agentAskCards } = await import("./agentAsks");
     expect(agentAskCards({ id: "other" } as never)).toEqual([]);
+    expect(agentAskCards({ id: "s" } as never).map((c) => c.querySelector(".question")!.textContent)).toEqual(["@finch b1"]);
   });
 
   for (const [name, yes] of [["Approve", true], ["Deny", false]] as const) {
@@ -54,11 +55,13 @@ describe("a message to one of this person's own agents", () => {
       now = view("r", ask("a0", { at: 0 }));
       answered.resolve(null);
       await vi.waitFor(async () => expect((await cards()).length).toBe(1));
+      expect(app.call).toHaveBeenCalledWith("guest_view", { id: "r" });
+      expect(app.state.joined[0]).toEqual(view("s", ask("b1")));
     });
   }
 
   it("says why on its card when the answer didn't go, and can be pressed again", async () => {
-    now = app.state.joined;
+    now = app.state.joined[1];
     press((await cards())[1], "Approve").click();
     answered.reject({ kind: "failed", message: "Everything is stopped. Resume, then try again." });
     await vi.waitFor(async () => expect((await cards())[1].querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume, then try again."));
@@ -73,18 +76,18 @@ describe("a message to one of this person's own agents", () => {
   for (const ends of ["resolve", "reject"] as const) {
     it(`leaves another project's view alone when this one was left meanwhile (${ends})`, async () => {
       press((await cards())[1], "Approve").click();
-      const other = view("s", ask("b1"));
+      const other = [view("s", ask("b1"))];
       app.state.joined = other;
       now = view("r");
       app.render.mockClear();
       if (ends === "resolve") answered.resolve(null);
       else answered.reject({ message: "no" });
       await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
-      expect(app.state.joined).toBe(other);
+      expect(app.state.joined).toEqual([view("s", ask("b1"))]);
     });
     it(`draws nothing for one its sender took back meanwhile (${ends})`, async () => {
       press((await cards())[1], "Approve").click();
-      app.state.joined = now = view("r");
+      app.state.joined = [(now = view("r"))];
       app.render.mockClear();
       if (ends === "resolve") answered.resolve(null);
       else answered.reject({ message: "no" });
