@@ -26,7 +26,7 @@ const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
 const timeout = live ? 30_000 : 15_000;
 const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
-const refusal = "This invite was already used, or isn't valid. Ask the host for a new link.";
+const refusal = "This invite was already used, or isn't valid. Ask the owner for a new link.";
 
 /** What answers the pages without --live: the built app through its worker, and the relay's copy of the invite page. */
 async function builtHere() {

@@ -16,8 +16,8 @@ try {
     return { hostId: view.host_id, owners: status.agents.filter((a) => a.owner?.name === 'DROdio').map((a) => ({ agent: a.name, ...a.owner })) };
   });
   assert.equal(hostId, 'host-me');
-  assert.deepEqual(owners.map((o) => o.agent), ['sous', 'app', 'mock'], "the host's seeded agents are listed");
-  for (const o of owners) assert.equal(o.user_id, hostId, `${o.agent}'s owner carries the host's id: ${JSON.stringify(o)}`);
+  assert.deepEqual(owners.map((o) => o.agent), ['sous', 'app', 'mock'], "the owner's seeded agents are listed");
+  for (const o of owners) assert.equal(o.user_id, hostId, `${o.agent}'s owner carries the owner's id: ${JSON.stringify(o)}`);
   console.log(`ok: ${owners.length} of the host's agents carry host_id ${hostId}`);
 } finally {
   await browser.close();

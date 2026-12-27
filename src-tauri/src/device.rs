@@ -735,7 +735,7 @@ impl HostChains {
         };
         match self.accept(host, Statement::by_host(host, body))? {
             Accepted::Countersigned(c) => Ok(c),
-            _ => unreachable!("the host's own revocation needs no confirmation"),
+            _ => unreachable!("the owner's own revocation needs no confirmation"),
         }
     }
 

@@ -8,7 +8,7 @@ import { SquareTerminal, X } from "lucide";
 import { iconButton } from "./icons";
 import { agents, refreshBrief } from "../agents";
 import { enterFailed, typedOutcome, type Typed, agentName, heldTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
-import { atTip } from "../agentPrompts";
+import { atTip, leadAgents } from "../agentPrompts";
 import { levelName } from "../agentAutonomyLogic";
 import { controlContext, withContext } from "../context";
 import { blobToBase64 } from "../base64";
@@ -190,7 +190,7 @@ function paint() {
   refreshAsks?.();
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
-  live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
+  live.title.className = `live-name ${a ? `${heldTone(a, atTip(live.project, a.name) || leadAgents(live.project).includes(a.name))} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
   const opened = live.project;
   const box = resumeBox(state.projects.find((x) => x.id === opened.id) ?? opened);

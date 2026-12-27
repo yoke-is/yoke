@@ -41,7 +41,7 @@ it("offers Team lead, invites at it, and names a Team lead's invite", async () =
   const room = `r${n++}`;
   draw(room); await settle();
   const pick = draw(room).querySelector<HTMLSelectElement>("select.server-invite-role")!;
-  expect([...pick.options].map((o) => o.textContent)).toEqual(["Owner", "Team lead", "Collaborator", "Viewer"]);
+  expect([...pick.options].map((o) => o.textContent)).toEqual(["Admin", "Team lead", "Collaborator", "Viewer"]);
   pick.value = "lead"; pick.dispatchEvent(new Event("change"));
   const email = draw(room).querySelector<HTMLInputElement>("input")!;
   email.value = "lee@example.com"; email.dispatchEvent(new Event("input"));

@@ -11,7 +11,6 @@ vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeIt
 const board = vi.hoisted(() => ({ landOn: vi.fn() }));
 vi.mock("./board", () => board);
 
-vi.mock("./components/helpCard", () => ({ openHelp: vi.fn() }));
 vi.mock("./components/versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
 
 const { awaitsSignIn, dropSignIn, loadPerson, resetSignIn, signedIn, signedInPerson, signInOverlay } = await import("./signin");
@@ -69,8 +68,8 @@ beforeEach(async () => {
 });
 
 describe("sign-in", () => {
-  it("never asks while hosting: Host on this Mac and the sidebar work signed out", async () => {
-    click(welcome(() => {}), "Host on this Mac");
+  it("never asks while hosting: Set up this Mac and the sidebar work signed out", async () => {
+    click(welcome(() => {}), "Set up this Mac");
     await settle();
     expect(calls()).toContain("choose_host");
     expect(signInOverlay()).toBeNull();
@@ -438,7 +437,7 @@ describe("sign-in", () => {
     expect(chip.textContent).toBe("Welcome, AnaAAna Lee");
     openMenu();
     // Project access lives in the Invite dialog; the org page no longer controls project rooms.
-    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["AAna LeeHooli hackathon", "Edit profile", "Settings", "Help", "Sign out", "AAna Lee"]);
+    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["AAna LeeHooli hackathon", "Edit profile", "Settings", "Sign out", "AAna Lee"]);
     click(personChip()!, "Sign out");
     await settle();
     expect(calls()).toContain("auth_sign_out");

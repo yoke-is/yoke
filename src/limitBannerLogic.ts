@@ -142,7 +142,7 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
 }
 
 /** How the core's `agent_move_plan` says a move would treat an agent, or why it stays. */
-export type PlanHow = "in_place" | "replaced" | "held" | "kept" | "concierge" | "lead_not_ready" | "codex" | "not_yours" | "unsaved" | "not_running";
+export type PlanHow = "replaced" | "held" | "kept" | "concierge" | "codex" | "not_yours" | "unsaved" | "not_running";
 
 export interface PlannedAgent {
   project: string;
@@ -154,7 +154,6 @@ export interface PlannedAgent {
 const STAYS: Partial<Record<PlanHow, string>> = {
   kept: "you keep it paused",
   concierge: "the Concierge",
-  lead_not_ready: "until it’s ready to switch",
   codex: "Codex",
   not_yours: "someone else’s",
   unsaved: "an account Yoke hasn’t saved",
@@ -187,14 +186,12 @@ function whoOf(list: readonly { project: string; cook: string }[], names: AgentN
   return [...named, ...rest];
 }
 
-/** The banner's lines about the agents on `account`: which switch in place, which a new agent
- * replaces, which wait for the person, and which stay and why. */
+/** The banner's lines about the agents on `account`: which a new agent replaces, which wait for the
+ * person, and which stay and why. */
 export function planLines(plan: PlannedAgent[], account: string, names: AgentNames = UNNAMED): string[] {
   const here = plan.filter((p) => p.account === account);
   const of = (how: PlanHow) => whoOf(here.filter((p) => p.how === how), names);
   const lines: string[] = [];
-  const inPlace = of("in_place").join(", ");
-  if (inPlace) lines.push(`Switch in place, same conversation: ${inPlace}.`);
   const replaced = of("replaced").join(", ");
   if (replaced) lines.push(`Replaced by a new agent with the same tickets: ${replaced}.`);
   const held = of("held").join(", ");
@@ -204,11 +201,6 @@ export function planLines(plan: PlannedAgent[], account: string, names: AgentNam
   const stays = (Object.keys(STAYS) as PlanHow[]).flatMap((how) => {
     if (!here.some((p) => p.how === how)) return [];
     if (how === "concierge") return ["the Concierge"];
-    // A lead that can switch but isn't ready yet moves on a later check, unlike the Concierge.
-    if (how === "lead_not_ready") {
-      const n = here.filter((p) => p.how === how).length;
-      return [n === 1 ? `the lead agent (${STAYS[how]})` : `${n} lead agents (until they’re ready to switch)`];
-    }
     return of(how).map((who) => `${who} (${STAYS[how]})`);
   }).join(", ");
   if (stays) lines.push(`Stay: ${stays}.`);

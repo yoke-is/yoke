@@ -11,7 +11,7 @@ const sent = vi.fn(async (..._args: unknown[]) => true);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), sendMessage: (...a: unknown[]) => sent(...a) }));
 const noted = vi.fn();
 let unsentAtClose = "";
-const putBack = vi.fn();
+const handBack = vi.fn();
 let composerSend: ((text: string) => void | Promise<void>) | null = null;
 vi.mock("../voice/composer", () => ({
   createVoiceComposer: (opts: { send: (text: string) => void | Promise<void> }) => (composerSend = opts.send, {
@@ -19,14 +19,15 @@ vi.mock("../voice/composer", () => ({
     focus: () => {},
     refresh: () => {},
     destroy: () => {},
-    controller: { noteRoomConversation: noted, release: async () => unsentAtClose, putBack, holdSend: () => {} },
+    noteRoomConversation: noted,
+    controller: { release: async () => unsentAtClose, handBack, holdSend: () => {} },
   }),
 }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
 describe("selection popover", () => {
-  beforeEach(() => { composerSend = null; unsentAtClose = ""; putBack.mockClear(); });
+  beforeEach(() => { composerSend = null; unsentAtClose = ""; handBack.mockClear(); });
   // A failed assertion mustn't leave fake timers for the next test.
   afterEach(() => { vi.useRealTimers(); });
 
@@ -228,7 +229,7 @@ describe("selection popover", () => {
       unsentAtClose = "";
       choose(p.id, "general");
       const again = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] secret", () => {});
-      await vi.waitFor(() => expect(putBack.mock.calls).toEqual([["And who made it?"]]));
+      await vi.waitFor(() => expect(handBack.mock.calls).toEqual([["And who made it?"]]));
       await again.close();
     } finally {
       choose(p.id, "general");
@@ -316,12 +317,12 @@ describe("selection popover", () => {
     unsentAtClose = "";
     await (await open("[Selected] other")).close();
     await (await open("[Selected] keep", { ...p, id: "q" })).close();
-    expect(putBack).not.toHaveBeenCalled();
+    expect(handBack).not.toHaveBeenCalled();
     await (await open("[Selected] keep")).close();
-    expect(putBack.mock.calls).toEqual([["Is this the one that"]]);
+    expect(handBack.mock.calls).toEqual([["Is this the one that"]]);
     // Sent or cleared since, they don't come back.
     await (await open("[Selected] keep")).close();
-    expect(putBack).toHaveBeenCalledOnce();
+    expect(handBack).toHaveBeenCalledOnce();
     // A send its closing cut short sent nothing, so its words are kept as well.
     vi.useFakeTimers();
     const cut = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] keep", () => {});
@@ -330,7 +331,7 @@ describe("selection popover", () => {
     await composerSend!("cut short");
     const again = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] keep", () => {});
     await vi.advanceTimersByTimeAsync(0);
-    expect(putBack).toHaveBeenLastCalledWith("cut short");
+    expect(handBack).toHaveBeenLastCalledWith("cut short");
     await again.close();
   });
 
@@ -355,9 +356,9 @@ describe("selection popover", () => {
     fail(false);
     expect(await sending).toMatchObject({ kind: "send" });
     await (await open()).close();
-    expect(putBack.mock.calls).toEqual([["Is it safe? And cheap?"]]);
+    expect(handBack.mock.calls).toEqual([["Is it safe? And cheap?"]]);
     // Opened again before its send failed, that window's own words join them.
-    putBack.mockClear();
+    handBack.mockClear();
     const second = await open();
     sent.mockResolvedValueOnce(true).mockImplementationOnce(() => new Promise<boolean>((r) => (fail = r)));
     const slow = Promise.resolve(composerSend!("Who wrote it?")).catch((e) => e);
@@ -370,7 +371,7 @@ describe("selection popover", () => {
     await third.close();
     unsentAtClose = "";
     await (await open()).close();
-    expect(putBack.mock.calls).toEqual([["Who wrote it? And when?"]]);
+    expect(handBack.mock.calls).toEqual([["Who wrote it? And when?"]]);
   });
 
   it("gives words kept from one channel to no other", async () => {
@@ -388,9 +389,9 @@ describe("selection popover", () => {
     };
     await visit("secret", "Only for us");
     await visit("general");
-    expect(putBack).not.toHaveBeenCalled();
+    expect(handBack).not.toHaveBeenCalled();
     await visit("secret");
-    expect(putBack.mock.calls).toEqual([["Only for us"]]);
+    expect(handBack.mock.calls).toEqual([["Only for us"]]);
     choose("p", "general");
     Object.assign(app.state, { view: undefined });
   });

@@ -3,7 +3,7 @@ import { parseInvitePath } from '../invitePath';
 import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
 import { isLibrary, LibraryAsks, LIBRARY_OFFLINE, type LibraryAsk } from './library';
-import { channelRefusal, channelsView, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
+import { channelRefusal, channelsView, noteJoined, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
 import { GENERAL } from '../channelsLogic';
 import { NO_NAME } from '../peopleMentionLogic';
 import type { Member } from '../room';
@@ -11,10 +11,10 @@ import type { Part } from '../canvas/canvasSync';
 import type { Seen } from '../canvas/presence';
 import { isCanvasCursor, isCanvasCursorFromHost, isCanvasPart } from '../canvas/wire';
 
-const MEMBER_ASK_TIMEOUT = 20_000;
-const MEMBER_NO_ANSWER = "The host's Yoke didn't answer. It has to be open and online for this; try again.";
-const MEMBER_OWNER_ONLY = "Only an Owner can see who's here.";
-type MemberAck = { status?: unknown; reply?: unknown; error?: unknown };
+const HOST_ASK_TIMEOUT = 20_000;
+const HOST_NO_ANSWER = "The owner's Yoke didn't answer. It has to be open and online for this; try again.";
+const MEMBER_OWNER_ONLY = "Only an Admin can see who's here.";
+type AskAck = { status?: unknown; reply?: unknown; error?: unknown };
 /** A connection that ends this soon after the host was told something may have lost it. */
 const READS_SURE = 10_000;
 /** The id of the sealed presence that tells the host's app this tab came, so it says it is here at
@@ -31,7 +31,7 @@ function encodeSend({ text, context, cook, channel }: Pending) {
 }
 
 export function parseLink(link: string, defaultRelay: string, trusted: string[], strictRelay = false) {
-  const bad = () => new Error("That isn't a Yoke invite link. Paste the whole link the host sent.");
+  const bad = () => new Error("That isn't a Yoke invite link. Paste the whole link the owner sent.");
   const [head, fragment] = link.trim().split('#');
   if (!fragment) throw bad();
   let relay: string, path: string;
@@ -41,14 +41,14 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[],
     if (!m || m[2].includes('@')) throw bad();
     const host = m[2].split(':')[0], octets = host.split('.').map(Number);
     const privateHost = host === 'localhost' || (octets.length === 4 && octets.every(n => Number.isInteger(n) && n >= 0 && n < 256) && (octets[0] === 127 || octets[0] === 10 || (octets[0] === 192 && octets[1] === 168) || (octets[0] === 172 && octets[1] >= 16 && octets[1] < 32) || (octets[0] === 100 && octets[1] >= 64 && octets[1] < 128)));
-    if (m[1] === 'http' && !privateHost) throw new Error("This invite link isn't secure (http). Ask the host for an https link.");
+    if (m[1] === 'http' && !privateHost) throw new Error("This invite link isn't secure (http). Ask the owner for an https link.");
     relay = `${m[1]}://${m[2]}`; path = m[3];
   }
   const field = (key: string) => fragment.split('&').find(v => v.startsWith(`${key}=`))?.slice(key.length + 1) ?? '';
   // r= is a role hint; only relay= names the original transport.
   const named = fragment.split('&').filter(v => v.startsWith('relay=')).map(v => v.slice(6)).find(Boolean)?.replace(/\/$/, '').toLowerCase();
   if (named && (strictRelay || trusted.includes(named))) relay = named;
-  if (!trusted.includes(relay)) throw new Error('This invite names an untrusted server. Ask the host for a new link.');
+  if (!trusted.includes(relay)) throw new Error('This invite names an untrusted server. Ask the owner for a new link.');
   const invite = parseInvitePath('/' + path.replace(/\/+$/, ''));
   if (!invite) throw bad();
   const room = invite.room.toLowerCase();
@@ -56,7 +56,7 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[],
   // A single-use invite carries a one-time token in place of the room key: the guest asks the
   // host's app for the key with it, and gets it at the host's Admit.
   const keyless = !key && !!parseKey(token);
-  if (!(keyless || parseKey(key)) || !validId(secret)) throw new Error("This invite link is damaged: its key doesn't read. Ask the host to copy it again.");
+  if (!(keyless || parseKey(key)) || !validId(secret)) throw new Error("This invite link is damaged: its key doesn't read. Ask the owner to copy it again.");
   let projectName = invite.project ?? '';
   try { projectName = decodeURIComponent(field('n')) || projectName; }
   catch { /* Use the project from the path if the legacy name is damaged. */ }
@@ -88,7 +88,8 @@ export class GuestRoom {
   private stopped = false; private backoff = 1000; private timer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
   private frames = Promise.resolve(); private inbox: { ws: WebSocket; data: string }[] = []; private rejoin = false; private recovered = false;
-  private memberRequests = new Map<string, { key: Uint8Array; finish: (result: Member[] | Error) => void }>();
+  /** What this person asked the host's app and it hasn't answered. */
+  private asks = new Map<string, { owner: boolean; answered: (ack?: AskAck) => void; fail: (why: Error) => void }>();
   private library = new LibraryAsks();
   private dmRelay = false; private readsLost = false;
   private canvasParts: Part[] = [];
@@ -122,7 +123,7 @@ export class GuestRoom {
     if (!r.ok) {
       if (r.status === 403 || r.status === 410) await this.store.removePending(this.sub, pending);
       const code = await r.json().then(v => v?.error).catch(() => '');
-      const message = code === 'removed' ? "The host removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the host for a new link." : r.status === 410 ? 'This invite has expired. Ask the host for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the host for a new link." : "Yoke couldn't join this project just now. Try again.";
+      const message = code === 'removed' ? "The owner removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the owner for a new link." : r.status === 410 ? 'This invite has expired. Ask the owner for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the owner for a new link." : "Yoke couldn't join this project just now. Try again.";
       throw new Error(message);
     }
     const reply = await r.json();
@@ -145,7 +146,7 @@ export class GuestRoom {
       ws.onmessage = e => {
         if (ws === this.socket) this.heard = this.env.now();
         this.inbox.push({ ws, data: String(e.data) });
-        this.frames = this.frames.then(() => this.drain()).catch(() => { if (!this.stopped) { this.problem = 'Messages could not be opened. Ask the host for a new link.'; this.env.changed(); } });
+        this.frames = this.frames.then(() => this.drain()).catch(() => { if (!this.stopped) { this.problem = 'Messages could not be opened. Ask the owner for a new link.'; this.env.changed(); } });
       };
       const ended = (code: number, reason = '') => { ws.onclose = null; this.socket = null; this.connected = false; clearInterval(this.heartbeat); void this.closed(code, reason); };
       ws.onclose = e => ended(e.code, e.reason);
@@ -166,7 +167,7 @@ export class GuestRoom {
     this.timer = setTimeout(() => void this.connect(refresh), this.backoff); this.backoff = Math.min(30000, this.backoff * 2);
   }
   async closed(code: number, reason = '') {
-    this.cancelMemberRequests();
+    this.cancelAsks();
     this.library.disconnected();
     if (Math.abs(this.env.now() - (this.record.reads_said ?? -Infinity)) < READS_SURE) this.readsLost = true;
     this.env.changed();
@@ -224,7 +225,8 @@ export class GuestRoom {
         finishedJoin = !!record.secret;
         delete record.secret; delete record.fallback;
       })) return;
-      if (this.record.access !== 'owner' || !this.record.admitted) this.cancelMemberRequests();
+      if (!this.record.admitted) this.cancelAsks();
+      else if (this.record.access !== 'owner') this.cancelAsks(true);
       if (finishedJoin) await this.env.persist();
       await this.ask(); await this.flush(); await this.sayReads(); this.env.changed();
       const ws = this.stopped ? undefined : await this.roomSocket();
@@ -263,6 +265,7 @@ export class GuestRoom {
     if (!frames.length) return;
     const fresh = frames.filter(f => !this.isOld(f));
     if (!fresh.length) {
+      for (const f of frames) this.takeAnswer(f);
       // An ack this tab already has, from storage, can still be the last one a recovery waited for.
       if (frames.some(f => f.type === 'ack') && this.recovered && await this.save()) this.settle();
       // Another tab stored them, and a read of the store since brought them here.
@@ -270,14 +273,13 @@ export class GuestRoom {
       return;
     }
     let heard = false, unread: { error: unknown } | null = null;
-    const memberReplies: { id: string; ack: MemberAck }[] = [];
     // Merge the frames with the stored row so another tab's queued text is never replaced.
     const saved = await this.save(record => {
       let kept = false;
       for (const f of fresh) {
         // One that doesn't open leaves the others to be kept.
         try {
-          if (!this.keep(record, f, memberReplies)) continue;
+          if (!this.keep(record, f)) continue;
           if (f.type !== 'registry') kept = true;
           if (f.type !== 'registry' && f.type !== 'dm') heard = true;
         } catch (error) { unread ??= { error }; }
@@ -288,15 +290,15 @@ export class GuestRoom {
     });
     if (!saved) return;
     // Another tab may have stored this ack already.
+    for (const f of frames) this.takeAnswer(f);
     if (frames.some(f => f.type === 'ack')) this.settle();
-    for (const { id, ack } of memberReplies) this.receiveMemberReply(id, ack);
     if (heard) this.hearHost();
     // Drawn even when another tab stored them first: the save brought them here.
     this.env.changed();
     if (unread) throw (unread as { error: unknown }).error;
   }
   /** Puts one frame into the stored room; false when it is held back or already there. */
-  private keep(record: RoomRecord, f: Record<string, any>, memberReplies: { id: string; ack: MemberAck }[]) {
+  private keep(record: RoomRecord, f: Record<string, any>) {
     // Not readable yet. The relay replays from last_seq after the key comes.
     if (record.key_ask || (f.seq !== undefined && f.seq <= (record.last_seq ?? 0))) return false;
     if (f.type === 'dm') {
@@ -318,11 +320,25 @@ export class GuestRoom {
       if (f.type === 'ack' && body.id === opened.id) {
         const pending = record.outbox?.find(p => p.id === body.id);
         if (pending) pending.ack = body.ack;
-        if (this.memberRequests.has(opened.id)) memberReplies.push({ id: opened.id, ack: body.ack });
       }
     }
     if (typeof f.seq === 'number') record.last_seq = f.seq;
     return true;
+  }
+  /** Gives an ack to the ask of this tab's it answers. Only this tab knows of the ask, so it counts
+   * even when another tab stored the frame first. */
+  private takeAnswer(f: Record<string, any>) {
+    if (f.type !== 'ack' || !this.asks.size) return;
+    const key = parseKey(this.record.key);
+    if (!key) return;
+    let id: string, ack: AskAck;
+    try {
+      const opened = open(key, 'host', 'ack', this.record.room, String(f.body));
+      const body = JSON.parse(new TextDecoder().decode(opened.plain));
+      if (body.id !== opened.id) return;
+      id = opened.id; ack = body.ack;
+    } catch { return; }
+    this.asks.get(id)?.answered(ack);
   }
   /** Tells the bridge a join this connection finished needs it no longer: the key came and every
    * queued message reached the relay. The bridge stops this room, so a later call does nothing. */
@@ -408,7 +424,7 @@ export class GuestRoom {
   /** Asks the host's app for its Library, waiting for a connection that is just starting. */
   async askLibrary(ask: LibraryAsk) {
     if (this.removed || this.stopped) throw new Error(LIBRARY_OFFLINE);
-    if (!this.record.admitted || this.waiting()) throw new Error('Wait for the host to let you in first.');
+    if (!this.record.admitted || this.waiting()) throw new Error('Wait for the owner to let you in first.');
     await this.library.ready();
     const ws = await this.roomSocket();
     if (!ws || ws !== this.socket || !this.record.member) throw new Error(LIBRARY_OFFLINE);
@@ -417,54 +433,73 @@ export class GuestRoom {
   }
 
   async listMembers(): Promise<Member[]> {
+    return this.askHost({ do: 'members' }, answer => {
+      const members = answer?.members;
+      return Array.isArray(members) && members.every(m =>
+        m && typeof m.id === 'string' && typeof m.name === 'string' && typeof m.admitted === 'boolean'
+        && (m.role === undefined || ['owner', 'lead', 'collaborator', 'viewer'].includes(m.role))) ? members as Member[] : undefined;
+    }, { owner: true, tooOld: "The owner's Yoke needs an update before an Admin can do this.",
+      failed: "The owner's Yoke couldn't list the people in this project. Try again.",
+      unreadable: "The owner's Yoke didn't send a readable member list. Try again." });
+  }
+
+  /** Joins public channel `channel`, or leaves it, which undoes it (`set_joined` in guest.rs). */
+  async setJoined(channel: string, join: boolean) {
+    // The relay carries no ask of a Viewer's.
+    if (this.record.access === 'viewer') throw new Error("A Viewer can read every public channel, but can't join or leave one.");
+    const joined = await this.askHost({ do: join ? 'join_channel' : 'leave_channel', channel },
+      answer => answer?.channel?.channel === channel && typeof answer.channel.joined === 'boolean' ? answer.channel.joined as boolean : undefined,
+      { tooOld: "The owner's Yoke needs an update before you can join or leave a channel.",
+        failed: "The owner's Yoke couldn't change who is in that channel. Try again.",
+        unreadable: "The owner's Yoke answered with something else; try again." });
+    if (await this.save(record => noteJoined(record, channel, joined))) this.env.changed();
+  }
+
+  /** Asks the host's app to do `ask` for this person and gives what `read` makes of its answer,
+   *  sealed with a key only the two hold. `owner`: the host does it only for an Owner. */
+  private async askHost<T>(ask: object, read: (answer: any) => T | undefined, { owner = false, tooOld, failed, unreadable }: { owner?: boolean; tooOld: string; failed: string; unreadable: string }): Promise<T> {
     if (!await this.save() || this.stopped) throw new RoomChangedError();
-    if (this.record.access !== 'owner') throw new Error(MEMBER_OWNER_ONLY);
+    if (owner && this.record.access !== 'owner') throw new Error(MEMBER_OWNER_ONLY);
     const key = parseKey(this.record.key);
-    if (!this.record.admitted || this.waiting() || !key) throw new Error('Wait for the host to let you in first.');
+    if (!this.record.admitted || this.waiting() || !key) throw new Error('Wait for the owner to let you in first.');
     const socket = this.socket;
-    if (!this.connected || this.removed || !this.host || socket?.readyState !== WebSocket.OPEN) throw new Error(MEMBER_NO_ANSWER);
+    if (!this.connected || this.removed || !this.host || socket?.readyState !== WebSocket.OPEN) throw new Error(HOST_NO_ANSWER);
     const id = crypto.randomUUID().replace(/-/g, '');
     const replyKey = crypto.getRandomValues(new Uint8Array(32));
-    const request = new TextEncoder().encode(JSON.stringify({ ask: { do: 'members' }, reply: encodeBytes(replyKey) }));
+    const request = new TextEncoder().encode(JSON.stringify({ ask, reply: encodeBytes(replyKey) }));
     const body = seal(key, 'guest', 'send', this.record.room, id, request);
     return new Promise((resolve, reject) => {
-      const finish = (result: Member[] | Error) => {
-        this.memberRequests.delete(id);
-        clearTimeout(timer);
-        if (result instanceof Error) reject(result); else resolve(result);
+      const end = () => { this.asks.delete(id); clearTimeout(timer); };
+      const fail = (why: Error) => { end(); reject(why); };
+      const answered = (ack?: AskAck) => {
+        if (!this.record.admitted || (owner && this.record.access !== 'owner')) return fail(new Error(owner ? MEMBER_OWNER_ONLY : HOST_NO_ANSWER));
+        if (ack?.status === 'refused' || ack?.status === 'failed') {
+          const reason = typeof ack.error === 'string' ? ack.error : '';
+          return fail(new Error(reason.startsWith('not a message')
+            ? tooOld
+            : reason || failed));
+        }
+        if (ack?.status !== 'answered') return;
+        let result: T | undefined;
+        try {
+          if (typeof ack.reply !== 'string') throw new Error();
+          const opened = open(replyKey, 'host', 'answer', this.record.room, ack.reply);
+          if (opened.id === id) result = read(JSON.parse(new TextDecoder().decode(opened.plain)));
+        } catch { /* said below */ }
+        if (result === undefined) return fail(new Error(unreadable));
+        end();
+        resolve(result);
       };
-      const timer = setTimeout(() => finish(new Error(MEMBER_NO_ANSWER)), MEMBER_ASK_TIMEOUT);
-      this.memberRequests.set(id, { key: replyKey, finish });
+      const timer = setTimeout(() => fail(new Error(HOST_NO_ANSWER)), HOST_ASK_TIMEOUT);
+      this.asks.set(id, { owner, answered, fail });
       try { socket.send(JSON.stringify({ v: 1, type: 'send', body })); }
-      catch { finish(new Error(MEMBER_NO_ANSWER)); }
+      catch { fail(new Error(HOST_NO_ANSWER)); }
     });
   }
 
-  private receiveMemberReply(id: string, ack?: MemberAck) {
-    const request = this.memberRequests.get(id);
-    if (!request) return;
-    if (this.record.access !== 'owner' || !this.record.admitted) {
-      request.finish(new Error(MEMBER_OWNER_ONLY));
-    } else if (ack?.status === 'refused' || ack?.status === 'failed') {
-      const reason = typeof ack.error === 'string' ? ack.error : '';
-      request.finish(new Error(reason.startsWith('not a message')
-        ? "The host's Yoke needs an update before an Owner can do this."
-        : reason || "The host's Yoke couldn't list the people in this project. Try again."));
-    } else if (ack?.status === 'answered') {
-      try {
-        if (typeof ack.reply !== 'string') throw new Error();
-        const opened = open(request.key, 'host', 'answer', this.record.room, ack.reply);
-        const members = JSON.parse(new TextDecoder().decode(opened.plain))?.members;
-        if (opened.id !== id || !Array.isArray(members) || !members.every(m =>
-          m && typeof m.id === 'string' && typeof m.name === 'string' && typeof m.admitted === 'boolean'
-          && (m.role === undefined || ['owner', 'lead', 'collaborator', 'viewer'].includes(m.role)))) throw new Error();
-        request.finish(members);
-      } catch { request.finish(new Error("The host's Yoke didn't send a readable member list. Try again.")); }
-    }
-  }
-
-  private cancelMemberRequests() {
-    for (const request of this.memberRequests.values()) request.finish(new Error(MEMBER_NO_ANSWER));
+  /** Ends the asks still waiting, or only those an Owner's role is needed for. */
+  private cancelAsks(owners = false) {
+    for (const ask of [...this.asks.values()]) if (!owners || ask.owner) ask.fail(new Error(HOST_NO_ANSWER));
   }
 
   /** Whether this guest's link had no room key and the host's app hasn't handed it over yet. */
@@ -520,15 +555,15 @@ export class GuestRoom {
   }
   async send(text: string, context?: unknown, cook?: string, channel?: string) {
     if (!text.trim()) throw new Error('Say something first.');
-    if (this.removed) throw new Error('The host removed you from this project.');
+    if (this.removed) throw new Error('The owner removed you from this project.');
     const pending: Pending = { id: crypto.randomUUID().replace(/-/g, ''), text, at: this.env.now(), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(channel && channel !== GENERAL ? { channel } : {}) };
     const bytes = encodeSend(pending).length;
     if (pending.id.length + 4 + Math.ceil((bytes + 40) * 4 / 3) > 256 * 1024) throw new Error("That's too long to send in one message.");
     let refusal: string | undefined;
     if (!await this.save(record => {
-      if (record.key_ask) refusal = 'Wait for the host to let you in first.';
+      if (record.key_ask) refusal = 'Wait for the owner to let you in first.';
       else if (record.access === 'viewer') refusal = 'Viewers can read this project but cannot send messages.';
-      else if (!record.admitted && (record.outbox?.length ?? 0) >= 20) refusal = 'Wait for the host to let you in before sending more.';
+      else if (!record.admitted && (record.outbox?.length ?? 0) >= 20) refusal = 'Wait for the owner to let you in before sending more.';
       else if ((refusal = channelRefusal(record, channel, cook))) return;
       else (record.outbox ??= []).push(pending);
     })) throw new RoomChangedError();
@@ -551,7 +586,7 @@ export class GuestRoom {
   stop() {
     this.stopped = true;
     clearTimeout(this.timer); clearInterval(this.heartbeat);
-    this.cancelMemberRequests();
+    this.cancelAsks();
     this.library.stop();
     this.socket?.close(); this.socket = null; this.connected = false;
     this.takeCanvas();

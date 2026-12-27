@@ -21,7 +21,7 @@ try {
   assert.ok(seeded.length > 0, 'the default mock has its sample projects');
   await page.goto(process.env.YOKE_MOCK_URL + '?mode=fresh&update=none');
   await page.locator('html[data-mock-ready]').waitFor({state: 'attached'});
-  await page.getByRole('button', {name: 'Host on this Mac', exact: true}).click();
+  await page.getByRole('button', {name: 'Set up this Mac', exact: true}).click();
   const setup = page.locator('.setup');
   await setup.locator('.setup-steps li').first().waitFor();
   assert.equal(await setup.locator('.error').count(), 0, await setup.innerText());

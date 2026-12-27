@@ -52,7 +52,7 @@ it("a Viewer sees who is Accountable but can't change it", async () => {
   await vi.waitFor(() => expect(selectedPeople(row())).toEqual(["Ana"]));
   expect(peopleBox(acc())).toBeNull();
   expect(row()!.querySelector(".arci-remove")).toBeNull();
-  expect(row()!.querySelector(".task-people-picker")?.getAttribute("title")).toContain("Only Owners and Collaborators");
+  expect(row()!.querySelector(".task-people-picker")?.getAttribute("title")).toContain("Only Admins and Collaborators");
 });
 
 it("a change the host sends with its next tasks shows on the open task", async () => {

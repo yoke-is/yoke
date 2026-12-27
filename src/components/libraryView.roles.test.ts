@@ -72,13 +72,13 @@ describe("the Library page at each role", () => {
     ]);
     expect(el.querySelector('[aria-label="Edit Meeting notes"]')).not.toBeNull();
     expect(el.querySelector('[aria-label="Remove Meeting notes"]')).not.toBeNull();
-    expect(el.textContent).toContain("as an Owner you can also edit and remove items");
+    expect(el.textContent).toContain("as an Admin you can also edit and remove items");
   });
 
   it.each([
     ["viewer", "Kept on the project owner's Mac."],
     ["collaborator", "Kept on the project owner's Mac. What you add is saved there under your name."],
-    ["owner", "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items."],
+    ["owner", "Kept on the project owner's Mac. What you add is saved there under your name; as an Admin you can also edit and remove items."],
   ])("tells an invited %s where the Library is kept, naming the project owner", async (access, note) => {
     const el = await page("guest", access);
     expect(el.querySelector(".lib-guest")?.textContent).toBe(note);

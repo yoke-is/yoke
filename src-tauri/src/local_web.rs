@@ -242,7 +242,7 @@ fn connect(host: &Host, browsers: &mut Browsers, browser: &str, req: Request) {
         &json!({"code":code}).to_string(),
     );
     host.app.dialog().message(format!(
-        "Only allow this if your browser shows {code}.\n\nAnyone using this browser profile can view all projects hosted on this Mac, sync tasks, and read and send Plow messages. Use Forget browser in local web to disconnect."
+        "Only allow this if your browser shows {code}.\n\nAnyone using this browser profile can view all projects kept on this Mac, sync tasks, and read and send Plow messages. Use Forget browser in local web to disconnect."
     )).title("Remember this browser?").buttons(MessageDialogButtons::OkCancelCustom("Allow".into(),"Cancel".into()))
         .show(move |yes| {let _=answer.set(yes);});
 }

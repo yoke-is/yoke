@@ -1,7 +1,7 @@
 // A project whose tasks and chat are on the server rather than one person's Mac: the words the window
 // uses for it where a project on someone's Mac would speak of that Mac.
-import { roleLabel } from "./directoryLogic";
 import type { RoomRole } from "./room";
+import { roleName } from "./roleNames";
 
 export interface ServerPerson { id: string; name: string; photo: string | null; role: RoomRole; admitted: boolean; online: boolean; email?: string }
 /** `domain`: the project is open to everyone with a verified email there, not invited by address. */
@@ -33,7 +33,8 @@ export const uncountedWords = (addresses: string[]): string | null => addresses.
 
 /** An invite as the person invited reads it. */
 export const invitationWords = (i: Invitation) => {
-  const as = `as ${/^[aeiou]/.test(i.role) ? "an" : "a"} ${roleLabel(i.role)}`;
+  const role = roleName(i.role);
+  const as = `as ${/^[AEIOU]/.test(role) ? "an" : "a"} ${role}`;
   return i.domain
     ? `${i.host || "Someone"} opened ${i.name ?? "a project"} to everyone at ${i.domain}. Join ${as}.`
     : `${i.host || "Someone"} invited you to ${i.name ?? "a project"} ${as}.`;

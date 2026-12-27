@@ -176,7 +176,7 @@ export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
     await call("room_canvas_send_for", { ...ask, scene, png, brief });
   } catch (e) {
     // Rust already told the guest when it got as far as freezing it; this covers the rest.
-    await call("room_canvas_refuse", { ...ask, error: `the host's Yoke couldn't send it: ${why(e)}` }).catch(() => {});
+    await call("room_canvas_refuse", { ...ask, error: `the owner's Yoke couldn't send it: ${why(e)}` }).catch(() => {});
   } finally {
     answering.delete(key);
   }

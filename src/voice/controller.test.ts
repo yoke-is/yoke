@@ -856,7 +856,7 @@ describe("only the owner's voice (speaker check)", () => {
   it("words put back into the box wait for Send, ahead of what was said since", async () => {
     const { c, fb, sent, advance } = await setup("speak");
     fb.emit({ type: "partial", text: "and the logs." });
-    c.putBack("Check the relay");
+    c.handBack("Check the relay");
     expect(c.view().draft).toBe("Check the relay and the logs.");
     fb.emit({ type: "speech-end" });
     advance(20_000);
@@ -1057,6 +1057,19 @@ describe("Push to talk", () => {
     expect(attempts).toHaveLength(1);
     expect(c.view().draft).toBe("https://chief.bot/shared/capture/e123");
     expect(fb.logged).toContain("ptt-skipped-handed-back");
+  });
+
+  it("a hold that hears nothing doesn't send words handed back to the box, which go ahead of its draft", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.typed("Then tell Ana.");
+    c.handBack("Ship the memo.");
+    expect(c.view().draft).toBe("Ship the memo. Then tell Ana.");
+    await holdSaying(c, fb, "", advance);
+    expect(sent).toEqual([]);
+    expect(fb.logged).toContain("ptt-skipped-handed-back");
+    c.sendNow();
+    await flush();
+    expect(sent).toEqual(["Ship the memo. Then tell Ana."]);
   });
 
   /** One hold that hears `words`, released; returns once the release has settled. */

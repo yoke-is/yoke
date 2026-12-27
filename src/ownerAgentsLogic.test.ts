@@ -16,7 +16,7 @@ describe("Owners' agents", () => {
     ]);
   });
 
-  it("never say an agent is working or idle, and say which wait for the host's Approve", () => {
+  it("never say an agent is working or idle, and say which wait for the owner's Approve", () => {
     expect(ownerAgentLine({ member: "m1", owner: "Sam", name: "scout", runtime: "gemini" })).toBe("On Sam's Mac. Yoke can't see what it's doing yet.");
     expect(ownerAgentLine({ member: "m1", owner: "Sam", name: "probe", runtime: "codex", waiting: true })).toBe("Waiting for your Approve in Share");
   });
@@ -44,16 +44,16 @@ describe("This Mac's own offered agents", () => {
 
   it("say where each stands, never that it is working or idle", () => {
     expect([o("a", "asking"), o("a", "waiting"), o("a", "approved"), o("a", "declined"), o("a", "withdrawing"), o("a", "withdrawn"), o("a", "removed")].map(offerLine)).toEqual([
-      "Offering it to the host…",
-      "Waiting for the host's Approve",
+      "Offering it to the owner…",
+      "Waiting for the owner's Approve",
       "In this project. Yoke can't see what it's doing yet.",
-      "The host declined it",
-      "Withdrawing it: waiting for the host's Yoke to take it out",
+      "The owner declined it",
+      "Withdrawing it: waiting for the owner's Yoke to take it out",
       "You withdrew it from this project",
-      "The host removed it from this project",
+      "The owner removed it from this project",
     ]);
-    expect(offerLine(o("a", "refused", "The host's Yoke is stopped; offer the agent again after Resume."))).toBe("The host's Yoke is stopped; offer the agent again after Resume.");
-    expect(offerLine(o("a", "refused"))).toBe("The host's Yoke didn't take it");
+    expect(offerLine(o("a", "refused", "The owner's Yoke is stopped; offer the agent again after Resume."))).toBe("The owner's Yoke is stopped; offer the agent again after Resume.");
+    expect(offerLine(o("a", "refused"))).toBe("The owner's Yoke didn't take it");
   });
 
   it("offer Withdraw while it's in or on its way, and Offer again once it's out", () => {

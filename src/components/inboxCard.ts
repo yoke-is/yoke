@@ -19,6 +19,7 @@ import { isUnconfirmed, kitchenLabel, type Project, type UiError } from "../logi
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
 import { closeX } from "./closeX";
+import { leaveInboxFor } from "./inboxArrival";
 
 /** `approved` runs once Approve has recorded the approval, even if the card was closed by then.
  *  `card` is set on a question asked inside another card's conversation: it opens that one. */
@@ -153,7 +154,7 @@ function mergeLines(checks: MergeCheck[] | "many" | null): { lines: HTMLElement[
         return one && c.state !== "open" ? { text: `${named} · ${c.state}, so there's nothing to merge`, ok: false } : { text: `${named} · ${c.state}`, ok: true };
       // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
       case "unchecked":
-        return { text: `${named} · only the host's Mac reads GitHub, so it isn't checked here`, ok: true };
+        return { text: `${named} · only the owner's Mac reads GitHub, so it isn't checked here`, ok: true };
       case "stopped":
         return { text: `${named} · not checked on GitHub while everything is stopped`, ok: false };
       case "missing":
@@ -298,6 +299,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
     return true;
   }
   closeInboxCard();
+  leaveInboxFor(p.id);
   setMode({ kind: "view" });
   select(p.id);
   showChannel(p.id, channel || GENERAL);
