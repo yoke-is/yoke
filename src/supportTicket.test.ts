@@ -2,9 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn() }));
 vi.mock("./app", () => app);
-const stop = vi.hoisted(() => ({ running: true }));
-vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running }));
-const signin = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()) }));
+const stop = vi.hoisted(() => ({ running: true, resume: () => {} }));
+vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running, onResume: (f: () => void) => void (stop.resume = f) }));
+const who = vi.hoisted(() => ({ id: "user_a" as string | null }));
+const signin = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), signedInPerson: () => (who.id ? { user_id: who.id } : null) }));
 vi.mock("./signin", () => signin);
 
 const P = { id: "p1", name: "Site" } as never;
@@ -28,6 +29,7 @@ describe("support ticket", () => {
     signin.signedIn.mockClear();
     signin.signedIn.mockImplementation((_what: string, then: () => void) => then());
     stop.running = true;
+    who.id = "user_a";
   });
 
   it("makes nothing until the first Send, which makes the ticket after a sign-in, and later Sends answer in it", async () => {
@@ -259,5 +261,138 @@ describe("support ticket in the web app", () => {
     } finally {
       vi.doUnmock("./platform");
     }
+  });
+});
+
+describe("all of a person's tickets", () => {
+  const link = (n: number) => `https://yoke.is/support/t/#${String(n).repeat(8)}`;
+  const row = (number: number) => ({ number, subject: `About ${number}`, status: "resolved", updated_at: "", url: link(number), signed_in: true });
+  const read = (number: number, body: string) => ({ number, subject: `About ${number}`, url: link(number), status: "resolved", messages: [{ role: "user", body, created_at: "" }] });
+  /** Ticket 42 made here, and the list open over it, its read still out. */
+  async function opened() {
+    vi.resetModules();
+    app.call.mockReset();
+    stop.running = true;
+    who.id = "user_a";
+    const t = await import("./supportTicket");
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => then());
+    t.startTicket(P, "");
+    app.call.mockResolvedValueOnce(ticket([["user", "help"]]));
+    await t.sendTicket("help");
+    const list = deferred<unknown>();
+    app.call.mockReturnValueOnce(list.promise);
+    t.openTicketList();
+    return { t, list };
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it("a list read for one account never shows once another is signed in, whose own is read instead", async () => {
+    const { t, list } = await opened();
+    who.id = "user_b";
+    app.call.mockResolvedValueOnce({ tickets: [row(7)], more: false });
+    expect(t.ticketList()?.tickets).toBeNull();
+    list.resolve({ tickets: [row(9)], more: false });
+    await settle();
+    expect(app.call).toHaveBeenLastCalledWith("support_tickets_mine", { expectedUser: "user_b" });
+    expect(t.ticketList()?.tickets?.map((x) => x.number)).toEqual([7]);
+    t.resetTicket();
+  });
+
+  it("a list still being read when its account signs out never shows, and nothing more is asked", async () => {
+    const { t, list } = await opened();
+    who.id = null;
+    app.call.mockClear();
+    expect(t.listOwner()).toBe(false);
+    list.resolve({ tickets: [row(9)], more: false });
+    await settle();
+    expect(t.ticketList()).toMatchObject({ tickets: null, loading: false });
+    expect(app.call).not.toHaveBeenCalled();
+    t.resetTicket();
+  });
+
+  it("a ticket picked from the list closes when its account signs out; one made here stays", async () => {
+    const { t } = await opened();
+    who.id = null;
+    expect(t.openTicket()?.ticket?.number).toBe(42);
+    who.id = "user_a";
+    app.call.mockResolvedValue({ tickets: [], more: false });
+    t.openTicketList();
+    app.call.mockResolvedValue(read(9, "hi"));
+    t.showTicket(row(9));
+    expect(t.openTicket()?.ticket?.number).toBe(9);
+    who.id = null;
+    expect(t.openTicket()).toBeNull();
+    t.resetTicket();
+  });
+
+  it("asks nothing while everything is stopped, and reads the list and the picked ticket on Resume", async () => {
+    const { t, list } = await opened();
+    list.resolve({ tickets: [row(9)], more: false });
+    await settle();
+    stop.running = false;
+    app.call.mockReset();
+    t.openTicketList();
+    expect(t.listError(t.ticketList()!)).toBe("Everything is stopped. Resume to see your tickets.");
+    t.showTicket(row(9));
+    expect(app.call).not.toHaveBeenCalled();
+    stop.running = true;
+    app.call.mockResolvedValue(read(9, "hi"));
+    stop.resume();
+    await settle();
+    expect(app.call.mock.calls).toEqual([["support_ticket_read", { number: 9, link: link(9) }]]);
+    expect(t.openTicket()).toMatchObject({ unread: false, ticket: { messages: [{ body: "hi" }] } });
+    t.resetTicket();
+  });
+
+  it("reads a picked ticket though the last one's read is still out, whose answer changes nothing", async () => {
+    const { t } = await opened();
+    const slow = deferred<unknown>();
+    app.call.mockReturnValueOnce(slow.promise);
+    void t.refreshTicket();
+    app.call.mockResolvedValueOnce(read(9, "hi"));
+    t.showTicket(row(9));
+    await settle();
+    slow.resolve(ticket([["user", "help"], ["admin", "old"]]));
+    await settle();
+    expect(t.openTicket()?.ticket).toMatchObject({ number: 9, messages: [{ body: "hi" }] });
+    t.resetTicket();
+  });
+
+  it("an answer still on its way keeps its words until it went, and is sent with the ticket's own link", async () => {
+    const { t } = await opened();
+    app.call.mockResolvedValue(read(9, "hi"));
+    t.showTicket(row(9));
+    await settle();
+    const nine = t.openTicket()!;
+    const out = deferred<unknown>();
+    nine.draft = "Thanks";
+    app.call.mockReset();
+    app.call.mockReturnValueOnce(out.promise);
+    const sent = t.sendTicket("Thanks");
+    expect(app.call).toHaveBeenLastCalledWith("support_ticket_send", { number: 9, link: link(9), message: "Thanks" });
+    app.call.mockResolvedValue(read(7, "seven"));
+    t.openTicketList();
+    t.showTicket(row(7));
+    out.reject({ kind: "support", message: "Too many messages. Wait a minute, then try again." });
+    expect(await sent).toBe(false);
+    expect(t.openTicket()?.error).toBeNull();
+    t.openTicketList();
+    t.showTicket(row(9));
+    expect(t.openTicket()).toMatchObject({ draft: "Thanks", error: "Too many messages. Wait a minute, then try again." });
+    t.resetTicket();
+  });
+
+  it("a ticket whose link was replaced works again once picked from the list", async () => {
+    const { t } = await opened();
+    app.call.mockRejectedValueOnce({ kind: "support-link", message: "This ticket's link no longer works." });
+    await t.refreshTicket();
+    expect(t.openTicket()?.linkDead).not.toBeNull();
+    app.call.mockResolvedValue({ ...read(42, "help"), url: link(5) });
+    t.openTicketList();
+    t.showTicket({ ...row(42), url: link(5) });
+    await settle();
+    expect(app.call).toHaveBeenLastCalledWith("support_ticket_read", { number: 42, link: link(5) });
+    expect(t.openTicket()).toMatchObject({ linkDead: null, ticket: { url: link(5) } });
+    t.resetTicket();
   });
 });

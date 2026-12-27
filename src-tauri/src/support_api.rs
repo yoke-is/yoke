@@ -1,7 +1,8 @@
 //! Yoke's support on yoke.is: tickets the person makes from Help, and the customer success group
 //! they can write to. A ticket made here belongs to the signed-in account (its access token goes
 //! with the create), and its secret link's token is kept on this Mac in `support-tickets.json`
-//! (0600), so the person can read and answer it later, signed in or not. The server can read every
+//! (0600), so the person can read and answer it later, signed in or not. The list of all their tickets
+//! comes from yoke.is each time it is opened, and isn't kept. The server can read every
 //! ticket; Help's panel says so. Every failure is told in fixed words: nothing yoke.is said is shown.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -17,6 +18,7 @@ const SUBJECT_MAX: usize = 80;
 const READ_MAX_BYTES: u64 = 512 * 1024;
 
 const SIGN_IN: &str = "Sign in to Yoke to make a ticket.";
+const SIGN_IN_LIST: &str = "Sign in to Yoke to see your tickets.";
 const SIGN_IN_AGAIN: &str =
     "yoke.is didn't accept your sign-in. Sign out, log in again, then try again.";
 const UNREACHABLE: &str = "Yoke couldn't reach yoke.is. Check your connection and try again.";
@@ -32,6 +34,8 @@ const LINK_DEAD: &str = "This ticket's link no longer works. If you replaced it,
 const NOT_HERE: &str = "Yoke doesn't have that ticket's link on this Mac any more.";
 const FAILED: &str = "Yoke couldn't send that. Try again.";
 const READ_FAILED: &str = "Yoke couldn't check for support's answer.";
+const LIST_FAILED: &str = "Yoke couldn't read your tickets. Try again.";
+const LIST_TOO_MANY: &str = "Too many tries. Wait a minute, then try again.";
 const UNREADABLE: &str = "Yoke couldn't read the tickets saved on this Mac. Nothing was sent.";
 const NOT_KEPT: &str = "Yoke made the ticket but couldn't save its link on this Mac.";
 
@@ -68,6 +72,26 @@ pub struct Message {
     pub role: String,
     pub body: String,
     pub created_at: String,
+}
+
+/// One of the signed-in person's tickets, as yoke.is lists them: made here or anywhere else. `url`
+/// is its secret link as it is now; none of these is kept on this Mac.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub number: u64,
+    pub subject: String,
+    pub status: String,
+    pub updated_at: String,
+    pub url: String,
+    /// False for one made without signing in, to an address the account has verified.
+    pub signed_in: bool,
+}
+
+/// The person's tickets, the latest change first. `more`: yoke.is has older ones it left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mine {
+    pub tickets: Vec<Listed>,
+    pub more: bool,
 }
 
 fn agent() -> ureq::Agent {
@@ -214,9 +238,7 @@ pub fn create(
     else {
         return Err(FAILED.into());
     };
-    if !link.starts_with(&format!("{}/support/t/#", base.trim_end_matches('/')))
-        || !secret.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if secret_in(base, link) != Some(secret) {
         return Err(FAILED.into());
     }
     let t = Kept {
@@ -242,7 +264,25 @@ pub fn create(
     }))
 }
 
-fn find(dir: &Path, number: u64) -> Result<Kept, String> {
+/// The token in a ticket's secret `link`: None for a link that isn't this site's own.
+fn secret_in<'a>(base: &str, link: &'a str) -> Option<&'a str> {
+    link.strip_prefix(base.trim_end_matches('/'))?
+        .strip_prefix("/support/t/#")
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Ticket `number`'s link: `link` when the window has it from [`mine`], else the one kept here.
+fn find(base: &str, dir: &Path, number: u64, link: Option<&str>) -> Result<Kept, String> {
+    if let Some(url) = link {
+        let token = secret_in(base, url).ok_or(LINK_DEAD)?;
+        return Ok(Kept {
+            number,
+            token: token.into(),
+            url: url.into(),
+            subject: String::new(),
+            at: 0,
+        });
+    }
     kept(dir)
         .map_err(|_| UNREADABLE.to_string())?
         .into_iter()
@@ -276,9 +316,31 @@ fn read_kept(base: &str, k: &Kept) -> Result<Ticket, String> {
     })
 }
 
-/// The ticket numbered `number` that this Mac made, read from yoke.is with its secret link.
-pub fn read(base: &str, dir: &Path, number: u64) -> Result<Ticket, String> {
-    read_kept(base, &find(dir, number)?).map_err(|e| match e.as_str() {
+/// Every ticket yoke.is says belongs to the signed-in person (`token`), wherever it was made.
+pub fn mine(base: &str, token: Option<&str>) -> Result<Mine, String> {
+    let token = token.ok_or(SIGN_IN_LIST)?;
+    let v = answer(request(base, "GET", "/api/support/my-tickets", Some(token)).call()).map_err(
+        |e| match e.as_str() {
+            FAILED => LIST_FAILED.into(),
+            TOO_MANY => LIST_TOO_MANY.into(),
+            _ => e,
+        },
+    )?;
+    let mine = serde_json::from_value::<Mine>(v).map_err(|_| LIST_FAILED.to_string())?;
+    // A link that couldn't open its ticket here isn't handed to the window.
+    if mine
+        .tickets
+        .iter()
+        .any(|t| secret_in(base, &t.url).is_none())
+    {
+        return Err(LIST_FAILED.into());
+    }
+    Ok(mine)
+}
+
+/// The ticket numbered `number`, read from yoke.is with its secret link ([`find`]).
+pub fn read(base: &str, dir: &Path, number: u64, link: Option<&str>) -> Result<Ticket, String> {
+    read_kept(base, &find(base, dir, number, link)?).map_err(|e| match e.as_str() {
         FAILED => READ_FAILED.into(),
         _ => e,
     })
@@ -286,8 +348,14 @@ pub fn read(base: &str, dir: &Path, number: u64) -> Result<Ticket, String> {
 
 /// Add the person's `message` to ticket `number`, then read it back: None when it went but the
 /// ticket couldn't be read, since an error would have the person send it twice.
-pub fn send(base: &str, dir: &Path, number: u64, message: &str) -> Result<Option<Ticket>, String> {
-    let k = find(dir, number)?;
+pub fn send(
+    base: &str,
+    dir: &Path,
+    number: u64,
+    link: Option<&str>,
+    message: &str,
+) -> Result<Option<Ticket>, String> {
+    let k = find(base, dir, number, link)?;
     let message = checked(message)?;
     link_answer(
         request(base, "POST", "/api/tickets/thread", None)
@@ -481,7 +549,9 @@ mod tests {
             (200, REPLIED),
         ]);
         create(&base, dir.path(), Some("tok-1"), "hi", "0.1.30", 1).unwrap();
-        let t = send(&base, dir.path(), 7, " Thanks ").unwrap().unwrap();
+        let t = send(&base, dir.path(), 7, None, " Thanks ")
+            .unwrap()
+            .unwrap();
         assert_eq!(
             t.messages
                 .iter()
@@ -502,7 +572,7 @@ mod tests {
         );
         assert!(posted.ends_with(r#"{"message":"Thanks"}"#), "{posted}");
         assert_eq!(
-            send(&base, dir.path(), 8, "x").unwrap_err(),
+            send(&base, dir.path(), 8, None, "x").unwrap_err(),
             "Yoke doesn't have that ticket's link on this Mac any more."
         );
     }
@@ -515,8 +585,8 @@ mod tests {
         // yoke.is answers 404 both for a replaced link and for a deleted ticket.
         let said = "This ticket's link no longer works. If you replaced it, open the ticket from \
                     Your tickets on yoke.is.";
-        assert_eq!(read(&base, dir.path(), 7).unwrap_err(), said);
-        assert_eq!(send(&base, dir.path(), 7, "x").unwrap_err(), said);
+        assert_eq!(read(&base, dir.path(), 7, None).unwrap_err(), said);
+        assert_eq!(send(&base, dir.path(), 7, None, "x").unwrap_err(), said);
         assert_eq!(error_kind(said), "support-link");
     }
 
@@ -556,10 +626,10 @@ mod tests {
             }
         );
         assert_eq!(kept(dir.path()).unwrap().len(), 1);
-        assert_eq!(send(&base, dir.path(), 7, "Thanks").unwrap(), None);
+        assert_eq!(send(&base, dir.path(), 7, None, "Thanks").unwrap(), None);
         // A read that fails says so in a read's words, not a send's.
         assert_eq!(
-            read(&base, dir.path(), 7).unwrap_err(),
+            read(&base, dir.path(), 7, None).unwrap_err(),
             "Yoke couldn't check for support's answer."
         );
         assert_eq!(asked.iter().count(), 5);
@@ -577,7 +647,7 @@ mod tests {
             create(base, dir.path(), Some("t"), "help", "0.1.30", 1).unwrap_err(),
             want
         );
-        assert_eq!(send(base, dir.path(), 7, "x").unwrap_err(), want);
+        assert_eq!(send(base, dir.path(), 7, None, "x").unwrap_err(), want);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{\"number\":7,");
     }
 
@@ -625,7 +695,10 @@ mod tests {
         assert_eq!(make().unwrap_err(), want);
         assert!(kept(dir.path()).unwrap().is_empty());
         make().unwrap();
-        assert_eq!(send(&base, dir.path(), 7, "Thanks").unwrap_err(), want);
+        assert_eq!(
+            send(&base, dir.path(), 7, None, "Thanks").unwrap_err(),
+            want
+        );
         assert_eq!(asked.iter().count(), 4);
     }
 
@@ -648,6 +721,87 @@ mod tests {
                 && got.contains("Authorization: Bearer tok-1\n"),
             "{got}"
         );
+    }
+
+    #[test]
+    fn a_persons_tickets_come_with_their_sign_in_and_one_opens_by_its_listed_link() {
+        const LIST: &str = r#"{"ok":true,"more":true,"tickets":[{"number":9,"subject":"Invoice","status":"resolved","created_at":"a","updated_at":"b","url":"BASE/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef","signed_in":false}]}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let (base, asked) = site(vec![
+            (200, LIST),
+            (200, THREAD),
+            (200, r#"{"ok":true}"#),
+            (200, REPLIED),
+        ]);
+        let got = mine(&base, Some("tok-1")).unwrap();
+        let url = format!("{base}/support/t/#{SECRET}");
+        assert_eq!(
+            got,
+            Mine {
+                tickets: vec![Listed {
+                    number: 9,
+                    subject: "Invoice".into(),
+                    status: "resolved".into(),
+                    updated_at: "b".into(),
+                    url: url.clone(),
+                    signed_in: false,
+                }],
+                more: true,
+            }
+        );
+        let list = asked.recv().unwrap();
+        assert!(
+            list.starts_with("GET /api/support/my-tickets HTTP/1.1\n")
+                && list.contains("Authorization: Bearer tok-1\n"),
+            "{list}"
+        );
+        let t = read(&base, dir.path(), 9, Some(&url)).unwrap();
+        assert_eq!((t.number, t.url.as_str()), (9, url.as_str()));
+        send(&base, dir.path(), 9, Some(&url), "Thanks").unwrap();
+        for _ in 0..2 {
+            let r = asked.recv().unwrap();
+            assert!(
+                r.contains(&format!("x-ticket-token: {SECRET}\n")) && !r.contains("Authorization"),
+                "{r}"
+            );
+        }
+        // Another ticket's link is never written to this Mac.
+        assert!(!dir.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn a_list_that_cant_be_read_says_so_and_a_link_elsewhere_is_never_asked() {
+        // Nothing listens here: a request would fail as unreachable, not with these words.
+        let nowhere = "http://127.0.0.1:9";
+        let e = mine(nowhere, None).unwrap_err();
+        assert_eq!(e, "Sign in to Yoke to see your tickets.");
+        let dir = tempfile::tempdir().unwrap();
+        for link in [
+            "https://evil.test/support/t/#ab",
+            "http://127.0.0.1:9.evil.test/support/t/#ab",
+            "http://127.0.0.1:9/support/t/#",
+            "http://127.0.0.1:9/support/t/#a b",
+        ] {
+            assert_eq!(
+                read(nowhere, dir.path(), 7, Some(link)).unwrap_err(),
+                LINK_DEAD
+            );
+        }
+        for (status, body, want) in [
+            (401, "{}", SIGN_IN_AGAIN),
+            (429, "{}", "Too many tries. Wait a minute, then try again."),
+            (500, "{}", "Yoke couldn't read your tickets. Try again."),
+            (503, "{}", UNAVAILABLE),
+            (200, r#"{"ok":true}"#, LIST_FAILED),
+            (
+                200,
+                r#"{"more":false,"tickets":[{"number":9,"subject":"s","status":"resolved","updated_at":"b","url":"https://evil.test/support/t/#ab","signed_in":true}]}"#,
+                LIST_FAILED,
+            ),
+        ] {
+            let (base, _asked) = site(vec![(status, body)]);
+            assert_eq!(mine(&base, Some("t")).unwrap_err(), want, "{status} {body}");
+        }
     }
 
     #[test]

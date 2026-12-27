@@ -316,6 +316,12 @@ const previewOnline = new Map<string, boolean>();
 const epicTargets = new Map<string, { preview: string; name: string }>();
 const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
 const siteMode = params.get("site");
+/** Tickets the mock's account made before, of each status, one of them on yoke.is signed out. */
+const mockOldTickets = [
+  { number: 31, subject: "How do I move a project to another Mac?", status: "awaiting_user", at: "2026-12-20T16:20:00Z", said: [["user", "How do I move a project to another Mac?"], ["admin", "Open Settings on the new Mac and pick Add project. Your files stay where they are."]] },
+  { number: 24, subject: "An invoice in my company's name, for the credits our whole team bought in November and December", status: "resolved", at: "2026-12-11T09:05:00Z", said: [["user", "Could you send an invoice?"], ["admin", "Sent."]] },
+  { number: 17, subject: "Can I use Yoke with Gemini?", status: "awaiting_support", at: "2026-12-02T12:00:00Z", said: [["user", "Can I use Yoke with Gemini?"]] },
+].map(({ at, said, ...t }) => ({ ...t, url: `https://yoke.is/support/t/#${String(t.number).repeat(24)}`, messages: said.map(([role, body]) => ({ role, body, created_at: at })) }));
 let mockTicket: { number: number; subject: string; url: string; status: string; messages: { role: string; body: string; created_at: string }[] } | null = null;
 const demoPreview = (project: string) => `${project}.786b15ecd0f3da6e`;
 const previewUrl = (id: string) => `https://ydp-${id.includes(".") ? id.toLowerCase().replace(".", "-") : "3f2a9c41d07be5a1c8e2"}.yoke-is.workers.dev`;
@@ -2863,7 +2869,20 @@ mockIPC(async (cmd, args) => {
       };
       return mockTicket;
     }
-    case "support_ticket_read":
+    // The account's tickets, one made elsewhere among them; `?support=listfail` or `none` for the rest.
+    case "support_tickets_mine": {
+      await new Promise((r) => setTimeout(r, 300));
+      if (params.get("support") === "listfail") throw { kind: "support", message: "Yoke couldn't reach yoke.is. Check your connection and try again." };
+      if (params.get("support") === "none") return { tickets: [], more: false };
+      const rows = [...(mockTicket ? [mockTicket] : []), ...mockOldTickets];
+      return { more: false, tickets: rows.map((t) => ({ number: t.number, subject: t.subject, status: t.status, updated_at: t.messages.at(-1)!.created_at, url: t.url, signed_in: t.number !== 17 })) };
+    }
+    case "support_ticket_read": {
+      const old = mockOldTickets.find((t) => t.number === Number(a.number) && t.url === a.link);
+      if (old) {
+        await new Promise((r) => setTimeout(r, 200));
+        return structuredClone(old);
+      }
       if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
       if (params.get("support") === "replaced") throw { kind: "support-link", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       if (mockTicket.messages.at(-1)?.role === "user") {
@@ -2871,12 +2890,20 @@ mockIPC(async (cmd, args) => {
         mockTicket.status = "awaiting_user";
       }
       return mockTicket;
-    case "support_ticket_send":
+    }
+    case "support_ticket_send": {
+      const old = mockOldTickets.find((t) => t.number === Number(a.number) && t.url === a.link);
+      if (old) {
+        old.messages.push({ role: "user", body: String(a.message).trim(), created_at: new Date().toISOString() });
+        old.status = "awaiting_support";
+        return structuredClone(old);
+      }
       if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
       if (params.get("support") === "replaced") throw { kind: "support-link", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       mockTicket.messages.push({ role: "user", body: String(a.message).trim(), created_at: new Date().toISOString() });
       mockTicket.status = "awaiting_support";
       return mockTicket;
+    }
     case "support_team":
       return mockSupport.members;
     case "whats_new":
