@@ -171,6 +171,8 @@ pub mod task_changes;
 mod task_informed;
 pub mod team;
 pub mod terminal;
+#[cfg(test)]
+mod test_git;
 mod tracker_upkeep;
 mod transcripts;
 pub mod unblock_replacement;
@@ -293,7 +295,6 @@ const HOST_ONLY: &[&str] = &[
     "worker_setup",
     "worker_trust",
     // The host's own project kitchens.
-    "retry_kitchen_restart",
     "stop_retry_reopen",
     "stop_suspended_kitchens",
     // The host's window keeps the room's canvases and their files.
@@ -311,11 +312,9 @@ const HOST_ONLY: &[&str] = &[
     "sketch_scene",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
-    // Reads an image out of the host's thread file; a guest's room sends its images inline.
-    "chat_agent_action",
     // The host posts into the agent thread as themself; a guest reads it only.
     "agent_thread_post",
-    "chat_image",
+    "chat_agent_action",
     // The terminal is the person's own shell on this Mac.
     "account_accept",
     "account_add",
@@ -646,6 +645,7 @@ const GUEST_SAFE: &[&str] = &[
     // An Owner's or Collaborator's own message: the host's app checks both.
     "chat_cancel",
     "chat_history",
+    "chat_image",
     "chat_outbox",
     "chat_poll",
     "chat_send",
@@ -3070,10 +3070,14 @@ async fn kitchen_status(
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
 /// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
-/// aren't running (`not_running`), both with kitchen's words as the message, which the
-/// window keeps out of its own.
+/// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), each of these
+/// with kitchen's words as the message, which the window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
+        kitchen_revive::Down::Error(e) if kitchen_revive::not_open(&e).is_some() => UiError {
+            kind: "kitchen_closed".into(),
+            message: e.to_string(),
+        },
         kitchen_revive::Down::Error(e) => e.into(),
         kitchen_revive::Down::Starting => UiError {
             kind: "restarting".into(),
@@ -3088,21 +3092,6 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
             message: problem,
         },
     }
-}
-
-/// Try again on a kitchen Yoke couldn't start again by itself: why it didn't, or nothing.
-#[tauri::command]
-async fn retry_kitchen_restart(
-    b: State<'_, Bridge>,
-    s: State<'_, Arc<stop::Stop>>,
-    id: String,
-) -> R<Option<String>> {
-    let (stop, bridge) = (Arc::clone(s.inner()), Arc::clone(b.inner()));
-    blocking(&b, move |b| {
-        let kitchen = b.store().get_project(&id)?.kitchen;
-        Ok(kitchen_revive::retry(&bridge, &stop, &kitchen).err())
-    })
-    .await
 }
 
 #[tauri::command]
@@ -3485,7 +3474,7 @@ async fn chat_history(
     since: Option<u64>,
 ) -> R<History> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| r.thread())).map(History::Events);
+        return from_room(g.window_thread(&id)).map(History::Events);
     }
     let t = Arc::clone(t.inner());
     if cursor == Some(true) {
@@ -3508,18 +3497,23 @@ async fn chat_image(
     id: String,
     reference: String,
 ) -> R<String> {
+    let not_here = || UiError {
+        kind: "invalid".into(),
+        message: "That image isn't in this project.".into(),
+    };
+    if g.mode_in(&id) != guest::Mode::Host {
+        return from_room(g.window_image(&id, &reference))?.ok_or_else(not_here);
+    }
     if !own_image(&g, &id, &reference) {
-        return Err(UiError {
-            kind: "invalid".into(),
-            message: "That image isn't in this project.".into(),
-        });
+        return Err(not_here());
     }
     let t = Arc::clone(t.inner());
     blocking(&b, move |_| Ok(t.image(&reference)?)).await
 }
 
 /// Whether `reference` names an image in project `id`'s own thread on this Mac. A message in a
-/// joined project can name any thread here, so the room's text never reads this Mac's files.
+/// joined project can name any thread here, so the room's text never reads this Mac's files: its
+/// own images come from the room (`Guest::window_image`).
 fn own_image(g: &guest::Guest, id: &str, reference: &str) -> bool {
     let thread = reference
         .strip_prefix(chat::IMAGE_REF)
@@ -3643,6 +3637,11 @@ async fn chat_send(
                 send(Some(m))
             }
             None => channels::send_placed(dir, &id, channel.as_deref(), send),
+        };
+        // One taken back out of the thread because it didn't go stays hidden, so it goes under a new id.
+        let message = match message {
+            Some(m) if t.taken_back(&id, &m)? => None,
+            message => message,
         };
         // A press sends once: a retry under the same id, or the same words while the first
         // still waits, sends nothing more. A steer and Yoke's setup message aren't waited on.
@@ -3922,7 +3921,7 @@ async fn chat_cancel(
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room(g.cancel(&id, &message))?;
-            from_room(g.with(&id, |r| r.thread()))
+            from_room(g.window_thread(&id))
         })
         .await;
     }
@@ -4214,7 +4213,7 @@ async fn chat_poll(
     since: Option<u64>,
 ) -> R<Polled> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
+        return from_room(g.window_thread(&id)).map(Polled::whole);
     }
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
@@ -4238,7 +4237,7 @@ async fn chat_outbox(
     since: Option<u64>,
 ) -> R<Polled> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
+        return from_room(g.window_thread(&id)).map(Polled::whole);
     }
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
@@ -10250,12 +10249,10 @@ pub fn run() {
             };
             let source = imessage_inbound::PlowSource { b: &b };
             let mut deliver = |from: &chat::FromImessage, body: &str| {
-                // To the swarm the mark was saved for, without finding it again.
-                let pinned = b.hold_imessage_session(&project)?;
                 t.send_from_host(
                     &b,
                     &project.id,
-                    &pinned,
+                    &project,
                     None,
                     &chat::imessage_text(from, body),
                     None,
@@ -10851,7 +10848,6 @@ pub fn run() {
             remove_project,
             list_kitchens,
             kitchen_status,
-            retry_kitchen_restart,
             has_beads,
             bd_init,
             kitchens_overview,
@@ -11247,6 +11243,21 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_kitchen_that_is_down_reaches_the_window_by_kind() {
+        use super::{kitchen_revive::Down, BridgeError};
+        let kind = |down| super::revive_error(down).kind;
+        let hint = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open";
+        assert_eq!(
+            [
+                kind(Down::NotRunning(format!("{hint} --resume in /x"))),
+                kind(Down::Error(BridgeError::Failed(format!("{hint} in /x")))),
+                kind(Down::Error(BridgeError::Failed("ERR_KITCHEN busy".into()))),
+            ],
+            ["not_running", "kitchen_closed", "failed"]
+        );
+    }
+
     #[test]
     fn a_sign_in_refused_for_its_server_reaches_the_window_in_its_own_words() {
         let e = super::UiError::from(super::auth::AuthError::NotCovered(
@@ -14144,6 +14155,7 @@ mod tests {
         assert!(super::host_only_refusal(&only_host, "deploy_inspect", &bytes).is_none());
         // What a guest may run answers for either project, and Mac-wide commands still run.
         assert_eq!(refused(&g, "chat_history", json!({ "id": room })), None);
+        assert_eq!(refused(&g, "chat_image", json!({ "id": room })), None);
         assert_eq!(refused(&g, "accounts_list", json!({})), None);
         // A Mac that doesn't host runs none of them, whatever they name.
         let fresh = crate::guest::Guest::new(d.path().join("fresh"));
