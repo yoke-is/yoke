@@ -4152,7 +4152,7 @@ impl HostRoom {
     }
 
     /// The answers to Owners' asks for the agents' pictures that have been read by now. Whoever
-    /// stopped being an Owner meanwhile gets none.
+    /// stopped being an Owner meanwhile, or may have, gets none.
     pub fn pictures_read(&mut self) -> Vec<Frame> {
         use crate::library_room::{Reply, OWNERS_PICTURES, PICTURES_UNREADY};
         use std::sync::mpsc::TryRecvError;
@@ -4171,7 +4171,7 @@ impl HostRoom {
                 continue;
             }
             let owner = (self.member(member)).is_some_and(|m| m.role == RoomRole::Owner);
-            let answer = if owner {
+            let answer = if self.current_owners().contains(member) {
                 read.and_then(|mut all| {
                     let shown = self.shown_agents().unwrap_or_default();
                     all.retain(|p| shown.contains(&p.agent));
@@ -4179,6 +4179,9 @@ impl HostRoom {
                     self.spend_library(member, sent.len() as u64)?;
                     Ok((Reply::Pictures {}, sent))
                 })
+            } else if owner {
+                // Their record says Owner, but a change since may have been missed.
+                Err(PICTURES_UNREADY.into())
             } else {
                 Err(OWNERS_PICTURES.into())
             };
@@ -11859,16 +11862,22 @@ pub(crate) mod tests {
 
     #[test]
     fn someone_who_stops_being_an_owner_while_the_pictures_are_read_gets_none() {
-        use crate::library_room::OWNERS_PICTURES;
+        use crate::library_room::{OWNERS_PICTURES, PICTURES_UNREADY};
         let d = tempfile::tempdir().unwrap();
         type Change = fn(&mut HostRoom);
-        let cases: [(Change, Option<Result<Vec<_>, String>>); 3] = [
+        let cases: [(Change, Option<Result<Vec<_>, String>>); 5] = [
             (|_| {}, Some(Ok(vec![a_picture()]))),
             (
                 |h| h.room.members[0].role = RoomRole::Collaborator,
                 Some(Err(OWNERS_PICTURES.into())),
             ),
             (|h| h.room.revoked.push("m1".into()), None),
+            // Whether they are still an Owner isn't known until the relay's list is read again.
+            (|h| h.lost_track(), Some(Err(PICTURES_UNREADY.into()))),
+            (
+                |h| h.unchecked_leaves.push("m1".into()),
+                Some(Err(PICTURES_UNREADY.into())),
+            ),
         ];
         for (change, answer) in cases {
             let sous = FakeSous::default();
