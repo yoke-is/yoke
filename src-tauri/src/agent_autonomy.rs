@@ -273,10 +273,12 @@ pub fn view(dir: &Path, defs: &Definitions, project: &str, cook: &str) -> Result
 
 /// The level `cook` in `project` starts at on a Mac's node, which chooses what it may do there
 /// without asking: its own or the host's, held to what the host's fine-tune in Settings →
-/// Autonomy lets act without asking, so a fine-tune can only lower it.
+/// Autonomy lets act without asking, so a fine-tune can only lower it. The host's level saved with
+/// its own threshold spelled out, as Settings saves it, is no fine-tune and holds no agent.
 pub fn node_level(dir: &Path, defs: &Definitions, project: &str, cook: &str) -> Result<Autonomy> {
     let level = view(dir, defs, project, cook)?.level;
-    let Some(allowed) = defs.ask_before_acting_at else {
+    let own = defs.profile().action_threshold();
+    let Some(allowed) = defs.ask_before_acting_at.filter(|at| *at != own) else {
         return Ok(level);
     };
     Ok(Autonomy::ALL
@@ -556,6 +558,42 @@ mod tests {
         .unwrap();
         assert_eq!(at_level(&tuned), Autonomy::Teammate);
         assert_eq!(at_level(&defs(Autonomy::Intern)), Autonomy::Yolo);
+    }
+
+    #[test]
+    fn a_level_saved_with_its_own_threshold_holds_no_agent_given_a_higher_one() {
+        // What Save in Settings writes: the level, with every threshold spelled out.
+        let saved = |level: &str, act: &str| -> Definitions {
+            serde_json::from_value(serde_json::json!({
+                "low": "l", "medium": "m", "high": "h", "very_high": "v",
+                "autonomy": level, "ask_before_merging_at": "medium",
+                "ask_before_acting_at": act, "automatic_deploys": false,
+            }))
+            .unwrap()
+        };
+        let d = tempfile::tempdir().unwrap();
+        let teammate = saved("teammate", "high");
+        let own = at(Autonomy::Yolo);
+        set(d.path(), &teammate, "P", "raised", own, "Dan", true, 0).unwrap();
+        let starts =
+            |host: &Definitions, cook: &str| node_level(d.path(), host, "P", cook).unwrap();
+        for (level, act) in [
+            ("intern", "low"),
+            ("apprentice", "medium"),
+            ("teammate", "high"),
+            ("senior", "very-high"),
+        ] {
+            assert_eq!(
+                starts(&saved(level, act), "raised"),
+                Autonomy::Yolo,
+                "{level}"
+            );
+        }
+        assert_eq!(starts(&teammate, "other"), Autonomy::Teammate);
+        // One the host moved off the level's own still holds every agent.
+        let tuned = saved("teammate", "medium");
+        assert_eq!(starts(&tuned, "raised"), Autonomy::Apprentice);
+        assert_eq!(starts(&tuned, "other"), Autonomy::Apprentice);
     }
 
     #[test]
