@@ -8902,19 +8902,12 @@ async fn node_agent_start(
         // What the agent may do without asking follows its level here, never its runtime's
         // own settings; risk levels that can't be read start nothing.
         let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
-        if node_local::runs_named(&store::home(), &id, &name).map_err(BridgeError::Failed)? {
-            return invalid(&agent_autonomy::name_in_use(&name));
-        }
-        let in_swarm = || {
-            let swarm = b.status(&project).map_err(|e| {
-                BridgeError::Invalid(format!(
-                    "Couldn't tell whether {name} is still used here: {e}"
-                ))
-            })?;
-            Ok((swarm.agents.iter()).any(|a| a.name.eq_ignore_ascii_case(&name)))
-        };
+        let on_node = node_local::live_names(&store::home(), &id).map_err(BridgeError::Failed)?;
+        let in_swarm = b
+            .status(&project)
+            .map(|s| s.agents.into_iter().map(|a| a.name).collect());
         let dir = b.store().dir();
-        let level = agent_autonomy::new_node_level(dir, &defs, &id, &name, in_swarm)?;
+        let level = agent_autonomy::new_node_level(dir, &defs, &id, &name, &on_node, in_swarm)?;
         let started = node_local::start_agent(
             &store::home(),
             &id,

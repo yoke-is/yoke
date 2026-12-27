@@ -855,14 +855,15 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
-/// Whether an agent called `name` may still run in `project` on this Mac's node.
-pub fn runs_named(home: &Path, project: &str, name: &str) -> Result<bool, String> {
-    Ok(names_live(&list_agents(home, project)?, name))
+/// The names of `project`'s agents that may still run on this Mac's node.
+pub fn live_names(home: &Path, project: &str) -> Result<Vec<String>, String> {
+    Ok(names_live(&list_agents(home, project)?))
 }
 
-fn names_live(agents: &[Value], name: &str) -> bool {
-    let named = |a: &Value| (a["name"].as_str()).is_some_and(|n| n.eq_ignore_ascii_case(name));
-    agents.iter().any(|a| !ended(a) && named(a))
+fn names_live(agents: &[Value]) -> Vec<String> {
+    (agents.iter().filter(|a| !ended(a)))
+        .filter_map(|a| Some(a["name"].as_str()?.into()))
+        .collect()
 }
 
 /// This Mac's node agents that may still run, across its projects, as `agent.list` gives them, or
@@ -1924,8 +1925,7 @@ mod tests {
             json!({"name": "old", "life": "exited"}),
             json!({"name": "gone", "life": "stopped"}),
         ];
-        let used = ["scout", "probe", "old", "gone", "new"].map(|n| names_live(&agents, n));
-        assert_eq!(used, [true, true, false, false, false]);
+        assert_eq!(names_live(&agents), ["Scout", "probe"]);
     }
 
     #[test]
