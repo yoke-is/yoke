@@ -26,7 +26,10 @@ const FULL: &str = "yoke.is can't take reports right now. Email hello@yoke.is in
 const TOO_MANY: &str = "Too many messages. Wait a minute, then try again.";
 const TOO_LONG: &str = "That message is too long. Shorten it and try again.";
 const EMPTY: &str = "Write a message first.";
-const NOT_FOUND: &str = "That ticket isn't on yoke.is any more.";
+/// A 404 for a ticket's link: yoke.is gives the same one for a replaced link and a deleted ticket.
+const LINK_DEAD: &str = "This ticket's link no longer works. If you replaced it, open the ticket \
+                         from Your tickets on yoke.is.";
+const NOT_HERE: &str = "Yoke doesn't have that ticket's link on this Mac any more.";
 const FAILED: &str = "Yoke couldn't send that. Try again.";
 const READ_FAILED: &str = "Yoke couldn't check for support's answer.";
 const UNREADABLE: &str = "Yoke couldn't read the tickets saved on this Mac. Nothing was sent.";
@@ -84,6 +87,15 @@ pub fn request(base: &str, method: &str, path: &str, token: Option<&str>) -> ure
     }
 }
 
+/// The kind of a window error that says `message`: a ticket's dead link has its own, so the panel
+/// stops offering that link.
+pub fn error_kind(message: &str) -> &'static str {
+    match message {
+        LINK_DEAD => "support-link",
+        _ => "support",
+    }
+}
+
 /// The answer's JSON, or the person's words for why there is none.
 pub fn answer(r: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value, String> {
     match r {
@@ -96,7 +108,7 @@ pub fn answer(r: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Valu
         // gave the one code known here.
         Err(ureq::Error::Status(status, res)) => Err(match status {
             401 => SIGN_IN_AGAIN,
-            404 => NOT_FOUND,
+            404 => UNAVAILABLE,
             413 => TOO_LONG,
             429 => TOO_MANY,
             503 => {
@@ -235,11 +247,19 @@ fn find(dir: &Path, number: u64) -> Result<Kept, String> {
         .map_err(|_| UNREADABLE.to_string())?
         .into_iter()
         .find(|k| k.number == number)
-        .ok_or_else(|| NOT_FOUND.to_string())
+        .ok_or_else(|| NOT_HERE.to_string())
+}
+
+/// [`answer`] for a request made with a ticket's link, where a 404 is about that link.
+fn link_answer(r: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value, String> {
+    match r {
+        Err(ureq::Error::Status(404, _)) => Err(LINK_DEAD.into()),
+        r => answer(r),
+    }
 }
 
 fn read_kept(base: &str, k: &Kept) -> Result<Ticket, String> {
-    let v = answer(
+    let v = link_answer(
         request(base, "GET", "/api/tickets/thread", None)
             .set("x-ticket-token", &k.token)
             .call(),
@@ -269,7 +289,7 @@ pub fn read(base: &str, dir: &Path, number: u64) -> Result<Ticket, String> {
 pub fn send(base: &str, dir: &Path, number: u64, message: &str) -> Result<Option<Ticket>, String> {
     let k = find(dir, number)?;
     let message = checked(message)?;
-    answer(
+    link_answer(
         request(base, "POST", "/api/tickets/thread", None)
             .set("x-ticket-token", &k.token)
             .send_json(serde_json::json!({ "message": message })),
@@ -483,8 +503,31 @@ mod tests {
         assert!(posted.ends_with(r#"{"message":"Thanks"}"#), "{posted}");
         assert_eq!(
             send(&base, dir.path(), 8, "x").unwrap_err(),
-            "That ticket isn't on yoke.is any more."
+            "Yoke doesn't have that ticket's link on this Mac any more."
         );
+    }
+
+    #[test]
+    fn a_link_that_stopped_working_is_never_called_a_missing_ticket() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _asked) = site(vec![(200, MADE), (200, THREAD), (404, "{}"), (404, "{}")]);
+        create(&base, dir.path(), Some("t"), "hi", "0.1.30", 1).unwrap();
+        // yoke.is answers 404 both for a replaced link and for a deleted ticket.
+        let said = "This ticket's link no longer works. If you replaced it, open the ticket from \
+                    Your tickets on yoke.is.";
+        assert_eq!(read(&base, dir.path(), 7).unwrap_err(), said);
+        assert_eq!(send(&base, dir.path(), 7, "x").unwrap_err(), said);
+        assert_eq!(error_kind(said), "support-link");
+    }
+
+    #[test]
+    fn a_404_without_a_ticket_says_nothing_of_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _asked) = site(vec![(404, "{}"), (404, "{}")]);
+        let made = create(&base, dir.path(), Some("t"), "hi", "0.1.30", 1);
+        assert_eq!(made.unwrap_err(), UNAVAILABLE);
+        assert_eq!(team(&base, Some("t")).unwrap_err(), UNAVAILABLE);
+        assert_eq!(error_kind(UNAVAILABLE), "support");
     }
 
     #[test]

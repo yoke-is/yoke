@@ -65,7 +65,7 @@ fn post(base: &str, token: &Token, operation: &str, chars: u64) -> (Charge, bool
     let Ok(url) = crate::ai::endpoint_for(base, "/api/speech/charge") else {
         return (Charge::Unavailable, false);
     };
-    let Ok(token) = token() else {
+    let Ok(token) = token(base) else {
         return (Charge::Unavailable, false);
     };
     let response = ureq::AgentBuilder::new()
@@ -159,7 +159,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn token() -> Token {
-        Arc::new(|| Ok("test-token".into()))
+        Arc::new(|_| Ok("test-token".into()))
     }
 
     pub(crate) const PAID: (&str, &str) = ("200 OK", r#"{"ok":true,"balance_units":99000000}"#);
@@ -247,7 +247,7 @@ pub(crate) mod tests {
     fn an_odd_answer_or_no_sign_in_is_unavailable() {
         let (base, _) = relay(vec![("200 OK", r#"{"ok":false,"balance_units":0}"#)]);
         assert_eq!(pay_at(true, 10, &base, &token()), Charge::Unavailable);
-        let signed_out: Token = Arc::new(|| Err("signed out".into()));
+        let signed_out: Token = Arc::new(|_| Err("signed out".into()));
         assert_eq!(pay_at(true, 10, &base, &signed_out), Charge::Unavailable);
     }
 

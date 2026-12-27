@@ -203,15 +203,20 @@ pub fn new_id(prefix: &str) -> String {
 
 /// A new message from `from` to `to`, checked for what any sender must keep to.
 pub fn compose(from: &str, to: &str, text: &str, at: u64) -> Result<Message, String> {
+    let m = message(from, to, text, at)?;
+    if to.is_empty() || to == from {
+        return Err(NOT_MEMBER.into());
+    }
+    Ok(m)
+}
+
+fn message(from: &str, to: &str, text: &str, at: u64) -> Result<Message, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err(EMPTY.into());
     }
     if text.chars().count() > MAX_TEXT {
         return Err(TOO_LONG.into());
-    }
-    if to.is_empty() || to == from {
-        return Err(NOT_MEMBER.into());
     }
     Ok(Message {
         id: new_id("dm-"),
@@ -222,6 +227,10 @@ pub fn compose(from: &str, to: &str, text: &str, at: u64) -> Result<Message, Str
         got: None,
     })
 }
+
+/// Where a person's notes to themselves are kept: `dm/self/<their account id>.jsonl`. Project ids
+/// are generated, so none is this word.
+const SELF: &str = "self";
 
 /// The frame that carries `s` to its recipient, sealed by `sender` for `room`.
 pub fn seal(key: &RoomKey, sender: Sender, room: &str, s: &Sealed) -> Frame {
@@ -352,6 +361,19 @@ impl Store {
         Store {
             dir: app_dir.join("dm").join(project),
         }
+    }
+
+    /// The notes people signed in on this Mac write to themselves, a file each.
+    pub fn to_self(app_dir: &Path) -> Store {
+        Store::new(app_dir, SELF)
+    }
+
+    /// Keeps `text` as a note from `me` to themselves on this Mac. Nothing is sent.
+    pub fn keep_note(&self, me: &str, text: &str, now: u64) -> Result<(), String> {
+        let m = message(me, me, text, now)?;
+        self.keep(me, &m, now)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     fn file(&self, other: &str) -> io::Result<PathBuf> {
@@ -674,13 +696,68 @@ impl Store {
         std::fs::rename(&tmp, &file)
     }
 
+    /// Adds everything `from` holds to this copy: its conversations, each message once, its read
+    /// marks, and what was deleted there with its day to undo. `from` is left as it is, so one
+    /// that failed can be tried again.
+    pub fn take_in(&self, from: &Store) -> io::Result<()> {
+        let entries = match std::fs::read_dir(&from.dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        std::fs::create_dir_all(&self.dir)?;
+        for e in entries {
+            let e = e?;
+            let name = e.file_name();
+            let other = name.to_str().and_then(|n| n.strip_suffix(".jsonl"));
+            if let Some(other) = other.filter(|o| file_name_ok(o)) {
+                self.merge_back(other, &e.path())?;
+            }
+        }
+        let mut marks = self.read_marks();
+        for (other, at) in from.read_marks() {
+            let mark = marks.entry(other).or_default();
+            *mark = (*mark).max(at);
+        }
+        self.write_marks(&marks)?;
+        if from.deleted_dir().exists() {
+            std::fs::create_dir_all(self.deleted_dir())?;
+            let had = self.changes();
+            for c in from.changes() {
+                let (kept, to) = (from.kept(&c.with, c.at), self.kept(&c.with, c.at));
+                if c.what == "delete" && kept.exists() && !to.exists() {
+                    std::fs::copy(kept, to)?;
+                }
+                if !had.contains(&c) {
+                    self.note(&c)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes everything this Mac keeps here, once another copy has taken it in.
+    pub fn discard(&self) -> io::Result<()> {
+        match std::fs::remove_dir_all(&self.dir) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether this Mac keeps any direct messages of the room.
+    #[cfg(test)]
+    pub fn exists(&self) -> bool {
+        self.dir.exists()
+    }
+
     /// Brings back the latest copy of the conversation with `other` deleted within the day at
     /// `now`, beside anything that arrived since, with its read mark. False when there is none.
     pub fn unforget(&self, other: &str, now: u64) -> io::Result<bool> {
         self.file(other)?;
         self.prune(now);
         let changes = self.changes();
-        let Some(del) = changes.iter().rev().find(|c| {
+        // By time, not place: deletes taken in from another copy come after this one's.
+        let left = changes.iter().filter(|c| {
             c.what == "delete"
                 && c.with == other
                 && now.saturating_sub(c.at) < KEEP_DELETED_MS
@@ -688,7 +765,8 @@ impl Store {
                 && !changes
                     .iter()
                     .any(|u| u.undid == Some(c.at) && u.with == other)
-        }) else {
+        });
+        let Some(del) = left.max_by_key(|c| c.at) else {
             return Ok(false);
         };
         let kept = self.kept(other, del.at);
@@ -723,6 +801,57 @@ mod tests {
 
     fn tmp() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn taking_in_another_copy_keeps_each_message_once_with_its_read_marks_and_deletes() {
+        let d = tmp();
+        let (a, b) = (Store::new(d.path(), "a"), Store::new(d.path(), "b"));
+        let said = |text: &str, at| compose("me", "bo", text, at).unwrap();
+        let both = said("in both", 1);
+        a.keep("me", &both, 1).unwrap();
+        b.keep("me", &both, 1).unwrap();
+        a.keep("me", &said("only there", 2), 2).unwrap();
+        b.keep("me", &said("only here", 3), 3).unwrap();
+        a.mark_read("bo", 9).unwrap();
+        b.mark_read("bo", 4).unwrap();
+        a.keep("me", &compose("me", "cy", "deleted there", 5).unwrap(), 5)
+            .unwrap();
+        a.forget("cy", 6).unwrap();
+        b.take_in(&a).unwrap();
+        let texts = |with: &str| -> Vec<String> {
+            let c = b.conversation("me", with).unwrap();
+            c.into_iter().map(|s| s.message.text).collect()
+        };
+        assert_eq!(texts("bo"), ["in both", "only there", "only here"]);
+        assert_eq!(b.read_marks()["bo"], 9);
+        assert!(texts("cy").is_empty(), "still deleted");
+        assert!(b.wrote_to("me", "cy").unwrap());
+        assert!(b.unforget("cy", 7).unwrap());
+        assert_eq!(texts("cy"), ["deleted there"]);
+        // Taking it in again changes nothing.
+        b.take_in(&a).unwrap();
+        assert_eq!(texts("bo").len(), 3);
+    }
+
+    #[test]
+    fn undo_after_taking_in_another_copy_brings_back_the_latest_delete_first() {
+        let d = tmp();
+        let (a, b) = (Store::new(d.path(), "a"), Store::new(d.path(), "b"));
+        for (store, text, at) in [(&a, "deleted first", 1), (&b, "deleted last", 3)] {
+            let m = compose("me", "bo", text, at).unwrap();
+            store.keep("me", &m, at).unwrap();
+            store.forget("bo", at + 1).unwrap();
+        }
+        b.take_in(&a).unwrap();
+        let texts = || -> Vec<String> {
+            let c = b.conversation("me", "bo").unwrap();
+            c.into_iter().map(|s| s.message.text).collect()
+        };
+        assert!(b.unforget("bo", 5).unwrap());
+        assert_eq!(texts(), ["deleted last"]);
+        assert!(b.unforget("bo", 6).unwrap());
+        assert_eq!(texts().len(), 2);
     }
 
     #[test]
@@ -828,6 +957,36 @@ mod tests {
         assert!(c[0].delivered);
         let file = std::fs::read_to_string(d.path().join("dm/p1/bo.jsonl")).unwrap();
         assert_eq!(file.lines().count(), 2, "{file}");
+    }
+
+    #[test]
+    fn a_note_to_yourself_stays_in_your_own_file_on_this_mac() {
+        let d = tmp();
+        let notes = Store::to_self(d.path());
+        notes.keep_note("user_ada", "  buy milk ", 10).unwrap();
+        notes.keep_note("user_bo", "bo's own", 11).unwrap();
+        let texts = |who: &str| -> Vec<String> {
+            let c = notes.conversation(who, who).unwrap();
+            c.into_iter().map(|s| s.message.text).collect()
+        };
+        assert_eq!(texts("user_ada"), ["buy milk"]);
+        assert_eq!(texts("user_bo"), ["bo's own"]);
+        assert!(d.path().join("dm/self/user_ada.jsonl").is_file());
+        assert_eq!(notes.keep_note("user_ada", " ", 12).unwrap_err(), EMPTY);
+        assert_eq!(
+            notes
+                .keep_note("user_ada", &"x".repeat(MAX_TEXT + 1), 12)
+                .unwrap_err(),
+            TOO_LONG
+        );
+        assert!(notes.keep_note("../user_ada", "out", 12).is_err());
+        // Deleting is this person's alone, and Undo brings the notes back beside a newer one.
+        assert!(notes.forget("user_ada", 20).unwrap());
+        assert!(texts("user_ada").is_empty());
+        assert_eq!(texts("user_bo"), ["bo's own"]);
+        notes.keep_note("user_ada", "after", 21).unwrap();
+        assert!(notes.unforget("user_ada", 22).unwrap());
+        assert_eq!(texts("user_ada"), ["buy milk", "after"]);
     }
 
     #[test]

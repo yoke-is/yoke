@@ -18,13 +18,23 @@ The card names the origin before connecting. **Load live page** requests that pa
 
 The app permits a private preview protocol rather than arbitrary HTTP frames. A one-use local wrapper permits only the requested page origin and contains no scripts or host APIs. Both frames omit same-origin, top-navigation, popup, download and device permissions. The remote page can make its normal resource requests, as a website does. No local material is proxied or uploaded. People invited to the project see literal private-network addresses, `.local` names and localhost references as **Host only**. This is an address heuristic: other names, including private DNS names, can resolve differently on each Mac; Yoke does not relay a host server. Stop removes live frames and invalidates pending wrappers; Resume never reloads them automatically.
 
-On a host-only page card in a project on this Mac, **Deploy preview** opens the built-preview settings: the folder to publish, current access and price. **Deploy and share** uses the same filtered static-site deployment as the Deploy tab, then records its stable address in the sealed project thread. A failed share can be retried without redeploying. No upload or share happens merely because a card is shown.
+On a host-only page card in a project on this Mac, **Deploy preview** opens the built-preview settings: the folder to publish, current access and price. **Deploy and share** uses the same filtered static-site deployment as the Ship tab, then records its stable address in the sealed project thread. A failed share can be retried without redeploying. No upload or share happens merely because a card is shown.
 
 The published address replaces matching cards in chat and task Media, including after reload; the original dev-server reference remains in the stored conversation. New previews stay Permissioned; existing previews keep their current access. Invited people can Load live page or Open externally, where Permissioned previews can require browser sign-in. A published build is not hot reload: newer source changes need another build and deploy. No dev-server traffic is tunneled. Stop or closing the publishing dialog prevents late sharing after an upload finishes.
 
+## Latest pictures
+
+The pictures button at the top of the Agents panel opens **Latest pictures**: the newest picture each agent saved of what it is building, newest first, on this Mac and your other Macs. It looks for newer ones every 15 seconds while it is open. Glance at it now and then to catch work going the wrong way before it is finished.
+
+- Press a picture to see it large.
+- Press the agent's name for its details, or its task to open the task.
+- **Write to** an agent opens its live view, where a line you type goes straight to it.
+
+Agents save a picture when there is first something to see, after each visible change, and at least every few minutes while the work moves on. Each agent has one picture, which the next replaces. Under the list, Yoke names the agents at work that have none: work with nothing to see, such as a fix behind the scenes, has no picture. The pictures stay on your Macs; people invited to the project don't see them.
+
 ## Sketches
 
-Draw on a canvas opens the existing editor inline in the conversation. Its normal drawing, text, undo and clear tools remain available. Add a note, then **Attach sketch** to stage one matching PNG and editable `.excalidraw` revision for the next message. Nothing is sent until the normal Send action. In a project you host, attaching also puts the picture in the project’s Library at once, named by its note, even if you never send the message; sending it adds no second copy, and removing it there doesn’t take it off your message. Once sent, the picture appears in the conversation and the related task’s Media.
+Draw on a canvas opens the existing editor inline in the conversation. Its normal drawing, text, undo and clear tools remain available. Add a note, then **Attach sketch** to stage one matching PNG and editable `.excalidraw` revision for the next message. Nothing is sent until the normal Send action. In a project you host, attaching also puts the picture in the project’s Library at once, named by its note, even if you never send the message; sending it adds no second copy, and removing it there doesn’t take it off your message. If the project’s chat has a message from your iMessage, the picture goes to the Library when you send it instead, and stays out of it when your message quotes that one. Once sent, the picture appears in the conversation and the related task’s Media.
 
 **Add snapshot to library**, the Library icon beside Attach sketch, puts a picture of the drawing as it is now in the project’s Library, named by its note (“Sketch feedback” without one). The sketch stays open. Each press adds another picture, except a press while the last one is still being saved, which adds nothing; if a picture can’t be saved, a notice says why. The editable drawing isn’t added. Remove it in the Library as you would any item.
 

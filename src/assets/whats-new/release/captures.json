@@ -1,70 +1,48 @@
 {
-  "version": "0.1.35",
-  "source": "f61b0d6f6c5742d92e44e18bf917884a09cc580f",
+  "version": "0.1.44",
+  "source": "0a3ec3192b9021c93e0ead9fe0b202a5385c959d",
   "images": [
     {
-      "id": "build-deploy-shipped",
-      "file": "build-deploy-shipped.png",
-      "alt": "The Discuss, Build, Ship and Use tabs in the top bar, with Chat and Sketch under Discuss",
+      "id": "task-layers",
+      "file": "task-layers.png",
+      "alt": "A task’s page: a large title, its description under it, a quiet column of properties on the right, and the chat below",
       "steps": [
         {
-          "text": "Chat and Sketch sit under Discuss. Click either one to switch.",
-          "x": 26.6,
-          "y": 10.4
+          "text": "The title has a line of its own, with what the task says under it.",
+          "x": 70.2,
+          "y": 9.7
         },
         {
-          "text": "Ship shows how this project ships.",
-          "x": 64.6,
-          "y": 3.8
+          "text": "Status, priority, size and risk sit in a quiet column, one to a line.",
+          "x": 88.7,
+          "y": 19.3
         },
         {
-          "text": "Use lists what your projects have deployed.",
-          "x": 70.3,
-          "y": 3.8
+          "text": "Who’s Accountable, Responsible, Consulted and Informed is below them.",
+          "x": 88.7,
+          "y": 51.2
+        },
+        {
+          "text": "The chat runs under both.",
+          "x": 58.4,
+          "y": 73.5
         }
       ]
     },
     {
-      "id": "help-ticket",
-      "file": "help-ticket.png",
-      "alt": "A support ticket open beside the chat, with its number and an answer from support",
+      "id": "inbox-card",
+      "file": "inbox-card.png",
+      "alt": "An Inbox question open as a card, with the recommendation and Approve",
       "steps": [
         {
-          "text": "Your ticket’s number. Click it to open the ticket’s page.",
-          "x": 76.4,
-          "y": 22.6
+          "text": "Click an Inbox item: a card says what it needs from you, why, and what’s recommended.",
+          "x": 26.3,
+          "y": 35
         },
         {
-          "text": "Support’s answers show here, under what you wrote.",
-          "x": 80.1,
-          "y": 51.1
-        },
-        {
-          "text": "Write here to answer.",
-          "x": 82.5,
-          "y": 85.6
-        }
-      ]
-    },
-    {
-      "id": "yoke-team-messages",
-      "file": "yoke-team-messages.png",
-      "alt": "A conversation with DROdio, the founder of Yoke, beside the chat",
-      "steps": [
-        {
-          "text": "yoke.is keeps this conversation, and your agents don’t see it.",
-          "x": 82.3,
-          "y": 76.6
-        },
-        {
-          "text": "Answers show here, and in your Inbox.",
-          "x": 80.1,
-          "y": 42.8
-        },
-        {
-          "text": "Write your message here.",
-          "x": 82.5,
-          "y": 86.9
+          "text": "The first button is the step it needs: here, Approve sends the answer. Show in the chat opens the question there.",
+          "x": 20.2,
+          "y": 83.5
         }
       ]
     }
