@@ -19,6 +19,8 @@ export interface DeployDiscovery {
   methods: { name: string; evidence: string; candidate: boolean }[];
   instructions: string | null;
   warnings: string[];
+  /** Something the tab asks for couldn't be read. Having no GitHub repository isn't that. */
+  unread?: boolean;
   needs_instructions: boolean;
   knightwatch?: KnightwatchReview[];
   open_pulls?: OpenPull[] | null;
@@ -295,8 +297,8 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   const showAsk = value?.needs_instructions && !state.sent;
   const reply = conciergeReply(threadTurns(p.id), p.id);
   const first = firstDeploy(p);
-  // Any other warning is a read that failed, which may have hidden something shipped.
-  const allRead = !!value && !state.error && value.warnings.every(w => w.startsWith("No GitHub.com origin ")) && (!value.repository || !!value.open_pulls);
+  // A read that failed may have hidden something shipped.
+  const allRead = !!value && !state.error && !value.unread;
   const nothingYet = !!showAsk && !reply && allRead && (first === "nothing" || first === "ready")
     && !value.methods.length && !value.open_pulls?.length && !value.knightwatch?.length;
   return h("main", { class: "deploy-view", "aria-label": "Ship" },

@@ -18,7 +18,8 @@ interface NamedPreview { id: string; name: string }
 /** A preview the relay has up for this account that this Mac never logged: Yoke stopped after the
  * relay published its first deploy and before writing it down. Its name and folder were never sent. */
 export interface Unlisted extends Pack { id: string; url: string | null }
-export interface SiteState { local: boolean; site: string | null; worker?: string | null; refused?: string | null; without_worker?: string | null; live: string | null; access?: "public" | "permissioned" | "ungated" | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean; pack?: Pack | null; products?: NamedPreview[]; unlisted?: Unlisted[] }
+export interface SiteState { local: boolean; site: string | null; worker?: string | null; refused?: string | null; without_worker?: string | null; live: string | null; access?: "public" | "permissioned" | "ungated" | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean; pack?: Pack | null; products?: NamedPreview[]; unlisted?: Unlisted[];
+  /** Someone is signed in, or everything is stopped, and the relay didn't say which previews it has up. */ unread?: boolean }
 type Action = "deploying" | "taking_down" | "rolling_back";
 type Busy = Action | null;
 const COMMAND: Record<Action, string> = { deploying: "site_deploy", taking_down: "site_take_down", rolling_back: "site_roll_back" };
@@ -295,13 +296,14 @@ export function unlistedSection(projectId: string, preview: Unlisted, removal: R
     removal?.error ? h("p", { role: "alert" }, removal.error) : null);
 }
 
-/** Where `p` stands on its first deploy from Yoke: null until that is read, or when the last read failed, "shipped" once there has been one,
+/** Where `p` stands on its first deploy from Yoke: null until that is read, or when the last read or the relay's part of it failed, "shipped" once there has been one,
  *  "ready" with something in its folder to deploy, "nothing" without, "elsewhere" when it isn't deployed from here. */
 export function firstDeploy(p: Project): "shipped" | "ready" | "nothing" | "elsewhere" | null {
   const { value: v, unread } = previewFor(p.id);
   if (!v || unread) return null;
   if (v.live || v.history?.length || v.products?.length || v.unlisted?.length || (v.pack && v.pack.state !== "none")) return "shipped";
   if (!v.local) return "elsewhere";
+  if (v.unread) return null;
   return v.site !== null || v.worker || v.without_worker || v.refused ? "ready" : "nothing";
 }
 

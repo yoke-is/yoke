@@ -18,6 +18,9 @@ pub struct Discovery {
     pub methods: Vec<Method>,
     pub instructions: Option<String>,
     pub warnings: Vec<String>,
+    /// A read failed, so something that ships may be missing here. Having no GitHub origin isn't
+    /// a failed read.
+    pub unread: bool,
     pub needs_instructions: bool,
     pub knightwatch: Vec<crate::knightwatch_reviews::Review>,
     pub open_pulls: Option<Vec<OpenPull>>,
@@ -334,6 +337,7 @@ fn discover(
             .push("The deployment note could not be read.".into()),
         _ => {}
     }
+    out.unread = !out.warnings.is_empty();
     out.instructions = usable(instructions);
     let remote = read(&["git", "remote", "get-url", "origin"]);
     out.repository = remote.as_deref().ok().and_then(github_repo);
@@ -394,6 +398,7 @@ fn discover(
             }
             out.knightwatch = crate::knightwatch_reviews::parse(&saved, heads.as_ref());
         }
+        out.unread = !out.warnings.is_empty() || out.open_pulls.is_none();
     } else {
         out.warnings.push(
             "No GitHub.com origin was detected. Other hosts and folders can use a deployment note."
@@ -816,6 +821,7 @@ mod tests {
         };
         let out = discover(&read, Ok(String::new()));
         assert_eq!(out.warnings.len(), 6);
+        assert!(out.unread);
         assert_eq!(out.methods.len(), 1);
         assert!(out.needs_instructions);
         assert!(
@@ -843,6 +849,32 @@ mod tests {
             .any(|w| w.contains("Knightwatch verdicts are shown unchecked")));
         assert_eq!(out.knightwatch.len(), 1);
         assert!(out.knightwatch[0].unchecked);
+    }
+    #[test]
+    fn a_failed_read_is_told_apart_from_a_project_with_no_github_origin() {
+        let github = |broken: &'static str| {
+            move |a: &[&str]| -> Result<String, String> {
+                match a[0] {
+                    "git" => Ok("git@github.com:team/repo.git".into()),
+                    "sh" => Ok(String::new()),
+                    _ if !broken.is_empty() && a.last().unwrap().contains(broken) => {
+                        Err("offline".into())
+                    }
+                    _ => Ok("[]".into()),
+                }
+            }
+        };
+        let note = || Ok(String::new());
+        assert!(!discover(&github(""), note()).unread);
+        assert!(discover(&github("releases"), note()).unread);
+        let no_pulls = discover(&github("pulls?"), note());
+        assert!(no_pulls.warnings.is_empty() && no_pulls.unread);
+
+        let no_origin = |_: &[&str]| Err("no such remote".into());
+        let out = discover(&no_origin, note());
+        assert!(out.warnings.len() == 1 && !out.unread);
+        assert!(discover(&no_origin, Err("read failed".into())).unread);
+        assert!(discover(&no_origin, Ok("a".repeat(NOTE_MAX + 1))).unread);
     }
     #[test]
     fn a_failed_read_of_saved_reviews_is_a_warning_not_an_empty_section() {

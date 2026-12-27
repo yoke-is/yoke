@@ -1139,20 +1139,66 @@ pub fn unlisted(store: &Store, project: &str, hosted: Vec<Hosted>) -> Vec<Hosted
 
 /// `unlisted`, with the list `read` from the relay, while no deploy or takedown of `project` holds
 /// `write`, and none starts until it's done: a deploy in flight can be up on the relay before its
-/// line is logged, and Take down would remove what is being deployed. Empty while one runs.
+/// line is logged, and Take down would remove what is being deployed. None while one runs, or when
+/// the list can't be read.
 pub fn unlisted_while_quiet(
     store: &Store,
     project: &str,
     write: &std::sync::Mutex<()>,
     read: impl FnOnce() -> Option<Vec<Hosted>>,
-) -> Vec<Hosted> {
+) -> Option<Vec<Hosted>> {
     // A deploy that panicked leaves the lock poisoned but nothing in flight.
     let _quiet = match write.try_lock() {
         Ok(guard) => guard,
         Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => return Vec::new(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
     };
-    read().map_or_else(Vec::new, |hosted| unlisted(store, project, hosted))
+    read().map(|hosted| unlisted(store, project, hosted))
+}
+
+/// What the relay says of a preview for the Deploy tab.
+#[derive(Debug, Default, PartialEq)]
+pub struct Asked {
+    pub pack: Option<Pack>,
+    pub unlisted: Vec<Hosted>,
+    /// Some of it couldn't be read, so a preview may be up that isn't here. Not so with nobody
+    /// signed in: there is no account to ask about.
+    pub unread: bool,
+}
+
+/// Asks the relay about preview `id`'s billing and, when `id` is a project's own preview, about
+/// the project's previews this Mac never logged (`unlisted_while_quiet`), both at once.
+pub fn ask_at(
+    base: &str,
+    token: &Token,
+    store: &Store,
+    id: &str,
+    write: &std::sync::Mutex<()>,
+) -> Asked {
+    use crate::auth::NoToken;
+    if let Err(e) = token(base) {
+        return Asked {
+            unread: !matches!(
+                crate::auth::no_token(&e),
+                NoToken::SignedOut | NoToken::NotSetUp
+            ),
+            ..Asked::default()
+        };
+    }
+    let own = project_of(id) == id;
+    // one-shot: both reads end, and the scope joins them before the deploy goes on.
+    let (pack, unlisted) = std::thread::scope(|scope| {
+        let list = own.then(|| {
+            scope.spawn(|| unlisted_while_quiet(store, id, write, || hosted_at(base, token)))
+        });
+        let pack = pack_at(base, token, id);
+        (pack, list.and_then(|l| l.join().ok()).flatten())
+    });
+    Asked {
+        unread: pack.is_none() || (own && unlisted.is_none()),
+        pack,
+        unlisted: unlisted.unwrap_or_default(),
+    }
 }
 
 /// The previews the relay has up for the signed-in account that this Mac's log says it deployed,
@@ -3595,11 +3641,11 @@ pub(crate) mod tests {
         let write = std::sync::Mutex::new(());
         let busy = write.lock().unwrap();
         let read = || Some(vec![found[1].clone()]);
-        assert_eq!(unlisted_while_quiet(&store, "p1", &write, read), []);
+        assert_eq!(unlisted_while_quiet(&store, "p1", &write, read), None);
         drop(busy);
         assert_eq!(
             unlisted_while_quiet(&store, "p1", &write, || Some(vec![found[1].clone()])),
-            [found[1].clone()]
+            Some(vec![found[1].clone()])
         );
 
         let (base, _) = relay(vec![
@@ -3608,6 +3654,41 @@ pub(crate) mod tests {
         ]);
         assert_eq!(hosted_at(&base, &token()), None, "a relay without the list");
         assert_eq!(hosted_at(&base, &token()), None);
+    }
+
+    #[test]
+    fn says_when_the_relay_couldnt_say_which_previews_are_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let write = std::sync::Mutex::new(());
+        // The two reads run at once and the stand-in answers in order, so both get one answer
+        // that is good for both.
+        let none = r#"{"previews":[],"state":"none","paid_until":null,"price_credits":5}"#;
+        let ask = |answers: [&'static str; 2], id: &str| {
+            let (base, _) = relay(answers.map(|status| (status, none)).to_vec());
+            ask_at(&base, &token(), &store, id, &write)
+        };
+        let (ok, down) = ("200 OK", "503 Service Unavailable");
+        let read = ask([ok, ok], "p1");
+        assert!(!read.unread && read.pack.is_some() && read.unlisted.is_empty());
+        for answers in [[ok, down], [down, ok], [down, down]] {
+            assert!(ask(answers, "p1").unread, "{answers:?}");
+        }
+        // Only a project's own preview lists the others.
+        assert!(!ask([ok, down], "p1.a").unread);
+        assert!(ask([down, ok], "p1.a").unread);
+
+        // While a deploy runs, what the relay has up isn't asked.
+        let busy = write.lock().unwrap();
+        assert!(ask([ok, down], "p1").unread);
+        drop(busy);
+
+        let without = |e: &'static str| {
+            let token: Token = Arc::new(move |_| Err(e.into()));
+            ask_at("http://127.0.0.1:9", &token, &store, "p1", &write)
+        };
+        assert_eq!(without(crate::auth::SIGNED_OUT), Asked::default());
+        assert!(without("clerk.yoke.is couldn't be reached").unread);
     }
 
     #[test]
