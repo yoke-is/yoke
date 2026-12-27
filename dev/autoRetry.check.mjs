@@ -27,6 +27,7 @@ try {
     const now = Date.now();
     localStorage.setItem('yoke-mock-still-asking', JSON.stringify(['01BUSY', '01NOANSWER', '01AUTORETRY']));
     localStorage.setItem(`yoke-mock-thread-${project}`, JSON.stringify([
+      { type: 'posted', id: '01HELLO', at: Date.now() - 86_400_000, file: 'hello.md', text: 'Hello.', by_concierge: true },
       { type: 'sent', id: '01BUSY', at: now - 45 * 60_000, text: 'Is the backup done?', to: project, label: 'AD' },
       { type: 'asked_again', id: '01BUSY', at: now - 45 * 60_000 + 10_000, resent: false, ticket: 't5', retry: 1, author: { role: 'notice', name: 'Yoke' } },
       { type: 'sent', id: '01NOANSWER', at: now - 6 * 60_000, text: 'Is the login page live?', to: project, label: 'AD' },

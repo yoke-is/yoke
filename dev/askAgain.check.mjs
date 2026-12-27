@@ -24,6 +24,7 @@ try {
     if (sessionStorage.getItem('ask-again-seeded')) return;
     sessionStorage.setItem('ask-again-seeded', '1');
     localStorage.setItem(`yoke-mock-thread-${project}`, JSON.stringify([
+      { type: 'posted', id: '01HELLO', at: Date.now() - 86_400_000, file: 'hello.md', text: 'Hello.', by_concierge: true },
       { type: 'sent', id: '01ASKAGAIN', at: Date.now() - 12 * 60_000, text: 'Ship the login fix to staging.', to: project, label: 'AD' },
     ]));
   }, { project });

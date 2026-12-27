@@ -357,6 +357,7 @@ describe("a message Yoke couldn't confirm was delivered", () => {
       expect(line().title).toBe(words);
       // Once it has asked again, however long ago, it is still trying.
       chat.threads.set("p", [
+        { type: "posted", id: "n0", at: at - 60 * 60_000, file: "hello.md", text: "Hello", by_concierge: true },
         { type: "sent", id: "m1", at: at - 30 * 60_000, text: "Fix the login page", to: "p", label: "Concierge" },
         { type: "posted", id: "n1", at: at - 30 * 60_000, file: "send-unconfirmed-m1.md", text: words },
         { type: "asked_again", id: "m1", at: at - 11 * 60_000, resent: true, ticket: "t2", retry: 1 },

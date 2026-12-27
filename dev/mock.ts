@@ -44,6 +44,8 @@
 //   ci=none             Starter CI has no plan: the origin isn't on GitHub.com
 //   claude-md           every local project already points CLAUDE.md at AGENTS.md
 //   code                a Concierge post with inline code and a code block
+//   concierge=slow|failed|signedout  a project added here has a Concierge that is still starting, failed to
+//                       start until started again, or waits for a sign-in to Claude
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
