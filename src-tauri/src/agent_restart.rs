@@ -93,11 +93,17 @@ fn watch(
         match b.status(project) {
             Ok(status) => match status.agents.iter().find(|a| a.name == cook) {
                 // Once kitchen has said yes, a hold is a new one, from a restart that failed.
-                Some(a) if lost.is_some() && needs_restart(a) && !left(&a.blocked) => {
+                Some(a) if lost.is_some() && needs_restart(a) => {
                     // A command whose answer was lost may still be on its way in.
                     unchanged += 1;
                     if let Some(e) = lost.as_ref().filter(|_| unchanged > SETTLED) {
-                        return Err(e.clone());
+                        // One kitchen couldn't restart reads the same after this press as after an
+                        // earlier one.
+                        return if left(&a.blocked) {
+                            Ok(End::Unknown)
+                        } else {
+                            Err(e.clone())
+                        };
                     }
                 }
                 // Also of one that has exited: its old session ended and the new one didn't start.
@@ -268,16 +274,31 @@ mod tests {
         let failed = r#"{"id":"startup","kind":"startup","reason":"the restart failed"}"#;
         let asks = r#"{"id":"dialog","kind":"approval","reason":"needs approval"}"#;
         let cases = [
-            ("idle", "null", End::Back, "it is back"),
-            ("blocked", asks, End::Back, "it is back"),
-            ("starting", "null", End::Starting, "still starting"),
+            (
+                "idle",
+                "null",
+                End::Back,
+                "Restarted the agent eng1: it is back, with its conversation",
+            ),
+            (
+                "blocked",
+                asks,
+                End::Back,
+                "Restarted the agent eng1: it is back, with its conversation",
+            ),
+            (
+                "starting",
+                "null",
+                End::Starting,
+                "Restarted the agent eng1: it was still starting after a minute",
+            ),
             (
                 "blocked",
                 failed,
                 End::Held {
                     blocked: serde_json::from_str(failed).unwrap(),
                 },
-                "didn't start again",
+                "Restarted the agent eng1: it didn't start again",
             ),
             (
                 "exited",
@@ -285,7 +306,7 @@ mod tests {
                 End::Held {
                     blocked: serde_json::from_str(failed).unwrap(),
                 },
-                "didn't start again",
+                "Restarted the agent eng1: it didn't start again",
             ),
             (
                 "blocked",
@@ -293,9 +314,14 @@ mod tests {
                 End::Held {
                     blocked: serde_json::from_str(LEFT).unwrap(),
                 },
-                "Tried to restart the agent eng1: it couldn't be",
+                "Tried to restart the agent eng1: it couldn't be, and was left as it was",
             ),
-            ("exited", "null", End::Down, "no new one"),
+            (
+                "exited",
+                "null",
+                End::Down,
+                "Restarted the agent eng1: its old session ended, and no new one was running",
+            ),
         ];
         for (state, blocked, end, says_log) in cases {
             let (rig, p) = held(TAKEN);
@@ -304,12 +330,7 @@ mod tests {
             let calls = rig.calls();
             let asked: Vec<_> = calls.iter().filter(|c| c[0] != "status").collect();
             assert_eq!(asked, [&["restart", "--kitchen", "chef", "--", "eng1"]]);
-            let log = logged(&rig, &p);
-            assert_eq!(log.len(), 1, "{log:?}");
-            assert!(
-                log[0].contains(" the agent eng1: ") && log[0].contains(says_log),
-                "{log:?}"
-            );
+            assert_eq!(logged(&rig, &p), [says_log]);
         }
     }
 
@@ -389,14 +410,28 @@ mod tests {
             says(&rig, "next.json", state, blocked);
             lossy(&rig);
             let end = press(&rig, &p);
+            let log = logged(&rig, &p);
             match (taken, state) {
-                (true, "idle") => assert_eq!(end, Ok(End::Back)),
-                (true, _) => assert!(matches!(end, Ok(End::Held { .. })), "{end:?}"),
+                (true, "idle") => {
+                    assert_eq!(end, Ok(End::Back));
+                    assert_eq!(
+                        log,
+                        ["Restarted the agent eng1: it is back, with its conversation"]
+                    );
+                }
+                // It may be held so since an earlier restart.
+                (true, _) => {
+                    assert_eq!(end, Ok(End::Unknown));
+                    assert_eq!(
+                        log,
+                        ["Asked for a restart of the agent eng1: nothing said how it ended"]
+                    );
+                }
                 (false, _) => {
-                    assert!(matches!(end, Err(BridgeError::Unreachable(_))), "{end:?}")
+                    assert!(matches!(end, Err(BridgeError::Unreachable(_))), "{end:?}");
+                    assert!(log.is_empty());
                 }
             }
-            assert_eq!(logged(&rig, &p).len(), usize::from(taken));
         }
     }
 
@@ -429,6 +464,9 @@ mod tests {
         let end = restart_within(&rig.bridge, &stop, &p, "eng1", wait, look);
         assert_eq!(end, Ok(End::Stopped));
         pressed.join().unwrap();
-        assert!(logged(&rig, &p)[0].contains("everything was stopped"));
+        assert_eq!(
+            logged(&rig, &p),
+            ["Asked for a restart of the agent eng1: everything was stopped before it was back"]
+        );
     }
 }
