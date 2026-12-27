@@ -1413,6 +1413,8 @@ describe("the message box taking room from the chat", () => {
     const { box, draw } = await setup();
     const ms = STILL.ms;
     STILL.ms = 50;
+    // A wheel step counts as scrolling for READER_MS of real time, which a slow redraw on a loaded Mac can outlast.
+    const clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
     try {
       draw();
       box.scrollTop = 1422;
@@ -1424,6 +1426,7 @@ describe("the message box taking room from the chat", () => {
       await Promise.resolve();
       expect(box.scrollTop).toBe(1422);
     } finally {
+      clock.mockRestore();
       STILL.ms = ms;
     }
   });
