@@ -57,6 +57,16 @@ describe("a project whose host moved it to a new room takes its direct messages 
     expect(box("new")!.value).toBe("typed there\n\ntyped here");
   });
 
+  it("words left closed in both rooms are both kept", () => {
+    type("new", "sam", "typed there");
+    type("old", "sam", "typed here");
+    dm.closeDm();
+    box("old");
+    panel.followDms("old", "new");
+    dm.openDm("new", "sam");
+    expect(box("new")!.value).toBe("typed there\n\ntyped here");
+  });
+
   it("a message on its way when the project moves, and refused, is back in the box with why", async () => {
     let refuse = (_: unknown) => {};
     type("old", "sam", "on its way");
