@@ -1181,7 +1181,7 @@ export function waitingCards(p: Project): HTMLElement[] {
       "section",
       { class: "agent-prompt", "aria-label": `${x.name} asked to join` },
       h("h3", {}, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null), `${x.name} asked to join`),
-      h("p", { class: "question" }, `${x.email}. ${requestFrom(x)}. Admit sends them a Viewer invite. ${x.returning ? "They were removed before, so once they use it they wait for your Admit again." : "They're let in when they use it."}`),
+      h("p", { class: "question" }, `${x.email}. ${requestFrom(x)}. Admit sends them a Viewer invite. ${x.returning ? `${REMOVED_BEFORE_NOTE}, so once they use it they wait for your Admit again.` : "They're let in when they use it."}`),
       h(
         "div",
         { class: "options" },
