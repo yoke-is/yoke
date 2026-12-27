@@ -331,6 +331,16 @@ it("another Mac's row shows only a claim no other agent could have signed, and s
   expect(await claimedAs("imac-ph-1", () => { app.state.projects = [local, remote, office]; app.state.status.set("mini", { kind: "unreachable", message: "no route" }); }), "a Mac that can't be read").toEqual(unsure);
 });
 
+it("a list that changes only which of an agent's claims was touched last is news, and one that reorders other agents' isn't", async () => {
+  const { noteBeads } = await import("../chat");
+  const at = (id: string, assignee: string, day: number) => ({ ...claimed(id, assignee), updated_at: `2026-12-${day}T00:00:00Z` });
+  const list = (long: number, short: number, hazel: number) => noteBeads("local", [at("yoke-a1", "hazel", hazel), at("yoke-a2", "DROdio-Mac-Mini-101", long), at("yoke-a3", "mini-101", short)] as never);
+  list(12, 11, 10);
+  expect(list(12, 11, 20), "hazel's moves first").toBe(false);
+  expect(list(12, 13, 20), "the Mini's 101 moves to its other task").toBe(true);
+  expect(list(12, 13, 20)).toBe(false);
+});
+
 it("two swarms on one Mac are told apart: an agent of the same name in the other may have signed", async () => {
   const second = { ...remote, id: "second", name: "Pool House iMac, second swarm", kitchen: { host: remote.kitchen.host, name: "second" } };
   expect(await claimedAs("imac-ph-1", () => { app.state.projects = [local, remote, second]; app.state.status.set("second", roster("ph-1")); })).toEqual(unsure);

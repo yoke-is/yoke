@@ -289,6 +289,13 @@ export function claimsOf(beads: Pick<Bead, "id" | "status" | "assignee" | "updat
   return new Map(newestFirst.map(([who, b]) => [who, b.id]));
 }
 
+/** Changes when one agent's claims under several forms of its Mac's name (`macClaim`) change order: the
+ *  claimants, newest first among those whose names end alike, as every form of one agent's does. */
+export function claimOrder(claims: ReadonlyMap<string, string>): string {
+  const end = (who: string) => who.slice(who.lastIndexOf("-") + 1).toLowerCase();
+  return [...claims.keys()].sort((a, b) => (end(a) < end(b) ? -1 : end(a) > end(b) ? 1 : 0)).join("\n");
+}
+
 /** Busy agents' ticket ids that have no summary yet. */
 export function unknownTickets(agents: AgentState[], tickets: Record<string, string> | undefined): string[] {
   return agents.filter((a) => a.state === "busy" && a.active && !tickets?.[a.active]).map((a) => a.active!);
