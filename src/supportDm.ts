@@ -151,7 +151,7 @@ export async function refreshSupport(): Promise<string | null> {
       // Signed out, or in as someone else, while the read was out: it isn't theirs.
       if (!page || sameAccount() !== me) return null;
       const joined = member === null && page.member !== null && last > 0;
-      if (member !== null && page.member === null) team = [];
+      if (member !== null && page.member === null) team = team.filter((m) => m.handle !== member);
       member = page.member;
       everRead = true;
       conversations = mergePage(conversations, page.conversations);

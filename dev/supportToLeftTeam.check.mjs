@@ -30,6 +30,7 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
       };
       const s = await import("/src/supportDm.ts");
       window.__currentMember = s.supportMember;
+      window.__availableTeam = s.supportTeammates;
       await s.refreshSupport();
       await s.writeToFounder("Hey @DROdio, I wanted to share this with you...");
       (await import("/src/app.ts")).render();
@@ -48,14 +49,16 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
       s.startSupportPolling(() => account);
     });
     await page.waitForFunction(() => window.__currentMember() === null
-      && !document.querySelector('.dm-to-list optgroup[label="Yoke team"]'), {}, { timeout: 3000 });
+      && window.__availableTeam().map((m) => m.name).join("|") === "DROdio"
+      && document.querySelector('.dm-to-list optgroup[label="Yoke team"]')?.textContent === "DROdio", {}, { timeout: 3000 });
     assert.equal(await page.evaluate(() => window.__keptTo === document.querySelector(".dm-to-list")
       && window.__keptBox === document.querySelector(".support-dm-panel textarea")), true);
+    assert.equal(await to.locator("option:checked").textContent(), "DROdio");
     assert.equal(await box.inputValue(), "Keep these words");
     assert.equal(await page.evaluate(() => window.__teamLookups), 1);
     assert.deepEqual(errors, []);
     await page.locator(".support-dm-panel").screenshot({ path: `${out}/team-left-${name}${tag}.png` });
-    console.log(`${name}: polling removes the stale team from To; the same field and draft remain`);
+    console.log(`${name}: polling removes only the former member; DROdio stays selected and the draft remains`);
   } finally {
     await browser.close();
   }
