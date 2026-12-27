@@ -364,8 +364,9 @@ describe("following the end", () => {
     document.body.replaceChildren(chatView(p as never));
     const box = document.body.querySelector<HTMLElement>(".thread")!;
     Object.defineProperty(box, "scrollHeight", { get: () => 1000 });
-    Object.defineProperty(box, "clientHeight", { get: () => 100 });
-    // The heading sits 300 px down a thread that shows 100 of its 1000.
+    let shows = 800;
+    Object.defineProperty(box, "clientHeight", { get: () => shows });
+    // The heading sits 300 px down a thread of 1000.
     const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       return new DOMRect(0, this.classList.contains("chat-start") ? 300 - box.scrollTop : 0, 100, 100);
     });
@@ -375,6 +376,14 @@ describe("following the end", () => {
       return box.scrollTop;
     };
     try {
+      expect(await redraw(), "the end already shows the heading").toBe(200);
+      for (const top of [0, 200]) {
+        box.scrollTop = top;
+        box.dispatchEvent(new Event("scroll"));
+      }
+      shows = 100;
+      grow();
+      expect(box.scrollTop, "up and back down never passed the heading").toBe(288);
       expect(await redraw()).toBe(288);
       grow();
       expect(box.scrollTop).toBe(288);

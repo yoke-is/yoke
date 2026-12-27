@@ -1557,7 +1557,7 @@ function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   if (Math.abs(top - s.top) >= 1) s.anchor = s.below = null;
   const atEnd = el.scrollHeight - top - height <= AT_END_PX;
   // Down to the end is the reader's; a thread that got shorter only ever moves up to it.
-  if (atEnd && top > (s.pinned ?? s.top)) s.pastGuide = true;
+  if (atEnd && top > (s.pinned ?? s.top) && (toGuide(s) ?? 0) <= -1) s.pastGuide = true;
   s.top = top;
   // The end of a window that stops short of the thread's end isn't the newest message.
   if (atEnd && !s.win.last) s.win.atBottom = true;
