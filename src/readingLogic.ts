@@ -114,7 +114,7 @@ export function answerLine(answer: ReadingAnswer, stopped: boolean): string {
     return done;
   };
   if (!answer.undone) return `${spelled(answer.by)} chose ${choice}. ${told("The Concierge was told.")}`;
-  return [`${answer.undone[0]} took back ${choice}.`, told(""), "Work already done under it isn't undone."].filter(Boolean).join(" ");
+  return [`${spelled(answer.undone[0])} took back ${choice}.`, told(""), "Work already done under it isn't undone."].filter(Boolean).join(" ");
 }
 
 /** Why `choice` can't be given on this card, if it can't. */
