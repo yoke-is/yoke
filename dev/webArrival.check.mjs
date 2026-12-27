@@ -39,7 +39,7 @@ const clerk = `window.Clerk = {
 };`;
 
 /** A browser profile whose yoke.is sign-in is `uat` old (0 is signed out, null never visited). */
-async function profile(browser, viewport, uat, { refuse = false, projects = [], invites = [], decline = false, listed = 200 } = {}) {
+async function profile(browser, viewport, uat, { refuse = false, projects = [], invites = [], decline = false, listed = 200, unproved = null } = {}) {
   const context = await browser.newContext({ viewport });
   if (uat !== null) await context.addCookies([{ name: '__client_uat', value: String(uat), domain: '.yoke.is', path: '/', secure: true, sameSite: 'Lax' }]);
   const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [], sent: [], decline };
@@ -56,7 +56,12 @@ async function profile(browser, viewport, uat, { refuse = false, projects = [], 
       return send(route, signInPage({ CLERK_ISSUER: issuer, CLERK_AUDIENCE: 'arrival-client', CLERK_PUBLISHABLE_KEY: publishable }, { search: url.search, home: `${app}/`, webHome: true }));
     }
     if (url.origin === relay && url.pathname === '/auth-logo.svg') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
-    if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ status: listed, headers: cors, json: { projects, invites } });
+    if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ status: listed, headers: cors, json: unproved && !seen.proved ? { projects, invites: [], uncounted: [unproved], provable: [unproved] } : { projects, invites } });
+    if (url.origin === relay && url.pathname === '/api/account/addresses/code') return route.fulfill({ headers: cors, json: { sent: true } });
+    if (url.origin === relay && url.pathname === '/api/account/addresses/prove') {
+      seen.proved = request.postDataJSON().code === '123456' && request.postDataJSON().address === unproved;
+      return route.fulfill(seen.proved ? { headers: cors, json: { proved: true } } : { status: 400, headers: cors, json: { error: 'wrong_code' } });
+    }
     if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
     if (url.origin === issuer && url.pathname.startsWith('/npm/')) return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, contentType: 'text/javascript', body: clerk });
     if (url.origin === issuer && url.pathname === '/oauth/authorize') {
@@ -221,6 +226,39 @@ async function check(name, browser, viewport) {
     const box = await boxOf(offer);
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the offer fits the window');
     await page.screenshot({ path: `${out}/${name}-${size}-signed-in-domain-offer.png` });
+    await done();
+  }
+  {
+    // Someone whose address came with their GitHub account types an emailed code, and the invite shows.
+    const garden = { project: 'c'.repeat(32), name: 'Garden', role: 'viewer', host: 'Hana Ito' }, address = 'sam.rivera@acme.example';
+    const { open, done } = await profile(browser, viewport, 1797500000, { invites: [garden], unproved: address });
+    const page = await open();
+    await page.goto(app);
+    await pressContinue(page);
+    await signedIn(page);
+    const row = page.locator('.web-invites');
+    const fits = async (shot) => {
+      for (const part of await row.locator('button, input, span').all()) {
+        const box = await boxOf(part);
+        assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, `${shot}: every part fits the window`);
+      }
+      await page.screenshot({ path: `${out}/${name}-${size}-${shot}.png` });
+    };
+    await row.getByText(`Invited by email at ${address}?`).waitFor();
+    assert.equal(await row.getByRole('button', { name: /^Join/ }).count(), 0);
+    await fits('address-ask');
+    await row.getByRole('button', { name: 'Email me a code' }).click();
+    const code = row.getByLabel(`Code sent to ${address}`);
+    await code.waitFor();
+    await page.keyboard.type('111111');
+    assert.equal(await code.inputValue(), '111111', 'the code box has the focus');
+    await page.keyboard.press('Enter');
+    await row.getByRole('alert').getByText("That isn't the code Yoke sent.").waitFor();
+    await fits('address-wrong-code');
+    await code.fill('123456');
+    await row.getByRole('button', { name: 'Check code' }).click();
+    await row.getByRole('button', { name: 'Join Garden' }).waitFor();
+    assert.equal(await code.count(), 0);
     await done();
   }
   {

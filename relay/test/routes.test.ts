@@ -50,6 +50,8 @@ describe("production routes on yoke.is", () => {
     "https://yoke.is/.well-known/apple-app-site-association",
     "https://yoke.is/auth-logo.svg",
     "https://yoke.is/api/account/projects",
+    "https://yoke.is/api/account/addresses/code",
+    "https://yoke.is/api/account/addresses/prove",
   ])("sends %s to the relay", (url) => {
     expect(routed(url)).toBe(true);
   });

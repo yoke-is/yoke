@@ -19,8 +19,9 @@ export function relayHost(relay: string): string | undefined {
 }
 
 /** `incomplete`: a project couldn't be asked about itself just now, so one may be missing. */
-/** `uncounted`: their own verified addresses that can't use an invite sent to them. */
-export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean; uncounted?: string[] }
+/** `uncounted`: their own verified addresses that can't use an invite sent to them. `provable`: those of
+ *  them that could once the person types a code emailed there. */
+export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean; uncounted?: string[]; provable?: string[] }
 
 type Json = Record<string, any>;
 interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Json }
@@ -46,6 +47,8 @@ const REFUSED: Record<string, string> = {
   not_stopped: "This task isn't stopped any more.",
   bad_text: 'That is empty, or too long to send in one message.',
   room_quota: "You've reached 50 projects, the most one account can make. Delete one you no longer use to make another.",
+  no_address: "That address isn't one your account can check with a code any more.", too_many_codes: "That's all the codes Yoke can send you today. Try again tomorrow.",
+  wrong_code: "That isn't the code Yoke sent. Check it and try again.", code_expired: "That code can't be used any more. Send a new one.",
   org_refused: "Yoke can't make projects for this account. Ask for help at yoke.is/support.", bad_name: 'Give the project a name.',
 };
 /** Why a request didn't go through. `refused`: the server said no, so sending it again won't help. */
@@ -100,6 +103,9 @@ export class ProjectApi {
     await this.call('PATCH', `/${room}/name`, { id: newId(), name });
     return room;
   }
+  /** Emails a code to an address of this person's that can't take invites yet. `proved`: it can already. */
+  sendCode(address: string) { return this.post<{ sent?: boolean; proved?: boolean }>('/api/account/addresses/code', { address }); }
+  proveAddress(address: string, code: string) { return this.post<{ proved: boolean }>('/api/account/addresses/prove', { address, code }); }
   /** `domain`: join through the domain the project is open to, rather than an invite to an address. */
   join(project: string, domain?: string) { return this.call<{ role: RoomRole; admitted: boolean }>('POST', `/${project}/join`, { id: newId(), ...(domain && { domain }) }); }
 }

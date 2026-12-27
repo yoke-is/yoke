@@ -2,7 +2,9 @@ import { createRemoteJWKSet, decodeJwt, errors, importSPKI, jwtVerify, type JWTV
 import { addressDomain } from "./emailDomain";
 import { isEmail } from "./inviteEmail";
 import { personName } from "./text";
-import { provesMailbox } from "./mailboxProof";
+import { needsCode, provesMailbox } from "./mailboxProof";
+import type { Held } from "./addressProof";
+import type { Directory } from "./mail";
 
 /** Clerk's public config (vars) and secret key (a Worker secret). Unset means every Clerk check fails closed. */
 export interface ClerkEnv {
@@ -274,7 +276,57 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
  *  proof, in an instance that counts (`countsForDomains`). `uncounted` is filled with the person's
  *  other verified ones. */
 export async function profile(settings: ClerkEnv, user: string, issuer: string | undefined, uncounted?: string[]): Promise<Person | null> {
+  return personFrom(settings, await clerkUser(settings, user, issuer), issuer, uncounted);
+}
+
+/** What checks an invite to an address needs: Clerk, and the codes people typed (`addressProof.ts`). */
+export type InviteEnv = ClerkEnv & { DIRECTORY: DurableObjectNamespace<Directory> };
+
+/** `profile`, with the addresses the person proved by a code emailed here among those that take an
+ *  invite (`verified`), and so not in `uncounted`. Only for invites sent to an address: nothing else
+ *  counts these. `provable` is filled with those of `uncounted` that a code would make count. */
+export async function inviteProfile(settings: InviteEnv, user: string, issuer: string | undefined, uncounted: string[] = [], provable: string[] = []): Promise<Person | null> {
   const data = await clerkUser(settings, user, issuer);
+  // Before `personFrom`, which keeps only the addresses that count.
+  const { proved, waiting } = await byCode(settings, user, issuer, data);
+  const person = personFrom(settings, data, issuer, uncounted);
+  if (!person) return null;
+  person.verified = [...new Set([...person.verified ?? [], ...proved])];
+  uncounted.splice(0, uncounted.length, ...uncounted.filter((a) => !person.verified!.includes(a)));
+  provable.push(...waiting.map((h) => h.address).filter((a) => !person.verified!.includes(a)));
+  return person;
+}
+
+/** `address` as Clerk holds it for `user`, when a code emailed to it would let it take invites.
+ *  "proved" when it can already, null when it isn't theirs or no code can help. */
+export async function provableAddress(settings: InviteEnv, user: string, issuer: string, address: unknown): Promise<Held | "proved" | null> {
+  const wanted = inviteAddress(address);
+  const data = wanted && await clerkUser(settings, user, issuer);
+  if (!data || data.banned || data.locked) return null;
+  const { proved, waiting } = await byCode(settings, user, issuer, data);
+  if (proved.includes(wanted) || personFrom(settings, data, issuer)?.verified?.includes(wanted)) return "proved";
+  return waiting.find((h) => h.address === wanted) ?? null;
+}
+
+/** The person's addresses verified only on another provider's word, in an instance that counts: those
+ *  they typed an emailed code for, and those still waiting for one. A proof counts for the very
+ *  address, by Clerk's id, that it was made for. */
+async function byCode(settings: InviteEnv, user: string, issuer: string | undefined, data: ClerkUser | null): Promise<{ proved: string[]; waiting: Held[] }> {
+  const from = trimmed(issuer) ?? "";
+  const open = !data || !countsForDomains(settings, issuer) ? [] : (data.email_addresses ?? []).filter(needsCode).flatMap((e): Held[] => {
+    const address = inviteAddress(e.email_address);
+    return address ? [{ issuer: from, id: e.id, address }] : [];
+  });
+  if (!open.length) return { proved: [], waiting: [] };
+  let kept: { id: string; address: string }[];
+  try {
+    kept = await settings.DIRECTORY.get(settings.DIRECTORY.idFromName(user)).addressProofs(from);
+  } catch { throw new ClerkUnavailable("the proofs can't be read"); }
+  const has = (h: Held) => kept.some((k) => k.id === h.id && k.address === h.address);
+  return { proved: open.filter(has).map((h) => h.address), waiting: open.filter((h) => !has(h)) };
+}
+
+function personFrom(settings: ClerkEnv, data: ClerkUser | null, issuer: string | undefined, uncounted?: string[]): Person | null {
   if (!data || data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
   const claimed = data.email_addresses ?? [];

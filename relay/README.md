@@ -39,7 +39,7 @@ npm run test:selfhost  # that download unpacked and run: its safe defaults, and 
 npm run test:node      # the Mac's real node against that server, an agent's output included (a Mac with Rust; not run in CI)
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
-                                       # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /m/*, /sign-in*, /sign-up*,
+                                       # /api/account/photo, /api/account/projects, /api/account/addresses/code, /api/account/addresses/prove, /api/credits*, /api/health, /s/*, /m/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /.well-known/apple-app-site-association, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
@@ -675,8 +675,18 @@ An invite is to an address, not to whoever holds a link: only someone Clerk says
 or take it, primary or not. It counts when it was verified by a code, a link or Google's sign-in, by an issuer named in
 `CLERK_DOMAIN_ISSUERS` (unset, no address counts), and isn't one of Clerk's reserved test addresses. `GET /api/projects`
 gives the caller's own verified addresses that don't count as `uncounted`, left out when there are none and the same
-whether or not an invite waits; a secret link still lets them in. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
-before: then they wait for Admit, as with a single-use link. It stands for 30 days or until withdrawn.
+whether or not an invite waits; a secret link still lets them in. `provable` names those of them that a code would make
+count: verified, but only on another provider's word, such as GitHub's. `POST /api/account/addresses/code` `{address}`
+has Clerk email a code there (200 `{sent: true}`; 429 `too_many_codes` past 5 a day), and
+`POST /api/account/addresses/prove` `{address, code}` checks it (200 `{proved: true}`; 400 `wrong_code`; 410 `code_expired`
+after 10 minutes, 5 tries or a newer code). Both answer 404 `no_address` for one that isn't the caller's or that no code
+can help, 503 `identity_unavailable` when Clerk can't be asked, and `{proved: true}` for one that counts already. Clerk
+leaves an address it already calls verified as it was, so the relay keeps the proof, in that person's `Directory`, by
+Clerk's id for the address: taken off the account and added again, it needs a new code. A proof counts for invites to that
+address alone, not for a domain, credits or `whoami`, and goes when the account is deleted.
+Taking an invite ends every invite to any address of theirs, and so does leaving or being removed. They are let in at
+once, with no Admit, unless the creator removed them before: then they wait for Admit, as with a single-use link. It
+stands for 30 days or until withdrawn.
 Joining another way, by a secret link or a domain, ends the invites to every verified address of theirs too, also one
 that doesn't count, once they are let in: at once, or by the creator's Admit. While they wait for Admit the invite can still let them in,
 and an invite to someone already in still changes their role.
@@ -969,7 +979,7 @@ are kept as ended: no new Open, and no End for another id, until the oldest goes
 
 Only `https://app.yoke.is` and `https://app-staging.yoke.is` receive CORS access
 on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `/leave`, `DELETE /api/account`, `GET /api/account/projects`,
-`GET /api/projects`, `POST /api/orgs/own` and `POST /api/rooms` (so the web app can make a project; listing rooms stays the Mac app's)
+`GET /api/projects`, `POST /api/account/addresses/code` and `/prove`, `POST /api/orgs/own` and `POST /api/rooms` (so the web app can make a project; listing rooms stays the Mac app's)
 and the project server routes under `/api/projects/<room>/`.
 Preflight allows only each route's method and `authorization, content-type`;
 Clerk authentication and room permissions still apply. Other routes, including

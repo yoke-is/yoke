@@ -36,6 +36,7 @@ import { browserGuest } from "./platform";
 import { invitationWords, uncountedWords, type Invitation } from "./serverProjectLogic";
 import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
+import { proveAddress } from "./components/proveAddress";
 import { confirmDialog } from "./components/confirmDialog";
 import { waitingRoom } from "./components/waitingRoom";
 import { icon } from "./components/icons";
@@ -175,6 +176,8 @@ const downloadMac = () => h("a", { href: "https://github.com/yoke-is/yoke/releas
 let waitingInvites: Invitation[] = [];
 /** Their own addresses that can't use an invite sent to them. */
 let uncounted: string[] = [];
+/** Those of them that could once the person types a code emailed there. */
+let provable: string[] = [];
 let listFailed = false;
 /** What the web app says where projects would be, when none are listed. */
 export const noneListed = () => (listFailed ? "Couldn't load your projects" : "No projects yet");
@@ -182,8 +185,8 @@ let accepting: string | null = null;
 let acceptError: { project: string; message: string } | null = null;
 
 export async function loadInvitations() {
-  const got = await call<{ invites: Invitation[]; failed: boolean; uncounted?: string[] }>("web_invites").catch(() => null);
-  const drawn = () => JSON.stringify([waitingInvites, listFailed, uncounted, state.projects.map((p) => [p.id, p.name, p.on_mac])]);
+  const got = await call<{ invites: Invitation[]; failed: boolean; uncounted?: string[]; provable?: string[] }>("web_invites").catch(() => null);
+  const drawn = () => JSON.stringify([waitingInvites, listFailed, uncounted, provable, state.projects.map((p) => [p.id, p.name, p.on_mac])]);
   const was = drawn();
   let failed = !got || got.failed;
   const onMac = state.projects.some((p) => p.id === state.selected && p.on_mac);
@@ -205,22 +208,25 @@ export async function loadInvitations() {
   waitingInvites = got?.invites ?? [];
   listFailed = failed;
   uncounted = got?.uncounted ?? [];
+  provable = got?.provable ?? [];
   if (drawn() !== was) render();
 }
 
 /** Each invite waiting for this person, and which of their addresses can't use one, above whatever
  *  the window shows. */
 export function invitations(start: () => void): HTMLElement | null {
-  const words = uncountedWords(uncounted);
+  const words = uncountedWords(uncounted.filter((a) => !provable.includes(a)));
   const note = words && !isClosed("web-invites", words) ? h("div", {}, h("span", {}, words), closeControl("web-invites", words, "Close the note about invites")) : null;
-  if (!waitingInvites.length && !note) return null;
+  const proofs = provable.filter((a) => !isClosed(`web-prove:${a}`, a)).map((a) =>
+    proveAddress(a, loadInvitations, closeControl(`web-prove:${a}`, a, `Close the note about ${a}`)));
+  if (!waitingInvites.length && !note && !proofs.length) return null;
   return h("aside", { class: "web-invites", "aria-label": "Invitations" }, ...waitingInvites.map((i) => {
     const join = button(accepting === i.project ? "Joining…" : "Join", () => void accept(i, start), "btn primary");
     join.disabled = accepting !== null;
     join.setAttribute("aria-label", `Join ${i.name ?? "the project"}`);
     return h("div", {}, h("span", {}, invitationWords(i)), join,
       acceptError?.project === i.project ? h("span", { class: "error", role: "alert" }, acceptError.message) : null);
-  }), note);
+  }), ...proofs, note);
 }
 
 async function accept(i: Invitation, start: () => void) {

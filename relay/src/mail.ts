@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { countCode, forgetProofs, keepCode, keepProof, PROOF_TABLES, proofs, tryCode, type Held } from "./addressProof";
 import { LINK_TABLE, type Side, linkExpiry, linkPut, linkRead } from "./link";
 import { type Put, type Read, TRANSFER_TABLES, transferExpiry, transferPut, transferRead, type Write } from "./linkTransfer";
 import { verifyToken, type ClerkEnv } from "./clerk";
@@ -91,6 +92,7 @@ export class Directory extends DurableObject<MailEnv> {
     this.sql.exec("DELETE FROM listed WHERE room IS NULL");
     this.sql.exec("DELETE FROM left_rooms WHERE room IS NULL");
     this.sql.exec(TRANSFER_TABLES);
+    this.sql.exec(PROOF_TABLES);
   }
 
   /** The pairing mailbox of Link a device (`link.ts`), with an alarm to delete it when it lapses. */
@@ -134,6 +136,28 @@ export class Directory extends DurableObject<MailEnv> {
     if (this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM invite_emails").one().n >= perDay) return false;
     this.sql.exec("INSERT INTO invite_emails (at) VALUES (?)", now);
     return true;
+  }
+
+  /** Codes emailed to this person's own addresses, and the addresses they proved (`addressProof.ts`).
+   *  Nothing is sent or kept once they deleted their account. */
+  async countAddressCode(): Promise<boolean> {
+    return !(await this.accountDeleted()) && countCode(this.sql, Date.now());
+  }
+
+  async keepAddressCode(held: Held, verification: string): Promise<void> {
+    if (!(await this.accountDeleted())) keepCode(this.sql, held, verification, Date.now());
+  }
+
+  async tryAddressCode(held: Held): Promise<string | null> {
+    return tryCode(this.sql, held, Date.now());
+  }
+
+  async keepAddressProof(held: Held, verification: string): Promise<boolean> {
+    return keepProof(this.sql, held, verification, Date.now());
+  }
+
+  async addressProofs(issuer: string): Promise<{ id: string; address: string }[]> {
+    return proofs(this.sql, issuer);
   }
 
   async enroll(owner: string, mac: Omit<MacRecord, "created" | "revoked">): Promise<{ id: string } | { error: string; status: number }> {
@@ -206,6 +230,7 @@ export class Directory extends DurableObject<MailEnv> {
   async tryMarkDeleted(): Promise<boolean> {
     if (this.sql.exec("SELECT 1 FROM listed UNION ALL SELECT 1 FROM left_rooms LIMIT 1").toArray().length) return false;
     await this.ctx.storage.put("account_deleted", true);
+    forgetProofs(this.sql);
     return true;
   }
 

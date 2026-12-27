@@ -34,8 +34,13 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 }
 
 .web-invites { padding: .5rem 1rem; background: var(--side); border-bottom: 1px solid var(--line); }
-.web-invites > div { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: .5rem .8rem; padding-block: .2rem; }
-@media (pointer: coarse) { .web-invites .btn, .web-invites .banner-close { min-width: 44px; min-height: 44px; } }
+.web-invites > div, .web-invites > form { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: .5rem .8rem; padding-block: .2rem; }
+.web-invites > form { margin: 0; }
+.web-invites input { width: 8.5rem; padding: .35rem .5rem; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+@media (pointer: coarse) {
+  .web-invites .btn, .web-invites .link, .web-invites .banner-close { min-width: 44px; min-height: 44px; }
+  .web-invites input { min-height: 44px; font-size: 16px; }
+}
 
 .server-people ul { display: grid; gap: .35rem; margin: 0 0 .5rem; padding: 0; list-style: none; }
 .server-people li, .server-people form, .new-task { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .6rem; }

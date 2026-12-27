@@ -11,6 +11,7 @@ export async function browserAccess(request: Request, next: () => Promise<Respon
   // rooms (GET /api/rooms) stays the Mac app's.
   const methods = path === "/api/health" ? ["GET"] : path === "/api/projects" ? ["GET"] : path === "/api/account" ? ["DELETE", "PATCH"] : path === "/api/account/projects" ? ["GET"]
     : path === "/api/orgs/own" || path === "/api/rooms" ? ["POST"]
+    : path === "/api/account/addresses/code" || path === "/api/account/addresses/prove" ? ["POST"]
     : /^\/api\/rooms\/[0-9a-f]{32}\/(redeem|leave)$/.test(path) ? ["POST"]
     : /^\/api\/projects\/[0-9a-f]{32}\//.test(path) ? ["GET", "POST", "PATCH", "DELETE"] : null;
   if (!methods) return next();

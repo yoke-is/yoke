@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddress, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
+import { askedOf, ClerkUnavailable, countsForDomains, domainsSetUp, inviteAddress, inviteProfile, membership, NotItsWord, profile, verifiedAt, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { bytesExactly, jsonWithin } from "./body";
@@ -1787,7 +1787,7 @@ export class Room extends DurableObject<RoomEnv> {
     let every: string[];
     let domains: string[];
     try {
-      person = await profile(this.env, token.user, token.issuer);
+      person = await inviteProfile(this.env, token.user, token.issuer);
       addresses = person?.verified ?? [];
       every = person?.addresses ?? [];
       domains = person?.domains ?? [];

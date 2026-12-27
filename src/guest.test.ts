@@ -654,6 +654,88 @@ describe("invites to an address that can't use one", () => {
   });
 });
 
+describe("an address a code would make count for invites", () => {
+  const SAM = "sam@acme.example";
+  const garden = { project: "g", name: "Garden", role: "viewer", host: "Hana" };
+  async function shown(answers: Record<string, () => unknown>) {
+    const { invitations, loadInvitations } = await import("./guest");
+    app.call.mockImplementation(async (cmd: string) => answers[cmd]());
+    const top = () => document.body.querySelector<HTMLElement>(".web-invites");
+    app.render.mockImplementation(() => document.body.replaceChildren(...[invitations(() => {})].filter((x) => x !== null)));
+    await loadInvitations();
+    const press = (name: string) => [...top()!.querySelectorAll("button")].find((b) => b.textContent === name)!.click();
+    return { top, press, input: () => top()!.querySelector("input")! };
+  }
+  const provable = { invites: [], failed: false, uncounted: [SAM], provable: [SAM] };
+
+  it("is asked for a code, then shows the invite once the code is right", async () => {
+    let list: object = provable;
+    const w = await shown({ web_invites: () => list, web_send_address_code: () => ({ sent: true }), web_prove_address: () => { list = { invites: [garden], failed: false }; return { proved: true }; } });
+    // The old words send them for a secret link, which they don't need.
+    expect(w.top()!.textContent).toBe("Invited by email at sam@acme.example? Yoke needs to check that you read its mail first.Email me a code");
+    w.press("Email me a code");
+    expect(w.top()!.textContent).toContain("Sending…");
+    await vi.waitFor(() => expect(w.top()!.textContent).toContain("Yoke sent a code to sam@acme.example."));
+    expect(app.call).toHaveBeenCalledWith("web_send_address_code", { address: SAM });
+    expect(document.activeElement).toBe(w.input());
+    w.input().value = "123456";
+    // A redraw while they type keeps the field and what is in it.
+    const field = w.input();
+    app.render();
+    expect(w.input()).toBe(field);
+    expect(w.input().value).toBe("123456");
+    w.top()!.querySelector("form")!.requestSubmit();
+    await vi.waitFor(() => expect(w.top()!.textContent).toBe("Hana invited you to Garden as a Viewer.Join"));
+    expect(app.call).toHaveBeenCalledWith("web_prove_address", { address: SAM, code: "123456" });
+  });
+
+  it("says why a code didn't work and keeps the field, and can send another", async () => {
+    const w = await shown({ web_invites: () => provable, web_send_address_code: () => ({ sent: true }), web_prove_address: () => { throw { message: "That isn't the code Yoke sent." }; } });
+    w.press("Email me a code");
+    await vi.waitFor(() => expect(w.input()).toBeTruthy());
+    w.input().value = "111111";
+    w.top()!.querySelector("form")!.requestSubmit();
+    await vi.waitFor(() => expect(w.top()!.querySelector('[role="alert"]')?.textContent).toBe("That isn't the code Yoke sent."));
+    expect(w.input().value).toBe("111111");
+    w.press("Send a new code");
+    await vi.waitFor(() => expect(w.input().value).toBe(""));
+    expect(w.top()!.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("asks once however often it is pressed, and what comes meanwhile changes nothing under way", async () => {
+    const { loadInvitations } = await import("./guest");
+    let list: object = provable, sent!: (v: object) => void, checked!: (v: object) => void;
+    const w = await shown({ web_invites: () => list, web_send_address_code: () => new Promise((r) => (sent = r)), web_prove_address: () => new Promise((r) => (checked = r)) });
+    const asked = (cmd: string) => app.call.mock.calls.filter(([c]) => c === cmd).length;
+    w.press("Email me a code");
+    w.top()!.querySelector("button")!.click();
+    await loadInvitations();
+    expect(w.top()!.textContent).toContain("Sending…");
+    expect(asked("web_send_address_code")).toBe(1);
+    sent({ sent: true });
+    await vi.waitFor(() => expect(w.input()).toBeTruthy());
+    w.input().value = "123456";
+    w.top()!.querySelector("form")!.requestSubmit();
+    w.top()!.querySelector("form")!.requestSubmit();
+    expect([...w.top()!.querySelectorAll("button")].filter((b) => b.disabled).map((b) => b.textContent)).toEqual(["Checking…", "Send a new code"]);
+    expect(asked("web_prove_address")).toBe(1);
+    // Closed while it is checked: the invite still shows once the code is right.
+    w.top()!.querySelector<HTMLButtonElement>(`[aria-label="Close the note about ${SAM}"]`)!.click();
+    expect(w.top()).toBeNull();
+    list = { invites: [garden], failed: false };
+    checked({ proved: true });
+    await vi.waitFor(() => expect(w.top()!.textContent).toContain("Hana invited you to Garden"));
+  });
+
+  it("closes with its x, and leaves the old words for an address no code can help", async () => {
+    const w = await shown({ web_invites: () => ({ ...provable, uncounted: [SAM, "sam@old.example"] }) });
+    expect(w.top()!.textContent).toContain("Invites sent to sam@old.example can't be used with this sign-in.");
+    w.top()!.querySelector<HTMLButtonElement>(`[aria-label="Close the note about ${SAM}"]`)!.click();
+    expect(w.top()!.textContent).not.toContain(SAM);
+    expect(w.top()!.textContent).toContain("sam@old.example");
+  });
+});
+
 describe("the browser's Yoke for Mac banner", () => {
   it("is one element through redraws, so the window below it keeps its height", () => {
     const banner = browserMacBanner();
