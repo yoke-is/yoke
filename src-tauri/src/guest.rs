@@ -14126,6 +14126,20 @@ pub(crate) mod tests {
                 .unwrap();
         }
 
+        /// The host deletes message `id`.
+        fn deleted(&self, id: &str) -> Event {
+            let e = Event::Cancelled {
+                id: id.into(),
+                at: 5,
+                deleted: true,
+            };
+            let threads = crate::chat::Threads::new(&self.dir());
+            threads
+                .add_from_server("P", std::slice::from_ref(&e))
+                .unwrap();
+            e
+        }
+
         fn round(&mut self) {
             let all = crate::chat::Threads::new(&self.dir()).load("P").unwrap();
             let out = self.h.broadcast(&all);
@@ -14193,6 +14207,13 @@ pub(crate) mod tests {
                     .on_frame(left, &FakeSous::default(), &FakeMembers(stay));
             }
             assert!(self.h.room.members.iter().all(|m| m.id != "m1"));
+            // Not left for their return to clear: the file may not be writable then.
+            let kept = self.dir().join("channels/P.json");
+            let kept: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(kept).unwrap()).unwrap();
+            let plans = &kept["private"][&self.plans];
+            let earlier = format!("{}{}", plans["ended"], plans["earlier"]);
+            assert!(!earlier.contains(r#""m1""#), "{earlier}");
             self.round();
         }
 
@@ -14716,6 +14737,125 @@ pub(crate) mod tests {
                 assert_eq!(t.readers(&id), readers, "{case}");
             }
         }
+    }
+
+    #[test]
+    fn someone_back_before_the_host_hears_they_left_is_owed_no_line_from_before() {
+        // Back through a reusable link, with the frame of their leave come only now; the same
+        // while the member list can't be read; and with that frame gone, listed as waiting.
+        for case in ["back in", "no list", "waiting"] {
+            let mut t = Trio::new(&["m1", "m2"]);
+            t.placed("first");
+            t.arrives("first");
+            t.make_for(&[&["m2"], &[]]);
+            let sous = FakeSous::default();
+            let mut listed = t.h.room.members.clone();
+            let left = Frame {
+                left: Some(true),
+                ..relays_word_on_sam(8)
+            };
+            match case {
+                "back in" => drop(t.h.on_frame(left, &sous, &FakeMembers(listed))),
+                // An empty one stands for a relay that doesn't answer.
+                "no list" => drop(t.h.on_frame(left, &sous, &FakeMembers(Vec::new()))),
+                _ => {
+                    let sams = listed.iter_mut().find(|m| m.id == "m1").unwrap();
+                    sams.admitted = false;
+                    t.h.merge(listed.clone());
+                    let (out, let_in) = t.h.admit("m1", &sous, &FakeMembers(listed));
+                    let_in.unwrap();
+                    t.give(out);
+                }
+            }
+            let sams = t.h.room.members.iter().find(|m| m.id == "m1").unwrap();
+            assert!(sams.admitted, "{case}");
+            t.round();
+            assert_eq!(t.readers("first"), ["m2"], "{case}");
+        }
+    }
+
+    #[test]
+    fn a_deleted_message_goes_to_no_one_who_was_taken_out_before() {
+        // Who the channel was for when it was written (no one named is everyone), whether it
+        // reached the thread before Sam was taken out, and whether the room looks before it is
+        // deleted, and before the channel is opened.
+        for case in 0..16 {
+            let [open, late, shared, looks] = [1, 2, 4, 8].map(|bit| case & bit != 0);
+            if open && !late && !shared && !looks {
+                // Written and first shared with the channel open, it is everyone's.
+                continue;
+            }
+            let mut t = Trio::new(&["m1", "m2"]);
+            if open {
+                t.make_for(&[&[]]);
+            }
+            t.placed("first");
+            if !late {
+                t.arrives("first");
+            }
+            t.make_for(&[&["m2"]]);
+            if late {
+                t.arrives("first");
+            }
+            if shared {
+                t.round();
+            }
+            let deleted = t.deleted("first");
+            if looks {
+                t.round();
+            }
+            t.make_for(&[&[]]);
+            t.round();
+            t.round();
+            let got = |who: usize| {
+                t.guests[who]
+                    .1
+                    .j
+                    .events
+                    .values()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let case = format!("open {open}, late {late}, shared {shared}, looks {looks}");
+            let words = said("first", "first");
+            assert!(!got(0).contains(&words), "{case}: {:?}", got(0));
+            assert_eq!(got(1), [words, deleted], "{case}");
+        }
+    }
+
+    #[test]
+    fn a_deleted_message_someone_missed_doesnt_go_again() {
+        for (deleted, readers) in [(false, &["m1", "m2", "m3"][..]), (true, &["m2"])] {
+            let mut t = Trio::new(&["m1", "m2"]);
+            t.make_for(&[&[]]);
+            t.placed("first");
+            t.arrives("first");
+            t.make_for(&[&["m2"]]);
+            let bos = |t: &mut Trio, admitted: bool| {
+                let bo = t.h.room.members.iter_mut().find(|m| m.id == "m2");
+                bo.unwrap().admitted = admitted;
+            };
+            // Bo is sent it, with no key to open it yet.
+            bos(&mut t, false);
+            t.round();
+            assert!(t.readers("first").is_empty());
+            if deleted {
+                t.deleted("first");
+            }
+            bos(&mut t, true);
+            t.make_for(&[&[]]);
+            t.round();
+            assert_eq!(t.readers("first"), readers, "deleted {deleted}");
+        }
+    }
+
+    #[test]
+    fn someone_who_leaves_while_waiting_for_admit_again_is_in_no_earlier_list() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.make_for(&[&["m2"]]);
+        let sams = t.h.room.members.iter_mut().find(|m| m.id == "m1");
+        sams.unwrap().admitted = false;
+        t.sam_is_out(false);
     }
 
     #[test]

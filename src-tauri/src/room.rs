@@ -4813,6 +4813,10 @@ impl HostRoom {
             }
             self.joined(&m.id, &m.name, m.photo, m.role);
             if fresh && !m.admitted {
+                if self.member(&m.id).is_some_and(|x| x.admitted) {
+                    // They left, and nobody told this Mac (`merge_read`).
+                    self.owe_nothing(&m.id);
+                }
                 if let Some(x) = self.room.members.iter_mut().find(|x| x.id == m.id) {
                     x.admitted = false;
                 }
@@ -6374,6 +6378,8 @@ impl HostRoom {
     /// until a list is read (`unchecked_leaves`).
     fn left(&mut self, id: &str, members: &dyn Members) {
         if self.member(id).is_some_and(|m| m.admitted) {
+            // Also when they are back by now.
+            self.owe_nothing(id);
             match members.list() {
                 Ok(mut list) => {
                     self.write_members_read(&list, true);
@@ -6845,6 +6851,9 @@ impl HostRoom {
             let Some(e) = line.filter(|e| crate::channels::added_of(view, e).is_some()) else {
                 return false;
             };
+            if written.deleted(e) {
+                return false;
+            }
             // One written while its channel was open is everyone's once it is open again.
             let readers = match crate::channels::private_at(view, written, *at, e) {
                 Some(spell) => self.readers(&spell),
