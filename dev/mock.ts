@@ -2366,8 +2366,8 @@ mockIPC(async (cmd, args) => {
       if (name.toLowerCase() === "general" || saved.channels.some((c) => c.name.toLowerCase() === name.toLowerCase())) throw { kind: "invalid", message: `There's already a channel named ${name}.` };
       const agents = (args as { agents?: string[] }).agents;
       if (agents && !agents.length) throw { kind: "invalid", message: "Choose at least one agent, or let every agent in." };
-      const people = (args as { people?: string[] }).people;
-      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}), ...(people ? { people: [...new Set(people)] } : {}), joined: [] };
+      const { people, back } = args as { people?: string[]; back?: { joined?: string[] } };
+      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}), ...(people ? { people: [...new Set(people)] } : {}), ...(back ? back : { joined: [] }) };
       saved.channels.push(channel);
       return { channel, view: channelsView(a.id) };
     }

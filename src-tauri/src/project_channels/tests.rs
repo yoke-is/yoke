@@ -1072,6 +1072,17 @@ fn a_channel_put_back_keeps_who_joined_it() {
     channels::join(d, PROJECT, &c.id, "user_web", "Web").unwrap();
     let (_, was) = remove(d, PROJECT, Some(&log), &c.id, "Hana").unwrap();
     assert_eq!(was.joined, some(&["user_web"]));
+
+    // Undo of the removal puts them in the channel added in its place, with whoever joined that.
+    let (again, _) = add(d, PROJECT, Some(&log), "Quiet", None, None, "Hana").unwrap();
+    assert_eq!(again.joined, some(&[]));
+    channels::join(d, PROJECT, &again.id, "user_eve", "Eve").unwrap();
+    let (back, _) = channels::rejoin(d, PROJECT, &again.id, was.joined).unwrap();
+    assert_eq!(back.joined, some(&["user_web", "user_eve"]));
+    // One added before joining was has everyone in it again.
+    let (back, view) = channels::rejoin(d, PROJECT, &again.id, None).unwrap();
+    assert_eq!(back.joined, None);
+    assert!(view.channels.contains(&back) && here(d).contains(&back));
 }
 
 #[test]

@@ -544,12 +544,10 @@ async function removeChannel(project: string, channel: Channel) {
       problems.set(project, `${channel.name} was already removed.`);
       return;
     }
-    const answer = await call<{ removed?: Channel } | null>("channel_remove", { id: project, channel: channel.id });
-    const left = readChannels(answer);
-    // As it was when it was removed, else as last read: someone else may have changed it since the button was drawn.
-    const was = answer?.removed ?? views.get(project)?.channels.find((c) => c.id === channel.id) ?? now ?? channel;
-    keepRemoved(project, was);
-    settle(project, left);
+    const answer = await call<{ removed: Channel }>("channel_remove", { id: project, channel: channel.id });
+    // As it was when it was removed: someone else may have changed it since the button was drawn.
+    keepRemoved(project, answer.removed);
+    settle(project, readChannels(answer));
     if (added.get(project) === channel.id) added.delete(project);
     if (currentChannel(project) === channel.id) moveTo(project, GENERAL);
   } catch (e) {
@@ -570,7 +568,7 @@ async function putBack(project: string, was: Channel) {
   forgetRemoved(project, was);
   render();
   try {
-    const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name: was.name, ...(was.agents ? { agents: was.agents } : {}), ...(was.people ? { people: was.people } : {}) });
+    const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name: was.name, ...(was.agents ? { agents: was.agents } : {}), ...(was.people ? { people: was.people } : {}), back: was.joined ? { joined: was.joined } : {} });
     settle(project, readChannels(r.view));
     for (const [box, words] of written) if (box === project || box.startsWith(parked(project, ""))) written.set(box, words.map((c) => (c === was.id ? r.channel.id : c)));
     moveTo(project, r.channel.id);

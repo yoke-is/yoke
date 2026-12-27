@@ -3726,8 +3726,14 @@ async fn change_channel<T: Send + 'static>(
     .await
 }
 
+/// A removed channel being added back: who had joined it, or everyone when absent, as in `Channel`.
+#[derive(serde::Deserialize)]
+struct Back {
+    joined: Option<Vec<String>>,
+}
+
 /// Add a channel named `name` to project `id`, holding `agents` by name (every agent when
-/// absent). Logged; `channel_remove` is its undo.
+/// absent). Logged; `channel_remove` is its undo, and `back` makes it the undo of that.
 #[tauri::command]
 async fn channel_add(
     app: tauri::AppHandle,
@@ -3736,9 +3742,14 @@ async fn channel_add(
     name: String,
     agents: Option<Vec<String>>,
     people: Option<Vec<String>>,
+    back: Option<Back>,
 ) -> R<serde_json::Value> {
     change_channel(app, &b, id, move |dir, id, server, by| {
-        let (channel, view) = project_channels::add(dir, id, server, &name, agents, people, by)?;
+        let (mut channel, mut view) =
+            project_channels::add(dir, id, server, &name, agents, people, by)?;
+        if let Some(back) = back {
+            (channel, view) = channels::rejoin(dir, id, &channel.id, back.joined)?;
+        }
         Ok(serde_json::json!({ "channel": channel, "view": view }))
     })
     .await

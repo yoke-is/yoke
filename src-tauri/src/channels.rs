@@ -642,6 +642,33 @@ pub fn add(
     Ok((channel, view_of(dir, project, saved)))
 }
 
+/// Put those who had `joined` a removed channel, or everyone (`None`), in channel `id`, just added
+/// in its place, beside whoever joined it since. The channel, and the channels after it.
+pub(crate) fn rejoin(
+    dir: &Path,
+    project: &str,
+    id: &str,
+    joined: Option<Vec<String>>,
+) -> Result<(Channel, View)> {
+    let joined = chosen_people(joined)?;
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    let Some(channel) = saved.channels.iter_mut().find(|c| c.id == id) else {
+        return Err(BridgeError::Invalid("That channel is gone.".into()));
+    };
+    channel.joined = joined.map(|mut all| {
+        for since in channel.joined.take().unwrap_or_default() {
+            if !all.contains(&since) {
+                all.push(since);
+            }
+        }
+        all
+    });
+    let channel = channel.clone();
+    save(dir, project, &saved)?;
+    Ok((channel, view_of(dir, project, saved)))
+}
+
 /// The channel `add` would add to `project`, or why it can't be. Nothing is kept.
 pub(crate) fn draft(
     dir: &Path,

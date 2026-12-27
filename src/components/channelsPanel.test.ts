@@ -14,8 +14,9 @@ const app = {
     }
     if (cmd === "channel_remove") {
       if (Object.values(saved.placed).includes(String(a!.channel))) throw { kind: "invalid", message: "Messages were sent in it, so it stays." };
+      const removed = saved.channels.find((c) => c.id === a!.channel);
       saved = { ...saved, channels: saved.channels.filter((c) => c.id !== a!.channel) };
-      return saved;
+      return { ...saved, removed };
     }
     if (cmd === "channel_people") {
       let before: string[] | null = null;
@@ -1422,7 +1423,7 @@ describe("removing a channel from its settings", () => {
     expect(panel.currentChannel("p")).toBe("general");
     expect(document.querySelector(".channel-removed")?.textContent).toContain("Removed ideas");
     await press(undo());
-    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m1"] }]);
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m1"], back: {} }]);
     expect(shown()).toEqual(["General", "launch", "ideas"]);
     expect(panel.currentChannel("p")).toBe("c-ideas");
     expect(document.querySelector(".channel-removed")).toBeNull();
@@ -1593,7 +1594,7 @@ describe("removing a channel from its settings", () => {
     drawBoth();
     await press(remove());
     await press(undo());
-    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m2"] }]);
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m2"], back: {} }]);
   });
 
   it("waits for every change of it under way, not only the first answered", async () => {
@@ -1684,7 +1685,7 @@ describe("removing a channel from its settings", () => {
     }
     drawBoth();
     await press(undo());
-    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m3"] }]);
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m3"], back: {} }]);
   });
 
   it("puts back the channel the removal answers with, which another Owner changed after the last read", async () => {
@@ -1692,7 +1693,7 @@ describe("removing a channel from its settings", () => {
     const real = app.call.getMockImplementation()!;
     app.call.mockImplementation(async (cmd, a) => {
       const said = await real(cmd, a);
-      return cmd === "channel_remove" ? { ...(said as object), removed: { ...ideas, agents: ["bee"], people: ["m2"] } } : said;
+      return cmd === "channel_remove" ? { ...(said as object), removed: { ...ideas, agents: ["bee"], people: ["m2"], joined: ["m5"] } } : said;
     });
     try {
       await press(remove());
@@ -1700,7 +1701,7 @@ describe("removing a channel from its settings", () => {
       app.call.mockImplementation(real);
     }
     await press(undo());
-    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["bee"], people: ["m2"] }]);
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["bee"], people: ["m2"], back: { joined: ["m5"] } }]);
   });
 
   it("gives back words waiting in the project's other message boxes too", async () => {
@@ -1891,7 +1892,7 @@ describe("removing a channel from its settings", () => {
     }
     expect(app.call.mock.calls.map(([c]) => c).filter((c) => c.startsWith("channel"))).toEqual(["channels_latest", "channel_remove"]);
     await press(undo());
-    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m2"] }]);
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m2"], back: {} }]);
   });
 
   it("puts back who the server said was in it, even when a read shows it gone before the removal is answered", async () => {
@@ -1916,7 +1917,7 @@ describe("removing a channel from its settings", () => {
     }
     drawBoth();
     await press(undo());
-    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m2"] }]);
+    expect(ran("channel_add")).toEqual([{ id: "p", name: "ideas", agents: ["ana"], people: ["m2"], back: {} }]);
   });
 
   it("says so when someone else had already removed it, and goes to General", async () => {
