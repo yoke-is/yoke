@@ -4,6 +4,7 @@
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { GENERAL } from "../channelsLogic";
 import { observeStop } from "../stopSignal";
+import { NEEDS_ANSWER_MARKER } from "../thread";
 
 const answers: Record<string, (args: Record<string, unknown>) => unknown> = {};
 const app = { call: vi.fn(async (cmd: string, args: Record<string, unknown> = {}) => answers[cmd]?.(args) ?? null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "chat", mode: { kind: "view" }, joined: [] as unknown[], projects: [] as unknown[], selected: "p", relayUp: false, status: new Map(), beads: new Map(), rooms: new Map() } };
@@ -295,6 +296,22 @@ it("draws again only the agent log's lines that show what changed", async () => 
     vi.useRealTimers();
     log.dropAgentChatLogs(new Set());
   }
+});
+
+it("looks through the agents once in a redraw, however long a question waiting for the person is", () => {
+  const question = (paragraphs: number) => ({ type: "agent_chat", id: `n${paragraphs}`, at: 1, from: { name: "AP", project: "q" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\n${"Shall cx-g do this part?\n\n".repeat(paragraphs)}` });
+  const looks = (paragraphs: number) => {
+    const c = chatOf(posted("z", 0, "Nothing here"), question(paragraphs));
+    expect(c.draw().el.querySelectorAll(".agent-needs-you .agent-pill").length).toBeGreaterThanOrEqual(paragraphs);
+    const get = vi.spyOn(app.state.status, "get");
+    try {
+      c.draw();
+      return get.mock.calls.filter(([id]) => id === "q").length;
+    } finally {
+      get.mockRestore();
+    }
+  };
+  expect(looks(30)).toBe(looks(1));
 });
 
 it("refuses a message being made that reads a guarded field without noting it", async () => {

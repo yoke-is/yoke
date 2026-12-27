@@ -70,18 +70,16 @@ export const stillTrue = (made: Made): boolean => made.reads.every((r) => {
 });
 
 /** What one redraw has worked out for all its messages, by name. */
-export type Shared = Map<string, unknown>;
-let sharing: Shared | null = null;
+let sharing: Map<string, unknown> | null = null;
 const last = new Map<string, unknown>();
 
-/** Run `draw`, a part of the redraw that `shared` belongs to. */
-export function inRedraw<T>(shared: Shared, draw: () => T): T {
-  const outer = sharing;
-  sharing = shared;
+/** Run `draw`, which draws all the messages of one redraw. */
+export function inRedraw<T>(draw: () => T): T {
+  sharing = new Map();
   try {
     return draw();
   } finally {
-    sharing = outer;
+    sharing = null;
   }
 }
 

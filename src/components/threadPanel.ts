@@ -9,6 +9,7 @@ import { closeThreadList, dropThread, markThreadRead, openThread } from "../thre
 import { channelName, currentChannel } from "./channelsPanel";
 import { ThreadIcon } from "./icons";
 import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
+import { inRedraw } from "../messageReads";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
@@ -73,7 +74,7 @@ function make(key: string, beside: string): Drawn {
  *  opened since takes the thread's place. */
 export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const open = openThread(p.id);
-  const messages = open && threadMessages(p, open.root);
+  const messages = open && inRedraw(() => threadMessages(p, open.root));
   if (!open || !messages) {
     drawn = null;
     return null;

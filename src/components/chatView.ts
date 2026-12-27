@@ -71,7 +71,7 @@ import { answersInThread, groupTurns, pageOf, privateIds, repliesLabel, summariz
 import { closeThreadList, dropThread, openThread, setThread, threadsListed, threadUnread } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
-import { eventCame, inRedraw, noting, once, read, repainted, same, stillTrue, type Made, type Shared } from "../messageReads";
+import { eventCame, inRedraw, noting, once, read, repainted, same, stillTrue, type Made } from "../messageReads";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { imageTools } from "./imageFeedback";
@@ -515,7 +515,7 @@ export function chatView(p: Project): HTMLElement {
   const col = (s.col ??= h("div", { class: "col" }));
   // The messages are the slow part, made ahead of the change to the page. The rest is made with it:
   // some of it holds fields kept across redraws, which making it takes off the page.
-  const messages = windowed(p, groups, start, end, wanted, s.later, prompts, answerIds, threads);
+  const messages = inRedraw(() => windowed(p, groups, start, end, wanted, s.later!, prompts, answerIds, threads));
   s.pill ??= newMessagesPill(p.id, s);
   const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...(answersInThread(t) ? [] : t.replies.map((r) => r.key))])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
@@ -1018,7 +1018,6 @@ const kept = new Map<string, { world: string; events: ChatEvent[] | undefined; t
 function keeper(p: Project, place: string): { draw: (t: Turn, group: TurnGroup) => Kept; done: () => void } {
   const roster = rosterOf(p);
   const world = worldKey(p);
-  const shared: Shared = new Map();
   // Each change to the thread sets a new array.
   const events = chat.threads.get(p.id);
   // Anything else changed: every turn is drawn anew, and one that comes out as it was keeps its nodes.
@@ -1026,7 +1025,7 @@ function keeper(p: Project, place: string): { draw: (t: Turn, group: TurnGroup) 
   const last = drawn?.world === world ? drawn.turns : undefined;
   const now = new Map<string, Kept>();
   return {
-    draw: (t, group) => inRedraw(shared, () => {
+    draw(t, group) {
       const keeps = keepTurns.on && settled(t);
       // Which of its agents this one is, and what each is called, shows on the message.
       const sends = group.map((x) => [x.id, x.label, x.to, x.cook]);
@@ -1051,7 +1050,7 @@ function keeper(p: Project, place: string): { draw: (t: Turn, group: TurnGroup) 
       }
       now.set(t.id, k);
       return k;
-    }),
+    },
     done() {
       kept.set(place, { world, events, turns: now });
       for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id.split("|")[0])) kept.delete(id);
