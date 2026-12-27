@@ -1006,7 +1006,8 @@ fn roster(b: &KitchenBridge, project: &Project) -> Vec<crate::bridge::AgentState
 #[derive(Debug, Serialize)]
 pub struct PromptRead {
     pub prompts: Vec<Ask>,
-    /// The cooks whose screens couldn't be read: whether they are at a prompt isn't known.
+    /// The cooks whose screens couldn't be read, so whether they are at a prompt isn't known, or
+    /// whose prompt may be the lead's or the person's (`prompt_route::read`).
     pub unread: Vec<String>,
 }
 

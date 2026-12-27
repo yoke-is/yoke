@@ -267,6 +267,8 @@ fn route(
 ) -> Result<()> {
     end_gone(b, project, cooks, found)?;
     let mut lead = None;
+    // The prompts it isn't known whether a lead has.
+    let mut unknown = Vec::new();
     for ask in found.prompts.iter_mut().filter(|a| permission(a)) {
         let known = edit(b, |kept| {
             kept.get(&ask.id).map(|k| (k.route.clone(), k.again))
@@ -285,11 +287,11 @@ fn route(
                     let running = status.sous().filter(|s| s.state != "gone");
                     Some(running.map(|s| s.name.clone()))
                 }
-                // Whether there is a lead isn't known: the next read asks again, and until then no
-                // prompt comes to the person for it.
+                // Whether there is a lead isn't known: the next read asks again. Until then a
+                // prompt the person was shown stays, and no other comes to them for it.
                 Err(e) => {
                     crate::applog::write(&format!("{}'s lead for its prompts: {e}", project.name));
-                    ask.route = Some(Route::Lead);
+                    unknown.push(ask.id.clone());
                     continue;
                 }
             };
@@ -345,6 +347,14 @@ fn route(
             }
         }
     }
+    let PromptRead { prompts, unread } = found;
+    prompts.retain(|a| {
+        let known = !unknown.contains(&a.id);
+        if !known {
+            unread.push(a.agent.clone());
+        }
+        known
+    });
     Ok(())
 }
 
@@ -695,14 +705,19 @@ mod tests {
             };
             rig.kitchen_cases(arm);
         };
+        let unknown = |why: &str| {
+            let found = read(&rig.bridge, &p, &["willow".into()], &|| false).unwrap();
+            assert!(found.prompts.is_empty(), "{why}");
+            assert_eq!(found.unread, ["willow"], "{why}");
+        };
         failing(true);
-        assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead), "a new one");
+        unknown("a new one");
         assert!(calls(&rig, "ticket").is_empty());
         failing(false);
         look(&rig, &p);
         wait(&rig, 11 * 60_000);
         failing(true);
-        assert_eq!(look(&rig, &p)[0].route, Some(Route::Lead), "one due again");
+        unknown("one due again");
         assert_eq!(calls(&rig, "ticket").len(), 1);
         failing(false);
         look(&rig, &p);

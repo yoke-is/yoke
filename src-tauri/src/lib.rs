@@ -10008,8 +10008,8 @@ async fn agent_paste_image(
     .await
 }
 
-/// The numbered choice each named cook's screen is stopped at, if any, and the cooks whose
-/// screens couldn't be read.
+/// The numbered choice each named cook's screen is stopped at, if any, and the cooks for whom
+/// that isn't known (`PromptRead::unread`).
 #[tauri::command]
 async fn agent_prompts(
     b: State<'_, Bridge>,

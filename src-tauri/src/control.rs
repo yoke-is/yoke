@@ -58,7 +58,7 @@ pub trait Host {
     fn projects(&self) -> Result<Vec<(String, String)>, String>;
     /// The host's own name, to notice a person @-mentioning them.
     fn name(&self) -> String;
-    /// The agents of the project's swarm: the ones `held_screen` and `press` can reach.
+    /// The agents of the project's swarm: the ones `held_prompts` and `press` can reach.
     fn agents(&self, project: &str) -> Result<Vec<AgentState>, String>;
     /// The agents this Mac's own node may be running in each of `projects` that can have one, or
     /// why they couldn't be read. One read answers for them all.
@@ -3703,6 +3703,62 @@ mod tests {
             out
         };
         [asked(first), asked(second)]
+    }
+
+    #[test]
+    fn a_prompt_on_the_phone_stays_while_its_projects_lead_cant_be_read() {
+        use crate::bridge::tests::Rig;
+        let willow = r#"{"name":"willow","role":"eng","state":"busy","active":null,"blocked":{"reason":"permission prompt"}}"#;
+        let roster = |lead: &str| format!(r#"{{"kitchen_id":"i1","agents":[{lead}{willow}]}}"#);
+        let rig = Rig::with_status(&roster(""));
+        rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let lines: Vec<&str> = PROMPT.lines().collect();
+        let screen = serde_json::json!({"agent": "x", "state": "busy", "lines": lines});
+        std::fs::write(rig.dir.path().join("peek.json"), screen.to_string()).unwrap();
+        let store = rig.bridge.store().dir().to_path_buf();
+        // Each look reads the agents, then the lead. In the look named `unread` only the first
+        // status read works; in the one named `led` a lead runs.
+        let dir = rig.dir.path().to_path_buf();
+        let led = roster(r#"{"name":"sous","role":"sous","state":"idle","active":null},"#);
+        rig.kitchen_cases(&format!(
+            "  status) case \"$(cat {d}/look)\" in\n\
+             unread) [ ! -e {d}/agents-read ] || {{ echo broken >&2; exit 1; }}; : > {d}/agents-read ;;\n\
+             led) printf '%s\\n' '{led}'; exit 0 ;;\n\
+             esac; exit 99 ;;",
+            d = dir.display()
+        ));
+        let Rig { dir: _dir, bridge } = rig;
+        let host = AppHost {
+            bridge: Arc::new(bridge),
+            threads: Arc::new(Threads::new(&store)),
+            stop: Arc::new(crate::stop::Stop::load(&store)),
+        };
+        let mut c = control(&dir);
+        let mut look = |named: &str| -> Vec<(String, serde_json::Value)> {
+            std::fs::write(dir.join("look"), named).unwrap();
+            let out = c.tick(&host);
+            let of = |f: &&Wire| f.kind == "ask" || f.kind == "notify";
+            (out.iter().filter(of))
+                .map(|f| (f.kind.to_string(), open(&c, f)["open"].clone()))
+                .collect()
+        };
+        let none = serde_json::Value::Null;
+        let shown = [
+            ("ask".to_string(), true.into()),
+            ("notify".to_string(), none),
+        ];
+        assert_eq!(look("none"), shown, "no lead runs");
+        assert_eq!(look("unread"), [], "whether one runs isn't known");
+        assert!(
+            dir.join("agents-read").exists(),
+            "that look read the agents"
+        );
+        assert_eq!(look("none"), [], "still none");
+        assert_eq!(
+            look("led"),
+            [("ask".to_string(), false.into())],
+            "a lead took it"
+        );
     }
 
     #[test]

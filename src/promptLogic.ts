@@ -32,7 +32,8 @@ export const withLead = (x: AgentPrompt): boolean => x.route?.at === "lead";
 /** What one read of agents' screens found (`agent_prompts`). */
 export interface PromptRead {
   prompts: AgentPrompt[];
-  /** The agents whose screens couldn't be read: whether they are at a prompt isn't known. */
+  /** The agents whose screens couldn't be read, so whether they are at a prompt isn't known, or
+   *  whose prompt may be the lead's or the person's. */
   unread: string[];
 }
 
