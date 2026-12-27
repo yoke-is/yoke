@@ -658,9 +658,9 @@ impl Agents {
             },
         );
         if let Err(e) = self.save() {
-            // Nothing is started then, so the run before keeps its place.
+            // Nothing is started then, so it has no row, and the run before keeps its place.
+            self.by_id.remove(id);
             if let Some(before) = before {
-                self.by_id.remove(id);
                 self.by_id.insert(before.id.clone(), before);
             }
             return Err(e);

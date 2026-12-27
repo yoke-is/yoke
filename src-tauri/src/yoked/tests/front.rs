@@ -52,6 +52,18 @@ impl Drop for Stage {
     }
 }
 
+/// Ends every session when an assertion fails, so a thread still waiting for one's answer gets it
+/// and the test fails at once.
+struct EndIfFailing<'a>(&'a Shared);
+
+impl Drop for EndIfFailing<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            front::stop(self.0);
+        }
+    }
+}
+
 fn runtime(yoke: &Path, notes: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let bin = yoke.join("bin");
@@ -242,6 +254,7 @@ fn a_session_takes_one_message_at_a_time_and_ending_it_throws_its_words_away() {
     let (tx, rx) = std::sync::mpsc::channel();
     // one-shot: joined before the scope ends.
     std::thread::scope(|scope| {
+        let _end = EndIfFailing(&s.n.shared);
         let slow = scope.spawn(|| app.send(&say(&id, "general", "slow"), |p| tx.send(p).unwrap()));
         wait_for_words(&rx);
         assert_eq!(
@@ -325,6 +338,7 @@ fn stop_ends_every_session_s_whole_tree_and_none_starts_until_resume() {
     let (tx, rx) = std::sync::mpsc::channel();
     // one-shot: joined before the scope ends.
     std::thread::scope(|scope| {
+        let _end = EndIfFailing(&s.n.shared);
         let slow = scope.spawn(|| app.send(&say(&a, "general", "slow"), |p| tx.send(p).unwrap()));
         wait_for_words(&rx);
         // As the app's own Stop asks.
@@ -354,6 +368,7 @@ fn a_stop_ends_a_session_still_starting_though_resume_came_at_once() {
     let mut c = Client::connected(&s.n);
     // one-shot: joined before the scope ends.
     std::thread::scope(|scope| {
+        let _end = EndIfFailing(&s.n.shared);
         let start = scope.spawn(|| app.start(&wanted("acc-2")));
         wait_for("the session's process", &|| s.pids().len() == 2);
         assert_eq!(
@@ -422,6 +437,51 @@ fn sessions_have_a_limit_of_their_own_and_are_no_agents_of_the_node() {
     assert_eq!(reason(app.start(&wanted("acc-2"))), Reason::Replacing);
     c.ask("n2", "node.replace", json!({"cancel": true}));
     app.start(&wanted("acc-2")).unwrap();
+}
+
+#[test]
+fn a_session_that_couldn_t_be_saved_leaves_nothing_behind() {
+    let s = stage();
+    let app = s.app();
+    // The roster is written here first, so no save goes through.
+    let block = s.n.dir.join("front/agents/agents.json.tmp");
+    fs::create_dir(&block).unwrap();
+    assert_eq!(reason(app.start(&wanted("acc-2"))), Reason::Failed);
+    assert_eq!(s.pids(), Vec::<i32>::new());
+    assert_eq!(app.list().unwrap(), Vec::<Value>::new());
+    fs::remove_dir(&block).unwrap();
+    app.start(&wanted("acc-2")).unwrap();
+}
+
+#[test]
+fn a_node_without_these_methods_is_said_to_be_too_old() {
+    let d = tempfile::tempdir().unwrap();
+    let sock = std::os::unix::net::UnixListener::bind(d.path().join("call.sock")).unwrap();
+    // one-shot: answers one connect.
+    let old = std::thread::spawn(move || {
+        let mut conn = sock.accept().unwrap().0;
+        let mut line = String::new();
+        BufReader::new(conn.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let asked: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(asked["method"], "connect");
+        let methods = json!([
+            "agent.start",
+            "stop",
+            "front.start",
+            "front.send",
+            "front.end"
+        ]);
+        let answer = json!({"response": asked["request"], "ok": true, "methods": methods});
+        writeln!(conn, "{answer}").unwrap();
+    });
+    let why = FrontLine::connect(d.path()).err().unwrap();
+    assert_eq!(
+        why,
+        "This Mac's Yoke node is too old for instant replies. Yoke updates it once no agent runs on it."
+    );
+    old.join().unwrap();
 }
 
 #[test]
