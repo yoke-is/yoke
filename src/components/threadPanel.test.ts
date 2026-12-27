@@ -926,10 +926,16 @@ describe("the thread panel", () => {
       sized(500);
       sized(479);
       expect(list.scrollTop).toBe(1521);
-      // Their scroll has begun, and hasn't moved the list yet.
-      list.dispatchEvent(new Event("wheel"));
-      sized(458);
-      expect(list.scrollTop).toBe(1521);
+      // Their scroll has begun, and hasn't moved the list yet. It counts as scrolling for READER_MS of
+      // real time, which a slow Mac can outlast, so the clock stands still, and runs again for the wait below.
+      const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
+      try {
+        list.dispatchEvent(new Event("wheel"));
+        sized(458);
+        expect(list.scrollTop).toBe(1521);
+      } finally {
+        clock.mockRestore();
+      }
       // Nothing more comes of it: the list follows after all.
       await vi.waitFor(() => expect(list.scrollTop).toBe(1542), 2000);
       list.scrollTop = 900;
