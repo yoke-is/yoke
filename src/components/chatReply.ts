@@ -1,6 +1,7 @@
 import type { ChatEvent } from "../thread";
+import { read } from "../messageReads";
 import { decodeReply, type ReplyReference } from "../replyLogic";
-import { sourceAnchor, sourceAt, sourceDeleted, sourceImage } from "../replySources";
+import { sourceAnchor, sourceAt, sourceDeleted, sourceImage, sourceWords } from "../replySources";
 import { button, h } from "../dom";
 import { decodeCardChat } from "../cardChatLogic";
 import { maskUrl, ThreadIcon } from "./icons";
@@ -44,7 +45,11 @@ export function quotedContext(context: string, thread: ReplyThread): HTMLElement
   if (card) return h("div", { class: "sel-tag", title: card.about }, h("span", {}, "From an Inbox card"));
   const ref = decodeReply(context);
   if (!ref) return selectionTagLine(context);
-  if (sourceDeleted(thread.events(), ref)) return deletedQuote(ref);
-  const anchor = sourceAnchor(thread.events(), ref);
-  return replyQuote(ref, anchor ? () => thread.show(anchor) : null, undefined, sourceImage(thread.events(), ref), thread.project);
+  if (read(() => sourceDeleted(thread.events(), ref))) return deletedQuote(ref);
+  const anchor = () => sourceAnchor(thread.events(), ref);
+  const show = () => {
+    const at = anchor();
+    if (at) thread.show(at);
+  };
+  return replyQuote(ref, read(anchor) ? show : null, undefined, read(() => sourceImage(thread.events(), ref)), thread.project, read(() => sourceWords(thread.events(), ref)));
 }

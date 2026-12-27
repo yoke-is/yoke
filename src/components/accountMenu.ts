@@ -124,7 +124,12 @@ export function accountMenu(): HTMLElement {
   // The web app has no version or updates, so signed out there can be nothing to choose from:
   // then there is no caret, and a menu open until now closes.
   const empty = !p && browserGuest && state.role === "guest" && !mayAskForNotifications();
-  if (empty) resetAccountMenu();
+  if (empty) {
+    // What had focus there goes with it, so the redraw (dom.ts keepingFocus) hands focus to the sign-in button.
+    const had = document.activeElement;
+    if (had instanceof HTMLElement && had.closest(".account-menu, .account-more")) had.dataset.focusFallback = "account-sign-in";
+    resetAccountMenu();
+  }
   let row: HTMLElement;
   if (p) {
     const b = focusKeyed(button([avatar(shownName(p), photo), h("span", { class: "name" }, shownName(p)), caret], () => {
