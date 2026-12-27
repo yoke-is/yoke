@@ -215,20 +215,15 @@ it("names someone taken out by the last name the log recorded for them", async (
   expect((await p.api(vic, "GET", "/members")).body.former).toEqual([{ id: ada.user, name: "Adele" }]);
 });
 
-it("names someone taken out as they were called then, though the log had an older name or none", async () => {
-  const p = await project();
-  const [vic, ada, bo] = [await p.member("vic", "viewer"), await p.member("ada"), await p.member("bo")];
-  // As a log begun before it kept every name has them: no event says they joined, or took a new name.
-  await runInDurableObject(p.stub, (_, ctx) => {
-    ctx.storage.sql.exec("UPDATE events SET data = json_remove(data, '$.name') WHERE kind = 'member' AND ref = ?", ada.user);
-    ctx.storage.sql.exec("UPDATE people SET name = 'Bobby' WHERE id = ?", bo.user);
-  });
+it("names someone taken out who was let in before the project moved here", async () => {
+  const p = await project({ moved: false });
+  const [vic, ada] = [await p.member("vic", "viewer"), await p.member("ada")];
+  await p.move([]);
   const { members } = (await p.api(vic, "GET", "/members")).body;
-  const adas = members.find((m: Msg) => m.id === ada.user).name;
-  expect(adas).not.toBe("");
-  for (const who of [ada, bo]) expect((await p.rooms("DELETE", `/members/${who.user}`)).status).toBe(204);
-  const { former } = (await p.api(vic, "GET", "/members")).body;
-  expect(Object.fromEntries(former.map((m: Msg) => [m.id, m.name]))).toEqual({ [ada.user]: adas, [bo.user]: "Bobby" });
+  const { name } = members.find((m: Msg) => m.id === ada.user);
+  expect(name).not.toBe("");
+  expect((await p.rooms("DELETE", `/members/${ada.user}`)).status).toBe(204);
+  expect((await p.api(vic, "GET", "/members")).body.former).toEqual([{ id: ada.user, name }]);
 });
 
 it("tells no one the name of someone whose account is deleted while they are a member", async () => {
@@ -245,10 +240,7 @@ it("tells no one the name of someone whose account is deleted while they are a m
 it("gives no email address for the name of someone taken out, though an old event holds one", async () => {
   const p = await project();
   const [vic, ada] = [await p.member("vic", "viewer"), await p.member("ada")];
-  await runInDurableObject(p.stub, (_, ctx) => {
-    ctx.storage.sql.exec("UPDATE people SET name = email WHERE id = ?", ada.user);
-    ctx.storage.sql.exec("UPDATE events SET data = json_set(data, '$.name', 'ada@example.com') WHERE kind = 'member' AND ref = ?", ada.user);
-  });
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE events SET data = json_set(data, '$.name', 'ada@example.com') WHERE kind = 'member' AND ref = ?", ada.user));
   await p.rooms("DELETE", `/members/${ada.user}`);
   expect((await p.api(vic, "GET", "/members")).body.former).toEqual([]);
 });
