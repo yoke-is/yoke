@@ -2,6 +2,7 @@
 import { GitMerge, GitPullRequest, GitPullRequestClosed } from "lucide";
 import { h, type Child } from "../dom";
 import { prReferences, type PrRun } from "../prReferenceLogic";
+import { onNextEvent } from "../messageReads";
 import { connectionsRunning } from "../stopSignal";
 import { icon } from "./icons";
 import "./prPill.css";
@@ -73,8 +74,11 @@ const reads = new WeakMap<Element, () => void>();
  *  its pills between redraws. The cache bounds it to one read a minute each, and nothing is read
  *  in a window nobody can see or while everything is stopped. */
 export function rereadPrPills(root: ParentNode): void {
-  if (document.hidden || !connectionsRunning()) return;
-  for (const pill of root.querySelectorAll('.pr-pill:not([data-state="merged"])')) reads.get(pill)?.();
+  for (const pill of root.querySelectorAll(".pr-pill")) rereadPrPill(pill as HTMLElement);
+}
+
+function rereadPrPill(pill: HTMLElement) {
+  if (!document.hidden && connectionsRunning() && pill.dataset.state !== "merged") reads.get(pill)?.();
 }
 
 export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, invoke: Invoke = invokeApp): HTMLElement {
@@ -121,6 +125,7 @@ export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | nu
     if (retries > 0) setTimeout(() => { if (pill.isConnected) void refresh(retries - 1); }, RETRY_MS);
   };
   reads.set(pill, () => void refresh(0));
+  onNextEvent(() => rereadPrPill(pill));
   void refresh(2);
   return pill;
 }
@@ -129,12 +134,13 @@ export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | nu
  *  then becomes its pill. */
 function confirmed(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, invoke: Invoke): Text {
   const text = document.createTextNode(ref.text);
+  let pill: HTMLElement | undefined;
   const check = async (retries: number) => {
     const repo = ref.repo?.includes("/") ? ref.repo : (await read(project, ref.repo, ref.number, invoke, true))?.repo;
     const info = repo ? await read(project, repo, ref.number, invoke) : null;
     if (!text.parentNode) return;
     if (info?.state) {
-      const pill = prPill(ref, project, invoke);
+      pill = prPill(ref, project, invoke);
       // A closed line is one stop for the Tab key. chatView.ts sets that for the pills a line is
       // drawn with, and again for all of them when it opens or closes; this one came in between.
       if (text.parentElement?.closest("details:not([open]) > summary")) pill.tabIndex = -1;
@@ -144,6 +150,10 @@ function confirmed(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, 
     else if (retries > 0) setTimeout(() => { if (text.isConnected) void check(retries - 1); }, RETRY_MS);
   };
   void check(2);
+  onNextEvent(() => {
+    if (pill) rereadPrPill(pill);
+    else if (!document.hidden && connectionsRunning()) void check(0);
+  });
   return text;
 }
 
