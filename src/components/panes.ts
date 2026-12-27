@@ -8,6 +8,9 @@ export const LIMITS: Record<Pane, [number, number]> = { side: [180, 420], panel:
 const DEFAULTS: Record<Pane, number> = { side: 232, panel: 264 };
 /** Room the chat keeps between the panes when the window is too small for both at full width. */
 const READABLE_MAIN = 360;
+/** The least room a reply thread takes beside the chat; with less than both need, it is laid over
+ *  the chat instead (`.thread-over` in styles.css). */
+const THREAD_MIN = 380;
 /** The narrowest a pane gets in a small window. */
 const PANE_FLOOR = 160;
 
@@ -54,6 +57,7 @@ function fit() {
     shown[other] = Math.max(floor(other), Math.min(widths[other], spare - shown[lead]));
   }
   for (const p of ["side", "panel"] as Pane[]) document.documentElement.style.setProperty(`--${p}-w`, `${p === "side" && collapsed ? RAIL : shown[p]}px`);
+  document.documentElement.classList.toggle("thread-over", window.innerWidth - (collapsed ? RAIL : shown.side) < READABLE_MAIN + THREAD_MIN);
 }
 
 /** Whether the sidebar shows only its icons. */
