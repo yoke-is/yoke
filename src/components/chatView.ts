@@ -642,8 +642,10 @@ let list: { project: string; main: HTMLElement; box: HTMLElement; el: HTMLElemen
 /** The messages in `p` that the viewer's Inbox lists for an answer. It lists only their own projects'. */
 const inboxAnswers = (p: Project): ReadonlySet<string> => new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
 const openAsks = (p: Project) => waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
-/** Every message in `p` that waits on the viewer, as the channels count them. */
-const waitingOn = (p: Project): ReadonlySet<string> => new Set([...inboxAnswers(p), ...openAsks(p).map((e) => e.id)]);
+/** Every message in `p` that waits on the viewer, as the channels count them: one that asks, or one their
+ *  reply to didn't go. */
+const waitingOn = (p: Project): ReadonlySet<string> => new Set([...inboxAnswers(p), ...openAsks(p).map((e) => e.id),
+  ...(isGuestIn(p.id) ? joinedIn(p.id)?.outbox ?? [] : []).filter(notSent).map((m) => decodeReply(m.context)?.id ?? "")]);
 
 /** The threads the list shows, as picked above it. Unread keeps a read one while it waits on the viewer. */
 function pickedThreads(p: Project): MyThread[] {

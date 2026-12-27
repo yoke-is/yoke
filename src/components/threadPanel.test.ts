@@ -286,9 +286,9 @@ describe("the thread panel", () => {
     (await import("../threadOpen")).pickThreads({ all: true });
     const now = Date.now();
     replaceThread("p", [
+      sent("c", now - 9000, "Mine"), answer("c", now - 8000, "Done."),
       { type: "posted", id: "f", at: now - 6000, file: "f.md", text: "<!-- yoke:needs-answer -->\n@Dana ship it?" },
       sent("b", now - 5000, "I would.", { author: { role: "guest", id: "m1", name: "Bo" }, context: encodeReply({ id: "f", source: "posted|f", from: "AD", text: "@Dana ship it?" }) }),
-      sent("c", now - 9000, "Mine"), answer("c", now - 8000, "Done."),
     ] as never);
     const rows = [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item")];
     expect(rows.map((r) => [r.dataset.thread, !!r.querySelector(".threads-needs-you")])).toEqual([["f", true], ["c", false]]);
@@ -893,6 +893,25 @@ describe("the thread panel", () => {
       bar.click();
       await flush();
       expect(document.querySelector(".thread-panel .msg.pending")!.textContent).toContain("Hi");
+    } finally {
+      Object.assign(app.state, { role: "host", joined: [] });
+    }
+  });
+
+  it("keeps a read thread in a joined person's unread list while their reply to it didn't go", async () => {
+    const context = encodeReply({ id: "m", source: "reply|m|m.md", from: "AD", text: "Yes." });
+    const outbox: unknown[] = [];
+    Object.assign(app.state, { role: "guest", joined: [{ room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox }] });
+    try {
+      const { chat } = await start();
+      const { threadsView } = await import("./chatView");
+      chat.threads.set("p", [sent("m", 1, "Ready?", { author: { role: "guest", id: "g1", name: "Sam" } }), answer("m", 2, "Yes.")] as never);
+      const rows = () => [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item")].map((r) => [r.dataset.thread, !!r.querySelector(".threads-needs-you")]);
+      expect(rows()).toEqual([]);
+      outbox.push({ id: "o", at: 9, text: "Send it", context });
+      expect(rows()).toEqual([]);
+      outbox.splice(0, 1, { id: "o", at: 9, text: "Send it", context, ack: { status: "refused", message: "No" } });
+      expect(rows()).toEqual([["m", true]]);
     } finally {
       Object.assign(app.state, { role: "host", joined: [] });
     }
