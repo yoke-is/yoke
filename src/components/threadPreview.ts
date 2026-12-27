@@ -131,7 +131,7 @@ function show(line: HTMLElement, source: PreviewSource, by: Open["by"]) {
   card.addEventListener("click", (e) => {
     close();
     // A pill in the words has opened what it names.
-    if (!(e.target instanceof Element && e.target.closest("button"))) source.open();
+    if (!(e.target instanceof Element && e.target.closest("button, .chip"))) source.open();
   });
   const on = { capture: true, signal: end.signal };
   const inside = (e: Event) => e.target instanceof Node && (card.contains(e.target) || o.line.contains(e.target));
@@ -237,7 +237,7 @@ function draw(o: Open) {
   const kept = reading && drawn.find((row) => row.dataset.row === reading.dataset.row);
   list.scrollTop = newest.offsetTop - list.offsetTop;
   o.from = list.scrollTop;
-  if (top !== null) list.scrollTop = kept ? kept.offsetTop - list.offsetTop + into : 0;
+  if (top !== null) list.scrollTop = kept ? kept.offsetTop - list.offsetTop + into : top;
   const fade = () => {
     list.classList.toggle("more-above", list.scrollTop > 1);
     list.classList.toggle("more-below", list.scrollHeight - list.clientHeight - list.scrollTop > 1);

@@ -503,6 +503,19 @@ describe("the preview of a thread", () => {
     expect(list().scrollTop, "10 px into the same reply, two rows higher").toBe(190);
   });
 
+  it("stays where the person scrolled when newer progress replaces what they are reading", async () => {
+    layOut(100, (text) => (text.startsWith("Step") ? 400 : 60));
+    const step = (n: number) => answer("a", 9 + n, `Step ${n}`, { is_final: false });
+    const t = await start([sent("a", 1, "Go"), sent("b", 3, "Nice", under("a")), step(1)]);
+    await rest();
+    scrollTo(210);
+    t.chat.threads.set("p", [sent("a", 1, "Go"), sent("b", 3, "Nice", under("a")), step(1), step(2)] as never);
+    t.draw();
+    await wait(50);
+    expect(rows().at(-1)).toEqual(["AD", "Step 2"]);
+    expect(list().scrollTop).toBe(210);
+  });
+
   it("draws the ids of messages, tasks and epics as the chat's pills, which open what they name and not the thread", async () => {
     const msg = "01MADQTHXVTZV6469905F58PJ6";
     const t = await start([sent("a", 1, "Go"), answer("a", 2, `See msg-${msg} (yoke-7k2) and yoke-7k2.1, not yoke-zzz.`)]);
@@ -519,6 +532,12 @@ describe("the preview of a thread", () => {
     words.querySelector<HTMLElement>(".msg-pill")!.click();
     expect(card()).toBeNull();
     expect(t.openThread("p")?.root, "the pill's press isn't the thread's").toBeUndefined();
+    leave();
+    await rest();
+    // The whole of a task's pill is its own, its badges and edges too.
+    card()!.querySelector<HTMLElement>(".bead-pill")!.click();
+    expect(card()).toBeNull();
+    expect(t.openThread("p")?.root).toBeUndefined();
     t.setThread("p", "a");
     t.draw();
     expect(shown).toEqual(pills(document.querySelector('.thread-panel [data-msg="a#0"] .reply-body')!));
