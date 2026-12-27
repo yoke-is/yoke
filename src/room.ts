@@ -24,6 +24,7 @@ import { heldWords } from "./components/heldWords";
 import { oldLinks } from "./components/oldLinks";
 import { domainShare } from "./components/domainShare";
 import { ROLE_NAMES, roleName } from "./roleNames";
+import { spelled } from "./spelledName";
 import { Check, Globe, History, Link, Mail, Trash2, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: below an
@@ -306,17 +307,17 @@ function requestRows(p: Project, r: RoomView): HTMLElement[] {
       "div",
       { class: "share-person request" },
       memberAvatar(initials(x.name), x.name, photoAt(x.photo), null),
-      h("span", { class: "share-person-name" }, x.name, h("span", { class: "share-person-email" }, x.email)),
+      h("span", { class: "share-person-name" }, spelled(x.name), h("span", { class: "share-person-email" }, x.email)),
       h("span", { class: "share-person-role" }, requestFrom(x)),
       x.returning ? h("span", { class: "share-person-role", title: "You removed them before" }, "Removed before") : null,
       ...(x.status === "open"
         ? [
-            tag(button(`Admit ${x.name}`, () => answer(p, x, "admit"), "link"), `Send ${x.name} a Viewer invite; they're let in when they use it`),
-            tag(button("Dismiss", () => answer(p, x, "dismiss"), "link"), `Dismiss ${x.name}'s request to join`),
+            tag(button(`Admit ${spelled(x.name)}`, () => answer(p, x, "admit"), "link"), `Send ${spelled(x.name)} a Viewer invite; they're let in when they use it`),
+            tag(button("Dismiss", () => answer(p, x, "dismiss"), "link"), `Dismiss ${spelled(x.name)}'s request to join`),
           ]
         : [
             h("span", { class: "share-person-role" }, "Invite sent"),
-            tag(button("Undo", () => answer(p, x, "uninvite"), "link"), `Withdraw the invite to ${x.name} and keep their request open`),
+            tag(button("Undo", () => answer(p, x, "uninvite"), "link"), `Withdraw the invite to ${spelled(x.name)} and keep their request open`),
           ]),
     ),
   );
@@ -411,7 +412,7 @@ function inviteHistory(p: Project, members: readonly Member[], bead?: string, ca
       ),
       link && uncopied.get(p.id) === link.id ? h("input", { class: "share-url", readonly: "", value: linkOn(link.url, bead, canvas), "aria-label": inviteTitle(v) }) : null,
       people.length
-        ? h("ul", { class: "share-invite-people" }, ...people.map((m) => h("li", {}, h("span", { class: "share-person-name" }, m.name), h("span", { class: "share-person-role" }, personOutcome(m)))))
+        ? h("ul", { class: "share-invite-people" }, ...people.map((m) => h("li", {}, h("span", { class: "share-person-name" }, spelled(m.name)), h("span", { class: "share-person-role" }, personOutcome(m)))))
         : null,
       joined ? h("div", { class: "share-joined" }, joined) : null,
     );
@@ -1035,10 +1036,10 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
               "div",
               { class: "share-person" },
               memberAvatar(initials(m.name), m.name, photoAt(m.photo), null),
-              h("span", { class: "share-person-name" }, m.name),
+              h("span", { class: "share-person-name" }, spelled(m.name)),
               h("span", { class: "share-person-role" }, roleLabel(m.role)),
               !m.admitted && m.asked_again ? h("span", { class: "share-person-role", title: ASKED_AGAIN_CHECK }, ASKED_AGAIN) : null,
-              m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Admit ${m.name} as ${roleLabel(m.role)}`),
+              m.admitted ? null : tag(button(`Admit ${spelled(m.name)}`, () => act(p, "admit", { member: m.id }), "link"), `Admit ${spelled(m.name)} as ${roleLabel(m.role)}`),
               button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
             ),
           ),
@@ -1047,7 +1048,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
               "div",
               { class: "share-person left" },
               memberAvatar(initials(x.name), x.name, photoAt(x.photo), null),
-              h("span", { class: "share-person-name" }, x.name),
+              h("span", { class: "share-person-name" }, spelled(x.name)),
               h("span", { class: "share-person-role" }, `Left ${x.domain}`),
             ),
           ),
@@ -1096,7 +1097,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
 function dismissedNote(p: Project): HTMLElement | null {
   const x = dismissed.get(p.id);
   if (!x) return null;
-  return h("div", { class: "room-note" }, `Dismissed ${x.name}'s request to join. `, button("Undo", () => answer(p, x, "reopen"), "link"));
+  return h("div", { class: "room-note" }, `Dismissed ${spelled(x.name)}'s request to join. `, button("Undo", () => answer(p, x, "reopen"), "link"));
 }
 
 /** When each project's header last tried to read its room and failed. */
@@ -1150,14 +1151,14 @@ export function waitingCards(p: Project): HTMLElement[] {
   const asks = (isGuestIn(p.id) ? [] : (rooms.get(p.id)?.requests ?? [])).filter((x) => x.status === "open").map((x) =>
     h(
       "section",
-      { class: "agent-prompt", "aria-label": `${x.name} asked to join` },
-      h("h3", {}, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null), `${x.name} asked to join`),
+      { class: "agent-prompt", "aria-label": `${spelled(x.name)} asked to join` },
+      h("h3", {}, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null), `${spelled(x.name)} asked to join`),
       h("p", { class: "question" }, `${x.email}. ${requestFrom(x)}. Admit sends them a Viewer invite. ${x.returning ? "You removed them before, so once they use it they wait for your Admit again." : "They're let in when they use it."}`),
       h(
         "div",
         { class: "options" },
-        withContext(button(`Admit ${x.name}`, () => answer(p, x, "admit"), "btn primary"), controlContext(`Send ${x.name} a Viewer invite to ${p.name}`, p)),
-        withContext(button("Dismiss", () => answer(p, x, "dismiss"), "btn"), controlContext(`Dismiss ${x.name}'s request to join ${p.name}`, p)),
+        withContext(button(`Admit ${spelled(x.name)}`, () => answer(p, x, "admit"), "btn primary"), controlContext(`Send ${spelled(x.name)} a Viewer invite to ${p.name}`, p)),
+        withContext(button("Dismiss", () => answer(p, x, "dismiss"), "btn"), controlContext(`Dismiss ${spelled(x.name)}'s request to join ${p.name}`, p)),
       ),
     ),
   );
@@ -1171,8 +1172,8 @@ export function waitingCards(p: Project): HTMLElement[] {
       h(
         "div",
         { class: "options" },
-        withContext(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "btn primary"), controlContext(`Let ${m.name} send messages to the Concierge`, p)),
-        withContext(button("Remove", () => act(p, "revoke", { member: m.id }), "btn danger"), controlContext(`Remove ${m.name} from ${p.name}`, p)),
+        withContext(button(`Admit ${spelled(m.name)}`, () => act(p, "admit", { member: m.id }), "btn primary"), controlContext(`Let ${spelled(m.name)} send messages to the Concierge`, p)),
+        withContext(button("Remove", () => act(p, "revoke", { member: m.id }), "btn danger"), controlContext(`Remove ${spelled(m.name)} from ${p.name}`, p)),
       ),
     ),
   )];
@@ -1281,7 +1282,7 @@ export function isShared(id: string): boolean {
 function avatarButton(m: Member, pick: AvatarPick): HTMLElement {
   const face = memberAvatar(initials(m.name), m.name, photoAt(m.photo), null);
   const b = button([...face.childNodes], () => pick.open(m), "member-avatar member-avatar-open");
-  b.setAttribute("title", `About ${m.name}`);
+  b.setAttribute("title", `About ${spelled(m.name)}`);
   b.setAttribute("aria-label", m.name);
   b.setAttribute("aria-pressed", String(pick.pressed(m)));
   return b;

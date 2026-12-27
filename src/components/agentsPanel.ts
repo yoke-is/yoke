@@ -316,7 +316,7 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   const local = /^[^@\s]+@[^@\s]+$/.test(recorded) ? spelled(recorded.split("@")[0]) : spelled(recorded);
   const viewer = signedInPerson();
   const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
-  const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Someone unknown");
+  const name = signedIn || (taken ? spelled(recorded) : local) || (g.you ? "You" : "Someone unknown");
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: callOwner(ownerTitle(g.owner, guest)) } : {};
   return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name));
 }

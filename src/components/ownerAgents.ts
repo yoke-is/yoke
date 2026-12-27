@@ -12,6 +12,7 @@ import { avatar } from "../photos";
 import { callOwner, isGuestIn, joinedIn } from "../role";
 import { hostOwnerAgents, removeOwnerAgent, stopOwnerAgent } from "../room";
 import { confirmDialog } from "./confirmDialog";
+import { spelled } from "../spelledName";
 import { kindIcon } from "./kindIcon";
 
 /** The list: the host's own from the room, an invited person's from what the host shared. */
@@ -70,14 +71,14 @@ function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
       halt.disabled = true;
       const why = await stopOwnerAgent(p, a);
       halt.disabled = false;
-      showNotice(why ? `Couldn't stop ${a.name}: ${why}` : `Messages from ${p.name} give ${a.name} nothing more to do for now. Anything under way ends once ${a.owner || "its person"}'s Mac hears. ${a.name} stays in the project.`);
+      showNotice(why ? `Couldn't stop ${a.name}: ${why}` : `Messages from ${p.name} give ${a.name} nothing more to do for now. Anything under way ends once ${spelled(a.owner ?? "") || "its person"}'s Mac hears. ${a.name} stays in the project.`);
     }, "btn owner-agent-stop");
     halt.title = `End what messages from ${p.name} have ${a.name} doing. It stays in the project.`;
     actions = h(
       "span",
       { class: "owner-offer-actions" },
-      withContext(halt, controlContext(`Stop ${a.name}, ${a.owner || "an Admin"}'s agent, in ${p.name}`, p)),
-      withContext(ask, controlContext(`Remove ${a.name}, ${a.owner || "an Admin"}'s agent, from ${p.name}`, p)),
+      withContext(halt, controlContext(`Stop ${a.name}, ${spelled(a.owner ?? "") || "an Admin"}'s agent, in ${p.name}`, p)),
+      withContext(ask, controlContext(`Remove ${a.name}, ${spelled(a.owner ?? "") || "an Admin"}'s agent, from ${p.name}`, p)),
     );
   }
   return h(

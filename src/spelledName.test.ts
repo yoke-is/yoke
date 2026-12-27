@@ -3,14 +3,15 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { assigneeChoices } from "./assigneeLogic";
 import { arciLabeller } from "./arciPeople";
 import { auditLog, createdEntry, epicStopQuestion } from "./boardLogic";
 import { directory } from "./directoryLogic";
 import { withComments } from "./epicDiscussionLogic";
 import { liveOwnerLine, ownerLine, ownerTitle, rowOwnerLine, workerLine } from "./ownerLogic";
 import { personFacts } from "./personLogic";
-import { shownName } from "./signin";
+import { memberAvatar } from "./photos";
+import { waitingTitle } from "./shareLogic";
+import { recordedName, shownName } from "./signin";
 import { spelled } from "./spelledName";
 import { authorName } from "./thread";
 
@@ -23,14 +24,15 @@ it("shows it that way wherever a recorded name is drawn", () => {
   const owner = { name: "drodio", this_mac: false, user_id: "u" };
   const at = "2026-12-20T00:00:00Z";
   const bead = { id: "a-1", title: "T", status: "open", issue_type: "task", assignee: "drodio", created_by: "drodio", created_at: at } as never;
+  const member = { id: "u", name: "drodio", role: "collaborator", admitted: false } as never;
   const said = {
+    waiting: waitingTitle(member),
+    avatar: memberAvatar("D", "drodio").outerHTML,
     signedIn: [shownName({ user_id: "u", name: "", email: "drodio@example.com", org: null, org_name: null }), shownName({ user_id: "u", name: "drodio", email: "", org: null, org_name: null })],
     chat: authorName({ name: "drodio", role: "guest" }),
     person: [personFacts({ name: "x", role: "guest", id: "u" }, [{ id: "u", name: "drodio", admitted: true }] as never, null).name, personFacts({ name: "", role: "host" }, null, { name: "drodio" }).name],
     owners: [ownerLine(owner), ownerTitle(owner), rowOwnerLine(owner, "Studio", null), liveOwnerLine(owner, "Studio"), workerLine([{ agent: "fern", owner }])],
     people: directory("drodio", null, []).map((p) => p.name),
-    choices: assigneeChoices("Ana", [{ name: "drodio", admitted: true }], null, false).people,
-    held: assigneeChoices("Ana", [], "drodio", false, ["fern"]).others,
     accountable: arciLabeller([], () => undefined)({ id: "u", name: "drodio" }),
     log: auditLog(
       [{ author: "drodio", text: "noted", created_at: at }],
@@ -44,6 +46,10 @@ it("shows it that way wherever a recorded name is drawn", () => {
   };
   expect(JSON.stringify(said)).not.toMatch(/drodio/);
   expect(JSON.stringify(said)).toMatch(/DROdio/);
+});
+
+it("keeps the recorded spelling for what is saved and sent", () => {
+  expect(recordedName({ user_id: "u", name: "drodio", email: "", org: null, org_name: null })).toBe("drodio");
 });
 
 it("is never written in lower case in the app's own words or the docs", () => {

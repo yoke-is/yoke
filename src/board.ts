@@ -717,7 +717,7 @@ class Board {
     if (!ok && !unsure) set(before);
     this.render();
     if (!ok) return;
-    this.toast(to ? `Assigned to ${to}.` : "No one is assigned now.", () => void this.assign({ ...b, assignee: to || null }, before));
+    this.toast(to ? `Assigned to ${spelled(to)}.` : "No one is assigned now.", () => void this.assign({ ...b, assignee: to || null }, before));
     this.reread();
   }
 

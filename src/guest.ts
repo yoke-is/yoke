@@ -26,7 +26,7 @@ import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { spelled } from "./spelledName";
-import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
+import { accountFailure, personEdited, recordedName, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
 import { needsName } from "./joinNameLogic";
 import { askJoinName } from "./components/joinName";
 import { toast } from "./components/toast";
@@ -322,7 +322,7 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
   joinError = null;
   render();
   try {
-    const room = await call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
+    const room = await call<GuestView>("guest_join", { link: invite, name: recordedName(signedInPerson()) });
     becomeGuest(room);
     if (browserGuest) {
       // An earlier project open can finish late. This successful join owns the selection.

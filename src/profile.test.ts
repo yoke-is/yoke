@@ -80,14 +80,14 @@ describe("the name", () => {
   });
 
   it("stands in from the email until they set one, and changing only its capitals counts", async () => {
-    who = { ...ANA, name: "", email: "kim@example.com" };
+    who = { ...ANA, name: "", email: "drodio@example.com" };
     await loadPerson();
     await open();
-    expect(field().value).toBe("kim");
-    field().value = "Kim";
+    expect(field().value).toBe("drodio");
+    field().value = "DROdio";
     await save();
-    expect(edits()).toEqual([["auth_set_name", { expectedUser: "user_1", name: "Kim" }]]);
-    expect(shownName(signedInPerson())).toBe("Kim");
+    expect(edits()).toEqual([["auth_set_name", { expectedUser: "user_1", name: "DROdio" }]]);
+    expect(shownName(signedInPerson())).toBe("DROdio");
   });
 
   it("left alone is not sent, so saving a photo never turns a stand-in into their name", async () => {
