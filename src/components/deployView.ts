@@ -302,7 +302,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     value ? h("div", {},
       ...value.warnings.map(w => h("p", { class: "deploy-warning" }, w)),
       value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate" }, "Candidate") : null), h("p", {}, m.evidence))))
-        // With no GitHub origin, or a read that failed, the warning above says so instead.
+        // Left out beside any warning: a read that failed may have held a method.
         : value.repository && !value.warnings.length ? h("p", {}, "No shipping method was identified in the recent GitHub sample.") : null,
       value.repository && value.open_pulls !== undefined ? pullRequestSection(p.id, value.repository, value.open_pulls) : null,
       knightwatchSection(value.knightwatch ?? [], reviews),
