@@ -10,7 +10,7 @@ const ask = vi.fn((..._args: unknown[]) => ({ el: document.createElement("div"),
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));
 const view = vi.fn((..._args: unknown[]) => document.createElement("div"));
 vi.mock("../components/attachmentViewer", () => ({ openViewer: (...args: unknown[]) => view(...args) }));
-vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element) => Boolean(target.closest(".plain")) }));
+vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element, _x: number, _y: number, altKey = false) => Boolean(target.closest(altKey ? ".plain" : ".plain, .beside")) }));
 
 const picture = "data:image/png;base64,cGljdHVyZQ==";
 beforeEach(() => {
@@ -93,6 +93,19 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   (actions as unknown as { video: () => void }).video();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("screen_video_start", { rect: { left: 205, top: 205, right: 280, bottom: 250 } }));
   document.querySelector(".screen-video-bar")?.remove();
+});
+
+it("a drag beside words draws no box, and one with Option held does", async () => {
+  await installed();
+  const space = document.createElement("div");
+  space.className = "beside";
+  document.body.append(space);
+  for (const altKey of [false, true]) {
+    space.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, altKey, clientX: 10, clientY: 20 }));
+    space.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, altKey, clientX: 60, clientY: 60 }));
+    expect(document.querySelectorAll(".yk-box").length, `Option=${altKey}`).toBe(altKey ? 1 : 0);
+    window.dispatchEvent(new Event("pointercancel"));
+  }
 });
 
 it("asks nothing about a box over a row only the host sees, or over its words drawn elsewhere", async () => {

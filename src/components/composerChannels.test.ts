@@ -543,6 +543,50 @@ describe("words when the chat moves to another channel by itself", () => {
     });
   }
 
+  const letter = (key: string) => {
+    box().dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: key, bubbles: true, cancelable: true }));
+    box().value += key;
+    box().setSelectionRange(box().value.length, box().value.length);
+    box().dispatchEvent(new InputEvent("input", { inputType: "insertText", data: key, bubbles: true }));
+  };
+  for (const [how, finish] of [
+    ["picked", () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }))],
+    ["closed with a colon", () => [..."a:"].forEach(letter)],
+  ] as const) {
+    it(`an emoji name alone, ${how} after the chat moved, is still for its channel`, async () => {
+      [...":tad"].forEach(letter);
+      panel.revealChannel("p", "m9", {});
+      draw();
+      expect(asks()).toContain("for secret");
+      finish();
+      expect(box().value).toBe("🎉");
+      expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+      await enter();
+      expect(went()).toEqual([]);
+    });
+  }
+  it("an emoji name alone, picked before the chat moved, is still for its channel", async () => {
+    [...":tad"].forEach(letter);
+    box().dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(box().value).toBe("🎉");
+    panel.revealChannel("p", "m9", {});
+    draw();
+    await enter();
+    expect(went()).toEqual([]);
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+  });
+  it("words a writing tool replaced from end to end are still for their channel", async () => {
+    type("our secret");
+    panel.revealChannel("p", "m9", {});
+    draw();
+    box().dispatchEvent(new InputEvent("beforeinput", { inputType: "insertReplacementText", bubbles: true, cancelable: true }));
+    box().value = "A thing we keep quiet.";
+    box().dispatchEvent(new InputEvent("input", { inputType: "insertReplacementText", bubbles: true }));
+    await enter();
+    expect(went()).toEqual([]);
+    expect(asks()).toBe("You wrote this message for secret. Choose where it goes:");
+  });
+
   it("a channel the person chooses takes them, as before", async () => {
     type("Hello");
     panel.choose("p", "c2");
