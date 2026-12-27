@@ -6,13 +6,13 @@
 //! Detection is regular expressions and small checks, no model. It errs toward
 //! hiding: a harmless word blurred costs a reader a word, a leaked key can't be
 //! taken back. Detectors run on a copy without Unicode format characters, so a
-//! key split by a zero-width space is still one word, and on another without
-//! any character that shows as nothing or as a mark on the one before it, whole
-//! and in the stretches between the unseen ones; each span is mapped back to the
-//! original and covers every character between its ends.
-//! Known limit: on a line with more than `GAPS_READ` format characters between
-//! letters, a key that has one both inside it and just before it is found only
-//! when the word before doesn't matter to its detector.
+//! key split by a zero-width space is still one word, and on others where each
+//! kind of unseen character (format, control, or another such as a private-use
+//! one) is left out or ends a word, whole and in the stretches between them; each
+//! span is mapped back to the original and covers every character between its ends.
+//! Known limit: on a line with more than `GAPS_READ` gaps, a key that has a format
+//! character both inside it and right beside it, or one of the last kind in both
+//! places, can still show.
 
 use crate::secrets;
 use regex::{Captures, Regex, RegexBuilder};
@@ -150,22 +150,37 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     }
     let mut hits = found(text, is_format, level, people);
     // An unseen character can be inside a key or next to one, so the text is read both ways.
-    if text.contains(|c| is_unread(c) || is_mark(c)) {
-        let left_out = |c| is_unread(c) || is_mark(c);
-        hits.extend(found(text, left_out, level, people));
-        hits.extend(found_apart(text, is_unread, level, people));
-        hits.extend(found_apart(text, is_format, level, people));
+    if text.contains(is_unseen) {
+        if text.contains(is_control) {
+            hits.extend(found(
+                text,
+                |c| is_format(c) || is_control(c),
+                level,
+                people,
+            ));
+        }
+        let kinds: Vec<fn(char) -> bool> = [is_format, is_control, is_other]
+            .into_iter()
+            .filter(|kind| text.contains(kind))
+            .collect();
+        for dropped in 0..1usize << kinds.len() {
+            let out = |c| (0..kinds.len()).any(|k| dropped & (1 << k) != 0 && kinds[k](c));
+            hits.extend(found_apart(text, out, level, people));
+        }
+        // Leaving out only a control character finds a key that starts after one of the others.
+        let twice = text.contains(is_control) && text.contains(is_other);
         let mut at = 0;
         for line in text.split_inclusive('\n') {
             let mut gaps = gaps(line);
-            if gaps.iter().filter(|(_, format)| !format).count() > GAPS_READ {
+            let controls = gaps.iter().filter(|(_, control)| *control).count();
+            if controls > GAPS_READ {
                 hits.push((at..at + line.trim_end().len(), Kind::Withheld));
                 at += line.len();
                 continue;
             }
-            // Format characters are part of how some text is written, so many of them say nothing.
+            // The others are part of how some text is written, so many of them hide nothing.
             if gaps.len() > GAPS_READ {
-                gaps.retain(|(_, format)| !format);
+                gaps.retain(|(_, control)| *control);
             }
             if !gaps.is_empty() {
                 // Or both, so each stretch between two of them is also read as if alone.
@@ -173,7 +188,12 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
                 for (i, from) in starts.enumerate() {
                     let ends = gaps[i..].iter().map(|(g, _)| g.start);
                     for to in ends.chain([line.len()]) {
-                        let part = found(&line[from..to], left_out, level, people);
+                        let stretch = &line[from..to];
+                        let mut part = found(stretch, is_unseen, level, people);
+                        if twice {
+                            let out = |c| is_format(c) || is_control(c);
+                            part.extend(found(stretch, out, level, people));
+                        }
                         let from = at + from;
                         hits.extend(
                             part.into_iter()
@@ -201,32 +221,28 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
 }
 
 /// The most gaps a line may have to be read between every two of them, so what
-/// reading a line costs stays bounded. One with more is hidden whole, unless
-/// they are only format characters.
+/// reading a line costs stays bounded. One with more that hold a control
+/// character is hidden whole.
 const GAPS_READ: usize = 8;
 
 /// Where `line` has unseen characters that dropping would join to a letter,
-/// digit or `_` after them, and whether they are only format characters; those
-/// count only before an ASCII one, as they stand between the letters of some
-/// scripts. A terminal's colour code isn't one: its `[` already ends a word.
+/// digit or `_` after them, and whether a control character is among them. Those
+/// without one count only before an ASCII one, as some scripts have them between
+/// letters. A terminal's colour code isn't one: its `[` already ends a word.
 fn gaps(line: &str) -> Vec<(Range<usize>, bool)> {
     let mut out = Vec::new();
     let mut run: Option<(usize, bool)> = None;
     let mut before = false;
     for (at, c) in line.char_indices() {
-        if is_unread(c) {
-            let (start, format) = run.unwrap_or((at, true));
-            run = Some((start, format && is_format(c)));
+        if is_unseen(c) {
+            let (start, control) = run.unwrap_or((at, false));
+            run = Some((start, control || is_control(c)));
             continue;
         }
-        // Part of the character before it, or of the run.
-        if is_mark(c) {
-            continue;
-        }
-        if let Some((start, format)) = run.take() {
-            let joins = c == '_' || c.is_ascii_alphanumeric() || (!format && c.is_alphanumeric());
+        if let Some((start, control)) = run.take() {
+            let joins = c == '_' || c.is_ascii_alphanumeric() || (control && c.is_alphanumeric());
             if before && joins {
-                out.push((start..at, format));
+                out.push((start..at, control));
             }
         }
         before = !c.is_whitespace();
@@ -234,21 +250,25 @@ fn gaps(line: &str) -> Vec<(Range<usize>, bool)> {
     out
 }
 
-/// What the detectors find in `text` with each character `ends` names read as
-/// the end of a word, and without the other unseen ones, as byte ranges of `text`.
+/// What the detectors find in `text` read without the characters `dropped`
+/// names and with every other unseen one as the end of a word, as byte ranges
+/// of `text`.
 fn found_apart(
     text: &str,
-    ends: impl Fn(char) -> bool,
+    dropped: impl Fn(char) -> bool,
     level: Level,
     people: &People,
 ) -> Vec<(Range<usize>, Kind)> {
     let mut apart = String::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len());
     for (at, c) in text.char_indices() {
-        if ends(c) {
+        if dropped(c) {
+            continue;
+        }
+        if is_unseen(c) {
             apart.push('\0');
             map.push(at..at + c.len_utf8());
-        } else if !is_unread(c) && !is_mark(c) {
+        } else {
             apart.push(c);
             map.extend((at..at + c.len_utf8()).map(|b| b..b + 1));
         }
@@ -289,7 +309,7 @@ fn found(
 
 /// Runs of more than 7 Unicode tag characters. A flag such as England's uses
 /// a few; a longer run can spell out hidden ASCII, a key included. Other
-/// unseen characters and marks inside a run are part of it.
+/// unseen characters inside a run are part of it.
 fn tag_runs(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut run: Option<(usize, usize, usize)> = None;
@@ -297,7 +317,7 @@ fn tag_runs(text: &str) -> Vec<Range<usize>> {
         if ('\u{E0020}'..='\u{E007F}').contains(&c) {
             let (start, _, n) = run.unwrap_or((at, at, 0));
             run = Some((start, at + c.len_utf8(), n + 1));
-        } else if is_unread(c) || is_mark(c) {
+        } else if is_unseen(c) {
             // Other invisible characters between tags don't break the run.
         } else if let Some((start, end, n)) = run.take() {
             if n > 7 {
@@ -320,24 +340,26 @@ fn is_format(c: char) -> bool {
         | OPEN | CLOSE)
 }
 
-/// A character that shows as nothing, or, as a private-use one, as whatever a font has for it:
-/// a format character, a control character other than a tab or a line break, or one Unicode
-/// keeps for such a use. The blank Braille pattern is one, as it shows as a gap no one typed.
-fn is_unread(c: char) -> bool {
-    is_format(c)
-        || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-        || matches!(c,
-            '\u{600}'..='\u{605}' | '\u{6DD}' | '\u{70F}' | '\u{890}' | '\u{891}' | '\u{8E2}'
-            | '\u{2065}' | '\u{2800}' | '\u{E000}'..='\u{F8FF}' | '\u{FFF0}'..='\u{FFF8}'
-            | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}'
-            | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{FFFFD}'
-            | '\u{100000}'..='\u{10FFFD}')
+/// A control character other than a tab or a line break.
+fn is_control(c: char) -> bool {
+    c.is_control() && !matches!(c, '\t' | '\n' | '\r')
 }
 
-/// A combining mark, which shows on the character before it: an accent on one
-/// letter of a key leaves the key readable.
-fn is_mark(c: char) -> bool {
-    !c.is_ascii() && unicode_normalization::char::is_combining_mark(c)
+/// Any other character that shows as nothing, or, if a private-use one, as whatever a font
+/// has for it: the rest of those Unicode calls format, private-use or ignorable, and the blank
+/// Braille pattern. A combining mark isn't one: it shows, as the accent in `É` does.
+fn is_other(c: char) -> bool {
+    !is_format(c)
+        && matches!(c,
+            '\u{600}'..='\u{605}' | '\u{6DD}' | '\u{70F}' | '\u{890}' | '\u{891}' | '\u{8E2}'
+            | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{2065}' | '\u{2800}'
+            | '\u{E000}'..='\u{F8FF}' | '\u{FFF0}'..='\u{FFF8}' | '\u{110BD}' | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
+}
+
+fn is_unseen(c: char) -> bool {
+    is_format(c) || is_control(c) || is_other(c)
 }
 
 /// `text` without the characters `dropped` names, and for each byte left the
@@ -1119,7 +1141,7 @@ mod tests {
         "watch https://app.yoke.is/live/r1/s1#t=abc and https://yoke.is/live",
         "not addresses: 999.1.2.3, 300.0.0.1 and http://256.1.1.1/x",
         "split key ghp_ABCDEF\u{1}GHIJKLMNOPQRSTUVWX and API_TO\u{7f}KEN=abc123",
-        "split key ghp_ABCDEF\u{F8FF}GHIJKLMN\u{301}OPQRSTUVWX, so\u{200B}ghp_ABCDEF\u{600}GHIJKLMNOPQRSTUVWX",
+        "split key ghp_ABCDEF\u{F8FF}GHIJKLMNOPQRSTUVWX, so\u{200B}ghp_ABCDEF\u{600}GHIJKLMNOPQRSTUVWX",
     ];
 
     /// Each sample the server's redactor (this module built to WebAssembly,
@@ -1320,7 +1342,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_with_any_unseen_character_or_a_mark_inside_is_hidden_at_every_level() {
+    fn a_key_with_any_unseen_character_inside_is_hidden_at_every_level() {
         for c in [
             '\u{F8FF}',
             '\u{F0000}',
@@ -1330,8 +1352,7 @@ mod tests {
             '\u{1D173}',
             '\u{E0002}',
             '\u{2800}',
-            '\u{301}',
-            '\u{20DD}',
+            '\u{180B}',
             '\u{200D}',
         ] {
             for level in [Level::Floor, Level::Full] {
@@ -1351,52 +1372,81 @@ mod tests {
     }
 
     #[test]
-    fn a_key_just_after_an_unseen_character_is_hidden() {
-        for c in [
-            '\u{200B}', '\u{FEFF}', '\u{2060}', '\u{AD}', '\u{F8FF}', '\u{600}', '\u{2800}',
-        ] {
-            for level in [Level::Floor, Level::Full] {
-                let hide = |text: &str| redact(text, level, &People::default());
-                let key = "ghp_ABCDEFGHIJKLMNOPQRSTUVWX";
-                let end = "\u{E000}s28\u{E001} done";
-                assert_eq!(
-                    hide(&format!("so{c}{key} done")),
-                    format!("so{c}{end}"),
-                    "{c:?} {level:?}"
-                );
-                // Among more of them than are read one by one.
-                let many = format!("a{c} ").repeat(4) + &format!("a{c}b ").repeat(8);
-                assert_eq!(
-                    hide(&format!("{many}{key} done")),
-                    format!("{many}{end}"),
-                    "{c:?} {level:?}"
-                );
-                // Split too, by the same character or another.
-                for inside in [c, '\u{1}', '\u{200B}', '\u{301}'] {
-                    let out = hide(&format!("so{c}ghp_ABCDEF{inside}GHIJKLMNOPQRSTUVWX done"));
-                    assert_eq!(
-                        out,
-                        format!("so{c}\u{E000}s32\u{E001} done"),
-                        "{c:?} {inside:?} {level:?}"
-                    );
+    fn a_key_beside_an_unseen_character_is_hidden_whatever_is_inside_it() {
+        let unseen = [
+            '\u{200B}', '\u{FEFF}', '\u{AD}', '\u{1}', '\u{F8FF}', '\u{600}', '\u{2800}',
+        ];
+        for level in [Level::Floor, Level::Full] {
+            let hide = |text: &str| redact(text, level, &People::default());
+            // A mark shows, and ends the word before the key.
+            for c in unseen.into_iter().chain(['\u{301}', '\u{20E3}']) {
+                for (a, b) in [
+                    ("ghp_ABCDEF", "GHIJKLMNOPQRSTUVWX"),
+                    ("AKIAABCD", "EFGHIJKLMNOP"),
+                ] {
+                    let out = hide(&format!("so{c}{a}{b} done"));
+                    assert!(!out.contains(b), "{c:?} {level:?}: {out}");
+                    for inside in unseen {
+                        for text in [
+                            format!("so{c}{a}{inside}{b} done"),
+                            format!("so{c}{a}{inside}{b}{c}more"),
+                        ] {
+                            let out = hide(&text);
+                            assert!(
+                                !out.contains(a) && !out.contains(b),
+                                "{level:?} {text:?}: {out:?}"
+                            );
+                        }
+                    }
                 }
             }
         }
-        // Format characters are common in some scripts, so a line of them is still read.
-        let many = "a\u{200B}b ".repeat(20);
-        for (inside, hidden) in [("", 28), ("\u{1}", 32), ("\u{F8FF}", 32), ("\u{301}", 32)] {
-            let text = format!("{many}so\u{200B}ghp_ABCDEF{inside}GHIJKLMNOPQRSTUVWX");
-            assert_eq!(
-                redact(&text, Level::Floor, &People::default()),
-                format!("{many}so\u{200B}\u{E000}s{hidden}\u{E001}"),
-                "{inside:?}"
-            );
+    }
+
+    #[test]
+    fn a_line_of_many_unseen_characters_is_read_and_only_control_ones_hide_it() {
+        let key = |inside: &str| format!("ghp_ABCDEF{inside}GHIJKLMNOPQRSTUVWX");
+        for (many, others) in [
+            ('\u{200B}', ["", "\u{1}", "\u{F8FF}"]),
+            ('\u{F8FF}', ["", "\u{1}", "\u{200B}"]),
+            ('\u{2800}', ["", "\u{1}", "\u{200B}"]),
+        ] {
+            let line = format!("a{many}b ").repeat(20);
+            for inside in others {
+                let len = if inside.is_empty() { 28 } else { 32 };
+                assert_eq!(
+                    redact(
+                        &format!("{line}so{many}{}", key(inside)),
+                        Level::Floor,
+                        &People::default()
+                    ),
+                    format!("{line}so{many}\u{E000}s{len}\u{E001}"),
+                    "{many:?} {inside:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_control_character_inside_what_follows_an_icon_changes_nothing_hidden() {
+        for icon in ['\u{F095}', '\u{F8FF}'] {
+            for number in ["+1 415\u{1}555 0123", "(415) 555\u{1}0123"] {
+                let out = redact(
+                    &format!("Call me{icon}{number}"),
+                    Level::Full,
+                    &People::default(),
+                );
+                assert!(
+                    !out.contains("0123") && !out.contains("415"),
+                    "{icon:?}: {out:?}"
+                );
+            }
         }
     }
 
     #[test]
     fn a_run_of_tag_characters_split_by_unseen_ones_is_hidden() {
-        for c in ['\u{E0002}', '\u{1}', '\u{F8FF}', '\u{301}', '\u{200B}'] {
+        for c in ['\u{E0002}', '\u{1}', '\u{F8FF}', '\u{200B}'] {
             let run = format!("\u{E0041}\u{E0042}\u{E0043}\u{E0044}\u{E0045}{c}").repeat(4);
             let out = redact(&format!("x {run} y"), Level::Floor, &People::default());
             assert!(!out.contains('\u{E0041}'), "{c:?}: {out:?}");
@@ -1407,12 +1457,19 @@ mod tests {
     fn unseen_characters_and_marks_in_plain_words_hide_nothing() {
         let joined = "می\u{200C}روم و نمی\u{200C}خواهم ".repeat(12);
         let shy = "in\u{AD}ter\u{AD}na\u{AD}tion\u{AD}al ".repeat(6);
+        let verses = "قل\u{6DD}١ ".repeat(12);
+        let icons = "main\u{E0B0}src ".repeat(12);
+        let blanks = "we\u{2800}all ".repeat(12);
         for said in [
             joined.as_str(),
             shy.as_str(),
+            verses.as_str(),
+            icons.as_str(),
+            blanks.as_str(),
             "Ship\u{200B}it on \u{F8FF}Friday, main\u{E0B0}src",
             "नमस्ते, कैसे हैं आप? ปรับปรุงแล้ว",
             "cafe\u{301} re\u{301}sume\u{301} Vie\u{323}\u{302}t",
+            "Projets/2026-Strate\u{301}gie-Marketing/Budget_Pre\u{301}visionnel_v3",
             "1\u{FE0F}\u{20E3} First 2\u{FE0F}\u{20E3} Second",
             "⠓⠑⠇⠇⠕\u{2800}⠺⠕⠗⠇⠙",
         ] {
@@ -1420,26 +1477,18 @@ mod tests {
         }
     }
 
-    /// `is_unread` names every character Unicode calls control, format, private-use or ignorable,
-    /// and no other but the blank Braille pattern; marks are `is_mark`'s.
+    /// `is_unseen` names every character Unicode calls control, format, private-use or ignorable,
+    /// and no other but the blank Braille pattern.
     #[test]
     fn unseen_characters_are_unicodes_own() {
         let all: String = ('\0'..=char::MAX).collect();
-        let named = |class: &str| -> HashSet<char> {
-            let runs = re(&format!("{class}+"));
-            runs.find_iter(&all)
-                .flat_map(|m| m.as_str().chars())
-                .collect()
-        };
-        let marks = named(r"\p{M}");
-        let unseen =
-            named(r"[\p{Cc}\p{Cf}\p{Co}\p{Default_Ignorable_Code_Point}\x{2800}--[\t\n\r]]");
+        let named = re(r"[\p{Cc}\p{Cf}\p{Co}\p{Default_Ignorable_Code_Point}\x{2800}--[\t\n\r]]+");
+        let named: HashSet<char> = named
+            .find_iter(&all)
+            .flat_map(|m| m.as_str().chars())
+            .collect();
         for c in all.chars() {
-            if marks.contains(&c) {
-                assert!(is_mark(c), "{c:?}");
-            } else {
-                assert_eq!(is_unread(c), unseen.contains(&c), "{c:?}");
-            }
+            assert_eq!(is_unseen(c), named.contains(&c), "{c:?}");
         }
     }
 
