@@ -37,7 +37,8 @@
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
-// GitHub account number -> the account's name when it was added, for whoever reads this list.
+// GitHub account number -> the account's name. Asked-by lines are matched against the names in PEOPLE, so correct one
+// there when its person renames their account.
 export const PEOPLE = new Map([[177688023, "marksamuelku"], [95421, "srosro"], [771819, "mattdoka"], [838698, "drodio"], [7364627, "andi23rosca"]]);
 export const SHARED = new Map();
 export const AGENTS = new Map([[81847, "claude"]]);
@@ -53,7 +54,7 @@ const RULE = 4;
 const BATCH = 40;   // entries in one GitHub request; yoke.is takes at most 100 in one post
 
 export const ruleId = ({ people, shared, agents, asked = new Map() } = LISTS) =>
-  `${RULE}-${createHash("sha256").update(JSON.stringify([...[people, shared, agents].map((m) => [...m.keys()].sort((a, b) => a - b)), [...asked]])).digest("hex").slice(0, 12)}`;
+  `${RULE}-${createHash("sha256").update(JSON.stringify([people, shared, agents, asked].map((m) => [...m].sort(([a], [b]) => a - b)))).digest("hex").slice(0, 12)}`;
 
 // The account names a commit's Asked-by lines give.
 const askersOf = (c) => [...(c?.message ?? "").matchAll(/^asked-by:[ \t]*@?([a-z0-9-]{1,39})[ \t]*$/gim)].map((m) => m[1]);

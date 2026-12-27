@@ -73,7 +73,8 @@ describe("the lists", () => {
       expect(new Set(prs).size).toBe(prs.length);
     }
   });
-  it("change the rule id when a person or a PR they asked for is added, and not otherwise", () => {
+  it("change the rule id when a person or a PR they asked for is added or a name is corrected, and not otherwise", () => {
+    expect(ruleId({ ...lists, people: new Map([[11, "ada-new"], [12, "bo"]]) })).not.toBe(ruleId(lists));
     expect(ruleId({ ...lists, asked: new Map([[11, [7]]]) })).not.toBe(ruleId(lists));
     expect(ruleId(lists)).toBe(ruleId({ ...lists }));
     expect(ruleId({ ...lists, people: new Map([...lists.people, [13, "cy"]]) })).not.toBe(ruleId(lists));
