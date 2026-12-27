@@ -1306,6 +1306,16 @@ struct GuestSend {
     _author: Option<IgnoredAny>,
 }
 
+/// A sender's word, as a `send` body, that their message `withdraw` (its id in their outbox) isn't
+/// to go. Unlike an ask it waits on the relay for a host who is away, and `HostRoom::on_replay`
+/// honours it before the message it follows. An older host refuses it as `NOT_A_MESSAGE`, so a
+/// guest sends none to a host whose heartbeat doesn't say it knows them.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Withdrawal {
+    pub withdraw: String,
+}
+
 /// What an Owner guest asks the host's app to do for them. The host's app does it with its own
 /// sign-in, so the relay's invite and member routes stay the host's alone.
 ///
@@ -2165,6 +2175,7 @@ impl HostRoom {
                 "host": "online",
                 "libraryRecipient": self.library_unicast,
                 "libraryUnicast": self.library_unicast,
+                "withdrawals": true,
             }),
         )
     }
@@ -2328,6 +2339,106 @@ impl HostRoom {
         }
         self.persist();
         out
+    }
+
+    /// Whether the relay's replay after its `hello` has frames this room hasn't handled.
+    pub fn replaying(&self) -> bool {
+        self.backlog_until.is_some_and(|n| n > self.room.last_seq)
+    }
+
+    /// Whether `f` comes after everything the relay's replay holds.
+    pub fn past_replay(&self, f: &Frame) -> bool {
+        f.seq
+            .is_some_and(|s| self.backlog_until.is_none_or(|n| s >= n))
+    }
+
+    /// Handle the whole replay of what came while the host's app was away, in order, but first
+    /// every withdrawal in it: a message its sender took back meanwhile comes before that word,
+    /// and would otherwise reach an agent at once. What a withdrawal did is kept with it before
+    /// any message is handled, so quitting halfway changes nothing.
+    pub fn on_replay(
+        &mut self,
+        frames: Vec<Frame>,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> Vec<Frame> {
+        let mut out = Vec::new();
+        if !self.closed && !self.frozen() {
+            for f in frames.iter().filter(|f| f.kind == "send") {
+                let new = f.seq.is_some_and(|s| s > self.room.last_seq);
+                let (Some(from), Some(body)) = (f.from.as_deref(), f.body.as_deref()) else {
+                    continue;
+                };
+                let member = !matches!(from, HOST | RELAY | "");
+                if !new || !member || self.room.revoked.iter().any(|r| r == from) {
+                    continue;
+                }
+                // One under an older key doesn't open, and is answered in its turn below.
+                let Ok((id, plain)) = self.key.open(Sender::Guest, "send", &self.room.room, body)
+                else {
+                    continue;
+                };
+                if let Ok(w) = serde_json::from_slice::<Withdrawal>(&plain) {
+                    out.extend(self.on_withdrawal(from, &id, &w.withdraw, sous));
+                }
+            }
+        }
+        for f in frames {
+            out.extend(self.on_frame(f, sous, members));
+        }
+        out
+    }
+
+    /// `member`'s withdrawal `id` of their own `message`: dropped if it waits here, remembered as
+    /// withdrawn if it hasn't come, so no copy of it is taken later, and cancelled with its agent
+    /// if one has it. Answered once: the same withdrawal again gets the same answer.
+    fn on_withdrawal(
+        &mut self,
+        member: &str,
+        id: &str,
+        message: &str,
+        sous: &dyn Sous,
+    ) -> Vec<Frame> {
+        let before = |h: &HostRoom, id: &str| {
+            let mut done = h.room.done.iter();
+            done.find(|d| d.member == member && d.id == id)
+                .map(|d| d.ack.clone())
+        };
+        if let Some(ack) = before(self, id) {
+            return vec![self.ack(id, &ack)];
+        }
+        // Yoke quit while sending it, so an agent may have it: how it stands is settled first.
+        let mut frames = self.settle_going(sous);
+        if let Some(ack) = self.went(member, message, sous) {
+            frames.push(self.finish(member, message, ack));
+        }
+        let theirs = |h: &Held| h.member == member && h.id == message;
+        let held = self.room.held.iter().any(theirs);
+        let (more, done) = match before(self, message) {
+            Some(Ack::Sent { .. })
+                if !self
+                    .member(member)
+                    .is_some_and(|m| m.admitted && m.role != RoomRole::Viewer) =>
+            {
+                (Vec::new(), Err(CANCEL_ROLE.to_string()))
+            }
+            None if !held => {
+                self.room.asking.retain(|h| !theirs(h));
+                let error = WITHDRAWN.to_string();
+                let ack = self.finish(member, message, Ack::Refused { error });
+                (vec![ack], Ok(Answer::Cancelled))
+            }
+            _ => self.cancel_send(member, message, sous),
+        };
+        frames.extend(more);
+        let ask = OwnerAsk::Cancel {
+            message: message.into(),
+        };
+        self.log_ask(member, &ask, &done);
+        let error = done.err().unwrap_or_else(|| WITHDRAWN.to_string());
+        frames.push(self.finish(member, id, Ack::Refused { error }));
+        self.persist();
+        frames
     }
 
     /// A stored frame from the relay or a member, after the epoch check.
@@ -2722,6 +2833,9 @@ impl HostRoom {
         }
         if let Ok(a) = serde_json::from_slice::<GuestAsk>(&plain) {
             return self.on_ask(member, &id, a, backlog, sous, members);
+        }
+        if let Ok(w) = serde_json::from_slice::<Withdrawal>(&plain) {
+            return self.on_withdrawal(member, &id, &w.withdraw, sous);
         }
         let msg = match serde_json::from_slice::<GuestSend>(&plain) {
             Ok(m) if !m.text.trim().is_empty() => m,
@@ -5432,11 +5546,16 @@ impl HostRoom {
 
     /// What to answer `h` when Yoke quit while it was being sent and it is in the thread already.
     fn went_as(&mut self, h: &Held, sous: &dyn Sous) -> Option<Ack> {
+        self.went(&h.member, &h.id, sous)
+    }
+
+    /// `went_as`, for `member`'s request `id`, which may not be here to look at.
+    fn went(&mut self, member: &str, id: &str, sous: &dyn Sous) -> Option<Ack> {
         let mut going = self.room.going.iter();
-        let going = going.find(|g| g.member == h.member && g.id == h.id)?;
+        let going = going.find(|g| g.member == member && g.id == id)?;
         let Going { message, spent, .. } = going.clone();
         let fate = sous.fate(&message);
-        self.forget_going(&h.member, &h.id);
+        self.forget_going(member, id);
         if !matches!(fate, Some(Fate::Sent)) {
             // Saved first: quitting between the two leaves it counted, never given back twice.
             self.persist();
@@ -10182,6 +10301,41 @@ pub(crate) mod tests {
             assert_eq!(acks(&h, &out), [Ack::Sent { message }], "{act}");
             assert!(h.room.held.is_empty(), "{act}");
             assert_eq!(sous.sent.borrow().len(), 1, "{act}");
+        }
+    }
+
+    #[test]
+    fn a_withdrawal_of_a_request_yoke_quit_while_sending_cancels_it_where_it_went() {
+        for (saved, approved) in [(true, false), (true, true), (false, false)] {
+            let case = format!("saved {saved}, approved {approved}");
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = admitted(d.path(), &sous);
+            h.room.auto_approve = !approved;
+            let f = send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"}));
+            if approved {
+                h.on_frame(f.clone(), &sous, &sam());
+            }
+            sous.quits.set(Some(saved));
+            match approved {
+                true => quits_in(|| h.approve("m1", "c1", &sous)),
+                false => quits_in(|| h.on_frame(f.clone(), &sous, &sam())),
+            }
+            let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            h.refresh(&sam()).unwrap();
+            let w = send(&h, 2, "m1", "w1", serde_json::json!({"withdraw": "c1"}));
+            let out = h.on_replay(vec![f, w], &sous, &sam());
+            let told = acks(&h, &out);
+            let error = "you cancelled it".to_string();
+            assert!(told.contains(&Ack::Refused { error }), "{case}: {told:?}");
+            // One in the thread is its agent's, which is told; one that never went isn't sent.
+            let went: Vec<(String, String)> = (sous.ids.borrow().iter())
+                .map(|id| (id.clone(), "m1".to_string()))
+                .collect();
+            assert_eq!(went.len(), usize::from(saved), "{case}");
+            assert_eq!(*sous.cancelled.borrow(), went, "{case}");
+            assert_eq!(sous.sent.borrow().len(), usize::from(saved), "{case}");
+            assert!(h.room.going.is_empty() && h.room.held.is_empty(), "{case}");
         }
     }
 

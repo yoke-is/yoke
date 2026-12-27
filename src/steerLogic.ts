@@ -1,8 +1,9 @@
 import type { Target } from "./thread";
 
 /** Whether this window offers Cancel on its own unanswered message: always in a project this Mac
- *  runs; in a joined one, to an admitted Owner or Collaborator the project still lets in, in Yoke
- *  for Mac (the browser can't ask yet). The project owner's app checks the role and that the
+ *  runs; in a joined one, to an admitted Owner or Collaborator the project still lets in. `browser`: for
+ *  a message that already went, which only Yoke for Mac can ask to cancel; one still waiting is
+ *  withdrawn from either. The project owner's app checks the role and that the
  *  message is theirs again. */
 export function mayCancel(role: "host" | "guest" | "fresh", room?: { access?: string; admitted: boolean; removed: boolean; deleted?: boolean; left_org?: boolean } | null, browser = false): boolean {
   if (role === "host") return true;

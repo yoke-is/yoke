@@ -1935,6 +1935,8 @@ fn session(
         Instant::now(),
         Instant::now(),
     );
+    // The relay's replay, until it is all here (`HostRoom::on_replay`).
+    let mut replay: Option<(Vec<Frame>, Instant)> = None;
     let mut beat = Beat::new(Instant::now());
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
@@ -1987,10 +1989,13 @@ fn session(
                 if lock().retry_host_replies(sous) {
                     changed();
                 }
-                let released = lock().release_passing(sous);
-                if !released.is_empty() {
-                    out.queue.extend(released);
-                    changed();
+                // Not before the replay is read: it can hold the withdrawal of a held message.
+                if replay.is_none() {
+                    let released = lock().release_passing(sous);
+                    if !released.is_empty() {
+                        out.queue.extend(released);
+                        changed();
+                    }
                 }
                 let (asked, settled) = lock().settle_asked(crate::chat::now_ms(), sous);
                 out.queue.extend(asked);
@@ -2021,6 +2026,7 @@ fn session(
         if let Err(e) = read_for(&ws, wait) {
             return end(greeted, Err(e));
         }
+        let mut replayed = false;
         match ws.read() {
             Ok(m) => {
                 heard = Instant::now();
@@ -2038,6 +2044,12 @@ fn session(
                             if let Err(e) = ws.send(presence()) {
                                 return end(greeted, Err(e.to_string()));
                             }
+                            if lock().replaying() {
+                                replay = Some((Vec::new(), Instant::now()));
+                                if let Err(e) = ws.send(Message::text(REPLAY_END)) {
+                                    return end(greeted, Err(e.to_string()));
+                                }
+                            }
                             online.store(true, Ordering::Relaxed);
                             changed();
                             // Invites outlive the backlog: catch anyone whose `member` frame
@@ -2048,6 +2060,15 @@ fn session(
                                 Err(e) => eprintln!("yoke: listing room members: {e}"),
                             }
                             changed();
+                        }
+                        Ok(f) if replay.is_some() && (f.seq.is_some() || f.kind == "error") => {
+                            replayed = f.kind == "error" || lock().past_replay(&f);
+                            if let Some((frames, at)) = replay.as_mut() {
+                                *at = Instant::now();
+                                if f.kind != "error" {
+                                    frames.push(f);
+                                }
+                            }
                         }
                         Ok(f) if f.kind == "member" => {
                             // Someone a live link lets in hears about the messages it released.
@@ -2106,6 +2127,17 @@ fn session(
                 ) => {}
             Err(e) => return end(greeted, Err(e.to_string())),
         }
+        let quiet = |(_, at): &(_, Instant)| at.elapsed() >= REPLAY_QUIET;
+        if replayed || replay.as_ref().is_some_and(quiet) {
+            let frames = replay.take().map(|(frames, _)| frames).unwrap_or_default();
+            let member = |m: &str| m != crate::room::HOST && m != crate::room::RELAY;
+            if frames.iter().any(|f| f.from.as_deref().is_some_and(member)) {
+                beat.heard(Instant::now());
+            }
+            let replies = lock().on_replay(frames, sous, members);
+            changed();
+            out.add(replies);
+        }
         if greeted {
             while let Some(f) = out.next() {
                 if let Err(e) = ws.send(Message::text(
@@ -2124,6 +2156,15 @@ fn session(
         }
     }
 }
+
+/// Sent right after `hello`, when the relay has a replay to deliver. The relay queues the whole
+/// replay before it reads another frame, and answers a type it doesn't know with an `error`, so
+/// that answer (or any other) comes after the replay's last frame. A ping's pong could overtake it.
+const REPLAY_END: &str = r#"{"v":1,"type":"replay_end"}"#;
+
+/// The longest the host waits for more of the replay, or for the word that it ended: after that it
+/// handles what came, so a relay that never answers can't hold messages back.
+const REPLAY_QUIET: Duration = Duration::from_secs(15);
 
 /// Why the relay closed a socket, in words for the log. Each case but a deleted room and a
 /// host out of the room's organization reconnects; 4002 (token expired) does so with a fresh token.
@@ -3276,6 +3317,18 @@ mod tests {
         frames: &[Frame],
         acks_wanted: usize,
     ) -> Vec<Frame> {
+        serve_after(99, l, expect_token, expect_since, frames, acks_wanted)
+    }
+
+    /// `serve`, whose hello says the room's newest frame is `seq`: later ones are live.
+    fn serve_after(
+        seq: u64,
+        l: &TcpListener,
+        expect_token: &str,
+        expect_since: u64,
+        frames: &[Frame],
+        acks_wanted: usize,
+    ) -> Vec<Frame> {
         let (tcp, _) = l.accept().unwrap();
         let mut ws = tungstenite::accept(tcp).unwrap();
         let auth: serde_json::Value =
@@ -3288,7 +3341,7 @@ mod tests {
             ),
             (Some("auth"), Some(expect_token), Some(expect_since))
         );
-        let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99, "libraryUnicast": true});
+        let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": seq, "libraryUnicast": true});
         ws.send(Message::text(hello.to_string())).unwrap();
         // In one burst: the host has them all once it has the first.
         for f in frames {
@@ -3304,6 +3357,7 @@ mod tests {
         let mut got = Vec::new();
         while got.iter().filter(|f: &&Frame| f.kind == "ack").count() < acks_wanted {
             match ws.read() {
+                Ok(Message::Text(t)) if t.as_str() == REPLAY_END => refuse(&mut ws),
                 Ok(Message::Text(t)) => got.push(serde_json::from_str(&t).unwrap()),
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e))
@@ -3694,7 +3748,7 @@ mod tests {
         let seen = Mutex::new(Vec::new());
         std::thread::scope(|s| {
             s.spawn(|| {
-                serve(&l, "host-1", 0, &frames, 1);
+                serve_after(0, &l, "host-1", 0, &frames, 1);
                 stop.store(true, Ordering::Relaxed);
             });
             run(
@@ -4109,6 +4163,14 @@ mod tests {
             .all(|(kind, n)| got.iter().filter(|f| f.kind == *kind).count() >= *n)
     }
 
+    /// The relay's answer to a frame of a type it doesn't know.
+    fn refuse(ws: &mut tungstenite::WebSocket<std::net::TcpStream>) {
+        ws.send(Message::text(
+            r#"{"v":1,"type":"error","error":"bad_type"}"#,
+        ))
+        .unwrap();
+    }
+
     /// A relay stand-in: hello, then a guest's `chat` and something an agent says once the host
     /// has had time to start its reads. What the host sends
     /// after that, until it is enough or 30 s went by.
@@ -4137,6 +4199,7 @@ mod tests {
         let mut got = Vec::new();
         while Instant::now() < until && !heard_enough(&got) {
             match ws.read() {
+                Ok(Message::Text(t)) if t.as_str() == REPLAY_END => refuse(&mut ws),
                 Ok(Message::Text(t)) => got.push(serde_json::from_str(&t).unwrap()),
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e))
@@ -4249,8 +4312,8 @@ mod tests {
         assert_eq!(ids, vec![("m1", true), ("m5", false), ("m6", false)]);
         let seen = seen.into_inner().unwrap();
         // Online before the list is read, then the listed newcomer, then the announced
-        // one (seq 3, before message 3 at seq 4): no other change looks like these.
-        for want in [(1, 0), (2, 0), (3, 3)] {
+        // one, with the rest of its replay: no other change looks like these.
+        for want in [(1, 0), (2, 0), (3, 4)] {
             assert!(seen.contains(&want), "{want:?} in {seen:?}");
         }
         assert_eq!(acks(&h, &relay.0).len(), 2);
@@ -4274,9 +4337,72 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&plain).unwrap(),
-                serde_json::json!({"host": "online", "libraryRecipient": true, "libraryUnicast": true})
+                serde_json::json!({"host": "online", "libraryRecipient": true, "libraryUnicast": true, "withdrawals": true})
             );
         }
+    }
+
+    #[test]
+    fn a_message_withdrawn_in_the_replay_is_never_sent_though_it_comes_first() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        // One held from before the host went away, which goes at once now that it needn't wait.
+        h.room.auto_approve = false;
+        let text = |t: &str| serde_json::json!({ "text": t });
+        h.on_frame(send(&h, 1, "m1", "c0", text("held")), &sous, &sam());
+        h.room.auto_approve = true;
+        let withdraw = |id: &str| serde_json::json!({ "withdraw": id });
+        let frames = [
+            send(&h, 2, "m1", "c1", text("taken back")),
+            send(&h, 3, "m1", "c2", text("goes")),
+            send(&h, 4, "m1", "w1", withdraw("c1")),
+            send(&h, 5, "m1", "w0", withdraw("c0")),
+        ];
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                // Slowly, as a big replay comes: the host's rounds go on between the frames.
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                let hello = serde_json::json!({"v": 1, "type": "hello", "role": "host", "admitted": true, "seq": 99});
+                ws.send(Message::text(hello.to_string())).unwrap();
+                for f in &frames {
+                    ws.send(Message::text(serde_json::to_string(f).unwrap()))
+                        .unwrap();
+                    std::thread::sleep(TICK);
+                }
+                refuse(&mut ws);
+                let until = Instant::now() + Duration::from_secs(30);
+                while Instant::now() < until && room.lock().unwrap().room.last_seq < 5 {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                stop.store(true, Ordering::Relaxed);
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+        });
+        let sent: Vec<String> = sous.sent.borrow().iter().map(|s| s.0.clone()).collect();
+        assert_eq!(sent, ["goes"]);
+        assert_eq!(room.lock().unwrap().room.last_seq, 5);
     }
 
     /// A relay stand-in for one short connection: answers the auth with hello, then each text
