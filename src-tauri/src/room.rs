@@ -738,9 +738,16 @@ pub struct MovedFrom {
     pub host: String,
     /// When it moved, in milliseconds since the epoch.
     pub at: u64,
+    /// The epoch of the project's key then, the newest one people still there know.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub epoch: u64,
     /// When each person was last sent on, so the relay's day-long backlog isn't filled again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub told: BTreeMap<String, u64>,
+}
+
+fn is_first(epoch: &u64) -> bool {
+    *epoch == 0
 }
 
 /// How long the old room keeps sending members on after a move, in milliseconds.
@@ -765,6 +772,7 @@ impl Room {
             room: self.room.clone(),
             host: host.into(),
             at,
+            epoch: self.newest_epoch(),
             told: BTreeMap::new(),
         });
         r.relay = relay.trim_end_matches('/').into();
@@ -789,12 +797,21 @@ impl Room {
         r
     }
 
+    fn newest_epoch(&self) -> u64 {
+        self.keys.iter().map(|k| k.epoch).max().unwrap_or(0)
+    }
+
     /// The key the host seals with: the newest epoch's.
     pub fn sealing_key(&self) -> Option<RoomKey> {
-        match self.keys.iter().max_by_key(|k| k.epoch) {
-            Some(k) if k.epoch > 0 => RoomKey::decode(&k.key).map(|r| r.at(k.epoch)),
-            _ => RoomKey::decode(&self.key),
+        self.key_of(self.newest_epoch())
+    }
+
+    fn key_of(&self, epoch: u64) -> Option<RoomKey> {
+        if epoch == 0 {
+            return RoomKey::decode(&self.key);
         }
+        let k = self.keys.iter().find(|k| k.epoch == epoch)?;
+        RoomKey::decode(&k.key).map(|r| r.at(epoch))
     }
 }
 
@@ -4976,8 +4993,8 @@ impl HostRoom {
     /// there, routed to that person alone and holding only their own role's reusable link, made
     /// here when there is none yet. A link that can't be made fails the whole pass, so every
     /// notice made is for everyone in `people`: the caller sends them all, then notes them told
-    /// (`told`). They are under the project's first key, the one people in the old room hold: this
-    /// room's key changes aren't announced there. None while this room is frozen.
+    /// (`told`). They are under the key the project moved with, the newest one people in the old room
+    /// know: this room's key changes aren't announced there. None while this room is frozen.
     pub fn moved_notices(
         &mut self,
         people: &[(String, RoomRole)],
@@ -4986,7 +5003,7 @@ impl HostRoom {
         let Some(from) = self.room.moved_from.clone().filter(|_| !self.frozen()) else {
             return Ok(Vec::new());
         };
-        let key = RoomKey::decode(&self.room.key).ok_or("bad key")?;
+        let key = (self.room.key_of(from.epoch)).ok_or("the key it moved with isn't here")?;
         let mut out = Vec::new();
         let now = crate::chat::now_ms();
         for (id, role) in people {
@@ -5006,13 +5023,16 @@ impl HostRoom {
         Ok(out)
     }
 
-    /// The relay has the notices for `people`, sent at `now`: they aren't sent again for
-    /// `MOVED_RESEND_MS`.
-    pub fn told(&mut self, people: &[(String, RoomRole)], now: u64) {
+    /// The relay has the notices for `people`, sent at `now` with links from `links`: they aren't
+    /// sent again for `MOVED_RESEND_MS`. Not for those whose link was replaced or ended meanwhile.
+    pub fn told(&mut self, people: &[(String, RoomRole)], links: &[SecretLink], now: u64) {
+        let live = |role| self.live_link(role, now);
+        let stands = |role| live(role).is_some_and(|l| links.iter().any(|k| k.id == l.id));
+        let told: Vec<_> = people.iter().filter(|(_, r)| stands(*r)).collect();
         let Some(f) = &mut self.room.moved_from else {
             return;
         };
-        for (id, _) in people {
+        for (id, _) in told {
             f.told.insert(id.clone(), now);
         }
         self.persist();
@@ -16482,7 +16502,8 @@ pub(crate) mod tests {
         h.moved_notices(&people, &FakeLinks::default()).unwrap();
         // Made but not sent (the relay couldn't be reached): the next pass sends it.
         assert_eq!(h.to_forward(&old, &[], 1_001).len(), 1);
-        h.told(&people, 1_000);
+        let links = h.room.links.clone();
+        h.told(&people, &links, 1_000);
         assert!(h
             .to_forward(&old, &[], 1_000 + MOVED_RESEND_MS - 1)
             .is_empty());

@@ -1990,20 +1990,20 @@ fn forward(room: &Mutex<HostRoom>, base: &str, token: &relay::Token) -> Result<u
     let api = Api::with_token(&here, token.clone());
     let new = api.list()?;
     let now = crate::chat::now_ms();
-    let (people, frames) = {
+    let (people, frames, links) = {
         let mut h = lock();
         if h.is_closed() {
             return Ok(0);
         }
         let people = h.to_forward(&old, &new, now);
         let frames = h.moved_notices(&people, &api)?;
-        (people, frames)
+        (people, frames, h.room.links.clone())
     };
     if frames.is_empty() {
         return Ok(0);
     }
     relay::post_frames(&from.relay, &from.room, token, &frames)?;
-    lock().told(&people, now);
+    lock().told(&people, &links, now);
     Ok(frames.len())
 }
 

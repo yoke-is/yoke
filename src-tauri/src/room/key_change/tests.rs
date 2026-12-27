@@ -575,7 +575,7 @@ fn nobody_is_taken_out_for_not_having_come_to_a_moved_room_yet() {
     assert_eq!(h.room.chains.as_ref().unwrap().members.len(), 3);
 }
 
-/// The key everyone let in before the move holds, and the link a notice under it hands `to`.
+/// The link the notice `f` hands `to`, if it opens with `old_key`.
 fn link_in(h: &HostRoom, old_key: &RoomKey, to: &str, f: &Frame) -> Option<String> {
     let old = &h.room.moved_from.as_ref().unwrap().room;
     let body = f.body.as_deref().unwrap();
@@ -597,7 +597,8 @@ fn people_still_in_the_old_room_are_sent_on_under_the_key_they_hold_after_the_ne
     let people = h.to_forward(&there, &[], 1);
     let first = h.moved_notices(&people, &relay.links).unwrap();
     let was = link_in(&h, &old_key, ANN, &first[0]).expect("before any change");
-    h.told(&people, 1);
+    let links = h.room.links.clone();
+    h.told(&people, &links, 1);
     assert!(h.to_forward(&there, &[], 2).is_empty());
 
     // The change makes the links again, so the notice Ann has holds one that is over.
@@ -610,6 +611,28 @@ fn people_still_in_the_old_room_are_sent_on_under_the_key_they_hold_after_the_ne
     let link = link_in(&h, &old_key, ANN, &next[0]).expect("under the key Ann holds");
     assert_eq!(link, h.room.links[0].secret);
     assert_ne!(link, was);
+
+    // Sent just before another change, and noted only after it: it counts as not sent.
+    let links = h.room.links.clone();
+    h.revoke(BO, &relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    h.told(&people, &links, 2);
+    assert_eq!(h.to_forward(&there, &[], 3).len(), 1);
+}
+
+#[test]
+fn a_project_that_moved_after_a_key_change_sends_people_on_under_the_key_it_moved_with() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = migrated(d.path(), &relay, &dev, &kc);
+    let moved_with = h.key.clone();
+    h.room = (h.room).moved_to("https://other.test", "r1", "org_1", HOST_ID, 0);
+    h.revoke(BO, &relay).unwrap();
+    assert_eq!((moved_with.epoch(), h.key.epoch()), (1, 2));
+    let people = h.to_forward(&[member(ANN, "Ann")], &[], 1);
+    let notices = h.moved_notices(&people, &relay.links).unwrap();
+    assert!(link_in(&h, &moved_with, ANN, &notices[0]).is_some());
 }
 
 #[test]
