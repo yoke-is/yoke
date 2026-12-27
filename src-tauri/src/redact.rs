@@ -1465,6 +1465,20 @@ mod tests {
     }
 
     #[test]
+    fn a_key_whose_first_letter_could_end_a_code_is_hidden() {
+        for level in [Level::Floor, Level::Full] {
+            for code in ["\u{1b}[", "\u{1b}("] {
+                let out = redact(
+                    &format!("{code}AKIAABCDEFGHIJKLMNOP \u{1b}[0m done"),
+                    level,
+                    &People::default(),
+                );
+                assert!(!out.contains("ABCDEFGH"), "{code:?} {level:?}: {out:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_key_in_a_line_of_many_colours_is_hidden_and_the_rest_stays() {
         let line =
             "\u{1b}[34msrc\u{1b}[0m/\u{1b}[1mmain\u{1b}[0m.\u{1b}[33mrs\u{1b}[0m ".repeat(12);
