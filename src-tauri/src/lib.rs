@@ -580,6 +580,7 @@ const GUEST_SAFE: &[&str] = &[
     "jobs_status",
     "room_accountable",
     "room_memory",
+    "room_pictures",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
     "resume_all",
@@ -3067,7 +3068,7 @@ async fn kitchen_status(
         if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
-        let mut st = owners::for_window(b.store(), st, auth::known_person().as_ref())?;
+        let mut st = owners::for_window(b.store(), &id, st, auth::known_person().as_ref())?;
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
         Ok(st)
@@ -6128,7 +6129,13 @@ async fn library_change_in_room(
 ) -> R<library::Shown> {
     let g = Arc::clone(g.inner());
     blocking(b, move |_| {
-        from_room(g.library(&id, &ask, &payload).and_then(|r| match r {
+        let answer = g.library(&id, &ask, &payload).map_err(|e| match &ask {
+            library_room::Ask::Edit {
+                labels: Some(_), ..
+            } => library_room::labels_refusal(e),
+            _ => e,
+        });
+        from_room(answer.and_then(|r| match r {
             (library_room::Reply::Changed { item }, _) => Ok(item.shown(false)),
             _ => Err(library_room::OTHER_REPLY.into()),
         }))
@@ -6151,7 +6158,7 @@ async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<S
     .await
 }
 
-/// Rename an item, and for a text item replace its words. A guest's goes to the host's app.
+/// Rename an item, set its labels, and for a text item replace its words. A guest's goes to the host's app.
 #[tauri::command]
 async fn library_edit(
     b: State<'_, Bridge>,
@@ -6167,6 +6174,7 @@ async fn library_edit(
             item,
             title: change.title,
             words,
+            labels: change.labels,
             expected: change.expected,
         };
         return library_change_in_room(&b, &g, id, ask, payload).await;
@@ -7185,7 +7193,37 @@ async fn progress_pictures(
             b,
             &b.store().get_project(&id)?,
             &have,
+            None,
         )?)
+    })
+    .await
+}
+
+/// For an admitted Owner in a project on someone else's Mac: the newest picture of each of its
+/// agents, read from the host's app over the room.
+#[tauri::command]
+async fn room_pictures(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    have: std::collections::BTreeMap<String, String>,
+) -> R<Vec<progress_pictures::Picture>> {
+    if g.mode_in(&id) == guest::Mode::Host {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "This project's agents are on this Mac.".into(),
+        });
+    }
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(
+            match g.library(&id, &library_room::Ask::Pictures { have }, &[]) {
+                Ok((library_room::Reply::Pictures {}, sent)) => progress_pictures::from_host(&sent)
+                    .ok_or_else(|| library_room::OTHER_REPLY.into()),
+                Ok(_) => Err(library_room::OTHER_REPLY.into()),
+                Err(e) => Err(library_room::pictures_refusal(e)),
+            },
+        )
     })
     .await
 }
@@ -11149,6 +11187,7 @@ pub fn run() {
             session_disconnect,
             agent_peek,
             progress_pictures,
+            room_pictures,
             agent_brief,
             agent_type,
             agent_press,
@@ -14543,7 +14582,13 @@ mod tests {
         // Rooms the host made: a guest reads its room's snapshot or asks the host's app instead.
         for cmd in GUEST_SAFE.iter().filter(|c| c.starts_with("room_")) {
             assert!(
-                ["room_accountable", "room_memory", "room_task_changes"].contains(cmd),
+                [
+                    "room_accountable",
+                    "room_memory",
+                    "room_pictures",
+                    "room_task_changes"
+                ]
+                .contains(cmd),
                 "{cmd}"
             );
         }

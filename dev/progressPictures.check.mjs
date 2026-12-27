@@ -1,6 +1,7 @@
 // Headless check: the Agents panel's Latest pictures button opens a side panel with each agent's
 // newest picture, which updates by itself; a picture opens large, its button opens the agent's live
-// view, and a redraw keeps where the panel was scrolled.
+// view, and a redraw keeps where the panel was scrolled. An invited Owner gets the same panel with
+// no way to write to an agent; other invited people get no button.
 //   python3 scripts/check-ui.py -- node dev/progressPictures.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
@@ -88,6 +89,33 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await empty.getByText('No pictures yet.').waitFor();
     await empty.screenshot({ path: `${out}/latest-pictures-none-${name}.png` });
     await empty.close();
+    for (const access of ['owner', 'collaborator', 'viewer']) {
+      const invited = await browser.newPage({ viewport: { width: 1280, height: 620 }, deviceScaleFactor: 2 });
+      const errors = [];
+      invited.on('pageerror', (e) => errors.push(e.message));
+      await invited.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&pictures=1&mode=guest&access=${access}`);
+      await invited.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+      await invited.locator('.panel-head').first().waitFor();
+      const button = invited.locator('.panel-head .panel-pictures');
+      assert.equal(await button.count(), access === 'owner' ? 1 : 0, access);
+      if (access === 'owner') {
+        await button.click();
+        const panel = invited.locator('.side-panel[data-panel="pictures"]');
+        await panel.locator('.picture').nth(1).waitFor();
+        assert.equal(await panel.locator('.picture').count(), 2);
+        assert.equal(await panel.getByText('Write to').count(), 0);
+        await invited.screenshot({ path: `${out}/latest-pictures-invited-owner-${name}.png` });
+        await panel.locator('.picture-open').first().click();
+        await invited.locator('.image-scrim .viewer-name').waitFor();
+        await invited.keyboard.press('Escape');
+        await invited.locator('.image-scrim').waitFor({ state: 'detached' });
+        await panel.getByText('Settings, layout 2').waitFor({ timeout: 20_000 });
+        await panel.locator('.picture-head button, .picture-head [role=button]').first().click();
+        await invited.locator('.side-panel[data-panel="agent"], .side-panel:not([data-panel="pictures"])').first().waitFor();
+      }
+      assert.deepEqual(errors, []);
+      await invited.close();
+    }
     console.log('ok', name);
   } finally {
     await browser.close();

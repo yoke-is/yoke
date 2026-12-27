@@ -1,7 +1,8 @@
 // Headless check of a project whose Concierge isn't running (the terminal it ran in was closed): the
 // agents panel says so in plain words, without kitchen's error, whether its whole kitchen is down or
 // only the Concierge exited, here and on another Mac; a project's own chat says it too. Kitchen's error
-// shows only under Details, and nothing offers to start them.
+// shows only under Details, and nothing offers to start them. File a ticket opens the report form, which
+// once sent is only its confirmation; Troubleshoot in Claude Code opens the words to copy.
 //   python3 scripts/check-ui.py -- node dev/agentsNotRunning.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -15,7 +16,7 @@ const shoot = async (panel, path) => {
   }
 };
 const says = { off: "This project's agents aren't running.", 'mac-off': "Agents on imac aren't running.", closed: "This project's agents aren't running.", refused: "Yoke couldn't read this project's agents.", exited: 'Not running', 'mac-exited': 'Not running' };
-const UNSAFE = "This version of Yoke can't restart them safely yet. Report a problem";
+const UNSAFE = "This version of Yoke can't restart them safely yet. File a ticket Troubleshoot in Claude Code";
 const tag = process.env.SHOT_TAG ?? 'after';
 try {
   const errors = [];
@@ -38,7 +39,8 @@ try {
         const strip = page.locator('.restart-chat');
         assert.ok((await strip.innerText()).startsWith(words), flag);
         assert.equal((await strip.innerText()).replace(/\s+/g, ' ').includes(UNSAFE), flag === 'off', flag);
-        await strip.locator('summary').click();
+        // A poll's redraw between the press and its toggle event closes it again: press once more.
+        for (let left = 5; left && !(await strip.locator('.restart-details p').innerText()); left--) await strip.locator('summary').click();
         assert.match(await strip.locator('.restart-details p').innerText(), /ERR_KITCHEN/);
         await page.evaluate(async () => (await import('/src/app.ts')).render());
         assert.equal(await strip.locator('details').evaluate((d) => d.open), true, 'a redraw keeps it open');
@@ -47,11 +49,55 @@ try {
         await page.screenshot({ path: `${out}/chat-${flag}-${scheme}-${tag}.png`, animations: 'disabled' });
       }
       assert.doesNotMatch(await panel.innerText(), /supervisor unavailable|kitchen open|No Concierge in swarm/, flag);
-      const [b, box] = [await line.boundingBox(), await panel.boundingBox()];
-      assert.ok(b.x >= box.x && b.x + b.width <= box.x + box.width, `${flag}: the words fit the panel`);
+      // Every project's panel lists the same places: the person, This Mac, then the other Mac.
+      assert.deepEqual(await panel.locator('.owner-head, .mac-head .name').evaluateAll((els) => els.map((el) => el.matches('.owner-head') ? '#' : el.textContent.trim()).slice(0, 3)), ['#', 'This Mac', 'Pool House iMac'], `${flag}: the same rows as while its agents run`);
+      // Measured in one step, so a poll can't replace the panel between the line and its box.
+      assert.equal(await page.evaluate((words) => {
+        const box = document.querySelector('aside.panel').getBoundingClientRect();
+        const line = [...document.querySelectorAll('aside.panel *')].find((el) => !el.children.length && el.textContent.trim() === words).getBoundingClientRect();
+        return line.left >= box.left && line.right <= box.right;
+      }, words), true, `${flag}: the words fit the panel`);
       await shoot(panel, `${out}/not-running-${flag}-${scheme}.png`);
       await page.close();
     }
+  }
+  for (const scheme of ['light', 'dark']) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: scheme, permissions: ['clipboard-read', 'clipboard-write'] });
+    const page = await context.newPage();
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${process.env.YOKE_MOCK_URL}?restart=off`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    const acts = page.locator('aside.panel .restart-acts');
+    const [ticket, fix] = [acts.getByRole('button', { name: 'File a ticket' }), acts.getByRole('button', { name: 'Troubleshoot in Claude Code' })];
+    await fix.waitFor();
+    assert.equal(await ticket.evaluate((b) => getComputedStyle(b).backgroundColor), 'rgb(255, 178, 0)', 'File a ticket is amber');
+    const [a, b] = [await ticket.boundingBox(), await fix.boundingBox()];
+    assert.ok(Math.abs(a.y - b.y) < 2 && b.x >= a.x + a.width, `Troubleshoot is to its right: ${JSON.stringify([a, b])}`);
+    await fix.click();
+    const trouble = page.getByRole('dialog', { name: 'Troubleshoot' });
+    await trouble.getByText('Diagnostics from Yoke').waitFor();
+    await page.screenshot({ path: `${out}/troubleshoot-${scheme}.png`, animations: 'disabled' });
+    await trouble.getByRole('button', { name: 'Copy' }).click();
+    await trouble.getByRole('button', { name: 'Copied' }).waitFor();
+    await page.screenshot({ path: `${out}/copied-${scheme}.png`, animations: 'disabled' });
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await trouble.locator('pre').textContent());
+    await page.evaluate(async () => (await import('/src/app.ts')).render());
+    assert.equal(await trouble.count(), 1, 'a redraw keeps it open');
+    await page.keyboard.press('Escape');
+    await trouble.waitFor({ state: 'detached' });
+    await ticket.click();
+    const report = page.getByRole('dialog', { name: 'Report a problem' });
+    await report.getByLabel('Your email').fill('pat@example.com');
+    await report.getByLabel('Subject').fill('Agents stopped');
+    await report.getByLabel('What happened?').fill("They don't start.");
+    await page.screenshot({ path: `${out}/ticket-${scheme}.png`, animations: 'disabled' });
+    await report.getByRole('button', { name: 'Send report' }).click();
+    await report.getByText('Sent.').waitFor();
+    assert.equal((await report.innerText()).trim(), "Sent. We'll reply by email and on your ticket's page.");
+    await page.screenshot({ path: `${out}/sent-${scheme}.png`, animations: 'disabled' });
+    await report.getByRole('button', { name: 'Close' }).click();
+    await report.waitFor({ state: 'detached' });
+    await context.close();
   }
   assert.deepEqual(errors, []);
   console.log('agents not running check passed');

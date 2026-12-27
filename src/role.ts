@@ -75,6 +75,9 @@ export function accessIn(id: Id): Access {
 /** What the viewer sees in project `id` beyond Build. */
 export const featuresIn = (id: Id): Features => onServer(id) ? ON_SERVER : featuresFor(accessIn(id));
 
+/** Whether the viewer may see the latest pictures of project `id`'s agents: its host, or an Owner the host let in. */
+export const seesPictures = (id: Id): boolean => !isGuestIn(id) || !!admittedOwner(id);
+
 /** The projects this Mac hosts, without the ones it joined. */
 export const ownProjects = (): Project[] => state.projects.filter((p) => !isGuestIn(p.id));
 
