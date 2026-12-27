@@ -578,9 +578,15 @@ it("⌘F is left to a sketch only while the keyboard is in it", () => {
   const itsSearch = vi.fn();
   window.addEventListener("keydown", itsSearch, true);
   expect(press("KeyF", { metaKey: true }, document.body).defaultPrevented).toBe(true);
+  // Nor in a text box, Find's own included, once or held.
+  const box = document.body.appendChild(document.createElement("input"));
+  expect(press("KeyF", { metaKey: true }, box).defaultPrevented).toBe(false);
+  press("KeyF", { metaKey: true, repeat: true }, box);
+  expect(itsSearch).not.toHaveBeenCalled();
+  press("KeyF", { metaKey: true }, sketch);
+  expect(itsSearch).toHaveBeenCalledOnce();
   window.removeEventListener("keydown", itsSearch, true);
   expect(palette.openCommandPalette).toHaveBeenCalledOnce();
-  expect(itsSearch).not.toHaveBeenCalled();
 });
 
 const put = (html: string) => {

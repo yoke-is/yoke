@@ -215,16 +215,20 @@ export function installShortcuts(): () => void {
     // In a field or the terminal, ⌘← moves the caret to the start of the line; behind a dialog or
     // menu, nothing should move.
     if (s.id === "back" && (editable(e.target) || shownPopup())) return;
-    // Outside Settings, ⌘F in a field or the terminal is left to the system, and a sketch the keyboard is in has a find of its own.
-    if (s.id === "settings-search" && state.mode.kind !== "settings" && (editable(e.target) || (e.target as Element | null)?.closest?.(".canvas-host"))) return;
+    if (s.id === "settings-search") {
+      // A sketch has a find of its own, for while the keyboard is in it. Left open, that listens on
+      // the window and would take the keyboard from anywhere else, Find included.
+      if ((e.target as Element | null)?.closest?.(".canvas-host")) return;
+      e.stopImmediatePropagation();
+      // Outside Settings, ⌘F in a field or the terminal is left to the system.
+      if (state.mode.kind !== "settings" && editable(e.target)) return;
+    }
     // A held key acts once; its repeats are swallowed only if that first press acted.
     if (e.repeat && !REPEATABLE.has(s.id)) return void (held === s.id && e.preventDefault());
     held = run(s.id, "key") ? s.id : null;
     if (!held) return;
     e.preventDefault();
     e.stopPropagation();
-    // A sketch's open search listens on the window too, and would take the keyboard from Find.
-    if (s.id === "settings-search") e.stopImmediatePropagation();
   };
   const oneKey = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.isComposing || e.repeat || !oneKeyOn()) return;
