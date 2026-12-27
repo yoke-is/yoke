@@ -171,6 +171,8 @@ pub mod task_changes;
 mod task_informed;
 pub mod team;
 pub mod terminal;
+#[cfg(test)]
+mod test_git;
 mod tracker_upkeep;
 mod transcripts;
 pub mod unblock_replacement;
@@ -310,11 +312,9 @@ const HOST_ONLY: &[&str] = &[
     "sketch_scene",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
-    // Reads an image out of the host's thread file; a guest's room sends its images inline.
-    "chat_agent_action",
     // The host posts into the agent thread as themself; a guest reads it only.
     "agent_thread_post",
-    "chat_image",
+    "chat_agent_action",
     // The terminal is the person's own shell on this Mac.
     "account_accept",
     "account_add",
@@ -645,6 +645,7 @@ const GUEST_SAFE: &[&str] = &[
     // An Owner's or Collaborator's own message: the host's app checks both.
     "chat_cancel",
     "chat_history",
+    "chat_image",
     "chat_outbox",
     "chat_poll",
     "chat_send",
@@ -1417,7 +1418,7 @@ async fn on_support<T: Send + 'static>(
             message: e.to_string(),
         })?
         .map_err(|message| UiError {
-            kind: "support".into(),
+            kind: support_api::error_kind(&message).into(),
             message,
         })
 }
@@ -3473,7 +3474,7 @@ async fn chat_history(
     since: Option<u64>,
 ) -> R<History> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| r.thread())).map(History::Events);
+        return from_room(g.window_thread(&id)).map(History::Events);
     }
     let t = Arc::clone(t.inner());
     if cursor == Some(true) {
@@ -3496,18 +3497,23 @@ async fn chat_image(
     id: String,
     reference: String,
 ) -> R<String> {
+    let not_here = || UiError {
+        kind: "invalid".into(),
+        message: "That image isn't in this project.".into(),
+    };
+    if g.mode_in(&id) != guest::Mode::Host {
+        return from_room(g.window_image(&id, &reference))?.ok_or_else(not_here);
+    }
     if !own_image(&g, &id, &reference) {
-        return Err(UiError {
-            kind: "invalid".into(),
-            message: "That image isn't in this project.".into(),
-        });
+        return Err(not_here());
     }
     let t = Arc::clone(t.inner());
     blocking(&b, move |_| Ok(t.image(&reference)?)).await
 }
 
 /// Whether `reference` names an image in project `id`'s own thread on this Mac. A message in a
-/// joined project can name any thread here, so the room's text never reads this Mac's files.
+/// joined project can name any thread here, so the room's text never reads this Mac's files: its
+/// own images come from the room (`Guest::window_image`).
 fn own_image(g: &guest::Guest, id: &str, reference: &str) -> bool {
     let thread = reference
         .strip_prefix(chat::IMAGE_REF)
@@ -3772,15 +3778,19 @@ async fn channel_agents(
 }
 
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
+/// The channels after it, with the one `removed` as it was.
 #[tauri::command]
 async fn channel_remove(
     app: tauri::AppHandle,
     b: State<'_, Bridge>,
     id: String,
     channel: String,
-) -> R<channels::View> {
+) -> R<serde_json::Value> {
     change_channel(app, &b, id, move |dir, id, server, by| {
-        project_channels::remove(dir, id, server, &channel, by)
+        let (view, removed) = project_channels::remove(dir, id, server, &channel, by)?;
+        let mut answer = serde_json::json!(view);
+        answer["removed"] = serde_json::json!(removed);
+        Ok(answer)
     })
     .await
 }
@@ -3915,7 +3925,7 @@ async fn chat_cancel(
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room(g.cancel(&id, &message))?;
-            from_room(g.with(&id, |r| r.thread()))
+            from_room(g.window_thread(&id))
         })
         .await;
     }
@@ -4207,7 +4217,7 @@ async fn chat_poll(
     since: Option<u64>,
 ) -> R<Polled> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
+        return from_room(g.window_thread(&id)).map(Polled::whole);
     }
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
@@ -4231,7 +4241,7 @@ async fn chat_outbox(
     since: Option<u64>,
 ) -> R<Polled> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
+        return from_room(g.window_thread(&id)).map(Polled::whole);
     }
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
@@ -14149,6 +14159,7 @@ mod tests {
         assert!(super::host_only_refusal(&only_host, "deploy_inspect", &bytes).is_none());
         // What a guest may run answers for either project, and Mac-wide commands still run.
         assert_eq!(refused(&g, "chat_history", json!({ "id": room })), None);
+        assert_eq!(refused(&g, "chat_image", json!({ "id": room })), None);
         assert_eq!(refused(&g, "accounts_list", json!({})), None);
         // A Mac that doesn't host runs none of them, whatever they name.
         let fresh = crate::guest::Guest::new(d.path().join("fresh"));
