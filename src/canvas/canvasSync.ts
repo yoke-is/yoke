@@ -443,6 +443,9 @@ export class CanvasRoom {
     }
   }
 
+  /** Canvases that couldn't be opened for a guest's edit, which was lost. */
+  readonly missed = new Set<string>();
+
   /** Parts from the relay, in the order they came. One that can't be read is
    *  dropped on its own: the next sync brings its canvas back in step. */
   async receive(parts: (Part | Incoming)[]) {
@@ -455,7 +458,11 @@ export class CanvasRoom {
           continue;
         }
         const canvas = await this.open(m.doc).catch(() => null);
-        if (!canvas) continue;
+        if (!canvas) {
+          // Not a guest asking for the canvas, as each does when the host is back.
+          if (m.op !== "sync1") this.missed.add(m.doc);
+          continue;
+        }
         if (m.op === "sync1") {
           this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG, TOO_BIG);
           // So the guest sends back what the host lacks.
