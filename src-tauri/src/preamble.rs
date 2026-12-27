@@ -490,10 +490,11 @@ pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigne
 /// (human-only) only a person can do the work, whether or not it is asked of them now,
 /// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
 /// (one-reading) two people's asks wait for one agreed reading, (discussion) an open design
-/// question waits for a person's decision, or (blocked, stalled) the Board shows the task in
+/// question waits for a person's decision, (ticket) it is someone's support ticket, which the lead
+/// routes to an agent that can answer it, or (blocked, stalled) the Board shows the task in
 /// Blocked, which `bd ready` doesn't know.
 pub(crate) const PULL_SKIPS: &str =
-    "retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled";
+    "retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,ticket,blocked,stalled";
 
 /// The work order a cook's own pull takes from: `WORK_ORDER` without the labels in `PULL_SKIPS`.
 pub(crate) fn pull_order() -> String {
@@ -519,7 +520,7 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
 /// at once. It claims under the name and in the folder the swarm set, if any (`CLAIM_AS`).
 /// It never claims a needs-you, human-only, needs-access, very-high, one-reading, discussion,
-/// blocked or stalled task, and skips a task another agent claimed first.
+/// ticket, blocked or stalled task, and skips a task another agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
@@ -2355,10 +2356,10 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             "{out}"
         );
         assert!(out.contains("Claimed x-1"));
-        // Only tasks a cook may take on its own: never needs-you, human-only, needs-access or very high risk.
+        // Only tasks a cook may take on its own: never needs-you, human-only, needs-access, a support ticket or very high risk.
         assert!(
             out.contains(
-                "--exclude-label retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled"
+                "--exclude-label retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,ticket,blocked,stalled"
             ),
             "{out}"
         );
@@ -2851,7 +2852,7 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         // Work a cook can't do is labeled when filed, so no cook claims it and hands it back.
         assert!(t.contains("bd update ID --add-label needs-access"));
         assert!(t.contains(
-            "(never needs-you, human-only, needs-access, risk:very-high, one-reading, discussion, blocked or stalled;"
+            "(never needs-you, human-only, needs-access, risk:very-high, one-reading, discussion, ticket, blocked or stalled;"
         ));
         assert!(
             t.contains(&format!("`{}`", crate::keep_busy::PULL_LINE)),

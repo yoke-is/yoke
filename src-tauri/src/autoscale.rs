@@ -3855,6 +3855,8 @@ mod tests {
         access.labels.push("needs-access".into());
         let mut human = bead("human");
         human.labels.push("human-only".into());
+        let mut ticket = bead("ticket");
+        ticket.labels.push("ticket".into());
         let mut idea = bead("idea");
         idea.labels.push("yoke:idea".into());
         let mut epic = bead("epic");
@@ -3866,7 +3868,9 @@ mod tests {
             serde_json::from_value(serde_json::json!([{"depends_on_id":"needs","type":"blocks"}]))
                 .unwrap();
         assert_eq!(
-            ready(&[good, needs, retro, very_high, access, human, idea, epic, assigned, blocked]),
+            ready(&[
+                good, needs, retro, very_high, access, human, ticket, idea, epic, assigned, blocked
+            ]),
             1
         );
         // A task under an epic held for one reading waits with it.
