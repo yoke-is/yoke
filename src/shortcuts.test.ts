@@ -574,8 +574,13 @@ it("⌘F is left to a sketch only while the keyboard is in it", () => {
   const sketch = put('<div class="canvas-host"><button>Pencil</button></div>');
   expect(press("KeyF", { metaKey: true }, sketch.querySelector("button")!).defaultPrevented).toBe(false);
   expect(palette.openCommandPalette).not.toHaveBeenCalled();
+  // An open search in the sketch hears every key on the window.
+  const itsSearch = vi.fn();
+  window.addEventListener("keydown", itsSearch, true);
   expect(press("KeyF", { metaKey: true }, document.body).defaultPrevented).toBe(true);
+  window.removeEventListener("keydown", itsSearch, true);
   expect(palette.openCommandPalette).toHaveBeenCalledOnce();
+  expect(itsSearch).not.toHaveBeenCalled();
 });
 
 const put = (html: string) => {

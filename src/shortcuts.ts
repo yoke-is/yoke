@@ -223,6 +223,8 @@ export function installShortcuts(): () => void {
     if (!held) return;
     e.preventDefault();
     e.stopPropagation();
+    // A sketch's open search listens on the window too, and would take the keyboard from Find.
+    if (s.id === "settings-search") e.stopImmediatePropagation();
   };
   const oneKey = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.isComposing || e.repeat || !oneKeyOn()) return;
