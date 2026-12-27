@@ -166,6 +166,7 @@ mod tests {
                     file: "news.md".into(),
                     text: "Review done.".into(),
                     by_concierge: false,
+                    answers: None,
                 },
             ],
         )
@@ -293,6 +294,7 @@ mod tests {
                 file: "news.md".into(),
                 text: "Review done.".into(),
                 by_concierge: false,
+                answers: None,
             }],
         )
         .unwrap();

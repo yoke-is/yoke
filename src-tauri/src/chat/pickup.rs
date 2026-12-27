@@ -269,8 +269,10 @@ pub(super) enum Holding {
     /// The swarm says a pause cut off its turn, and its agent is there and neither blocked nor
     /// paused now. The agent had it, and may have done some of it; the swarm won't hand it out again.
     CutOff,
-    /// Anything else: interrupted, held, gone, its agent paused or left, or the swarm can't be read
-    /// or doesn't say. It may have arrived, or its agent may be held, so nothing goes on its own.
+    /// Anything else: a ticket interrupted or gone; one that failed, was cut off by a pause or was
+    /// being delivered, or the lead's once its turn started, while its agent is paused or held; its
+    /// agent left; or the swarm can't be read or doesn't say. It may have arrived, or its agent may
+    /// not be free to take it, so nothing goes on its own.
     Unknown,
 }
 
@@ -628,7 +630,7 @@ impl Threads {
             // Held until its file and what is kept are settled, so a cancel or Ask again never
             // falls between: one would be sent beside the other, or lose or leave its file. One
             // going on now is left to finish, and the next pass sees what it left.
-            let Ok(_active) = self.agent_enter(thread, &e.id) else {
+            let Ok(Some(_turn)) = self.take_turn(thread, &e.id) else {
                 looks.asked.remove(&key);
                 continue;
             };
@@ -667,12 +669,54 @@ impl Threads {
                     let _ = waiting::forget(dir, e);
                 }
                 Next::Resend => {
+                    // Saved as going again before it is, both here and in the thread, so a restart
+                    // in between never sends a third: neither this pass nor Yoke's own retries.
+                    let Ok(events) = self.load(thread) else {
+                        continue;
+                    };
+                    let earlier = super::deliver::handoff_of(&events, &e.id);
+                    let attempt = earlier.map_or(1, |h| h.attempt) + 1;
+                    let went_with = ticket_of(&events, &e.id).map(str::to_owned);
+                    let recorded = |done: std::io::Result<()>| {
+                        if let Err(err) = &done {
+                            note(e, &format!("its delivery wasn't recorded: {err}"));
+                        }
+                        done.is_ok()
+                    };
+                    let line = |state, ticket| {
+                        let line = super::deliver::delivery(&e.id, attempt, state, ticket);
+                        recorded(self.note(thread, &[line]))
+                    };
+                    let sending = waiting::Entry {
+                        resent: true,
+                        ..e.clone()
+                    };
+                    if let Err(err) = waiting::keep(dir, sending) {
+                        note(e, &format!("not sent again, that couldn't be kept: {err}"));
+                        continue;
+                    }
+                    let back = || {
+                        if let Err(err) = waiting::keep(dir, e.clone()) {
+                            note(e, &format!("not sent again, and not kept to be: {err}"));
+                        }
+                    };
+                    let restore = || {
+                        let state = earlier.map_or(Delivered::Queued, |h| h.state);
+                        let ticket = went_with.clone();
+                        recorded(self.restore(thread, &e.id, attempt, state, ticket));
+                    };
+                    if !line(Delivered::Sending, None) {
+                        back();
+                        continue;
+                    }
                     // Its file goes first, so the agent never has two copies to answer.
                     if let Err(err) = bridge.delete_waiting(&k, e) {
                         note(
                             e,
                             &format!("not sent again, its file couldn't be removed: {err}"),
                         );
+                        restore();
+                        back();
                         continue;
                     }
                     let ticket = match bridge.resend_waiting(&project, e) {
@@ -680,6 +724,8 @@ impl Threads {
                         // Not queued: kept as it was, to go again at the next look at its ticket.
                         Err(BridgeError::NotDelivered(err)) => {
                             note(e, &format!("not sent again yet: {err}"));
+                            restore();
+                            back();
                             continue;
                         }
                         // It may have been queued, so it isn't sent a second time.
@@ -688,7 +734,12 @@ impl Threads {
                             None
                         }
                     };
-                    // The thread doesn't record this copy, so any later one has to say so.
+                    super::deliver::step("waiting resent");
+                    match &ticket {
+                        Some(_) => _ = line(Delivered::Queued, ticket.clone()),
+                        None => restore(),
+                    }
+                    // The thread doesn't say this copy went, so any later one has to say so.
                     self.may_have_arrived(thread, &e.id);
                     let again = waiting::Entry {
                         ticket: ticket.unwrap_or_else(|| e.ticket.clone()),
@@ -2687,10 +2738,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_joined_message_sent_again_as_yoke_quits_isn_t_sent_a_third_time() {
+        let s = Swarm::on("box");
+        let at = about_to_go_again(&s);
+        crate::chat::deliver::crash::AT.set(Some("waiting resent"));
+        let quit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| settle(&s, at)));
+        assert!(quit.is_err());
+        assert_eq!(tickets_sent(&s).len(), 2);
+        // Started again: the ticket it went with isn't known, and the one it joined is over.
+        let t = Threads::new(s.rig.bridge.store().dir());
+        for later in [at + MINUTE, at + 3 * MINUTE, at + 6 * MINUTE] {
+            t.settle_waiting(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
+        }
+        // Nor by Yoke's own retries, though the swarm says the ticket it joined failed.
+        s.says(&[("sous", idle())], &[("t1", "sous", "failed")]);
+        t.ask_again_on_its_own();
+        let later = at + 60 * MINUTE;
+        t.resume_deliveries(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
+        t.retry_unanswered(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
+        assert_eq!(tickets_sent(&s).len(), 2);
+    }
+
+    #[test]
     fn a_message_being_cancelled_or_asked_again_is_not_sent_again_beside_that() {
         let s = Swarm::on("box");
         let at = about_to_go_again(&s);
-        let held = s.threads.agent_enter(&s.project.id, "m2").unwrap();
+        // By another process of Yoke's.
+        let other = Threads::new(s.rig.bridge.store().dir());
+        let held = other.take_turn(&s.project.id, "m2").unwrap().unwrap();
         settle(&s, at);
         assert_eq!(tickets_sent(&s).len(), 1);
         assert!(waiting_file(&s).exists());
@@ -2865,6 +2940,179 @@ pub(crate) mod tests {
         again().unwrap();
         assert_eq!(crate::waiting::kept(dir, "m2").unwrap().ticket, "t3");
         assert!(waiting_file(&s).exists());
+    }
+
+    /// m1, with a copy and a failed ticket, asked again while a later message is queued and its
+    /// folder takes no writes. `ticket`: what the swarm says to the ticket it goes as instead.
+    fn asked_again_with_no_copy_written(s: &Swarm, ticket: &str) -> crate::bridge::Result<()> {
+        first_sent(s, "m1", "queued");
+        settle(s, now_ms());
+        let file = waiting_file_of(s, "m1");
+        assert!(file.exists());
+        s.says(
+            &[("sous", idle())],
+            &[
+                ("t1", "sous", "failed"),
+                ("t3", "sous", "queued"),
+                ("t4", "sous", "queued"),
+            ],
+        );
+        let dir = s.rig.bridge.store().dir();
+        crate::waiting::set_last_ticket(dir, &s.project.id, "sous", "t3").unwrap();
+        s.rig.kitchen_cases(ticket);
+        let folder = file.parent().unwrap();
+        let may = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        may(0o500);
+        let again = s
+            .threads
+            .ask_again(&s.rig.bridge, &s.project.id, "m1", "first words", None);
+        may(0o700);
+        again.map(drop)
+    }
+
+    #[test]
+    fn a_message_asked_again_whose_copy_cant_be_written_leaves_none_once_cancelled() {
+        let s = Swarm::on("box");
+        let queued = r#"  ticket) echo '{"status":"queued","ticket":"t4"}' ;;"#;
+        asked_again_with_no_copy_written(&s, queued).unwrap();
+        // It went as its own ticket, not in the queued one.
+        assert_eq!(tickets_sent(&s).len(), 2);
+        assert_eq!(
+            crate::waiting::kept(s.rig.bridge.store().dir(), "m1")
+                .unwrap()
+                .ticket,
+            "t4"
+        );
+        s.threads
+            .cancel(&s.rig.bridge, &s.project.id, "m1")
+            .unwrap();
+        assert!(!waiting_file_of(&s, "m1").exists());
+        assert!(kept(&s).is_empty());
+    }
+
+    #[test]
+    fn a_message_asked_again_that_couldnt_go_at_all_still_has_its_old_copy_removed() {
+        let s = Swarm::on("box");
+        asked_again_with_no_copy_written(&s, REFUSED).unwrap_err();
+        assert!(waiting_file_of(&s, "m1").exists());
+        // Its first ticket is over, so the next look takes the copy away.
+        settle(&s, now_ms() + LOOK_MS);
+        assert!(!waiting_file_of(&s, "m1").exists());
+        assert!(kept(&s).is_empty());
+    }
+
+    const LOST: &str = "  ticket) echo 'connection lost' >&2; exit 1 ;;";
+    const REFUSED: &str = "  ticket) echo 'ERR_KITCHEN unknown cook sous' >&2; exit 1 ;;";
+
+    /// How many tickets there are after m2, which joined t1, is asked again once t1 failed, the
+    /// swarm says `ticket` to it, and two minutes pass. `queued`: a later message of the person's
+    /// is queued for it to join, with a folder that takes no writes.
+    fn tickets_after_a_joined_one_is_asked_again(ticket: &str, queued: bool) -> usize {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        let folder = waiting_file(&s).parent().unwrap().to_path_buf();
+        s.says(
+            &[("sous", idle())],
+            &[("t1", "sous", "failed"), ("t3", "sous", "queued")],
+        );
+        if queued {
+            let dir = s.rig.bridge.store().dir();
+            crate::waiting::set_last_ticket(dir, &s.project.id, "sous", "t3").unwrap();
+        }
+        s.rig.kitchen_cases(ticket);
+        let may = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        may(0o500);
+        let _ = (s.threads).ask_again(&s.rig.bridge, &s.project.id, "m2", "second", None);
+        may(0o700);
+        assert_eq!(tickets_sent(&s).len(), 2);
+        let now = now_ms();
+        for minutes in 0..3 {
+            settle(&s, now + minutes * MINUTE);
+        }
+        assert!(!waiting_file(&s).exists());
+        tickets_sent(&s).len()
+    }
+
+    #[test]
+    fn a_joined_message_asked_again_isnt_sent_once_more_when_that_may_have_gone() {
+        for queued in [true, false] {
+            let after = |ticket| tickets_after_a_joined_one_is_asked_again(ticket, queued);
+            assert_eq!(after(LOST), 2, "queued: {queued}");
+            // One the swarm took but named no ticket for.
+            assert_eq!(after("  ticket) echo ok ;;"), 2, "queued: {queued}");
+            // Refused before it was queued, it still goes again on its own.
+            assert_eq!(after(REFUSED), 3, "queued: {queued}");
+        }
+    }
+
+    #[test]
+    fn a_joined_message_that_may_have_gone_again_keeps_its_file_until_the_ticket_it_joined_ends() {
+        let s = Swarm::on("box");
+        two_sent(&s);
+        s.message("m2", "t1");
+        // The Mac's connection drops for the read and the ticket.
+        s.unreadable(true);
+        s.rig.kitchen_cases(LOST);
+        (s.threads)
+            .ask_again(&s.rig.bridge, &s.project.id, "m2", "second", None)
+            .unwrap_err();
+        assert_eq!(tickets_sent(&s).len(), 2);
+        s.unreadable(false);
+        let now = now_ms();
+        for (minutes, status, there) in [
+            (0, "queued", true),
+            (2, "delivered", true),
+            (4, "paused", true),
+            (6, "completed", true),
+            (8, "completed", false),
+        ] {
+            s.says(&[("sous", idle())], &[("t1", "sous", status)]);
+            settle(&s, now + minutes * MINUTE);
+            assert_eq!(waiting_file(&s).exists(), there, "{status} at {minutes}");
+        }
+        assert!(!kept(&s).contains(&"m2".to_string()));
+        assert_eq!(tickets_sent(&s).len(), 2);
+    }
+
+    #[test]
+    fn a_copy_that_landed_though_its_write_failed_goes_with_a_message_sent_again_before() {
+        let s = Swarm::on("box");
+        let at = about_to_go_again(&s);
+        settle(&s, at);
+        // Its own ticket has started, so it has no copy.
+        s.says(
+            &[("sous", idle())],
+            &[("t2", "sous", "failed"), ("t3", "sous", "queued")],
+        );
+        settle(&s, at + LOOK_MS);
+        let dir = s.rig.bridge.store().dir();
+        assert_eq!(
+            crate::waiting::kept(dir, "m2").unwrap().copy,
+            crate::waiting::Copied::No
+        );
+        assert!(!waiting_file(&s).exists());
+        crate::waiting::set_last_ticket(dir, &s.project.id, "sous", "t3").unwrap();
+        s.rig.kitchen_cases(REFUSED);
+        let d = s.rig.dir.path();
+        fs::rename(d.join("ssh"), d.join("ssh-real")).unwrap();
+        fs::write(
+            d.join("ssh"),
+            format!(
+                "#!/bin/sh\nin={0}/in.$$; cat > $in; {0}/ssh-real \"$@\" < $in; code=$?\nif {WRITES}; then exit 1; fi\nexit $code\n",
+                d.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(d.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+        (s.threads)
+            .ask_again(&s.rig.bridge, &s.project.id, "m2", "second", None)
+            .unwrap_err();
+        assert!(waiting_file(&s).exists());
+        for minutes in 1..4 {
+            settle(&s, at + LOOK_MS + minutes * MINUTE);
+        }
+        assert!(!waiting_file(&s).exists());
     }
 
     #[test]

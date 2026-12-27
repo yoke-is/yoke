@@ -87,7 +87,7 @@ function content(p: Project, presentation?: DetailPresentation) {
       const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
       chat.sendError.delete(p.id);
-      return (await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId(), "board")) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
+      return (await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId(), false, "board")) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
     },
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
