@@ -82,7 +82,10 @@ describe("a person's place in a call", () => {
     b.hear({ frame: frame(2, { state: "changing", keeper: null, people: [] }), key: key() });
     expect(b.seat.use).toBeNull();
     b.clock.at += 1000;
-    b.hear({ frame: frame(2, { people: [frame(2).call!.people[0]] }), key: key() });
+    for (const _ of [1, 2]) {
+      b.hear({ frame: frame(2, { people: [frame(2).call!.people[0]] }), key: key() });
+      b.clock.at += 500;
+    }
     await b.answer(pass(2));
     b.hear({ frame: frame(2), key: key() });
     expect([b.seat.use, b.seat.stage]).toEqual([null, "joining"]);
@@ -100,6 +103,17 @@ describe("a person's place in a call", () => {
     expect([b.seat.use, b.given]).toEqual([null, []]);
     b.clock.at += 3000;
     b.hear({ frame: frame(1, { keeper: "bo" }) });
+    expect(b.asks.map((a) => a.op)).toEqual(["join", "join"]);
+  });
+
+  it("comes in again when the relay thinks this app has the key and it never came", async () => {
+    const b = bo();
+    await b.joined();
+    const people = frame(1).call!.people.map((p) => ({ ...p, key: true }));
+    b.hear({ frame: frame(1, { people }) });
+    b.clock.at += 10_500;
+    b.hear({ frame: frame(1, { people }) });
+    b.hear({ frame: frame(1, { people }) });
     expect(b.asks.map((a) => a.op)).toEqual(["join", "join"]);
   });
 

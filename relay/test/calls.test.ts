@@ -1058,6 +1058,38 @@ describe("the key of a call in a project shared from a Mac", () => {
     expect(await talking(2, ann, bo, cy)).toBe(second);
   });
 
+  it("goes to the Mac someone joins from next, and the one they were on leaves, while others hold it", async () => {
+    // Whether or not the relay had named them its keeper.
+    for (const keeper of [true, false]) {
+      const { app, ann, bo, cy, start, talking, soon, done } = await three();
+      const [other, moving] = keeper ? [bo, ann] : [ann, bo];
+      const key = await start(ann, bo, cy);
+      const next = await app(moving.who);
+      await soon(() => next.seat.stage === "join");
+      next.seat.join();
+      expect(await talking(1, other, cy, next)).toBe(key);
+      await soon(() => moving.seat.over === "elsewhere");
+      expect(moving.seat.use).toBeNull();
+      done();
+    }
+  });
+
+  it("settles on one of a person's two Macs when the call takes long to replace", async () => {
+    const { app, ann, start, soon, p } = await three();
+    await start(ann);
+    const other = await app(ann.who);
+    await soon(() => other.seat.stage === "join");
+    let release = () => {};
+    server.hold = { method: "DeleteRoom", until: new Promise((r) => { release = r; }) };
+    other.seat.join();
+    await soon(() => ann.seat.stage === "joining");
+    await new Promise((r) => setTimeout(r, 700));
+    server.hold = null;
+    release();
+    await soon(() => other.seat.use && ann.seat.over === "elsewhere");
+    expect((await calls(p)).call!.gen).toBe(2);
+  });
+
   it("settles on one of a person's two Macs, without replacing the call over and over", async () => {
     const { p, app, ann, start, soon } = await three();
     await start(ann);
