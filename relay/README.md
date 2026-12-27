@@ -203,8 +203,10 @@ app names no resource. The header must be `typ: at+jwt`. The relay uses only
 teams which one to use, since Clerk's consent screen, where that question is otherwise asked, is
 off; with consent off, Clerk sends a signed-out person back to the page from
 `/oauth/authorize/continue`, which the page resumes too. The relay then asks Clerk's Backend API whether
-that user is a member of the room's org and caches the answer (role, name,
-email, photo address) for 5 minutes, for that Clerk instance only. A room
+that user is a member of the room's org and, for the room's creator and members, caches the
+answer (role, name, email, photo address) for 5 minutes, for that Clerk instance only. For anyone
+else on the team it uses an answer held in memory for as long at most (it is gone when the room goes idle, and isn't
+held for someone with no name, so Clerk is asked again), and stores nothing. A room
 belongs to one org. Its **host** is the person who created it, and no one else:
 an org admin who didn't create the room is an ordinary member of it.
 
@@ -327,7 +329,7 @@ no item. The host answers by inviting them, so a share link never works as an in
 
 | Route | Who | Result |
 |---|---|---|
-| `POST /api/rooms/<room>/shares/<id>/join` | anyone signed in (in a team room, a member of the team); in a project room also the shared item page's browser session, sent to this relay's sign-in origin and pinned to it, as on its reads | 201 `{status: "requested"}`; 200 the same when they asked before, keeping that request's status and age. 404 when the item isn't live, 409 `is_host` or `already_member`, 409 `name_needed` when the body has `asks_name: true` and they have [no name](#joining-without-a-name), 429 `requests_full` when 50 requests are open, or `rate_limited` per client address |
+| `POST /api/rooms/<room>/shares/<id>/join` | anyone signed in (in a team room, a member of the team); in a project room also the shared item page's browser session, sent to this relay's sign-in origin and pinned to it, as on its reads | 201 `{status: "requested"}`; 200 the same when they asked before, keeping that request's status and age. 404 when the item isn't live, 409 `is_host` or `already_member`, 409 `name_needed` when the body has `asks_name: true` and they have [no name](#joining-without-a-name), 429 `requests_full` when 50 requests are open, or `rate_limited` per client address, 503 `not_recorded` when it couldn't be noted for the [deletion of their account](#account-deletion-rooms): a new request isn't kept then, an earlier one is |
 | `GET /api/rooms/<room>/shares/<id>/join` | the same | Clerk isn't asked in a project room. `{status}`: `none`, `requested` (a dismissed request reads the same), `waiting` (a member waiting for Admit) or `member` |
 | `PUT /api/rooms/<room>/shares/<id>/full` `{sealed, half}` | host | 204. Only for a link anyone can open whose snapshot is at level `full` (Hide sensitive data on). `sealed` is the item as members see it, sealed under a key made from the link's key and `half` (32 random bytes, base64url, the link's own and never changed: a different one is 409 `half_used`), and bound to the link and its current snapshot. A new snapshot (`PUT`), a visibility change or a revoke drops it. 400 `bad_share`, 401, 403 `not_member` or `host_only`, 404 for any other link |
 | `GET /api/rooms/<room>/shares/<id>/full` | the host or an admitted member, checked on each read; a same-origin browser session will do | 200 `{sealed, half}`, `no-store`; 401, 403 `not_member`, 404 when there is none. An older relay answers 404, and the page then shows the snapshot |
@@ -464,7 +466,7 @@ shows only when that didn't happen, and asks the person to log in again.
    with 4001. A guest's `device` is ignored.
    The token's user must be the host or a member who redeemed an invite, and
    still in the room's org. Close codes: 4001 no auth in time, a bad token, or
-   not in this room; 4003 the host removed this member; 4004 not a member of the org; 4013 Clerk unreachable (retry); 4005 the host deleted the room (also sent at once, before auth, to a socket that connects after the delete).
+   not in this room; 1009 more than 16 KB sent before signing in; 4003 the host removed this member; 4004 not a member of the org; 4013 Clerk unreachable (retry); 4005 the host deleted the room (also sent at once, before auth, to a socket that connects after the delete).
    Final, so clients stop reconnecting and say why: 4003, 4004, 4005, and a 4001
    "unauthorized" (a removed member's token now names no member).
 2. The relay answers `{"v":1,"type":"hello","member","role","admitted","access"?,"host","seq"}`
@@ -632,11 +634,11 @@ deleted room (404 `no_room`).
 | `GET /requests` | `{requests, seq}`: those the caller sent or whose agent is theirs, each `{id, seq, channel, by, to, at, state, text}`, with `expires` while it waits and `reason` when it has one |
 | `PATCH /requests/<id>` | Takes `state`: `taken` or `done` from the agent's owner, or `cancelled` from them, or from whoever sent it while it waits. 403 `not_yours`; 409 `request_<state>` when it is past that |
 | `POST /requests/stop` | `{expired}`: the ids of the caller's agents' waiting requests, which now never run; with `name`, that agent's alone |
-| `POST /channels`, `PATCH /channels/<id>` | An Owner only (403 `owner_only`). Takes `name`, `agents` (null for every agent) and `people` (null for everyone, else member ids; 409 `private` to open a private one to everyone). At most 50 |
-| `DELETE /channels/<id>` | `{id, seq}`. An Owner only, with a JSON body holding the request's own `id`. Removes a channel nothing was said in, which undoes adding it; 409 `channel_used` once it has held a message, deleted since or not. Everyone who could read it gets `channel_left` |
+| `POST /channels`, `PATCH /channels/<id>` | An Owner only (403 `owner_only`). Takes `name`, `agents` (null for every agent) and `people` (null for everyone, else member ids; 409 `private` to open a private one to everyone). At most 50. A change answers `{id, seq, was}`, `was` being the channel just before it |
+| `DELETE /channels/<id>` | `{id, seq, was}`, `was` being the channel it removed. An Owner only, with a JSON body holding the request's own `id`. Removes a channel nothing was said in, which undoes adding it; 409 `channel_used` once it has held a message, deleted since or not. Everyone who could read it gets `channel_left` |
 | `POST /import` | The creator only. Holds a batch, out of everyone's sight: `tasks`, at most 200 and 2 MB, each with its own `id` and `comments` (`{author, text, created_at}`, the text up to 1 MiB) and, besides the fields above, `created_at`, `created_by`, `updated_at`, `started_at`, `closed_at`. And `memories`, at most 200, each `{key, text}`. With `first`, drops what an earlier try left and starts a new import. `{tasks, comments, memories, import}`: how many it holds now, and the import's random id, made at its first batch. A refusal names the `task`, or the memory's key there |
 | `GET /import?after=<n>` | The creator only. `{tasks, memories, next}`: what it holds, as it will be kept, about 1 MiB a page, the tasks first and then the memories. Ask again from `next` until it is null |
-| `POST /import/finish` | The creator only. Takes the `import` id its batches were answered with and the `tasks`, `comments` and `memories` counts that were compared; 409 `import_unknown` for no id or another import's (so a finish with nothing sent moves nothing), `import_differs` if it holds anything else, and `room_deleting` while the room is being deleted. Makes them the project's tasks and memories and answers the counts with `seq`, the last event of theirs |
+| `POST /import/finish` | The creator only. Takes the `import` id its batches were answered with and the `tasks`, `comments` and `memories` counts that were compared; 409 `import_unknown` for no id or another import's (so a finish with nothing sent moves nothing), `import_differs` if it holds anything else, and `room_deleting` while the room is being deleted. Makes them the project's tasks and memories, records who is let in by then in a `member` event each, and answers the counts with `seq`, the last of these events |
 
 **Moving a project here.** The tasks and memories come from bd on the creator's Mac, not from the sealed `beads` frames the room
 holds. The Mac sends them in batches, reads all of them back, compares each with bd, and only then
@@ -713,6 +715,7 @@ Someone with no name who isn't in the project yet then gets 409 `name_needed`, b
 recorded, and the same request works once they have a name. An app that doesn't send it lets them in as before. Nobody
 already in is refused for having no name, and Clerk not answering is 503 `identity_unavailable`, never "no name". The
 hosted sign-in page also asks for a missing name when the person continues; if Clerk won't save it, sign-in goes on.
+An older team's room asks Clerk's team list about anyone who calls it, and stores the answer only for its creator and members.
 
 Until a member has a name, the project's creator alone is told how they came in: `joined` on `GET /members` and on `member`
 frames is `{by?, domain?, at}`, where `by` is `link` (single use), `reusable`, `address` (an invite to an address, which is
@@ -848,7 +851,8 @@ A revoked key never pairs or connects again. Deleting the account revokes every 
 2. Within 5 s, send `{"type":"auth","node":"<id>","sig"}`, `sig` the node's signature over
    `yoke-node-connect/1\n<server>\n<user>\n<node>\n<nonce>`. `<server>` is the origin the node dialed
    (`https://yoke.is`), which must be this server's, so no server can pass on another's challenge and sign in there
-   as the node. 4001 for a key that isn't the node's or another server's name, 4003 for a revoked one.
+   as the node. 4001 for a key that isn't the node's or another server's name, 4003 for a revoked one,
+   1009 for more than 16 KB.
 3. The server answers `{"type":"hello","node","ping_ms","offline_ms","lease_ms"}`.
 4. Send `{"type":"ping"}` every `ping_ms` (default 15 s, `NODE_PING_SECONDS`); each is answered
    `{"type":"pong","at"}`. After `offline_ms` (default 45 s, `NODE_OFFLINE_SECONDS`, never under two pings) with
@@ -921,9 +925,9 @@ SHA-256(`sign_pub`) in hex. Every route takes a Clerk access token.
 Socket `GET /api/mail/macs/<id>/ws`: the relay sends `{"type":"challenge","nonce"}`;
 within 5 s the Mac sends `{"type":"auth","token","sig"}`, where `sig` signs
 `yoke-mail-auth-v1\0<id>\0<nonce>`. The token must be the Mac's owner's, and the
-signature the Mac's own key: either alone closes the socket with 4001. The relay
-answers `{"type":"hello","mac"}` and replays every unacked row in order. 4002
-closes it when the token expires.
+signature the Mac's own key: either alone closes the socket with 4001, and more
+than 16 KB with 1009. The relay answers `{"type":"hello","mac"}` and replays
+every unacked row in order. 4002 closes it when the token expires.
 
 - Send `{"type":"mail","to","id","body"}`: `id` a ULID, `body` at most 64 KiB.
   The answer is `{"type":"sent","id","to"}` or `{"type":"error","id","error"}`
@@ -1021,7 +1025,7 @@ prepared text and returns metered audio and word timing. See the
 
 ### Static site deploys (allowlisted)
 
-The optional namespace plane is described in [hosting/README.md](../hosting/README.md). It uses the same signed-in deploy API and access settings. `DEPLOY_DISPATCH_NAMESPACE` and `DEPLOY_CONTENT_DOMAIN` choose namespace uploads; without them, the existing `workers.dev` path remains. Namespace uploads receive verified organization/project tags and two-version pointer rollback. Cross-account access checks require the shared `DEPLOY_HOSTING_CHECK_KEY`; it is never sent to user scripts. Local adapter coverage is `npm run test:hosting`, with the native-namespace limitation recorded explicitly.
+The optional namespace plane is described in [hosting/README.md](../hosting/README.md). It uses the same signed-in deploy API and access settings. `DEPLOY_DISPATCH_NAMESPACE` and `DEPLOY_CONTENT_DOMAIN` choose namespace uploads; without them, the existing `workers.dev` path remains. Namespace uploads receive verified organization/project tags and two-version pointer rollback. Cross-account access checks require the shared `DEPLOY_HOSTING_CHECK_KEY`; it is never sent to user scripts. Such a check with `?visitors=1` also answers `visitors: {day, secret}`, which the dispatcher counts page views with: a random secret the meter keeps for that preview and that Pacific day, and deletes when the day ends or the preview is paused or taken down (after a rollback to a relay from before this, a secret still stored stays until a newer relay runs). A preview's own `YOKE_ACCESS` binding never gets it. Local adapter coverage is `npm run test:hosting`, with the native-namespace limitation recorded explicitly.
 
 Uploaded previews now run an access gate before every asset. The default is Permissioned; Public is explicit, and doesn't outlive a takedown: the next deploy starts Permissioned. `PUT /api/deploys/<project>/access` takes `{access:"public"|"permissioned",room?:"<room id>"}` from the deployer. The room must be a project room owned by that deployer. `GET` reads the setting; `null` means a legacy preview must be deployed again. The Mac sends its saved room with the bundle so admitted guests can open it. Membership is checked again on each request, including after a guest is removed.
 
@@ -1281,7 +1285,7 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    still-valid token publishes nothing. If a takedown
    fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
    `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
-3. Next, the person leaves each project others made that they joined. Each room adds itself to
+3. <a id="account-deletion-rooms"></a>Next, the person leaves each project others made that they joined. Each room adds itself to
    the joiner's directory when they redeem an invite and whenever they connect; for each room
    listed there, the room takes them out as a removal does (their membership, their name, email,
    photo and addresses, invites waiting for those addresses, their member keys, the frames from or
@@ -1289,11 +1293,20 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
    member events in the [project log](#project-server). What they wrote stays, under their user id.
    A room they left before, which keeps their device chain until then, is reached too: their directory
-   remembers it when their project list drops it.
+   remembers it when their project list drops it. So is a room they asked to join from a shared item: it notes
+   itself there as it takes the request, and answers 503 `not_recorded`, keeping no new request, when it can't.
+   In each of these rooms an invite waiting for one of their addresses goes too: the addresses the room keeps, or, where it keeps none,
+   the ones Clerk lists. Once the directory is marked
+   deleted (step 4) no room takes them in again: one that lets them in as the mark lands takes them out and answers
+   403 `not_member`.
    A room never takes out its own creator this way. Each room leaves the list once done; if one
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
-   that room. Known limits: a room someone joined before rooms listed themselves (2026-12-19), and
-   hasn't connected to since, isn't listed, so it keeps them; and deletion reaches only the relay
+   that room. Known limits: a request to join made before requests were noted (2026-12-24) goes only when it
+   runs out, 30 days after it was made; a room someone joined before rooms listed themselves (2026-12-19), and
+   hasn't connected to since, isn't listed, so it keeps them; so does one made before rooms kept their own id, until they
+   connect to it again; an invite to an address they added after the room last asked Clerk goes only when it runs
+   out; while a deploy has a new Worker ask a directory still on older code, a deletion answers 502
+   `joined_projects_failed` and works once the directory is new too; and deletion reaches only the relay
    the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
 4. Next, the person's directory is marked deleted, and the item and video links shared from every
    room it lists are revoked, the videos' chunks deleted with them. A room it doesn't list (made before quotas, or one whose
