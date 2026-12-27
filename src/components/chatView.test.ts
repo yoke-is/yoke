@@ -1089,6 +1089,12 @@ describe("a project with an empty chat", () => {
     box().value = "Fix the login page";
     press(2);
     expect(box().value).toBe(`Fix the login page\n\n${EXAMPLES[2]}`);
+    press(3);
+    expect(box().value).toBe(`Fix the login page\n\n${EXAMPLES[3]}`);
+    // One the person changed is theirs.
+    box().value = `${EXAMPLES[3]} Keep it short.`;
+    press(0);
+    expect(box().value).toBe(`${EXAMPLES[3]} Keep it short.\n\n${EXAMPLES[0]}`);
     expect((app.call.mock.calls as unknown[][]).filter(([cmd]) => /send/.test(String(cmd)))).toEqual([]);
     box().value = "";
     // The first message takes it away.
