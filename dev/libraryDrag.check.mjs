@@ -38,9 +38,6 @@ async function check(name, engine) {
       await during();
       await page.mouse.up();
     };
-    const cursors = await item.evaluate((li) => ['.lib-item-head', '.lib-item-head > svg', 'button.lib-name', '.lib-item-head button.lib-icon'].map((s) => getComputedStyle(li.querySelector(s)).cursor));
-    assert.deepEqual(cursors, ['grab', 'grab', 'pointer', 'default'], `${name}: a grab hand where the item drags, its buttons' cursors as they were`);
-
     // Esc ends each box before its release, so nothing is captured.
     const draws = async (from, what) => drag(from, [from[0] + 60, from[1] + 60], async () => {
       assert.equal(await boxes.count(), 1, `${name}: ${what} draws the capture box`);
@@ -62,6 +59,8 @@ async function check(name, engine) {
       const got = await box.inputValue();
       assert.ok(got.includes(id), `${name}: dragged by its ${part}, the message box holds ${JSON.stringify(got)}, not item ${id}`);
     }
+    const cursors = await item.evaluate((li) => ['.lib-item-head', '.lib-item-head > svg', 'button.lib-name', '.lib-item-head button.lib-icon'].map((s) => getComputedStyle(li.querySelector(s)).cursor));
+    assert.deepEqual(cursors, ['grab', 'grab', 'pointer', 'default'], `${name}: a grab hand where the item drags, its buttons' cursors as they were`);
     assert.deepEqual(errors, []);
     console.log(`ok: ${name}`);
   } finally {
