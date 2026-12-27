@@ -39,7 +39,8 @@ it("keeps an answered turn's elements across redraws that change nothing it show
 });
 
 it.each(["sent", "posted"])("draws a legacy %s image and keeps a failed image short on redraw", async (form) => {
-  const image = `data:image/png;base64,${(form === "sent" ? "A" : "B").repeat(2 * 1024 * 1024)}`;
+  // Over the 32 KB from which a parse is kept with its message; megabytes take seconds on a slow machine.
+  const image = `data:image/png;base64,${(form === "sent" ? "A" : "B").repeat(64 * 1024)}`;
   const event = form === "sent" ? asked("legacy", 1, image) : { type: "posted", id: "legacy", at: 1, file: "legacy.md", text: image };
   const { chat, msg } = await setup([event, ...(form === "sent" ? [answer("legacy", 2, "Got it")] : [])]);
   const body = () => msg(form === "sent" ? "legacy" : "legacy#0")!.querySelector(form === "sent" ? ".bubble" : ".reply-body")!;
@@ -59,6 +60,9 @@ it.each(["sent", "posted"])("draws a legacy %s image and keeps a failed image sh
   });
   try {
     chat.threads.set("p", [...chat.threads.get("p")!, { type: "posted", id: "next", at: 3, file: "next.md", text: "New event" }]);
+    expect(body()).toBe(bubble);
+    // A reaction to the message has it made again.
+    chat.threads.set("p", [...chat.threads.get("p")!, { type: "reaction", id: "r", at: 4, target: form === "sent" ? "message|legacy" : "posted|legacy", emoji: "👍", on: true }]);
     const rebuilt = body();
     expect(rebuilt).not.toBe(bubble);
     expect(rebuilt.querySelector(".media-missing")?.textContent).toBe("This image can't be shown.");
