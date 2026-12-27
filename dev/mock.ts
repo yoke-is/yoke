@@ -44,11 +44,11 @@
 //   ci=none             Starter CI has no plan: the origin isn't on GitHub.com
 //   claude-md           every local project already points CLAUDE.md at AGENTS.md
 //   code                a Concierge post with inline code and a code block
-//   concierge=slow|failed|signedout  a project added here has a Concierge that is still starting, failed to
-//                       start until started again, or waits for a sign-in to Claude
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
+//   concierge=slow|failed|signedout  a project added here has a Concierge that is still starting, failed to
+//                       start until started again, or waits for a sign-in to Claude
 //   doclinks            a Concierge post linking to files in the project's folder: documents, one of them missing, and code by its line
 //   domains             a project on the project server: Share's Domain row lists ibm.com (4 joined), and
 //                       with members=N the People list shows Kim as having left ibm.com

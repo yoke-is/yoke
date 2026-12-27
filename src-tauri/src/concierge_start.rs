@@ -58,9 +58,10 @@ pub fn left_down(b: &KitchenBridge, k: &KitchenRef) -> bool {
     suspended(b).iter().any(|s| s.kitchen == *k)
 }
 
-/// A status read found `k` open, so nothing is left to reopen. Not while a start is under way: the
-/// read may be from before its suspend.
-pub fn seen_open(b: &KitchenBridge, k: &KitchenRef) {
+/// A status read found `project`'s swarm open. If it was left down, that read may be from before its
+/// suspend, so it is read again with no start under way, and forgotten only if it is open now.
+pub fn seen_open(b: &KitchenBridge, project: &Project) {
+    let k = &project.kitchen;
     if !left_down(b, k) {
         return;
     }
@@ -69,6 +70,9 @@ pub fn seen_open(b: &KitchenBridge, k: &KitchenRef) {
         Err(TryLockError::Poisoned(e)) => e.into_inner(),
         Err(TryLockError::WouldBlock) => return,
     };
+    if b.status(project).is_err() {
+        return;
+    }
     if let Err(e) = save(b, k, None, &turn) {
         eprintln!("yoke: {FILE} not written: {e}");
     }
@@ -290,18 +294,38 @@ mod tests {
         let (b, k) = (&f.rig.bridge, &f.p.kitchen);
         let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         save(b, k, Some("i1"), &turn).unwrap();
-        seen_open(b, k);
+        seen_open(b, &f.p);
         assert!(left_down(b, k));
         drop(turn);
         // Another test may hold the turn for a moment.
         for _ in 0..100 {
-            seen_open(b, k);
+            seen_open(b, &f.p);
             if !left_down(b, k) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         panic!("still left down");
+    }
+
+    #[test]
+    fn a_read_from_before_a_failed_start_leaves_the_swarm_startable() {
+        let f = Fake::new(STUCK);
+        let (b, k) = (&f.rig.bridge, &f.p.kitchen);
+        let fails = f.rig.dir.path().join("open-fails");
+        std::fs::write(&fails, "").unwrap();
+        assert!(b.status(&f.p).is_ok());
+        assert!(f.again().is_err());
+        assert!(b.status(&f.p).is_err() && left_down(b, k));
+        // The first read ends only now, with nothing else holding the turn.
+        while TURN.try_lock().is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        seen_open(b, &f.p);
+        assert!(left_down(b, k));
+        std::fs::remove_file(&fails).unwrap();
+        assert_eq!(f.again(), Ok(()));
+        assert!(!left_down(b, k));
     }
 
     #[test]

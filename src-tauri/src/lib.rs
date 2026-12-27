@@ -3057,7 +3057,7 @@ async fn kitchen_status(
             }
             revive_error(down)
         })?;
-        concierge_start::seen_open(b, &project.kitchen);
+        concierge_start::seen_open(b, &project);
         // As saved once `status` has looked it up, so a kitchen not yet named is named here.
         if stop.is_stopped()
             && stop.suspended(
