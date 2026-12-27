@@ -108,6 +108,27 @@ it("a drag beside words draws no box, and one with Option held does", async () =
   }
 });
 
+it("turned off, no drag draws the box or takes a picture, Option held or not, and turned on again it does", async () => {
+  await installed();
+  const { setDragCapture } = await import("./capturePreference");
+  const blank = withContext(document.createElement("div"), { kind: "region", text: "blank" });
+  document.body.append(blank);
+  const drag = async (altKey: boolean) => {
+    for (const [type, at] of [["pointerdown", 205], ["pointermove", 280], ["pointerup", 280]] as const) blank.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, altKey, clientX: at, clientY: at }));
+    await new Promise((r) => setTimeout(r, 5));
+    return app.call.mock.calls.filter(([cmd]) => cmd === "selection_capture").length;
+  };
+  try {
+    setDragCapture(false);
+    expect(await drag(false)).toBe(0);
+    expect(await drag(true)).toBe(0);
+    setDragCapture(true);
+    expect(await drag(false)).toBe(1);
+  } finally {
+    localStorage.removeItem("yoke.drag-capture");
+  }
+});
+
 it("asks nothing about a box over a row only the host sees, or over its words drawn elsewhere", async () => {
   const { chat } = await import("../chat");
   await installed();

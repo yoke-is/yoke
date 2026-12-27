@@ -6,6 +6,7 @@ import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
+import { dragCaptureOn, setDragCapture } from "./drag/capturePreference";
 import { themeChoices } from "./theme";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, slideTo, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
@@ -707,6 +708,10 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         ))
       : null;
 
+    const dragBox = h("input", { type: "checkbox", name: "drag_capture" });
+    dragBox.checked = dragCaptureOn();
+    dragBox.addEventListener("change", () => setDragCapture(dragBox.checked));
+
     const parts: (Node | null)[] = [
       status ? h("p", { class: "notice" }, status) : null,
       keepImprovingSection(),
@@ -714,6 +719,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ai.element,
       h("section", {}, h("h2", {}, "Appearance"), themeChoices(), settingsHelp("System follows this Mac's light or dark setting, and changes when it does.")),
       readAloud.element,
+      h("section", {}, h("h2", {}, "Drag to capture"),
+        h("label", { class: "check" }, dragBox, "Dragging over empty space in Yoke takes a picture of that area"),
+        settingsHelp("Experimental. The picture opens with buttons to copy it, save it, draw on it, share it, ask about it or record the area as a video. With this off, dragging never opens it. You can still select text, move cards and take a screenshot from the message box.")),
       h(
         "section",
         {},

@@ -62,8 +62,9 @@ export function useViewerBackend(b: typeof backend) {
 /** Show `v` large; Escape, Close or a click outside it closes it and gives focus back to `opener`
  *  (or to what it returns then, for an opener a redraw may have replaced). When the opener's message
  *  has more pictures, arrows and the Left and Right keys go to them. `step`: opened by one of those,
- *  so it takes the place of the picture on screen, unless the step is no longer wanted. */
-export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions?: ViewerActions, step: Step | null = null): HTMLElement | null {
+ *  so it takes the place of the picture on screen, unless the step is no longer wanted. `extra` makes
+ *  what shows under the image's actions, given what closes the viewer. */
+export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions?: ViewerActions, step: Step | null = null, extra?: (close: () => void) => HTMLElement | null): HTMLElement | null {
   if (step ? !wanted(step) : document.querySelector(".image-scrim")) return null;
   const label = v.pdf ? "Close PDF" : "Close image";
   const close = h("button", { type: "button", class: "btn viewer-close", "aria-label": label }, "Close");
@@ -79,7 +80,8 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   const tools = !v.pdf && actions ? imageActions(actions, first, note, startAnnotation, () => shut(), share?.trigger) : null;
   const bar = tools?.bar ?? (share && h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, share.trigger));
   note.hidden = !bar;
-  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, note);
+  const under = extra?.(() => shut());
+  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, under, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
   const zoom = v.pdf ? null : zoomable(first, dialog, scrim, () => {
     if (share && !share.panel.hidden) share.dismiss(share.panel.contains(document.activeElement));
@@ -188,7 +190,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     )].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length)] :
       v.pdf ? [close, ...arrows, body] : [...(edit ? [edit] : []), close, ...arrows, ...buttons.flatMap((tool) =>
         share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls().filter((control) => !(control as HTMLButtonElement).disabled && !control.closest("[hidden]"))] : [tool],
-      )];
+      ), ...(under?.isConnected ? under.querySelectorAll<HTMLElement>("a, button") : [])];
     const at = stops.indexOf(document.activeElement as HTMLElement);
     const next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
     stops[next].focus();

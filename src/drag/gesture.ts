@@ -4,7 +4,8 @@
 // element that holds text selects text, also beside its words (⌥ draws the box
 // there), and one on something draggable (a board card, a pane edge: the grab
 // hand) drags it. Text selection copies locally and offers
-// an explicit Ask action. Esc or a click outside cancels.
+// an explicit Ask action. Esc or a click outside cancels. A person can turn the box off
+// (capturePreference.ts); selecting text then works as before.
 import "./drag.css";
 import { call, selectedProject, state } from "../app";
 import { openViewer } from "../components/attachmentViewer";
@@ -19,6 +20,7 @@ import type { Project } from "../logic";
 import { chat } from "../chat";
 import { openPopover, type Popover } from "./popover";
 import { setAskAbout } from "./askAbout";
+import { captureNote, dragCaptureOn } from "./capturePreference";
 import { attachQuestionImage } from "./questionImage";
 import { installTextSelection } from "./textSelection";
 import { guestHere, isGuestIn } from "../role";
@@ -265,7 +267,7 @@ export function installDragToChat(): void {
           if (popover === pop) popover = null;
         }, attachment);
         popover = pop;
-      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))));
+      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))), null, captureNote);
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {
@@ -294,6 +296,7 @@ export function installDragToChat(): void {
       drawing = null;
       if (target?.closest(".image-scrim")) return;
       if (popover && !target?.closest(".yk-pop")) dismiss();
+      if (!dragCaptureOn()) return;
       const project = selectedProject();
       if (!mayStartDrag(e) || !target || !project || !inAskScope(target, project.id)) return;
       // xterm selects on its own surface, including cells with no DOM text node.

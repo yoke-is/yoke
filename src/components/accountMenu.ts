@@ -12,6 +12,7 @@ import { menuFocusKey, menuKey } from "./menuFocus";
 import { closeOnPressOutside } from "./pressOutside";
 import { browserGuest } from "../platform";
 import { guestWindow } from "../role";
+import { dragCaptureOn, setDragCapture } from "../drag/capturePreference";
 import { themeChoices } from "../theme";
 import { askForNotifications, mayAskForNotifications } from "../web/attention";
 
@@ -104,6 +105,8 @@ function menu(p: Person | null): HTMLElement {
     // Settings (bots, tool paths) are the host's (D9).
     guestWindow() ? null : item("Settings", then(() => setMode({ kind: "settings" }))),
     guestWindow() ? h("div", { class: "menu-theme" }, h("span", {}, "Theme"), themeChoices()) : null,
+    // The web app has no drag to capture.
+    guestWindow() && !browserGuest ? item(dragCaptureOn() ? "Turn off drag to capture" : "Turn on drag to capture", then(() => setDragCapture(!dragCaptureOn()))) : null,
     // The browser's banners need the person's yes, which the browser asks only from a click.
     browserGuest && mayAskForNotifications() ? item("Turn on notifications", then(() => void askForNotifications().then(render))) : null,
     p ? item("Sign out", then(() => void (browserGuest ? call("auth_sign_out") : askSignOut(p.user_id)))) : null,

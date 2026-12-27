@@ -111,7 +111,7 @@ describe("account menu", () => {
     const browser = { permission: "default", requestPermission: vi.fn(async () => (browser.permission = "granted")) };
     vi.stubGlobal("Notification", browser);
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual([]);
+    expect(labels(draw())).toEqual(["Turn off drag to capture"]);
     platform.browserGuest = true;
     expect(labels(draw())).toEqual(["Turn on notifications"]);
     expect(draw().querySelector(".account-more")!.getAttribute("aria-label")).toBe("More");
@@ -161,7 +161,7 @@ describe("account menu", () => {
   it("a guest gets no Settings", () => {
     app.state.role = "guest";
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual([]);
+    expect(labels(draw())).toEqual(["Turn off drag to capture"]);
     expect(draw().querySelector(".menu-version")).not.toBeNull();
   });
 
@@ -340,5 +340,24 @@ describe("account menu", () => {
     expect(draw().querySelector(".update-dot")).toBeNull();
     updates.ready = true;
     expect(draw().querySelector(".update-dot")!.getAttribute("aria-label")).toBe("Update ready");
+  });
+
+  it("a guest's window can turn drag to capture off and on, since it has no Settings; a host's and the web app's don't offer it", async () => {
+    const { dragCaptureOn } = await import("../drag/capturePreference");
+    const open = () => { resetAccountMenu(); draw().querySelector<HTMLElement>(".account-more, .account-row[aria-haspopup]")!.click(); return draw(); };
+    const drags = (el: ParentNode) => labels(el).filter((l) => l?.includes("drag to capture"));
+    signin.person = { user_id: "u", name: "Ana", email: "a@example.com", org: null, org_name: null };
+    expect(drags(open())).toEqual([]);
+    app.state.role = "guest";
+    let el = open();
+    expect(drags(el)).toEqual(["Turn off drag to capture"]);
+    press(el, "Turn off drag to capture");
+    expect(dragCaptureOn()).toBe(false);
+    el = open();
+    expect(drags(el)).toEqual(["Turn on drag to capture"]);
+    press(el, "Turn on drag to capture");
+    expect(dragCaptureOn()).toBe(true);
+    platform.browserGuest = true;
+    expect(drags(open())).toEqual([]);
   });
 });

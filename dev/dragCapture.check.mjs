@@ -1,0 +1,131 @@
+// Headless check of turning drag to capture off: the note under the first three pictures, Got it, Turn off
+// and what a drag does then, and the switch in Settings and in a guest's account menu.
+//   python3 scripts/check-ui.py -- node dev/dragCapture.check.mjs [OUT_DIR]
+// ENGINE=webkit runs it in WebKit, which the Mac app uses.
+import assert from 'node:assert/strict';
+import { chromium, webkit } from 'playwright-core';
+
+const out = process.argv[2];
+const browser = await (process.env.ENGINE === 'webkit' ? webkit : chromium).launch({ headless: true });
+try {
+  for (const [width, height, scheme] of [[1180, 860, 'light'], [1180, 860, 'dark'], [760, 520, 'light']]) {
+    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: scheme });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15_000);
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const open = async (flags = '') => {
+      await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&calm&update=none${flags}`);
+      await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+      if (!flags) await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+    };
+    const viewer = page.getByRole('dialog', { name: 'Selection' });
+    const note = page.getByRole('region', { name: 'About drag to capture' });
+    /** Drag across the sidebar's logo, which is empty space in every view. */
+    const drag = async () => {
+      // A redraw can take the logo away as it is measured.
+      let at = null;
+      for (let n = 0; !at && n < 50; n++) at = await page.getByRole('img', { name: 'Yoke', exact: true }).boundingBox() ?? await page.waitForTimeout(50) ?? null;
+      assert.ok(at, 'the logo is on screen');
+      await page.mouse.move(at.x + 1, at.y + 1);
+      await page.mouse.down();
+      await page.mouse.move(at.x + at.width + 60, at.y + at.height + 30, { steps: 5 });
+      const box = await page.locator('.yk-box').count();
+      await page.mouse.up();
+      return box;
+    };
+    const shot = async (name) => { if (out) await page.screenshot({ path: `${out}/drag-capture-${name}-${width}-${scheme}.png` }); };
+    const inside = async (locator) => {
+      const b = await locator.boundingBox();
+      assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.width <= width && b.y + b.height <= height, `inside the window: ${JSON.stringify(b)}`);
+    };
+
+    // Three pictures come with the note, the fourth without.
+    await open();
+    for (const time of [1, 2, 3, 4]) {
+      assert.equal(await drag(), 1);
+      await viewer.waitFor();
+      assert.equal(await note.count(), time <= 3 ? 1 : 0, `picture ${time}`);
+      if (time === 1) {
+        assert.match(await note.textContent(), /You dragged, so Yoke took a picture.*Experimental/);
+        for (const b of ['Got it', 'Turn off']) await inside(note.getByRole('button', { name: b }));
+        await inside(viewer.getByRole('button', { name: 'Close image' }));
+        await shot('note');
+        // The keyboard reaches both answers and stays in the picture's dialog.
+        const reached = [];
+        for (let n = 0; n < 20; n++) { await page.keyboard.press('Tab'); reached.push(await page.evaluate(() => document.activeElement.closest('.image-dialog') && document.activeElement.textContent)); }
+        assert.ok(reached.includes('Got it') && reached.includes('Turn off') && !reached.includes(null), JSON.stringify(reached));
+        // It makes way for the drawing tools, and comes back after them.
+        await viewer.getByRole('button', { name: 'Annotate' }).click();
+        await page.locator('.viewer-annotation').waitFor();
+        assert.equal(await note.count(), 0);
+        await viewer.getByRole('button', { name: 'Cancel' }).click();
+        await note.waitFor();
+      }
+      await page.keyboard.press('Escape');
+      await viewer.waitFor({ state: 'detached' });
+    }
+
+    // Got it, on the first picture, ends the note for good and keeps the picture.
+    await page.evaluate(() => localStorage.removeItem('yoke.drag-capture'));
+    await drag();
+    await note.getByRole('button', { name: 'Got it' }).click();
+    assert.equal(await note.count(), 0);
+    assert.equal(await viewer.count(), 1);
+    await page.keyboard.press('Escape');
+    await open();
+    await drag();
+    await viewer.waitFor();
+    assert.equal(await note.count(), 0);
+    await page.keyboard.press('Escape');
+
+    // Turn off closes the picture; drags do nothing from then on, also after a restart.
+    await page.evaluate(() => localStorage.removeItem('yoke.drag-capture'));
+    await drag();
+    await note.getByRole('button', { name: 'Turn off' }).click();
+    await viewer.waitFor({ state: 'detached' });
+    const link = page.locator('.toast .settings-link');
+    await link.waitFor();
+    await shot('off');
+    // The toast's link opens the switch, and it is off.
+    await link.click();
+    const box = page.getByRole('checkbox', { name: 'Dragging over empty space' });
+    await box.waitFor();
+    assert.equal(await box.isChecked(), false);
+    await box.scrollIntoViewIfNeeded();
+    await shot('settings');
+    await open();
+    assert.equal(await drag(), 0);
+    await page.waitForTimeout(300);
+    assert.equal(await viewer.count(), 0);
+
+    // On again from Settings: a drag takes a picture, without the note.
+    await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
+    await box.click();
+    assert.equal(await box.isChecked(), true);
+    assert.equal(await drag(), 1);
+    await viewer.waitFor();
+    assert.equal(await note.count(), 0);
+    await page.keyboard.press('Escape');
+
+    // A guest's window has no Settings: the note and the account menu say so.
+    await page.evaluate(() => localStorage.removeItem('yoke.drag-capture'));
+    await open('&mode=guest&access=collaborator');
+    await drag();
+    assert.match(await note.textContent(), /any time in the account menu\./);
+    await note.getByRole('button', { name: 'Turn off' }).click();
+    assert.equal(await drag(), 0);
+    await page.locator('.account-row[aria-haspopup], .account-more').first().click();
+    await page.getByRole('menuitem', { name: 'Turn on drag to capture' }).waitFor();
+    await shot('guest-menu');
+    await page.getByRole('menuitem', { name: 'Turn on drag to capture' }).click();
+    assert.equal(await drag(), 1);
+    await viewer.waitFor();
+
+    assert.deepEqual(errors, []);
+    await context.close();
+    console.log(`${width} ${scheme} ok`);
+  }
+} finally {
+  await browser.close();
+}
