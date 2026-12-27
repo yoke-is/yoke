@@ -402,6 +402,9 @@ async function twoPh1(theirs: [unknown[], unknown[]], change: () => void = () =>
   noteBeads("remote", theirs[0] as never);
   noteBeads("mini", theirs[1] as never);
   change();
+  // As the app does with each status it reads.
+  const { noteAgents } = await import("../lastAgents");
+  for (const [id, st] of app.state.status) noteAgents(id, st as never);
   const el = (await import("./agentsPanel")).agentsPanel(local as never);
   return ["remote", "mini"].map((id) => {
     const row = [...el.querySelectorAll('.remote-cook[data-cook="ph-1"]')][id === "remote" ? 0 : 1];
@@ -428,10 +431,20 @@ it("a Mac that can't be reached counts by its agents as last read, and one never
   const asleep = () => app.state.status.set("mini", { kind: "unreachable", message: "no route" });
   expect((await twoPh1([[waiting], [waiting]], asleep))[0], "never read").toEqual(["task-a2", undefined, true]);
   vi.resetModules();
-  await twoPh1([[waiting], [waiting]]);
+  // Read before anyone claimed anything, then lost before the claim arrives.
+  await twoPh1([[], []]);
   asleep();
+  const { noteBeads } = await import("../chat");
+  for (const id of ["remote", "mini"]) noteBeads(id, [waiting] as never);
   const row = (await import("./agentsPanel")).agentsPanel(local as never).querySelector('.remote-cook[data-cook="ph-1"]');
   expect([pillOf(row)[0], row?.querySelector(".task-gap")?.textContent], "had a ph-1").toEqual([undefined, "Can't tell which task"]);
+});
+
+it("a project open on another Mac says it on its own agents' rows too", async () => {
+  await twoPh1([[waiting], [waiting]]);
+  app.state.selected = "remote";
+  const row = (await import("./agentsPanel")).agentsPanel(remote as never).querySelector(".agent.busy:not(.remote-cook)");
+  expect([pillOf(row)[0], row?.querySelector(".task-gap")?.textContent]).toEqual([undefined, "Can't tell which task"]);
 });
 
 it("an agent whose ticket names the task shows it, whoever else has its name", async () => {

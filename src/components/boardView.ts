@@ -1,10 +1,11 @@
 import { call, render, setView, showNotice, state } from "../app";
 import { cardFiles, cardFilesKey, cardTiles } from "./cardFiles";
 import { agents } from "../agents";
-import { agentName, taskBead } from "../agentLogic";
+import { agentName } from "../agentLogic";
 import { chat, lightFactsChange, messageAuthor, noteBeads, projectCooks, sendMessage, stillSending, tellConcierge, threadTurns } from "../chat";
 import { AGENT_LINE, discussionMessage, discussionOf, sendingLines } from "../epicDiscussionLogic";
 import { agentChatLog } from "../agentChatLogic";
+import { ownTask } from "./agentColor";
 import { openAgentChatLog } from "./agentChatLogPanel";
 import { workersOf } from "../ownerLogic";
 import { lightCounts, type Bead } from "../boardLogic";
@@ -39,13 +40,10 @@ export function onBeads(id: string, beads: Bead[], read?: number) {
 }
 
 /** Bead id → the agents on it, as the agents panel's task pills map them. */
-function workers(p: Project) {
+export function workers(p: Project) {
   const st = state.status.get(p.id);
   const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
-  const tickets = agents.briefs.get(p.id)?.tickets;
-  const known = chat.beadIds.get(p.id) ?? new Set<string>();
-  const claims = chat.beadClaims.get(p.id);
-  return workersOf(list, (a) => agentName(p, a, agents.aliases[p.id]), (a) => taskBead(a, tickets, known, claims));
+  return workersOf(list, (a) => agentName(p, a, agents.aliases[p.id]), (a) => ownTask(p.id, a).bead);
 }
 
 /** The project's agents by the names the agents panel shows. */

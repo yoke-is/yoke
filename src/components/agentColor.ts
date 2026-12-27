@@ -3,6 +3,7 @@
 
 import { agents } from "../agents";
 import { state } from "../app";
+import { lastAgents } from "../lastAgents";
 import { atTip, leadAgents } from "../agentPrompts";
 import { agentColor, colorWhy, taskBead, type TaskFacts } from "../agentLogic";
 import { chat, writableAgents } from "../chat";
@@ -10,14 +11,6 @@ import { asksByAsker, CONCIERGE, type AgentAsk } from "../thread";
 import type { LightColor } from "../agentLogic";
 import { isRemote, type AgentState, type Project } from "../logic";
 import { viewerIn } from "../role";
-
-/** Each project's agents as last read, for while its Mac can't be reached. */
-const lastAgents = new Map<string, readonly Pick<AgentState, "name">[]>();
-function agentsLastRead(id: string): readonly Pick<AgentState, "name">[] {
-  const st = state.status.get(id);
-  if (st && typeof st === "object" && "agents" in st) lastAgents.set(id, st.agents);
-  return lastAgents.get(id) ?? [];
-}
 
 /** The bead an agent works on, from its own project's list. `unsure`: another Mac's agent whose only
  *  sign of one is a claim under its bare name, which an agent of that name in another swarm listing
@@ -29,11 +22,10 @@ export function ownTask(project: string, a: Pick<AgentState, "name" | "active" |
   const claimed = told ? undefined : claims?.get(a.name);
   if (!claimed) return { bead: told, unsure: false };
   const mac = state.projects.find((x) => x.id === project)?.kitchen;
-  const unsure = !!mac && isRemote(mac.host) && state.projects.filter((x) => {
-    const named = agentsLastRead(x.id).some((other) => other.name === a.name);
+  const unsure = !!mac && isRemote(mac.host) && state.projects.some((x) => {
     const sameSwarm = x.kitchen.host === mac.host && x.kitchen.name === mac.name;
-    return named && !sameSwarm && !!chat.beadIds.get(x.id)?.has(claimed);
-  }).length > 0;
+    return !sameSwarm && !!chat.beadIds.get(x.id)?.has(claimed) && lastAgents(x.id).some((other) => other.name === a.name);
+  });
   return { bead: unsure ? null : claimed, unsure };
 }
 

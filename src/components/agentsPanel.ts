@@ -486,7 +486,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
     : null;
   // Another Mac's row says so, on a line of its own, when it can't show its task as this Mac's rows do.
-  const gap = remote && !sous
+  // So does the open project's own when it is on another Mac and two agents could have made its claim.
+  const gap = (remote || unsure) && !sous
     ? taskGap({ busy: a.state === "busy", task: !!bead, listRead: chat.beadClaims.has(bead ? beadProject : panel ?? p.id), ticketRead: !a.active || first !== undefined, unsure })
     : null;
   // The Concierge answers people's messages a turn at a time: how long the oldest has waited.

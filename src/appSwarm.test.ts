@@ -163,3 +163,17 @@ it("hands the window Kitchen's error as plain words, with Kitchen's own apart",a
  await expect((await import("./app")).call("rename_project",{id:"p"})).rejects.toEqual({kind:"failed",message:"This project's agents aren't running.",details:raw});
  expect(invoke).toHaveBeenCalledWith("log_ui",{line:`the window left out: failed: ${raw}`});
 });
+
+it("keeps a project's agents as last read once its Mac can't be reached", async () => {
+  const { lastAgents } = await import("./lastAgents");
+  const { statusWriter } = await import("./app");
+  state.role = "host";
+  let answer: () => unknown = () => ({ kitchen_id: "k", agents: [{ name: "ph-1" }] });
+  invoke.mockImplementation(async (cmd: string) => (cmd === "kitchen_status" ? answer() : cmd === "list_projects" ? [] : false));
+  await refreshProject("asleep");
+  answer = () => { throw { kind: "unreachable", message: "no route" }; };
+  await refreshProject("asleep");
+  expect([state.status.get("asleep"), lastAgents("asleep").map((a) => a.name)]).toEqual([{ kind: "unreachable", message: "no route" }, ["ph-1"]]);
+  statusWriter("asleep")({ kitchen_id: "k", agents: [{ name: "ph-2" }] } as never);
+  expect(lastAgents("asleep").map((a) => a.name)).toEqual(["ph-2"]);
+});
