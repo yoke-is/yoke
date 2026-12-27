@@ -301,7 +301,9 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     state.error && value ? h("p", {}, "Showing the previous inspection; it may be out of date.") : null,
     value ? h("div", {},
       ...value.warnings.map(w => h("p", { class: "deploy-warning" }, w)),
-      value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate" }, "Candidate") : null), h("p", {}, m.evidence)))) : h("p", {}, "No shipping method was identified in the recent GitHub sample."),
+      value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate" }, "Candidate") : null), h("p", {}, m.evidence))))
+        // With no GitHub origin, or a read that failed, the warning above says so instead.
+        : value.repository && !value.warnings.length ? h("p", {}, "No shipping method was identified in the recent GitHub sample.") : null,
       value.repository && value.open_pulls !== undefined ? pullRequestSection(p.id, value.repository, value.open_pulls) : null,
       knightwatchSection(value.knightwatch ?? [], reviews),
       undoNote(p, state, refresh, value.instructions),
