@@ -1236,6 +1236,14 @@ describe("pending turns", () => {
     expect(el.textContent).not.toContain("Selected:");
   });
 
+  it("draws a queued message's heading and bold, as it will show once sent", () => {
+    app.state.role = "guest";
+    app.state.joined = [view({ room: "p", admitted: true, host_online: false, outbox: [{ id: "o1", at: 1, text: "## Testing\n**now**" }] })];
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const bubble = pendingTurns(project as never)[0].querySelector(".bubble")!;
+    expect([bubble.querySelector("h4")?.textContent, bubble.querySelector("strong")?.textContent, bubble.textContent]).toEqual(["Testing", "now", "Testingnow"]);
+  });
+
   it("opens your side panel from your picture or name on a message that waits", async () => {
     const { personPanelOpen } = await import("./components/personPanel");
     app.state.role = "guest";
@@ -1249,14 +1257,6 @@ describe("pending turns", () => {
         expect(personPanelOpen("p", you)).toBe(now);
       }
     }
-  });
-
-  it("draws a queued message's heading and bold, as it will show once sent", () => {
-    app.state.role = "guest";
-    app.state.joined = [view({ room: "p", admitted: true, host_online: false, outbox: [{ id: "o1", at: 1, text: "## Testing\n**now**" }] })];
-    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
-    const bubble = pendingTurns(project as never)[0].querySelector(".bubble")!;
-    expect([bubble.querySelector("h4")?.textContent, bubble.querySelector("strong")?.textContent, bubble.textContent]).toEqual(["Testing", "now", "Testingnow"]);
   });
 
   it("names the channel a message was written for once that channel is gone", () => {
