@@ -516,11 +516,18 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     await launch();
     const { state: now } = await import("./app");
     await open("Rocket");
+    const { openDm, closeDm } = await import("./dm");
+    openDm(ROOM, "user_lena");
+    const box = () => root().querySelector<HTMLTextAreaElement>(".dm-panel .dm-box");
+    await waitFor(() => expect(box()).not.toBeNull());
+    box()!.value = "About the countdown";
     joined = false;
     Object.assign(otherRoom, { moved_from: [ROOM] });
     listeners.get("guest-changed")!({ payload: ROOM });
     await waitFor(() => expect(now.joined.map((v) => v.room)).toEqual([OTHER]));
     await waitFor(() => expect(now.selected).toBe(OTHER));
+    await waitFor(() => expect(box()?.value).toBe("About the countdown"));
+    closeDm();
     delete otherRoom.moved_from;
     expect(state).not.toBe(now);
   });
@@ -545,7 +552,7 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     inOther = true;
     await launch();
     const { state } = await import("./app");
-    const { openDm, dmOpen } = await import("./dm");
+    const { openDm, closeDm, dmOpen } = await import("./dm");
     await open("Comet");
     openDm(OTHER, "user_omar");
     const box = () => root().querySelector<HTMLTextAreaElement>(".dm-panel .dm-box");
@@ -562,6 +569,7 @@ describe("a Mac in two shared projects at once", TESTS, () => {
       await waitFor(() => expect(box()?.value).toBe("Before you ship the map"));
       expect(dmOpen(to)).toBe("user_omar");
       expect(asked.some((a) => a.cmd === "dm_conversation" && a.args.id === to)).toBe(true);
+      closeDm();
     } finally {
       Object.assign(otherRoom, was);
       Object.assign(other, { id: OTHER });
