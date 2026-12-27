@@ -3104,8 +3104,8 @@ fn stand_in_accepts_skip_a_handshake_that_timed_out_before_accept() {
 #[test]
 fn stand_in_accepts_wait_for_a_live_connection_with_a_slow_handshake() {
     use std::io::{Read, Write};
-    // one-shot: each helper takes one slow connection, then ends.
     let runs = [false, true].map(|any_path| {
+        // one-shot: one helper takes one slow connection, then ends.
         std::thread::spawn(move || {
             let (l, _) = stand_in_server();
             let mut tcp = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
@@ -4314,8 +4314,7 @@ fn accept_ws(l: &std::net::TcpListener) -> (String, ServerSide) {
                     && matches!(e,
                     tungstenite::Error::Io(e) if matches!(e.kind(),
                         std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
-                        | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof
-                        | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)) => {}
+                        | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof)) => {}
             Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Protocol(
                 tungstenite::error::ProtocolError::HandshakeIncomplete,
             ))) if Instant::now() < until => {}
