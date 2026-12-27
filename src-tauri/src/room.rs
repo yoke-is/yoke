@@ -324,8 +324,8 @@ pub struct Held {
     /// The channel they sent it in; none for General.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
-    /// That channel was private when the host's app took this in: so it stays its people's,
-    /// though the channel is opened before this goes.
+    /// That channel was private when they wrote this, or when the host's app took it in: so it
+    /// stays its people's, though the channel is opened before this goes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_private: bool,
     /// Which time it was private (`channels::Spell`); none when that isn't known.
@@ -1341,8 +1341,40 @@ pub trait Members {
     }
 }
 
-/// What a guest may put in a `send` body. `to`, `role` and `author` are read
-/// and ignored: a room is bound to its project, and who sent it is the relay's
+/// How a `send` body's `to` starts when its channel was private as it was written (`to_people`).
+/// There because a host's Yoke that doesn't know this ignores `to`, where it would refuse a
+/// message with a new field.
+const TO_CHANNEL_PEOPLE: &str = "channel_people";
+
+/// The `to` of a message written in a private channel, whose newest key its writer had was `key`:
+/// each time a channel is private has its own keys, so it tells the host which time that was. Only
+/// a short hash of the key goes.
+pub fn to_people(key: Option<&str>) -> String {
+    let key = key.map(|k| {
+        let hash = crate::audit::hash(k);
+        format!(":{}", &hash["sha256:".len()..][..16])
+    });
+    format!("{TO_CHANNEL_PEOPLE}{}", key.unwrap_or_default())
+}
+
+/// The one time `channel` was private, if there was only one and that can be read. The first of its
+/// `keys` tells of a time that a Yoke which kept no record of it had it private.
+fn only_spell(
+    dir: &Path,
+    project: &str,
+    keys: &BTreeMap<String, ChannelKeys>,
+    channel: &str,
+) -> Option<usize> {
+    crate::channels::only_spell(
+        dir,
+        project,
+        channel,
+        keys.contains_key(&spell_id(channel, 0)),
+    )
+}
+
+/// What a guest may put in a `send` body. `to`, unless it is `to_people`'s, `role` and
+/// `author` are read and ignored: a room is bound to its project, and who sent it is the relay's
 /// to say (D14). `cook` names one of the project's agents, which the host checks;
 /// without it the message goes to the Concierge. Anything else refuses the message.
 #[derive(Deserialize)]
@@ -1363,8 +1395,8 @@ struct GuestSend {
     agent: Option<OwnerAgentRef>,
     #[serde(default, rename = "id")]
     _id: Option<IgnoredAny>,
-    #[serde(default, rename = "to")]
-    _to: Option<IgnoredAny>,
+    #[serde(default)]
+    to: Option<serde_json::Value>,
     #[serde(default, rename = "role")]
     _role: Option<IgnoredAny>,
     #[serde(default, rename = "author")]
@@ -1748,6 +1780,10 @@ pub const STEER_HELD: &str =
 /// reaches everyone let in.
 pub const CHANNEL_GONE: &str = "That channel is gone. Choose another one.";
 const NOT_IN_PROJECT: &str = "You aren't in this project any more.";
+/// For a message whose private channel was opened, or is for others, since it was written, when the
+/// host can't tell who may read it, or its writer isn't one of them.
+pub const WRITTEN_PRIVATE: &str =
+    "This may have been written while its channel was private for other people than now, so it didn't go. Send it again if everyone in the channel may read it.";
 const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
 /// Why the host turns down joining or leaving a channel from a Viewer or anyone it hasn't let in.
@@ -2016,16 +2052,44 @@ impl HostRoom {
         Ok(h)
     }
 
+    /// This room read again from what a Yoke that noted nothing of whether a held message's channel
+    /// was private would have saved.
+    #[cfg(test)]
+    pub(crate) fn as_an_older_yoke_saved_it(&self, app_dir: &Path) -> HostRoom {
+        let mut saved = serde_json::to_value(&self.room).unwrap();
+        for h in saved["held"].as_array_mut().unwrap() {
+            let h = h.as_object_mut().unwrap();
+            h.remove("in_private");
+            h.remove("spell");
+        }
+        write_room(&self.path, &serde_json::from_value(saved).unwrap()).unwrap();
+        let mut h = HostRoom::load(app_dir, &self.room.project)
+            .unwrap()
+            .unwrap();
+        (h.me, h.dm_relay, h.channel_relay) = (self.me.clone(), self.dm_relay, self.channel_relay);
+        h
+    }
+
+    /// As when a Yoke that kept no record of what was private had `channel` private before.
+    #[cfg(test)]
+    pub(crate) fn had_a_first_key(&mut self, channel: &str) {
+        let k = self.room.channel_keys.entry(channel.into()).or_default();
+        k.keys.push(RoomKey::random().encode());
+    }
+
     fn open(app_dir: &Path, mut room: Room) -> io::Result<HostRoom> {
         hires::cut_off(&mut room.held);
         let key = room
             .sealing_key()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable key"))?;
-        // Held by a Yoke that didn't keep which time its channel was private: known while there was
-        // only one.
-        for h in room.held.iter_mut().filter(|h| h.in_private) {
-            let only = |c: &String| crate::channels::only_spell(app_dir, &room.project, c);
-            h.spell = h.spell.or_else(|| h.channel.as_ref().and_then(only));
+        for h in &mut room.held {
+            let Some(c) = &h.channel else { continue };
+            // Held by a Yoke that may not have noted that its channel was private.
+            h.in_private |= crate::channels::always_private(app_dir, &room.project, c);
+            // By one that didn't keep which time that was: known while there was only one.
+            if h.in_private && h.spell.is_none() {
+                h.spell = only_spell(app_dir, &room.project, &room.channel_keys, c);
+            }
         }
         Ok(HostRoom {
             path: path(app_dir, &room.project),
@@ -2089,6 +2153,16 @@ impl HostRoom {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Keep what `open` told of the messages held in private: once their channels are opened, it
+    /// can't be told again.
+    pub(crate) fn keep_private(&self) {
+        if self.room.held.iter().any(|h| h.in_private) {
+            if let Err(e) = self.save() {
+                eprintln!("yoke: which waiting messages are private isn't kept yet: {e}");
+            }
+        }
     }
 
     /// The saved room, read without writing anything.
@@ -2716,7 +2790,7 @@ impl HostRoom {
             channel: None,
             agent: None,
             _id: None,
-            _to: None,
+            to: None,
             _role: None,
             _author: None,
         };
@@ -2949,8 +3023,16 @@ impl HostRoom {
             approved: None,
             spent: None,
         };
-        held.in_private = self.in_private(&held);
-        held.spell = self.spell(&held);
+        match self.written_in(msg.to.as_ref(), held.channel.as_deref()) {
+            Some(nth) => {
+                held.in_private = true;
+                held.spell = Some(nth);
+            }
+            None => {
+                held.in_private = self.in_private(&held);
+                held.spell = self.spell(&held);
+            }
+        }
         let m = match self.gate(&held, sous, members) {
             Ok(m) => m,
             Err(Shut::Unchecked) => {
@@ -3152,8 +3234,9 @@ impl HostRoom {
     }
 
     /// Why `member`'s message `h` can't go in the channel it names, if it can't: they can't read
-    /// that channel, or it doesn't hold the agent asked. An ack reaches everyone let in, so this
-    /// never names the channel or its agents.
+    /// that channel, it doesn't hold the agent asked, or it was private when they wrote `h`,
+    /// and who for isn't known or they weren't one of them. An ack reaches everyone let in, so this never
+    /// names the channel or its agents.
     fn channel_refusal(&self, member: &str, h: &Held) -> Option<Shut> {
         let id = h.channel.as_deref()?;
         if id == crate::channels::GENERAL {
@@ -3170,7 +3253,31 @@ impl HostRoom {
         let Some(channel) = open else {
             return Some(Shut::ChannelGone);
         };
-        (channel.refusal(h.cook.as_deref())).map(|_| Shut::ChannelAgents)
+        if channel.refusal(h.cook.as_deref()).is_some() {
+            return Some(Shut::ChannelAgents);
+        }
+        if !h.in_private {
+            return None;
+        }
+        if h.spell == Some(crate::channels::UNKNOWN) {
+            return Some(Shut::WrittenPrivate);
+        }
+        let written = match crate::channels::written(&self.store_dir, &self.room.project) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("yoke: a room message waits on what was private in its channel: {e}");
+                return Some(Shut::ChannelsUnread);
+            }
+        };
+        let theirs = match written.held(channel, h.spell) {
+            // One known to be written in private, by a Yoke that didn't note which time, goes to
+            // the agents and is nobody else's.
+            Some(s) if s.nth == crate::channels::UNKNOWN => true,
+            Some(s) => s.people.iter().any(|p| p == member),
+            // Never private: taken in while the channels couldn't be read.
+            None => h.spell.is_none(),
+        };
+        (!theirs).then_some(Shut::WrittenPrivate)
     }
 
     /// Record that a member's message `h` is sent in the channel it names, before it is: the id
@@ -3192,6 +3299,30 @@ impl HostRoom {
         crate::channels::view(&self.store_dir, &self.room.project).map_or(true, |v| {
             v.channels.iter().any(|c| c.id == id && c.people.is_some())
         })
+    }
+
+    /// Which time `channel` was private when a message in it was written, whose `to` says it was
+    /// (`to_people`): the one with the key there, or with none there the only one. `UNKNOWN` when
+    /// that can't be told; None when `to` doesn't say it.
+    fn written_in(&self, to: Option<&serde_json::Value>, channel: Option<&str>) -> Option<usize> {
+        let key = to?.as_str()?.strip_prefix(TO_CHANNEL_PEOPLE)?;
+        let channel = channel.filter(|c| *c != crate::channels::GENERAL)?;
+        let nth = if key.is_empty() {
+            let (dir, room) = (&self.store_dir, &self.room);
+            only_spell(dir, &room.project, &room.channel_keys, channel)
+        } else {
+            let to = format!("{TO_CHANNEL_PEOPLE}{key}");
+            let has = |k: &ChannelKeys| k.keys.iter().any(|k| to_people(Some(k)) == to);
+            let mut keys = self.room.channel_keys.iter();
+            keys.find_map(|(id, k)| {
+                let nth = match id.strip_prefix(channel)? {
+                    "" => 0,
+                    nth => nth.strip_prefix('@')?.parse().ok()?,
+                };
+                has(k).then_some(nth)
+            })
+        };
+        Some(nth.unwrap_or(crate::channels::UNKNOWN))
     }
 
     /// Which time the channel `h` names is private now, if it is and that can be read.
@@ -8283,6 +8414,8 @@ enum Shut {
     ChannelGone,
     /// It doesn't hold the agent asked.
     ChannelAgents,
+    /// Written while it was private, for people not known or without them.
+    WrittenPrivate,
 }
 
 impl Shut {
@@ -8295,6 +8428,7 @@ impl Shut {
             Shut::ChannelsUnread => CHANNELS_UNREAD,
             Shut::ChannelGone => CHANNEL_GONE,
             Shut::ChannelAgents => CHANNEL_AGENTS,
+            Shut::WrittenPrivate => WRITTEN_PRIVATE,
         }
     }
 }
