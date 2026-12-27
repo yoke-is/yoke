@@ -5,10 +5,11 @@
 
 use crate::item_share_ids::Ids;
 use crate::item_shares::Mention;
-use crate::redact::{self, People};
+use crate::redact::{self, Level, People};
 use crate::share_privacy::{Audience, Redaction};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 use std::sync::LazyLock;
 
 /// The most characters of the message the card shows, an ellipsis included.
@@ -57,30 +58,64 @@ pub fn people(host: String, who: &[Mention], names: Vec<String>) -> People {
 /// agents (both shown) and its people (hidden), and the task, epic and PR numbers it names are
 /// masked, with `ids` the message's tasks and epics.
 pub fn build(author: &str, text: &str, people: People, ids: &Ids) -> Option<Preview> {
-    let redaction = Redaction::for_link(&Audience::Anyone, true);
+    let level = Redaction::for_link(&Audience::Anyone, true).level();
     // Only a key, address or the like is hidden in the name, never the name itself.
-    let name = cut(&plain(&redaction.text(author)), NAME_MAX);
-    // The text is redacted as written, before `plain` drops unseen characters: the redactor reads
-    // it with and without them, and dropping one first would join a key to the word before it.
-    // Ids are masked after that, since one split by such a character is whole only then. All of it
-    // comes before the cut, so a key that straddles the cut is still caught.
-    let redaction = redaction.with_people(people);
-    let text = cut(&ids.masked(&plain(&redaction.text(text))), TEXT_MAX);
+    let name = cut(&plain(author, level, &People::default()), NAME_MAX);
+    // The whole text is redacted before it is cut, so a key that straddles the cut is still caught.
+    let text = cut(&ids.masked(&plain(text, level, &people)), TEXT_MAX);
     (!name.is_empty() && !text.is_empty()).then_some(Preview { name, text })
 }
 
-/// One line of readable text: each placeholder as `[hidden]`, each run of whitespace one space,
-/// and no control, format or private-use character, which a card could use to hide words.
-fn plain(text: &str) -> String {
-    static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!("{}[a-z][0-9]+{}", redact::OPEN, redact::CLOSE)).unwrap()
-    });
+/// `text` as one line: what the redactor finds as `[hidden]`, each run of whitespace one space, and
+/// no control, format or private-use character, which a card could use to hide words.
+///
+/// The redactor reads `text` both as written and without those characters, and what either reading
+/// finds is hidden. Dropping one can join a key to the word before it, so the second alone misses
+/// that key; one inside a phone number can keep the first from seeing it whole.
+fn plain(text: &str, level: Level, people: &People) -> String {
+    let (seen, at) = without_unseen(text);
+    let spans = |text: &str| {
+        redact::spans(text, level, people)
+            .into_iter()
+            .map(|(r, _)| r)
+    };
+    let mut hits: Vec<Range<usize>> = spans(&seen).collect();
+    if seen.len() < text.len() {
+        hits.extend(spans(text).map(|r| at[r.start]..at[r.end]));
+        hits.sort_by_key(|r| r.start);
+    }
+    let mut shown = String::with_capacity(seen.len());
+    let mut from = 0;
+    for hit in hits.into_iter().filter(|r| !r.is_empty()) {
+        if hit.start >= from {
+            shown.push_str(&seen[from..hit.start]);
+            shown.push_str(&format!(" {HIDDEN} "));
+        }
+        from = from.max(hit.end);
+    }
+    shown.push_str(&seen[from..]);
+    shown.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `text` without its control, format and private-use characters, other than whitespace, and for
+/// each byte offset of `text`, its end included, the offset in what is left.
+fn without_unseen(text: &str) -> (String, Vec<usize>) {
     static UNSEEN: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[[\p{Cc}\p{Cf}\p{Co}]--\s]").unwrap());
-    let shown = PLACEHOLDER.replace_all(text, format!(" {HIDDEN} "));
-    let seen = UNSEEN.replace_all(&shown, "");
-    let words: Vec<&str> = seen.split_whitespace().collect();
-    words.join(" ")
+    let mut seen = String::with_capacity(text.len());
+    let mut at = Vec::with_capacity(text.len() + 1);
+    let mut from = 0;
+    let mut keep = |kept: Range<usize>, dropped: usize| {
+        at.extend(seen.len()..seen.len() + kept.len());
+        seen.push_str(&text[kept]);
+        at.extend(std::iter::repeat_n(seen.len(), dropped));
+    };
+    for unseen in UNSEEN.find_iter(text) {
+        keep(from..unseen.start(), unseen.len());
+        from = unseen.end();
+    }
+    keep(from..text.len(), 1);
+    (seen, at)
 }
 
 /// `text` in at most `max` characters: whole when it fits, else cut at a word where one ends near
@@ -252,6 +287,38 @@ mod tests {
             let preview = build(&author, "Done.", people(), &no_ids()).unwrap();
             assert_eq!(preview.name, "so [hidden]", "{unseen:?}");
         }
+    }
+
+    #[test]
+    fn a_secret_with_unseen_characters_inside_and_beside_it_is_still_hidden() {
+        // The card drops the character inside each and keeps the one beside it.
+        for (text, shown) in [
+            (
+                "call +1 415 55\u{200b}5 0134\u{fe0f}まで",
+                "call [hidden] \u{fe0f}まで",
+            ),
+            (
+                "at 10.20.3\u{200b}0.41\u{fe0f}まで",
+                "at [hidden] \u{fe0f}まで",
+            ),
+            (
+                "ask Dana Whit\u{200b}field\u{fe0f}まで",
+                "ask [hidden] \u{fe0f}まで",
+            ),
+            ("see\u{85}~zqwe\u{1}rty/x", "see ~ [hidden] /x"),
+        ] {
+            let preview = build("AP", text, people(), &no_ids()).unwrap();
+            assert_eq!(preview.text, shown, "{text:?}");
+        }
+        // More such characters on the line than the redactor reads between.
+        let words = "a\u{ad}b ".repeat(7);
+        let text = format!("{words}so\u{fe0f}ghp_ABCDEFGH\u{200b}IJKLMNOPQRST");
+        let preview = build("AP", &text, people(), &no_ids()).unwrap();
+        let shown = format!("{}so\u{fe0f} [hidden]", "ab ".repeat(7));
+        assert_eq!(preview.text, shown);
+        let author = "+1 415 55\u{200b}5 0134\u{fe0f}まで";
+        let preview = build(author, "Done.", people(), &no_ids()).unwrap();
+        assert_eq!(preview.name, "[hidden] \u{fe0f}まで");
     }
 
     #[test]
