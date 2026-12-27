@@ -11,7 +11,7 @@ vi.mock("../role", async (original) => ({ ...(await original<object>()), accessI
 vi.mock("./starterCi", () => ({ starterCi: () => null, reloadCi: vi.fn() }));
 vi.mock("./knightwatchAsk", () => ({ knightwatchAsk: () => null, reloadAsk: vi.fn() }));
 vi.mock("./shippingStats", () => ({ shippingSection: () => null, reloadShipping: vi.fn() }));
-import { discoveryView } from "./deployView";
+import { deployView, discoveryView } from "./deployView";
 import { noTasks } from "./emptyTab";
 import { firstDeploy } from "./sitePreview";
 import type { Project } from "../logic";
@@ -106,4 +106,29 @@ it("offers Build's example to whoever can ask for a task, and only the words to 
   role.server = {};
   expect(button()).toBeNull();
   role.server = undefined;
+});
+
+it.each(["deploy_inspect", "site_deploy_state"])("takes back that nothing has shipped when a Refresh can't read %s, until a read works again", async (failing) => {
+  let answer: () => Promise<void> = async () => {};
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === failing) await answer();
+    return cmd === "deploy_inspect" ? value : cmd === "site_deploy_state" ? folder : null;
+  });
+  const settle = () => new Promise((done) => setTimeout(done));
+  const refresh = async () => { deployView(project).querySelector<HTMLButtonElement>(".deploy-refresh")!.click(); await settle(); };
+  const says = () => deployView(project).querySelector("h2")!.textContent;
+  deployView(project);
+  await settle();
+  expect(says()).toBe("Nothing shipped from Yoke yet");
+  answer = () => Promise.reject(new Error("offline"));
+  await refresh();
+  expect(says()).toBe("Document how the Garden project ships");
+  expect(deployView(project).querySelector("header > .deploy-document")).not.toBeNull();
+  let arrive!: () => void;
+  answer = () => new Promise((done) => { arrive = done; });
+  await refresh();
+  expect(says()).toBe("Document how the Garden project ships");
+  arrive();
+  await settle();
+  expect(says()).toBe("Nothing shipped from Yoke yet");
 });

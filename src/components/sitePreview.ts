@@ -293,11 +293,11 @@ export function unlistedSection(projectId: string, preview: Unlisted, removal: R
     removal?.error ? h("p", { role: "alert" }, removal.error) : null);
 }
 
-/** Where `p` stands on its first deploy from Yoke: null until that is read, "shipped" once there has been one,
+/** Where `p` stands on its first deploy from Yoke: null until that is read, or when the last read failed, "shipped" once there has been one,
  *  "ready" with something in its folder to deploy, "nothing" without, "elsewhere" when it isn't deployed from here. */
 export function firstDeploy(p: Project): "shipped" | "ready" | "nothing" | "elsewhere" | null {
-  const v = previewFor(p.id).value;
-  if (!v) return null;
+  const { value: v, error } = previewFor(p.id);
+  if (!v || error) return null;
   if (v.live || v.history?.length || v.products?.length || v.unlisted?.length || (v.pack && v.pack.state !== "none")) return "shipped";
   if (!v.local) return "elsewhere";
   return v.site !== null || v.worker || v.without_worker || v.refused ? "ready" : "nothing";

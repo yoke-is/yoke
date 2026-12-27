@@ -244,10 +244,10 @@ async function refresh(p: Project, state: Loaded) {
   reloadAsk(p, () => void refresh(p, state));
   reloadShipping(p);
   state.loading = true;
-  state.error = undefined;
   render();
   try {
     state.value = await call<DeployDiscovery>("deploy_inspect", { id: p.id });
+    state.error = undefined;
     reloadPullCount(p.id, state.value.repository);
     state.sent = false;
   }
@@ -296,7 +296,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   const reply = conciergeReply(threadTurns(p.id), p.id);
   const first = firstDeploy(p);
   // Any other warning is a read that failed, which may have hidden something shipped.
-  const allRead = !!value && value.warnings.every(w => w.startsWith("No GitHub.com origin ")) && (!value.repository || !!value.open_pulls);
+  const allRead = !!value && !state.error && value.warnings.every(w => w.startsWith("No GitHub.com origin ")) && (!value.repository || !!value.open_pulls);
   const nothingYet = !!showAsk && !reply && allRead && (first === "nothing" || first === "ready")
     && !value.methods.length && !value.open_pulls?.length && !value.knightwatch?.length;
   return h("main", { class: "deploy-view", "aria-label": "Ship" },
