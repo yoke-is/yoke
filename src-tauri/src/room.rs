@@ -4971,15 +4971,19 @@ impl HostRoom {
     /// Who in the old room of a moved project still has to be sent on, and as what: each person
     /// the old relay lists as let in (members from before the move, and anyone let in since
     /// through one of its old links) whom the new relay doesn't list as let in yet, and whom the
-    /// host hasn't removed, nor sent on within `MOVED_RESEND_MS` of `now`.
+    /// host hasn't removed, nor sent on within `MOVED_RESEND_MS` of `now`. Once the project's key has
+    /// changed since the move, only those this Mac already lists: anyone else needs a new link, as in
+    /// a project that never moved.
     pub fn to_forward(&self, old: &[Member], new: &[Member], now: u64) -> Vec<(String, RoomRole)> {
         let Some(from) = &self.room.moved_from else {
             return Vec::new();
         };
+        let changed = self.room.newest_epoch() != from.epoch;
         old.iter()
             .filter(|m| m.admitted && !m.returning && m.id != from.host)
             .filter(|m| !self.room.revoked.iter().any(|r| r == &m.id))
             .filter(|m| !new.iter().any(|n| n.id == m.id && n.admitted))
+            .filter(|m| !changed || self.room.members.iter().any(|k| k.id == m.id))
             .filter(|m| {
                 from.told
                     .get(&m.id)

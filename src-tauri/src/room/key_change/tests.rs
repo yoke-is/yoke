@@ -636,6 +636,33 @@ fn a_project_that_moved_after_a_key_change_sends_people_on_under_the_key_it_move
 }
 
 #[test]
+fn after_a_key_change_only_people_the_project_already_lists_are_sent_on() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = room(d.path(), &relay);
+    h.room = (h.room).moved_to(
+        "https://other.test",
+        "r2",
+        "org_1",
+        HOST_ID,
+        crate::chat::now_ms(),
+    );
+    let there = [member(ANN, "Ann"), member(CY, "Cy")];
+    let sent = |h: &HostRoom| -> Vec<String> {
+        let on = h.to_forward(&there, &[], 1);
+        on.into_iter().map(|(id, _)| id).collect()
+    };
+    // Cy came to the old room through one of its links, after the move.
+    assert_eq!(sent(&h), [ANN, CY]);
+    h.use_device_keys(keys(&dev, &kc), 1);
+    h.on_frame(hello(), &FakeSous::default(), &relay);
+    // The new relay lists nobody yet: Ann hasn't come.
+    h.merge_read(Vec::new(), h.changes());
+    assert_eq!((h.key.epoch(), sent(&h)), (1, vec![ANN.to_string()]));
+}
+
+#[test]
 fn nobody_is_sent_on_while_the_new_room_acts_on_nothing() {
     let d = tempfile::tempdir().unwrap();
     let relay = Relay::default();
