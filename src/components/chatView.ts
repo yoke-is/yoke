@@ -1919,12 +1919,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
  *  note above the chat says what it waits on, so it shows no count of Yoke's tries. */
 const awaitsFirst = (p: Project, t: Turn) => t.to === p.id && !t.cook && firstAnswerDue(p);
 
-/** That Yoke goes on asking `name` by itself, on hover. */
-const askingTitle = (name: string) => `Yoke asks again on its own, less and less often, for about a day. It waits while everything is stopped or ${name} can't take it.`;
-
 /** `triesLine` for such a message, with no count. */
 const firstAnswerLine = (p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAnswerYet>>, mine: boolean, name: string, grouped: boolean): HTMLElement =>
-  h("div", { class: "working slow", ...(none.stopped ? {} : { title: askingTitle(name) }) }, none.stopped ? `${name} hadn't answered when Yoke stopped asking.` : `${name} hasn't answered yet.`, mine ? askAgainButton(p, t, name, grouped) : null);
+  h("div", { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own for about a day, while ${name} can take it.` }) }, none.stopped ? `${name} hadn't answered when Yoke stopped asking.` : `${name} hasn't answered yet.`, mine ? askAgainButton(p, t, name, grouped) : null);
 
 /** Above the chat: that the project's agents aren't running, or what a new project's Concierge waits on. */
 const startLine = (p: Project) => conciergeStart(p) ?? chatRestart(p);
@@ -1937,7 +1934,7 @@ function triesLine(p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAn
   const answered = none.started ? "finished answering" : "answered";
   return h(
     "div",
-    { class: "working slow", ...(none.stopped ? {} : { title: askingTitle(name) }) },
+    { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own, less and less often, for about a day. It waits while everything is stopped or ${name} can't take it.` }) },
     none.stopped ? `${name} hadn't ${answered} when Yoke stopped asking. It asked again ${count}.` : `${name} hasn't ${answered}. Yoke has asked again ${count}, last at ${time(none.at)}.`,
     mine ? askAgainButton(p, t, name, grouped) : null,
   );

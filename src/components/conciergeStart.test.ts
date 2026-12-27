@@ -148,6 +148,22 @@ describe("a new project's chat", () => {
     expect(draw().textContent).toContain("1 reply");
   });
 
+  it("says there is no answer yet, or that Yoke stopped asking, without a count", async () => {
+    const { chat } = await import("../chat");
+    chat.stillAsking.set("p", new Set());
+    // No Concierge listed, so the note above has nothing to say.
+    set({ kitchen_id: "k", agents: [] });
+    const line = (retry: number) => {
+      events([sent, { type: "asked_again", id: "01A", at: START + 60_000, resent: false, ticket: "t", retry }]);
+      return [...draw().querySelectorAll<HTMLElement>(".working.slow")].find((el) => el.textContent!.includes("answered"))!;
+    };
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(line(5).textContent).toBe("AD hasn't answered yet.Ask again");
+    expect(line(5).title).toMatch(/^Yoke asks again on its own/);
+    expect(line(13).textContent).toBe("AD hadn't answered when Yoke stopped asking.Ask again");
+    expect(line(13).title).toBe("");
+  });
+
   it("counts no tries for a first message, and does after the Concierge has written", async () => {
     set(lead({}));
     const again = { type: "asked_again", id: "01A", at: START + 60_000, resent: false, ticket: "t", retry: 2 };
