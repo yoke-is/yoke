@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
 import { joinTranscript, LOG_EVENTS, LOG_FIELDS, readsAsRequest, ROOM_NOTICE, VoiceController, type Mode } from "./controller";
 import { BACKGROUND, banner, barState } from "./present";
@@ -883,6 +883,18 @@ describe("only the owner's voice (speaker check)", () => {
     advance(20_000);
     expect(sent).toEqual(["Ship the fix now please."]);
     expect(c.view().held).toBeNull();
+  });
+
+  it("words put back into the box wait for Send, ahead of what was said since", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "and the logs." });
+    c.handBack("Check the relay");
+    expect(c.view().draft).toBe("Check the relay and the logs.");
+    fb.emit({ type: "speech-end" });
+    advance(20_000);
+    expect(sent).toEqual([]);
+    c.sendNow();
+    await vi.waitFor(() => expect(sent).toEqual(["Check the relay and the logs."]));
   });
 
   it("It was me moves the latest held words into the box, where they wait for Send", async () => {

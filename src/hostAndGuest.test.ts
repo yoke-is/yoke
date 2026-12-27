@@ -625,7 +625,8 @@ describe("a Mac that hosts a project, removed from someone else's", TESTS, () =>
     const app = await import("./app");
     await open("Rocket");
     expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
-    expect(texts(".composer-wrap .note")).toEqual(["You can't send messages in this project any more."]);
+    const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap.view-only textarea")!;
+    expect([box.disabled, box.placeholder]).toEqual([true, "Lena Ortiz removed you from this project"]);
     app.setView("board");
     await waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("Lena Ortiz removed you from this project."));
     expect(has("main.board .banner", "Leave project")).toBe(true);
