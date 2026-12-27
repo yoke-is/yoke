@@ -304,9 +304,11 @@ pub fn new_node_level(
     let set = read(dir)?
         .get(project)
         .is_some_and(|p| p.contains_key(cook));
+    if let Err(e) = &in_swarm {
+        crate::applog::write(&format!("{cook}: the swarm's names weren't checked: {e}"));
+    }
     let in_swarm = match in_swarm {
-        Err(e) if set => {
-            crate::applog::write(&format!("{cook} not started, swarm not read: {e}"));
+        Err(_) if set => {
             return Err(BridgeError::Invalid(format!(
                 "Yoke couldn't check whether {cook} is still used here. Try again, or choose another name."
             )));
