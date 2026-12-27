@@ -8,11 +8,13 @@ const members = [
   { id: "m2", name: "Mary", admitted: true, role: "viewer" },
   { id: "m3", name: "Wren Ito", admitted: false, role: "collaborator" },
 ];
+/** What the host's app sent a guest about who may be Accountable, in place of the names alone. */
+let accountable: unknown = null;
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" };
   if (cmd === "room_view") return { online: true, members, held: [] };
   if (cmd === "host_name") return "Ana Lee";
-  if (cmd === "room_accountable") return { host: "Ana Lee", people: ["Ana Lee", "Mark Smith", "Sam"] };
+  if (cmd === "room_accountable") return accountable ?? { host: "Ana Lee", people: ["Ana Lee", "Mark Smith", "Sam"] };
   return null;
 });
 const app = {
@@ -307,9 +309,35 @@ describe("@-mentioning the project's people", () => {
 
   const offered = () => [...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"));
 
+  it("lists the host once when their Mac goes by another name, and this person once under a new name", async () => {
+    app.state.role = "guest";
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true }];
+    accountable = { host: "ana's mac", people: ["ana's mac", "Mark Smith", "Sam Newname"], choices: ["ana's mac", { id: "m1", name: "Mark Smith" }, { id: "m9", name: "Sam Newname" }] };
+    try {
+      const { type } = await composerOn();
+      await type("hi @");
+      expect(offered()).toEqual(["Ana Lee", "Mark Smith", "Sam You"]);
+    } finally {
+      accountable = null;
+    }
+  });
+
+  it("lists the host once when they also joined from another Mac, and two people of one name as two", async () => {
+    signedIn.person = { user_id: "u1", name: "Ana Lee" };
+    members.push({ id: "u1", name: "Ana's Laptop", admitted: true, role: "owner" }, { id: "m7", name: "Mark Smith", admitted: true, role: "collaborator" });
+    try {
+      const { type } = await composerOn();
+      await type("hi @");
+      expect(offered()).toEqual(["Mark Smith @Mark-Smith", "Mary", "Mark Smith @Mark-Smith-2", "Ana Lee You"]);
+    } finally {
+      members.splice(3);
+      signedIn.person = null;
+    }
+  });
+
   it("offers everyone the room's view names in the browser, where the host's own name may not have come yet", async () => {
     app.state.role = "guest";
-    app.state.joined = [{ room: "p", member: "m9", name: "Ana Test", host: null, people: ["Ana", "Mark Smith", "Ana Test"], access: "owner", admitted: true }];
+    app.state.joined = [{ room: "p", member: "m9", name: "Ana Test", host: null, people: [{ name: "Ana", host: true }, { id: "m1", name: "Mark Smith" }, { name: "Ana Test" }], access: "owner", admitted: true }];
     const { type } = await composerOn();
     await type("hi @");
     expect(offered()).toEqual(["Ana", "Mark Smith", "Ana Test You"]);

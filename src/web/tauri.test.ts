@@ -136,29 +136,29 @@ it('names the project’s people from its tasks, before and after the host’s o
   let seq = 0;
   const say = (type: string, body: unknown) => f.frame({ type, from: f.host, seq: ++seq,
     body: seal(f.key, 'host', type, f.room, `${type}${seq}`, new TextEncoder().encode(JSON.stringify(body))) });
-  const people = async () => (await f.bridge.invoke<{ people?: string[]; host: unknown }>('guest_view')).people;
+  const people = async () => (await f.bridge.invoke<{ people?: { id?: string; name: string }[]; host: unknown }>('guest_view')).people?.map((x) => (x.id ? `${x.name} ${x.id}` : x.name));
   const accountable = (choices?: unknown[]) => ({ beads: [], omitted: 0, accountable: { host: 'Dana Mac', people: ['Dana Mac', 'Kim'], choices, chosen: {} } });
   try {
     expect(await people()).toEqual([]);
     // The swarm isn't open: the tasks come and the agents never do.
     say('beads', accountable(['Dana Mac', { id: 'm1', name: 'Kim' }]));
-    await vi.waitFor(async () => expect(await people()).toEqual(['Dana Mac', 'Kim']));
+    await vi.waitFor(async () => expect(await people()).toEqual(['Dana Mac', 'Kim m1']));
     // The host's profile name replaces their Mac's, so they are never two people.
     say('agents', { agents: [], host: { name: 'Dana' } });
-    await vi.waitFor(async () => expect(await people()).toEqual(['Kim']));
+    await vi.waitFor(async () => expect(await people()).toEqual(['Kim m1']));
     // Someone else with the Mac's name is still in the project.
     say('beads', accountable(['Dana Mac', { id: 'm2', name: 'Dana Mac' }, { id: 'm1', name: 'Kim' }]));
-    await vi.waitFor(async () => expect(await people()).toEqual(['Dana Mac', 'Kim']));
+    await vi.waitFor(async () => expect(await people()).toEqual(['Dana Mac m2', 'Kim m1']));
     // In other letters too: the host's list of names merges the two.
     say('beads', accountable(['Dana Mac', { id: 'm2', name: 'dana mac' }]));
-    await vi.waitFor(async () => expect(await people()).toEqual(['dana mac']));
+    await vi.waitFor(async () => expect(await people()).toEqual(['dana mac m2']));
     // This person's own new name isn't someone else.
     say('beads', accountable(['Dana Mac', { id: 'me', name: 'Owner Newname' }, { id: 'm1', name: 'Kim' }]));
-    await vi.waitFor(async () => expect(await people()).toEqual(['Kim']));
+    await vi.waitFor(async () => expect(await people()).toEqual(['Kim m1']));
     expect(await f.bridge.invoke('guest_view')).toMatchObject({ name: 'Owner Newname' });
     // Without a name there, the one they joined with stays.
     say('beads', accountable(['Dana Mac', { id: 'me', name: 'Someone with no name' }, { id: 'm3', name: 'Lee' }]));
-    await vi.waitFor(async () => expect(await people()).toEqual(['Lee']));
+    await vi.waitFor(async () => expect(await people()).toEqual(['Lee m3']));
     expect(await f.bridge.invoke('guest_view')).toMatchObject({ name: 'Owner' });
     // A Yoke from before the choices sends names alone.
     say('beads', accountable());

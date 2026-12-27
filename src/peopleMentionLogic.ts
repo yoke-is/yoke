@@ -1,6 +1,7 @@
 // The people in a project (the host and the people admitted to its room) as @-mention handles.
 // A person answers to their first name ("@Mark") while no one else in the project shares it, and
-// always to their whole name joined with hyphens ("@Mark-Smith"). A name an agent, a Concierge or
+// always to their whole name joined with hyphens ("@Mark-Smith"), with a number after it for each
+// further person of that whole name ("@Mark-Smith-2"). A name an agent, a Concierge or
 // a project already answers to stays theirs: mentioning it still reaches that agent.
 // Handles come from who is in the project now, on each Mac: when a second Mark joins, "@Mark"
 // stops meaning either, and an older message's "@Mark" shows as plain text from then on.
@@ -17,6 +18,8 @@ export interface Person {
   photo?: string | null;
   /** The person at this Mac. */
   self?: boolean;
+  /** Whose project it is. */
+  host?: boolean;
 }
 
 export interface PersonMention extends Mentionable {
@@ -53,17 +56,40 @@ function fullHandle(name: string): string {
     .join("-");
 }
 
+/** Everyone else in a guest's room, from who may be Accountable as the host's app sends it with the
+ *  tasks. That names the host by their Mac's account, so they are left out once `host` names them.
+ *  `choices` has each member's id; an older Yoke sends `people`, the names alone. */
+export function sentPeople(sent: unknown, me: { member?: string; name?: string }, host: { id?: string | null; named: boolean }): Person[] {
+  const from = (sent ?? {}) as { host?: unknown; people?: unknown; choices?: unknown };
+  const listed: unknown = from.choices ?? from.people;
+  if (!Array.isArray(listed)) return [];
+  return listed.flatMap((c: unknown): Person[] => {
+    if (typeof c === "string") {
+      const theHost = c === from.host;
+      const left = theHost ? host.named : sameName(c, me.name ?? "");
+      return left || !c.trim() ? [] : [{ name: c, ...(theHost && { host: true }) }];
+    }
+    const { id, name } = (c ?? {}) as { id?: unknown; name?: unknown };
+    if (typeof name !== "string" || !name.trim() || (id && (id === me.member || id === host.id))) return [];
+    return [typeof id === "string" && id ? { id, name } : { name }];
+  });
+}
+
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** One person: the same member, or the same name where either has no id to go by. */
+const samePerson = (a: Person, b: Person) => (a.id && b.id ? a.id === b.id : sameName(a.name, b.name));
+
 /** Each person's handles, the first one the one to offer: first name, then whole name. `taken`
  *  are the handles that already mean someone else, in any case. */
 export function personMentions(project: string, people: readonly Person[], taken: Iterable<string>): PersonMention[] {
   const used = new Set(Array.from(taken, mentionKey));
   const unique: Person[] = [];
   for (const p of people) {
-    const key = p.name.trim().toLowerCase();
-    if (!key) continue;
-    const same = unique.findIndex((u) => u.name.trim().toLowerCase() === key);
+    if (!p.name.trim()) continue;
+    const same = unique.findIndex((u) => samePerson(u, p));
     if (same < 0) unique.push(p);
-    else if (p.self) unique[same] = { ...unique[same], self: true };
+    else unique[same] = { ...unique[same], id: unique[same].id ?? p.id, self: unique[same].self || p.self, host: unique[same].host || p.host };
   }
   const full = unique.map((p) => fullHandle(p.name));
   // The first name up to its first mark ("Jean-Luc" is @Jean). One that leaves a single letter
@@ -79,7 +105,19 @@ export function personMentions(project: string, people: readonly Person[], taken
     used.add(key);
     return true;
   };
-  const whole = full.map(claim);
+  // Of people with one whole name, the host has it plain, else the lowest id, so every Mac numbers
+  // them alike whatever order it lists them in.
+  const rank = (i: number) => (unique[i].host ? "" : unique[i].id ?? "\uffff");
+  const byRank = full.map((_, i) => i).sort((a, b) => (rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : a - b));
+  const whole = full.map(() => false);
+  const plain = new Set<string>();
+  for (const i of byRank) if ((whole[i] = claim(full[i]))) plain.add(mentionKey(full[i]));
+  // Numbered once every whole name is claimed, so none takes someone's real name.
+  for (const i of byRank) {
+    const name = full[i];
+    if (whole[i] || !plain.has(mentionKey(name))) continue;
+    for (let n = 2; !whole[i]; n++) whole[i] = claim((full[i] = `${name}-${n}`));
+  }
   const short = unique.map((_, i) => {
     const shared = !first[i] || first.some((f, j) => j !== i && mentionKey(f) === mentionKey(first[i]));
     return !shared && claim(first[i]);

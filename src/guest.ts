@@ -27,6 +27,7 @@ import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
 import { needsName } from "./joinNameLogic";
+import { isPersonMention, mentionsAny } from "./peopleMentionLogic";
 import { askJoinName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
@@ -998,12 +999,14 @@ function forgetBrowserRoom(room: string) {
   render();
 }
 
-function ackLine(p: Pending, v: GuestView): string {
+/** `toPerson`: the message @-mentions someone, so the line says whose approval it is and that no one has it yet. */
+function ackLine(p: Pending, v: GuestView, toPerson: boolean): string {
   switch (p.ack?.status) {
     case "waiting":
       return callOwner("Waiting for the owner to let you in", v.room);
     case "held":
-      return callOwner(p.ack.error ? `Waiting: ${p.ack.error}` : "Waiting for the owner's approval", v.room);
+      if (p.ack.error) return callOwner(`Waiting: ${p.ack.error}`, v.room);
+      return callOwner(toPerson ? "Not sent yet: the owner approves invited people's messages before anyone else sees them" : "Waiting for the owner's approval", v.room);
     case "refused":
       // Sent in the words released apps look for; the Mac app rewords it before it gets here (`in_words`).
       return callOwner(`Not sent: ${p.ack.error?.replace(/^the host declined it/i, "the owner declined it") ?? "the owner refused it"}`, v.room);
@@ -1025,6 +1028,7 @@ export const notSent = (m: Pending) => m.ack?.status === "refused" || m.ack?.sta
 export function pendingTurns(p: Project, here: (context: string | undefined) => boolean = () => true): HTMLElement[] {
   const v = joinedIn(p.id);
   if (!v || !isGuestIn(p.id)) return [];
+  const known = knownMentions(p, "guest");
   // One that didn't go shows in its channel, which the Channels panel marks.
   return channelTurns(p.id, v.outbox).filter((m) => here(m.context)).map((m) => {
     const done = notSent(m);
@@ -1051,12 +1055,12 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
-      h("div", { class: "bubble" }, ...sentWords(p, m.text, knownMentions(p, "guest"), `${p.id}:${m.id}`)),
+      h("div", { class: "bubble" }, ...sentWords(p, m.text, known, `${p.id}:${m.id}`)),
       h(
         "div",
         { class: "working note" },
         was,
-        ackLine(m, v),
+        ackLine(m, v, mentionsAny(m.text, known.filter(isPersonMention).map((x) => x.handle))),
         done || cancel ? " · " : null,
         cancel,
         edit,

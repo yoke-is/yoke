@@ -36,7 +36,7 @@ import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } fr
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
 import { kindIcon } from "./kindIcon";
-import { isPersonMention } from "../peopleMentionLogic";
+import { isPersonMention, type Person, type PersonMention } from "../peopleMentionLogic";
 import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
@@ -207,12 +207,14 @@ function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
  *  inserted as the handle the chat shows as theirs; the writer last, to leave themself a reminder. */
 function personChoices(p: Project, query: string): Choice[] {
   const q = mentionKey(query);
-  const seen = new Set<string>();
+  const seen = new Set<Person>();
   const people = knownMentions(p).filter(isPersonMention);
+  // Two people of one name are told apart by the handle each inserts.
+  const shared = (m: PersonMention) => people.some((o) => o.person !== m.person && o.label.toLowerCase() === m.label.toLowerCase());
   return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
-    if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
-    seen.add(m.label.toLowerCase());
-    return [{ kind: "people" as const, insert: `@${m.handle} `, name: m.label, detail: m.person.self ? "You" : "" }];
+    if (!mentionKey(m.handle).startsWith(q) || seen.has(m.person)) return [];
+    seen.add(m.person);
+    return [{ kind: "people" as const, insert: `@${m.handle} `, name: m.label, detail: m.person.self ? "You" : shared(m) ? `@${m.handle}` : "" }];
   });
 }
 

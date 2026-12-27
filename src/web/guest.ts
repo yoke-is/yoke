@@ -5,7 +5,7 @@ import { askBody, isKeywrap, unwrap } from './keywrap';
 import { isLibrary, LibraryAsks, LIBRARY_OFFLINE, type LibraryAsk } from './library';
 import { channelRefusal, channelsView, noteJoined, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
 import { GENERAL } from '../channelsLogic';
-import { NO_NAME } from '../peopleMentionLogic';
+import { NO_NAME, sentPeople, type Person } from '../peopleMentionLogic';
 import type { Member } from '../room';
 import type { Part } from '../canvas/canvasSync';
 import type { Seen } from '../canvas/presence';
@@ -594,18 +594,11 @@ export class GuestRoom {
   }
   /** The host's own name and photo, sent with their agents; null from a Yoke that doesn't (`shared_host` in guest.rs). */
   sharedHost() { const h = (this.record.agents as any)?.host; return typeof h?.name === 'string' && h.name.trim() ? { name: h.name as string, photo: h.photo as string | null } : null; }
-  /** Who else is in the project by name, sent with the tasks, which come even while its agents can't be read; none from
-   *  a Yoke that doesn't. The host is there under their Mac's name, left out once `sharedHost` names them. `choices` has
-   *  each member's id, so this person is left out under a new name too; an older Yoke sends the names alone. */
-  private sharedPeople(): string[] {
-    const sent = (this.record.beads as any)?.accountable;
-    const listed: unknown = sent?.choices ?? sent?.people;
-    if (!Array.isArray(listed)) return [];
-    const hostNamed = !!this.sharedHost();
-    return listed
-      .filter((c: any) => (typeof c === 'string' ? !(hostNamed && c === sent.host) : c?.id !== this.record.member))
-      .map((c: any) => (typeof c === 'string' ? c : c?.name))
-      .filter((n: unknown): n is string => typeof n === 'string' && !!n.trim());
+  /** Who else is in the project, sent with the tasks, which come even while its agents can't be read; none from
+   *  a Yoke that doesn't. */
+  private sharedPeople(): Person[] {
+    const { member, name, host_id } = this.record as { member?: string; name?: string; host_id?: string | null };
+    return sentPeople((this.record.beads as any)?.accountable, { member, name }, { id: host_id, named: !!this.sharedHost() });
   }
   /** This person's name as the project's people see it now; the one they joined with until the tasks bring it. */
   private ownName(): string {

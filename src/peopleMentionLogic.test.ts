@@ -24,6 +24,26 @@ describe("personMentions", () => {
     expect(handles([{ name: "Atlas Jones" }, { name: "AD" }], ["atlas", "AD"])).toEqual([["Atlas-Jones", "Atlas Jones"]]);
   });
 
+  it("keeps two people of one whole name apart, numbered alike on every Mac", () => {
+    const host = { id: "u9", name: "Ana Lee", host: true };
+    const [a, b] = [{ id: "m1", name: "Ana Lee" }, { id: "m2", name: "ana lee" }];
+    for (const people of [[host, a, b], [b, a, host], [a, { ...host, self: true }, b]]) {
+      const got = personMentions("p", people, []);
+      expect(Object.fromEntries(got.map((m) => [m.person.id, m.handle]))).toEqual({ u9: "Ana-Lee", m1: "Ana-Lee-2", m2: "ana-lee-3" });
+    }
+    // A number someone else's name already has is passed over.
+    expect(handles([a, b, { id: "m3", name: "Ana Lee 2" }])).toContainEqual(["ana-lee-3", "ana lee"]);
+    // The numbered handle reads as one whole mention, in Chinese too.
+    const wei = personMentions("p", [{ id: "m1", name: "李雷" }, { id: "m2", name: "李雷" }], []);
+    expect(wei.map((m) => m.handle)).toEqual(["李雷", "李雷-2"]);
+    expect(mentionsAny("问 @李雷-2 吧", ["李雷-2"])).toBe(true);
+    expect(mentionsAny("问 @李雷-2 吧", ["李雷"])).toBe(false);
+  });
+
+  it("lists the same member once, whatever name each copy has", () => {
+    expect(handles([{ id: "m1", name: "Kim" }, { id: "m1", name: "Kim Park" }])).toEqual([["Kim", "Kim"]]);
+  });
+
   it("lists a person once, marking the viewer, and skips names with nothing to mention by", () => {
     const got = personMentions("p", [{ name: "Ana Lee" }, { name: "ana lee", self: true }, { name: "  " }, { name: "Émile" }], []);
     expect(got.map((m) => [m.handle, m.person.self])).toEqual([
