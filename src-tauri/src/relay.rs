@@ -3852,7 +3852,7 @@ mod tests {
             [
                 Ack::Waiting,
                 Ack::Sent {
-                    message: "T0".into()
+                    message: sous.ids.borrow()[0].clone()
                 }
             ]
         );
@@ -3925,8 +3925,8 @@ mod tests {
             _: Option<&str>,
             _: &crate::chat::Author,
             _: Option<String>,
-        ) -> Result<crate::chat::Event, String> {
-            Err("not sent here".into())
+        ) -> Result<crate::chat::Event, crate::room::Undelivered> {
+            Err(crate::room::Undelivered::NotSent("not sent here".into()))
         }
         fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
             Ok(Vec::new())
@@ -4031,8 +4031,8 @@ mod tests {
             _: Option<&str>,
             _: &crate::chat::Author,
             _: Option<String>,
-        ) -> Result<crate::chat::Event, String> {
-            Err("not sent here".into())
+        ) -> Result<crate::chat::Event, crate::room::Undelivered> {
+            Err(crate::room::Undelivered::NotSent("not sent here".into()))
         }
         fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
             self.0.store(true, Ordering::Relaxed);
@@ -4042,6 +4042,7 @@ mod tests {
                 file: "P0.md".into(),
                 text: "after the stop".into(),
                 by_concierge: false,
+                answers: None,
             }])
         }
         fn beads(&self) -> Result<serde_json::Value, String> {
@@ -4107,8 +4108,8 @@ mod tests {
             _: Option<&str>,
             _: &crate::chat::Author,
             _: Option<String>,
-        ) -> Result<crate::chat::Event, String> {
-            Err("not sent here".into())
+        ) -> Result<crate::chat::Event, crate::room::Undelivered> {
+            Err(crate::room::Undelivered::NotSent("not sent here".into()))
         }
         fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
             Ok(self.said.lock().unwrap().clone())
@@ -4327,7 +4328,7 @@ mod tests {
         assert_eq!(acks(&h, &relay.0).len(), 2);
         let again = acks(&h, &relay.1);
         assert_eq!(&again[..2], &acks(&h, &relay.0)[..]);
-        assert!(matches!(&again[2], Ack::Sent { message } if message == "T2"));
+        assert!(matches!(&again[2], Ack::Sent { message } if *message == sous.ids.borrow()[2]));
         // Each connection announces the host and its Library capability, sealed.
         for got in [&relay.0, &relay.1] {
             let p = got

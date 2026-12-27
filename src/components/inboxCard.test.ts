@@ -328,7 +328,7 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   // The lead's answer shows in the card.
   chat.threadTurns.mockReturnValue([
     { id: "c1", at: 2, text: "Why now and not after the release?", to: "p", label: "AD", answered: true, author: { role: "host", name: "Dana" }, context,
-      replies: [{ at: 3, text: "The release waits on this merge.", isFinal: true, key: "c1#0" }] },
+      replies: [{ at: 3, text: "## **The release** waits on this merge.", isFinal: true, key: "c1#0" }] },
   ]);
   el = inboxCardOverlay()!;
   expect([...el.querySelectorAll(".card-chat-line")].map((l) => l.textContent)).toEqual(["DanaWhy now and not after the release?", "ADThe release waits on this merge."]);
@@ -339,7 +339,7 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(2));
   const [, moved, movedContext] = chat.sendToLead.mock.calls[1] as [unknown, string, string];
   expect(moved).toContain("**Dana:** Why now and not after the release?");
-  expect(moved).toContain("**AD:** The release waits on this merge.");
+  expect(moved).toContain("**AD:** **The release** waits on this merge.");
   expect(decodeCardChat(movedContext)).toEqual({ card: "ask:p:q7", about: "vale asks: Shall I merge now?", moved: ["c1", "c1#0"] });
   await vi.waitFor(() => expect(app.setView).toHaveBeenCalledWith("chat"));
   expect(app.select).toHaveBeenCalledWith("p");
@@ -645,6 +645,23 @@ it("reads no more than five pull requests for one card, and then offers no Appro
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("More than 5, too many to check here"));
   expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
   expect(app.call).not.toHaveBeenCalledWith("pull_request", expect.anything());
+});
+
+it("says when a card's message is still being sent, and when it couldn't be", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { openInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  const item = { project: "p", projectName: "Yoke", key: "q7", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?\nRecommendation: merge it." };
+  const sent = { id: "c7", at: 2, text: "Why now?", to: "p", label: "AD", answered: false, author: { role: "host", name: "Dana" }, context: encodeCardChat({ card: "ask:p:q7", about: "x" }), replies: [] };
+  const says = async (...turns: object[]) => {
+    chat.threadTurns.mockReturnValue(turns);
+    openInboxCard({ kind: "ask", item, discuss: vi.fn() });
+    buttonNamed(await shown(), "Discuss")!.click();
+    return [...inboxCardOverlay()!.querySelectorAll('.card-chat-lines [role="status"]')].map((l) => l.textContent);
+  };
+  expect(await says({ ...sent, sending: true })).toEqual(["Sending to AD…"]);
+  expect(await says({ ...sent, notSent: true })).toEqual(["Not sent to AD. Ask again in the chat."]);
+  expect(await says({ ...sent, notSent: true }, { ...sent, id: "c8", at: 3 })).toEqual(["Not sent to AD. Ask again in the chat.", "Waiting for AD…"]);
+  expect(await says(sent)).toEqual(["Waiting for AD…"]);
 });
 
 it("says on the one message of a card that may not have reached the lead, as a detail", async () => {
