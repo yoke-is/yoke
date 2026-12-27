@@ -202,7 +202,7 @@ export function onlyWorkerTimedOut(output) {
   return errors > 0 && timeouts === errors && /^ +Tests +\d+ passed/m.test(text) && !/^ +(Test Files|Tests) .*failed/m.test(text);
 }
 
-/** What to say about the tests in changed files that passed here but took longer than CI allows (`slowTests`
+/** What to say about the tests in changed files that passed here but may take longer than CI allows (`slowTests`
  *  in scripts/vitest-slot.mjs lists them), or null. A hint, since this Mac's load alone can slow a test. */
 export function slowAdvice(slow, changed) {
   const seen = slow.filter((t) => changed.includes(t.file));
@@ -211,7 +211,7 @@ export function slowAdvice(slow, changed) {
     ...seen.filter((t) => t.file === file).map((t) => `  ${file}: ${t.name} (${(t.ms / 1000).toFixed(1)} s)`),
     `    npx vitest run ${file} --testTimeout=5000`,
   ]);
-  return `\nThese passed here but took over 5 s, where CI stops a test. This Mac's load may be all that slowed them; the command under each file runs it with CI's limit:\n${lines.join("\n")}`;
+  return `\nThese passed here but took over 5 s, setup and teardown included, and CI stops a test at 5 s. This Mac's load may be all that slowed them; the command under each file runs it with CI's limit:\n${lines.join("\n")}`;
 }
 
 /** The files that differ from where this branch left `base`, including uncommitted and deleted

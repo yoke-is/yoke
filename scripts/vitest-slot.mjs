@@ -22,21 +22,23 @@ const MAX_TIMEOUT_MS = 60000;
 
 /** The per-test timeout for a run starting at `load` on `cores`: vitest's default while the load
  *  is within the cores, and that many times longer for each time over, up to a minute. A test that
- *  passes alone in 5 s can take far longer while other agents' builds share the Mac. */
+ *  passes alone in 5 s can take far longer while other agents' builds share the Mac. A stretched one
+ *  is 1 ms over, a number no test sets by hand, so `slowTests` can tell it from a test's own. */
 export function loadedTimeout(load, cores) {
   const over = Math.ceil(load / Math.max(cores, 1));
-  return Math.min(BASE_TIMEOUT_MS * Math.max(over, 1), MAX_TIMEOUT_MS);
+  return over > 1 ? Math.min(BASE_TIMEOUT_MS * over, MAX_TIMEOUT_MS) + 1 : BASE_TIMEOUT_MS;
 }
 
 /** What to print before a run whose timeout is past vitest's default, or null. It names no load:
  *  the load the config chose the timeout from is gone by the time this runs. */
 export function timeoutNote(timeout, cores) {
   if (!(timeout > BASE_TIMEOUT_MS)) return null;
-  return `This Mac's load is past its ${cores} cores, so each test may take up to ${timeout / 1000} s instead of ${BASE_TIMEOUT_MS / 1000} s.`;
+  return `This Mac's load is past its ${cores} cores, so each test may take up to ${Math.round(timeout / 1000)} s instead of ${BASE_TIMEOUT_MS / 1000} s.`;
 }
 
-/** The tests in `files`, Vitest's results, that passed only because this run's timeout, `timeout`, is
- *  past vitest's default: CI would stop them there. One that sets a timeout of its own keeps it on CI. */
+/** The tests in `files`, Vitest's results, that passed in more than vitest's default timeout under this
+ *  run's longer one, `timeout`, so CI may stop them. The time includes their setup and teardown hooks,
+ *  which the timeout doesn't. One that sets a timeout of its own keeps it on CI, and is left out. */
 export function slowTests(files, timeout) {
   if (!(timeout > BASE_TIMEOUT_MS)) return [];
   const slow = [];
