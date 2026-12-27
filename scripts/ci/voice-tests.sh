@@ -11,10 +11,15 @@
 #   scripts/ci/voice-tests.sh check DEFAULT_DIR VOICE_DIR   compare the two legs' lists
 # `run` picks the modules under #[cfg(feature = "voice")] in src/lib.rs and the Cargo targets whose
 # required-features name voice, so a new one of either needs no change here. A voice-only test
-# anywhere else, or a doc test, fails `check`.
+# anywhere else, or a doc test, fails `check`. `run` fails when the library tests it picked didn't run.
+# `check` goes by name, so a test in both builds that expects something else in each belongs in
+# `differs` below; voice-tests.test.sh fails when another `cfg!(feature …)` appears.
 set -euo pipefail
 
 cargo="$(cd "$(dirname "$0")/.." && pwd)/cargo-slot.sh" # plain cargo on CI
+# The one test in both builds that checks each build's own answer: only this leg is built without
+# update-e2e, as a release is.
+differs=updater::tests::only_test_builds_shorten_the_check_or_restart_by_themselves
 die() { printf 'voice-tests: %s\n' "$*" >&2; exit 1; }
 
 # Name filters for the modules lib.rs compiles only into the voice build, one per line.
@@ -46,12 +51,25 @@ pick() { # sets modules and targets
   [ -n "$targets" ] || die 'found no Cargo target that needs the voice feature'
 }
 
+# Runs library tests, then fails unless some passed: a filter that matches nothing passes too, and so
+# do tests that are all ignored.
+lib_tests() { # what they are, then cargo's arguments
+  local what=$1 log passed
+  shift
+  log=$(mktemp)
+  "$cargo" test --locked "$@" | tee "$log"
+  passed=$(awk '/test result: ok\./ { for (i = 2; i <= NF; i++) if ($i ~ /^passed/) n += $(i - 1) } END { print n + 0 }' "$log")
+  rm -f "$log"
+  [ "$passed" -gt 0 ] || die "$what: no test ran"
+}
+
 run() {
-  local line kind name path args=()
+  local kind name path args=()
   pick
   # One word per module: names have no spaces.
   # shellcheck disable=SC2086
-  "$cargo" test --locked "$@" --lib -- $modules
+  lib_tests "the voice modules" "$@" --lib -- $modules
+  lib_tests "$differs" "$@" --lib -- --exact "$differs"
   while read -r kind name path; do
     case "$kind" in
       test | bin) args+=("--$kind" "$name") ;;
@@ -97,14 +115,14 @@ list() {
     fi
     if [ "$path" = src/lib.rs ]; then
       # shellcheck disable=SC2086
-      names "$path" "$exe" $modules >> "$dir/picked.txt"
+      names "$path" "$exe" $modules "$differs" >> "$dir/picked.txt"
     elif awk '{ print $3 }' <<<"$targets" | grep -qxF "$path"; then
       grep -F "$path " "$dir/all.txt" >> "$dir/picked.txt" || true # a target with no tests
     fi
   done <<<"$binaries"
   docs=$("$cargo" test --locked "$@" --doc -- --list)
   sed -n 's/^\(.*\): test$/doc \1/p' <<<"$docs" >> "$dir/all.txt"
-  echo "this build has $(count "$dir/all.txt") tests; $(count "$dir/picked.txt") are the voice build's own"
+  echo "this build has $(count "$dir/all.txt") tests; $(count "$dir/picked.txt") are its leg's to run"
 }
 
 count() { sort -u "$1" | grep -c . || true; }

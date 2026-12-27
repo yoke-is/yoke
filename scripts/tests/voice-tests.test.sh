@@ -55,6 +55,8 @@ JSON
     "src/bin/probe.rs tests::p" "tests/render.rs -" > "$tmp/voice.tests"
   : > "$tmp/doc.tests"
   : > "$tmp/log"
+  # What each call of cargo test ends with.
+  for n in 1 2 3; do echo "test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 9 filtered out" > "$tmp/ends-$n"; done
 }
 cat > "$tmp/bin/cargo" <<'STUB'
 #!/bin/bash
@@ -72,7 +74,7 @@ case "$*" in
       chmod +x "$exe"
       printf '{"reason":"compiler-artifact","profile":{"test":true},"target":{"src_path":"%s/%s"},"executable":"%s"}\n' "$PWD" "$path" "$exe"
     done < "$FIX/$build.tests" ;;
-  *) echo "$*" >> "$FIX/log"; [ ! -e "$FIX/fail-$(grep -c . "$FIX/log")" ] ;;
+  *) echo "$*" >> "$FIX/log"; n=$(grep -c . "$FIX/log"); cat "$FIX/ends-$n"; [ ! -e "$FIX/fail-$n" ] ;;
 esac
 STUB
 cat > "$tmp/bin/binary" <<'STUB'
@@ -99,16 +101,43 @@ check() { bash "$script" check "$tmp/d" "$tmp/v" > "$tmp/out" 2>&1; }
 crate
 in_crate run --features voice,dev
 expect "run passes when the tests do" 0 $?
-expect "run picks the voice modules and the targets that need voice" \
+differs=updater::tests::only_test_builds_shorten_the_check_or_restart_by_themselves
+expect "run picks the voice modules, the test whose answer differs, and the targets that need voice" \
   "test --locked --features voice,dev --lib -- speech:: talk::
+test --locked --features voice,dev --lib -- --exact $differs
 test --locked --features voice,dev --test render --bin probe" "$(cat "$tmp/log")"
-for n in 1 2; do
+for n in 1 2 3; do
   crate
   touch "$tmp/fail-$n"
   in_crate run --features voice,dev
   expect "run fails when its cargo call $n does" 1 $?
   rm "$tmp/fail-$n"
 done
+
+ran_none() { # name, call, how it ended, what run must say
+  crate
+  echo "$3" > "$tmp/ends-$2"
+  in_crate run --features voice,dev
+  expect "run fails when $1" 1 $?
+  has "run says so when $1" "$4: no test ran" "$tmp/out"
+}
+none="test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out"
+ran_none "no voice module's test ran" 1 "$none" "the voice modules"
+ran_none "every voice module's test is ignored" 1 "test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 9 filtered out" "the voice modules"
+ran_none "cargo ends without a result" 1 "" "the voice modules"
+ran_none "the test whose answer differs is gone or renamed" 2 "$none" "$differs"
+# The name is the real one, in a module that lib.rs builds, and its two answers are still in it.
+awk '/fn only_test_builds_shorten_the_check_or_restart_by_themselves\(/ { on = 1 } on; on && /^    }$/ { exit }' \
+  src-tauri/src/updater.rs > "$tmp/differs.rs"
+has "the updater test still checks each build's own answer" 'cfg!(feature = "update-e2e")' "$tmp/differs.rs"
+expect "no other test's answer depends on the build" "src-tauri/src/updater.rs:2" \
+  "$(grep -rcF 'cfg!(feature' src-tauri/src | grep -v ':0$')"
+
+crate
+sed -i.bak "s/talk::k/talk::k $differs/" "$tmp/voice.tests"
+sed -i.bak "s/shared::b/shared::b $differs/" "$tmp/default.tests"
+lists
+has "picked.txt has the test whose answer differs" "src/lib.rs $differs" "$tmp/v/picked.txt"
 
 crate
 lists
