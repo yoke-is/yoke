@@ -37,9 +37,9 @@ function readHostOnly(events: readonly ChatEvent[]): Set<string> {
 }
 
 /** The id of the message that `e`, a line with an id of its own, is about: an agent's or Yoke's line
- *  about one, or Yoke's note that one may not have arrived (`unconfirmed_file` in src-tauri/src/chat.rs). */
+ *  about one, or Yoke's note that one may not have arrived or couldn't be sent (`send_note_about` in src-tauri/src/chat.rs). */
 export const lineAbout = (e: ChatEvent): string | undefined =>
-  e.type === "agent_chat" ? e.reply_to : e.type === "posted" ? /^send-unconfirmed-(.+)\.md$/.exec(e.file)?.[1] : undefined;
+  e.type === "agent_chat" ? e.reply_to : e.type === "posted" ? /^send-(?:unconfirmed|refused)-(.+)\.md$/.exec(e.file)?.[1] : undefined;
 
 /** How many words in a row, the same as in a line only the host sees, make some words a copy of it. */
 const COPIED_WORDS = 5;

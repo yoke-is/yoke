@@ -101,3 +101,35 @@ it("adds the link when the explanatory post arrives after the ask was drawn", as
   draw();
   expect(document.querySelector(".filed .filed-post-link")).not.toBeNull();
 });
+
+it("keeps the filed ask when a reaction changes only another answered message", async () => {
+  const { chat, draw } = await setup(true);
+  const { keepTurns } = await import("./chatView");
+  const joined = app.state.joined[0]!;
+  app.state.joined = [{ ...joined, channels: { ...channels, placed: { ...channels.placed, other: "product" }, names: {} } }];
+  chat.threads.set("p", [...chat.threads.get("p")!,
+    { type: "sent", id: "other", at: 5, text: "Another ask", to: "p", label: "AD" },
+    { type: "reply", id: "other", at: 6, file: "other.md", is_final: true, text: "Done." },
+  ] as never);
+  draw();
+  const link = document.querySelector(".filed .filed-post-link");
+  expect(link).not.toBeNull();
+  expect(document.querySelector('[data-msg="other"]')).not.toBeNull();
+  keepTurns.made = 0;
+  chat.threads.set("p", [...chat.threads.get("p")!,
+    { type: "reaction", id: "reaction", at: 7, target: "message|other", emoji: "👍", on: true },
+  ] as never);
+  draw();
+  expect(keepTurns.made).toBe(1);
+  expect(document.querySelector(".filed .filed-post-link")).toBe(link);
+});
+
+it("removes a kept ask's link when the post no longer explains its task", async () => {
+  const { chat, draw } = await setup(true);
+  expect(document.querySelector(".filed .filed-post-link")).not.toBeNull();
+  chat.threads.set("p", chat.threads.get("p")!.map(e => e.type === "posted" && e.id === "follow"
+    ? { ...e, text: "A routine update without a task reference." } : e));
+  draw();
+  expect(document.querySelector(".filed .bead-pill")).not.toBeNull();
+  expect(document.querySelector(".filed .filed-post-link")).toBeNull();
+});
