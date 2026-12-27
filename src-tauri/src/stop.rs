@@ -940,9 +940,13 @@ impl Stop {
         self.kitchen_turn.hold()
     }
 
-    #[cfg(test)]
-    fn kitchen_turn_free(&self) -> bool {
-        !*self.kitchen_turn.busy.lock().unwrap()
+    /// Whether no kitchen reopen or suspend pass is under way.
+    pub(crate) fn kitchen_turn_free(&self) -> bool {
+        !*self
+            .kitchen_turn
+            .busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// `patient`: a Mac that can't be reached is tried again before its failure shows.

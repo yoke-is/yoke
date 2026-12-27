@@ -347,6 +347,28 @@ describe("a guest's Send to agents for a canvas the task hasn't added", () => {
   });
 });
 
+describe("a guest's Send to agents when everything is stopped before it goes", () => {
+  for (const [kind, refusals] of [["stopped", 0], ["failed", 1]] as const) it(`is ${refusals ? "refused" : "left for Resume"} (${kind})`, async () => {
+    vi.resetModules();
+    const live = await import("./live");
+    const calls: string[] = [];
+    const call = (async (cmd: string) => {
+      calls.push(cmd);
+      if (cmd === "canvas_load") return JSON.stringify({ type: "excalidraw", elements: [{ id: "x", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 5, height: 5 }], files: {} });
+      if (cmd === "bead_show") return added;
+      if (cmd === "room_canvas_send_for") throw { kind, message: "It didn't go." };
+      return null;
+    }) as never;
+    const answered = live.answerAsk("p7", call, { member: "m1", name: "Sam", id: "a1", bead: "yoke-1", canvas: "c1" });
+    await vi.waitFor(() => expect(drawing.held.size).toBeGreaterThan(0));
+    for (const go of drawing.held.values()) go();
+    drawing.held.clear();
+    await answered;
+    expect(calls).toContain("room_canvas_send_for");
+    expect(calls.filter((c) => c === "room_canvas_refuse")).toHaveLength(refusals);
+  });
+});
+
 describe("an ask offered again while the host is still snapshotting it", () => {
   it("is snapshotted once, and can be answered again once the first is done", async () => {
     vi.resetModules();

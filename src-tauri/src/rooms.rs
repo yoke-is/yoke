@@ -2433,6 +2433,16 @@ mod tests {
         assert_eq!(woken.try_iter().count(), 0);
         crate::stop::Halt::resume(&r);
         assert_eq!(woken.try_iter().collect::<Vec<_>>(), ["p"]);
+        let offered = || {
+            let taken = r.with("p", |h, _, _| (Ok(h.take_canvas()), Vec::new()));
+            taken.unwrap().asks.len()
+        };
+        assert_eq!((offered(), offered()), (1, 0));
+        // Stopped before the window could send it: the next Resume offers it again at once.
+        crate::stop::Halt::halt(&r);
+        crate::stop::Halt::resume(&r);
+        assert_eq!(woken.try_iter().count(), 1);
+        assert_eq!(offered(), 1);
         crate::stop::Halt::halt(&r);
     }
 

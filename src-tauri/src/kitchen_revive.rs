@@ -428,11 +428,14 @@ fn up_within(
     project: &crate::store::Project,
     coming_up: Duration,
 ) -> bool {
-    stop.wait_for_reopens();
-    let down_until = Instant::now() + coming_up;
+    let mut down_until = Instant::now() + coming_up;
     while !stop.is_stopped() {
+        // Read before the status, so a reopen that ends in between is seen by the next one. Only a
+        // kitchen that is down waits for it: the pass may be busy with another Mac's for minutes.
+        let reopening = !stop.kitchen_turn_free();
         match status(b, stop, project) {
             Err(Down::Starting) => {}
+            Err(Down::NotRunning(_)) if reopening => down_until = Instant::now() + coming_up,
             Err(Down::NotRunning(_)) if Instant::now() < down_until => {}
             _ => break,
         }
@@ -749,6 +752,11 @@ mod tests {
         assert!(wait_until_up(&f.b, &f.stop, &p));
         assert!(f.path("up").exists());
         later.join().unwrap();
+        // Up already: it doesn't wait for another kitchen's reopen.
+        {
+            let _busy = f.stop.hold_kitchen_turn();
+            assert!(wait_until_up(&f.b, &f.stop, &p));
+        }
         // Closed: it isn't coming back, so the ticket goes on to say so.
         fs::write(f.path("closed"), "").unwrap();
         let began = Instant::now();

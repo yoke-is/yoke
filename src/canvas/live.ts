@@ -178,6 +178,8 @@ export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
       .catch(() => null);
     await call("room_canvas_send_for", { ...ask, scene, png, brief });
   } catch (e) {
+    // Everything was stopped first: it stays in Rust, which offers it again at Resume.
+    if ((e as { kind?: string } | null)?.kind === "stopped") return;
     // Rust already told the guest when it got as far as freezing it; this covers the rest.
     await call("room_canvas_refuse", { ...ask, error: `the owner's Yoke couldn't send it: ${why(e)}` }).catch(() => {});
   } finally {
