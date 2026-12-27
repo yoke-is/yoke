@@ -463,28 +463,41 @@ fn a_client_that_stops_reading_is_dropped_after_the_timeout() {
     // Far more than a socket's buffers hold, so the node's send blocks on a client not reading.
     let reply = "x".repeat(2 * 1024 * 1024);
     fs::write(y.join("replies/big.md"), &reply).unwrap();
+    // Long enough that a busy Mac's stall while connecting isn't taken for a silent client.
     let t = Timing {
         ping: Duration::from_millis(100),
-        offline: Duration::from_millis(500),
+        offline: Duration::from_secs(3),
     };
-    let n = node(y, Arc::default(), t.clone());
+    let n = node(y, Arc::default(), t);
     let mut c = Client::connected(&n);
-    c.input
-        .get_ref()
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    // A node that never gives up reads no pings either, so they can fill the socket.
+    c.out.set_write_timeout(Some(HANG)).unwrap();
     c.send(&Message::request("a1", "attach", json!({"since": 0})));
-    // The client keeps talking but reads nothing for well past the timeout.
-    let until = Instant::now() + t.offline * 4;
-    while Instant::now() < until {
-        let _ = writeln!(c.out, "{}", Message::Ping.to_line());
+    // The client keeps talking but reads nothing until the node has closed the connection. How
+    // long that takes isn't timed: a busy Mac can be seconds late to start sending the event.
+    let until = Instant::now() + HANG;
+    let closed = loop {
+        match writeln!(c.out, "{}", Message::Ping.to_line()) {
+            Err(e) => break e.kind(),
+            Ok(()) => assert!(Instant::now() < until, "the node kept the connection"),
+        }
         std::thread::sleep(Duration::from_millis(50));
-    }
+    };
+    assert!(
+        matches!(
+            closed,
+            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+        ),
+        "the node kept the connection: {closed:?}"
+    );
     // What the node sent before it gave up, then the end: never the whole event.
     let mut got = Vec::new();
-    let read = std::io::Read::read_to_end(&mut c.input, &mut got);
-    assert!(read.is_ok(), "the node kept the connection: {read:?}");
+    std::io::Read::read_to_end(&mut c.input, &mut got).unwrap();
     let text = String::from_utf8_lossy(&got);
+    assert!(
+        text.contains("xxx"),
+        "the node closed before sending any of it"
+    );
     let whole = text
         .lines()
         .any(|l| Message::parse(l).is_ok_and(|m| event(&m)));
@@ -952,6 +965,28 @@ fn start(c: &mut Client, id: &str, folder: &Path) -> Message {
 }
 
 #[test]
+fn a_new_agent_cant_be_named_help_and_one_already_named_it_can_still_wake() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let named = |name: &str| json!({"name": name, "project": "p1", "folder": home.path(), "prompt": "work", "autonomy": "teammate"});
+    for name in ["help", "Help"] {
+        let r = c.ask(name, "agent.start", named(name));
+        assert_eq!(body(&r)["ok"], false, "{r:?}");
+        assert_eq!(
+            body(&r)["error"],
+            format!("{name} is used by Yoke's Help: choose another name.")
+        );
+        // What a message to an agent already running under it is checked with.
+        let s: super::agents::Start = serde_json::from_value(named(name)).unwrap();
+        assert_eq!(s.check(), Ok(()));
+    }
+    let r = c.ask("a1", "agent.start", named("helper"));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+}
+
+#[test]
 fn stop_ends_the_agents_whole_process_tree() {
     let home = tempfile::tempdir().unwrap();
     let n = agent_node(home.path());
@@ -1402,7 +1437,7 @@ fn a_codex_agent_asks_the_nodes_tools_over_its_own_stdin_and_stdout() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["whoami", "report"]);
+    assert_eq!(names, ["whoami", "report", "take_task", "finish_task"]);
     // Each call is answered on its stdin, as the agent the node started.
     let answers: Vec<Value> = fs::read_to_string(work.join("tools.txt"))
         .unwrap()
@@ -3263,13 +3298,13 @@ fn a_project_the_server_cant_read_is_attached_again_after_a_growing_wait() {
         }
     }
     let gaps: Vec<Duration> = tries.windows(2).map(|w| w[1] - w[0]).collect();
+    // Each against its own least wait, never the gap before it, which a busy Mac can stretch.
     for (i, g) in gaps.iter().enumerate() {
         assert!(
             *g >= Duration::from_millis(300 << i),
             "wait {i} before attaching again was {g:?}: {gaps:?}"
         );
     }
-    assert!(gaps.windows(2).all(|w| w[1] > w[0]), "{gaps:?}");
     // The other project caught up on the same connection, and `a` is still followed.
     assert_eq!(n.shared.lock().follow.projects[&b], 5);
     assert_eq!(n.shared.lock().follow.projects[&a], 0);
@@ -3617,7 +3652,53 @@ fn events_still_on_their_way_when_a_project_is_unfollowed_are_kept_when_it_is_fo
 }
 
 #[test]
-fn an_event_of_a_project_the_node_never_attached_or_the_server_ended_isnt_kept() {
+fn events_after_a_late_server_detach_and_refollow_are_kept_once() {
+    for reason in ["not_member", "no_project"] {
+        let mut t = TwoFollowed::new();
+        let (a, b) = (t.a.clone(), t.b.clone());
+        {
+            // Queue the old answer before changing the follow twice. Holding the lock keeps
+            // the connection from taking in either change before that answer is on its way.
+            let none = std::collections::BTreeMap::new();
+            let mut s = t.n.shared.lock();
+            post(
+                &mut t.ws,
+                json!({"type": "detached", "project": a, "reason": reason}),
+            );
+            s.follow
+                .set(&t.n.dir, std::slice::from_ref(&b), &none, None, &[])
+                .unwrap();
+            s.follow
+                .set(&t.n.dir, &[a.clone(), b.clone()], &none, None, &[])
+                .unwrap();
+            s.refollow = true;
+        }
+        t.read_so_far();
+        assert!(!t.n.shared.lock().follow.projects.contains_key(&a));
+        // The server accepted the newer follow. Its event crosses the old detach answer.
+        t.event(&a, 10);
+        t.event(&a, 10);
+        t.read_so_far();
+        t.follow_unseen(&[a.clone(), b.clone()]);
+        // Another event is already on its way before the third follow is sent.
+        t.event(&a, 11);
+        t.event(&a, 11);
+        t.read_so_far();
+        t.n.shared.lock().refollow = true;
+        assert_eq!(
+            answered(&mut t.ws),
+            json!({"type": "attach", "project": a, "since": 11})
+        );
+        t.event(&a, 12);
+        t.read_so_far();
+        assert_eq!(t.kept(&a), [9, 10, 11, 12], "{reason}");
+        assert_eq!(t.n.shared.lock().follow.projects[&a], 12);
+        t.end();
+    }
+}
+
+#[test]
+fn an_event_of_a_project_the_node_never_attached_isnt_kept() {
     let mut t = TwoFollowed::new();
     let (a, never) = (t.a.clone(), "c".repeat(32));
     t.event(&never, 3);
@@ -3628,7 +3709,7 @@ fn an_event_of_a_project_the_node_never_attached_or_the_server_ended_isnt_kept()
     t.event(&a, 10);
     t.read_so_far();
     assert_eq!(t.kept(&never), [0; 0]);
-    assert_eq!(t.kept(&a), [9]);
+    assert_eq!(t.kept(&a), [9, 10]);
     t.end();
 }
 
@@ -3697,9 +3778,10 @@ fn an_unread_detach_for_a_project_not_attached_doesnt_lengthen_its_wait() {
 /// Read what the node still sends until it closes the connection, within a few seconds.
 fn closes(ws: &mut ServerSide) {
     let until = Instant::now() + Duration::from_secs(3);
-    ws.get_ref()
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .unwrap();
+    // macOS sets no timeout on a connection the node has reset, where no read waits anyway.
+    if let Err(e) = (ws.get_ref()).set_read_timeout(Some(Duration::from_secs(3))) {
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{e}");
+    }
     while Instant::now() < until {
         match ws.read() {
             Ok(tungstenite::Message::Close(_)) => return,
@@ -3709,6 +3791,23 @@ fn closes(ws: &mut ServerSide) {
         }
     }
     panic!("the node didn't close the connection");
+}
+
+#[test]
+fn a_connection_the_node_reset_counts_as_closed() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let node = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let (mut tcp, _) = l.accept().unwrap();
+    tcp.write_all(b"never read").unwrap();
+    // Closing with something unread resets the connection, once it has arrived.
+    node.peek(&mut [0]).unwrap();
+    drop(node);
+    let reset = tcp.peek(&mut [0]).unwrap_err();
+    assert_eq!(reset.kind(), std::io::ErrorKind::ConnectionReset);
+    let role = tungstenite::protocol::Role::Server;
+    closes(&mut tungstenite::WebSocket::from_raw_socket(
+        tcp, role, None,
+    ));
 }
 
 /// Nothing connects to `l` for longer than an idle node waits to look again.
@@ -6268,10 +6367,13 @@ fn a_call_whose_id_isnt_a_request_id_is_refused_before_it_starts_anything() {
 }
 
 #[test]
-fn a_concierge_is_offered_start_agent_whatever_its_level_and_an_agent_never() {
+fn a_concierge_is_offered_start_agent_at_any_level_and_an_agent_the_task_tools() {
     use super::agents::{tools_for, Role};
     let names = |role| tools_for(role).iter().map(|t| t.name).collect::<Vec<_>>();
-    assert_eq!(names(Role::Agent), ["whoami", "report"]);
+    assert_eq!(
+        names(Role::Agent),
+        ["whoami", "report", "take_task", "finish_task"]
+    );
     assert_eq!(names(Role::Concierge), ["whoami", "report", "start_agent"]);
 }
 
@@ -7055,6 +7157,71 @@ fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
     fs::remove_file(app.join("rooms").join("p1.json")).unwrap();
     crate::node_server::follow(&app, home.path()).unwrap();
     assert!(n.shared.lock().follow.projects.is_empty());
+}
+
+#[test]
+fn a_follow_the_node_didnt_get_is_sent_again_to_the_same_node() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        &home.path().join(".yoke"),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let app = crate::store::installed_dir(home.path());
+    fs::create_dir_all(app.join("rooms")).unwrap();
+    let mut c = Client::connected(&n);
+    pair_with(&mut c, "p1", "https://yoke.is", &key.id());
+
+    let (owed, quit, tells) = (
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicUsize::new(0),
+    );
+    let dir = super::contract::dir(home.path());
+    let socket = dir.join(super::contract::CALL_SOCKET);
+    let aside = dir.join("call.aside");
+    let room = "d".repeat(32);
+    let follows = || n.shared.lock().follow.projects.contains_key(&room);
+    let within = |done: &dyn Fn() -> bool| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !done() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    };
+    // one-shot: ends when the test sets quit.
+    let (told_first, failed, was_owed, again) = std::thread::scope(|s| {
+        s.spawn(|| {
+            let owes = || owed.load(Ordering::SeqCst);
+            crate::node_server::tell_each_node(&dir, Duration::from_millis(10), &quit, owes, || {
+                let told = crate::node_server::follow_owing(&app, home.path(), &owed).is_ok();
+                tells.fetch_add(1, Ordering::SeqCst);
+                told
+            })
+        });
+        let told_first = within(&|| tells.load(Ordering::SeqCst) == 1);
+        // Sharing starts while the node can't be reached. It is the same node after, on the same
+        // socket, so only the failed follow gives a reason to ask it again.
+        fs::rename(&socket, &aside).unwrap();
+        fs::write(
+            app.join("rooms").join("p1.json"),
+            json!({"project": "p1", "relay": "https://yoke.is", "room": room}).to_string(),
+        )
+        .unwrap();
+        let failed = crate::node_server::follow_owing(&app, home.path(), &owed).is_err();
+        let was_owed = owed.load(Ordering::SeqCst) && !follows();
+        fs::rename(&aside, &socket).unwrap();
+        let again = within(&|| follows() && !owed.load(Ordering::SeqCst));
+        quit.store(true, Ordering::SeqCst);
+        (told_first, failed, was_owed, again)
+    });
+    assert!(told_first, "the node the app opened with is told");
+    assert!(failed, "the node can't be reached");
+    assert!(was_owed, "so it is owed that follow");
+    assert!(again, "and gets it once it can be, which settles it");
 }
 
 #[test]

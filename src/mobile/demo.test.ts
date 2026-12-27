@@ -130,6 +130,39 @@ describe("the demo", () => {
     expect(text()).not.toContain("Demo.");
   });
 
+  it("asks no one for a name while it is open, and asks once the phone is paired again", async () => {
+    let answer = (_: string) => {};
+    const usual = core.invoke.getMockImplementation()!;
+    core.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "account_state") return { kind: "signed_in", person: { sub: "u1", name: "", email: "sam@example.com" } };
+      if (cmd === "name_needed") return new Promise((r) => { answer = r; });
+      return usual(cmd);
+    });
+    const asked = () => core.invoke.mock.calls.filter(([cmd]) => cmd === "name_needed").length;
+    const question = () => document.querySelector("dialog.name-ask");
+    await launch();
+    const link = core.on.get("link")!;
+    core.on.get("control")!({ payload: { version: 1, projects: [{ id: "p1", name: "Search", agents: ["Fern"] }], boards: {}, threads: {}, asks: [] } });
+    link({ payload: { kind: "connected", mac: "imac" } });
+    expect(asked()).toBe(1);
+    // The Mac unpairs this phone before the server has said whether the account has a name.
+    link({ payload: { kind: "unpaired" } });
+    tap("Try a demo");
+    answer("u1");
+    await settle();
+    tap("Bakery website");
+    link({ payload: { kind: "unpaired" } });
+    await settle();
+    expect(question()).toBeNull();
+    expect(asked()).toBe(1);
+    link({ payload: { kind: "connected", mac: "imac" } });
+    expect(asked()).toBe(2);
+    answer("u1");
+    await settle();
+    expect(question()).not.toBeNull();
+    expect(text()).toContain("Search");
+  });
+
   it("gives way to a scan started just before it, which needs its Cancel in view", async () => {
     const camera = await import("@tauri-apps/plugin-barcode-scanner");
     let allow = (_: "granted") => {};
