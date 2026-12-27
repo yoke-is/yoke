@@ -6,7 +6,8 @@ import { button, focusKeyed, h } from "../dom";
 import { isRoomConversation, stripMarkers, type Turn } from "../thread";
 import { markdown } from "./markdownView";
 import { plainSentence, type Project } from "../logic";
-import { reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
+import { emptyTab, firstRequest } from "./emptyTab";
+import { firstDeploy, reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
 import { reloadCi, starterCi } from "./starterCi";
 import { COST } from "../knightwatchSettings";
 import { knightwatchAsk, reloadAsk, type Ask, type Pull } from "./knightwatchAsk";
@@ -285,8 +286,23 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   ask.disabled = state.sending || state.loading;
   const showAsk = value?.needs_instructions && !state.sent;
   const reply = conciergeReply(threadTurns(p.id), p.id);
+  const first = firstDeploy(p);
+  const nothingYet = !!showAsk && !reply && !!first && first !== "shipped" && !value.methods.length && !value.open_pulls?.length && !value.knightwatch?.length;
   return h("main", { class: "deploy-view", "aria-label": "Ship" },
-    h("header", { class: "deploy-title" },
+    nothingYet ? h("header", { class: "deploy-title" },
+      emptyTab({
+        title: "Nothing shipped yet",
+        says: "Ship is where your work goes out to people, such as a web page, an app or a release.",
+        aside: retry,
+        next: first === "nothing" ? firstRequest(p, "Make a simple web page about this project in its folder, ready to publish from Ship.") : [],
+      }),
+      h("details", { class: "deploy-already", ...(state.draft || state.sendError ? { open: "" } : {}) },
+        h("summary", {}, "This project already ships another way"),
+        h("p", {}, "Ask the Concierge to find out how and write it down here, or write it yourself."),
+        ask,
+        state.sendError ? h("p", { role: "alert" }, state.sendError) : null,
+        writeNote(p, state, refresh)),
+    ) : h("header", { class: "deploy-title" },
       h("div", { class: "deploy-title-row" },
         h("h2", {}, showAsk ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),
         retry),

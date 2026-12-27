@@ -730,6 +730,11 @@ export function replyQuoting(p: Project, selected: string, id = "") {
   draftFor(p, id, (draft) => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${quoteLines(selected)}\n\n`);
 }
 
+/** Put `text` in `p`'s channel to change or send, under anything already written there. Asked for twice, it is there once. */
+export function writeRequest(p: Project, text: string) {
+  draftFor(p, "", (draft) => (draft.includes(text) ? draft : draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text));
+}
+
 /** Rewrite what is drafted in message `id`'s thread, or in the channel for one with no thread, and
  *  go there. */
 function draftFor(p: Project, id: string, edit: (draft: string) => string) {

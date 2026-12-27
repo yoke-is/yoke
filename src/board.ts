@@ -157,6 +157,8 @@ export interface ChatLinks {
   refer?: (id: string) => void;
   /** On a guest's board: how many of the host's open tasks didn't fit the snapshot. */
   omittedBeads?: () => number;
+  /** What the board says while it has no tasks. */
+  noTasks?: () => HTMLElement;
   secretLink?: (read: () => Omit<SecretLinkTarget, "project">) => HTMLButtonElement | null;
   memory?: (key: string) => void;
   /** Who sent a chat message, when a person did: a task filed from it is theirs to be Accountable for. */
@@ -1767,6 +1769,8 @@ class Board {
     if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
+    const empty = !this.presentation && !this.error && known.length === 0 && !this.links.omittedBeads?.() ? this.links.noTasks?.() : undefined;
+    if (empty) nodes.push(empty);
     if (!this.presentation && this.server?.write) nodes.push(newTask(this.newTask, (title) => this.create(title), () => this.render()));
     const byId = new Map(known.map((b) => [b.id, b]));
     // A guest's work waits in the same line as the host's: their cards say where.
@@ -1808,7 +1812,7 @@ class Board {
         ),
       ),
     );
-    if (!this.presentation && known.length === 0) {
+    if (!this.presentation && known.length === 0 && !empty) {
       nodes.push(h("p", { class: "board-hint" }, this.server ? "No tasks yet." : "No tasks. Ask the Concierge."));
     }
     if (this.presentation && this.error) nodes.push(this.errorState(this.error));

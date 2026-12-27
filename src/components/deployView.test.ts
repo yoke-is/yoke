@@ -2,7 +2,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), lastBuildView: () => "board", render: vi.fn(), setView: vi.fn(), swarmPreparing: vi.fn(() => false) }));
 vi.mock("../chat", () => ({ sendMessage: vi.fn(), threadTurns: vi.fn(() => []) }));
-vi.mock("./sitePreview", () => ({ sitePreview: vi.fn(() => null), reloadPreview: vi.fn() }));
+vi.mock("./sitePreview", () => ({ sitePreview: vi.fn(() => null), reloadPreview: vi.fn(), firstDeploy: vi.fn(() => null) }));
+vi.mock("./composer", () => ({ writeRequest: vi.fn() }));
 vi.mock("./starterCi", () => ({ starterCi: () => null, reloadCi: vi.fn() }));
 vi.mock("./knightwatchAsk", () => ({ knightwatchAsk: () => null, reloadAsk: vi.fn() }));
 vi.mock("./shippingStats", () => ({ shippingSection: () => null, reloadShipping: vi.fn() }));
@@ -10,7 +11,8 @@ import { conciergeReply, discoveryView, deployView, knightwatchSection, NOTE_POL
 import { call, render, setView, swarmPreparing } from "../app";
 import { sendMessage, threadTurns } from "../chat";
 import type { Turn } from "../thread";
-import { sitePreview } from "./sitePreview";
+import { firstDeploy, sitePreview } from "./sitePreview";
+import { writeRequest } from "./composer";
 import type { Project } from "../logic";
 const project = { id: "search", name: "Search" } as Project;
 afterEach(() => vi.clearAllMocks());
@@ -364,4 +366,38 @@ it("reads nothing while the project's swarm is being prepared, then inspects on 
  expect(sitePreview).not.toHaveBeenCalled();
  deployView(p);
  await vi.waitFor(()=>expect(deployView(p).textContent).toContain("No shipping method was identified"));
+});
+const nothing = { repository: null, methods: [], instructions: null, warnings: [], needs_instructions: true };
+const drawn = (value: object = {}, more: object = {}) => discoveryView(project, { loading: false, sending: false, sent: false, value: { ...nothing, ...value }, ...more }, vi.fn());
+it("says what Ship is for while nothing has shipped, with a request to start from that it doesn't send", () => {
+ vi.mocked(firstDeploy).mockReturnValue("nothing");
+ const view = drawn();
+ const intro = view.querySelector(".empty-tab")!;
+ expect(view.querySelectorAll("h2")).toHaveLength(1);
+ expect(intro.textContent).toContain("Ship is where your work goes out to people, such as a web page, an app or a release.");
+ intro.querySelector<HTMLButtonElement>(".btn.primary")!.click();
+ expect(writeRequest).toHaveBeenCalledWith(project, expect.stringMatching(/^Make a simple web page/));
+ expect(sendMessage).not.toHaveBeenCalled();
+ // Asking the Concierge how it ships, and writing that down, are still there, folded.
+ const other = view.querySelector<HTMLDetailsElement>(".deploy-already")!;
+ expect([other.open, !!other.querySelector(".deploy-document"), !!other.querySelector(".deploy-note-write")]).toEqual([false, true, true]);
+ vi.mocked(firstDeploy).mockReturnValue(null);
+});
+it("leaves the first step to Deploy preview once the folder has something to deploy", () => {
+ vi.mocked(firstDeploy).mockReturnValue("ready");
+ expect(drawn().querySelector(".empty-tab .btn.primary")).toBeNull();
+ expect(drawn().querySelector(".empty-tab")).not.toBeNull();
+ vi.mocked(firstDeploy).mockReturnValue(null);
+});
+it("drops Ship's first words once anything has shipped, is on its way, or can't be told", () => {
+ vi.mocked(firstDeploy).mockReturnValue("nothing");
+ expect(drawn({ methods: [{ name: "Release", evidence: "v1", candidate: true }] }).querySelector(".empty-tab")).toBeNull();
+ expect(drawn({ open_pulls: [{ number: 1 }] }).querySelector(".empty-tab")).toBeNull();
+ expect(drawn({ instructions: "How", needs_instructions: false }).querySelector(".empty-tab")).toBeNull();
+ expect(drawn({}, { sent: true }).querySelector(".empty-tab")).toBeNull();
+ for (const at of ["shipped", null] as const) {
+  vi.mocked(firstDeploy).mockReturnValue(at);
+  expect(drawn().querySelector(".empty-tab")).toBeNull();
+ }
+ vi.mocked(firstDeploy).mockReturnValue(null);
 });

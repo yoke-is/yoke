@@ -111,8 +111,8 @@ try {
   }
 
   const empty = await open('&shipped=none', 1440);
-  await empty.locator('.shipped-note').waitFor();
-  assert.equal(await empty.locator('.shipped-note').textContent(), 'Nothing shipped yet. Ship puts it out.');
+  await empty.locator('.empty-tab').waitFor();
+  assert.equal(await empty.locator('.empty-tab h2').textContent(), 'Nothing to use yet');
   await empty.screenshot({path: `${out}/7-empty.png`});
   console.log('shipped: loading, grid, panel, switch with its question, links, and empty state checked');
 } finally { await browser.close(); }

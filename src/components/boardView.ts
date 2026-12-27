@@ -20,6 +20,7 @@ import { taskMedia } from "../taskMediaLogic";
 import { memoryChip, showInChat } from "./chatView";
 import { focusMemory, savedMemory } from "./memoryView";
 import { referTo } from "./composer";
+import { emptyTab, firstRequest } from "./emptyTab";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
 import { epicDeployFor } from "./epicDeploy";
@@ -94,6 +95,12 @@ function content(p: Project, presentation?: DetailPresentation) {
     // An agent's line to another agent is kept in the agent-to-agent chat log, not the chat.
     show: (key) => (key.startsWith(AGENT_LINE) ? openAgentChatLog(p.id) : showInChat(p.id, key)),
     refer: (id) => referTo(p, id),
+    noTasks: () => emptyTab({
+      title: "No tasks yet",
+      says: "Build shows this project's tasks: what's waiting, what agents are working on, and what's done.",
+      // On the server there is no Concierge to ask, and the form for a new task follows. A Viewer can't add one.
+      next: onServer(p.id) || accessIn(p.id) === "viewer" ? [] : firstRequest(p, "Break the first version of this project into a few small tasks and add them to the board."),
+    }),
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_open_beads ?? joinedIn(p.id)?.omitted_beads ?? 0) : 0),

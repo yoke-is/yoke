@@ -210,6 +210,7 @@
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
 //   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
+//   notasks             the local project has no tasks yet
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
 //   signedin            starts signed in, as Ana Lee. host_name and the host's own posts, comments and
@@ -2519,6 +2520,7 @@ mockIPC(async (cmd, args) => {
       const listed = await (async () => {
         if (remoteSample(a.id)) return remoteTasks;
         if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
+        if (params.has("notasks")) return typeof a.known !== "string" ? [] : a.known === "empty" ? { version: "empty" } : { version: "empty", beads: [] };
         if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
         if (a.id === INVITED) return invitedBeads.map(bead);
         if (added(a.id)) return typeof a.known !== "string" ? [] : a.known === "empty" ? { version: "empty" } : { version: "empty", beads: [] };

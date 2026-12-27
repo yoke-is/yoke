@@ -4,6 +4,7 @@ import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
 import { askPublic } from "./askPublic";
+import { emptyTab } from "./emptyTab";
 import { icon } from "./icons";
 import { productPeople, readLinks, type People } from "./productPeople";
 import { accessLine, canGo, deployedLine, productKey, stateLabel, switchHint, type Product } from "./shippedLogic";
@@ -198,7 +199,11 @@ export function shippedView(p: Project): HTMLElement {
   let body: HTMLElement;
   if (shelf.error && !list.length) body = h("p", { class: "shipped-note", role: "alert" }, shelf.error);
   else if (!list.length && shelf.loading) body = h("ul", { class: "shipped-grid", "aria-busy": "true" }, h("li", { class: "shipped-tile loading" }, h("div", { class: "shipped-thumb none" }), h("p", {}, "Checking…")));
-  else if (!list.length) body = h("p", { class: "shipped-note" }, "Nothing shipped yet. ", button("Ship", () => setView("deploy"), "link"), " puts it out.");
+  else if (!list.length) body = emptyTab({
+    title: "Nothing to use yet",
+    says: "Use lists what this project has shipped from Yoke, ready to open and share.",
+    next: [focusKeyed(button("Ship something first", () => setView("deploy"), "btn primary"), `empty-tab:${p.id}`)],
+  });
   else body = h("div", {},
     shelf.error ? h("p", { class: "shipped-note", role: "alert" }, shelf.error) : null,
     h("ul", { class: "shipped-grid", ...(shelf.loading ? { "aria-busy": "true" } : {}) }, ...list.map((pr) => tile(pr, shelf, now))));

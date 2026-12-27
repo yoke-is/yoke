@@ -290,7 +290,7 @@ it("switches, opens and reads the picture of a named product by its preview id",
 
 it("points to Ship when nothing is shipped, and says so when the list can't be read", async () => {
   const { main } = await shown(project(), []);
-  expect(main.textContent).toBe("Nothing shipped yet. Ship puts it out.");
+  expect(main.textContent).toBe("Nothing to use yetUse lists what this project has shipped from Yoke, ready to open and share.Ship something first");
   main.querySelector("button")!.click();
   expect(app.setView).toHaveBeenCalledWith("deploy");
   const failed = await shown(project(), new Error("x"));
