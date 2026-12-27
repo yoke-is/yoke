@@ -7,8 +7,12 @@
 //! hiding: a harmless word blurred costs a reader a word, a leaked key can't be
 //! taken back. Detectors run on a copy without Unicode format characters, so a
 //! key split by a zero-width space is still one word, and on another without
-//! control characters either, whole and in the stretches between them; each
-//! span is mapped back to the original and covers every character between its ends.
+//! any character that shows as nothing or as a mark on the one before it, whole
+//! and in the stretches between the unseen ones; each span is mapped back to the
+//! original and covers every character between its ends.
+//! Known limit: on a line with more than `GAPS_READ` format characters between
+//! letters, a key that has one both inside it and just before it is found only
+//! when the word before doesn't matter to its detector.
 
 use crate::secrets;
 use regex::{Captures, Regex, RegexBuilder};
@@ -145,22 +149,30 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
         return Vec::new();
     }
     let mut hits = found(text, is_format, level, people);
-    // A control character can be inside a key or next to one, so the text is read both ways.
-    if text.contains(is_control) {
-        let unseen = |c| is_format(c) || is_control(c);
-        hits.extend(found(text, unseen, level, people));
+    // An unseen character can be inside a key or next to one, so the text is read both ways.
+    if text.contains(|c| is_unread(c) || is_mark(c)) {
+        let left_out = |c| is_unread(c) || is_mark(c);
+        hits.extend(found(text, left_out, level, people));
+        hits.extend(found_apart(text, level, people));
         let mut at = 0;
         for line in text.split_inclusive('\n') {
-            let gaps = gaps(line);
-            if gaps.len() > GAPS_READ {
+            let mut gaps = gaps(line);
+            if gaps.iter().filter(|(_, format)| !format).count() > GAPS_READ {
                 hits.push((at..at + line.trim_end().len(), Kind::Withheld));
-            } else if !gaps.is_empty() {
+                at += line.len();
+                continue;
+            }
+            // Format characters are part of how some text is written, so many of them say nothing.
+            if gaps.len() > GAPS_READ {
+                gaps.retain(|(_, format)| !format);
+            }
+            if !gaps.is_empty() {
                 // Or both, so each stretch between two of them is also read as if alone.
-                let starts = std::iter::once(0).chain(gaps.iter().map(|g| g.end));
+                let starts = std::iter::once(0).chain(gaps.iter().map(|(g, _)| g.end));
                 for (i, from) in starts.enumerate() {
-                    let ends = gaps[i..].iter().map(|g| g.start);
+                    let ends = gaps[i..].iter().map(|(g, _)| g.start);
                     for to in ends.chain([line.len()]) {
-                        let part = found(&line[from..to], unseen, level, people);
+                        let part = found(&line[from..to], left_out, level, people);
                         let from = at + from;
                         hits.extend(
                             part.into_iter()
@@ -187,31 +199,58 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     merged
 }
 
-/// The most gaps a line may have to be read between every two of them; one with
-/// more is hidden whole, so what reading a line costs stays bounded.
+/// The most gaps a line may have to be read between every two of them, so what
+/// reading a line costs stays bounded. One with more is hidden whole, unless
+/// they are only format characters.
 const GAPS_READ: usize = 8;
 
-/// Where `line` has control characters, with any other invisible ones beside
-/// them, that dropping would join to a letter, digit or `_` after them. A
-/// terminal's colour code isn't one: its `[` already ends a word.
-fn gaps(line: &str) -> Vec<Range<usize>> {
+/// Where `line` has unseen characters that dropping would join to a letter,
+/// digit or `_` after them, and whether they are only format characters; those
+/// count only before an ASCII one, as they stand between the letters of some
+/// scripts. A terminal's colour code isn't one: its `[` already ends a word.
+fn gaps(line: &str) -> Vec<(Range<usize>, bool)> {
     let mut out = Vec::new();
     let mut run: Option<(usize, bool)> = None;
     let mut before = false;
     for (at, c) in line.char_indices() {
-        if is_format(c) || is_control(c) {
-            let (start, control) = run.unwrap_or((at, false));
-            run = Some((start, control || is_control(c)));
+        if is_unread(c) {
+            let (start, format) = run.unwrap_or((at, true));
+            run = Some((start, format && is_format(c)));
             continue;
         }
-        if let Some((start, true)) = run.take() {
-            if before && (c.is_alphanumeric() || c == '_') {
-                out.push(start..at);
+        // Part of the character before it, or of the run.
+        if is_mark(c) {
+            continue;
+        }
+        if let Some((start, format)) = run.take() {
+            let joins = c == '_' || c.is_ascii_alphanumeric() || (!format && c.is_alphanumeric());
+            if before && joins {
+                out.push((start..at, format));
             }
         }
         before = !c.is_whitespace();
     }
     out
+}
+
+/// What the detectors find in `text` with each unseen character read as the end
+/// of a word, as byte ranges of `text`.
+fn found_apart(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Kind)> {
+    let mut apart = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        if is_unread(c) {
+            apart.push('\0');
+            map.push(at..at + c.len_utf8());
+        } else {
+            apart.push(c);
+            map.extend((at..at + c.len_utf8()).map(|b| b..b + 1));
+        }
+    }
+    found(&apart, is_mark, level, people)
+        .into_iter()
+        .map(|(r, kind)| (map[r.start].start..map[r.end - 1].end, kind))
+        .collect()
 }
 
 /// What the detectors for `level` find in `text` read without the characters
@@ -275,9 +314,24 @@ fn is_format(c: char) -> bool {
         | OPEN | CLOSE)
 }
 
-/// A control character other than a tab or a line break.
-fn is_control(c: char) -> bool {
-    c.is_control() && !matches!(c, '\t' | '\n' | '\r')
+/// A character that shows as nothing, or, as a private-use one, as whatever a font has for it:
+/// a format character, a control character other than a tab or a line break, or one Unicode
+/// keeps for such a use. The blank Braille pattern is one, as it shows as a gap no one typed.
+fn is_unread(c: char) -> bool {
+    is_format(c)
+        || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        || matches!(c,
+            '\u{600}'..='\u{605}' | '\u{6DD}' | '\u{70F}' | '\u{890}' | '\u{891}' | '\u{8E2}'
+            | '\u{2065}' | '\u{2800}' | '\u{E000}'..='\u{F8FF}' | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{FFFFD}'
+            | '\u{100000}'..='\u{10FFFD}')
+}
+
+/// A combining mark, which shows on the character before it: an accent on one
+/// letter of a key leaves the key readable.
+fn is_mark(c: char) -> bool {
+    !c.is_ascii() && unicode_normalization::char::is_combining_mark(c)
 }
 
 /// `text` without the characters `dropped` names, and for each byte left the
@@ -1059,6 +1113,7 @@ mod tests {
         "watch https://app.yoke.is/live/r1/s1#t=abc and https://yoke.is/live",
         "not addresses: 999.1.2.3, 300.0.0.1 and http://256.1.1.1/x",
         "split key ghp_ABCDEF\u{1}GHIJKLMNOPQRSTUVWX and API_TO\u{7f}KEN=abc123",
+        "split key ghp_ABCDEF\u{F8FF}GHIJKLMN\u{301}OPQRSTUVWX, so\u{200B}ghp_ABCDEF\u{600}GHIJKLMNOPQRSTUVWX",
     ];
 
     /// Each sample the server's redactor (this module built to WebAssembly,
@@ -1255,6 +1310,121 @@ mod tests {
     fn a_control_character_in_plain_words_hides_nothing() {
         for said in ["Ship\u{1}it on Friday", "\u{1b}[32mok\u{1b}[0m 12 passed"] {
             assert_eq!(redact(said, Level::Full, &people()), said);
+        }
+    }
+
+    #[test]
+    fn a_key_with_any_unseen_character_or_a_mark_inside_is_hidden_at_every_level() {
+        for c in [
+            '\u{F8FF}',
+            '\u{F0000}',
+            '\u{10FFFD}',
+            '\u{600}',
+            '\u{6DD}',
+            '\u{1D173}',
+            '\u{E0002}',
+            '\u{2800}',
+            '\u{301}',
+            '\u{20DD}',
+            '\u{200D}',
+        ] {
+            for level in [Level::Floor, Level::Full] {
+                let hide = |text: &str| redact(text, level, &People::default());
+                for key in [
+                    format!("ghp_ABCDEF{c}GHIJKLMNOPQRSTUVWX"),
+                    format!("ghp_ABC{c}DE{c}{c}FGHIJKLMNOPQRSTUV"),
+                ] {
+                    assert_eq!(
+                        hide(&format!("token {key} done")),
+                        "token \u{E000}s32\u{E001} done",
+                        "{c:?} {level:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_just_after_an_unseen_character_is_hidden() {
+        for c in [
+            '\u{200B}', '\u{FEFF}', '\u{2060}', '\u{AD}', '\u{F8FF}', '\u{600}', '\u{2800}',
+        ] {
+            for level in [Level::Floor, Level::Full] {
+                let hide = |text: &str| redact(text, level, &People::default());
+                let key = "ghp_ABCDEFGHIJKLMNOPQRSTUVWX";
+                let end = format!("\u{E000}s28\u{E001} done");
+                assert_eq!(
+                    hide(&format!("so{c}{key} done")),
+                    format!("so{c}{end}"),
+                    "{c:?} {level:?}"
+                );
+                // Among more of them than are read one by one.
+                let many = format!("a{c} ").repeat(4) + &format!("a{c}b ").repeat(8);
+                assert_eq!(
+                    hide(&format!("{many}{key} done")),
+                    format!("{many}{end}"),
+                    "{c:?} {level:?}"
+                );
+                // Split too, by the same character or another.
+                for inside in [c, '\u{1}', '\u{200B}', '\u{301}'] {
+                    let out = hide(&format!("so{c}ghp_ABCDEF{inside}GHIJKLMNOPQRSTUVWX done"));
+                    assert_eq!(
+                        out,
+                        format!("so{c}\u{E000}s32\u{E001} done"),
+                        "{c:?} {inside:?} {level:?}"
+                    );
+                }
+            }
+        }
+        // Format characters are common in some scripts, so a line of them is still read.
+        let many = "a\u{200B}b ".repeat(20);
+        assert_eq!(
+            redact(
+                &format!("{many}so\u{200B}ghp_ABCDEFGHIJKLMNOPQRSTUVWX"),
+                Level::Floor,
+                &People::default()
+            ),
+            format!("{many}so\u{200B}\u{E000}s28\u{E001}")
+        );
+    }
+
+    #[test]
+    fn unseen_characters_and_marks_in_plain_words_hide_nothing() {
+        let joined = "می\u{200C}روم و نمی\u{200C}خواهم ".repeat(12);
+        let shy = "in\u{AD}ter\u{AD}na\u{AD}tion\u{AD}al ".repeat(6);
+        for said in [
+            joined.as_str(),
+            shy.as_str(),
+            "Ship\u{200B}it on \u{F8FF}Friday, main\u{E0B0}src",
+            "नमस्ते, कैसे हैं आप? ปรับปรุงแล้ว",
+            "cafe\u{301} re\u{301}sume\u{301} Vie\u{323}\u{302}t",
+            "1\u{FE0F}\u{20E3} First 2\u{FE0F}\u{20E3} Second",
+            "⠓⠑⠇⠇⠕\u{2800}⠺⠕⠗⠇⠙",
+        ] {
+            assert_eq!(redact(said, Level::Full, &people()), said);
+        }
+    }
+
+    /// `is_unread` names every character Unicode calls control, format, private-use or ignorable,
+    /// and no other but the blank Braille pattern; marks are `is_mark`'s.
+    #[test]
+    fn unseen_characters_are_unicodes_own() {
+        let all: String = ('\0'..=char::MAX).collect();
+        let named = |class: &str| -> HashSet<char> {
+            let runs = re(&format!("{class}+"));
+            runs.find_iter(&all)
+                .flat_map(|m| m.as_str().chars())
+                .collect()
+        };
+        let marks = named(r"\p{M}");
+        let unseen =
+            named(r"[\p{Cc}\p{Cf}\p{Co}\p{Default_Ignorable_Code_Point}\x{2800}--[\t\n\r]]");
+        for c in all.chars() {
+            if marks.contains(&c) {
+                assert!(is_mark(c), "{c:?}");
+            } else {
+                assert_eq!(is_unread(c), unseen.contains(&c), "{c:?}");
+            }
         }
     }
 
