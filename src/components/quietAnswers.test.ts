@@ -1,0 +1,49 @@
+// @vitest-environment happy-dom
+// Which of the agents' answers keep the normal text colour (`needs-person`), and which are gray.
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map(), mode: { kind: "view" } } };
+vi.mock("../app", () => app);
+vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
+vi.mock("./promptRail", () => ({ promptRail: () => ({ el: document.createElement("div"), update: () => {}, layout: () => {}, back: () => {} }) }));
+beforeAll(async () => { await import("./threadTestHelpers"); }, 60_000);
+afterEach(async () => {
+  app.state.status.clear(); app.state.projects = [];
+  (await import("../chat")).chat.threads.delete("p");
+});
+
+const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const lead = { name: "AD", role: "sous" as const, backend: "claude", state: "busy", active: null };
+const asked = { type: "sent", id: "a", at: 1, text: "Fix the login page", to: "p", label: "AD" };
+const answer = (text: string) => ({ type: "reply", id: "a", at: 2, file: "a.md", seq: null, is_final: true, text });
+const toBot = (alias: string) => ({ type: "bot", id: "a", at: 1, alias, role: "me", from: "me", text: `@${alias} is it live` });
+const fromBot = (alias: string, text: string) => ({ type: "bot", id: "a", at: 2, alias, role: "bot", from: alias, text });
+
+/** Whether the answer in a thread of `events` is gray. */
+async function gray(...events: unknown[]) {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./threadTestHelpers");
+  app.state.projects = [project];
+  app.state.status.set("p", { kitchen_id: "k", agents: [lead] });
+  chat.threads.set("p", events as never);
+  const msg = chatView(project).querySelector('[data-msg="a#0"]')!;
+  expect(msg.classList.contains("under-ask")).toBe(true);
+  return !msg.classList.contains("needs-person");
+}
+
+it.each([
+  ["a question its agent didn't mark", "The fix is ready. Shall I merge it?", false],
+  ["one that @-mentions everyone, the viewer too", "Merged. @all-people, the page is live.", false],
+  ["an ordinary answer", "Merged the fix. Tests pass.", true],
+  ["a question in code", "Added the `ready?` check.", true],
+  ["a question in a quote", "> Shall I merge it?\n\nMerged.", true],
+  ["a mention of someone else", "Merged. @Wren has the next one.", true],
+  ["a mention in code", "Added `@all-people` to the list.", true],
+  ["a question reply review found routine", "<!-- yoke:quiet -->\nAll done. Anything else?", true],
+])("an agent's answer: %s", async (_, text, isGray) => {
+  expect(await gray(asked, answer(text))).toBe(isGray);
+});
+
+it("keeps a Plow chat's reply in the normal colour, and Help's ordinary answer gray", async () => {
+  expect(await gray(toBot("grok"), fromBot("grok", "It went live at noon."))).toBe(false);
+  expect(await gray(toBot("help"), fromBot("help", "Open Settings, then Rooms."))).toBe(true);
+});
