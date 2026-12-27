@@ -43,7 +43,10 @@ fn shows(value: &str, text: &str) -> bool {
     if value.len() >= FINDABLE && text.contains(value) {
         return true;
     }
-    let rest = value.split_once("://").map_or(value, |(_, rest)| rest);
+    let rest = ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| value.strip_prefix(scheme))
+        .unwrap_or(value);
     let mut parts = rest.as_bytes().windows(FINDABLE);
     parts.any(|part| text.as_bytes().windows(FINDABLE).any(|t| t == part))
 }
@@ -317,6 +320,9 @@ mod tests {
             "see https://developers.cloudflare.com/workers"
         ));
         assert!(shows("https://a.co", "see https://a.co"));
+        // Only a leading one is set aside: a key with a link inside it counts from its start.
+        let json = r#"{"private_key":"MIIEvQIBADANBg","auth_uri":"https://accounts.example"}"#;
+        assert!(shows(json, "unexpected MIIEvQIBAD"));
         // Too short to look for: it could be in any text.
         assert!(!shows("abc", "abc"));
     }
