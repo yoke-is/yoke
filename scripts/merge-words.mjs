@@ -123,7 +123,7 @@ function merge(baseText, oursText, theirsText) {
   }
   const sides = { ours, theirs };
   // Whether a place ends with new words that begin the sentence after it.
-  const runsOn = (p) => p.changes.some((c) => c.to === p.hi && !endsBefore(sides[c.name], c.end));
+  const runsOn = (p) => p.changes.some((c) => c.to === p.hi && c.end > c.at && !endsBefore(sides[c.name], c.end));
   const text = (side, [a, b]) => side.words.slice(a, b).join(" ");
   // Each side's words for a place: its changes there, with the unchanged base words between them.
   const wordsOf = (p, name) => {
