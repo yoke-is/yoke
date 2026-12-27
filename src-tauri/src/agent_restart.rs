@@ -93,7 +93,7 @@ fn watch(
         match b.status(project) {
             Ok(status) => match status.agents.iter().find(|a| a.name == cook) {
                 // Once kitchen has said yes, a hold is a new one, from a restart that failed.
-                Some(a) if lost.is_some() && needs_restart(a) => {
+                Some(a) if lost.is_some() && needs_restart(a) && !left(&a.blocked) => {
                     // A command whose answer was lost may still be on its way in.
                     unchanged += 1;
                     if let Some(e) = lost.as_ref().filter(|_| unchanged > SETTLED) {
@@ -130,6 +130,13 @@ fn watch(
 fn needs_restart(a: &AgentState) -> bool {
     let reason = a.blocked.as_ref().and_then(|b| b["reason"].as_str());
     reason.is_some_and(|r| r.contains("hasn't seen it end"))
+}
+
+/// Whether kitchen says it tried to restart the agent and left it as it was: its old session was
+/// never stopped.
+fn left(blocked: &Option<Value>) -> bool {
+    let reason = blocked.as_ref().and_then(|b| b["reason"].as_str());
+    reason.is_some_and(|r| r.contains("couldn't restart it"))
 }
 
 /// Whether kitchen's `blocked` says that a session didn't start. A kitchen too old to give a kind
@@ -179,13 +186,22 @@ fn refusal(project: &Project, cook: &str, e: &BridgeError) -> BridgeError {
 }
 
 fn log(b: &KitchenBridge, project: &Project, cook: &str, end: &End) {
-    let how = match end {
-        End::Back => "it is back, with its conversation",
-        End::Starting => "it was still starting after a minute",
-        End::Held { .. } => "it didn't start again",
-        End::Down => "its old session ended, and no new one was running",
-        End::Stopped => "everything was stopped before it was back",
-        End::Unknown => "nothing said how it ended",
+    let (did, how) = match end {
+        End::Back => ("Restarted", "it is back, with its conversation"),
+        End::Starting => ("Restarted", "it was still starting after a minute"),
+        End::Held { blocked } if left(&Some(blocked.clone())) => {
+            ("Tried to restart", "it couldn't be, and was left as it was")
+        }
+        End::Held { .. } => ("Restarted", "it didn't start again"),
+        End::Down => (
+            "Restarted",
+            "its old session ended, and no new one was running",
+        ),
+        End::Stopped => (
+            "Asked for a restart of",
+            "everything was stopped before it was back",
+        ),
+        End::Unknown => ("Asked for a restart of", "nothing said how it ended"),
     };
     let dir = b.store().dir();
     let host = crate::audit::Actor {
@@ -196,7 +212,7 @@ fn log(b: &KitchenBridge, project: &Project, cook: &str, end: &End) {
     let mut fact = crate::audit::Fact::new(
         crate::yoked::log::now_secs(),
         "agent_restart",
-        format!("Restarted the agent {cook}: {how}"),
+        format!("{did} the agent {cook}: {how}"),
         host,
     );
     fact.agent = Some(cook.into());
@@ -211,6 +227,9 @@ mod tests {
     use crate::bridge::tests::Rig;
 
     const HELD: &str = r#"{"id":"startup","kind":"startup","reason":"eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart eng1 by itself."}"#;
+
+    /// Kitchen took the restart and couldn't begin it.
+    const LEFT: &str = r#"{"id":"startup","kind":"startup","reason":"eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end. Kitchen left it running because it couldn't restart it: Claude is not logged in. Once that is fixed, run kitchen restart eng1 again."}"#;
 
     /// Writes what `kitchen status` says of eng1 to `file`.
     fn says(rig: &Rig, file: &str, state: &str, blocked: &str) {
@@ -268,14 +287,13 @@ mod tests {
                 },
                 "didn't start again",
             ),
-            // Kitchen couldn't begin, so it is held as before.
             (
                 "blocked",
-                HELD,
+                LEFT,
                 End::Held {
-                    blocked: serde_json::from_str(HELD).unwrap(),
+                    blocked: serde_json::from_str(LEFT).unwrap(),
                 },
-                "didn't start again",
+                "Tried to restart the agent eng1: it couldn't be",
             ),
             ("exited", "null", End::Down, "no new one"),
         ];
@@ -289,7 +307,7 @@ mod tests {
             let log = logged(&rig, &p);
             assert_eq!(log.len(), 1, "{log:?}");
             assert!(
-                log[0].starts_with("Restarted the agent eng1: ") && log[0].contains(says_log),
+                log[0].contains(" the agent eng1: ") && log[0].contains(says_log),
                 "{log:?}"
             );
         }
@@ -357,20 +375,26 @@ mod tests {
 
     #[test]
     fn a_restart_whose_answer_was_lost_is_judged_by_the_status() {
-        for taken in [true, false] {
+        for (taken, state, blocked) in [
+            (true, "idle", "null"),
+            (true, "blocked", LEFT),
+            (false, "idle", "null"),
+        ] {
             let (rig, _) = held(if taken {
                 r#"cp "$d/next.json" "$d/now.json"; touch "$d/drop""#
             } else {
                 r#"touch "$d/drop""#
             });
             let p = rig.project("box", "chef", "/work/chef");
-            says(&rig, "next.json", "idle", "null");
+            says(&rig, "next.json", state, blocked);
             lossy(&rig);
             let end = press(&rig, &p);
-            if taken {
-                assert_eq!(end, Ok(End::Back));
-            } else {
-                assert!(matches!(end, Err(BridgeError::Unreachable(_))), "{end:?}");
+            match (taken, state) {
+                (true, "idle") => assert_eq!(end, Ok(End::Back)),
+                (true, _) => assert!(matches!(end, Ok(End::Held { .. })), "{end:?}"),
+                (false, _) => {
+                    assert!(matches!(end, Err(BridgeError::Unreachable(_))), "{end:?}")
+                }
             }
             assert_eq!(logged(&rig, &p).len(), usize::from(taken));
         }
