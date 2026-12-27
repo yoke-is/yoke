@@ -22,12 +22,17 @@ export interface RailAnswer {
   open: () => void;
   /** A message that @-mentions the viewer, drawn blue; otherwise one waiting on their answer, red. */
   mention?: boolean;
+  /** Red too: the thread one of the viewer's own messages didn't go to. */
+  unsent?: boolean;
 }
+
+/** What a mark is for: each kind has at most one at each end of the rail. */
+export const railKind = (a: Pick<RailAnswer, "mention" | "unsent">) => (a.mention ? "mention" : a.unsent ? "unsent" : "answer");
 
 /** Where the reader was before a jump: a dot at `el`'s place, shown from `at` for `stay` ms, then
  *  fading out over `fade` ms. Pressing it calls `open`. */
 export interface RailBack {
-  el: HTMLElement;
+  el: RailAnswer["el"];
   at: number;
   stay: number;
   fade: number;
@@ -58,6 +63,9 @@ export function lineLength(chars: number): number {
 /** How far above the thread's end a mark can sit and still end the line: the length of the line's own
  *  fade (styles.css). Above that the line runs on past it, all the way down. */
 const LINE_FADE = 72;
+
+/** Half the back mark's height (`.rail-back` in styles.css). */
+const BACK_HALF = 9;
 
 /** Where a jumped-to prompt lands below the thread's top edge. */
 const PAD = 16;
@@ -162,8 +170,9 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     const total = thread.scrollHeight;
     const view = thread.clientHeight;
     const scrolled = thread.scrollTop;
-    const answerTops = answers.map((a) => (a.el === "start" ? 0 : a.el === "end" ? total : a.el.offsetTop));
-    const backTop = backMark?.el.offsetTop ?? 0;
+    const topOf = (el: RailAnswer["el"]) => (el === "start" ? 0 : el === "end" ? total : el.offsetTop);
+    const answerTops = answers.map((a) => topOf(a.el));
+    const backTop = backMark ? topOf(backMark.el) : 0;
     dots = placeDots(tops, total, view);
     hot = null;
     dotEls = dots.map((d) => {
@@ -193,7 +202,12 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       answerEls[i].style.height = `${gap}px`;
       end = Math.max(end, y - 1.5);
     }
-    if (backMark && backEl) backEl.style.top = `${(backTop / (total || 1)) * view}px`;
+    if (backMark && backEl) {
+      const at = (backTop / (total || 1)) * view;
+      // At an end it stands whole, clear of the marks there, which it would cover.
+      const there = answers.filter((a) => a.el === backMark!.el).length * gap + BACK_HALF;
+      backEl.style.top = `${backMark.el === "start" ? there : backMark.el === "end" ? view - there : at}px`;
+    }
     if (end >= view - LINE_FADE) line.style.setProperty("--rail-end", `${Math.max(0, end)}px`);
     else line.style.removeProperty("--rail-end");
     mark(scrolled, view, total);
@@ -333,7 +347,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     // Only a question with an id keeps its button: one known by its place could be another question.
     const kept = new Map(answerEls.filter((tick) => tick.dataset.key).map((tick) => [tick.dataset.key, tick]));
     answerEls = answers.map((a) => {
-      const key = typeof a.el === "string" ? `past-${a.el}` : a.el.dataset.msg;
+      const key = typeof a.el === "string" ? `past-${a.el}-${railKind(a)}` : a.el.dataset.msg;
       const reused = key ? kept.get(key) : undefined;
       const tick = reused ?? answerTick(key);
       if (key) {

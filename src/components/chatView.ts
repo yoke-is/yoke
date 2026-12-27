@@ -86,7 +86,7 @@ import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { chatRestart } from "./kitchenRestart";
 import { teamLine } from "./team";
-import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
+import { promptRail, railKind, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
@@ -144,8 +144,9 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  (see `step`); `callOff` stops waiting for that. `pressed`: something in the thread is being
  *  pressed, whose redraw doesn't wait for a scroll to end. `filling` calls off the
  *  wait to draw older turns above a reader who left the end (see `fillAbove`). `slowAt`: when the last slow redraw ended.
+ *  `returning`: the place the next redraw puts them back at, when it wasn't drawn (see `goBack`).
  *  `places`: where the reader left each channel, by its id (see `changeChannel`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; places: Map<string, Place>; fromBottom: number | null; filling?: () => void; reading?: Anchor | null; below: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; returning?: Anchor; unseen: boolean; seen?: { channel: string; ids: Set<string> }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; col?: HTMLElement; inputAt?: number; pressed?: boolean; next?: Next; callOff?: () => void; slowAt?: number; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -415,7 +416,10 @@ export function chatView(p: Project): HTMLElement {
   rememberScroll(s, true);
   // Read here, before anything changes, so it lays nothing out.
   const wasAt = s.el.scrollTop;
-  const left = pendingRestore ?? placeNow(s);
+  // Going back to a place that wasn't drawn: nothing on the page now says where the reader is to be.
+  const returning = s.returning;
+  s.returning = undefined;
+  const left = pendingRestore ?? (returning ? { anchor: returning, target: null, refocus: false, kept: false, at: 0 } : placeNow(s));
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in. An agent's line that waits on the
   // person is in every one.
@@ -450,29 +454,24 @@ export function chatView(p: Project): HTMLElement {
   }
   const reading = openThread(p.id);
   if (reading && chat.threads.has(p.id) && !groups.some(([first]) => first.id === reading.root)) dropThread();
-  // A message asked for from elsewhere is drawn even when it is older than the window.
-  // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
-  // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
+  // Only a message asked for from elsewhere (`jump`) moves what is drawn. A question still waiting on
+  // the person, their message that didn't go, an unopened mention and the place New messages left can
+  // each be thousands of messages back, and a redraw costs about as much as what it draws: one that
+  // isn't drawn has its mark at the end of the rail it is past (`show`).
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p));
-  const wanted = asks.filter((e) => e.type !== "agent_chat").map((e) => threads.top(e.id));
-  for (const key of answerIds) wanted.push(threads.top(key));
-  // So is the first message of a thread where the viewer's own didn't go.
+  // The first message of each thread where the viewer's own didn't go, with the newest one's words.
+  const unsent = new Map<string, string>();
   if (isGuestIn(p.id)) for (const m of channelTurns(p.id, joinedIn(p.id)?.outbox ?? [])) {
     const root = notSent(m) ? threads.goesTo(m.context) : null;
-    if (root) wanted.push(root);
+    if (root) unsent.set(root, m.text);
   }
-  // An unopened message that @-mentions the viewer isn't: it can be thousands of messages back, and
-  // each redraw costs about as much as what it draws. Its mark waits at the rail's end (`show`).
   const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
-  // The place New messages left stays drawn while its mark can take the reader back there.
-  const backId = s.back?.anchor.key.split("#")[0];
-  if (backId) wanted.push(threads.top(backId));
   const ids = groups.map(([first]) => first.id);
   if (jump?.project === p.id) {
     const id = jump.key.split("#")[0];
     showAround(s.win, ids, threads.top(id));
   }
-  const start = windowStart(s.win, ids, wanted);
+  const start = windowStart(s.win, ids);
   const end = windowEnd(s.win, ids);
   const made = { ...s.win };
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
@@ -491,7 +490,7 @@ export function chatView(p: Project): HTMLElement {
   const col = (s.col ??= h("div", { class: "col" }));
   // The messages are the slow part, made ahead of the change to the page. The rest is made with it:
   // some of it holds fields kept across redraws, which making it takes off the page.
-  const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
+  const messages = windowed(p, groups, start, end, s.later, known, prompts, answerIds, threads);
   s.pill ??= newMessagesPill(p.id, s);
   const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...(answersInThread(t) ? [] : t.replies.map((r) => r.key))])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
@@ -511,31 +510,36 @@ export function chatView(p: Project): HTMLElement {
     const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
     // One in a thread is marked at the message its thread hangs from.
     const near = (key: string) => msg(key) ?? msg(topKey(turns, threads.top(key.split("#")[0])));
-    const ticks = answers.flatMap((item): RailAnswer[] => {
+    const ticks: RailAnswer[] = [];
+    // One mark for all of a kind past an end, for the nearest: a mark each would push the others from
+    // where their messages are.
+    const past = { start: new Map<string, { at: number; tick: RailAnswer; more: number }>(), end: new Map<string, { at: number; tick: RailAnswer; more: number }>() };
+    const mark = (root: string, el: HTMLElement | null, tick: Omit<RailAnswer, "el">) => {
+      if (el) return void ticks.push({ el, ...tick });
+      const at = ids.indexOf(threads.top(root));
+      const end = at < start ? "start" : "end";
+      if (at < 0) return;
+      const kind = railKind(tick), had = past[end].get(kind), more = had ? had.more + 1 : 0;
+      const nearer = !had || (end === "start" ? at > had.at : at < had.at);
+      past[end].set(kind, nearer ? { at, tick: { el: end, ...tick }, more } : { ...had, more });
+    };
+    for (const item of answers) {
       const key = answerKey(item, turns.find((t) => t.id === item.key));
-      const el = near(key);
-      return el ? [{ el, label: `Needs you: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
-    });
-    const mentionTick = (el: RailAnswer["el"], t: Turn, more = 0): RailAnswer => ({ el, mention: true, label: `Mentions you: ${firstLine(t.text, 160)}${more ? ` (and ${more} more ${el === "start" ? "above" : "below"})` : ""}`, open: () => {
+      mark(item.key, near(key), { label: `Needs you: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) });
+    }
+    // The Inbox lists none of a joined project's.
+    if (guest) for (const e of asks) if ("text" in e && !answerIds.has(e.id)) mark(e.id, near(e.id), { label: `Needs you: ${firstLine(e.text, 160)}`, open: () => showInChat(p.id, e.id) });
+    // Drawn, the message its thread hangs from says so itself.
+    for (const [root, text] of unsent) if (!near(root)) mark(root, null, { unsent: true, label: `Not sent: ${firstLine(text, 160)}`, open: () => showInChat(p.id, root, undefined, true) });
+    for (const t of mentioned) mark(t.id, near(t.id), { mention: true, label: `Mentions you: ${firstLine(t.text, 160)}`, open: () => {
       markOpened(browserStore(), p.id, mentionKey(t));
       showInChat(p.id, t.id);
     } });
-    const above: { at: number; t: Turn }[] = [], below: typeof above = [];
-    for (const t of mentioned) {
-      const el = near(t.id);
-      if (el) ticks.push(mentionTick(el, t));
-      else {
-        const at = ids.indexOf(threads.top(t.id));
-        if (at >= 0) (at < start ? above : below).push({ at, t });
-      }
-    }
     ticks.sort((a, b) => (a.el as HTMLElement).compareDocumentPosition(b.el as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
-    // One mark for all of those past an end, for the nearest: a mark each would push the others from
-    // where their messages are.
-    above.sort((a, b) => b.at - a.at);
-    below.sort((a, b) => a.at - b.at);
-    if (above.length) ticks.unshift(mentionTick("start", above[0].t, above.length - 1));
-    if (below.length) ticks.push(mentionTick("end", below[0].t, below.length - 1));
+    const nearest = (end: "start" | "end") => [...past[end].values()].sort((a, b) => a.at - b.at)
+      .map(({ tick, more }) => ({ ...tick, label: more ? `${tick.label} (and ${more} more ${end === "start" ? "above" : "below"})` : tick.label }));
+    ticks.unshift(...nearest("start"));
+    ticks.push(...nearest("end"));
     rail.update(prompts, ticks);
     // Reading a mention clears it, as opening its mark does.
     watchMentions = () => watchMentionsRead(s.el, mentioned.flatMap((t) => {
@@ -544,8 +548,9 @@ export function chatView(p: Project): HTMLElement {
       return el ? [watchedMention(p, t, el, inPanel?.closest(".thread-list") ?? undefined)] : [];
     }), () => s.el.isConnected && !s.el.closest<HTMLElement>("main")?.inert && chatInFront(p));
     watchMentions();
-    const left = s.back && anchorIn(s.el, s.back.anchor);
-    rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
+    const backAt = s.back ? ids.indexOf(threads.top(s.back.anchor.key.split("#")[0])) : -1;
+    const leftEl = s.back && (anchorIn(s.el, s.back.anchor) ?? (backAt < 0 ? null : backAt < start ? "start" : "end"));
+    rail.back(s.back && leftEl ? { el: leftEl, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(p, s) } : null);
     // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
     const target = jump?.project === p.id && channelsRead
       ? msg(jump.key) ?? (jump.key.includes("#") ? null : near(jump.key))
@@ -723,17 +728,10 @@ function newMessagesPill(project: string, s: Scroller): HTMLButtonElement {
   return pill;
 }
 
-/** The message groups from `start` to `end`. A window that stops short of the end ends with
- *  `later`, then any group still waiting on the person beyond the window. */
-function windowed(p: Project, groups: TurnGroup[], start: number, end: number, waiting: string[], later: HTMLElement, known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>, threads: Threads): Node[] {
-  if (end >= groups.length) return chatMessages(p, groups.slice(start), known, prompts, answerIds, threads);
-  const wait = new Set(waiting);
-  const beyond = groups.slice(end).filter(([first]) => wait.has(first.id));
-  const nodes = chatMessages(p, [...groups.slice(start, end), ...beyond], known, prompts, answerIds, threads);
-  const from = new Set(beyond.flatMap((group) => group.map((t) => t.id)));
-  const at = nodes.findIndex((n) => n instanceof Element && from.has((n.getAttribute("data-msg") ?? n.querySelector("[data-msg]")?.getAttribute("data-msg") ?? "").split("#")[0]));
-  nodes.splice(at < 0 ? nodes.length : at, 0, later);
-  return nodes;
+/** The message groups from `start` to `end`. A window that stops short of the end ends with `later`. */
+function windowed(p: Project, groups: TurnGroup[], start: number, end: number, later: HTMLElement, known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>, threads: Threads): Node[] {
+  const nodes = chatMessages(p, groups.slice(start, end), known, prompts, answerIds, threads);
+  return end < groups.length ? [...nodes, later] : nodes;
 }
 
 /** The messages of `groups` with the line for each one's thread, and timestamped agent lines between.
@@ -1478,8 +1476,9 @@ function leftAt(project: string, s: Scroller, back: Back) {
   }, BACK_MS + BACK_FADE_MS);
 }
 
-/** Put the reader back where they were when they sent, as they had it. */
-function goBack(s: Scroller) {
+/** Put the reader back where they were when they sent, as they had it, drawing the messages around it
+ *  first when they aren't. */
+function goBack(p: Project, s: Scroller) {
   const back = s.back;
   if (!back) return;
   s.back = null;
@@ -1489,7 +1488,18 @@ function goBack(s: Scroller) {
   if (anchorIn(s.el, back.anchor)) {
     holdAnchor(s.el, back.anchor);
     s.anchor = back.anchor;
-  } else s.el.scrollTop = back.top;
+  } else {
+    const { groups, threads: { top } } = channelThreads(p);
+    const ids = groups.map(([first]) => first.id).filter((id) => top(id) === id);
+    const root = top(back.anchor.key.split("#")[0]);
+    if (ids.includes(root)) {
+      showAround(s.win, ids, root);
+      s.returning = back.anchor;
+      s.top = s.el.scrollTop;
+      return render();
+    }
+    s.el.scrollTop = back.top;
+  }
   s.top = s.el.scrollTop;
 }
 
