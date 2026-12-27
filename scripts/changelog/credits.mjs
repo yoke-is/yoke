@@ -64,7 +64,7 @@ const askersOf = (c) => [...(c?.message ?? "").matchAll(/^asked-by:[ \t]*@?([a-z
 export function creditFor(commits, { people, shared, agents, asked = new Map() } = LISTS, pr = null) {
   const names = commits.flatMap(askersOf);
   const byName = (name, list = people) => [...list].find(([, login]) => login.toLowerCase() === name.toLowerCase());
-  const askers = [...names.map(byName).filter(Boolean), ...[...people].filter(([id]) => pr && asked.get(id)?.includes(pr))]
+  const askers = [...names.map((n) => byName(n)).filter(Boolean), ...[...people].filter(([id]) => pr && asked.get(id)?.includes(pr))]
     .map(([databaseId, login]) => ({ databaseId, login }));
   const wrote = usersOf(commits);
   const unique = [...new Map([...askers, ...wrote].map((u) => [u.databaseId, u])).values()].sort((a, b) => wrote.includes(b) - wrote.includes(a));
