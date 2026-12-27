@@ -12,6 +12,7 @@ import { withComments } from "./epicDiscussionLogic";
 import { liveOwnerLine, ownerLine, ownerTitle, rowOwnerLine, workerLine } from "./ownerLogic";
 import { ownerAgentLine, removeOwnerAgentQuestion, whoseAgent } from "./ownerAgentsLogic";
 import { personFacts } from "./personLogic";
+import { ownSpeaker, ownSpeakerKey } from "./components/messageFace";
 import { memberAvatar } from "./photos";
 import { invitationWords } from "./serverProjectLogic";
 import { waitingTitle } from "./shareLogic";
@@ -35,6 +36,7 @@ it("shows it that way wherever a recorded name is drawn", () => {
     ownAgents: [ownerAgentLine(agent), whoseAgent(agent), removeOwnerAgentQuestion(agent, "Site").detail],
     channel: guestChannels({ member: "me", host: { name: "drodio" }, outbox: [], channels: { channels: [], placed: {}, names: { u: "drodio" } } as never })?.people.map((x) => x.label),
     invited: [invitationWords({ host: "drodio", name: "Site", role: "owner" } as never), invitationWords({ host: "drodio", name: "Site", role: "owner", domain: "example.com" } as never)],
+    ownMessage: [ownSpeaker({ name: "drodio", role: "host" }).map((el) => (el as HTMLElement | null)?.outerHTML), ownSpeakerKey({ name: "drodio", role: "host" })],
     waiting: waitingTitle(member),
     avatar: memberAvatar("D", "drodio").outerHTML,
     signedIn: [shownName({ user_id: "u", name: "", email: "drodio@example.com", org: null, org_name: null }), shownName({ user_id: "u", name: "drodio", email: "", org: null, org_name: null })],

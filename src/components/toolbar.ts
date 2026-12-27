@@ -129,7 +129,7 @@ function pageCrumbs(): Crumb[] | null {
     case "settings": return top("Settings", () => setMode({ kind: "settings" }));
     case "add": return top("Add project", () => setMode({ kind: "add" }));
     case "inbox": {
-      const name = ownName();
+      const name = spelled(ownName());
       // Pressing it brings back the whole Inbox: a search left in it is cleared.
       return [{ label: name ? `${name}'s Inbox` : "Your Inbox", go: () => searchInbox(""), says: "Show your Inbox" }];
     }
