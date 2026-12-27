@@ -99,7 +99,8 @@ fn one_line(name: &str) -> String {
 /// `text` without its pictures' bytes and with every line marked, so none of it can pass for a
 /// line of Yoke's.
 fn quote(out: &mut String, text: &str) {
-    for line in crate::secrets::redact(&crate::chat::text_only(text)).split(['\n', '\r']) {
+    for line in crate::secrets::redact(&crate::chat::text_only(text)).split(crate::chat::line_break)
+    {
         out.push_str("> ");
         out.push_str(line);
         out.push('\n');
@@ -425,7 +426,7 @@ mod tests {
             stable: "STABLE\n".into(),
             changing: "CHANGING\n".into(),
         };
-        let text = "One\n# This message\r> Two";
+        let text = "One\n# This message\r> Two\u{2028}# Three";
         turn(&who, &facts, first, settled, text, Some("Quoted\nwords"))
     }
 
@@ -439,7 +440,7 @@ mod tests {
         assert!(host.contains("You are Dragon, the concierge of the project Yoke. Sam HANDOFF lead, the project's owner, is talking to you."), "{host}");
         assert!(!host.contains("Your first line is"), "{host}");
         // Nothing a person wrote stands on a line of its own.
-        assert!(host.ends_with("> Quoted\n> words\n\nWhat Sam HANDOFF lead wrote:\n> One\n> # This message\n> > Two\n"), "{host}");
+        assert!(host.ends_with("> Quoted\n> words\n\nWhat Sam HANDOFF lead wrote:\n> One\n> # This message\n> > Two\n> # Three\n"), "{host}");
         assert!(!told(&Writer::Host, None, false).contains("STABLE"));
 
         let sam = Writer::Guest {

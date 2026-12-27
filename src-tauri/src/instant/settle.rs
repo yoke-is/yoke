@@ -10,7 +10,7 @@ use regex::Regex;
 use super::record::{reply_file, Target};
 use super::scope::{Writer, LEAD};
 use crate::channels::{Channel, View};
-use crate::chat::{Author, Event, Role, Threads};
+use crate::chat::{quote_of, Author, Event, Role, Threads};
 
 /// Whom the person addressed, by an @mention or as the composer's recipient. A name in plain
 /// words doesn't count.
@@ -407,28 +407,14 @@ fn person(author: &Author) -> Person {
     }
 }
 
-/// A message quoted in a reply, as `encodeReply` in src/replyLogic.ts writes it.
-#[derive(serde::Deserialize)]
-struct Quote {
-    id: String,
-    #[serde(default)]
-    text: String,
-    /// Which of its pictures the reply is about.
-    image: Option<u32>,
-}
-
-fn quote_of(context: &str) -> Option<Quote> {
-    let (first, rest) = context.trim().split_once('\n')?;
-    if !first.starts_with("[Quoted Yoke message") {
-        return None;
-    }
-    serde_json::from_str(rest.lines().next()?).ok()
-}
-
 /// The id of the message that `context` quotes, by a reply or from a shared item's page.
 fn quoted(context: &str) -> Option<String> {
     match context.trim().strip_prefix("Reply on the shared message ") {
-        Some(id) => Some(id.trim().into()),
+        // A shared answer is named by its row, `id#0`, and a shared thread by its first message.
+        Some(key) => {
+            let id = key.split('#').next().unwrap_or_default().trim();
+            Some(id.strip_prefix("thread-").unwrap_or(id).into())
+        }
         None => quote_of(context).map(|q| q.id),
     }
 }
@@ -746,8 +732,21 @@ mod tests {
         c.sent("s1", &sam(), None);
         c.reply("s1", 1, false, "Which one do you mean?");
         assert!(c.open(&sam(), Some("s1")));
-        let shared = "Reply on the shared message s1";
-        assert!(c.questions.open_to(&sam(), "general", Some(shared), 2));
+        // From the page of the message, of the answer that asks, and of the thread, after another
+        // thread had the channel's last word.
+        c.sent("s2", &sam(), None);
+        c.reply("s2", 1, true, "It shipped today.");
+        assert!(!c.open(&sam(), None));
+        for (key, open) in [
+            ("s1", true),
+            ("s1#0", true),
+            ("thread-s1", true),
+            ("s2#0", false),
+        ] {
+            let shared = format!("Reply on the shared message {key}");
+            let said = c.questions.open_to(&sam(), "general", Some(&shared), 2);
+            assert_eq!(said, open, "{key}");
+        }
     }
 
     #[test]

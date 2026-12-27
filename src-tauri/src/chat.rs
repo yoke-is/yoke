@@ -270,8 +270,26 @@ fn invisible(c: char) -> bool {
             | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E00FF}' | '\u{E01F0}'..='\u{E0FFF}')
 }
 
+/// A message quoted in a reply, as `encodeReply` in src/replyLogic.ts writes it.
+#[derive(serde::Deserialize)]
+pub(crate) struct Quote {
+    pub id: String,
+    #[serde(default)]
+    pub text: String,
+    /// Which of its pictures the reply is about.
+    pub image: Option<u32>,
+}
+
+pub(crate) fn quote_of(context: &str) -> Option<Quote> {
+    let (first, rest) = context.trim().split_once('\n')?;
+    if !first.starts_with("[Quoted Yoke message") {
+        return None;
+    }
+    serde_json::from_str(rest.lines().next()?).ok()
+}
+
 /// A character that starts a new line in some reader, though not every one is a control.
-fn line_break(c: char) -> bool {
+pub(crate) fn line_break(c: char) -> bool {
     matches!(
         c,
         '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'
