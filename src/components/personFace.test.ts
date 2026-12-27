@@ -102,7 +102,8 @@ it("your own picture and name open your panel, under the name and photo you sign
 
 it("signed out, your messages say You and your panel has this Mac's name for you", async () => {
   const { on, press, draw, title } = await open();
-  expect([on("own", "pill").textContent, on("own", "pill").title]).toEqual(["You", "About you"]);
+  const pill = on("own", "pill");
+  expect([pill.textContent, pill.getAttribute("aria-description"), pill.title]).toEqual(["You", "About you", ""]);
   press("own", "face");
   // The Mac's name is read once the panel asks for it.
   await new Promise((r) => setTimeout(r, 0));

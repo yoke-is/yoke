@@ -31,7 +31,7 @@ export function ownSpeaker(author: Author, p?: Project): Child[] {
   if (pill && !name) {
     // Without a name the pill would call them by their role.
     pill.querySelector("b")!.textContent = shown;
-    pill.title = "About you";
+    pill.setAttribute("aria-description", "About you");
   }
   return [
     p ? personFace(p, who, face) : face,
