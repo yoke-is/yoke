@@ -60,7 +60,7 @@ import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { reviewBadge } from "./reviewBadge";
 import { personPill, pressesPanel, repaintPersonPills } from "./personPill";
-import { factsIn, togglePersonPanel } from "./personPanel";
+import { factsIn, placeBefore, togglePersonPanel } from "./personPanel";
 import { waitingRoom } from "./waitingRoom";
 import { listedOwnerAgents } from "./ownerAgents";
 import { isOwnerAgentMention, ownerAgentMentions } from "../ownerAgentsLogic";
@@ -90,7 +90,7 @@ import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promp
 import { watchMentionsRead } from "./mentionReading";
 import { currentInbox, openInboxFor } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
-import { agentNamesFrom, firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
+import { agentNamesFrom, firstLine, mentionHandlesFrom, needsPerson, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
 import { channelsFrom } from "../attention";
 import { mentionChannels } from "./channelsPanel";
@@ -352,7 +352,7 @@ function askWindowOnly(p: Project, now = Date.now()): Set<string> {
 
 /** The thread the chat shows: everything but what was said inside an Inbox card and not moved
  *  here, and what stays in an Ask window. */
-const chatTurns = (p: Project) => {
+export const chatTurns = (p: Project) => {
   const askOnly = askWindowOnly(p);
   return readableTurns(p.id, threadTurns(p.id)).filter((t) => !inCardOnly(t) && !askOnly.has(t.id));
 };
@@ -1741,7 +1741,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sent = h(
       "div",
       { class: `msg spoken ${mine ? "me" : "them"}`, "data-msg": t.id, ...only },
-      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
+      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -1786,7 +1786,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const agent = agentFor(target ?? p, t, r.from);
     const msg = h(
       "div",
-      { class: `msg spoken${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
+      { class: `msg spoken${needsPerson(r.text) ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
       h("div", { class: "who" },
         help ? asFace(helpFace())
           // A Plow chat can answer with a person's words, and nothing here says which it was.
@@ -1956,7 +1956,7 @@ const openFolds = new Set<string>();
 function updatesFold(keys: string[], names: string[], senders: (AgentState | undefined)[], nodes: Node[]): HTMLElement {
   const key = keys[0];
   const kinds = [...new Map(senders.flatMap((a) => { const k = kindOf(a?.backend); return k ? [[k.key, k] as const] : []; })).values()];
-  const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), h("span", {}, foldLabel(names))), `chat-fold:${key}`);
+  const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), ...foldLabel(names).split(/(?= · )/).map((part) => h("span", {}, part))), `chat-fold:${key}`);
   const box = h("details", { class: "chat-fold", "data-fold": key }, summary, h("div", { class: "chat-fold-body" }, ...nodes)) as HTMLDetailsElement;
   box.open = read(() => keys.some((k) => openFolds.has(k)));
   const keep = (open: boolean) => void (open ? openFolds.add(key) : keys.forEach((k) => openFolds.delete(k)));
@@ -2037,15 +2037,18 @@ function interruptControl(p: Project, t: Turn, name: string): HTMLElement | null
 /** Whether the cook `t` waits on was interrupted after `t` was sent, and since then neither steered nor
  *  asked for `t` again, which has it answer after all. */
 function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
-  let stopped = false;
+  // When it was interrupted, 0 while nothing says it still is.
+  let stopped = 0;
   for (const e of events) {
-    if (e.type === "asked_again" && e.id === t.id) stopped = false;
+    // This line is written once the ask has gone, with when that began: an interrupt made meanwhile is
+    // already read, and came after it.
+    if (e.type === "asked_again" && e.id === t.id && e.at > stopped) stopped = 0;
     if ((e.type !== "interrupted" && e.type !== "steered") || e.at <= t.at || e.cook !== t.cook || e.to !== t.to) continue;
-    if (e.type === "interrupted") stopped = true;
+    if (e.type === "interrupted") stopped = Math.max(stopped, e.at);
     // A steer whose Enter failed sits in the agent's input: it hasn't been told anything yet.
-    else if (e.entered) stopped = false;
+    else if (e.entered) stopped = 0;
   }
-  return stopped;
+  return stopped > 0;
 }
 
 /** A message whose agent was interrupted: no answer until it's told to go on, and the way to tell it.

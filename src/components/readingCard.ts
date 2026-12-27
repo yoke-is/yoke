@@ -7,9 +7,9 @@ import type { Project } from "../logic";
 import { READING_CHOICES, answerLine, choiceRefusal, type Ask, type ReadingCard } from "../readingLogic";
 import { answerReading, answersIn, answersUnread, loadAnswers, readingBusy, readingProblem, retryReading, undoReading } from "../readings";
 import { stop } from "../stop";
-import { authorPlace } from "../thread";
 import { beadChip } from "./beadChip";
 import { messagePill } from "./messageReference";
+import { placeBefore } from "./personPanel";
 import { personPill } from "./personPill";
 
 const when = (at: number) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -24,7 +24,7 @@ function side(p: Project, label: string, ask: Ask, show: (id: string) => void): 
   }
   return h("div", { class: "reading-ask", ...read(() => hostOnlyMark(chat.threads.get(p.id), ask.id)) },
     h("h4", {}, label),
-    h("p", { class: "reading-who" }, personPill(p, ask.author), h("span", {}, `${authorPlace(ask.author)}, ${when(ask.at)}`), pill),
+    h("p", { class: "reading-who" }, personPill(p, ask.author), h("span", {}, `${read(() => placeBefore(p, ask.author))}${when(ask.at)}`), pill),
     h("p", { class: "reading-words" }, ask.text));
 }
 
