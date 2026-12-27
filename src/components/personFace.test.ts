@@ -102,25 +102,12 @@ it("your own picture and name open your panel, under the name and photo you sign
 
 it("signed out, your messages say You and your panel has this Mac's name for you", async () => {
   const { on, press, draw, title } = await open();
-  expect(on("own", "pill").textContent).toBe("You");
+  expect([on("own", "pill").textContent, on("own", "pill").title]).toEqual(["You", "About you"]);
   press("own", "face");
   // The Mac's name is read once the panel asks for it.
   await new Promise((r) => setTimeout(r, 0));
   draw();
   expect(title()).toBe("Ana at the Mac");
-}, 20_000);
-
-it("a message still on its way opens your panel too", async () => {
-  const { chat } = await import("../chat");
-  const { sendingTurns } = await import("./sendingTurns");
-  const { personPanelOpen } = await import("./personPanel");
-  chat.sending.set("p", [{ id: "s", at: 1, text: "Ship it", channel: "general" }] as never);
-  for (const part of ["face", "pill"]) {
-    const [row] = sendingTurns(p as never);
-    const before = personPanelOpen("p", { name: "", role: "host" });
-    row.querySelector<HTMLElement>(`.who > .person-${part}`)!.click();
-    expect(personPanelOpen("p", { name: "", role: "host" })).toBe(!before);
-  }
 }, 20_000);
 
 it("someone invited opens the owner's panel and their own the same way", async () => {

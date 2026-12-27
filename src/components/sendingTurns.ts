@@ -20,7 +20,7 @@ export function sendingTurns(p: Project, here: (context: string | undefined) => 
       h(
         "div",
         { class: "msg spoken me pending", ...sendingHostOnly(chat.threads.get(p.id), m) },
-        h("div", { class: "who mine" }, ...ownSpeaker(p, viewerIn(p.id)), h("span", { class: "who-at" }, time(m.at))),
+        h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id)), h("span", { class: "who-at" }, time(m.at))),
         m.context
           ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
           : null,
