@@ -222,6 +222,7 @@ export function installShortcuts(): () => void {
       if ((e.target as Element | null)?.closest?.(".canvas-host")) return;
       if (document.querySelector(".canvas-host")) {
         e.stopImmediatePropagation();
+        // ⌘ can be the talk key, held for this press: letting go of it mustn't send the draft.
         window.dispatchEvent(new Event(KEY_TAKEN));
       }
       // Outside Settings, ⌘F in a field or the terminal is left to the system.
@@ -233,8 +234,6 @@ export function installShortcuts(): () => void {
     if (!held) return;
     e.preventDefault();
     e.stopPropagation();
-    // ⌘ can be the talk key, held for this press: letting go of it mustn't send the draft.
-    window.dispatchEvent(new Event(KEY_TAKEN));
   };
   const oneKey = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.isComposing || e.repeat || !oneKeyOn()) return;

@@ -593,6 +593,7 @@ it("⌘F is left to a sketch only while the keyboard is in it", () => {
 it.each([
   ["⌘F in the chat", "KeyF", "<button>Build</button>"],
   ["⌘K in the message box", "KeyK", "<textarea></textarea>"],
+  ["⌘K in Find, which closes it", "KeyK", '<section role="dialog" aria-modal="true"><input></section>'],
   ["⌘F in the message box", "KeyF", "<textarea></textarea>"],
   ["⌘F in the message box beside a sketch", "KeyF", '<textarea></textarea><div class="canvas-host"></div>'],
 ])("%s, with ⌘ held to talk, sends nothing when ⌘ is let go", (_, code, html) => {
@@ -601,10 +602,14 @@ it.each([
   const talk = { onHoldStart: vi.fn(), onHoldEnd: vi.fn(), onAbandon: vi.fn() };
   const unbind = bindPushToTalk(window, talk);
   const at = put(html);
+  // Find and other dialogs hear ⌘K on the document and stop it there.
+  const dialog = (e: Event) => (e as KeyboardEvent).code === "KeyK" && e.stopImmediatePropagation();
+  document.addEventListener("keydown", dialog, true);
   press("MetaLeft", { metaKey: true }, at);
   expect(talk.onHoldStart).toHaveBeenCalledOnce();
   press(code, { metaKey: true }, at);
   at.dispatchEvent(new KeyboardEvent("keyup", { code: "MetaLeft", key: "Meta", bubbles: true }));
+  document.removeEventListener("keydown", dialog, true);
   unbind();
   localStorage.removeItem("yoke.voice.talkKey");
   expect(talk.onAbandon).toHaveBeenCalledOnce();

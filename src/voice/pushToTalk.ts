@@ -17,7 +17,7 @@
 
 import { isTalkKey } from "./talkKey";
 
-/** On `window` when a shortcut took a key press, which then never gets here as a keydown. */
+/** On `window` when a key press is stopped before any later listener there can hear it. */
 export const KEY_TAKEN = "yoke-key-taken";
 
 export interface PushToTalkHandlers {
@@ -39,14 +39,13 @@ export function bindPushToTalk(target: EventTarget, h: PushToTalkHandlers): () =
     held = false;
     h.onAbandon();
   };
+  // Heard on the way down, since whatever acts on the key (a shortcut, a dialog) may stop it there.
+  const chord = (ev: Event) => {
+    if (!isTalkKey(ev as KeyboardEvent)) abandon();
+  };
   const down = (ev: Event) => {
     const e = ev as KeyboardEvent;
-    const talk = isTalkKey(e);
-    if (held && !talk) {
-      abandon();
-      return;
-    }
-    if (!talk || e.repeat || held) return;
+    if (!isTalkKey(e) || e.repeat || held) return;
     held = true;
     h.onHoldStart();
   };
@@ -57,6 +56,7 @@ export function bindPushToTalk(target: EventTarget, h: PushToTalkHandlers): () =
     h.onHoldEnd();
   };
 
+  target.addEventListener("keydown", chord, true);
   target.addEventListener("keydown", down);
   target.addEventListener(KEY_TAKEN, abandon);
   target.addEventListener("keyup", up);
@@ -65,6 +65,7 @@ export function bindPushToTalk(target: EventTarget, h: PushToTalkHandlers): () =
   target.addEventListener("contextmenu", abandon);
   return () => {
     abandon();
+    target.removeEventListener("keydown", chord, true);
     target.removeEventListener("keydown", down);
     target.removeEventListener(KEY_TAKEN, abandon);
     target.removeEventListener("keyup", up);
