@@ -555,8 +555,8 @@ describe("toolbar", () => {
     const [chat, sketch] = seg.querySelectorAll("button");
     expect([chat, sketch].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Chat", "true"], ["Sketch", "false"]]);
     expect([chat, sketch].map((b) => b.querySelector("svg path")!.getAttribute("d")!.slice(0, 13))).toEqual(["M2.25 12.76c0", "M4 15c2 -4.97"]);
-    // ⌘⇧C and ⌘⇧B are marked on the tabs that carry them.
-    expect([chat.getAttribute("aria-keyshortcuts"), build.getAttribute("aria-keyshortcuts")]).toEqual(["Meta+Shift+C", "Meta+Shift+B"]);
+    // C or ⌘⇧C, and B or ⌘⇧B, are marked on the tabs that carry them.
+    expect([chat.getAttribute("aria-keyshortcuts"), build.getAttribute("aria-keyshortcuts")]).toEqual(["C Meta+Shift+C", "B Meta+Shift+B"]);
     app.state.view = "board";
     try {
       expect([...toolbar().querySelectorAll(".view-toggle button")].map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "true", "false", "false"]);
