@@ -1024,6 +1024,8 @@ pub struct Threads {
     held_notes: Mutex<HashSet<String>>,
     /// Held outbox posts whose sender has its note beside the file (project/file/run of posts).
     outbox_notes: Mutex<HashSet<String>>,
+    /// When each agent (project, name) was last ticketed that its request was refused.
+    refusals_told: Mutex<HashMap<(String, String), Vec<u64>>>,
     /// Names of attached sketches the Library takes only once they are sent, by their pictures.
     sketch_names: Mutex<HashMap<PathBuf, String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
@@ -1074,6 +1076,7 @@ impl Threads {
             uncancelled: Mutex::new(HashSet::new()),
             held_notes: Mutex::new(HashSet::new()),
             outbox_notes: Mutex::new(HashSet::new()),
+            refusals_told: Mutex::new(HashMap::new()),
             sketch_names: Mutex::new(HashMap::new()),
             remote_activity: Mutex::new(HashMap::new()),
             local_activity: Mutex::new(HashMap::new()),

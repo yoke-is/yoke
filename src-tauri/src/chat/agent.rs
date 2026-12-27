@@ -17,6 +17,10 @@ pub(crate) const MAX_OPEN_THREAD_COPIES: usize = 24;
 /// How many agent thread posts may follow one another with no word from a person before Yoke
 /// holds the next one, so agents can't keep each other talking unattended.
 pub(crate) const MAX_AGENT_POSTS_IN_A_ROW: usize = 6;
+/// How many refused requests an agent is ticketed about in an hour. Each ticket starts a turn that
+/// can write another bad request, so without an end the two would go round for good.
+const MAX_REFUSALS_TOLD: usize = 3;
+const REFUSALS_TOLD_MS: u64 = 60 * 60 * 1000;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -457,21 +461,18 @@ impl Threads {
                     }
                 };
                 let why = format!("Agent request was not sent: {explanation}");
-                self.agent_note(&source.id, &post.file, &why)?;
                 // Even a request that doesn't parse may say who sent it.
                 let sent: Option<serde_json::Value> =
                     serde_json::from_str(post.text[MARKER.len()..].trim()).ok();
                 let field = |k: &str| sent.as_ref().and_then(|v| v[k].as_str());
-                if let Some(from) = field("from") {
-                    tell_session(
-                        bridge,
-                        source,
-                        from,
-                        (&post.file, field("text")),
-                        &why,
-                        deliver,
-                    );
-                }
+                self.refuse(
+                    bridge,
+                    source,
+                    field("from"),
+                    (&post.file, field("text")),
+                    &why,
+                    deliver,
+                )?;
                 return Ok(true);
             }
         };
@@ -550,15 +551,14 @@ impl Threads {
         }
         if open_thread_copies(&events) + routes.len() > MAX_OPEN_THREAD_COPIES {
             let why = format!("Agent thread post was not sent: this project already has {MAX_OPEN_THREAD_COPIES} unanswered thread posts, counting one for each participant. Wait for answers before posting again.");
-            self.agent_note(&source.id, &post.file, &why)?;
-            tell_session(
+            self.refuse(
                 bridge,
                 source,
-                &request.from,
+                Some(&request.from),
                 (&post.file, Some(&request.text)),
                 &why,
                 deliver,
-            );
+            )?;
             return Ok(true);
         }
         for route in routes {
@@ -695,15 +695,14 @@ impl Threads {
                 return Err(invalid("wait for an answer before sending another request"));
             }
             let why = "Agent request was not sent: this project already has eight unanswered agent requests. Wait for an answer before submitting another request.";
-            self.agent_note(&source.id, &post.file, why)?;
-            tell_session(
+            self.refuse(
                 bridge,
                 source,
-                &request.from,
+                Some(&request.from),
                 (&post.file, Some(&request.text)),
                 why,
                 deliver,
-            );
+            )?;
             return Ok(true);
         }
         // Checking a cook's roster may have waited on SSH. A stop that landed
@@ -959,9 +958,74 @@ impl Threads {
             .remove(&held_key(thread, post));
     }
 
+    /// Shows in the chat that a request went nowhere and `why`, and tells its sender: beside its
+    /// file, in a session's inbox, and with a ticket to an agent of `source`, which may have ended
+    /// its turn to wait for the answer. `from` is what the request says, if it can be read.
+    fn refuse(
+        &self,
+        bridge: &KitchenBridge,
+        source: &Project,
+        from: Option<&str>,
+        request: (&str, Option<&str>),
+        why: &str,
+        deliver: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let new = self.note_once(&source.id, request.0, why)?;
+        // Without a sender it can read, `tell_session` only leaves the reason beside the file.
+        tell_session(
+            bridge,
+            source,
+            from.unwrap_or(chief(source)),
+            request,
+            why,
+            deliver,
+        );
+        // A file read again was told about the first time.
+        let Some(from) = from.filter(|_| new && deliver()) else {
+            return Ok(());
+        };
+        // Only a name on the roster is ticketed: `from` is a claim.
+        if !matches!(member(bridge, source, from), Ok(Member::Agent)) {
+            return Ok(());
+        }
+        let last = {
+            let mut told = self.refusals_told.lock().unwrap_or_else(|e| e.into_inner());
+            let times = told
+                .entry((source.id.clone(), from.to_string()))
+                .or_default();
+            let now = now_ms();
+            times.retain(|at| now.saturating_sub(*at) < REFUSALS_TOLD_MS);
+            if times.len() >= MAX_REFUSALS_TOLD {
+                return Ok(());
+            }
+            times.push(now);
+            times.len() == MAX_REFUSALS_TOLD
+        };
+        let cook = if from == chief(source) {
+            crate::bridge::CHIEF_OF_STAFF
+        } else {
+            from
+        };
+        let mut line = format!("{why} This was your outbox file {}, and no answer will come. Don't send it again as it is: if it still matters, send a new one once that reason is gone.", request.0);
+        if last {
+            line.push_str(" Yoke won't tell you like this about more refused requests for up to an hour; sent/FILE.why in your outbox still says why for each.");
+        }
+        if let Err(error) = bridge.send_yoke_ask(source, cook, &line) {
+            crate::report::record(&format!(
+                "couldn't tell {cook} its agent request was refused: {error}"
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
+        self.note_once(thread, file, text).map(|_| ())
+    }
+
+    /// Posts Yoke's note `text` as `file` unless the thread has it, and says whether it did.
+    fn note_once(&self, thread: &str, file: &str, text: &str) -> Result<bool> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        if self.load(thread)?.iter().any(|e| matches!(e, Event::Posted { file: old_file, text: old_text, .. } if old_file == file && old_text == text)) { return Ok(()); }
+        if self.load(thread)?.iter().any(|e| matches!(e, Event::Posted { file: old_file, text: old_text, .. } if old_file == file && old_text == text)) { return Ok(false); }
         self.append(
             thread,
             &[Event::Posted {
@@ -973,7 +1037,7 @@ impl Threads {
                 answers: None,
             }],
         )?;
-        Ok(())
+        Ok(true)
     }
 
     /// Where an attempt's outcome is kept: `{"ticket": id}` (or `true` when kitchen gave no id)
@@ -1706,14 +1770,17 @@ mod tests {
         assert!(
             matches!(&result.events[..], [Event::Posted { text, .. }] if text.contains("cannot message itself"))
         );
+        assert_eq!(refused_tickets(&rig).len(), 1);
         for n in 0..9 {
             request(&rig, &source, &format!("ask-{n}.md"), "AD", "@AP hello");
         }
         let result = t.outbox(&rig.bridge, &source.id).unwrap();
-        assert_eq!(
-            rig.calls().iter().filter(|a| a[0] == "ticket").count(),
-            MAX_IN_FLIGHT
-        );
+        let told = refused_tickets(&rig);
+        assert_eq!(tickets(&rig).len() - told.len(), MAX_IN_FLIGHT);
+        // The one over the limit wakes its sender, the Concierge.
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[1].0, "sous");
+        assert!(told[1].1.contains("eight unanswered"), "{told:?}");
         assert!(result
             .events
             .iter()
@@ -1828,6 +1895,93 @@ mod tests {
         let mut calls = rig.calls();
         calls.retain(|a| a[0] == "ticket");
         calls
+    }
+
+    /// Who was ticketed that a request was refused, and the words.
+    fn refused_tickets(rig: &crate::bridge::tests::Rig) -> Vec<(String, String)> {
+        tickets(rig)
+            .into_iter()
+            .map(|t| (t[4].clone(), t[5].clone()))
+            .filter(|(_, body)| body.contains("no answer will come"))
+            .collect()
+    }
+
+    #[test]
+    fn a_refused_request_tickets_the_agent_that_sent_it_and_stays_in_the_chat() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"cedar","role":"eng","state":"idle"}]}"#,
+        );
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "bad.md", "cedar", "@Nobody hello");
+        let events = t.outbox(&rig.bridge, &source.id).unwrap().events;
+        let [Event::Posted { text: why, .. }] = &events[..] else {
+            panic!("expected the chat's note: {events:?}")
+        };
+        assert!(
+            why.starts_with("Agent request was not sent: unknown @agent"),
+            "{why}"
+        );
+        let told = refused_tickets(&rig);
+        let [(cook, body)] = &told[..] else {
+            panic!("expected one ticket: {told:?}")
+        };
+        assert_eq!(cook, "cedar");
+        assert!(
+            body.starts_with(&format!(
+                "Yoke, not a person, asks: {why} This was your outbox file bad.md,"
+            )),
+            "{body}"
+        );
+        // The same file read again, as after an ack that failed, tells nobody twice.
+        request(&rig, &source, "bad.md", "cedar", "@Nobody hello");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(t.load(&source.id).unwrap().len(), 1);
+        assert_eq!(refused_tickets(&rig).len(), 1);
+    }
+
+    #[test]
+    fn an_agent_that_keeps_sending_bad_requests_stops_being_woken() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        for n in 0..MAX_REFUSALS_TOLD + 2 {
+            request(&rig, &source, &format!("bad{n}.md"), "AD", "@Nobody hello");
+            let events = t.outbox(&rig.bridge, &source.id).unwrap().events;
+            assert_eq!(events.len(), n + 1, "each is still in the chat");
+            let why = rig.dir.path().join(".yoke/outbox").join(&source.id);
+            assert!(why.join(format!("sent/bad{n}.md.why")).exists());
+        }
+        let told = refused_tickets(&rig);
+        assert_eq!(told.len(), MAX_REFUSALS_TOLD);
+        let last: Vec<bool> = told
+            .iter()
+            .map(|(_, b)| b.contains("Yoke won't tell you like this"))
+            .collect();
+        assert_eq!(last, [false, false, true]);
+        // An hour on, a refusal wakes it again.
+        for times in t.refusals_told.lock().unwrap().values_mut() {
+            times.iter_mut().for_each(|at| *at -= REFUSALS_TOLD_MS);
+        }
+        request(&rig, &source, "later.md", "AD", "@Nobody hello");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(refused_tickets(&rig).len(), MAX_REFUSALS_TOLD + 1);
+    }
+
+    #[test]
+    fn a_request_with_no_sender_yoke_can_read_has_its_reason_beside_it_and_tickets_nobody() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::create_dir_all(&outbox).unwrap();
+        fs::write(outbox.join("junk.md"), format!("{MARKER}\nnot json")).unwrap();
+        assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events.len(), 1);
+        assert_eq!(
+            fs::read_to_string(outbox.join("sent/junk.md.why")).unwrap(),
+            "Agent request was not sent: invalid agent request JSON; expected from and text\n"
+        );
+        assert!(tickets(&rig).is_empty());
     }
 
     #[test]
@@ -2024,7 +2178,7 @@ mod tests {
             events.iter().any(|e| matches!(e, Event::Posted { text, .. } if text.contains("at most five participants"))),
             "{events:?}"
         );
-        assert!(tickets(&rig).is_empty());
+        assert_eq!(refused_tickets(&rig).len(), 1);
         for n in 0..MAX_OPEN_THREAD_COPIES {
             thread_post(
                 &rig,
@@ -2037,14 +2191,18 @@ mod tests {
             person_says(&t, &source, &format!("go{n}"), false);
             t.outbox(&rig.bridge, &source.id).unwrap();
         }
-        assert_eq!(tickets(&rig).len(), MAX_OPEN_THREAD_COPIES);
+        assert_eq!(tickets(&rig).len(), 1 + MAX_OPEN_THREAD_COPIES);
         thread_post(&rig, &source, "over.md", "AD", "@eng2 one more");
         let events = t.outbox(&rig.bridge, &source.id).unwrap().events;
         assert!(
             events.iter().any(|e| matches!(e, Event::Posted { text, .. } if text.contains("unanswered thread posts"))),
             "{events:?}"
         );
-        assert_eq!(tickets(&rig).len(), MAX_OPEN_THREAD_COPIES);
+        let told = refused_tickets(&rig);
+        assert_eq!(tickets(&rig).len(), 2 + MAX_OPEN_THREAD_COPIES);
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[1].0, "sous");
+        assert!(told[1].1.contains("unanswered thread posts"), "{told:?}");
         // The chief reads no chat note and has no inbox: why is left beside its file.
         let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
         assert_eq!(
@@ -2431,7 +2589,8 @@ mod tests {
             .events
             .iter()
             .any(|e| matches!(e, Event::Posted { text, .. } if text.contains("eight unanswered"))));
-        assert_eq!(tickets(&rig).len(), MAX_IN_FLIGHT + 1);
+        assert_eq!(refused_tickets(&rig).len(), 1);
+        assert_eq!(tickets(&rig).len(), MAX_IN_FLIGHT + 2);
     }
 
     #[test]
@@ -2452,7 +2611,8 @@ mod tests {
                 "{text}: {events:?}"
             );
         }
-        assert!(tickets(&rig).is_empty());
+        assert_eq!(refused_tickets(&rig).len(), 2);
+        assert_eq!(tickets(&rig).len(), 2, "neither post went out");
     }
 
     #[test]
@@ -3004,7 +3164,7 @@ mod tests {
     }
 
     #[test]
-    fn bad_identity_or_target_never_tickets_and_keeps_a_visible_explanation() {
+    fn a_bad_identity_or_target_keeps_a_visible_explanation_and_tickets_only_a_real_sender() {
         let rig = crate::bridge::tests::Rig::new();
         let source = rig.project("box", "ad", "/");
         let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
@@ -3023,7 +3183,12 @@ mod tests {
         let result = t.outbox(&rig.bridge, &source.id).unwrap();
         assert_eq!(result.events.len(), 5);
         assert!(result.events.iter().all(|e| matches!(e, Event::Posted { text, .. } if text.starts_with("Agent request was not sent:"))));
-        assert!(!rig.calls().iter().any(|a| a[0] == "ticket"));
+        let told: Vec<_> = tickets(&rig).into_iter().map(|t| t[4].clone()).collect();
+        assert_eq!(
+            told,
+            ["sous", "sous", "sous"],
+            "only the Concierge's own three"
+        );
     }
 
     #[test]
