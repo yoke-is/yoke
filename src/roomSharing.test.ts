@@ -162,6 +162,8 @@ it("retries a throttled secret link for its role and copies it opening on the ca
   ]);
   await vi.waitFor(() => expect(row("Viewer secret link")?.querySelector(".share-copied")?.textContent).toBe("Copied"));
   expect(find("Retry")).toBeUndefined();
+  // The line names the link copied, not the role picked since.
+  expect([picked(), document.querySelector(".share-next")?.textContent?.split(".")[0]]).toEqual(["owner", "Viewer link copied"]);
 });
 
 it("leads with who to invite as, each role with what it can do, and one main action", async () => {

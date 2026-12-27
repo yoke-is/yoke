@@ -840,6 +840,7 @@ const settingUp = (p: Project) => preparing.has(p.id) || creating.has(p.id) || a
 const NOT_YET: RoomView = { online: true, members: [], held: [] };
 /** The Invite people action resumes the same project after sign-in. */
 export async function prepareInvite(p: Project) {
+  copied.delete(p.id);
   lastCopied.delete(p.id);
   preparing.add(p.id);
   try {
