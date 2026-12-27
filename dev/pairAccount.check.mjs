@@ -49,6 +49,16 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
       await mac.waitForTimeout(300);
       await says(`${engine}: Your phone, ${state}`, section, words);
       await section.screenshot({ path: `${out}/${engine}-mac-${state}-${tag}.png` });
+      if (state === 'signed-in') {
+        // Settings stays open over a sign-out from the account menu.
+        await mac.evaluate(async () => {
+          await window.__TAURI_INTERNALS__.invoke('auth_sign_out');
+          await (await import('/src/signin.ts')).loadPerson();
+        });
+        await mac.waitForTimeout(500);
+        if ((await section.innerText()).includes('ana@example.com')) failed.push(`${engine}: Your phone still names the account signed out`);
+        if (await section.locator('img.phone-qr').count()) failed.push(`${engine}: the code outlives the sign-out`);
+      }
     }
     await mac.close();
 

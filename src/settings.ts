@@ -21,6 +21,7 @@ import { yourMacsSection } from "./components/yourMacsSection";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
+import { signedInPerson } from "./signin";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
 import { blogSettingsSection } from "./blogSettings";
@@ -127,6 +128,8 @@ let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 let cancelTry: (() => void) | null = null;
 let stopMacs: (() => void) | null = null;
+/** Draws Your phone again, for whoever is signed in now. */
+let redrawPhone: (() => void) | null = null;
 let stopRoomList: (() => void) | null = null;
 
 /** Saves not yet read back, one begun in a Settings left since included. */
@@ -325,7 +328,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   stopMacs = () => { macs.stop(); yourMacs.stop(); };
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);
-  const phone = phoneSection(call);
+  const phone = phoneSection(call, signedInPerson);
+  redrawPhone = phone.redraw;
   stopRoomList?.();
   const roomList = roomListSection(call);
   stopRoomList = roomList.stop;
@@ -803,7 +807,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         }, "save-risk-levels"))),
       ),
       accounts,
-      phone,
+      phone.element,
       roomList.el,
       h(
         "section",
@@ -972,12 +976,18 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   return el;
 }
 
+/** The app drew with Settings on screen: a sign-out or another account shows at once. */
+export function settingsDrawn() {
+  redrawPhone?.();
+}
+
 /** Drop the cached screen (e.g. when navigating away). */
 export function closeSettings() {
   cancelTry?.();
   cancelTry = null;
   stopMacs?.();
   stopMacs = null;
+  redrawPhone = null;
   stopRoomList?.();
   stopRoomList = null;
   requestedSection = null;

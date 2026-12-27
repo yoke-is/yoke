@@ -93,7 +93,7 @@ describe("the phone shell", () => {
   it("says plainly when the phone is signed in with a different account, and what to do", () => {
     const e = emptyState("projects", { kind: "mismatch", mac: "imac" })!;
     expect(e.title).toBe("Signed in with a different account");
-    expect(e.body).toBe("This phone is signed in with a different Yoke account from the one imac uses. In Settings, sign out, then log in with the account the Mac shows in its Settings, under Your phone.");
+    expect(e.body).toBe("This phone is signed in with a different Yoke account from the one imac uses. In Settings, sign out, then log in with the account the Mac shows in its Settings, under Your phone. If it shows none, unpair all phones there and pair again.");
     expect(linkLine({ kind: "mismatch", mac: "imac" })).toBe("Signed in with a different account");
   });
 

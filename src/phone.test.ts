@@ -10,7 +10,7 @@ const SVG = "<svg xmlns='http://www.w3.org/2000/svg'><script>x</script></svg>";
 const PHONE = { id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 };
 
 function fake(devices = [PHONE], paired = devices.length > 0) {
-  const state = { devices, paired, testServer: false, failList: false, listError: null as string | null, failUnpair: false, pairs: 0, person: { email: "ana@example.com" } as { email: string } | null };
+  const state = { devices, paired, testServer: false, failList: false, listError: null as string | null, failUnpair: false, pairs: 0 };
   const call = vi.fn(async (cmd: string) => {
     if (cmd === "phone_devices") {
       if (state.failList) throw { kind: "failed", message: "offline" };
@@ -28,7 +28,6 @@ function fake(devices = [PHONE], paired = devices.length > 0) {
       state.testServer = false;
       return null;
     }
-    if (cmd === "auth_person") return state.person;
     throw new Error(cmd);
   });
   return { call, state };
@@ -36,11 +35,13 @@ function fake(devices = [PHONE], paired = devices.length > 0) {
 const unpairAll = (el: HTMLElement) =>
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Unpair all phones");
 
-function mount(call: unknown, now = () => Date.now()) {
-  const el = phoneSection(call as never, now);
-  document.body.append(el);
-  return el;
+const ANA = { user_id: "user_ana", email: "ana@example.com" };
+function mountAs(call: unknown, who: () => typeof ANA | null, now = () => Date.now()) {
+  const s = phoneSection(call as never, who, now);
+  document.body.append(s.element);
+  return s;
 }
+const mount = (call: unknown, now = () => Date.now()) => mountAs(call, () => ANA, now).element;
 const pairButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>("button.primary")!;
 
 // Fake timers throughout, so no section's watch outlives its test.
@@ -84,7 +85,7 @@ describe("Your phone", () => {
     pairButton(el).click();
     await flush();
     // The old room is forgotten before the new code is made, so the code is on the live server.
-    expect(call.mock.calls.map(([c]) => c).filter((c) => c.startsWith("phone_") && c !== "phone_devices")).toEqual(["phone_unpair", "phone_pair"]);
+    expect(call.mock.calls.map(([c]) => c).filter((c) => c !== "phone_devices")).toEqual(["phone_unpair", "phone_pair"]);
     expect(el.querySelector("img.phone-qr")).not.toBeNull();
     expect(el.textContent).not.toContain("test server");
     // Paired on the live server, Pair iPhone makes a code and unpairs nothing.
@@ -93,7 +94,7 @@ describe("Your phone", () => {
     call.mockClear();
     pairButton(el).click();
     await flush();
-    expect(call.mock.calls.map(([c]) => c).filter((c) => c.startsWith("phone_") && c !== "phone_devices")).toEqual(["phone_pair"]);
+    expect(call.mock.calls.map(([c]) => c).filter((c) => c !== "phone_devices")).toEqual(["phone_pair"]);
   });
 
   it("shows the pairing code as an image of the SVG, never as markup, and never the link", async () => {
@@ -122,61 +123,107 @@ describe("Your phone", () => {
 
   const whose = (el: HTMLElement) => el.querySelector(".phone-account")!.textContent;
   const SAME = "To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac.";
-  const ANA = "To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac: ana@example.com.";
+  const AS_ANA = "To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac: ana@example.com.";
+  const AS_SAM = "To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac: sam@example.com.";
+  const AS_PAIRED = "To connect your iPhone to this Mac, log in on the phone with the Yoke account that paired it. If that isn't the account signed in here, unpair all phones, then pair again.";
+  const SAM = { user_id: "user_sam", email: "sam@example.com" };
 
   it("says which account the phone needs, before a code, beside it and once paired", async () => {
     const { call, state } = fake([]);
     const el = mount(call);
     expect(whose(el)).toBe(SAME);
     await flush();
-    expect(whose(el)).toBe(ANA);
+    expect(whose(el)).toBe(AS_ANA);
     pairButton(el).click();
     await flush();
-    expect([!!el.querySelector("img.phone-qr"), whose(el)]).toEqual([true, ANA]);
+    expect([!!el.querySelector("img.phone-qr"), whose(el)]).toEqual([true, AS_ANA]);
     state.devices = [PHONE];
     await vi.advanceTimersByTimeAsync(WATCH_MS);
-    expect([!!el.querySelector("img.phone-qr"), whose(el)]).toEqual([false, ANA]);
+    expect([!!el.querySelector("img.phone-qr"), whose(el)]).toEqual([false, AS_ANA]);
   });
 
-  it("names no address while signed out, with none on the account, or when it can't be read", async () => {
-    const { call, state } = fake([]);
-    for (const person of [null, { email: "" }]) {
-      state.person = person;
-      const el = mount(call);
+  it("names no address while signed out or with none on the account", async () => {
+    for (const who of [null, { user_id: "user_ana", email: "" }]) {
+      const { element } = mountAs(fake([]).call, () => who);
       await flush();
-      expect(whose(el)).toBe(SAME);
+      expect(whose(element)).toBe(SAME);
     }
-    const el = mount(vi.fn(async (cmd: string) => {
-      if (cmd === "auth_person") throw { kind: "unchecked", message: "offline" };
-      return { paired: false, devices: [], error: null };
-    }));
-    await flush();
-    expect(whose(el)).toBe(SAME);
   });
 
-  it("names no address when the paired phones can't be listed: another account may have paired them", async () => {
+  it("names no address when the paired phones can't be listed, and says how to get out of another account's pairing", async () => {
     const { call, state } = fake();
     state.listError = "you don't have access to it";
     const el = mount(call);
     await flush();
-    expect(whose(el)).toBe(SAME);
+    expect(whose(el)).toBe(AS_PAIRED);
+    // Unpaired, the next code is this account's own.
+    state.listError = null;
+    unpairAll(el)!.click();
+    await flush();
+    expect(whose(el)).toBe(AS_ANA);
   });
 
-  it("names the account signed in when Pair iPhone is pressed, whichever answer comes last", async () => {
-    const { call, state } = fake([]);
-    const answers: ((p: unknown) => void)[] = [];
-    const slow = vi.fn((cmd: string) => cmd === "auth_person" ? new Promise((r) => answers.push(r)) : call(cmd));
-    const el = mount(slow);
+  it("follows a sign-out and another account at once, and takes down the code made before", async () => {
+    const { call } = fake([]);
+    let who: typeof ANA | null = ANA;
+    const { element: el, redraw } = mountAs(call, () => who);
     await flush();
     pairButton(el).click();
     await flush();
-    expect([!!el.querySelector("img.phone-qr"), answers.length]).toEqual([true, 2]);
-    answers[1]({ email: "ana@example.com" });
+    const code = el.querySelector("img.phone-qr");
+    // The app draws often: the same account leaves the code alone.
+    redraw();
+    expect([el.querySelector("img.phone-qr") === code, whose(el)]).toEqual([true, AS_ANA]);
+    who = null;
+    redraw();
+    expect([el.querySelector("img.phone-qr"), whose(el)]).toEqual([null, SAME]);
     await flush();
-    answers[0]({ email: "before@example.com" });
+    who = SAM;
+    redraw();
+    expect(whose(el)).toBe(SAME);
     await flush();
-    expect(whose(el)).toBe(ANA);
-    expect(state.pairs).toBe(1);
+    expect(whose(el)).toBe(AS_SAM);
+  });
+
+  it("doesn't name the new account by a list read for the one before", async () => {
+    const { call, state } = fake();
+    let who = ANA;
+    let answer!: () => void;
+    let held = true;
+    const slow = vi.fn((cmd: string) => cmd === "phone_devices" && held
+      ? new Promise((r) => (answer = () => r({ paired: true, devices: [PHONE], error: null, test_server: false })))
+      : call(cmd));
+    const { element: el, redraw } = mountAs(slow, () => who);
+    who = SAM;
+    redraw();
+    held = false;
+    // Ana's pairing: Sam can't list its phones.
+    state.listError = "you don't have access to it";
+    const seen: (string | null)[] = [];
+    const watch = new MutationObserver(() => seen.push(whose(el)));
+    watch.observe(el, { childList: true });
+    answer();
+    await flush();
+    await flush();
+    watch.disconnect();
+    expect(whose(el)).toBe(AS_PAIRED);
+    expect(seen).not.toContain(AS_SAM);
+  });
+
+  it("takes down a code that comes after another account signed in", async () => {
+    const { call } = fake([]);
+    let who = ANA;
+    let give!: (p: unknown) => void;
+    const slow = vi.fn((cmd: string) => cmd === "phone_pair" ? new Promise((r) => (give = r)) : call(cmd));
+    const { element: el, redraw } = mountAs(slow, () => who);
+    await flush();
+    pairButton(el).click();
+    who = SAM;
+    redraw();
+    give({ link: LINK, svg: SVG });
+    await flush();
+    expect(el.querySelector("img.phone-qr")).toBeNull();
+    expect(pairButton(el).disabled).toBe(false);
   });
 
   it("hides the code and says so once the phone pairs", async () => {
