@@ -191,8 +191,8 @@ pub fn spans(text: &str, strict: bool) -> Vec<Range<usize>> {
     out
 }
 
-/// The most codes after one that a stretch of text read from it goes on past, so what reading a long
-/// word of many colours costs stays bounded.
+/// The most codes after one that a stretch of text read from it goes on past, within its line, so what
+/// reading a line of many colours costs stays bounded.
 const CODES_READ: usize = 8;
 
 /// What `find` finds in `text`, however a terminal's codes in it are read, as byte ranges of it, not
@@ -222,7 +222,7 @@ fn past_codes(text: &str, find: impl Fn(&str) -> Vec<Range<usize>>) -> Vec<Range
     let mut before = false;
     for (at, c) in coded.char_indices() {
         if c != CODE_READ_AS {
-            before = c.is_ascii_alphanumeric();
+            before = c.is_ascii_alphanumeric() || c == '_';
             continue;
         }
         let from = at + c.len_utf8();
@@ -230,7 +230,7 @@ fn past_codes(text: &str, find: impl Fn(&str) -> Vec<Range<usize>>) -> Vec<Range
             let mut codes = 0;
             let end = coded[from..].find(|c: char| {
                 codes += usize::from(c == CODE_READ_AS);
-                c.is_whitespace() || codes > CODES_READ
+                c == '\n' || codes > CODES_READ
             });
             without(from..end.map_or(coded.len(), |len| from + len));
         }
@@ -851,6 +851,12 @@ mod tests {
     }
 
     #[test]
+    fn memory_hides_a_coloured_key_after_an_underscore() {
+        let out = redact_for_memory("DB_\u{1b}[31mglpat-xYzAbC\u{1b}[1mdEfGhIjKlMnOpQ");
+        assert_eq!(out, format!("DB_\u{1b}[31m{MARKER}"));
+    }
+
+    #[test]
     fn a_key_in_a_line_of_many_colours_is_hidden_and_the_rest_stays() {
         let line =
             "\u{1b}[34msrc\u{1b}[0m/\u{1b}[1mmain\u{1b}[0m.\u{1b}[33mrs\u{1b}[0m ".repeat(12);
@@ -870,6 +876,7 @@ mod tests {
             "password: \u{1b}[31mhunter22zqx\u{1b}[0m done",
             "\u{1b}[1mpassword\u{1b}[0m: hunter22zqx done",
             "so\u{1b}[1mpassword is hunter22zqx",
+            "so\u{1b}[1mpassword\u{1b}[0m is hunter22zqx",
             "DB_\u{1b}[1mPASSWORD\u{1b}[0m=\u{1b}[31mhunter\u{1b}[7m22zqx\u{1b}[0m",
         ] {
             let out = redact_for_memory(text);

@@ -229,8 +229,9 @@ fn redacted(lines: Vec<String>) -> Vec<String> {
         {
             if out[i].starts_with(rest) {
                 out[i] = format!("{}{}", crate::secrets::MARKER, &out[i][rest.len()..]);
+                continue;
             }
-            continue;
+            // Another secret in that word is hidden already: its first part is looked at below.
         }
         let tail = &a[a.trim_end_matches(word).len()..];
         let head = &b[..b.len() - b.trim_start_matches(word).len()];
@@ -415,6 +416,22 @@ mod tests {
 
     fn lines(s: &[&str]) -> Vec<String> {
         s.iter().map(|l| l.to_string()).collect()
+    }
+
+    #[test]
+    fn the_rest_of_a_wrapped_key_is_hidden_beside_another_secret() {
+        let first = r#"{"msg":"\u001b[31msk_live_4eC39HqLyjWDarj"#;
+        for (colour, reset) in [(r"\u001b[31m", r"\u001b[0m"), ("", "")] {
+            let lines = vec![
+                first.replace(r"\u001b[31m", colour),
+                format!(r#"tT1zdp7dcK2mN5pQ8s{reset}","password":"hunter22zqx"}}"#),
+            ];
+            let out = redacted(lines);
+            assert!(
+                !out[1].contains("tT1z") && !out[1].contains("hunter"),
+                "{out:?}"
+            );
+        }
     }
 
     #[test]
