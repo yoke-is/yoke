@@ -5,13 +5,16 @@
 
 import { call, render, state, statusWriter, swarmPreparing } from "./app";
 import { blockReason, statusLight, stuckAgents, type Light, type LightFacts } from "./agentLogic";
+import { askedBy, waitingAgentAsks } from "./components/agentAsks";
 import { chat, loadBeadIds, writableAgents } from "./chat";
-import { eventKey, waitingAsks, waitingOnYou } from "./thread";
+import { waitingOnYou } from "./thread";
 import { leadAgents, readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
-import { isRemote, isRemoteAgent, isUnreachable, type AgentState, type KitchenStatus, type Project, type UiError } from "./logic";
+import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 import { askingToJoin, joinersUnread, waitingToJoin } from "./room";
 import { viewerIn } from "./role";
+import type { AgentState } from "./logic";
+import { eventKey, waitingAsks } from "./thread";
 
 export const LIGHT_MS = 15000;
 /** Beads change more slowly than agents and cost a `bd list` each: read them every fourth time. */
@@ -24,9 +27,13 @@ const reading = new Set<string>();
 const SLOW_LIMIT = 3;
 const timeouts = new Map<string, number>();
 
+/** Who waits in joined project `p` for this person's Approve before their own agent starts, in a window
+ *  with no Inbox to list it: the card is in that project's chat, which may not be the one on screen. */
+const askingMyAgents = (p: Project): string[] => (state.role === "guest" ? [...new Set(waitingAgentAsks(p).map(askedBy))] : []);
+
 export function lightOf(p: Project): Light | null {
   if (p.on_mac) return null;
-  return lightFrom(p, waitingNames(p), {
+  return lightFrom(p, [...waitingNames(p), ...askingMyAgents(p)], {
     blockedTasks: chat.blocked.get(p.id) ?? 0,
     blockedForYou: [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadColumns.get(p.id)?.get(id) === "blocked" && chat.beadMarks.get(p.id)?.get(id)?.epic === false).length,
     needsYou: chat.needsYou.get(p.id) ?? 0,

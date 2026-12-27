@@ -11,7 +11,7 @@ const browser = await chromium.launch({ headless: true });
 const seen = new Set();
 const errors = [];
 const badge = (page) => page.evaluate(() => Number(document.querySelector('nav.side .inbox-badge')?.textContent ?? 0));
-/** "Only you can do" starts closed. */
+/** "Only you can do" may have been left closed. */
 const openOnly = async (page) => {
   const only = page.locator(".inbox section[aria-label='Only you can do'] .needs-toggle[aria-expanded=false]");
   if (await only.count()) await only.click();

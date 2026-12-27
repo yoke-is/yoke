@@ -1,5 +1,6 @@
 /** Each kind of Inbox item as dismissing sees it: what it is, and what it asks now. */
 import { state } from "../app";
+import { embeddedPicture } from "../attachLogic";
 import { firstLine } from "../attention";
 import type { DmInboxItem } from "../dmLogic";
 import { fingerprint, itemKey, type Dismissed, type DismissItem } from "../inboxDismissLogic";
@@ -54,10 +55,13 @@ export const checklistItem = (i: { id: string; project: string; need: { title: s
 /** An agent's choice on its screen. */
 export const promptItem = (p: Project, ask: AgentPrompt): DismissItem => ({ key: itemKey("prompt", p.id, ask.id), ask: "", title: firstLine(ask.question, TITLE), where: where(p.id), logged: `An on-screen choice in ${where(p.id)}` });
 
-export const requestItem = (x: HeldRequest): DismissItem => ({ key: itemKey("request", x.project.id, x.held.member, x.held.id), ask: "", title: `${x.who}: ${firstLine(x.held.text, TITLE)}`, where: x.project.name, logged: `A request in ${x.project.name}` });
+/** The first line of a message as its sender wrote it, in which a picture is a line of its data. */
+const saidLine = (text: string) => firstLine(text.split("\n").filter((l) => !embeddedPicture(l)).join("\n"), TITLE) || (text.trim() ? "a picture" : "");
+
+export const requestItem = (x: HeldRequest): DismissItem => ({ key: itemKey("request", x.project.id, x.held.member, x.held.id), ask: "", title: `${x.who}: ${saidLine(x.held.text)}`, where: x.project.name, logged: `A request in ${x.project.name}` });
 
 /** A message from a project the person joined to their own agent. */
-export const agentAskItem = ({ project, ask }: { project: Project; ask: AgentAsk }): DismissItem => ({ key: itemKey("agentask", project.id, ask.id), ask: "", title: firstLine(ask.text, TITLE), where: project.name, logged: `A message to your agent in ${project.name}` });
+export const agentAskItem = ({ project, ask }: { project: Project; ask: AgentAsk }): DismissItem => ({ key: itemKey("agentask", project.id, ask.id), ask: "", title: saidLine(ask.text), where: project.name, logged: `A message to your agent in ${project.name}` });
 
 /** A conversation with unread messages: a newer message asks anew. */
 export const dmItem = (i: DmInboxItem): DismissItem => ({ key: itemKey("dm", i.project, i.with), ask: String(i.at), title: `${i.who}: ${firstLine(i.text, TITLE)}`, where: i.projectName, logged: `A direct message in ${i.projectName}` });

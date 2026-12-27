@@ -33,7 +33,7 @@ vi.mock("./inboxCard", () => ({ openInboxCard: vi.fn() }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
 vi.mock("../statusLights", () => ({ redFacts: () => [], unreadFacts: () => new Set(), lightOf: () => null, lightBesidesInbox: (p: { id: string }) => (world.red && p.id === "q" ? { color: "red", why: "Can't reach imac" } : null) }));
 vi.mock("../room", () => ({ heldRequests: () => world.held, answerHeld: vi.fn(), addedHires: () => [], roomMembers: () => [] }));
-vi.mock("../agentPrompts", () => ({ realPrompts: (p: string) => (p === "p" ? world.prompts : []), listsPrompts: (p: string) => p === "p" && world.prompts.length > 0 }));
+vi.mock("../agentPrompts", () => ({ prompts: { open: new Map(), closed: new Map() }, realPrompts: (p: string) => (p === "p" ? world.prompts : []), listsPrompts: (p: string) => p === "p" && world.prompts.length > 0 }));
 vi.mock("./promptCard", () => ({ promptCards: () => world.prompts.map((t) => { const d = document.createElement("div"); d.className = "prompt"; d.textContent = t.question; return d; }) }));
 
 const bead = (id: string, title: string): Bead => ({ id, title, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
@@ -133,6 +133,7 @@ it("the Inbox says what its count is made of, and each part goes to its section,
   const section = el.querySelector<HTMLElement>("section[aria-label='Only you can do']")!;
   const scrolled = vi.fn();
   section.scrollIntoView = scrolled;
+  section.querySelector<HTMLButtonElement>(".needs-toggle")!.click();
   expect(section.classList.contains("collapsed")).toBe(true);
   [...el.querySelectorAll<HTMLButtonElement>(".inbox-sum button")][3].click();
   expect(section.classList.contains("collapsed")).toBe(false);

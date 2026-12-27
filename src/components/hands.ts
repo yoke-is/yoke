@@ -3,6 +3,7 @@ import { chat } from "../chat";
 import type { Project } from "../logic";
 import { listsPrompts, prompts, realPrompts } from "../agentPrompts";
 import { promptCards } from "./promptCard";
+import type { AgentPrompt } from "../promptLogic";
 import { h } from "../dom";
 import { connectionsRunning } from "../stopSignal";
 import { splitBeadIds } from "../thread";
@@ -149,9 +150,19 @@ export function handsIn(project: string, priority: (task: string | null) => Prio
   void refreshHands();
   const rows = byPriority(listedItems().filter(i => i.project === project), i => priority(taskOf(i))).map(item => handsRow(item, priority(taskOf(item)), project));
   const p = state.projects.find(x => x.id === project);
-  const live = p && listsChoices(p) ? [h("div", { class: "hands-live" }, ...promptCards(p, () => setView("chat"), (ask, el) => (isDismissed(promptItem(p, ask)) ? null : el)))] : [];
+  const live = p && listsChoices(p) ? [h("div", { class: "hands-live" }, ...eachQuestion(p, promptCards(p, () => setView("chat")), (ask, el) => (isDismissed(promptItem(p, ask)) ? null : el)))] : [];
   const note = dismissedNote(project);
   return [...(note ? [note] : []), ...(rows.length ? [h("ul", { class: "hands-list" }, ...rows)] : []), ...(error ? [h("p", { class: "notice", role: "status" }, error)] : []), ...live];
+}
+
+/** `p`'s prompt cards, with `each` changing a question's card or dropping it (null). Tips and the note stay. */
+function eachQuestion(p: Project, cards: HTMLElement[], each: (ask: AgentPrompt, el: HTMLElement) => HTMLElement | null): HTMLElement[] {
+  if (!cards.length) return cards;
+  const asks = [...(prompts.open.get(p.id) ?? []), ...(prompts.closed.get(p.id) ?? [])];
+  return cards.flatMap((el) => {
+    const ask = asks.find((x) => x.id === el.dataset.ask);
+    return ask && !ask.optional ? each(ask, el) ?? [] : el;
+  });
 }
 
 /** The Inbox's section of what only the person can do: each checklist item with its steps, and each agent's open on-screen choice, answerable here.
@@ -170,10 +181,10 @@ export function handsSection(keep: (project: string, task: string | null) => boo
   const live = state.projects.flatMap(p => {
     // One that just closed holds its place here too, with nothing left to dismiss.
     if (!listsChoices(p) || !keepLive(p.id)) return [];
-    const cards = promptCards(p, () => { goTo(p.id); setView("chat"); }, (ask, el, closed) => {
+    const cards = eachQuestion(p, promptCards(p, () => { goTo(p.id); setView("chat"); }), (ask, el) => {
       const item = promptItem(p, ask);
       if (isDismissed(item)) return null;
-      if (!closed) el.append(dismissButton(item));
+      if (!el.classList.contains("closed")) el.append(dismissButton(item));
       return el;
     });
     return cards.length ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...cards)] : [];

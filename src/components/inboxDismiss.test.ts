@@ -576,7 +576,7 @@ it("a reply's checklist item dismissed with its task stays dismissed once the ta
 
 it("a message to the person's own agent, listed under any project, is among the dismissed under any too", async () => {
   app.state.projects = [PROJECT, { ...PROJECT, id: "j", name: "Joined", role: "guest", guest: true }];
-  Object.assign(app.state, { joined: { room: "j", agent_asks: [{ id: "a1", agent: "Bot", text: "Please run it", name: "Bea", at: 1, waiting: true }] } });
+  Object.assign(app.state, { joined: [{ room: "j", agent_asks: [{ id: "a1", agent: "Bot", text: "Please run it", name: "Bea", at: 1, waiting: true }] }] });
   try {
     const w = await open();
     const show = $(".inbox-filter-project") as HTMLSelectElement;
@@ -588,7 +588,14 @@ it("a message to the person's own agent, listed under any project, is among the 
     pick("dismissed");
     await w.settle();
     expect(all(".inbox-dismissed-row .inbox-text").map((x) => x.textContent)).toEqual(["Please run it"]);
-  } finally { Object.assign(app.state, { joined: undefined }); }
+  } finally { Object.assign(app.state, { joined: [] }); }
+});
+
+it("a request that carries a picture is named by its words, never by the picture's data", async () => {
+  const { requestItem } = await import("./inboxItems");
+  const picture = "![Shot](data:image/png;base64,iVBORw0KGgo=)";
+  const named = (text: string) => requestItem({ project: PROJECT, who: "Bea", held: { member: "m", id: "1", text } } as unknown as Parameters<typeof requestItem>[0]).title;
+  expect([named(`${picture}\n\nLook at this`), named(picture)]).toEqual(["Bea: Look at this", "Bea: a picture"]);
 });
 
 it("a panel's Undo ends once the panel is closed", async () => {
@@ -969,7 +976,7 @@ it("what the core keeps names the item without anyone's words", async () => {
   expect([...core.items.values()].map((d: Dismissed) => d.title)).toEqual(["A question in Yoke"]);
 });
 
-const undelivered = (about: string, at: number): ChatEvent => ({ type: "agent_chat", id: `not-delivered-${about}`, at, from: { name: "Yoke", project: "p" }, to: { name: "AP", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nAgent message was not delivered. Check AP's live screen before submitting a new request.`, reply_to: about, is_final: true });
+const undelivered = (about: string, at: number): ChatEvent => ({ type: "agent_chat", id: `not-delivered-${about}`, at, from: { name: "Yoke", project: "p" }, to: { name: "DROdio", project: "p", person: true }, text: `${NEEDS_ANSWER_MARKER}\nAgent message was not delivered. Check AP's live screen before submitting a new request.`, reply_to: about, is_final: true });
 
 it("Yoke's notes about two messages are two items, though they read the same", async () => {
   chat.threads.set("p", [undelivered("r1", 10)]);
