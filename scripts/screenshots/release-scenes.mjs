@@ -1638,7 +1638,7 @@ export const SCENES = {
       { text: 'What other people write is a size larger.', at: '.thread-list .msg.them .bubble p' },
       { text: 'A line marks where another person starts the next conversation.', at: '.thread [data-msg="voices3"] .who' },
       { text: 'An agent’s routine answer is gray.', at: '.thread-list .msg.under-ask:not(.needs-person) > .reply-body p' },
-      { text: 'One that needs you keeps its normal colour.', at: '.thread-list .msg.needs-person > .reply-body p' },
+      { text: 'One marked as needing you keeps its normal colour.', at: '.thread-list .msg.needs-person > .reply-body p' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
