@@ -260,7 +260,9 @@ describe("a held agent's row, in plain words", () => {
     expect(heldLine(held(UNENDED))).toBe("Needs a restart to take tickets: its interrupted turn was never seen to end");
     // The steps are in kitchen's own words.
     expect(heldDetails(held(UNENDED))).toContain("type /exit at its prompt");
-    expect(heldLine(held(NO_FOLDER))).toMatch(/^Blocked: eng1's Claude started before .* because its folder \/old no longer exists/);
+    expect(heldLine(held(NO_FOLDER))).toBe("Can't take tickets: its folder is gone. Put the folder back and it restarts, or retire it");
+    // A restart that failed for another reason keeps kitchen's words.
+    expect(heldLine(held("eng1's Claude was stopped to restart it on kitchen's delivery mod, but the restart failed: no space left."))).toMatch(/^Blocked: eng1's Claude was stopped .* no space left/);
     expect(heldLine(held(MOD))).toBe("Didn't finish starting: it may be waiting at a one-time prompt on its live screen");
   });
 

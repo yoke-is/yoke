@@ -77,6 +77,7 @@ const HELD_PLAINLY: [BlockKind, RegExp, (m: RegExpExecArray | null) => string][]
   ["approval", /needs approval:\s*(.*)$/is, (m) => (m?.[1].trim() ? `Needs your OK: ${m[1].trim()}` : "Needs your OK on its live screen")],
   ["startup", /when the turn ends/i, () => "Can't take tickets yet: it restarts by itself when its turn ends"],
   ["startup", /hasn't seen it end/i, () => "Needs a restart to take tickets: its interrupted turn was never seen to end"],
+  ["startup", /its folder .* no longer exists\. Recreate the folder/is, () => "Can't take tickets: its folder is gone. Put the folder back and it restarts, or retire it"],
   ["startup", /startup check-in|waiting at a popup/i, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
   ["unconfirmed", /could not confirm delivery of ticket/i, () => "A ticket may not have reached it: check its live screen"],
 ];
