@@ -140,7 +140,7 @@ async function openSous() {
     leave();
     await loadProjects();
     select(p.id);
-    if (unsaved) showNotice(`Yoke couldn't save how much your agents may do without asking, so the usual setting stays. Choose it in Settings, under Autonomy. (${unsaved})`);
+    if (unsaved) showNotice(`Yoke didn't save how much your agents may do without asking, so the setting stays as it was. Change it in Settings, under Autonomy. (${unsaved})`);
   } catch (e) {
     error = { say: `Yoke couldn't open that folder. ${(e as UiError).message}` };
   } finally {

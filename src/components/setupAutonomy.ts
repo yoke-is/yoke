@@ -8,7 +8,7 @@ import { h } from "../dom";
 const CHOICES: [level: AutonomyCode, say: string, more: string][] = [
   ["intern", "Ask me before changing anything", "They look into things and suggest what to do, then wait for you."],
   ["teammate", "Do everyday work, and ask me before anything risky", "They also ask before adding a change people would notice, and before putting anything online."],
-  ["senior", "Do most work without asking", "They ask only before the riskiest changes, and before putting anything online."],
+  ["senior", "Do most work without asking", "They ask before the riskiest changes, before spending money, and before putting anything online."],
 ];
 const DEFAULT: AutonomyCode = "teammate";
 
@@ -36,14 +36,14 @@ export async function setupAutonomy() {
   draw();
   return {
     element,
-    /** Keep the answer. The default is left unsaved, as it is for someone who skips; so is any pick
-     *  once `wanted` says no, or once a level was chosen elsewhere meanwhile. */
+    /** Keep the answer, unless `wanted` says no by then. The default is left unsaved, as it is for
+     *  someone who skips. Throws when a level was chosen elsewhere meanwhile, which stays. */
     async save(wanted: () => boolean) {
       const level = AUTONOMY_LEVELS.find((l) => l.code === pick)!;
-      const now = pick === DEFAULT ? null : await untouched();
+      const now = await untouched();
       if (!wanted()) return;
+      if (!now) throw { message: "A level was chosen there since setup asked." };
       if (pick !== DEFAULT) {
-        if (!now) return;
         await call("set_risk_levels", { definitions: { ...now, autonomy: level.code, ask_before_merging_at: level.merge, ask_before_acting_at: level.act, automatic_deploys: level.deploy } });
       }
       // Asked and answered here, so an update doesn't ask again.

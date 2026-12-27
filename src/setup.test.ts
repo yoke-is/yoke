@@ -257,7 +257,7 @@ describe("host setup", () => {
       await ready({ set_risk_levels: () => { throw { kind: "failed", message: "disk full" }; } });
       choose("intern");
       press(OPEN);
-      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("Yoke couldn't save how much your agents may do without asking, so the usual setting stays. Choose it in Settings, under Autonomy. (disk full)"));
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("Yoke didn't save how much your agents may do without asking, so the setting stays as it was. Change it in Settings, under Autonomy. (disk full)"));
       expect(app.select).toHaveBeenCalledWith("p1");
       expect(stored.has("yoke.autonomy-review.shown")).toBe(false);
     });
@@ -273,13 +273,13 @@ describe("host setup", () => {
       expect(saves()).toEqual([]);
     });
 
-    it("leaves a level chosen elsewhere since it asked", async () => {
+    it.each(["senior", "teammate"])("leaves a level chosen elsewhere since it asked, and says so when %s is picked", async (level) => {
       let saved: object = LEVELS;
       await ready({ get_settings: () => ({ risk_levels: saved }) });
-      choose("senior");
-      saved = { ...LEVELS, autonomy: "intern", ask_before_merging_at: "low" };
+      choose(level);
+      saved = { ...LEVELS, autonomy: "yolo", ask_before_merging_at: "very-high" };
       press(OPEN);
-      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith(expect.stringContaining("the setting stays as it was. Change it in Settings, under Autonomy. (A level was chosen there since setup asked.)")));
       expect(saves()).toEqual([]);
     });
   });
