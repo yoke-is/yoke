@@ -17,6 +17,9 @@
 
 import { isTalkKey } from "./talkKey";
 
+/** On `window` when a shortcut took a key press, which then never gets here as a keydown. */
+export const KEY_TAKEN = "yoke-key-taken";
+
 export interface PushToTalkHandlers {
   /** The hold began: open the mic. */
   onHoldStart: () => void;
@@ -55,6 +58,7 @@ export function bindPushToTalk(target: EventTarget, h: PushToTalkHandlers): () =
   };
 
   target.addEventListener("keydown", down);
+  target.addEventListener(KEY_TAKEN, abandon);
   target.addEventListener("keyup", up);
   target.addEventListener("blur", abandon);
   target.addEventListener("mousedown", abandon);
@@ -62,6 +66,7 @@ export function bindPushToTalk(target: EventTarget, h: PushToTalkHandlers): () =
   return () => {
     abandon();
     target.removeEventListener("keydown", down);
+    target.removeEventListener(KEY_TAKEN, abandon);
     target.removeEventListener("keyup", up);
     target.removeEventListener("blur", abandon);
     target.removeEventListener("mousedown", abandon);

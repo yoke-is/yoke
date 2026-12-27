@@ -21,6 +21,7 @@ import { escapeProfile } from "./profile";
 import { focusSettingsSearch } from "./settings";
 import { goBack } from "./nav";
 import { stop, stopAll } from "./stop";
+import { KEY_TAKEN } from "./voice/pushToTalk";
 import { ONE_KEY_CHANGED, oneKeyChoice, oneKeyOn } from "./oneKey";
 import { ariaKeys, glyphs, oneKeyFor, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
 
@@ -219,7 +220,10 @@ export function installShortcuts(): () => void {
       // A sketch has a find of its own, for while the keyboard is in it. Left open, that listens on
       // the window and would take the keyboard from anywhere else, Find included.
       if ((e.target as Element | null)?.closest?.(".canvas-host")) return;
-      e.stopImmediatePropagation();
+      if (document.querySelector(".canvas-host")) {
+        e.stopImmediatePropagation();
+        window.dispatchEvent(new Event(KEY_TAKEN));
+      }
       // Outside Settings, ⌘F in a field or the terminal is left to the system.
       if (state.mode.kind !== "settings" && editable(e.target)) return;
     }
@@ -229,6 +233,8 @@ export function installShortcuts(): () => void {
     if (!held) return;
     e.preventDefault();
     e.stopPropagation();
+    // ⌘ can be the talk key, held for this press: letting go of it mustn't send the draft.
+    window.dispatchEvent(new Event(KEY_TAKEN));
   };
   const oneKey = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.isComposing || e.repeat || !oneKeyOn()) return;

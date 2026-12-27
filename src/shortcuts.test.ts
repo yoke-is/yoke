@@ -45,6 +45,7 @@ const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("./platform", () => platform);
 import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
 import { oneKeyChoice, setOneKey } from "./oneKey";
+import { bindPushToTalk } from "./voice/pushToTalk";
 
 let dispose = () => {};
 let now = 0;
@@ -587,6 +588,27 @@ it("⌘F is left to a sketch only while the keyboard is in it", () => {
   expect(itsSearch).toHaveBeenCalledOnce();
   window.removeEventListener("keydown", itsSearch, true);
   expect(palette.openCommandPalette).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["⌘F in the chat", "KeyF", "<button>Build</button>"],
+  ["⌘K in the message box", "KeyK", "<textarea></textarea>"],
+  ["⌘F in the message box", "KeyF", "<textarea></textarea>"],
+  ["⌘F in the message box beside a sketch", "KeyF", '<textarea></textarea><div class="canvas-host"></div>'],
+])("%s, with ⌘ held to talk, sends nothing when ⌘ is let go", (_, code, html) => {
+  localStorage.setItem("yoke.voice.talkKey", "MetaLeft");
+  dispose = installShortcuts();
+  const talk = { onHoldStart: vi.fn(), onHoldEnd: vi.fn(), onAbandon: vi.fn() };
+  const unbind = bindPushToTalk(window, talk);
+  const at = put(html);
+  press("MetaLeft", { metaKey: true }, at);
+  expect(talk.onHoldStart).toHaveBeenCalledOnce();
+  press(code, { metaKey: true }, at);
+  at.dispatchEvent(new KeyboardEvent("keyup", { code: "MetaLeft", key: "Meta", bubbles: true }));
+  unbind();
+  localStorage.removeItem("yoke.voice.talkKey");
+  expect(talk.onAbandon).toHaveBeenCalledOnce();
+  expect(talk.onHoldEnd).not.toHaveBeenCalled();
 });
 
 const put = (html: string) => {
