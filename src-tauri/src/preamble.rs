@@ -2852,7 +2852,7 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         // Work a cook can't do is labeled when filed, so no cook claims it and hands it back.
         assert!(t.contains("bd update ID --add-label needs-access"));
         assert!(t.contains(
-            "(never needs-you, human-only, needs-access, risk:very-high, one-reading, discussion, ticket, blocked or stalled;"
+            "(never needs-you, human-only, needs-access, risk:very-high, one-reading, discussion, ticket (a support ticket, which you route), blocked or stalled;"
         ));
         assert!(
             t.contains(&format!("`{}`", crate::keep_busy::PULL_LINE)),
