@@ -890,7 +890,7 @@ export const SCENES = {
       { text: 'The title has a line of its own, with what the task says under it.', at: '.drawer .task-title' },
       { text: 'Status, priority, size and risk sit in a quiet column, one to a line.', at: '.drawer .task-side .task-state' },
       { text: 'Who’s Accountable, Responsible, Consulted and Informed is below them.', at: '.drawer .task-side .arci-rows' },
-      { text: 'The chat runs under both.', at: '.drawer .task-chat' },
+      { text: 'The chat runs under both.', at: '.drawer .task-chat .discussion-line >> nth=-1' },
     ],
     run: async ({ page }) => {
       // The properties get their column only in a panel at least 620 px wide and a window 720 px high.
