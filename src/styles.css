@@ -1250,6 +1250,13 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .setup > .actions { flex-wrap: wrap; }
 .setup > .actions button { white-space: nowrap; }
 .setup > .actions .btn { padding: 9px 18px; font-size: 15px; }
+.setup-autonomy { min-width: 0; margin: 4px 0; padding: 0; border: 0; display: grid; gap: 10px; }
+.setup-autonomy legend { padding: 0; margin-bottom: 10px; font-weight: 600; }
+.form-view .setup-autonomy label { flex-direction: row; align-items: baseline; gap: 8px; color: var(--ink); }
+.setup-autonomy input { flex: none; margin: 0; }
+.setup-autonomy label > span { display: grid; gap: 2px; min-width: 0; }
+.setup-autonomy label b { font-weight: 500; }
+.setup-autonomy > .note { margin: 0; }
 .setup details { margin-top: 8px; }
 .setup summary { color: var(--muted); cursor: pointer; }
 .setup details[open] > summary { margin-bottom: 8px; }

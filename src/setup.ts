@@ -1,7 +1,8 @@
 import { projectStorage } from "./components/projectStorage";
+import { setupAutonomy } from "./components/setupAutonomy";
 /** Host setup: the first-launch screen that gets a fresh Mac ready to host. */
 import { open } from "@tauri-apps/plugin-dialog";
-import { call, loadProjects, render, select, state } from "./app";
+import { call, loadProjects, render, select, showNotice, state } from "./app";
 import { button, h } from "./dom";
 import type { Project, UiError } from "./logic";
 
@@ -25,6 +26,8 @@ let error: { say: string; why?: string } | null = null;
 let checkError: string | null = null;
 let signingIn = false;
 let storage: ReturnType<typeof projectStorage> | undefined;
+/** How much agents may do without asking, unless this Mac's level was already chosen. */
+let autonomy: Awaited<ReturnType<typeof setupAutonomy>> = null;
 /** Whether Details is open: each redraw makes it anew. */
 let details = false;
 
@@ -38,9 +41,14 @@ export async function startSetup() {
   localStorage.setItem(PENDING, "1");
   steps = [];
   error = checkError = null;
+  autonomy = null;
   state.setup = true;
   render();
   await refreshSetup();
+  const ask = await setupAutonomy();
+  if (!state.setup) return;
+  autonomy = ask;
+  render();
 }
 
 /** At launch, a setup left unfinished comes back. */
@@ -63,6 +71,7 @@ export async function refreshSetup(): Promise<boolean> {
 
 function leave() {
   storage = undefined;
+  autonomy = null;
   details = false;
   localStorage.removeItem(PENDING);
   state.setup = false;
@@ -118,6 +127,7 @@ async function openSous() {
     return;
   }
   const request = storage?.value();
+  const answer = autonomy;
   const folder = await open({ directory: true, multiple: false });
   if (typeof folder !== "string" || !state.setup || working || all) return;
   working = "open";
@@ -125,9 +135,12 @@ async function openSous() {
   render();
   try {
     const p = await call<Project>("setup_open", { folder, storage: request });
+    // Skip while the project was opening drops the answer with the rest.
+    const unsaved = await answer?.save(() => autonomy === answer).then(() => null, (e) => (e as UiError).message);
     leave();
     await loadProjects();
     select(p.id);
+    if (unsaved) showNotice(`Yoke couldn't save how much your agents may do without asking, so the usual setting stays. Choose it in Settings, under Autonomy. (${unsaved})`);
   } catch (e) {
     error = { say: `Yoke couldn't open that folder. ${(e as UiError).message}` };
   } finally {
@@ -158,6 +171,7 @@ export function setupView(): HTMLElement {
   const ready = steps.length > 0 && steps.every((s) => s.done || s.unchecked);
   const busy = working !== null || all;
   if (ready) (storage ??= projectStorage()).element.disabled = busy;
+  if (autonomy) autonomy.element.disabled = busy;
   const row = (s: Step) => {
     const [name, act] = LABELS[s.id] ?? [s.id, "Do it"];
     return h(
@@ -195,6 +209,7 @@ export function setupView(): HTMLElement {
     signingIn && !signInUnchecked() && !steps.find((s) => s.id === "sign_in")?.done
       ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", button("Check again", () => void refreshSetup(), "link"))
       : null,
+    ready ? autonomy?.element : null,
     error ? h("p", { class: "error" }, error.say) : null,
     ready ? h("p", { class: "note" }, "Opening a folder tells Claude to trust it: its agents can read, edit and run what's in it, including its own Claude settings. Open only a folder you trust.") : null,
     h("div", { class: "actions" }, act, ...(ready && signInUnchecked() && !busy ? [button("Check again", () => void refreshSetup(), "link"), button("Sign in to Claude", () => void run("sign_in"), "link")] : []), button("Skip", () => (leave(), render()), "link")),

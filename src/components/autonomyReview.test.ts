@@ -6,8 +6,8 @@ vi.mock("../app", () => app);
 const settings = vi.hoisted(() => ({ focusSettingsSection: vi.fn() }));
 vi.mock("../settings", () => settings);
 
-import { untouchedAutonomy } from "../autonomyLogic";
-import { AUTONOMY_REVIEW_KEY, autonomyReviewCard, resetAutonomyReview, reviewAutonomyAfterUpdate } from "./autonomyReview";
+import { AUTONOMY_REVIEW_KEY, untouchedAutonomy } from "../autonomyLogic";
+import { autonomyReviewCard, resetAutonomyReview, reviewAutonomyAfterUpdate } from "./autonomyReview";
 
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), clear: () => store.clear() });

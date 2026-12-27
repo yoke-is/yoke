@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), state: { setup: true as boolean } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), showNotice: vi.fn(), state: { setup: true as boolean } }));
 vi.mock("./app", () => app);
 const dialog = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => dialog);
@@ -155,5 +155,132 @@ describe("host setup", () => {
     press("Choose a folder and open its lead agent…");
     expect(plain()).toContain("Enter a Postgres connection URL.");
     expect(setupView().querySelector("details")!.open).toBe(true);
+  });
+
+  describe("how much agents may do without asking", () => {
+    const LEVELS = { low: "Copy", medium: "Features", high: "Data", very_high: "Loss", ask_before_merging_at: "medium" };
+    const OPEN = "Choose a folder and open its lead agent…";
+    /** A Mac with every step done; `on` answers a command its own way. */
+    async function ready(on: Record<string, () => unknown> = {}, done: Record<string, boolean> = { kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }) {
+      press("Skip"); // What an earlier test left on the form.
+      stored.clear();
+      vi.clearAllMocks();
+      app.state.setup = true;
+      dialog.open.mockResolvedValue("/x/shop");
+      app.call.mockImplementation(async (cmd: string) => (cmd in on ? on[cmd]() : cmd === "setup_status" ? steps(done) : cmd === "get_settings" ? { risk_levels: LEVELS } : cmd === "setup_open" ? { id: "p1" } : null));
+      await startSetup();
+    }
+    const radios = () => [...setupView().querySelectorAll<HTMLInputElement>("input[type=radio]")];
+    const choose = (level: string) => {
+      const radio = radios().find((r) => r.value === level)!;
+      radio.checked = true;
+      radio.dispatchEvent(new Event("change"));
+    };
+    const saves = () => app.call.mock.calls.filter(([cmd]) => cmd === "set_risk_levels").map(([, a]) => a.definitions);
+
+    it("asks once in plain words, with today's level chosen, and says where to change it", async () => {
+      await ready();
+      expect(plain()).toContain("How much may your agents do without asking you?");
+      expect(radios().map((r) => [r.value, r.checked])).toEqual([["intern", false], ["teammate", true], ["senior", false]]);
+      expect(plain()).toContain("You can change this any time in Settings, under Autonomy, where this choice is called Teammate.");
+      choose("senior");
+      expect(plain()).toContain("where this choice is called Senior.");
+      // A redraw keeps the pick.
+      expect(radios().filter((r) => r.checked).map((r) => r.value)).toEqual(["senior"]);
+      expect(saves()).toEqual([]);
+    });
+
+    it("waits until the Mac is ready to ask", async () => {
+      await ready({}, { kitchen: true });
+      expect(radios()).toEqual([]);
+    });
+
+    it("saves nothing when the default is kept, and no update asks again", async () => {
+      await ready();
+      press(OPEN);
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
+      expect(saves()).toEqual([]);
+      expect(stored.has("yoke.autonomy-review.shown")).toBe(true);
+    });
+
+    it.each([
+      ["intern", "low", "low"],
+      ["senior", "high", "very-high"],
+    ])("saves %s with that level's own thresholds, once the first project is open", async (level, merge, act) => {
+      await ready();
+      choose(level);
+      press(OPEN);
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
+      expect(saves()).toEqual([{ ...LEVELS, autonomy: level, ask_before_merging_at: merge, ask_before_acting_at: act, automatic_deploys: false }]);
+      const order = app.call.mock.calls.map(([cmd]) => cmd);
+      expect(order.indexOf("set_risk_levels")).toBeGreaterThan(order.indexOf("setup_open"));
+    });
+
+    it("saves nothing on Skip, whatever was picked", async () => {
+      await ready();
+      choose("senior");
+      press("Skip");
+      expect(saves()).toEqual([]);
+      expect(stored.has("yoke.autonomy-review.shown")).toBe(false);
+    });
+
+    it.each(["setup_open", "get_settings"])("saves nothing on Skip while %s is under way", async (held) => {
+      await ready();
+      choose("senior");
+      let go!: () => void;
+      const answered = new Promise<void>((r) => (go = r));
+      const was = app.call.getMockImplementation()!;
+      app.call.mockImplementation(async (cmd: string) => {
+        if (cmd === held) await answered;
+        return was(cmd);
+      });
+      press(OPEN);
+      await vi.waitFor(() => expect(app.call.mock.calls.filter(([cmd]) => cmd === held)).toHaveLength(held === "get_settings" ? 2 : 1));
+      expect(setupView().querySelector<HTMLFieldSetElement>(".setup-autonomy")!.disabled).toBe(true);
+      press("Skip");
+      go();
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
+      expect(saves()).toEqual([]);
+      expect(stored.has("yoke.autonomy-review.shown")).toBe(false);
+    });
+
+    it("saves nothing when the project couldn't be opened, and keeps the pick for the next try", async () => {
+      await ready({ setup_open: () => { throw { kind: "failed", message: "no such folder" }; } });
+      choose("senior");
+      press(OPEN);
+      await vi.waitFor(() => expect(plain()).toContain("no such folder"));
+      expect(saves()).toEqual([]);
+      expect(radios().filter((r) => r.checked).map((r) => r.value)).toEqual(["senior"]);
+    });
+
+    it("says so when the answer couldn't be saved, with the project open", async () => {
+      await ready({ set_risk_levels: () => { throw { kind: "failed", message: "disk full" }; } });
+      choose("intern");
+      press(OPEN);
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("Yoke couldn't save how much your agents may do without asking, so the usual setting stays. Choose it in Settings, under Autonomy. (disk full)"));
+      expect(app.select).toHaveBeenCalledWith("p1");
+      expect(stored.has("yoke.autonomy-review.shown")).toBe(false);
+    });
+
+    it.each([
+      ["a level was already chosen", { risk_levels: { ...LEVELS, autonomy: "yolo", ask_before_merging_at: "very-high" } }],
+      ["the saved levels can't be read", { risk_levels: LEVELS, risk_levels_error: "unreadable" }],
+    ])("doesn't ask when %s", async (_, settings) => {
+      await ready({ get_settings: () => settings });
+      expect(radios()).toEqual([]);
+      press(OPEN);
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
+      expect(saves()).toEqual([]);
+    });
+
+    it("leaves a level chosen elsewhere since it asked", async () => {
+      let saved: object = LEVELS;
+      await ready({ get_settings: () => ({ risk_levels: saved }) });
+      choose("senior");
+      saved = { ...LEVELS, autonomy: "intern", ask_before_merging_at: "low" };
+      press(OPEN);
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
+      expect(saves()).toEqual([]);
+    });
   });
 });

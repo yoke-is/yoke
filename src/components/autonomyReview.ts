@@ -1,11 +1,10 @@
 // After an update, a host still on the autonomy default they never chose is asked, once, to look at it.
 import { call, render, setMode } from "../app";
-import { untouchedAutonomy, type RiskSettings } from "../autonomyLogic";
+import { AUTONOMY_REVIEW_KEY, untouchedAutonomy, type RiskSettings } from "../autonomyLogic";
 import { button, h } from "../dom";
 import { focusSettingsSection } from "../settings";
 import { closeX } from "./closeX";
 
-export const AUTONOMY_REVIEW_KEY = "yoke.autonomy-review.shown";
 let pending = false;
 let marked = false;
 

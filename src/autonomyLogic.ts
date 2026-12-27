@@ -39,6 +39,8 @@ export function autonomyOverrides(index: number, merge: RiskCode, act: RiskCode,
 export function untouchedAutonomy(saved: RiskSettings): boolean {
   return !saved.autonomy && (saved.ask_before_merging_at ?? "medium") === "medium" && saved.ask_before_acting_at == null && saved.automatic_deploys == null;
 }
+/** Set in localStorage once this Mac was asked about its autonomy level, so no update asks again. */
+export const AUTONOMY_REVIEW_KEY = "yoke.autonomy-review.shown";
 /** One autonomy level's agent instructions, as `get_settings` sends them. */
 export interface LevelInstructions { level: AutonomyCode; text: string; default: string; custom: boolean }
 export type InstructionDrafts = Partial<Record<AutonomyCode, string>>;

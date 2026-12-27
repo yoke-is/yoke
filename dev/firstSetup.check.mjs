@@ -49,6 +49,21 @@ try {
     await look('5-sign-in', 'sign in to Claude', 'Sign in to Claude');
     await setup.getByRole('button', { name: 'Sign in to Claude' }).click();
     await look('6-ready', 'This Mac is ready', /Choose a folder/);
+    const question = setup.getByRole('group', { name: 'How much may your agents do without asking you?' });
+    assert.equal(await question.getByRole('radio').count(), 3);
+    assert.equal(await question.getByRole('radio', { name: /^Do everyday work/ }).isChecked(), true);
+    const [dot, words] = await Promise.all([question.getByRole('radio').first(), question.getByText('Ask me before changing anything')].map((l) => l.boundingBox()));
+    assert.ok(words.x > dot.x + dot.width && words.y < dot.y + dot.height, 'each choice sits beside its button');
+    await question.getByText('Ask me before changing anything').click();
+    await question.getByText('where this choice is called Intern.').waitFor();
+    // WebKit doesn't focus a radio button that is clicked.
+    await question.getByRole('radio', { checked: true }).focus();
+    await page.keyboard.press('ArrowDown');
+    await question.getByText('where this choice is called Teammate.').waitFor();
+    await page.keyboard.press('ArrowDown');
+    await question.getByText('where this choice is called Senior.').waitFor();
+    await page.screenshot({ path: `${out}/${kind}-${size}-6b-more-chosen.png` });
+    assert.equal(await page.evaluate(() => localStorage.getItem('yoke-mock-risk-levels')), null, 'a pick alone saves nothing');
     await setup.getByText("I'm technical, let me decide").click();
     await setup.getByLabel('Saved memories').waitFor();
     await page.screenshot({ path: `${out}/${kind}-${size}-7-technical.png` });
