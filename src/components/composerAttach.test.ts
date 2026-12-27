@@ -728,12 +728,15 @@ it("Sketch on the list of threads stays open over the channel when the box was l
  const full=()=>document.querySelector(".composer-wrap .inline-sketch.expanded");
  draw();
  try{
+  // An earlier failure in the channel's box isn't the new sketch's.
+  const base=call.getMockImplementation()!;call.mockImplementation(async()=>{throw{kind:"invalid",message:"too big"};});
+  open.mockResolvedValue(["/tmp/plan.pdf"]);await at.attachFile(p as never);expect(at.attachmentNote(p as never)).not.toBeNull();call.mockImplementation(base);
   for(const underWay of [false,true]){
    setThread("p","root");draw();await flush();expect(placeOf("p")).toBe("root");
    if(underWay){await at.draw(p as never);await flush();expect(full()).not.toBeNull();}
    listThreads("p");document.body.replaceChildren();
    await at.draw(p as never);await flush();await flush();
-   expect(placeOf("p")).toBe("");expect(full()).not.toBeNull();at.resetAttachments();
+   expect(placeOf("p")).toBe("");expect(full()).not.toBeNull();expect(document.querySelector(".sketch-problem")?.textContent??"").toBe("");at.resetAttachments();
   }
   expect(sent).toEqual([]);
  }finally{at.resetAttachments();draw();}

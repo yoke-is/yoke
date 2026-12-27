@@ -314,7 +314,8 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
   }
   if (unboxed) showChannel(p.id, channel);
   // The sketch shows an error noted while it is open, not one from before it.
-  if (notes.get(p.id)?.kind === "error") notes.delete(p.id);
+  const box = heldAt(p.id, to.thread);
+  if (notes.get(box)?.kind === "error") notes.delete(box);
   // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
   let frozen: { key: string; path: string; image?: Attachment } | null = null;
   // Told on the canvas's first use: only a sketch reopened here can be one whose channel nobody knows.
