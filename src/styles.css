@@ -112,14 +112,14 @@ input, select { font: inherit; color: inherit; }
 
 /* Sidebar */
 .side { container: side / inline-size; grid-row: 1 / 3; background: var(--side); border-right: 1px solid var(--rule); display: flex; flex-direction: column; padding: 16px 10px 12px; min-height: 0; }
-.side .lockup { width: 92px; margin: 4px 10px 14px; object-fit: contain; object-position: left; }
+.side .lockup { width: 92px; object-fit: contain; object-position: left; }
 :root[data-theme="dark"] .lockup { content: url("./assets/yoke-logo-dark.svg"); }
 :root[data-theme="dark"] .lockup-line { content: url("./assets/yoke-lockup-line-dark.svg"); }
-.side .lockup-line { width: auto; height: 22px; margin: 6px 10px 14px; }
+.side .lockup-line { width: auto; height: 22px; }
 .side-top { display: flex; align-items: flex-start; justify-content: space-between; }
 .side-top .side-home { display: flex; min-width: 0; margin: 2px 4px 10px 6px; padding: 4px; border-radius: var(--radius-control); }
 .side-top .side-home:hover { background: var(--side-hover); }
-.side-top .lockup { min-width: 0; margin: 0; }
+.side-top .lockup { min-width: 0; }
 .side-tools { flex: none; display: flex; align-items: center; gap: 2px; }
 /* A narrow sidebar keeps the magnifier and drops its ⌘K hint, still in its tooltip, before the logo shrinks.
    The query measures the content box: about 177px fits the one-line logo, the magnifier with its hint

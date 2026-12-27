@@ -36,11 +36,11 @@ async function drag(page, target) {
 }
 
 try {
-  await check("Chat on the sidebar logo", async (page) => {
-    const viewer = await drag(page, page.getByRole("img", { name: "Yoke", exact: true }));
+  await check("Chat on an empty part of the sidebar", async (page) => {
+    const viewer = await drag(page, page.locator("nav.side .grow"));
     await viewer.getByRole("button", { name: "Chat", exact: true }).press("Enter");
     await page.clock.runFor(1700);
-    assert.deepEqual(await page.evaluate(() => window.__yokeTickets), [], "an image with no context must send no question");
+    assert.deepEqual(await page.evaluate(() => window.__yokeTickets), [], "a selection with no context must send no question");
     assert.equal(await page.locator(".yk-pop").count(), 0);
     assert.equal(await viewer.isVisible(), true);
     assert.equal(await viewer.getByRole("button", { name: "Chat", exact: true }).isDisabled(), true);
