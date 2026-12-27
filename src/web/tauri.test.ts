@@ -156,6 +156,9 @@ it('names the project’s people from its tasks, before and after the host’s o
     say('beads', accountable(['Dana Mac', { id: f.host, name: 'Dana Laptop' }, { id: 'm1', name: 'Kim' }]));
     await vi.waitFor(async () => expect(await people()).toEqual(['Kim m1']));
     expect(await f.bridge.invoke('guest_view')).toMatchObject({ host: { name: 'Dana', id: f.host } });
+    // The Viewers come after, this person left out by id.
+    say('beads', { beads: [], omitted: 0, accountable: { host: 'Dana Mac', people: ['Dana Mac'], choices: ['Dana Mac'], viewers: [{ id: 'm5', name: 'Vi' }, { id: 'me', name: 'Old name' }], chosen: {} } });
+    await vi.waitFor(async () => expect(await people()).toEqual(['Vi m5']));
     // This person's own new name isn't someone else.
     say('beads', accountable(['Dana Mac', { id: 'me', name: 'Owner Newname' }, { id: 'm1', name: 'Kim' }]));
     await vi.waitFor(async () => expect(await people()).toEqual(['Kim m1']));

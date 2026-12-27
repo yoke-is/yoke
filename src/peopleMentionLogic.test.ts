@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mentionAuthor, mentionsAny, personMentions, spacedNameRuns } from "./peopleMentionLogic";
+import { mentionAuthor, mentionsAny, personMentions, spacedNameRuns, sentPeople, type Person } from "./peopleMentionLogic";
 
 const handles = (people: Parameters<typeof personMentions>[1], taken: string[] = []) =>
   personMentions("p", people, taken).map((m) => [m.handle, m.label]);
@@ -40,12 +40,18 @@ describe("personMentions", () => {
     expect(mentionsAny("问 @李雷-2 吧", ["李雷"])).toBe(false);
   });
 
-  it("numbers a Viewer after the people every window lists, so a guest who isn't told of them has the same handles", () => {
-    const viewer = { id: "m1", name: "Mark Smith", viewer: true };
-    const other = { id: "m2", name: "Mark Smith" };
-    const handleOf = (people: Parameters<typeof personMentions>[1]) => personMentions("p", people, []).filter((m) => m.person.id === "m2").map((m) => m.handle).at(-1);
-    expect(handleOf([viewer, other])).toBe("Mark-Smith");
-    expect(handleOf([other])).toBe("Mark-Smith");
+  it("gives two people of one name the same handles in every window, Viewers included", () => {
+    const mark = (id: string) => ({ id, name: "Mark Smith" });
+    const all = [mark("m1"), mark("m2"), { id: "m3", name: "Lee" }];
+    const handlesById = (people: Person[]) => Object.fromEntries(personMentions("p", people, []).map((m) => [m.person.id, m.handle]));
+    const want = { u1: "Dana", m1: "Mark-Smith", m2: "Mark-Smith-2", m3: "Lee" };
+    const host = { id: "u1", name: "Dana", host: true };
+    expect(handlesById([{ ...host, self: true }, ...all])).toEqual(want);
+    // How many of the three may be Accountable; the rest are Viewers, as the host's app sends them.
+    for (const [choices, viewers] of [[[], all], [[all[1]], [all[0], all[2]]], [all, []]] as [Person[], Person[]][]) {
+      const sent = { host: "danas-mac", people: ["danas-mac"], choices: ["danas-mac", ...choices], viewers };
+      for (const me of all) expect(handlesById([host, { ...me, self: true }, ...sentPeople(sent, { member: me.id, name: me.name }, { id: "u1", named: true })]), `${me.id}, ${viewers.length} Viewers`).toEqual(want);
+    }
   });
 
   it("lists the same member once, whatever name each copy has", () => {

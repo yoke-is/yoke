@@ -1,7 +1,7 @@
 // The people in a project, as this window knows them: on the host's Mac, the host and everyone
 // admitted to the project's room; in a guest's window, the host, the guest, and the Owners and
-// Collaborators the host's app sends with the tasks (Viewers aren't sent). A project on the server
-// lists everyone in it.
+// Collaborators the host's app sends with the tasks, then the Viewers (none from an older Yoke). A
+// project on the server lists everyone in it.
 
 import { call, render } from "./app";
 import type { Project } from "./logic";
@@ -42,14 +42,14 @@ export function ownName(): string {
   return signedInPerson()?.name?.trim() || hostName || "";
 }
 
-/** Who may be Accountable in a guest's project, as the host's app last sent it. */
+/** Who may be Accountable in a guest's project, and its Viewers, as the host's app last sent it. */
 function roomSent(p: Project): unknown {
   const read = guestPeople.get(p.id);
   if ((!read || Date.now() - read.at > GUEST_READ_MS) && !askingGuest.has(p.id)) {
     askingGuest.add(p.id);
-    void call<{ host?: unknown; people?: unknown; choices?: unknown } | null>("room_accountable", { id: p.id })
+    void call<{ host?: unknown; people?: unknown; choices?: unknown; viewers?: unknown } | null>("room_accountable", { id: p.id })
       .then((answer) => {
-        const sent = { host: answer?.host, people: answer?.people, choices: answer?.choices };
+        const sent = { host: answer?.host, people: answer?.people, choices: answer?.choices, viewers: answer?.viewers };
         const before = JSON.stringify(guestPeople.get(p.id)?.sent ?? {});
         guestPeople.set(p.id, { sent, at: Date.now() });
         if (JSON.stringify(sent) !== before) render();
@@ -64,10 +64,10 @@ export function projectPeople(p: Project): Person[] {
   if (isGuestIn(p.id)) {
     const room = joinedIn(p.id);
     if (!room) return [];
-    const self = { id: room.member, name: room.name, self: true, viewer: room.access === "viewer" };
+    const self = { id: room.member, name: room.name, self: true };
     if (room.server) {
       const others = room.server.people.filter((m) => m.admitted && m.id !== room.member && m.name !== NO_NAME);
-      return [self, ...others.map((m) => ({ id: m.id, name: m.name, photo: m.photo, viewer: m.role === "viewer" }))];
+      return [self, ...others.map((m) => ({ id: m.id, name: m.name, photo: m.photo }))];
     }
     const hostId = room.host_id ?? room.host?.id;
     const host = room.host?.name.trim() ? [{ id: hostId, name: room.host.name, photo: room.host.photo, host: true }] : [];
@@ -76,7 +76,7 @@ export function projectPeople(p: Project): Person[] {
   }
   // The host on another Mac of theirs is a member too, with their own account's id.
   const me = signedInPerson()?.user_id;
-  const members = admittedMembers(p).filter((m) => !me || m.id !== me).map((m) => ({ id: m.id, name: m.name, photo: m.photo, viewer: m.role === "viewer" }));
+  const members = admittedMembers(p).filter((m) => !me || m.id !== me).map((m) => ({ id: m.id, name: m.name, photo: m.photo }));
   // Without a room there is no one else to mention.
   return members.length ? [{ id: me, name: ownName(), self: true, host: true }, ...members] : [];
 }

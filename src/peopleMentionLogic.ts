@@ -20,8 +20,6 @@ export interface Person {
   self?: boolean;
   /** Whose project it is. */
   host?: boolean;
-  /** A Viewer, whom a guest's window doesn't list unless it is their own. */
-  viewer?: boolean;
 }
 
 export interface PersonMention extends Mentionable {
@@ -58,14 +56,15 @@ function fullHandle(name: string): string {
     .join("-");
 }
 
-/** Everyone else in a guest's room, from who may be Accountable as the host's app sends it with the
- *  tasks. That names the host by their Mac's account, so they are left out once `host` names them.
+/** Everyone else in a guest's room, from who may be Accountable and then the Viewers, as the host's
+ *  app sends them with the tasks (an older Yoke sends no Viewers). The first names the host by their Mac's account, so they are left out once `host` names them.
  *  `choices` has each member's id; an older Yoke sends `people`, the names alone. */
 export function sentPeople(sent: unknown, me: { member?: string; name?: string }, host: { id?: string | null; named: boolean }): Person[] {
-  const from = (sent ?? {}) as { host?: unknown; people?: unknown; choices?: unknown };
+  const from = (sent ?? {}) as { host?: unknown; people?: unknown; choices?: unknown; viewers?: unknown };
   const listed: unknown = from.choices ?? from.people;
-  if (!Array.isArray(listed)) return [];
-  return listed.flatMap((c: unknown): Person[] => {
+  // A Viewer without an id couldn't be told from this person under an earlier name.
+  const viewers = Array.isArray(from.viewers) ? from.viewers.filter((v) => typeof v?.id === "string" && v.id) : [];
+  return [...(Array.isArray(listed) ? listed : []), ...viewers].flatMap((c: unknown): Person[] => {
     if (typeof c === "string") {
       const theHost = c === from.host;
       const left = theHost ? host.named : sameName(c, me.name ?? "");
@@ -108,8 +107,8 @@ export function personMentions(project: string, people: readonly Person[], taken
     return true;
   };
   // Of people with one whole name, the host has it plain, else the lowest id, so every Mac numbers
-  // them alike whatever order it lists them in. Viewers come last: not every window knows of them.
-  const rank = (i: number) => (unique[i].host ? "" : `${unique[i].viewer ? 1 : 0}${unique[i].id ?? "\uffff"}`);
+  // them alike whatever order it lists them in.
+  const rank = (i: number) => (unique[i].host ? "" : unique[i].id ?? "\uffff");
   const byRank = full.map((_, i) => i).sort((a, b) => (rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : a - b));
   const whole = full.map(() => false);
   const plain = new Set<string>();
