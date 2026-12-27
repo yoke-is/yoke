@@ -8,7 +8,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => dialog);
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
-const { installAll, resumeSetup, setupView, startSetup } = await import("./setup");
+const { installAll, refreshSetup, resumeSetup, setupView, startSetup } = await import("./setup");
 
 const steps = (done: Record<string, boolean>) =>
   ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => ({ id, done: !!done[id], detail: done[id] ? `/x/${id}` : "not installed" }));
@@ -191,6 +191,16 @@ describe("host setup", () => {
       expect(main()).toEqual(["Open the sign-in again"]);
       await later(2_000);
       expect(say()).toContain("Yoke couldn't check whether you're signed in to Claude.");
+      expect(plain()).not.toContain("You aren't signed in");
+    });
+
+    it("no longer says it didn't finish once it is finished late", async () => {
+      answers = ["ended"];
+      await later(2_000);
+      expect(plain()).toContain("You aren't signed in to Claude yet");
+      signedIn = true;
+      await refreshSetup();
+      expect(say()).toContain("This Mac is ready.");
       expect(plain()).not.toContain("You aren't signed in");
     });
 
