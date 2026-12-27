@@ -25,6 +25,7 @@ import { followControl, inboxFor, type Mirror } from "./controlLogic";
 import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
 import { createNameAsk } from "./nameAsk";
 import { emptyState, type Link, type Tab } from "./shellLogic";
+import { phoneVoice } from "./voice";
 import "../theme.css";
 import "./mobile.css";
 
@@ -103,6 +104,7 @@ function render() {
     names.see(null);
     return;
   }
+  if (root.firstElementChild === chat.el) chat.left();
   const next = shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop,
     openItem, closeItem, draft: (text) => {
       state.inbox!.draft = text;
@@ -263,6 +265,7 @@ const chat = createChat({
   send: (project, text) => invoke<string>("send_message", { project, text }),
   withdraw: (id) => invoke<boolean>("withdraw_command", { id }),
   read: (id) => invoke<CommandState | null>("command_state", { id }),
+  voice: phoneVoice,
   back: () => {
     openProject = null;
     render();
@@ -461,7 +464,8 @@ followControl({
 }).catch(() => {});
 // iOS drops the connection in the background: coming back connects again and catches up.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible" || demo) return;
+  if (document.visibilityState !== "visible") return chat.left();
+  if (demo) return;
   notifications.reset();
   invoke("link_wake").catch(() => {});
   refreshStop();
