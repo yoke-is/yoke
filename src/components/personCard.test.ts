@@ -51,6 +51,7 @@ function line(who: { id?: string; name: string; role: "host" | "guest" }, top = 
   const face = memberAvatar("SL", "Sam Lee", null, null);
   const words = document.createElement("div");
   const el = document.createElement("div");
+  el.className = "msg";
   el.dataset.msg = `m${top}`;
   const head = document.createElement("div");
   head.className = "who";
@@ -331,6 +332,139 @@ describe("a person's card", () => {
     // Nowhere left: the card goes.
     at(box, 0, 90, 1000, 610);
     box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    expect(card()).toBeNull();
+  });
+
+  /** A message's actions, with its More menu. */
+  function toolsOn(el: HTMLElement, ...box: [number, number, number, number]) {
+    const tools = document.createElement("div");
+    tools.className = "who-tools";
+    const more = document.createElement("details");
+    more.className = "msg-menu";
+    tools.append(more);
+    el.querySelector(".who")!.append(tools);
+    at(tools, ...box);
+    return more;
+  }
+
+  it("opens below the name when the message's own actions are above it", () => {
+    const { el, pill } = line(sam);
+    toolsOn(el, 400, 377, 160, 22);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("426px");
+  });
+
+  it("opens above the message's own actions when the message box is close below", () => {
+    const { el, pill } = line(sam);
+    toolsOn(el, 400, 377, 160, 22);
+    const box = document.createElement("div");
+    box.className = "composer-wrap";
+    document.body.append(box);
+    at(box, 200, 480, 800, 220);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("211px");
+  });
+
+  it("moves off the message's own actions when they come under it, though the pointer is on it", () => {
+    const { el, pill } = line(sam);
+    const tools = toolsOn(el, 600, 377, 160, 22).parentElement!;
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("234px");
+    over(card()!);
+    at(tools, 400, 377, 160, 22);
+    redrawPersonCard();
+    expect(card()!.style.top).toBe("426px");
+  });
+
+  it("opens over the message's own actions when nowhere else is free, and never over the message box", () => {
+    const { el, pill, words } = line(sam);
+    // A mention under the name, two lines below the actions.
+    words.append(pill);
+    at(pill, 300, 428, 80, 20);
+    toolsOn(el, 400, 377, 160, 22);
+    const box = document.createElement("div");
+    box.className = "composer-wrap";
+    document.body.append(box);
+    at(box, 200, 480, 800, 220);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("262px");
+    // With the pointer on it, it stays where it is as the message moves, until the message box reaches it.
+    over(card()!);
+    at(pill, 300, 418, 80, 20);
+    redrawPersonCard();
+    expect(card()!.style.top).toBe("262px");
+    at(box, 200, 415, 800, 285);
+    redrawPersonCard();
+    expect(card()!.style.top).toBe("211px");
+    leave();
+    // At the top of the screen there is only the message box to cover.
+    at(pill, 300, 100, 80, 20);
+    at(el.querySelector(".who-tools")!, 400, 49, 160, 22);
+    at(box, 200, 152, 800, 220);
+    over(words);
+    over(pill);
+    rest();
+    expect(card()).toBeNull();
+  });
+
+  it("stays above the name when only another message's actions are there", () => {
+    const { pill } = line(sam);
+    toolsOn(line(ana, 300).el, 400, 377, 160, 22);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("234px");
+  });
+
+  it("doesn't open while a message's More is open, and opens once it is closed", () => {
+    const { pill, words } = line(sam);
+    const more = toolsOn(line(ana, 300).el, 600, 300, 160, 22);
+    more.open = true;
+    over(pill);
+    rest();
+    expect(card()).toBeNull();
+    more.open = false;
+    over(words);
+    over(pill);
+    rest();
+    expect(card()).not.toBeNull();
+  });
+
+  it("minds the actions of a row that has no group for them, as an opened line between agents", () => {
+    const { el, pill, words } = line(sam);
+    const copy = document.createElement("button");
+    copy.className = "copy";
+    const more = document.createElement("details");
+    more.className = "msg-menu";
+    const body = document.createElement("div");
+    const bar = document.createElement("div");
+    bar.className = "who";
+    bar.append(copy, more);
+    body.append(bar);
+    el.append(body);
+    at(copy, 420, 360, 24, 24);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("426px");
+    leave();
+    more.open = true;
+    over(words);
+    over(pill);
+    rest();
+    expect(card()).toBeNull();
+  });
+
+  it("goes when a message's More opens", () => {
+    const { pill } = line(sam);
+    const more = toolsOn(line(ana, 300).el, 600, 300, 160, 22);
+    over(pill);
+    rest();
+    expect(card()).not.toBeNull();
+    more.open = true;
+    more.dispatchEvent(new Event("toggle"));
     expect(card()).toBeNull();
   });
 

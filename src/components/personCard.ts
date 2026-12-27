@@ -23,6 +23,9 @@ const PILL = ":is(.person-pill, .person-mention)[data-person-role]";
 const FACE = ".who > .member-avatar";
 /** Where words are written, and the names and emoji offered above it: the card never covers these. */
 const WRITING = ".composer-wrap, .dm-compose, .vc, .mentions, .emoji-suggestions, .emoji-picker";
+/** The actions on the name's own message, and one of any message's menus while it is open. */
+const TOOLS = ".who > :is(.who-tools, .copy, .msg-menu)";
+const OPEN_MENU = ":is(.msg-menu, .reaction-add)[open]";
 const FIELD = "input, textarea, [contenteditable=''], [contenteditable='true']";
 
 /** Which of a person's names in the page one is: the same message can be in the chat and in the thread
@@ -41,6 +44,8 @@ interface Shown {
   /** What it was last filled with, and where the name was then. */
   says: string;
   at: Box;
+  /** It covers the message's own actions, with nowhere else free. */
+  overTools: boolean;
 }
 
 let shown: Shown | null = null;
@@ -80,9 +85,9 @@ const boxOf = (el: Element): Box => {
 };
 const moved = (a: Box, b: Box) => Math.abs(a.left - b.left) > 2 || Math.abs(a.top - b.top) > 2;
 
-function keepClear(): Box[] {
+function keepClear(tools: Box[]): Box[] {
   const field = document.activeElement?.matches(FIELD) ? [document.activeElement] : [];
-  return [...document.querySelectorAll(WRITING), ...field].map(boxOf).filter((b) => b.right > b.left && b.bottom > b.top);
+  return [...tools, ...[...document.querySelectorAll(WRITING), ...field].map(boxOf)].filter((b) => b.right > b.left && b.bottom > b.top);
 }
 
 /** Whether the pointer or the keyboard is on the card itself. */
@@ -148,15 +153,24 @@ function fill(s: Shown): boolean {
   return true;
 }
 
-/** Put the card beside the name, or take it away when there is no room that covers nothing being
- *  written in. One in use stays where it is while it can: it mustn't move from under the pointer. */
+/** Put the card beside the name, clear of the message's own actions where it can be, or take it away while
+ *  a message's menu is open, or when there is no room clear of what is being written. One in use stays
+ *  where it is while it can: it mustn't move from under the pointer. */
 function place(s: Shown) {
+  if (document.querySelector(OPEN_MENU)) return close();
   const at = boxOf(s.beside);
-  const clear = keepClear();
+  const tools = [...s.pill.closest(".msg")?.querySelectorAll(TOOLS) ?? []].map(boxOf);
+  const clear = keepClear(tools);
   const now = boxOf(s.el);
-  if (inUse(s) && !clear.some((k) => overlaps(now, k))) return;
-  const spot = placeCard(at, { width: now.right - now.left, height: now.bottom - now.top }, { width: window.innerWidth, height: window.innerHeight }, clear);
+  const writing = keepClear([]);
+  if (inUse(s) && !(s.overTools ? writing : clear).some((k) => overlaps(now, k))) return;
+  const spotBy = (by: Box, off = clear) => placeCard(by, { width: now.right - now.left, height: now.bottom - now.top }, { width: window.innerWidth, height: window.innerHeight }, off);
+  // In a narrow chat the actions sit just above the name: with the message box close below, the card goes above them.
+  const above = tools.find((t) => t.top < at.top && at.top - t.bottom < at.bottom - at.top);
+  const free = spotBy(at) ?? (above ? spotBy({ ...at, top: above.top }) : null);
+  const spot = free ?? spotBy(at, writing);
   if (!spot) return close();
+  s.overTools = !free;
   s.at = at;
   s.el.style.left = `${spot.left}px`;
   s.el.style.top = `${spot.top}px`;
@@ -166,7 +180,7 @@ function open(pill: HTMLElement, beside: HTMLElement, keys: boolean) {
   close();
   if (!pill.isConnected || !personOf(pill)) return;
   const el = h("div", { class: "person-card", role: "group" });
-  const s: Shown = { pill, beside, place: placeOf(pill), keys, el, says: "", at: boxOf(beside) };
+  const s: Shown = { pill, beside, place: placeOf(pill), keys, el, says: "", at: boxOf(beside), overTools: false };
   shown = s;
   fill(s);
   document.body.append(el);
@@ -277,7 +291,7 @@ function shifted() {
   place(shown);
 }
 
-/** What is being written may have grown under the card. */
+/** What is being written may have grown under the card, or a message's menu opened. */
 function typed() {
   if (shown) place(shown);
 }
@@ -291,6 +305,7 @@ export function installPersonCard(): void {
   window.addEventListener("keydown", keyDown, true);
   document.addEventListener("scroll", shifted, { capture: true, passive: true });
   document.addEventListener("input", typed);
+  document.addEventListener("toggle", typed, true);
   window.addEventListener("resize", shifted);
 }
 
