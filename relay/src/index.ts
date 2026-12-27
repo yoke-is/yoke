@@ -2,6 +2,7 @@ import { appleAppSiteAssociation, iphoneCallbackPage } from "./iphone";
 import type { PushEnv } from "./push";
 import { authLogo, signInPage, signedInPage, type SignInEnv } from "./sign-in";
 import { link } from "./link";
+import { linkTransfer } from "./linkTransfer";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { speech, type SpeechEnv } from "./speech";
@@ -39,6 +40,8 @@ export interface Env extends ClerkEnv, SignInEnv, Pick<PushEnv, "APNS_TEAM_ID" |
   NODES: DurableObjectNamespace<NodeHub>;
   NODE_DATA: DurableObjectNamespace<NodeData>;
   ROOMS_RL?: RateLimiter;
+  /** Writes to a hand-over transfer: a large project takes more a minute than ROOMS_RL allows. */
+  LINK_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
   WEB_JOIN_RELAY?: string;
   WEB_STAGING_INVITES?: string;
@@ -161,8 +164,11 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
  * `room_unavailable` (in the body and an `x-yoke-error` header), so a client can name the cause;
  * the error itself stays in the Worker's log. */
 async function toRoom(env: Env, id: string, request: Request): Promise<Response> {
+  // Its own id, which a room made by an early relay never kept.
+  const named = new Request(request);
+  named.headers.set("x-yoke-room", id);
   try {
-    return await env.ROOMS.get(env.ROOMS.idFromName(id)).fetch(request);
+    return await env.ROOMS.get(env.ROOMS.idFromName(id)).fetch(named);
   } catch (e) {
     console.error("room failed:", e);
     // The code in a header too: a websocket client reads the headers, and may stop before the body.
@@ -241,6 +247,7 @@ const handler = {
     if (pathname === "/api/account" || pathname === "/api/account/photo") return ownProfile(request, env);
 
     if (pathname === "/api/link") return link(request, env);
+    if (pathname.startsWith("/api/link/transfer/")) return linkTransfer(request, env);
 
     if (pathname === "/api/nodes" || pathname.startsWith("/api/nodes/")) return nodes(request, env, pathname.slice("/api/nodes".length));
 
@@ -259,9 +266,7 @@ const handler = {
     if (project) {
       const url = new URL(request.url);
       url.pathname = `/project${project[2]}`;
-      const inner = new Request(url, request);
-      inner.headers.set("x-yoke-room", project[1]);
-      return toRoom(env, project[1], inner);
+      return toRoom(env, project[1], new Request(url, request));
     }
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.

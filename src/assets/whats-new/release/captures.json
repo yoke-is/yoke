@@ -1,123 +1,77 @@
 {
-  "version": "0.1.36",
-  "source": "12e53bb3c3d10449253a053226467a9807fdbb8b",
+  "version": "0.1.45",
+  "source": "c91d4f3f2aef99c96a2e8e6f2aafc2c11e3cca7e",
   "images": [
     {
-      "id": "threads-list",
-      "file": "threads-list.png",
-      "alt": "The Threads list, with threads from General and #launch, the newest reply first",
+      "id": "latest-pictures",
+      "file": "latest-pictures.png",
+      "alt": "Latest pictures beside the chat: the newest picture each agent saved of what it’s building, with its task and a Write to link",
       "steps": [
         {
-          "text": "Threads sits above your channels.",
-          "x": 26.3,
-          "y": 18.3
+          "text": "Each agent’s newest picture of its work, and how old it is. Click one to see it large.",
+          "x": 82.5,
+          "y": 28.9
         },
         {
-          "text": "Each row shows its channel, the first message and the newest reply. Click one to open it.",
-          "x": 55.7,
-          "y": 29.8
+          "text": "The agent’s own words about it, with the task it’s for.",
+          "x": 77.1,
+          "y": 45.9
+        },
+        {
+          "text": "Going the wrong way? Write to the agent from here.",
+          "x": 81.4,
+          "y": 50.1
         }
       ]
     },
     {
-      "id": "emoji-picker",
-      "file": "emoji-picker.png",
-      "alt": "The emoji picker open over the message box",
+      "id": "agents-not-running",
+      "file": "agents-not-running.png",
+      "alt": "The Agents panel when a project’s agents aren’t running, with File a ticket and Troubleshoot in Claude Code",
       "steps": [
         {
-          "text": "Press the smiley to pick an emoji.",
-          "x": 70.1,
-          "y": 87.7
+          "text": "Sends a report to Yoke’s support.",
+          "x": 24.6,
+          "y": 19.4
         },
         {
-          "text": "Search by name. In the message box, a colon and a name does the same.",
-          "x": 57.8,
-          "y": 29.2
+          "text": "Gives you one text to paste into Claude Code in Terminal.",
+          "x": 36.9,
+          "y": 19.4
         }
       ]
     },
     {
-      "id": "camera-bubble",
-      "file": "camera-bubble.png",
-      "alt": "A screen video recording part of the chat, with a round camera bubble in its corner",
+      "id": "person-card",
+      "file": "person-card.png",
+      "alt": "A person’s card over the chat: a larger picture, their name and a Message button",
       "steps": [
         {
-          "text": "Your camera shows in a round bubble in the video.",
-          "x": 43,
-          "y": 68.7
+          "text": "Rest your pointer on a name or picture to see who it is.",
+          "x": 44.1,
+          "y": 35.9
         },
         {
-          "text": "Turn Camera off or on while you record.",
-          "x": 31.6,
-          "y": 10.2
+          "text": "Write to them from here.",
+          "x": 46.1,
+          "y": 41.1
         }
       ]
     },
     {
-      "id": "help-sidebar",
-      "file": "help-sidebar.png",
-      "alt": "Help at the foot of the sidebar, with its greeting in the chat",
+      "id": "send-dm-to",
+      "file": "send-dm-to.png",
+      "alt": "A direct message from Help, with To choosing who it goes to",
       "steps": [
         {
-          "text": "Help is now at the foot of the sidebar.",
-          "x": 4,
-          "y": 88.2
+          "text": "Choose someone on the Yoke team, someone in your projects, or yourself.",
+          "x": 83.5,
+          "y": 19.7
         },
         {
-          "text": "Click it and ask your question in the chat.",
-          "x": 53,
-          "y": 59.3
-        }
-      ]
-    },
-    {
-      "id": "own-agent-message",
-      "file": "own-agent-message.png",
-      "alt": "A message to finch, an agent Sam added from their own Mac, waiting for Sam to approve it",
-      "steps": [
-        {
-          "text": "Type @ and the agent’s name. The box says whose agent it goes to.",
-          "x": 44.5,
-          "y": 74.4
-        },
-        {
-          "text": "Under a message you sent, see whether it waits for approval.",
-          "x": 51.5,
-          "y": 39
-        }
-      ]
-    },
-    {
-      "id": "dark-theme",
-      "file": "dark-theme.png",
-      "alt": "Settings in the dark theme, at Appearance, with System, Light and Dark",
-      "steps": [
-        {
-          "text": "Pick Dark or Light here.",
-          "x": 52.3,
-          "y": 53.6
-        },
-        {
-          "text": "System follows your Mac, and changes when it does.",
-          "x": 41.9,
-          "y": 53.6
-        }
-      ]
-    },
-    {
-      "id": "copy-logs",
-      "file": "copy-logs.png",
-      "alt": "The Copy logs dialog, showing the cleaned log",
-      "steps": [
-        {
-          "text": "Read exactly what gets copied. Private details read [hidden].",
-          "x": 50.1,
-          "y": 64.7
-        },
-        {
-          "text": "Copy it, then paste it to your coding agent.",
-          "x": 64.9,
-          "y": 91.4
+          "text": "Write your message here.",
+          "x": 82.5,
+          "y": 86.9
         }
       ]
     }
