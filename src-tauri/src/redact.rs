@@ -150,7 +150,7 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     }
     let mut hits = found(text, is_format, level, people);
     // An unseen character can be inside a key or next to one, so the text is read both ways.
-    if text.contains(is_unseen) {
+    if text.contains(is_invisible) {
         if text.contains(is_control) {
             hits.extend(found(
                 text,
@@ -189,7 +189,7 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
                     let ends = gaps[i..].iter().map(|(g, _)| g.start);
                     for to in ends.chain([line.len()]) {
                         let stretch = &line[from..to];
-                        let mut part = found(stretch, is_unseen, level, people);
+                        let mut part = found(stretch, is_invisible, level, people);
                         if twice {
                             let out = |c| is_format(c) || is_control(c);
                             part.extend(found(stretch, out, level, people));
@@ -226,7 +226,8 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
 const GAPS_READ: usize = 8;
 
 /// Where `line` has unseen characters that dropping would join to a letter,
-/// digit or `_` after them, and whether a control character is among them. Those
+/// digit or `_` after them, or to a phone number's `+` or `(` with a digit after
+/// it, and whether a control character is among them. Those
 /// without one count only before an ASCII one, as some scripts have them between
 /// letters. A terminal's colour code isn't one: its `[` already ends a word.
 fn gaps(line: &str) -> Vec<(Range<usize>, bool)> {
@@ -234,13 +235,17 @@ fn gaps(line: &str) -> Vec<(Range<usize>, bool)> {
     let mut run: Option<(usize, bool)> = None;
     let mut before = false;
     for (at, c) in line.char_indices() {
-        if is_unseen(c) {
+        if is_invisible(c) {
             let (start, control) = run.unwrap_or((at, false));
             run = Some((start, control || is_control(c)));
             continue;
         }
         if let Some((start, control)) = run.take() {
-            let joins = c == '_' || c.is_ascii_alphanumeric() || (control && c.is_alphanumeric());
+            let joins = c == '_'
+                || c.is_ascii_alphanumeric()
+                || (control && c.is_alphanumeric())
+                || (matches!(c, '+' | '(')
+                    && line[at + 1..].starts_with(|d: char| d.is_ascii_digit()));
             if before && joins {
                 out.push((start..at, control));
             }
@@ -265,7 +270,7 @@ fn found_apart(
         if dropped(c) {
             continue;
         }
-        if is_unseen(c) {
+        if is_invisible(c) {
             apart.push('\0');
             map.push(at..at + c.len_utf8());
         } else {
@@ -317,7 +322,7 @@ fn tag_runs(text: &str) -> Vec<Range<usize>> {
         if ('\u{E0020}'..='\u{E007F}').contains(&c) {
             let (start, _, n) = run.unwrap_or((at, at, 0));
             run = Some((start, at + c.len_utf8(), n + 1));
-        } else if is_unseen(c) {
+        } else if is_invisible(c) {
             // Other invisible characters between tags don't break the run.
         } else if let Some((start, end, n)) = run.take() {
             if n > 7 {
@@ -347,7 +352,7 @@ fn is_control(c: char) -> bool {
 
 /// Any other character that shows as nothing, or, if a private-use one, as whatever a font
 /// has for it: the rest of those Unicode calls format, private-use or ignorable, and the blank
-/// Braille pattern. A combining mark isn't one: it shows, as the accent in `É` does.
+/// Braille pattern. A combining mark isn't one: it shows, and splits a key as a typed `É` does.
 fn is_other(c: char) -> bool {
     !is_format(c)
         && matches!(c,
@@ -358,7 +363,7 @@ fn is_other(c: char) -> bool {
             | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
 }
 
-fn is_unseen(c: char) -> bool {
+fn is_invisible(c: char) -> bool {
     is_format(c) || is_control(c) || is_other(c)
 }
 
@@ -1428,20 +1433,21 @@ mod tests {
     }
 
     #[test]
-    fn a_control_character_inside_what_follows_an_icon_changes_nothing_hidden() {
-        for icon in ['\u{F095}', '\u{F8FF}'] {
-            for number in ["+1 415\u{1}555 0123", "(415) 555\u{1}0123"] {
-                let out = redact(
-                    &format!("Call me{icon}{number}"),
-                    Level::Full,
-                    &People::default(),
-                );
-                assert!(
-                    !out.contains("0123") && !out.contains("415"),
-                    "{icon:?}: {out:?}"
-                );
+    fn a_phone_number_beside_an_unseen_character_is_hidden_whatever_is_inside_it() {
+        let unseen = ['\u{200B}', '\u{1}', '\u{F8FF}', '\u{F095}', '\u{2800}'];
+        for before in unseen {
+            for inside in unseen {
+                for number in ["+1 415 555", "(415) 555"] {
+                    let text = format!("Call me{before}{number}{inside}0123 now");
+                    let out = redact(&text, Level::Full, &People::default());
+                    let shown = out.contains("0123") || out.contains("415");
+                    assert!(!shown, "{text:?}: {out:?}");
+                }
             }
         }
+        // A terminal's code that names a character set isn't the start of a number.
+        let codes = "ok\u{1b}(B ".repeat(12);
+        assert_eq!(redact(&codes, Level::Full, &People::default()), codes);
     }
 
     #[test]
@@ -1477,7 +1483,7 @@ mod tests {
         }
     }
 
-    /// `is_unseen` names every character Unicode calls control, format, private-use or ignorable,
+    /// `is_invisible` names every character Unicode calls control, format, private-use or ignorable,
     /// and no other but the blank Braille pattern.
     #[test]
     fn unseen_characters_are_unicodes_own() {
@@ -1488,7 +1494,7 @@ mod tests {
             .flat_map(|m| m.as_str().chars())
             .collect();
         for c in all.chars() {
-            assert_eq!(is_unseen(c), named.contains(&c), "{c:?}");
+            assert_eq!(is_invisible(c), named.contains(&c), "{c:?}");
         }
     }
 
