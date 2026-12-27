@@ -24,6 +24,7 @@ Yoke can't do it in-app.
   the wrong place. The exceptions are the worker-setup
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
+  permission prompts, which ticket a project's lead what another agent's prompt asks, so the lead answers it or passes it to the person (`src-tauri/src/prompt_route.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
   retirement notices, which tell a project's Concierge in one line which finished agent auto-retire just retired and what it left open (`src-tauri/src/retire_finished.rs`),
   the opt-in lead audit, which once an hour tickets one of each hosted project's agents to score the Concierge's answers to the host (`src-tauri/src/lead_audit.rs`),
@@ -107,7 +108,9 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
    it scrolls. The exceptions, which the host asked for, are in `AGENTS.md` ("Honesty in
    the UI"): how Needs you and Only you can do collapse, and what stays shown; and folding
-   the agents panel away, and what its Open button keeps showing.
+   the agents panel away, and what its Open button keeps showing; and a message Yoke couldn't
+   confirm reached its agent, which says so only on hover; after 10 minutes with no answer
+   the chat says that.
    The host also asked (msg-01MADQTHXVTZV6469905F58PJ6) that folding a Mac in the Agents
    panel hides every agent on it, its Concierge too; the Mac's row, or its folded person's,
    keeps the red count.
@@ -255,3 +258,4 @@ A hand review posts its verdict on the PR as a comment whose first line is exact
 FULL-SHA is the 40-character head it reviewed. The line is plain text (the backticks here aren't part of it) with nothing else on it, except that an early PASS, given while the PR is still based on another PR's branch, ends with ` (stacked, don't queue)`.
 Scripts read that line before a PR is queued. A FAIL blocks its head until the same NAME posts a PASS in that form at that head; a new head needs its own PASS. A stacked PASS clears nothing, and a PASS worded any other way never clears a FAIL.
 Each finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over reads the finding itself, not a relay of it.
+When a finding from an earlier review still stands, say `Not addressed` and give its `file:line` as it is now; when it is fixed, say `Addressed` on the line that names it. `scripts/review_loop.py` reads both to tell when a PR is going round in circles and has to go to the lead.
