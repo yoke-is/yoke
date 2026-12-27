@@ -1008,6 +1008,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
       await view(page, 'chat');
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'view' }));
       await page.evaluate(async () => (await import('/src/chat.ts')).startHelp((await import('/src/app.ts')).selectedProject()));
       await page.locator('.help-offers').last().getByRole('button', { name: 'Send DM' }).click();
       const panel = page.locator('.dm-panel');
