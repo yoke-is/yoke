@@ -105,8 +105,8 @@ impl Author {
 }
 
 /// Whether `e` stays on this Mac, sent neither to the room nor to a paired phone: agents'
-/// coordination, reactions, what came of a send, Yoke's notices to agents, and the host's
-/// iMessages. Readers built before these can't decode them either.
+/// coordination, reactions, what came of a send, Yoke's notices to agents, its asks that the host
+/// tell an agent something, and the host's iMessages. Readers built before these can't decode them either.
 pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
     matches!(
         e,
@@ -115,6 +115,7 @@ pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
             | Event::AskedAgain { .. }
             | Event::Delivery { .. }
     ) || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
+        || matches!(e, Event::Posted { file, .. } if untold_request(file).is_some())
         || private_to_host(e)
 }
 

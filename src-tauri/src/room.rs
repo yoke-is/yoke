@@ -14944,6 +14944,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_note_asking_the_host_to_tell_an_agent_something_never_reaches_the_room() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        let post = |id: &str, file: &str| Event::Posted {
+            id: id.into(),
+            at: 1,
+            file: file.into(),
+            text: format!("words of {id}"),
+            by_concierge: false,
+            answers: None,
+        };
+        sous.events.borrow_mut().extend([
+            post("p1", "agent-untold-01REQUEST.md"),
+            post("p2", "update.md"),
+        ]);
+        let out = h.tick(&sous, true);
+        let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
+        assert_eq!(events.len(), 1);
+        let (_, plain) = h
+            .key
+            .open(
+                Sender::Host,
+                "event",
+                "r1",
+                events[0].body.as_deref().unwrap(),
+            )
+            .unwrap();
+        assert!(
+            matches!(serde_json::from_slice::<Event>(&plain).unwrap(), Event::Posted { id, .. } if id == "p2")
+        );
+    }
+
+    #[test]
     fn new_thread_events_and_changed_snapshots_are_broadcast_sealed() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();

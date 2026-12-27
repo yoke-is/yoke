@@ -1091,7 +1091,7 @@ impl Threads {
                 )),
             }
         }
-        let text = format!("{}\n**{from} may not know that its message to {to} wasn't delivered.** Yoke's note telling {from} didn't go through, and Yoke didn't send the message again. Ask {from} to check on {to}, and to send it again if it's still needed.", super::pickup::NEEDS_ANSWER);
+        let text = format!("{}\n**{from} may not know that its message to {to} wasn't delivered.** Yoke couldn't confirm that its note to {from} got through, and didn't send the message again. Ask {from} to check on {to}, and to send it again if it's still needed.", super::pickup::NEEDS_ANSWER);
         self.agent_note(&source.id, &format!("{UNTOLD_NOTE}{request}.md"), &text)
     }
 
@@ -1605,11 +1605,38 @@ mod tests {
             assert_eq!(why, (!ticket_goes && note_goes).then_some(told), "{case}");
             let asked = (
                 format!("agent-untold-{request}.md"),
-                "<!-- yoke:needs-answer -->\n**AD may not know that its message to AP wasn't delivered.** Yoke's note telling AD didn't go through, and Yoke didn't send the message again. Ask AD to check on AP, and to send it again if it's still needed.".to_string(),
+                "<!-- yoke:needs-answer -->\n**AD may not know that its message to AP wasn't delivered.** Yoke couldn't confirm that its note to AD got through, and didn't send the message again. Ask AD to check on AP, and to send it again if it's still needed.".to_string(),
             );
             let expected = if note_goes { vec![] } else { vec![asked] };
             assert_eq!(asks(&t, &source), expected, "{case}");
         }
+    }
+
+    #[test]
+    fn a_thread_post_whose_sender_cant_be_ticketed_names_every_agent_it_missed() {
+        use crate::agent_transport::{Message, Transport};
+        struct Refused;
+        impl Transport for Refused {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::NotDelivered("no kitchen".into()))
+            }
+        }
+        let (rig, source) = five_engineers();
+        let t = Threads::new(rig.bridge.store().dir());
+        let post = thread_outgoing("plan.md", "AD", "@eng1 @eng2 plan it");
+        let claimed = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        let claimed = claimed.join("claimed");
+        fs::create_dir_all(&claimed).unwrap();
+        fs::write(claimed.join("plan.md"), &post.text).unwrap();
+        fs::write(rig.dir.path().join("ticket-refused"), "no running kitchen").unwrap();
+        t.agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Refused)
+            .unwrap();
+        let why = fs::read_to_string(claimed.join("plan.md.why")).unwrap();
+        for name in ["eng1", "eng2"] {
+            let said = format!(" to {name} was not delivered");
+            assert_eq!(why.matches(&said).count(), 1, "{name}: {why}");
+        }
+        assert_eq!(asks(&t, &source), []);
     }
 
     #[test]
