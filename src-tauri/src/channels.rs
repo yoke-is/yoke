@@ -1168,6 +1168,27 @@ pub fn set_people_from(
     Ok((view_of(dir, project, saved), before))
 }
 
+/// Take `member`, who left the project or was removed, out of the lists of people that `project`'s
+/// channels had before the ones they have or ended with, so nothing from then is theirs if they come
+/// back.
+pub fn forget_earlier(dir: &Path, project: &str, member: &str) -> Result<()> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    let mut found = false;
+    let times = (saved.private.values_mut())
+        .flat_map(|p| (p.ended.iter_mut().map(|e| &mut e.earlier)).chain([&mut p.earlier]));
+    // A list left empty stays: `late` counts them.
+    for (_, people) in times.flat_map(|t| &mut t.before) {
+        let had = people.len();
+        people.retain(|p| p != member);
+        found |= people.len() < had;
+    }
+    match found {
+        true => save(dir, project, &saved),
+        false => Ok(()),
+    }
+}
+
 /// Make channel `id` of `project` hold `agents` (every agent when `None`), as `by`. The channels
 /// after it, and the agents it held before, which the Undo sets back. General always holds every
 /// agent. What was already sent in the channel stays there.

@@ -14600,6 +14600,64 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn someone_removed_and_let_back_in_is_owed_nothing_from_before() {
+        // Whether Sam was taken out of the channel before they were removed, whether the line goes
+        // after the host's Admit, and who reads it. Still in the channel, they read what goes once
+        // they are let in, as anyone in it does.
+        for (taken_out, after_admit, readers) in [
+            (true, false, &["m2", "m3"][..]),
+            (true, true, &["m2", "m3"]),
+            (false, false, &["m2", "m3"]),
+            (false, true, &["m1", "m2", "m3"]),
+        ] {
+            let mut t = Trio::new(&["m1", "m3"]);
+            let sous = FakeSous::default();
+            let written = crate::channels::private_list(&t.dir(), "P", &t.plans).unwrap();
+            let (nth, list) = written.unwrap();
+            t.make_for(match taken_out {
+                true => &[&["m2"]],
+                false => &[&["m1", "m2"]],
+            });
+            t.h.revoke("m1", &sam()).unwrap();
+            t.round();
+            let back = Frame {
+                kind: "member".into(),
+                from: Some("relay".into()),
+                member: Some("m1".into()),
+                name: Some("Sam".into()),
+                returning: Some(true),
+                body: Some(String::new()),
+                seq: Some(9),
+                ..Frame::default()
+            };
+            t.h.on_frame(back, &sous, &crate::room::tests::sam_back());
+            let sams = t.h.room.members.iter().find(|m| m.id == "m1").unwrap();
+            assert!(!sams.admitted);
+            t.make_for(&[&[]]);
+            let admit = |t: &mut Trio| {
+                let (out, let_in) = t.h.admit("m1", &sous, &crate::room::tests::sam_back());
+                let_in.unwrap();
+                t.give(out);
+                t.round();
+            };
+            if after_admit {
+                admit(&mut t);
+            }
+            let dir = t.dir();
+            let plans = Some(&*t.plans);
+            let id = crate::channels::place_held(&dir, "P", plans, true, Some(nth), list);
+            let id = id.unwrap().unwrap();
+            t.arrives(&id);
+            t.round();
+            if !after_admit {
+                admit(&mut t);
+            }
+            let case = format!("taken out {taken_out}, after Admit {after_admit}");
+            assert_eq!(t.readers(&id), readers, "{case}");
+        }
+    }
+
+    #[test]
     fn a_message_is_refused_unsent_while_the_channels_cant_be_read_also_before_admission() {
         let mut t = Trio::new(&["m1"]);
         t.h.room.members[0].admitted = false;

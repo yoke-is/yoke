@@ -6434,8 +6434,14 @@ impl HostRoom {
         self.drop_unowned_agents();
     }
 
-    /// `id` left or was removed: they get no line they missed, also if they come back.
+    /// `id` left or was removed: no line from before is theirs any more, also if they come back.
     fn owe_nothing(&mut self, id: &str) {
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        if let Err(e) = crate::channels::forget_earlier(dir, project, id) {
+            eprintln!(
+                "yoke: someone who left {project} is still in its channels' earlier lists: {e}"
+            );
+        }
         self.room.missed.retain(|_, who| {
             who.remove(id);
             !who.is_empty()
@@ -6852,9 +6858,11 @@ impl HostRoom {
     }
 
     /// Someone who can still be owed what they missed: in the room and not removed, also while they
-    /// wait for Admit again, as they do after a link that gives them more.
+    /// wait for Admit again, as they do after a link that gives them more. Not while they wait after
+    /// a removal.
     fn owed(&self, id: &str) -> bool {
-        self.member(id).is_some() && !self.room.revoked.iter().any(|r| r == id)
+        let mut gone = self.room.revoked.iter().chain(&self.room.returned);
+        self.member(id).is_some() && !gone.any(|r| r == id)
     }
 
     /// Who of those let in may read the line `spell` was asked about.
@@ -13790,7 +13798,7 @@ pub(crate) mod tests {
     const SAM_BACK: &str = r#"{"v":1,"seq":9,"from":"relay","type":"member","body":"","member":"m1","name":"Sam","returning":true}"#;
 
     /// A relay whose member list has Sam back after a removal, waiting for Admit.
-    fn sam_back() -> FakeMembers {
+    pub(crate) fn sam_back() -> FakeMembers {
         FakeMembers(vec![Member {
             id: "m1".into(),
             name: "Sam".into(),
@@ -14374,11 +14382,6 @@ pub(crate) mod tests {
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
         assert_eq!(h.room.returned, vec!["m1"]);
         assert!(h.room.missed.is_empty(), "nothing from before the removal");
-
-        // What they miss from then on stays owed when the relay says again that they came back.
-        h.room.missed.insert(1, BTreeSet::from(["m1".to_string()]));
-        h.on_frame(relay_frame(SAM_BACK), &sous, &sam_back());
-        assert_eq!(h.room.missed.keys().collect::<Vec<_>>(), [&1]);
     }
 
     #[test]
