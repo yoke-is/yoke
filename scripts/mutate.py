@@ -14,7 +14,8 @@ with each one's failing file:line where the output gives it, and says whether th
 was caught. Before it says so it runs the command once more on the restored file: a test that is
 red there too says nothing about the mutation. It exits with the command's own status, or 2 when
 it refused to run, or 3 when the restore could not be confirmed, or 4 when every test that went
-red is red without the mutation too.
+red is red without the mutation too, or when a shell test fails without it in a line the mutated
+run didn't print, which may be the same check.
 
 Unlike scripts/mutation-check.sh, which tests a patch against a fresh checkout of HEAD,
 this edits the working tree, so it mutates uncommitted work and reuses the warm build.
@@ -46,6 +47,10 @@ VITEST_AT = re.compile(r"^\s*❯\s+(\S+\.(?:[cm]?[jt]sx?):\d+:\d+)", re.M)
 # import shows as a test of unittest.loader._FailedTest, which is no test of the code.
 UNITTEST_FAILED = re.compile(r"^(?:FAIL|ERROR): (\S+) \((\S+)\)$", re.M)
 
+# scripts/tests/*.test.sh: "FAIL <what>", one space, often with what it got somewhere in the line. "FAIL can't read ..."
+# is a test that couldn't find what it checks, so it is left out like a build error.
+SHELL_FAILED = re.compile(r"^FAIL (?!can't )(\S.*?)\s*$", re.M)
+
 
 def red_tests(output):
     """The failing tests named in `output`, in order: name -> the name with its first failing location when known."""
@@ -70,6 +75,9 @@ def red_tests(output):
             continue
         name = f"{m.group(2)}.{m.group(1)}"
         red.setdefault(name, name)
+    if not red:
+        for m in SHELL_FAILED.finditer(output):
+            red.setdefault(m.group(0).rstrip(), m.group(1))
     return red
 
 
@@ -227,10 +235,17 @@ def main(argv):
     plain_status, plain_output = run(echo=False)
     if interrupted is not None:
         return 128 + interrupted
-    plain_red = red_tests(plain_output)
+    plain_red = red_tests(plain_output) if plain_status != 0 else {}  # a passing shell test can print a stand-in's FAIL line
     if plain_status != 0 and not plain_red:
         print(f"mutate: NOT PROVEN: the command fails without the mutation too (exit {plain_status}), and names no test:")
         print("\n".join(plain_output.splitlines()[-20:]))
+        return 4
+    # A shell check's line can hold what it got, so one that is red either way may read differently in each run.
+    reworded = [line for name, line in plain_red.items() if name.startswith("FAIL ") and name not in red]
+    if reworded:
+        print("mutate: NOT PROVEN: the shell test fails without the mutation too, so this may be the same check:")
+        for line in reworded:
+            print(f"  {line}")
         return 4
     caught = [line for name, line in red.items() if name not in plain_red]
     already = [line for name, line in red.items() if name in plain_red]
