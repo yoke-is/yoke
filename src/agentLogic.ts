@@ -182,7 +182,7 @@ export function leadingBead(text: string | undefined, known: ReadonlySet<string>
 
 /**
  * The bead an agent is on: the one its active ticket starts with, else the
- * in-progress bead assigned to it by name (`claims`: assignee → bead id).
+ * in-progress or blocked bead assigned to it by name (`claims`: `claimsOf`'s, assignee → bead id).
  */
 export function taskBead(
   a: Pick<AgentState, "name" | "active" | "task">,
@@ -269,17 +269,20 @@ export function guestWorkingLine(a: Pick<AgentState, "state">, title: string | u
   return title?.trim() || "Working";
 }
 
-/** Assignee → the in-progress bead they touched last. */
+/** Assignee → the bead they have: the in-progress one they touched last, else the blocked one, since
+ *  a task that gets blocked stays its assignee's. */
 export function claimsOf(beads: Pick<Bead, "id" | "status" | "assignee" | "updated_at">[]): Map<string, string> {
-  const last = new Map<string, { id: string; at: number }>();
+  const last = new Map<string, { id: string; at: number; blocked: boolean }>();
   for (const b of beads) {
-    if (b.status !== "in_progress" || !b.assignee) continue;
+    const blocked = b.status === "blocked";
+    if ((b.status !== "in_progress" && !blocked) || !b.assignee) continue;
     const parsed = Date.parse(b.updated_at ?? "");
     const at = Number.isNaN(parsed) ? -Infinity : parsed;
     const seen = last.get(b.assignee);
     // Ties go to the id that sorts first as text, so the pill doesn't depend on list order;
     // a missing or unreadable time counts as oldest.
-    if (!seen || at > seen.at || (at === seen.at && b.id < seen.id)) last.set(b.assignee, { id: b.id, at });
+    const newer = !seen || (blocked !== seen.blocked ? seen.blocked : at > seen.at || (at === seen.at && b.id < seen.id));
+    if (newer) last.set(b.assignee, { id: b.id, at, blocked });
   }
   return new Map([...last].map(([who, b]) => [who, b.id]));
 }

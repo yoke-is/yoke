@@ -462,6 +462,17 @@ describe("an agent's task bead", () => {
     ]);
     expect([...claims]).toEqual([["panel", "a-2"], ["ops", "a-6"], ["rev", "a-8"], ["tie", "a-09"], ["odd", "a-12"]]);
   });
+
+  it("keeps a blocked bead its assignee's until they have one in progress", () => {
+    const b = (id: string, status: string, updated_at: string | null) => ({ id, status, assignee: "panel", updated_at });
+    const held = b("a-1", "blocked", "2026-12-12T12:00:00Z");
+    const going = b("a-2", "in_progress", null);
+    expect([...claimsOf([held])]).toEqual([["panel", "a-1"]]);
+    expect([...claimsOf([held, going])]).toEqual([["panel", "a-2"]]);
+    expect([...claimsOf([going, held])]).toEqual([["panel", "a-2"]]);
+    expect([...claimsOf([held, b("a-0", "blocked", "2026-12-12T13:00:00Z")])]).toEqual([["panel", "a-0"]]);
+    expect([...claimsOf([b("a-3", "closed", null), b("a-4", "open", null)])]).toEqual([]);
+  });
 });
 
 describe("an agent's mark colour", () => {
