@@ -459,9 +459,9 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
     expect((JSON.parse(scenes[0]) as { elements: El[] }).elements.map((e) => e.id).sort()).toEqual(["x", "y"]);
   });
 
-  for (const kind of ["unreachable", "failed"]) it(`is refused once an edit was lost to a failed read (${kind} when it came)`, async () => {
+  for (const [kind, only] of [["unreachable", "edits"], ["failed", "edits"], ["failed", "asked"]]) it(`is refused once what a guest sent was lost to a failed read (${kind}, ${only})`, async () => {
     const { live, mac, call, answers, saved, back } = await away(kind);
-    mac.parts = await drew("y");
+    mac.parts = (await drew("y")).slice(...(only === "asked" ? [0, 1] : [1]));
     mac.asks = [];
     await live.hostTake("far", call);
     mac.away = { kind: "failed", message: "bd: the database is locked" };

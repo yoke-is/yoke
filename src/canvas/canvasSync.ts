@@ -511,7 +511,8 @@ export class CanvasRoom {
         const canvas = await this.open(m.doc).catch((e) => {
           if (this.role !== "host") return null;
           if (mayOpenSoon(e)) this.hold(m, p);
-          else if (m.op !== "sync1") this.lost.add(m.doc);
+          // Also a guest only asking for the canvas: it may have drawn while the host was away.
+          else this.lost.add(m.doc);
           return null;
         });
         if (canvas) this.takeIn(canvas, m, p);
