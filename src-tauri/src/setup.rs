@@ -27,6 +27,8 @@ const TOOL_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
 pub struct Step {
     pub id: &'static str,
     pub done: bool,
+    /// Whether it is done couldn't be told: `done` is false, and `detail` says why.
+    pub unchecked: bool,
     /// Where the tool is, or what is missing.
     pub detail: String,
 }
@@ -134,6 +136,7 @@ pub fn status(b: &KitchenBridge) -> Vec<Step> {
     let step = |id, path: Option<String>, missing: &str| Step {
         id,
         done: path.is_some(),
+        unchecked: false,
         detail: path.unwrap_or_else(|| missing.into()),
     };
     let claude = claude();
@@ -151,24 +154,21 @@ pub fn status(b: &KitchenBridge) -> Vec<Step> {
                 "not installed: this build has none, so install it with Homebrew (brew install tmux)"
             },
         ),
-        match claude.as_deref().map(signed_in) {
-            Some(Ok(true)) => Step {
-                id: "sign_in",
-                done: true,
-                detail: "signed in".into(),
-            },
-            Some(Err(e)) => Step {
-                id: "sign_in",
-                done: false,
-                detail: format!("couldn't check: {e}"),
-            },
-            _ => Step {
-                id: "sign_in",
-                done: false,
-                detail: "sign in to Claude, then come back".into(),
-            },
-        },
+        sign_in_step(claude.as_deref().map_or(Ok(false), signed_in)),
     ]
+}
+
+fn sign_in_step(signed_in: Result<bool, String>) -> Step {
+    Step {
+        id: "sign_in",
+        done: signed_in == Ok(true),
+        unchecked: signed_in.is_err(),
+        detail: match signed_in {
+            Ok(true) => "signed in".into(),
+            Ok(false) => "sign in to Claude, then come back".into(),
+            Err(e) => format!("couldn't check: {e}"),
+        },
+    }
 }
 
 /// Install or start one step. The tools land in `~/.local/bin`.
@@ -1228,6 +1228,23 @@ mod tests {
             b"corrupted".to_vec()
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_sign_in_that_couldnt_be_checked_is_not_called_signed_out() {
+        let said = |r| {
+            let s = sign_in_step(r);
+            (s.done, s.unchecked, s.detail)
+        };
+        assert_eq!(said(Ok(true)), (true, false, "signed in".into()));
+        assert_eq!(
+            said(Ok(false)),
+            (false, false, "sign in to Claude, then come back".into())
+        );
+        assert_eq!(
+            said(Err("timed out".into())),
+            (false, true, "couldn't check: timed out".into())
+        );
     }
 
     #[test]

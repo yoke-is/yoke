@@ -125,6 +125,8 @@
 //   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run: no projects until Host setup opens one
+//   setup-unchecked     with mode=fresh: whether Claude is signed in can't be checked
+//   setup-fail          with mode=fresh: installing Claude Code fails the first time
 //   mode=guest          this Mac is a guest in every project
 //   movedproject        every project is on its project server: a private channel can't be opened again
 //   movefail            moving a limit-paused agent to another account fails
@@ -1633,6 +1635,7 @@ const load = (): Project[] => firstRun ?? JSON.parse(localStorage.getItem(KEY) ?
 const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK");
 /** Host setup steps installed so far; on a first run, none. */
 const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
+let setupFails = params.has("setup-fail");
 const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
 const find = (id: unknown) => load().find((p) => p.id === id) ?? (id === INVITED || id === SECOND ? { ...seed[0], id } : undefined);
 // The joined project borrows seed[0]'s fields (find), but its swarm is on the host's Mac: agents
@@ -3738,6 +3741,10 @@ mockIPC(async (cmd, args) => {
       throw { kind: "failed", message: "bd init: mock has no remote folder" };
     case "setup_install":
       await new Promise((r) => setTimeout(r, 800));
+      if (a.step === "claude" && setupFails) {
+        setupFails = false;
+        throw { kind: "failed", message: "Claude Code's installer failed: curl: (6) Could not resolve host: claude.ai" };
+      }
       setupDone.add(a.step);
       return null;
     case "choose_host":
@@ -3747,7 +3754,8 @@ mockIPC(async (cmd, args) => {
       return ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => {
         const done = setupDone.has(id);
         const detail = id === "sign_in" ? (done ? "signed in" : "sign in to Claude, then come back") : done ? `/Users/me/.local/bin/${id}` : "not installed";
-        return { id, done, detail };
+        if (id === "sign_in" && setupDone.has("claude") && params.has("setup-unchecked")) return { id, done: false, unchecked: true, detail: "couldn't check: claude auth status: timed out" };
+        return { id, done, unchecked: false, detail };
       });
     // The core's lists (agent_models.rs) and the project's last choice for the runtime.
     case "codex_accounts":

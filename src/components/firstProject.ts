@@ -14,7 +14,7 @@ export function firstProject(add: (name: string, folder: string) => void, ready:
     add(name.value.trim() || (folder.split("/").filter(Boolean).pop() ?? ""), folder);
   }, "link first-project-folder"), "first-project-folder");
   const element = h("form", { class: "first-project" },
-    h("label", {}, "Name your first project", name),
+    h("label", {}, "Project name", name),
     h("p", { class: "note" }, "Yoke makes a new folder for it, in Projects in your home folder. Its agents work there."),
     create,
     h("div", { class: "first-project-existing" },
