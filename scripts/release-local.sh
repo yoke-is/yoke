@@ -28,7 +28,8 @@
 #
 # Before building, the release gate (scripts/ci/release-gate.mjs) lists the user-visible changes
 # since the last release and stops the release when the docs, the yoke.is Features page or the
-# changelog didn't catch up. It also lists the relay and Clerk changes since that release and
+# changelog didn't catch up, or when the notes picture fewer new features than the changelog
+# lists. It also lists the relay and Clerk changes since that release and
 # stops until they are checked against the release's scope (--waive switches=…).
 # --waive KEY=REASON (repeatable) lets one gap through; the reason goes into the gate's
 # report, kept as bundle/release-gate.log. Test builds skip the gate.
@@ -158,7 +159,7 @@ if [ -z "$test_build" ]; then
   echo "==> Release gate: docs, Features page and changelog…"
   mkdir -p "$bundle"
   rm -f "$bundle/release-gate.log"
-  node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${waivers[@]+"${waivers[@]}"} \
+  node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${notes:+--notes "$notes"} ${waivers[@]+"${waivers[@]}"} \
     || die "the release gate stopped this release (see above; a report, if it ran, is in $bundle/release-gate.log)"
 fi
 
