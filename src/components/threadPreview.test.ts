@@ -475,7 +475,7 @@ describe("the preview of a thread", () => {
     expect(card()).toBeNull();
     newest = 300;
     await rest();
-    expect([list().scrollTop, fades()], "a long one from its start").toEqual([120, ["more-above", "more-below"]]);
+    expect([list().scrollTop, fades()], "a long one from its start").toEqual([100, ["more-above", "more-below"]]);
     scrollTo(320);
     expect(fades()).toEqual(["more-above"]);
     expect(card()).not.toBeNull();
