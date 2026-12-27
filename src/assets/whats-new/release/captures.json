@@ -1,6 +1,6 @@
 {
   "version": "0.1.45",
-  "source": "c91d4f3f2aef99c96a2e8e6f2aafc2c11e3cca7e",
+  "source": "daa2cc64bda5929add300d380c4f8456da7412ad",
   "images": [
     {
       "id": "latest-pictures",
@@ -9,18 +9,18 @@
       "steps": [
         {
           "text": "Each agent’s newest picture of its work, and how old it is. Click one to see it large.",
-          "x": 82.5,
-          "y": 28.9
+          "x": 83.6,
+          "y": 34.3
         },
         {
           "text": "The agent’s own words about it, with the task it’s for.",
-          "x": 77.1,
-          "y": 45.9
+          "x": 78.6,
+          "y": 50.3
         },
         {
           "text": "Going the wrong way? Write to the agent from here.",
-          "x": 81.4,
-          "y": 50.1
+          "x": 82.5,
+          "y": 54.2
         }
       ]
     },
