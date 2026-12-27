@@ -31,9 +31,12 @@ it("lists each human-only item with its steps in the Inbox, and saves Mark handl
   });
   await hands.refreshHands(true); draw(hands);
   expect(document.querySelector("section")!.getAttribute("aria-label")).toBe("Only you can do");
-  // It starts closed, its count still in the heading; the heading opens it.
+  // It starts open; its heading closes it, the count still there, and opens it again.
   const toggle = document.querySelector<HTMLButtonElement>("section > h2 > .needs-toggle")!;
-  expect([document.querySelector("section")!.classList.contains("collapsed"), toggle.getAttribute("aria-expanded"), toggle.textContent]).toEqual([true, "false", "Only you can do 1"]);
+  const shown = () => [document.querySelector("section")!.classList.contains("collapsed"), toggle.getAttribute("aria-expanded"), toggle.textContent];
+  expect(shown()).toEqual([false, "true", "Only you can do 1"]);
+  toggle.click();
+  expect(shown()).toEqual([true, "false", "Only you can do 1"]);
   toggle.click();
   expect(document.querySelector("section")!.classList.contains("collapsed")).toBe(false);
   expect(document.body.textContent).toContain("Finish browser sign-in.");
@@ -233,6 +236,7 @@ it("keeps a checklist error in sight while the section is closed, where no count
   app.call.mockImplementation(async () => { throw new Error("offline"); });
   await hands.refreshHands(true); draw(hands);
   const section = document.querySelector("section")!;
+  section.querySelector<HTMLButtonElement>(".needs-toggle")!.click();
   expect(section.classList.contains("collapsed")).toBe(true);
   expect(section.querySelector(":scope > .notice.needs-keep")?.textContent).toBe("Your checklist couldn't be fully checked. Try again shortly.");
 });

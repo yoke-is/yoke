@@ -107,7 +107,7 @@ it("starts each project read up to now, so only what comes after shows; a questi
   expect(inboxView().textContent).not.toContain("Yoke knows your name");
 });
 
-it("a question opens its card, whose Discuss opens it in the chat", async () => {
+it("a question opens its card, whose Show in the chat opens it there", async () => {
   const { inboxView } = await import("./inboxView");
   inboxView().querySelector<HTMLButtonElement>("section[aria-label='Needs you'] .inbox-item")!.click();
   expect(app.setMode).not.toHaveBeenCalled();
@@ -777,6 +777,19 @@ it("a message from someone you invited waits under Requests to your agents, coun
   press(inboxView().querySelectorAll<HTMLElement>(".inbox-request")[1], "Deny").click();
   expect(room.answerHeld.mock.calls[1]).toEqual([wren, false]);
   await vi.waitFor(() => expect(inboxView().querySelector(".inbox-request [role=alert]")?.textContent).toBe("admit them first"));
+});
+
+it("a request with a picture shows it between its words, never its data, and keeps the keyboard's place on it", async () => {
+  const { inboxView } = await import("./inboxView");
+  const picture = "data:image/png;base64,iVBORw0KGgo=";
+  room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: `The totals overlap\n\n![Totals.png](${picture})\n\nCan you fix it?` }, who: "Sam", admitted: true }];
+  const words = () => inboxView().querySelector<HTMLElement>(".inbox-request-text")!;
+  const drawn = words();
+  expect([...drawn.querySelectorAll("img")].map((i) => i.getAttribute("src"))).toEqual([picture]);
+  expect(drawn.textContent).toBe("The totals overlapTotals.pngCan you fix it?");
+  const key = drawn.querySelector<HTMLElement>(".message-image")!.dataset.focusKey;
+  expect(key).toBeTruthy();
+  expect(words().querySelector<HTMLElement>(".message-image")!.dataset.focusKey).toBe(key);
 });
 
 it("an Owner's new agent waits under Requests to your agents as the agent to add, for Approve or Deny", async () => {
