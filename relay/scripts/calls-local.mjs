@@ -94,7 +94,7 @@ async function check() {
       return member;
     };
     const ask = async (who, body) => {
-      const res = await fetch(`${base}/api/rooms/${room}/call`, { method: "POST", headers: { authorization: `Bearer ${who.token}` }, body: JSON.stringify(body) });
+      const res = await fetch(`${base}/api/rooms/${room}/call`, { method: "POST", headers: { authorization: `Bearer ${who.token}` }, body: JSON.stringify({ seat: who === host ? "s_host" : "s_guest", ...body }) });
       const text = await res.text();
       return { status: res.status, ...(text && JSON.parse(text)) };
     };
