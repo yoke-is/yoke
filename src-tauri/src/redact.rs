@@ -177,13 +177,16 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
 /// ends in a letter, which joins the word after it.
 fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
     // `ESC (B`, which names a character set, is half of what `tput sgr0` writes to end a colour. The
-    // escape can be written out, as JSON, source code and `cat -v` do, and a copy can lose it.
+    // escape can be written out, as JSON, source code and `cat -v` do, and a copy can lose it: then
+    // only a colour counts, with the `[K` that `grep --color` writes after each.
     static CODE: LazyLock<Regex> = LazyLock::new(|| {
         re(
-            r"(?x) (?: \x1b | \\u001[bB] | \\x1[bB] | \\0?33 | \\e | \^\[ )
-                   (?: \[ [0-?]* [\x20-/]* [@-Z\\-~] | [()*+] [0-9A-Z] )
-                 | \x{9b} [0-?]* [\x20-/]* [@-Z\\-~]
-                 | \[ [0-9;]+ m",
+            r"(?x) (?: (?: \x1b | \\u001[bB] | \\x1[bB] | \\0?33 | \\e | \^\[ )
+                       (?: \[ [0-?]* [\x20-/]* [@-Z\\-~] | [()*+] [0-9A-Z] )
+                     | \x{9b} [0-?]* [\x20-/]* [@-Z\\-~]
+                     | \[ [0-9;]+ m
+                     | \[ m \[ K )
+                   (?: \[ [0-2]? K )*",
         )
     });
     // One of `is_other`: a line of many control characters is hidden whole, and one of many colours
@@ -1398,7 +1401,7 @@ mod tests {
     }
 
     /// Terminal codes: colours short and long, a cursor move, and what `tput sgr0` writes.
-    const CODES: [&str; 14] = [
+    const CODES: [&str; 18] = [
         "\u{1b}[31m",
         "\u{1b}[0m",
         "\u{1b}[m",
@@ -1414,6 +1417,11 @@ mod tests {
         r"\e[31m",
         "^[[31m",
         "[1;31m",
+        // What `grep --color` writes before and after a match, whole and with the escapes lost.
+        "\u{1b}[01;31m\u{1b}[K",
+        "[01;31m[K",
+        "\u{1b}[m[K",
+        "[m[K",
     ];
 
     #[test]
@@ -1535,6 +1543,7 @@ mod tests {
             r"prompt '\[\e[32m\]\u@\h\[\e[0m\]:\w\$ '",
             r#"{"log":"\u001b[32mok\u001b[0m 12 passed"}"#,
             "rate(http_requests_total[5m]) > 3, done[2m]ago",
+            "a[m[K], b[K] and c[m] of matrix[01]",
             "\u{1b}[",
         ] {
             assert_eq!(redact(said, Level::Full, &people()), said, "{said:?}");
