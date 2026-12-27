@@ -59,7 +59,7 @@ function line(m: DmMessage, me: string | null, name: string, d: Drawn): HTMLElem
 }
 
 function picture(m: DmMessage, src: string): HTMLElement {
-  const open: HTMLButtonElement = button([h("img", { src, alt: m.text })], () => openViewer({ name: m.text, picture: src }, open), "dm-picture");
+  const open: HTMLButtonElement = button([h("img", { src, alt: m.text })], () => openViewer({ name: m.text, picture: src }, () => (open.isConnected ? open : document.querySelector<HTMLElement>(`.dm-line[data-dm="${CSS.escape(m.id)}"] .dm-picture`))), "dm-picture");
   open.setAttribute("aria-label", `Open picture: ${m.text}`);
   return open;
 }

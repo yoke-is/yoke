@@ -637,3 +637,7 @@ it("the picker takes in people as they are read, keeping who is picked, and says
  expect(r.root.querySelector(".sketch-dm-people")!.textContent).toBe("There's no one to send it to yet. Invite people to this project from Share.");
  expect([...r.root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Send DM")!.disabled).toBe(true);
 });
+it("Send DM while everything is stopped says so in a sender's words",async()=>{
+ const r=await dmRig();r.tick("m1");r.io.running=()=>false;await r.sendDm();
+ expect(r.status()).toBe("Stopped. Resume before sending.");expect(r.dm.send).not.toHaveBeenCalled();
+});

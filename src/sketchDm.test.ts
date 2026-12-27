@@ -3,11 +3,12 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { observeStop } from "./stopSignal";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), guest: false, joined: {} as Record<string, unknown>, people: [] as unknown[], list: undefined as unknown }));
+vi.mock("./chat", () => ({ chat: { threads: new Map([["p", [{ author: { id: "m8", name: "Noor" } }, { author: { id: "me", name: "Me" } }, { author: { id: "m8", name: "Noor" } }, { type: "sent" }]]]) } }));
 vi.mock("./role", () => ({ isGuestIn: () => app.guest, joinedIn: () => app.joined }));
 vi.mock("./people", () => ({ projectPeople: () => app.people }));
 vi.mock("./dm", () => ({
   dmLists: { get: () => app.list },
-  dmName: (_p: string, id: string) => ({ host: "Marlow", m7: "Tamsin" })[id] ?? "Someone",
+  dmName: (_p: string, id: string) => ({ host: "Marlow", m7: "Tamsin", m8: "Noor" })[id] ?? "Someone",
   openDm: vi.fn(),
   sendPictureDm: (...a: unknown[]) => app.call(...a),
 }));
@@ -22,14 +23,15 @@ beforeEach(() => {
   Object.assign(app, { guest: false, joined: {}, people: [], list: undefined });
 });
 
-it("the host can pick everyone let in, not themselves", () => {
+it("the host can pick everyone let in, not themselves, nor someone removed they once wrote to", () => {
+  app.list = talk("gone");
   app.people = [{ name: "Marlow", self: true }, ada, bo];
   expect(dmPeople(p).map((x) => x.name)).toEqual(["Ada", "Bo"]);
 });
 
-it("an invited person can pick the owner and whoever has written to them, never a name with no id", () => {
+it("an invited person can pick the owner and whoever wrote in the chat or to them, never a name with no id", () => {
   Object.assign(app, { guest: true, joined: { member: "me", access: "collaborator", host_id: "host" }, people: [{ name: "Marlow" }, { name: "Me", self: true }, { name: "Kim" }], list: talk("m7") });
-  expect(dmPeople(p).map((x) => [x.id, x.name])).toEqual([["host", "Marlow"], ["m7", "Tamsin"]]);
+  expect(dmPeople(p).map((x) => [x.id, x.name])).toEqual([["host", "Marlow"], ["m7", "Tamsin"], ["m8", "Noor"]]);
   // A Viewer can only answer.
   app.joined.access = "viewer";
   expect(dmPeople(p).map((x) => x.id)).toEqual(["m7"]);

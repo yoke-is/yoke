@@ -496,7 +496,7 @@ class Sketch {
   /** Put the sketch in the chat, or send it to `people` as a DM. */
   private async publish(people?: DmPerson[]) {
     if (!this.editor || !this.adapter || this.busy || this.empty) return;
-    if (!this.io.running()) { this.status.textContent = connectionPauseReason("attaching"); return; }
+    if (!this.io.running()) { this.status.textContent = connectionPauseReason(people ? "sending" : "attaching"); return; }
     const draft = this.draft();
     const at = this.revision;
     const to = people?.map(x => x.id).sort().join() ?? "";
@@ -533,7 +533,7 @@ class Sketch {
         this.leave();
         return;
       }
-      this.status.textContent = `${people ? "The revision you chose is on its way." : "Attached the revision you chose."} Your later edits remain a draft.`;
+      this.status.textContent = `${people ? "The revision you chose is on its way." : "The revision you chose is in the message box, not sent."} Your later edits remain a draft.`;
     } catch (e) {
       this.queue = this.queue.catch(() => {});
       const done = people ? "Sketch on its way" : "Sketch attached";

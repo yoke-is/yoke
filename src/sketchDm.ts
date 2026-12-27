@@ -1,5 +1,6 @@
 // A sketch sent straight to people: who can be sent one from this window, and the sending.
 import { blobToBase64, PNG_URL } from "./base64";
+import { chat } from "./chat";
 import { dmLists, dmName, openDm, sendPictureDm } from "./dm";
 import { mayWrite } from "./dmLogic";
 import type { Project } from "./logic";
@@ -17,7 +18,7 @@ export interface DmPerson {
 }
 
 /** Everyone in `p` this window can write to, by member id: the people it knows, the owner of a
- *  joined project, and whoever already has a conversation here. */
+ *  joined project, and there, whoever wrote in its chat or already has a conversation here. */
 export function dmPeople(p: Project): DmPerson[] {
   const room = isGuestIn(p.id) ? joinedIn(p.id) : undefined;
   const found = new Map<string, DmPerson>();
@@ -27,7 +28,15 @@ export function dmPeople(p: Project): DmPerson[] {
   if (room) add(room.host_id, dmName(p.id, room.host_id ?? ""), room.host?.photo);
   for (const x of projectPeople(p)) if (!x.self) add(x.id, x.name, x.photo);
   const list = dmLists.get(p.id);
-  for (const c of list?.conversations ?? []) add(c.with, dmName(p.id, c.with));
+  // The host knows everyone let in; a conversation can outlast someone the host removed.
+  if (room) {
+    for (const c of list?.conversations ?? []) add(c.with, dmName(p.id, c.with));
+    // An invited person knows the others by the ids on their messages.
+    for (const e of chat.threads.get(p.id) ?? []) {
+      const by = (e as { author?: { id?: string } }).author?.id;
+      if (by) add(by, dmName(p.id, by));
+    }
+  }
   return [...found.values()].filter((x) => mayWrite(room?.access === "viewer", list, x.id));
 }
 
