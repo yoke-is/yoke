@@ -600,7 +600,8 @@ jobs:
         if: matrix.ui && matrix.rust
         working-directory: src-tauri
         run: cargo test --locked ${{ matrix.features }}
-      # The voice build repeats nearly every test above, so its leg runs only the tests it alone has.
+      # The voice build repeats nearly every test above, so its leg runs only the tests it alone has,
+      # and one whose answer depends on the build.
       # ci-gate compares the two legs' lists, so a test that ran in neither fails the run.
       - name: Rust tests only the voice build has
         if: matrix.rust && !matrix.ui

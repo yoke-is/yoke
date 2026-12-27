@@ -4,7 +4,8 @@
 # leg runs only what `run` picks, and ci-gate uses `check` to fail when a test in the voice build ran
 # in neither leg.
 # Usage, from src-tauri:
-#   ../scripts/ci/voice-tests.sh run FEATURE_ARGS...        run the tests only the voice build has
+#   ../scripts/ci/voice-tests.sh run FEATURE_ARGS...        run the tests only the voice build has, and
+#                                                           `differs`
 #   ../scripts/ci/voice-tests.sh list DIR FEATURE_ARGS...   write DIR/all.txt (every test this build
 #                                                           has) and DIR/picked.txt (those `run` picks)
 # and from anywhere:
