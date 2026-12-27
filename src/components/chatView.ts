@@ -66,6 +66,7 @@ import { withArci } from "./arciPill";
 import { reviewBadge } from "./reviewBadge";
 import { personPill, pressesPanel, repaintPersonPills } from "./personPill";
 import { factsIn, placeBefore, togglePersonPanel } from "./personPanel";
+import { redrawPersonCard } from "./personCard";
 import { waitingRoom } from "./waitingRoom";
 import { listedOwnerAgents } from "./ownerAgents";
 import { isOwnerAgentMention, ownerAgentMentions } from "../ownerAgentsLogic";
@@ -1479,6 +1480,8 @@ function step(s: Scroller) {
   s.restore = { ...place, target, refocus: next.refocus };
   if (target !== null) dropRoom(s);
   putBack(s, target === null ? room : 0);
+  // Not a redraw of the window, which tells the card itself. Told once the names are where they stay.
+  redrawPersonCard(true);
 }
 
 /** Room below the thread for a step taken at the end or near it, and how much; `putBack` drops it. A

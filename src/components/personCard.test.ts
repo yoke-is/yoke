@@ -20,6 +20,7 @@ vi.mock("../profile", () => ({ ownPhoto: () => own.photo }));
 const { installPersonCard, redrawPersonCard, CARD_OPEN_MS, CARD_LEAVE_MS } = await import("./personCard");
 const { personPill } = await import("./personPill");
 const { memberAvatar } = await import("../photos");
+const { keepingFocus } = await import("../dom");
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } } as never;
 const sam = { id: "g1", name: "Sam", role: "guest" as const };
@@ -577,6 +578,111 @@ describe("a person's card across redraws", () => {
     draw("m1", 300);
     redrawPersonCard();
     expect(card()).toBeNull();
+  });
+
+  it.each(["chat", "thread panel"])("keeps the keyboard on the name in the %s when its message is drawn again in both places", (where) => {
+    const thread = document.createElement("aside");
+    thread.className = "thread-panel";
+    document.body.append(thread);
+    const draw = () => {
+      const [inChat, inThread] = [line(sam, 300), line(sam, 500)];
+      for (const l of [inChat, inThread]) l.el.dataset.msg = "m1";
+      thread.append(inThread.el);
+      return { chat: inChat, "thread panel": inThread } as Record<string, ReturnType<typeof line>>;
+    };
+    let now = draw();
+    tabTo(now[where].pill);
+    rest();
+    const was = card();
+    expect(was).not.toBeNull();
+    const silent = (e: Event) => e.stopImmediatePropagation();
+    for (let i = 0; i < 3; i++) {
+      keepingFocus(() => {
+        for (const l of Object.values(now)) l.el.remove();
+        now = draw();
+        redrawPersonCard();
+      });
+      expect(document.activeElement).toBe(now[where].pill);
+      // A window in the back hears of no focus until it is in front again.
+      window.addEventListener("focusin", silent, true);
+      rest(5000);
+      expect(card()).toBe(was);
+    }
+    window.removeEventListener("focusin", silent, true);
+    key(now[where].pill, "Tab");
+    expect(document.activeElement).toBe(card()!.querySelector("button"));
+    key(document.activeElement!, "Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(now[where].pill);
+  });
+
+  it("leaves focus alone that has moved on from the name, though the redraw takes that off the page a moment", () => {
+    const was = line(sam);
+    const box = document.createElement("input");
+    document.body.append(box);
+    // Focus from a click, so the card is the pointer's and stays when focus moves on.
+    was.pill.matches = ((s: string) => s !== ":focus-visible" && HTMLElement.prototype.matches.call(was.pill, s)) as never;
+    was.pill.focus();
+    over(was.pill);
+    rest();
+    box.focus();
+    expect(card()).not.toBeNull();
+    let again!: ReturnType<typeof line>;
+    const took = vi.fn();
+    keepingFocus(() => {
+      was.el.remove();
+      box.remove();
+      again = line(sam);
+      again.pill.addEventListener("focus", took);
+      document.body.append(box);
+      redrawPersonCard();
+    });
+    expect(card()).not.toBeNull();
+    expect(took).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("takes no focus that has gone elsewhere unheard, as in a window in the back", () => {
+    const was = line(sam);
+    const box = document.createElement("input");
+    document.body.append(box);
+    tabTo(was.pill);
+    rest();
+    const silent = (e: Event) => e.stopImmediatePropagation();
+    window.addEventListener("focusin", silent, true);
+    box.focus();
+    window.removeEventListener("focusin", silent, true);
+    was.el.remove();
+    line(sam);
+    redrawPersonCard();
+    expect(card()).not.toBeNull();
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("gives the name no focus back that a click on plain text took from it", () => {
+    const was = line(sam);
+    tabTo(was.pill);
+    rest();
+    send(was.words, "pointerdown");
+    was.pill.blur();
+    over(document.body);
+    over(was.pill);
+    rest();
+    expect(card()).not.toBeNull();
+    was.el.remove();
+    line(sam);
+    redrawPersonCard();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("scrolls nothing to the name it gives the focus to", () => {
+    const was = line(sam);
+    tabTo(was.pill);
+    rest();
+    was.el.remove();
+    const now = line(sam);
+    const focus = vi.spyOn(now.pill, "focus");
+    redrawPersonCard();
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
   });
 
   it("stays beside the picture when it was opened from the picture", () => {

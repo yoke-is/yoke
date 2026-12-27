@@ -50,6 +50,9 @@ let opening: { pill: HTMLElement; keys: boolean; timer: ReturnType<typeof setTim
 let leaving: ReturnType<typeof setTimeout> | null = null;
 /** The person whose card was just sent away: it stays away until the pointer or focus has been elsewhere. */
 let quiet: string | null = null;
+/** What last took the focus. It names an element a redraw has since taken off the page, which the page no
+ *  longer says had it. */
+let focusedLast: EventTarget | null = null;
 
 const keyOf = (pill: HTMLElement) => {
   const of = personOf(pill);
@@ -210,6 +213,8 @@ function pointerOver(e: PointerEvent) {
 
 /** A press anywhere else sends the card away; one on the name is its panel's. */
 function press(e: Event) {
+  // A click on plain text takes the focus from a name, and nothing says it went.
+  focusedLast = null;
   if (shown && e.target instanceof Node && shown.el.contains(e.target)) return;
   const name = nameAt(e.target);
   close();
@@ -217,6 +222,7 @@ function press(e: Event) {
 }
 
 function focusIn(e: FocusEvent) {
+  focusedLast = e.target;
   if (shown && e.target instanceof Node && shown.el.contains(e.target)) return dontLeave();
   const name = nameAt(e.target);
   // A dialog or menu that opens takes the focus with it.
@@ -300,8 +306,9 @@ function placeOf(pill: HTMLElement): Place {
 /** The name's copy in the page now, when its message was drawn again. */
 const drawnAgain = ({ pill, place }: Shown): HTMLElement | undefined => namesIn(place.msg, place.thread, keyOf(pill))[place.nth];
 
-/** After each draw: say what is known now, and follow the name or go with it. */
-export function redrawPersonCard(): void {
+/** After each draw: say what is known now, and follow the name or go with it. `scrolled`: the chat has
+ *  moved its messages by itself, so a card the pointer opened goes when its name has, as after a scroll. */
+export function redrawPersonCard(scrolled = false): void {
   const s = shown;
   if (!s) return;
   if (!s.pill.isConnected) {
@@ -309,8 +316,16 @@ export function redrawPersonCard(): void {
     if (!next) return close();
     const face = next.previousElementSibling;
     s.beside = s.beside !== s.pill && face instanceof HTMLElement && face.matches(FACE) ? face : next;
+    const focused = focusedLast === s.pill && document.activeElement === document.body;
+    // The card's already, so taking the focus doesn't open it again.
     s.pill = next;
+    if (focused) {
+      next.focus({ preventScroll: true });
+      // Not left to `focusIn`: a window in the back isn't told until it is in front again.
+      focusedLast = next;
+    }
   }
   if (!fill(s)) return close();
-  place(s);
+  if (scrolled) shifted();
+  else place(s);
 }
