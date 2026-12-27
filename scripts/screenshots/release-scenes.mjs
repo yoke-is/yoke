@@ -55,15 +55,19 @@ const settled = (page, selector, quietMs = 500) => page.waitForFunction(({ selec
 const SAM = { id: 'm1', name: 'Sam Ortiz', role: 'guest' }, PRIYA = { id: 'm2', name: 'Priya Nair', role: 'guest' };
 const said = (id, minutes, text, author) => ({ type: 'sent', id, at: Date.now() - minutes * 60_000, label: 'AD', text, author });
 
-/** Shows the selected project's chat holding only `events`, once the message `last` is drawn. */
+/** Shows the selected project's chat holding only `events`, once the message `last` is drawn. The page
+ *  keeps the work it started: Chromium can drop a promise only `evaluate` waits on, which fails it
+ *  with "Execution context was destroyed" though nothing navigated. */
 const chatOf = async (page, events, last) => {
   await view(page, 'chat');
-  await page.evaluate(async (events) => {
-    const [{ state, render }, { chat, loadThreads }] = await Promise.all([import('/src/app.ts'), import('/src/chat.ts')]);
-    localStorage.setItem(`yoke-mock-thread-${state.selected}`, JSON.stringify(events.map((e) => ({ ...e, to: state.selected }))));
-    chat.threads.delete(state.selected);
-    await loadThreads(state.projects);
-    render();
+  await page.evaluate((events) => {
+    window.__chatOf = (async () => {
+      const [{ state, render }, { chat, loadThreads }] = await Promise.all([import('/src/app.ts'), import('/src/chat.ts')]);
+      localStorage.setItem(`yoke-mock-thread-${state.selected}`, JSON.stringify(events.map((e) => ({ ...e, to: state.selected }))));
+      chat.threads.delete(state.selected);
+      await loadThreads(state.projects);
+      render();
+    })();
   }, events);
   await page.locator(`.thread [data-msg="${last}"]`).waitFor();
 };
@@ -2292,7 +2296,7 @@ export const SCENES = {
     alt: 'The Agents panel of a project whose agents aren’t running: the note sits under This Mac, with the other Mac’s agents in their usual place below',
     query: 'restart=off&signedin=1&update=none',
     steps: [
-      { text: 'What’s wrong, under the Mac those agents run on.', at: '.agents .mac-note' },
+      { text: 'What’s wrong, under the Mac those agents run on.', at: '.agents .mac-note p' },
       { text: 'Your other Macs stay where they always are.', at: '.agents .mac-note ~ .mac-head' },
     ],
     run: async ({ page }) => {
