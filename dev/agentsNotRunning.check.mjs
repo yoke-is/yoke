@@ -39,7 +39,8 @@ try {
         const strip = page.locator('.restart-chat');
         assert.ok((await strip.innerText()).startsWith(words), flag);
         assert.equal((await strip.innerText()).replace(/\s+/g, ' ').includes(UNSAFE), flag === 'off', flag);
-        await strip.locator('summary').click();
+        // A poll's redraw between the press and its toggle event closes it again: press once more.
+        for (let left = 5; left && !(await strip.locator('.restart-details p').innerText()); left--) await strip.locator('summary').click();
         assert.match(await strip.locator('.restart-details p').innerText(), /ERR_KITCHEN/);
         await page.evaluate(async () => (await import('/src/app.ts')).render());
         assert.equal(await strip.locator('details').evaluate((d) => d.open), true, 'a redraw keeps it open');
@@ -48,11 +49,12 @@ try {
         await page.screenshot({ path: `${out}/chat-${flag}-${scheme}-${tag}.png`, animations: 'disabled' });
       }
       assert.doesNotMatch(await panel.innerText(), /supervisor unavailable|kitchen open|No Concierge in swarm/, flag);
-      // Null when a poll replaced the line while it was being measured.
-      let b = null;
-      for (let left = 5; !b && left; left--) b = await line.boundingBox();
-      const box = await panel.boundingBox();
-      assert.ok(b.x >= box.x && b.x + b.width <= box.x + box.width, `${flag}: the words fit the panel`);
+      // Measured in one step, so a poll can't replace the panel between the line and its box.
+      assert.equal(await page.evaluate((words) => {
+        const box = document.querySelector('aside.panel').getBoundingClientRect();
+        const line = [...document.querySelectorAll('aside.panel *')].find((el) => !el.children.length && el.textContent.trim() === words).getBoundingClientRect();
+        return line.left >= box.left && line.right <= box.right;
+      }, words), true, `${flag}: the words fit the panel`);
       await shoot(panel, `${out}/not-running-${flag}-${scheme}.png`);
       await page.close();
     }

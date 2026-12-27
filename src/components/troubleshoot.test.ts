@@ -35,10 +35,11 @@ it("holds one read-only text, what is wrong and the report form's diagnostics, a
 
 it.each([
   [{ failed: true, otherMac: false }, "Yoke couldn't start my project's agents again,"],
-  [{ failed: false, otherMac: true }, "My project's agents on another Mac aren't running,"],
+  [{ failed: false, otherMac: true }, "My project's agents on this Mac aren't running,"],
 ])("says what is wrong for %o", async (o, says) => {
   openTroubleshoot(o);
   await vi.waitFor(() => expect(dialog()!.querySelector("pre")!.textContent).toContain(says));
+  expect(dialog()!.querySelector("pre")!.textContent).toContain(o.otherMac ? "Diagnostics from Yoke, which I run on another Mac:" : "Diagnostics from Yoke on this Mac:");
   expect(dialog()!.querySelector(".help")!.textContent!.endsWith("folder on the Mac those agents are on.")).toBe(o.otherMac);
 });
 

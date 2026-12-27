@@ -1169,7 +1169,7 @@ describe("remote agents", () => {
   it.each([
     { id: "p", kind: "not_running", at: ".restart-off", says: "My project's agents aren't running," },
     { id: "p", kind: "restart_failed", at: ".restart-failed", says: "Yoke couldn't start my project's agents again," },
-    { id: "ph", kind: "restart_failed", at: ".remote-cooks .restart-failed", says: "Yoke couldn't start my project's agents on another Mac again," },
+    { id: "ph", kind: "restart_failed", at: ".remote-cooks .restart-failed", says: "Yoke couldn't start my project's agents on this Mac again," },
   ])("Troubleshoot in Claude Code says what is wrong: $id $kind", async ({ id, kind, at, says }) => {
     const { observeStop } = await import("../stopSignal");
     const { agentsPanel } = await import("./agentsPanel");
