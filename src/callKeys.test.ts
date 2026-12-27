@@ -165,6 +165,17 @@ describe("a person's place in a call", () => {
     expect([b.seat.over, b.seat.stage, b.asks.length]).toEqual(["server_unreachable", "join", 5]);
     b.seat.join();
     expect(b.asks.length).toBe(6);
+    // The same with no word from the relay at all, once there is no answer to wait for.
+    const c = bo();
+    c.hear({ frame: from("s_other", true) });
+    const { at } = c.clock;
+    c.seat.join();
+    c.clock.at += 20_000;
+    c.hear({ frame: from("s_other", true), at });
+    expect(c.seat.stage).toBe("joining");
+    await c.answer(null);
+    c.hear({ frame: from("s_other", true), at });
+    expect([c.seat.over, c.asks.length]).toEqual(["server_unreachable", 1]);
   });
 
   it("isn't given up over what the relay said before this Mac joined", async () => {

@@ -192,6 +192,11 @@ export class CallSeat {
 
   /** Does whatever is due. Run it about once a second while `stage` is `joining` or `on`. */
   tick() {
+    if (this.id && !this.been && !this.joining && this.now() - this.pressedAt >= LOST_MS) {
+      // Until the relay answers it can't tell a press from before they joined elsewhere from one after,
+      // so an old one isn't asked again: they can press it again.
+      return this.end("server_unreachable");
+    }
     if (this.id && !this.lost) this.follow(this.id);
     this.changed();
   }
@@ -216,9 +221,6 @@ export class CallSeat {
       if (this.joining || at - this.tried.join < AGAIN_MS) return;
       // The relay can only say to wait, which is worth asking for once: it notes who it's from.
       if (this.been && call?.state === "changing") return;
-      // Until the relay answers it can't tell a press from before they joined elsewhere from one after,
-      // so an old one isn't asked again: they can press it again.
-      if (!this.been && at - this.pressedAt >= LOST_MS) return this.end("server_unreachable");
       this.tried.join = at;
       void this.enter({ op: "join", id, seat: this.seat, ...(this.been && { again: true }) });
       return;
