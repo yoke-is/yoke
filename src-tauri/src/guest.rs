@@ -905,9 +905,9 @@ const LIBRARY_STOPPED: &str =
 const LIBRARY_LAST: &str = "library-last:";
 
 /// Why a guest's Library can't be shown or added to.
-const LIBRARY_OFFLINE: &str =
+pub(crate) const LIBRARY_OFFLINE: &str =
     "The owner's Yoke has to be open and online to show its Library; try again.";
-const LIBRARY_HOST_UPDATE: &str =
+pub(crate) const LIBRARY_HOST_UPDATE: &str =
     "Ask the owner to update Yoke: their Library needs a newer version before you can use it.";
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
@@ -2680,6 +2680,11 @@ impl GuestRoom {
             && self.j.access != crate::room::RoomRole::Owner
         {
             return Err(format!("{}.", crate::library_room::OWNERS_MEMORY));
+        }
+        if matches!(ask, crate::library_room::Ask::Pictures { .. })
+            && self.j.access != crate::room::RoomRole::Owner
+        {
+            return Err(format!("{}.", crate::library_room::OWNERS_PICTURES));
         }
         self.may_send()?;
         if !self.connected || !self.host_online(Instant::now()) {
@@ -5885,6 +5890,33 @@ pub(crate) mod tests {
         }
         g.hello(true, None, Some(RoomRole::Owner));
         assert!(g.queue_library(&Ask::Memory {}, &[]).is_ok());
+    }
+
+    #[test]
+    fn only_a_guest_who_is_an_owner_asks_for_the_agents_pictures() {
+        use crate::library_room::{Ask, OWNERS_PICTURES};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        h.admit("m1", &FakeSous::default(), &role(RoomRole::Collaborator))
+            .1
+            .unwrap();
+        let ask = Ask::Pictures {
+            have: Default::default(),
+        };
+        for access in [RoomRole::Lead, RoomRole::Collaborator, RoomRole::Viewer] {
+            g.hello(true, None, Some(access));
+            for f in relayed(vec![h.presence()], HOST, &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            assert_eq!(
+                g.queue_library(&ask, &[]).unwrap_err(),
+                format!("{OWNERS_PICTURES}."),
+                "{access:?}"
+            );
+            assert!(!g.library_pending(), "{access:?}");
+        }
+        g.hello(true, None, Some(RoomRole::Owner));
+        assert!(g.queue_library(&ask, &[]).is_ok());
     }
 
     #[test]

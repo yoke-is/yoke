@@ -3,16 +3,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 type Asked = { id: string; have: Record<string, string> };
 const app = vi.hoisted(() => ({
   call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), select: vi.fn(), showNotice: vi.fn(),
-  state: { role: "host", joined: [], projects: [] as unknown[], selected: "p", mode: { kind: "view" }, view: "chat", status: new Map(), beads: new Map(), rooms: new Map() },
+  state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], selected: "p", mode: { kind: "view" }, view: "chat", status: new Map(), beads: new Map(), rooms: new Map() },
 }));
 vi.mock("../app", () => app);
 const openLive = vi.hoisted(() => vi.fn());
 vi.mock("./liveView", () => ({ openLive, liveCook: () => null, liveView: () => null }));
-const guest = vi.hoisted(() => ({ on: false }));
-vi.mock("../role", async (actual) => {
-  const real = await actual<typeof import("../role")>();
-  return { ...real, isGuestIn: (id: string) => guest.on || real.isGuestIn(id) };
-});
 
 const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const agent = (name: string, state = "busy", role = "cook") => ({ name, role, backend: "claude", state, active: state === "busy" ? "t1" : null });
@@ -26,7 +21,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   document.body.replaceChildren();
-  guest.on = false;
+  app.state.joined = [];
   vi.useRealTimers();
   // The last test's draw would open its panel again on this one's first redraw.
   app.render.mockReset();
@@ -188,8 +183,29 @@ it("draws this Mac's pictures while another Mac's read is out, and calls no agen
   expect(panel().querySelector(".pictures-without")!.textContent).toBe("Working, with no picture: Birch, Moss");
 });
 
-it("offers no pictures to an invited person", async () => {
-  guest.on = true;
+/** Makes this person someone invited to the project. */
+const invited = (access: string, admitted = true) => { app.state.joined = [{ room: "p", name: "Ana", connected: true, host_online: true, admitted, access, removed: false }]; };
+
+it("shows an invited Owner the pictures the host's app sends, with no way to write to an agent there", async () => {
+  invited("owner");
+  app.call.mockImplementation(async (cmd: string) => (cmd === "room_pictures" ? [saved("Atlas", 4)] : null));
+  const panel = await opened();
+  expect(app.call).toHaveBeenCalledWith("room_pictures", { id: "p", have: {} });
+  expect(asked()).toEqual([]);
+  expect(words(panel())).toEqual(["Atlas's page"]);
+  expect(panel().textContent).not.toContain("Write to");
+  app.call.mockImplementation(async (cmd: string) => { if (cmd === "room_pictures") throw { kind: "room", message: "The owner's Yoke has to be open and online to share the agents' pictures." }; return null; });
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(panel().querySelector(".pictures-note")!.textContent).toBe("The owner's Yoke has to be open and online to share the agents' pictures.");
+  expect(words(panel())).toEqual(["Atlas's page"]);
+  // Made a Collaborator with the panel open, they see no more of it.
+  invited("collaborator");
+  app.render();
+  expect(document.querySelector(".side-panel")).toBeNull();
+});
+
+it.each([["lead", true], ["collaborator", true], ["viewer", true], ["owner", false]])("offers no pictures to an invited %s (let in: %s)", async (access, admitted) => {
+  invited(access, admitted);
   const { agentsPanel } = await import("./agentsPanel");
   expect(agentsPanel(project as never).querySelector(".panel-pictures")).toBeNull();
 });
