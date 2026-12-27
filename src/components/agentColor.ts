@@ -4,12 +4,12 @@
 import { state } from "../app";
 import { agents } from "../agents";
 import { atTip, leadAgents } from "../agentPrompts";
-import { agentColor, colorWhy, rowTask, taskBead, type TaskFacts } from "../agentLogic";
+import { agentColor, colorWhy, macClaim, rowTask, taskBead, type OtherAgents, type TaskFacts } from "../agentLogic";
 import { chat, writableAgents } from "../chat";
 import { asksByAsker, CONCIERGE, type AgentAsk } from "../thread";
 import type { LightColor } from "../agentLogic";
-import type { AgentState, Project } from "../logic";
-import { viewerIn } from "../role";
+import { isRemote, type AgentState, type Project } from "../logic";
+import { otherMacs, viewerIn } from "../role";
 
 /** The bead an agent works on, and what the board says of it. */
 export function taskFacts(project: string, a: Pick<AgentState, "name" | "active">): { bead: string | null } & TaskFacts {
@@ -42,8 +42,35 @@ export function rowTaskOf(p: Project, a: AgentState, remote = false, panel: stri
   const tickets = agents.briefs.get(p.id)?.tickets;
   const first = a.active ? tickets?.[a.active] : undefined;
   const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
-  const task = rowTask(own, first, p.id, remote ? panel : null, chat.beadIds.get(panel ?? "") ?? new Set());
-  return { tickets, first, task };
+  const board = remote ? panel : null;
+  // `remote` also covers this Mac's agents in a project that isn't open: only another Mac's sign after their Mac.
+  const claim = board && board !== p.id && !own && isRemote(p.kitchen.host) ? claimOn(board, p, a) : null;
+  const task = rowTask(own, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claim?.bead);
+  return { tickets, first, task, unsure: !task && !!claim?.unsure };
+}
+
+/** The task `a`, on another Mac `r`, claimed on `panel`'s board. */
+function claimOn(panel: string, r: Project, a: AgentState): ReturnType<typeof macClaim> {
+  return macClaim(a.name, macOf(r), chat.beadClaims.get(panel), otherAgents(panel, r, a));
+}
+
+const macOf = (p: Project) => ({ host: p.kitchen.host, name: p.name });
+
+const agentNames = (p: Project): string[] | null => {
+  const st = state.status.get(p.id);
+  return st && typeof st === "object" && "agents" in st ? st.agents.map((x) => x.name) : null;
+};
+
+/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac.
+ *  A project that shares `r`'s swarm lists `a` itself again. */
+function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
+  const here = state.projects.find((x) => x.id === panel);
+  if (!here) return [{ mac: null, agents: null }];
+  const names = (x: Project) => {
+    const same = x.kitchen.host === r.kitchen.host && x.kitchen.name === r.kitchen.name;
+    return same ? (agentNames(x) ?? []).filter((n) => n !== a.name) : agentNames(x);
+  };
+  return [here, ...otherMacs(here)].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
 }
 
 /** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark
