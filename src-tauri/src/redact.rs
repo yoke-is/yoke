@@ -153,7 +153,8 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     if text.contains(|c| is_unread(c) || is_mark(c)) {
         let left_out = |c| is_unread(c) || is_mark(c);
         hits.extend(found(text, left_out, level, people));
-        hits.extend(found_apart(text, level, people));
+        hits.extend(found_apart(text, is_unread, level, people));
+        hits.extend(found_apart(text, is_format, level, people));
         let mut at = 0;
         for line in text.split_inclusive('\n') {
             let mut gaps = gaps(line);
@@ -233,21 +234,26 @@ fn gaps(line: &str) -> Vec<(Range<usize>, bool)> {
     out
 }
 
-/// What the detectors find in `text` with each unseen character read as the end
-/// of a word, as byte ranges of `text`.
-fn found_apart(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Kind)> {
+/// What the detectors find in `text` with each character `ends` names read as
+/// the end of a word, and without the other unseen ones, as byte ranges of `text`.
+fn found_apart(
+    text: &str,
+    ends: impl Fn(char) -> bool,
+    level: Level,
+    people: &People,
+) -> Vec<(Range<usize>, Kind)> {
     let mut apart = String::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len());
     for (at, c) in text.char_indices() {
-        if is_unread(c) {
+        if ends(c) {
             apart.push('\0');
             map.push(at..at + c.len_utf8());
-        } else {
+        } else if !is_unread(c) && !is_mark(c) {
             apart.push(c);
             map.extend((at..at + c.len_utf8()).map(|b| b..b + 1));
         }
     }
-    found(&apart, is_mark, level, people)
+    found(&apart, |_| false, level, people)
         .into_iter()
         .map(|(r, kind)| (map[r.start].start..map[r.end - 1].end, kind))
         .collect()
@@ -283,7 +289,7 @@ fn found(
 
 /// Runs of more than 7 Unicode tag characters. A flag such as England's uses
 /// a few; a longer run can spell out hidden ASCII, a key included. Other
-/// format characters inside a run are part of it.
+/// unseen characters and marks inside a run are part of it.
 fn tag_runs(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut run: Option<(usize, usize, usize)> = None;
@@ -291,7 +297,7 @@ fn tag_runs(text: &str) -> Vec<Range<usize>> {
         if ('\u{E0020}'..='\u{E007F}').contains(&c) {
             let (start, _, n) = run.unwrap_or((at, at, 0));
             run = Some((start, at + c.len_utf8(), n + 1));
-        } else if is_format(c) {
+        } else if is_unread(c) || is_mark(c) {
             // Other invisible characters between tags don't break the run.
         } else if let Some((start, end, n)) = run.take() {
             if n > 7 {
@@ -1378,14 +1384,23 @@ mod tests {
         }
         // Format characters are common in some scripts, so a line of them is still read.
         let many = "a\u{200B}b ".repeat(20);
-        assert_eq!(
-            redact(
-                &format!("{many}so\u{200B}ghp_ABCDEFGHIJKLMNOPQRSTUVWX"),
-                Level::Floor,
-                &People::default()
-            ),
-            format!("{many}so\u{200B}\u{E000}s28\u{E001}")
-        );
+        for (inside, hidden) in [("", 28), ("\u{1}", 32), ("\u{F8FF}", 32), ("\u{301}", 32)] {
+            let text = format!("{many}so\u{200B}ghp_ABCDEF{inside}GHIJKLMNOPQRSTUVWX");
+            assert_eq!(
+                redact(&text, Level::Floor, &People::default()),
+                format!("{many}so\u{200B}\u{E000}s{hidden}\u{E001}"),
+                "{inside:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_of_tag_characters_split_by_unseen_ones_is_hidden() {
+        for c in ['\u{E0002}', '\u{1}', '\u{F8FF}', '\u{301}', '\u{200B}'] {
+            let run = format!("\u{E0041}\u{E0042}\u{E0043}\u{E0044}\u{E0045}{c}").repeat(4);
+            let out = redact(&format!("x {run} y"), Level::Floor, &People::default());
+            assert!(!out.contains('\u{E0041}'), "{c:?}: {out:?}");
+        }
     }
 
     #[test]
