@@ -205,7 +205,8 @@ export function authorName(a: Author): string {
   return a.name.trim() || (a.role === "host" ? "Owner" : "Invited person");
 }
 
-/** How a message's header names its author's place: the project's owner, someone invited to it, or Yoke itself. */
+/** How an agent is told its author's place: the project's owner, someone invited to it, or Yoke itself.
+ *  What a person reads says the role instead (`placeBefore` in components/personPanel.ts). */
 export function authorPlace(a: Author): string {
   return a.role === "notice" ? "automatic" : a.role === "host" ? "owner" : "invited";
 }
