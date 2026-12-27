@@ -597,6 +597,11 @@ describe("another Mac's agent's claim on the panel's board", () => {
     expect(macClaim("ph-6", imac, claims, [])).toEqual(none);
     expect(macClaim("ph-61", imac, undefined, [])).toEqual(none);
   });
+  it("takes a claim in progress before a blocked one signed under the Mac's other name", () => {
+    const both = new Map([["DROdio-Mac-Mini-101", "yoke-8"], ["mini-101", "yoke-9"]]);
+    expect(macClaim("101", mini, both, [], (b) => b === "yoke-8")).toEqual(sure("yoke-9"));
+    expect(macClaim("101", mini, both, [], () => true)).toEqual(sure("yoke-8"));
+  });
   it("is unsure of a claim under the agent's bare name, which an agent anywhere could have signed", () => {
     expect(macClaim("improver", imac, claims, [])).toEqual(unsure);
     expect(macClaim("improver", mini, claims, [{ mac: null, agents: ["improver"] }, { mac: imac, agents: ["improver"] }])).toEqual(sure("yoke-4"));

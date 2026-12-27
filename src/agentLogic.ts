@@ -240,15 +240,17 @@ function othersSign(name: string, agent: string, others: OtherAgents): boolean {
 
 /** The task another Mac's agent claimed on the panel's board, under a name only it can have signed;
  *  `unsure` when its only claims are under names another agent may have signed too, its bare name
- *  among them. `others` includes the agents beside it on its own Mac. */
+ *  among them. `others` includes the agents beside it on its own Mac. Of several, one not `blocked` first. */
 export function macClaim(
   agent: string,
   mac: MacNames,
   claims: ReadonlyMap<string, string> | undefined,
   others: OtherAgents,
+  blocked: (bead: string) => boolean = () => false,
 ): { bead: string | null; unsure: boolean } {
   const signed = claimNames(agent, mac).filter((n) => claims?.has(n));
-  const name = signed.find((n) => !othersSign(n, agent, others));
+  const sure = signed.filter((n) => !othersSign(n, agent, others));
+  const name = sure.find((n) => !blocked(claims!.get(n)!)) ?? sure[0];
   return { bead: name ? claims!.get(name)! : null, unsure: !name && (signed.length > 0 || !!claims?.has(agent)) };
 }
 
