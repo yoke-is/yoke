@@ -136,8 +136,9 @@ export const HELP_BOX_MS = 500;
 const HELP_PAD = 6;
 
 export function installDragToChat(): void {
-  /** The press that may become a drag. `still` with drag to capture off: it draws and selects nothing. */
-  let start: (Point & { project: string; still: boolean }) | null = null;
+  /** The press that may become a drag. `still` with drag to capture off, when the drag does nothing: the
+   *  element pressed, and whether the pointer has moved far enough to be a drag. */
+  let start: (Point & { project: string; still?: { pressed: Element; moved: boolean } }) | null = null;
   let box: HTMLElement | null = null;
   let popover: Popover | null = null;
   let capture: Rect | null = null;
@@ -224,7 +225,7 @@ export function installDragToChat(): void {
 
   function endDrag() {
     start = null;
-    document.documentElement.classList.remove("yk-dragging", "yk-still");
+    document.documentElement.classList.remove("yk-dragging");
     box?.remove();
     box = null;
   }
@@ -304,7 +305,7 @@ export function installDragToChat(): void {
       // xterm selects on its own surface, including cells with no DOM text node.
       if (target.closest(".term-host, .yk-copy") || pressOnText(target, e.clientX, e.clientY, alt)) return;
       if (!startsAsk(target, alt)) return;
-      start = { x: e.clientX, y: e.clientY, project: project.id, still: !on };
+      start = { x: e.clientX, y: e.clientY, project: project.id, ...(on ? {} : { still: { pressed: target, moved: false } }) };
     },
     true,
   );
@@ -314,13 +315,13 @@ export function installDragToChat(): void {
     (e) => {
       if (!start) return;
       const at = { x: e.clientX, y: e.clientY };
+      if (start.still) {
+        start.still.moved ||= isDrag(start, at);
+        if (start.still.moved) window.getSelection()?.removeAllRanges();
+        return;
+      }
       if (!box) {
         if (!isDrag(start, at)) return;
-        if (start.still) {
-          document.documentElement.classList.add("yk-still");
-          window.getSelection()?.removeAllRanges();
-          return;
-        }
         box = h("div", { class: "yk-box", "aria-hidden": "true" });
         topLayer().append(box);
         document.documentElement.classList.add("yk-dragging");
@@ -340,7 +341,19 @@ export function installDragToChat(): void {
         return;
       }
       if (!start) return;
-      if (!box) return endDrag();
+      if (start.still) {
+        const { pressed, moved } = start.still;
+        endDrag();
+        // The browser clicks whatever holds both ends of the drag: from a dialog out of it, that is the
+        // backdrop, whose click closes the dialog. A button the pointer slid on and is still over is pressed.
+        const control = pressed.closest("button, a, label, summary, [role='button']");
+        if (moved && !(e.target instanceof Node && control?.contains(e.target))) swallowClick();
+        return;
+      }
+      if (!box) {
+        start = null;
+        return;
+      }
       const sel = rectOf(start, { x: e.clientX, y: e.clientY });
       const project = start.project;
       const kept = box;

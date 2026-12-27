@@ -1,7 +1,5 @@
 /* Drag to chat: the dotted box that spotlights the selection, and the popover anchored to it. */
 .yk-dragging, .yk-dragging * { cursor: crosshair !important; user-select: none !important; -webkit-user-select: none !important; }
-/* With drag to capture off, a drag from empty space selects nothing on its way either. */
-.yk-still, .yk-still * { user-select: none !important; -webkit-user-select: none !important; }
 /* The box is a spotlight: clear inside, and its spread shadow dims the rest of the window
    (100vmax reaches every edge from anywhere). The popover's z-index puts it above the dim. */
 .yk-box { position: fixed; z-index: 50; pointer-events: none; border: 1.5px dashed var(--on-colour); border-radius: 4px; background: transparent; box-shadow: 0 0 0 100vmax rgb(var(--shade) / 0.5); }

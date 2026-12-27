@@ -175,10 +175,42 @@ it("turned off, a drag from empty space selects none of the words it passes", as
     window.getSelection()!.addRange(range);
     send("pointermove", 280);
     expect(window.getSelection()!.toString()).toBe("");
-    expect(document.documentElement.classList.contains("yk-still")).toBe(true);
     expect(document.querySelector(".yk-box")).toBeNull();
     send("pointerup", 280);
-    expect(document.documentElement.classList.contains("yk-still")).toBe(false);
+  } finally {
+    localStorage.removeItem("yoke.drag-capture");
+  }
+});
+
+it("turned off, a drag out of a dialog doesn't click its backdrop, and a slip on a button still presses it", async () => {
+  await installed();
+  const { setDragCapture } = await import("./capturePreference");
+  const scrim = document.createElement("div");
+  const dialog = document.createElement("div");
+  const button = document.createElement("button");
+  const [label, mark] = [document.createElement("span"), document.createElement("span")];
+  button.append(label, mark);
+  dialog.append(button);
+  scrim.append(dialog);
+  document.body.append(scrim);
+  const clicked = vi.fn();
+  scrim.addEventListener("click", clicked);
+  /** Drags from one element to another; the browser then clicks what holds both. */
+  const drag = async (from: Element, to: Element, by: number, click: Element) => {
+    clicked.mockClear();
+    from.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 205, clientY: 205 }));
+    to.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 205 + by, clientY: 205 }));
+    to.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 205 + by, clientY: 205 }));
+    click.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    await new Promise((r) => setTimeout(r, 1));
+    return clicked.mock.calls.length;
+  };
+  try {
+    setDragCapture(false);
+    expect(await drag(dialog, scrim, 75, scrim)).toBe(0);
+    expect(await drag(button, scrim, 75, scrim)).toBe(0);
+    expect(await drag(label, mark, 12, button)).toBe(1);
+    expect(await drag(scrim, scrim, 3, scrim)).toBe(1);
   } finally {
     localStorage.removeItem("yoke.drag-capture");
   }
@@ -196,14 +228,13 @@ it("turned off, a Library item can still be dragged, and a picture or link still
     el.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 280, clientY: 280 }));
     const e = new Event("dragstart", { bubbles: true, cancelable: true });
     el.dispatchEvent(e);
-    const still = document.documentElement.classList.contains("yk-still");
     el.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 280 }));
-    return { starts: !e.defaultPrevented, still };
+    return !e.defaultPrevented;
   };
   try {
     setDragCapture(false);
-    expect(drags(item)).toEqual({ starts: true, still: false });
-    expect(drags(picture)).toEqual({ starts: false, still: true });
+    expect(drags(item)).toBe(true);
+    expect(drags(picture)).toBe(false);
   } finally {
     localStorage.removeItem("yoke.drag-capture");
   }

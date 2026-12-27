@@ -21,12 +21,17 @@ try {
     };
     const viewer = page.getByRole('dialog', { name: 'Selection' });
     const note = page.getByRole('region', { name: 'About drag to capture' });
-    /** Drag across the sidebar's logo, which is empty space in every view. */
-    const drag = async () => {
+    /** Where the sidebar's logo is, which is empty space in every view. */
+    const logo = async () => {
       // A redraw can take the logo away as it is measured.
       let at = null;
       for (let n = 0; !at && n < 50; n++) at = await page.getByRole('img', { name: 'Yoke', exact: true }).boundingBox() ?? await page.waitForTimeout(50) ?? null;
       assert.ok(at, 'the logo is on screen');
+      return at;
+    };
+    /** Drag across the logo. */
+    const drag = async () => {
+      const at = await logo();
       await page.mouse.move(at.x + 1, at.y + 1);
       await page.mouse.down();
       await page.mouse.move(at.x + at.width + 60, at.y + at.height + 30, { steps: 5 });
@@ -121,8 +126,8 @@ try {
         if (view === 'settings') app.setMode({ kind: 'settings' }); else { app.setMode({ kind: 'view' }); app.setView(view); }
       }, show);
       await page.waitForTimeout(300);
-      const logo = await page.getByRole('img', { name: 'Yoke', exact: true }).boundingBox();
-      await page.mouse.move(logo.x + 1, logo.y + 1);
+      const at = await logo();
+      await page.mouse.move(at.x + 1, at.y + 1);
       await page.mouse.down();
       const chosen = () => page.evaluate(() => getSelection().toString());
       for (const [x, y] of [[0.3, 0.4], [0.6, 0.6], [0.9, 0.9]]) {
@@ -132,6 +137,19 @@ try {
       await page.mouse.up();
       assert.equal(await chosen(), '', `${show}, after`);
     }
+
+    // A drag from a dialog's edge out onto its backdrop leaves the dialog open, as with the feature on; a click there closes it.
+    await page.keyboard.press('Meta+/');
+    const sheet = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+    const edge = await sheet.boundingBox();
+    await page.mouse.move(edge.x + 4, edge.y + 4);
+    await page.mouse.down();
+    await page.mouse.move(edge.x - 40, edge.y + 4, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(100);
+    assert.equal(await sheet.count(), 1, 'the dialog stays open');
+    await page.mouse.click(edge.x - 40, edge.y + 4);
+    await sheet.waitFor({ state: 'detached' });
 
     // On again from Settings: a drag takes a picture, without the note.
     await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
