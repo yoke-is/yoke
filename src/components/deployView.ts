@@ -2,7 +2,7 @@ import "../deploy.css";
 import { call, render, setView, swarmPreparing } from "../app";
 import { sendMessage, threadTurns } from "../chat";
 import { stop } from "../stop";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { isRoomConversation, stripMarkers, type Turn } from "../thread";
 import { markdown } from "./markdownView";
 import { plainSentence, type Project } from "../logic";
@@ -265,6 +265,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   const value = state.value;
   const reviews = knightwatchAsk(p, refresh);
   const retry = button(state.loading ? "Inspecting…" : "Refresh", refresh, "deploy-refresh");
+  focusKeyed(retry, "deploy-refresh");
   retry.disabled = state.loading || state.sending;
   const ask = button(state.sending ? "Sending…" : "Ask Concierge to document deployment", () => {
     if (state.sent || state.sending || state.loading) return;

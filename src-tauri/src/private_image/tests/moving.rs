@@ -87,16 +87,17 @@ const OTHERS: [&str; 8] = [
     "data/reply-review-pending/p-1/a.json",
 ];
 
-fn roots(dir: &Path) -> [PathBuf; 3] {
-    ["data", "yoke", "code"].map(|r| dir.join("mac").join(r))
+fn roots(dir: &Path) -> [PathBuf; 4] {
+    ["data", "yoke", "code", "temp"].map(|r| dir.join("mac").join(r))
 }
 
 fn with_roots<T>(dir: &Path, then: impl FnOnce(&Roots) -> T) -> T {
-    let [app, yoke, folder] = roots(dir);
+    let [app, yoke, folder, temp] = roots(dir);
     then(&Roots {
         app: &app,
         yoke: &yoke,
         folder: Some(&folder),
+        temp: &temp,
     })
 }
 
@@ -107,6 +108,7 @@ pub(super) fn originals(dir: &Path) -> Vec<Source> {
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, format!("private words of {path}\n")).unwrap();
     }
+    std::fs::create_dir_all(dir.join("mac/temp")).unwrap();
     // Big enough to cross the image's bands, with a last line a kill cut short.
     let chat = "{\"text\":\"private words\"}\n".repeat(500_000) + "{\"text\":\"pri";
     std::fs::write(dir.join("mac/data/threads/p-1.jsonl"), chat).unwrap();
@@ -173,7 +175,7 @@ fn direct_messages_and_an_unsent_sketch_go_in_the_accounts_own_image() {
     let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
     // One image for every project: a second one's copy leaves the first's.
     for project in ["p-1", "p-2"] {
-        let sources = with_roots(d.path(), |r| direct_sources(r, project)).unwrap();
+        let sources = with_roots(d.path(), |r| direct_sources(r, project, None)).unwrap();
         drop(copy_in(&direct, &keys, &disk, project, &sources).unwrap());
     }
     let held: Vec<_> = read(&direct.at.join("incoming")).into_keys().collect();
@@ -299,17 +301,18 @@ fn an_id_that_could_name_a_whole_folder_is_refused() {
                 project_sources(r, bad, "acct-1", None).unwrap_err(),
                 project_sources(r, "p-1", bad, None).unwrap_err(),
                 project_sources(r, "p-1", "acct-1", Some(bad)).unwrap_err(),
-                direct_sources(r, bad).unwrap_err(),
+                direct_sources(r, bad, None).unwrap_err(),
+                direct_sources(r, "p-1", Some(bad)).unwrap_err(),
                 copy_in(&p, &keys, &disk, bad, &[]).unwrap_err(),
             ];
-            assert_eq!(all, [(); 5].map(|_| format!("{bad:?} can't name a file")));
+            assert_eq!(all, [(); 6].map(|_| format!("{bad:?} can't name a file")));
         }
     });
 }
 
 #[test]
 fn a_folder_that_isnt_there_is_an_error_not_a_project_with_no_files() {
-    for missing in ["data", "yoke", "code"] {
+    for missing in ["data", "yoke", "code", "temp"] {
         let d = tempfile::tempdir().unwrap();
         originals(d.path());
         let gone = d.path().join("mac").join(missing);
@@ -320,11 +323,12 @@ fn a_folder_that_isnt_there_is_an_error_not_a_project_with_no_files() {
     // One on another Mac is left to that Mac.
     let d = tempfile::tempdir().unwrap();
     originals(d.path());
-    let [app, yoke, _] = roots(d.path());
+    let [app, yoke, _, temp] = roots(d.path());
     let roots = Roots {
         app: &app,
         yoke: &yoke,
         folder: None,
+        temp: &temp,
     };
     let sources = project_sources(&roots, "p-1", "acct-1", None).unwrap();
     assert!(!sources.iter().any(|s| s.to.starts_with("folder")));
