@@ -29,7 +29,7 @@ import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies
 import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import type { DraftAttachment } from "../attachLogic";
-import { sourceAnchor, sourceImage } from "../replySources";
+import { sourceAnchor, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
 import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
@@ -526,7 +526,7 @@ function showRef(b: Built) {
       clearReply(p.id);
       showRef(b);
       b.text.focus();
-    }, sourceImage(events, reply), p.id)] : []),
+    }, sourceImage(events, reply), p.id, sourceWords(events, reply))] : []),
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
   );
@@ -1037,7 +1037,9 @@ function build(): Built {
       // and the channel. In another channel it is a new message, even if the first went out after all.
       const same = JSON.stringify([outgoing.message, chosen ? encodeReply(chosen) : place, channel]);
       const retry = retries.get(p.id);
-      const messageId = retry?.same === same && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
+      // One that certainly didn't go was taken back out of the thread, and its id stays hidden there.
+      const takenBack = retry && chat.threads.get(p.id)?.some((e) => e.type === "cancelled" && e.id === retry.id);
+      const messageId = retry?.same === same && !takenBack && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
         ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId, !!place);

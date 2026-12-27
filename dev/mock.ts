@@ -184,6 +184,8 @@
 //   realthread          the local thread is read from dev/thread.local.jsonl
 //   bigthread=N         the local thread is N made-up events (asks, progress notes and long
 //                       answers, about 3.5 KB each on average), held in memory
+//   oldmention          with bigthread: a message from 5 days back that @-mentions the viewer, not
+//                       opened yet, with well over a thousand messages after it
 //   relay=up            the relay answers, so Share and Invite people show
 //   release=VERSION     What's new shows the bundled release notes for VERSION
 //   revoked[=deleted]   the relay said the host removed the guest (mode=guest or joined), or the
@@ -1029,7 +1031,7 @@ let guestAgentAsks: { id: string; agent: string; text: string; name: string; at:
 const ownerAgentCalls: unknown[] = [];
 (window as unknown as { mockOwnerAgentCalls: unknown[] }).mockOwnerAgentCalls = ownerAgentCalls;
 const guestView = (room = roomsIn()[0]) => ({ hires: [...guestHires], offers: guestOffers.map((o) => ({ ...o })), agent_asks: room === roomsIn()[0] ? guestAgentAsks.map((x) => ({ ...x })) : [], registry: mockRegistry("01MOCKHOSTPROJECT"), room, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(room) });
-/** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
+/** A guest reads the host's own messages under the name the host shares, as guest.rs `lines` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.filter((e) => !(mockChannels(id).placed[e.id] && !params.has("oldhost") && !channelsForGuest(id).placed[e.id])).map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
 const SHARED = "01SEEDSHARED";
@@ -1150,15 +1152,16 @@ if (params.has("realthread")) {
 // `?bigthread=N`: a thread as long as a busy project's after months, but all questions and answers,
 // the heaviest kind for the chat (a real one is mostly agents' tickets and reports): each turn is
 // an ask, two progress notes and a final answer of several paragraphs, all answered, and an hour
-// apart from the next turn back from now.
+// (with `oldmention`, 5 minutes) apart from the next turn back from now.
 if (params.has("bigthread")) {
   const n = Math.max(4, Number(params.get("bigthread")) || 30_000);
   const turns = Math.floor(n / 4);
   const paragraph = (i: number, k: number) => `Paragraph ${k} of answer ${i}. ${"The change is in, the tests pass, and the next step is written down on the task. ".repeat(8)}`;
   const events: ChatEvent[] = [];
   for (let i = 0; i < turns; i++) {
-    const at = Date.now() - (turns - i) * 3_600_000;
+    const at = Date.now() - (turns - i) * (params.has("oldmention") ? 300_000 : 3_600_000);
     const id = `big${i}`;
+    if (params.has("oldmention") && turns - i === Math.min(turns, 1_440)) events.push({ type: "sent", id: "oldmention", at: at - 1_000, to: seed[0].id, label: "Concierge", text: "@Ana @Me could you look at the harbour lights?", author: { id: "user_omar", name: "Omar Diaz", role: "guest" } });
     events.push(
       { type: "sent", id, at, to: seed[0].id, label: "Concierge", text: `Question ${i}: ${"what changed, and what is left? ".repeat(3)}` },
       { type: "reply", id, at: at + 1_000, file: `${id}.p1.md`, seq: 1, is_final: false, text: `Looking into question ${i}.` },
@@ -2394,7 +2397,7 @@ mockIPC(async (cmd, args) => {
       if (!c) throw { kind: "invalid", message: "That channel is already gone." };
       if (Object.values(saved.placed).includes(id)) throw { kind: "invalid", message: `Messages were sent in ${c.name}, so it stays.` };
       saved.channels = saved.channels.filter((x) => x !== c);
-      return channelsView(a.id);
+      return { ...channelsView(a.id), removed: c };
     }
     // As chat.rs's interrupt_cook: Escape only on a busy agent with no question up.
     case "chat_interrupt": {
