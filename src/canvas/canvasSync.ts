@@ -9,7 +9,7 @@ import * as Y from "yjs";
 import { SaveQueue } from "./canvasLogic";
 import { pieces } from "./updatePieces";
 import { fromBase64, toBase64 } from "../base64";
-import { refusalWords, toUiError } from "../logic";
+import { isUnreachable, refusalWords, refusedWhilePreparing, toUiError } from "../logic";
 import { MAX_BYTES, PART_CHARS } from "./wire";
 
 export { MAX_BYTES, PART_CHARS } from "./wire";
@@ -58,6 +58,10 @@ export const TOO_BIG = "An image over 1 MB isn't shared live, so others in the p
 export const CHANGE_TOO_BIG = "This change is over 8 MB, so others in the project didn't get it. Paste fewer images at once.";
 /** A whole canvas past SHARED_MAX can't be sent to someone catching up. */
 export const CANVAS_TOO_BIG = "This canvas is over 8 MB, so it can't be shared live. Large pasted images are usually why.";
+
+/** Whether a canvas that couldn't be read for `e` may open in a moment: its Mac doesn't answer yet, or
+ *  its project's agents are still being checked. */
+export const mayOpenSoon = (e: unknown) => refusedWhilePreparing(e) || isUnreachable(toUiError(e));
 
 /** An element as Excalidraw needs it to place and draw it, stored under its own id.
  *  Another peer's document may hold anything. */
@@ -259,12 +263,18 @@ export function split(doc: string, op: Op, data: Uint8Array): Part[] | null {
   return Array.from({ length: parts }, (_, part) => ({ doc, op, id, part, parts, data: b64.slice(part * PART_CHARS, (part + 1) * PART_CHARS) }));
 }
 
+interface Message {
+  doc: string;
+  op: Op;
+  data: Uint8Array;
+}
+
 /** Puts parts back into messages; parts of one message arrive in order from one sender. */
 export class Assembler {
   private open = new Map<string, string[]>();
 
   /** The whole message once its last part is in. */
-  add(p: Part, from = ""): { doc: string; op: Op; data: Uint8Array } | null {
+  add(p: Part, from = ""): Message | null {
     if (p.parts === 1) return { doc: p.doc, op: p.op, data: fromBase64(p.data) };
     const key = `${from}/${p.id}`;
     // A first part starts the message over, even one seen before (a replay after a reconnect).
@@ -376,6 +386,15 @@ export class CanvasRoom {
       entry.ready = this.load(doc).then(async (text) => {
         canvas.seed(text);
         entry.known = text === null ? null : await this.hash(text);
+        const held = this.held.get(doc) ?? [];
+        this.held.delete(doc);
+        for (const [m, p] of held) {
+          try {
+            this.takeIn(canvas, m, p);
+          } catch (e) {
+            this.dropped(p, e);
+          }
+        }
         return canvas;
       });
       entry.ready.catch(() => this.docs.delete(doc));
@@ -443,8 +462,29 @@ export class CanvasRoom {
     }
   }
 
-  /** Canvases that couldn't be opened for a guest's edit, which was lost. */
-  readonly missed = new Set<string>();
+  /** Host: the messages for canvases that may open soon, taken in once each does, so what guests
+   *  drew meanwhile isn't lost. At most SHARED_MAX of them: past it they are dropped. */
+  private held = new Map<string, [Message, Part | Incoming][]>();
+
+  private hold(m: Message, p: Part | Incoming) {
+    const size = [...this.held.values()].flat().reduce((n, [x]) => n + x.data.length, m.data.length);
+    if (size <= SHARED_MAX) this.held.set(m.doc, [...(this.held.get(m.doc) ?? []), [m, p]]);
+  }
+
+  private takeIn(canvas: SharedCanvas, m: Message, p: Part | Incoming) {
+    if (m.op === "sync1") {
+      this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG, TOO_BIG);
+      // So the guest sends back what the host lacks.
+      if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
+    } else if (this.role === "host" && "from" in p && p.role !== "owner") canvas.applyKeeping(m.data, REMOTE);
+    else Y.applyUpdate(canvas.doc, m.data, REMOTE);
+  }
+
+  private dropped(p: Part | Incoming, e: unknown) {
+    const from = "from" in p ? p.from : "the owner";
+    if (!warned.has(`${p.doc}/${from}`)) console.warn(`yoke: a canvas part for ${p.doc} from ${from} couldn't be read and was dropped`, e);
+    warned.add(`${p.doc}/${from}`);
+  }
 
   /** Parts from the relay, in the order they came. One that can't be read is
    *  dropped on its own: the next sync brings its canvas back in step. */
@@ -457,22 +497,13 @@ export class CanvasRoom {
           await this.listed(m.doc, m.data);
           continue;
         }
-        const canvas = await this.open(m.doc).catch(() => null);
-        if (!canvas) {
-          // Not a guest asking for the canvas, as each does when the host is back.
-          if (m.op !== "sync1") this.missed.add(m.doc);
-          continue;
-        }
-        if (m.op === "sync1") {
-          this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG, TOO_BIG);
-          // So the guest sends back what the host lacks.
-          if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
-        } else if (this.role === "host" && "from" in p && p.role !== "owner") canvas.applyKeeping(m.data, REMOTE);
-        else Y.applyUpdate(canvas.doc, m.data, REMOTE);
+        const canvas = await this.open(m.doc).catch((e) => {
+          if (this.role === "host" && mayOpenSoon(e)) this.hold(m, p);
+          return null;
+        });
+        if (canvas) this.takeIn(canvas, m, p);
       } catch (e) {
-        const from = "from" in p ? p.from : "the owner";
-        if (!warned.has(`${p.doc}/${from}`)) console.warn(`yoke: a canvas part for ${p.doc} from ${from} couldn't be read and was dropped`, e);
-        warned.add(`${p.doc}/${from}`);
+        this.dropped(p, e);
       }
     }
   }
