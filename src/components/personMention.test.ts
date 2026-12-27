@@ -162,6 +162,32 @@ describe("@-mentioning the project's people", () => {
     expect(reply.textContent).toContain("ana@mary.com");
   });
 
+  it("sets apart the messages that name the reader, and the reader's name in them", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    const mark = { author: { id: "m1", name: "Mark Smith", role: "guest" } };
+    const sent = (id: string, at: number, text: string, more: object = {}) => ({ type: "sent", id, at, text, to: "p", label: "AD", ...more });
+    chat.threads.set("p", [
+      sent("name", 1, "@Ana and @Mary, is it up?", mark), { type: "reply", id: "name", at: 2, file: "n.md", seq: null, is_final: true, text: "@Ana Lee it is." },
+      sent("all", 3, "@all lunch", mark), sent("people", 4, "@all-people lunch", mark), sent("agents", 5, "@all-agents stop", mark),
+      sent("other", 6, "@Mary lunch?", mark), sent("code", 7, "Run `@Ana` as is", mark), sent("quote", 8, "> @Ana said so", mark),
+      sent("mine", 9, "@all I am late"), sent("reminder", 10, "@Ana renew the domain"),
+    ] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const set = [...document.querySelectorAll<HTMLElement>(".msg.names-you")];
+    expect(set.map((m) => [m.dataset.msg, [...m.querySelectorAll(".mention.you")].map((x) => x.textContent)])).toEqual([
+      ["name", ["AL@Ana"]],
+      ["name#0", ["AL@Ana Lee"]],
+      ["all", ["@all"]],
+      ["people", ["@all-people"]],
+      ["reminder", ["AL@Ana"]],
+    ]);
+  });
+
   it("shows a person's mention as a person pill with their face, and an agent's as its agent pill", async () => {
     const { chat } = await import("../chat");
     const view = await import("./threadTestHelpers");

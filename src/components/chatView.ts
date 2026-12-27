@@ -38,8 +38,8 @@ import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
 import { accountHandles, peopleMentions } from "../people";
-import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
-import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
+import { isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { groupMentions, isGroupMention, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
 import { photoKey, rosterKey } from "../ownerRoster";
@@ -297,12 +297,20 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
   const name = written.replace(/^@/, "");
   const words = h("span", { class: "person-name" }, ...(name !== written ? [h("span", { class: "mention-at" }, "@")] : []), name);
+  const look = `mention person-mention${m.person.self ? " you" : ""}`;
   const who = mentionAuthor(m.person, isGuestIn(p.id));
-  if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, words);
-  const pill = pressesPanel(button([face, words], () => togglePersonPanel(p, who), "mention person-mention"), p, who);
+  if (!who) return h("span", { class: look, title: m.label }, face, words);
+  const pill = pressesPanel(button([face, words], () => togglePersonPanel(p, who), look), p, who);
   pill.setAttribute("title", m.label);
   return pill;
 }
+
+/** A group's @name, marked as the reader's when it reaches them. */
+const groupMentionPill = (group: GroupMention, written: string) =>
+  h("span", { class: `mention${reachesPeople(group.group) ? " you" : ""}`, title: group.label }, written);
+
+/** Sets apart a message that @-mentions the reader, by the rule that marks it blue in the rail. */
+const namesYou = (p: Project, text: string, own: boolean) => (text.includes("@") && mentionsAny(text, own ? selfHandles(p) : ownHandles(p)) ? " names-you" : "");
 
 /** What an @name in `p` can name, as the window knows it now. */
 export function mentionWorld(p: Project): MentionWorld {
@@ -1085,6 +1093,8 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     state.projects,
     Object.keys(chat.bots.aliases),
     known.map((m) => [m.handle, m.label]),
+    // Which of them name the reader, whose messages are set apart.
+    ownHandles(p),
     // Every project's: a message can name another's agent, or have gone to its Concierge.
     state.projects.map((x) => (x.id === p.id ? roster : rosterOf(x)).map((a) => [a.name, a.role, a.backend])),
     readyHelpOffers().map((o) => o.key),
@@ -1665,8 +1675,7 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
       const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
       if (person) return [personMentionPill(p, person, written)];
       // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
-      const agent = group ? undefined : agentMentionPill(p, written);
-      return [agent ?? h("span", { class: "mention", ...(group ? { title: group.label } : {}) }, written)];
+      return [group ? groupMentionPill(group, written) : agentMentionPill(p, written) ?? h("span", { class: "mention" }, written)];
     }
     return agentRuns(p, unwrapPills(beadRuns(p, part)));
   }));
@@ -1739,7 +1748,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     })];
     const sent = h(
       "div",
-      { class: `msg spoken ${mine ? "me" : "them"}`, "data-msg": t.id, ...only },
+      { class: `msg spoken ${mine ? "me" : "them"}${namesYou(p, t.text, mine)}`, "data-msg": t.id, ...only },
       mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
@@ -1785,7 +1794,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const agent = agentFor(target ?? p, t, r.from);
     const msg = h(
       "div",
-      { class: `msg spoken${needsPerson(r.text) ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
+      { class: `msg spoken${needsPerson(r.text) ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}${namesYou(p, display, false)}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
       h("div", { class: "who" },
         help ? asFace(helpFace())
           // A Plow chat can answer with a person's words, and nothing here says which it was.
@@ -2192,7 +2201,7 @@ function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionab
         const person = people.find((k) => handleKey(k.handle) === handleKey(handle));
         if (person) return personMentionPill(p, person, text);
         const group = known().filter(isGroupMention).find((k) => k.handle === handle.toLowerCase());
-        if (group) return h("span", { class: "mention", title: group.label }, text);
+        if (group) return groupMentionPill(group, text);
         // An agent the roster names is drawn below, by name with or without its @.
         return agentMentionPill(p, text) ?? text;
       });
