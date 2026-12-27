@@ -674,9 +674,11 @@ pub struct Room {
     /// The members whose Yoke has said it can read private channels (`dm::Sealed::Reads`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     channel_readers: BTreeSet<String>,
-    /// The members whose Yoke has said it takes messages for their own agents (`Reads::asks`).
+    /// Those of `channel_readers` whose Yoke said, with that, that it takes no messages for their
+    /// own agents (`Reads::asks`). Not the takers: a Yoke before v0.1.36 kept only the readers, so
+    /// for one it heard this is unknown.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    ask_takers: BTreeSet<String>,
+    ask_refusers: BTreeSet<String>,
     /// The messages to Owners' own agents whose answers haven't come (`owner_asks`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     asked: Vec<owner_asks::Asked>,
@@ -1178,6 +1180,16 @@ pub trait Sous {
     fn hire_then(&self, name: &str, backend: &str, done: HireDone) {
         done(self.hire(name, backend))
     }
+    /// The latest pictures of the `only` agents, but for those `have` names, then `done` with them: off the
+    /// room's thread where this sous can, as their Mac can be slow to answer. Here there are none.
+    fn pictures_then(
+        &self,
+        _have: BTreeMap<String, String>,
+        _only: BTreeSet<String>,
+        done: PicturesDone,
+    ) {
+        done(Ok(Vec::new()))
+    }
     /// The project's jobs, sent with the agents so everyone in the room sees them; None when
     /// they can't be read.
     fn jobs(&self) -> Option<crate::jobs::View> {
@@ -1490,6 +1502,18 @@ impl Drop for Started {
     }
 }
 
+/// Takes the agents' latest pictures once they are read.
+pub type PicturesDone =
+    Box<dyn FnOnce(Result<Vec<crate::progress_pictures::Picture>, String>) + Send>;
+
+/// An Owner's ask for the agents' latest pictures, until they are read.
+struct PicturesAsk {
+    member: String,
+    req: String,
+    addressed: bool,
+    read: std::sync::mpsc::Receiver<Result<Vec<crate::progress_pictures::Picture>, String>>,
+}
+
 /// An Owner's new agent being started, until its ask is answered.
 struct Hiring {
     member: String,
@@ -1768,6 +1792,8 @@ pub struct HostRoom {
     /// How many answers to requests to join this app has given since it opened the room: a list
     /// read without the room held is taken in only if none came in between.
     answers: u64,
+    /// Owners' asks for the agents' pictures, while they are read.
+    pictures: Vec<PicturesAsk>,
     /// Owners' new agents still starting. Never kept: one unanswered when Yoke quits stays so.
     hiring: Vec<Hiring>,
     /// The host's device keys, once the app hands them over: only then does the room change its
@@ -1952,6 +1978,7 @@ impl HostRoom {
             registry_supported: false,
             memory_dir: |store| crate::memory_store::current(store).map(|(dir, _)| dir),
             library_budget: std::collections::HashMap::new(),
+            pictures: Vec::new(),
             me: None,
             dm_relay: false,
             channel_relay: false,
@@ -2296,7 +2323,7 @@ impl HostRoom {
                     return answer;
                 }
                 if crate::library_room::is_library(body) {
-                    return self.on_library(from, body, members);
+                    return self.on_library(from, body, sous, members);
                 }
                 return self.on_cursor(from, body);
             }
@@ -4001,7 +4028,13 @@ impl HostRoom {
     /// A part of a guest's Library ask. The asker is the relay's authenticated member, checked
     /// against the host's own record: any admitted guest may list and open items; only an Owner
     /// or Collaborator may add, confirmed with the relay as Owner asks are.
-    fn on_library(&mut self, member: &str, body: &str, members: &dyn Members) -> Vec<Frame> {
+    fn on_library(
+        &mut self,
+        member: &str,
+        body: &str,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> Vec<Frame> {
         use crate::library_room::{self as lr, Reply};
         // A relay that cannot deliver the reply must not leave an unconfirmed Library write.
         if !self.library_unicast {
@@ -4034,19 +4067,45 @@ impl HostRoom {
         let answer = message.and_then(|(header, payload)| {
             let ask =
                 serde_json::from_slice(&header).map_err(|e| format!("{}: {e}", lr::NOT_AN_ASK))?;
-            self.library_answer(member, ask, payload, members)
+            let lr::Ask::Pictures { have } = ask else {
+                return self.library_answer(member, ask, payload, members).map(Some);
+            };
+            let read = self.read_pictures(member, have, sous, members)?;
+            self.pictures.push(PicturesAsk {
+                member: member.into(),
+                req: req.clone(),
+                addressed,
+                read,
+            });
+            Ok(None)
         });
-        let (mut reply, payload) =
-            answer.unwrap_or_else(|error| (Reply::Refused { error }, Vec::new()));
+        let answer = match answer {
+            // `pictures_read` answers it.
+            Ok(None) => return Vec::new(),
+            Ok(Some(answer)) => answer,
+            Err(error) => (Reply::Refused { error }, Vec::new()),
+        };
+        self.seal_library(member, &req, addressed, answer)
+    }
+
+    /// The frames that carry `reply` and its bytes to `member` alone.
+    fn seal_library(
+        &self,
+        member: &str,
+        req: &str,
+        addressed: bool,
+        (mut reply, payload): (crate::library_room::Reply, Vec<u8>),
+    ) -> Vec<Frame> {
+        use crate::library_room::{self as lr, Reply};
         self.mark_lead_edits(member, &mut reply);
         let reply = reply.for_guests();
         let room = &self.room.room;
-        lr::seal_reply(&self.key, room, &req, member, addressed, &reply, &payload).unwrap_or_else(
+        lr::seal_reply(&self.key, room, req, member, addressed, &reply, &payload).unwrap_or_else(
             |error| {
                 lr::seal_reply(
                     &self.key,
                     room,
-                    &req,
+                    req,
                     member,
                     addressed,
                     &Reply::Refused { error },
@@ -4055,6 +4114,99 @@ impl HostRoom {
                 .unwrap_or_default()
             },
         )
+    }
+
+    /// Starts reading the agents' latest pictures for `member`, if they are an Owner let in, one
+    /// read at a time for each person.
+    fn read_pictures(
+        &mut self,
+        member: &str,
+        mut have: BTreeMap<String, String>,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> Result<
+        std::sync::mpsc::Receiver<Result<Vec<crate::progress_pictures::Picture>, String>>,
+        String,
+    > {
+        use crate::library_room as lr;
+        self.spend_library(member, lr::LIST_COST)?;
+        self.confirm_role(
+            member,
+            members,
+            |r| r == RoomRole::Owner,
+            lr::OWNERS_PICTURES,
+        )?;
+        if self.pictures.iter().any(|p| p.member == member) {
+            return Err(lr::PICTURES_UNREADY.into());
+        }
+        // Before the first list of agents is sent, whose pictures may go isn't known.
+        let only = self.shown_agents().ok_or(lr::PICTURES_UNREADY)?;
+        have.retain(|agent, _| only.contains(agent));
+        let (tx, read) = std::sync::mpsc::channel();
+        sous.pictures_then(
+            have,
+            only,
+            Box::new(move |done| {
+                let _ = tx.send(done);
+            }),
+        );
+        Ok(read)
+    }
+
+    /// The project's agents, as the people in the room were last sent them.
+    fn shown_agents(&self) -> Option<BTreeSet<String>> {
+        (self.sent_agents.as_ref()).map(|(_, sent)| sent.what.names())
+    }
+
+    /// The answers to Owners' asks for the agents' pictures that have been read by now. Whoever
+    /// stopped being an Owner meanwhile, or may have, gets none.
+    pub fn pictures_read(&mut self) -> Vec<Frame> {
+        use crate::library_room::{Reply, OWNERS_PICTURES, PICTURES_UNREADY};
+        use std::sync::mpsc::TryRecvError;
+        let mut frames = Vec::new();
+        for ask in std::mem::take(&mut self.pictures) {
+            let read = match ask.read.try_recv() {
+                Ok(read) => read,
+                Err(TryRecvError::Empty) => {
+                    self.pictures.push(ask);
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => Err(PICTURES_UNREADY.into()),
+            };
+            let member = ask.member.as_str();
+            if self.closed || !self.let_in(member) {
+                continue;
+            }
+            let owner = (self.member(member)).is_some_and(|m| m.role == RoomRole::Owner);
+            let answer = if self.current_owners().contains(member) {
+                read.and_then(|mut all| {
+                    let shown = self.shown_agents().unwrap_or_default();
+                    all.retain(|p| shown.contains(&p.agent));
+                    let sent = serde_json::to_vec(&all).map_err(|e| e.to_string())?;
+                    self.spend_library(member, sent.len() as u64)?;
+                    Ok((Reply::Pictures {}, sent))
+                })
+            } else if owner {
+                // Their record says Owner, but a change since may have been missed.
+                Err(PICTURES_UNREADY.into())
+            } else {
+                Err(OWNERS_PICTURES.into())
+            };
+            let answer =
+                answer.unwrap_or_else(|error: String| (Reply::Refused { error }, Vec::new()));
+            frames.extend(self.seal_library(member, &ask.req, ask.addressed, answer));
+        }
+        frames
+    }
+
+    /// Charges `member` for what answering their ask costs the host.
+    fn spend_library(&mut self, member: &str, cost: u64) -> Result<(), String> {
+        let budget = self.library_budget.entry(member.to_string()).or_default();
+        if budget.spend(std::time::Instant::now(), cost) {
+            Ok(())
+        } else {
+            Err(crate::library_room::TOO_MUCH.into())
+        }
     }
 
     /// Whether a Team lead may change an item `adder` added over the room: only one someone who
@@ -4107,16 +4259,9 @@ impl HostRoom {
                 .map_or(0, |i| i.size),
             Ask::Add { .. } | Ask::Edit { .. } => payload.len() as u64,
             Ask::Remove { .. } | Ask::Restore { .. } => 0,
-            Ask::Memory {} => crate::library_room::LIST_COST,
+            Ask::Memory {} | Ask::Pictures { .. } => crate::library_room::LIST_COST,
         };
-        if !self
-            .library_budget
-            .entry(member.to_string())
-            .or_default()
-            .spend(std::time::Instant::now(), cost)
-        {
-            return Err(crate::library_room::TOO_MUCH.into());
-        }
+        self.spend_library(member, cost)?;
         // After the charge, so a refused ask still costs what checking it does.
         if let Some(item) = ask.changes() {
             self.confirm_role(
@@ -4141,6 +4286,8 @@ impl HostRoom {
             .member(member)
             .map_or_else(|| member.to_string(), |m| m.name.clone());
         match ask {
+            // `read_pictures` takes these, as reading them can be slow.
+            Ask::Pictures { .. } => Err(crate::library_room::PICTURES_UNREADY.into()),
             Ask::Memory {} => {
                 self.confirm_role(
                     member,
@@ -4646,12 +4793,15 @@ impl HostRoom {
             Ok(dm::Sealed::Reads { asks, .. }) => {
                 let reads = self.room.channel_readers.insert(from.into());
                 // One who went back to an older Yoke doesn't take them any more.
-                let takes = match asks {
-                    true => self.room.ask_takers.insert(from.into()),
-                    false => self.room.ask_takers.remove(from),
+                let changed = match asks {
+                    true => self.room.ask_refusers.remove(from),
+                    false => self.room.ask_refusers.insert(from.into()),
                 };
-                if reads || takes {
+                if reads || changed {
                     self.persist();
+                }
+                if asks {
+                    self.resend_unheard(from);
                 }
                 Vec::new()
             }
@@ -6812,9 +6962,9 @@ impl HostRoom {
         let mut readers = std::mem::take(&mut self.room.channel_readers);
         readers.retain(|m| self.let_in(m));
         self.room.channel_readers = readers;
-        let mut takers = std::mem::take(&mut self.room.ask_takers);
-        takers.retain(|m| self.let_in(m));
-        self.room.ask_takers = takers;
+        let mut refusers = std::mem::take(&mut self.room.ask_refusers);
+        refusers.retain(|m| self.let_in(m));
+        self.room.ask_refusers = refusers;
         out
     }
 
@@ -7607,6 +7757,36 @@ impl Sous for AppSous<'_> {
             done(hire_on(&bridge, &project, &name, &backend))
         });
     }
+    fn pictures_then(
+        &self,
+        have: BTreeMap<String, String>,
+        only: BTreeSet<String>,
+        done: PicturesDone,
+    ) {
+        let Some(bridge) = self.shared.clone() else {
+            return done(pictures_on(self.bridge, &self.project, &have, &only));
+        };
+        let project = self.project.clone();
+        crate::stop::spawn("owner-pictures", move || {
+            done(pictures_on(&bridge, &project, &have, &only))
+        });
+    }
+}
+
+/// The agents' latest pictures for an Owner. An error can name the host's machines, so it stays
+/// here.
+fn pictures_on(
+    bridge: &crate::bridge::KitchenBridge,
+    project: &str,
+    have: &BTreeMap<String, String>,
+    only: &BTreeSet<String>,
+) -> Result<Vec<crate::progress_pictures::Picture>, String> {
+    (bridge.store().get_project(project).map_err(Into::into))
+        .and_then(|p| crate::progress_pictures::latest(bridge, &p, have, Some(only)))
+        .map_err(|e: crate::bridge::BridgeError| {
+            eprintln!("yoke: reading the agents' pictures for an Owner: {e}");
+            crate::library_room::PICTURES_UNREADY.into()
+        })
 }
 
 /// An Owner's new agent, started as `Sous::hire` says once the Mac that runs the project's swarm
@@ -7994,7 +8174,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         channel_keys: BTreeMap::new(),
         channel_told: BTreeMap::new(),
         channel_readers: BTreeSet::new(),
-        ask_takers: BTreeSet::new(),
+        ask_refusers: BTreeSet::new(),
         asked: Vec::new(),
         placed_before: Some(BTreeMap::new()),
     }
@@ -8276,6 +8456,8 @@ pub(crate) mod tests {
         pub hired: RefCell<Vec<(String, String)>>,
         /// Set: new agents' starts are held here, unfinished, for the test to finish.
         pub later: RefCell<Option<Vec<HireDone>>>,
+        /// Each read of the agents' pictures, unfinished, for the test to finish.
+        pub pictures: RefCell<Vec<PicturesDone>>,
         /// Set: the folder Accountable picks and Informed lists are kept in, for the host named "Dan".
         pub picks: RefCell<Option<std::path::PathBuf>>,
         /// Set: the folder Accountable picks are kept in, for the host named "Dan".
@@ -8425,6 +8607,14 @@ pub(crate) mod tests {
                 entered: true,
                 author: author.clone(),
             })
+        }
+        fn pictures_then(
+            &self,
+            _: BTreeMap<String, String>,
+            _: BTreeSet<String>,
+            done: PicturesDone,
+        ) {
+            self.pictures.borrow_mut().push(done);
         }
         /// `app` is already taken in the project.
         fn hire(&self, name: &str, backend: &str) -> Result<(), String> {
@@ -11741,6 +11931,212 @@ pub(crate) mod tests {
         }
         let (header, _) = got.unwrap().unwrap();
         Some(serde_json::from_slice(&header).unwrap())
+    }
+
+    /// What `frames` answer m1's ask for the agents' pictures with, or None with no answer.
+    fn pictures_in(
+        h: &HostRoom,
+        frames: Vec<Frame>,
+    ) -> Option<Result<Vec<crate::progress_pictures::Picture>, String>> {
+        use crate::library_room::{open, Assembler, Reply, REPLY_KIND};
+        let mut whole = Assembler::default();
+        let mut got = None;
+        for f in frames {
+            assert_eq!((f.kind.as_str(), f.to.as_deref()), (REPLY_KIND, Some("m1")));
+            let part = open(&h.key, Sender::Host, "r1", f.body.as_deref().unwrap()).unwrap();
+            got = whole.take("host", part, std::time::Instant::now());
+        }
+        let (header, sent) = got?.unwrap();
+        Some(match serde_json::from_slice(&header).unwrap() {
+            Reply::Pictures {} => Ok(crate::progress_pictures::from_host(&sent).unwrap()),
+            Reply::Refused { error } => Err(error),
+            other => panic!("{other:?}"),
+        })
+    }
+
+    /// A host in whose room m1 has `role`, by its own record and the relay's, and whose people
+    /// were sent the agents atlas and birch.
+    fn host_with_agents(dir: &Path, role: RoomRole) -> (HostRoom, FakeMembers) {
+        let mut h = admitted(dir, &FakeSous::default());
+        h.room.members[0].role = role;
+        let mut relay = sam();
+        relay.0[0].role = role;
+        let agent = |name: &str| serde_json::json!({"name": name, "role": "eng", "state": "busy"});
+        let all = serde_json::json!({"agents": [agent("atlas"), agent("birch")]});
+        h.snapshot("agents", &all).unwrap();
+        (h, relay)
+    }
+
+    fn pictures_ask(h: &HostRoom, have: &[(&str, &str)]) -> Frame {
+        let have = have.iter().map(|(a, s)| (a.to_string(), s.to_string()));
+        let ask = crate::library_room::Ask::Pictures {
+            have: have.collect(),
+        };
+        library_ask(h, "m1", &ask)
+    }
+
+    fn a_picture() -> crate::progress_pictures::Picture {
+        crate::progress_pictures::Picture {
+            agent: "atlas".into(),
+            stamp: "1700-9".into(),
+            at: 1_700_000,
+            new: Some(crate::progress_pictures::Content {
+                words: "The new Board".into(),
+                image: "data:image/jpeg;base64,/9j/4AAQ".into(),
+            }),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_admitted_owner_gets_the_pictures_the_projects_agents_saved_and_no_others() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let save = |swarm: &str, agent: &str| {
+            let dir = rig.dir.path().join(".yoke/progress").join(swarm);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join(format!("{agent}.picture"));
+            std::fs::write(file, format!("{agent} in {swarm}\n/9j/4AAQ")).unwrap();
+        };
+        // cedar has left the project, and dove works in another.
+        for (swarm, agent) in [
+            ("chef", "atlas"),
+            ("chef", "birch"),
+            ("chef", "cedar"),
+            ("baker", "dove"),
+        ] {
+            save(swarm, agent);
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, relay) = host_with_agents(d.path(), RoomRole::Owner);
+        let mut read = |have: &[(&str, &str)]| {
+            let ask = pictures_ask(&h, have);
+            assert!(h.on_frame(ask, &sous, &relay).is_empty());
+            let frames = h.pictures_read();
+            pictures_in(&h, frames).unwrap().unwrap()
+        };
+        let got = read(&[]);
+        let words: Vec<&str> = (got.iter())
+            .map(|p| p.new.as_ref().unwrap().words.as_str())
+            .collect();
+        assert_eq!(words, ["atlas in chef", "birch in chef"]);
+        // Those of agents who left take none of what one read may send.
+        let dir = rig.dir.path().join(".yoke/progress/chef");
+        let mut big = b"Big\n/9j/4AAQ".to_vec();
+        big.resize(2_000_000, b'A');
+        for n in 0..4 {
+            std::fs::write(dir.join(format!("a{n}.picture")), &big).unwrap();
+        }
+        assert_eq!(read(&[]), got);
+        let again = read(&[("atlas", &got[0].stamp), ("birch", "1-1")]);
+        assert!(again[0].new.is_none() && again[1].new.is_some());
+    }
+
+    #[test]
+    fn only_an_admitted_owner_gets_the_agents_pictures() {
+        use crate::library_room::OWNERS_PICTURES;
+        let refused = Some(Err(OWNERS_PICTURES.to_string()));
+        let sous = FakeSous::default();
+        let d = tempfile::tempdir().unwrap();
+        for role in [RoomRole::Lead, RoomRole::Collaborator, RoomRole::Viewer] {
+            let (mut h, relay) = host_with_agents(d.path(), role);
+            let ask = pictures_ask(&h, &[]);
+            let frames = h.on_frame(ask, &sous, &relay);
+            assert_eq!(pictures_in(&h, frames), refused, "{role:?}");
+        }
+        // The host's record says Owner, but the relay says they are a Collaborator now.
+        let (mut h, _) = host_with_agents(d.path(), RoomRole::Owner);
+        let mut demoted = sam();
+        demoted.0[0].role = RoomRole::Collaborator;
+        let ask = pictures_ask(&h, &[]);
+        let frames = h.on_frame(ask, &sous, &demoted);
+        assert_eq!(pictures_in(&h, frames), refused);
+        // Not let in yet, or removed: nothing goes back at all.
+        let (mut h, relay) = host_with_agents(d.path(), RoomRole::Owner);
+        h.room.members[0].admitted = false;
+        let ask = pictures_ask(&h, &[]);
+        assert!(h.on_frame(ask, &sous, &relay).is_empty());
+        let (mut h, relay) = host_with_agents(d.path(), RoomRole::Owner);
+        h.room.revoked.push("m1".into());
+        let ask = pictures_ask(&h, &[]);
+        assert!(h.on_frame(ask, &sous, &relay).is_empty());
+        assert!(sous.pictures.borrow().is_empty(), "nothing was read");
+    }
+
+    #[test]
+    fn someone_who_stops_being_an_owner_while_the_pictures_are_read_gets_none() {
+        use crate::library_room::{OWNERS_PICTURES, PICTURES_UNREADY};
+        let d = tempfile::tempdir().unwrap();
+        type Change = fn(&mut HostRoom);
+        let cases: [(Change, Option<Result<Vec<_>, String>>); 5] = [
+            (|_| {}, Some(Ok(vec![a_picture()]))),
+            (
+                |h| h.room.members[0].role = RoomRole::Collaborator,
+                Some(Err(OWNERS_PICTURES.into())),
+            ),
+            (|h| h.room.revoked.push("m1".into()), None),
+            // Whether they are still an Owner isn't known until the relay's list is read again.
+            (|h| h.lost_track(), Some(Err(PICTURES_UNREADY.into()))),
+            (
+                |h| h.unchecked_leaves.push("m1".into()),
+                Some(Err(PICTURES_UNREADY.into())),
+            ),
+        ];
+        for (change, answer) in cases {
+            let sous = FakeSous::default();
+            let (mut h, relay) = host_with_agents(d.path(), RoomRole::Owner);
+            let ask = pictures_ask(&h, &[]);
+            assert!(h.on_frame(ask, &sous, &relay).is_empty());
+            assert!(h.pictures_read().is_empty(), "still being read");
+            change(&mut h);
+            sous.pictures.borrow_mut().remove(0)(Ok(vec![a_picture()]));
+            let frames = h.pictures_read();
+            assert_eq!(pictures_in(&h, frames), answer);
+        }
+    }
+
+    /// An empty answer would take the pictures the Owner's window holds off its screen.
+    #[test]
+    fn until_the_agents_are_sent_an_owner_is_told_to_wait_for_the_pictures() {
+        use crate::library_room::PICTURES_UNREADY;
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, relay) = host_with_agents(d.path(), RoomRole::Owner);
+        h.sent_agents = None;
+        let ask = pictures_ask(&h, &[]);
+        let frames = h.on_frame(ask, &sous, &relay);
+        let unready = Some(Err(PICTURES_UNREADY.to_string()));
+        assert_eq!(pictures_in(&h, frames), unready);
+        assert!(sous.pictures.borrow().is_empty());
+    }
+
+    #[test]
+    fn one_read_of_the_pictures_runs_at_a_time_for_each_person() {
+        use crate::library_room::PICTURES_UNREADY;
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, relay) = host_with_agents(d.path(), RoomRole::Owner);
+        let ask = pictures_ask(&h, &[]);
+        assert!(h.on_frame(ask.clone(), &sous, &relay).is_empty());
+        let frames = h.on_frame(ask.clone(), &sous, &relay);
+        let unready = Some(Err(PICTURES_UNREADY.to_string()));
+        assert_eq!(pictures_in(&h, frames), unready);
+        assert_eq!(sous.pictures.borrow().len(), 1);
+        // A read that ends without an answer is answered too, and the next one runs.
+        sous.pictures.borrow_mut().clear();
+        let frames = h.pictures_read();
+        assert_eq!(pictures_in(&h, frames), unready);
+        assert!(h.on_frame(ask, &sous, &relay).is_empty());
+        assert_eq!(sous.pictures.borrow().len(), 1);
     }
 
     /// A host whose Memory found two things in project P, one of them dismissed and one read

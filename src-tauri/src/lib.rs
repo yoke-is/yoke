@@ -112,6 +112,7 @@ mod preview_cleanup;
 pub mod private_image;
 pub mod product_links;
 pub mod products;
+pub mod progress_pictures;
 pub mod project_channels;
 pub mod project_chat;
 mod project_forget;
@@ -412,6 +413,7 @@ const HOST_ONLY: &[&str] = &[
     "phone_pair",
     "phone_unpair",
     "point_claude_md",
+    "progress_pictures",
     "project_registry",
     "reading_answer",
     "reading_retry",
@@ -561,6 +563,11 @@ const GUEST_SAFE: &[&str] = &[
     "dm_resend",
     "dm_send",
     "dm_unforget",
+    // A person's notes to themselves: a file on this Mac.
+    "self_dm_add",
+    "self_dm_delete",
+    "self_dm_list",
+    "self_dm_undelete",
     // Messages with Yoke's customer success group: the person's own account, in no project.
     "support_dm_block",
     "support_dm_list",
@@ -573,6 +580,7 @@ const GUEST_SAFE: &[&str] = &[
     "jobs_status",
     "room_accountable",
     "room_memory",
+    "room_pictures",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
     "resume_all",
@@ -1418,7 +1426,7 @@ async fn on_support<T: Send + 'static>(
             message: e.to_string(),
         })?
         .map_err(|message| UiError {
-            kind: "support".into(),
+            kind: support_api::error_kind(&message).into(),
             message,
         })
 }
@@ -3781,15 +3789,19 @@ async fn channel_agents(
 }
 
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
+/// The channels after it, with the one `removed` as it was.
 #[tauri::command]
 async fn channel_remove(
     app: tauri::AppHandle,
     b: State<'_, Bridge>,
     id: String,
     channel: String,
-) -> R<channels::View> {
+) -> R<serde_json::Value> {
     change_channel(app, &b, id, move |dir, id, server, by| {
-        project_channels::remove(dir, id, server, &channel, by)
+        let (view, removed) = project_channels::remove(dir, id, server, &channel, by)?;
+        let mut answer = serde_json::json!(view);
+        answer["removed"] = serde_json::json!(removed);
+        Ok(answer)
     })
     .await
 }
@@ -7165,6 +7177,53 @@ async fn agent_peek(
     .await
 }
 
+/// Each agent's newest progress picture; `have` is the stamps the window already holds.
+#[tauri::command]
+async fn progress_pictures(
+    b: State<'_, Bridge>,
+    id: String,
+    have: std::collections::BTreeMap<String, String>,
+) -> R<Vec<progress_pictures::Picture>> {
+    blocking(&b, move |b| {
+        Ok(progress_pictures::latest(
+            b,
+            &b.store().get_project(&id)?,
+            &have,
+            None,
+        )?)
+    })
+    .await
+}
+
+/// For an admitted Owner in a project on someone else's Mac: the newest picture of each of its
+/// agents, read from the host's app over the room.
+#[tauri::command]
+async fn room_pictures(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    have: std::collections::BTreeMap<String, String>,
+) -> R<Vec<progress_pictures::Picture>> {
+    if g.mode_in(&id) == guest::Mode::Host {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "This project's agents are on this Mac.".into(),
+        });
+    }
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(
+            match g.library(&id, &library_room::Ask::Pictures { have }, &[]) {
+                Ok((library_room::Reply::Pictures {}, sent)) => progress_pictures::from_host(&sent)
+                    .ok_or_else(|| library_room::OTHER_REPLY.into()),
+                Ok(_) => Err(library_room::OTHER_REPLY.into()),
+                Err(e) => Err(library_room::pictures_refusal(e)),
+            },
+        )
+    })
+    .await
+}
+
 #[tauri::command]
 async fn agent_brief(b: State<'_, Bridge>, id: String) -> R<agents::Brief> {
     blocking(&b, move |b| {
@@ -7367,6 +7426,61 @@ async fn dm_unforget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: Str
     on_dms(g, r, move |g, r| {
         with_dms(g, r, &id, |store, _| store.unforget(&with, chat::now_ms()))?
             .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// The notes `expected_user` writes to themselves, refused once someone else is signed in: two
+/// people sharing this Mac never read each other's.
+async fn on_self_dms<T: Send + 'static>(
+    b: State<'_, Bridge>,
+    expected_user: String,
+    f: impl FnOnce(&dm::Store, &str) -> Result<T, String> + Send + 'static,
+) -> R<T> {
+    let dir = b.store().dir().to_path_buf();
+    on_auth(move || {
+        auth::is_signed_in(&expected_user)?;
+        f(&dm::Store::to_self(&dir), &expected_user).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// The person's notes to themselves on this Mac, oldest first.
+#[tauri::command]
+async fn self_dm_list(b: State<'_, Bridge>, expected_user: String) -> R<Vec<dm::Shown>> {
+    on_self_dms(b, expected_user, |s, me| {
+        s.conversation(me, me).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Keep `text` as a note to themselves. It stays on this Mac; nothing is sent.
+#[tauri::command]
+async fn self_dm_add(b: State<'_, Bridge>, expected_user: String, text: String) -> R<()> {
+    on_self_dms(b, expected_user, move |s, me| {
+        s.keep_note(me, &text, chat::now_ms())
+    })
+    .await
+}
+
+/// Delete the person's notes to themselves, kept a day for `self_dm_undelete`.
+#[tauri::command]
+async fn self_dm_delete(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+    on_self_dms(b, expected_user, |s, me| {
+        match s.forget(me, chat::now_ms()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("There are no notes to delete.".into()),
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
+}
+
+/// Undo: bring back the notes deleted within the day. False when there is nothing left to bring back.
+#[tauri::command]
+async fn self_dm_undelete(b: State<'_, Bridge>, expected_user: String) -> R<bool> {
+    on_self_dms(b, expected_user, |s, me| {
+        s.unforget(me, chat::now_ms()).map_err(|e| e.to_string())
     })
     .await
 }
@@ -10783,6 +10897,10 @@ pub fn run() {
             dm_resend,
             dm_forget,
             dm_unforget,
+            self_dm_list,
+            self_dm_add,
+            self_dm_delete,
+            self_dm_undelete,
             deploy_inspect,
             deploy_note_read,
             deploy_note_save,
@@ -11064,6 +11182,8 @@ pub fn run() {
             session_connect,
             session_disconnect,
             agent_peek,
+            progress_pictures,
+            room_pictures,
             agent_brief,
             agent_type,
             agent_press,
@@ -14458,7 +14578,13 @@ mod tests {
         // Rooms the host made: a guest reads its room's snapshot or asks the host's app instead.
         for cmd in GUEST_SAFE.iter().filter(|c| c.starts_with("room_")) {
             assert!(
-                ["room_accountable", "room_memory", "room_task_changes"].contains(cmd),
+                [
+                    "room_accountable",
+                    "room_memory",
+                    "room_pictures",
+                    "room_task_changes"
+                ]
+                .contains(cmd),
                 "{cmd}"
             );
         }

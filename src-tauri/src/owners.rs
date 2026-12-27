@@ -7,7 +7,7 @@
 //! a piece of work is a different fact, carried by the chat message's author.
 
 use crate::auth::{AuthError, Person};
-use crate::bridge::{KitchenBridge, KitchenStatus, Result};
+use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result};
 use crate::store::{read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -286,7 +286,7 @@ fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) 
 /// the window asked: with another signed in since, nothing is kept. Only an account they are asked
 /// about takes an answer, so none makes an agent theirs that has nothing linking it to them.
 pub fn claim(store: &Store, me: &str, was: &str, yours: Option<bool>) -> Result<()> {
-    let refused = |why: &str| std::io::Error::other(why.to_string());
+    let refused = |why: &str| BridgeError::Refused(why.into());
     let who = known_person()
         .filter(|p| p.user_id == me)
         .ok_or_else(|| refused("You signed in to another account since this was asked."))?;
@@ -305,7 +305,9 @@ pub fn claim(store: &Store, me: &str, was: &str, yours: Option<bool>) -> Result<
         }
         Some(yours) => {
             if !earlier_in(&all, &who, email).ask.contains(was) {
-                return Err(refused("These agents aren't waiting for an answer any more.").into());
+                return Err(refused(
+                    "These agents aren't waiting for an answer any more.",
+                ));
             }
             let answers = all.claims.entry(me.to_string()).or_default();
             answers.insert(was.to_string(), Claim { yours, at });
@@ -896,7 +898,12 @@ pub(crate) mod tests {
     fn an_answer_holds_only_for_the_person_asked_and_an_account_asked_about() {
         let (_d, s) = known_by_name();
         // Nobody asked about Pat's, and an account whose own address is saved isn't asked about.
-        assert!(claim(&s, "user_now", "user_pat", Some(true)).is_err());
+        // As the window shows it.
+        let shown = |r: Result<()>| crate::UiError::from(r.unwrap_err()).message;
+        assert_eq!(
+            shown(claim(&s, "user_now", "user_pat", Some(true))),
+            "These agents aren't waiting for an answer any more."
+        );
         edit(&s, |all| {
             all.accounts
                 .insert("user_twin".into(), "twin@example.com".into());
@@ -904,7 +911,10 @@ pub(crate) mod tests {
         .unwrap();
         assert!(claim(&s, "user_now", "user_twin", Some(true)).is_err());
         // The window asked an account that isn't signed in any more.
-        assert!(claim(&s, "user_gone", "user_other", Some(true)).is_err());
+        assert_eq!(
+            shown(claim(&s, "user_gone", "user_other", Some(true))),
+            "You signed in to another account since this was asked."
+        );
         assert!(load(&s).unwrap().claims.is_empty());
         assert!(!s.dir().join(CLAIMS_LOG).exists());
 
