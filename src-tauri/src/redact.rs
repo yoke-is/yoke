@@ -183,7 +183,7 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
         re(
             r"(?x) (?: (?: \x1b | \\+ (?: u001[bB] | u\{1[bB]\} | x1[bB] | 0?33 | [eE] ) | \^\[ )
                        (?: \[ [0-?]* [\x20-/]* [@-Z\\-~] | [()*+] [0-9A-Z] )
-                     | (?: \x{9b} | \\+ u009[bB] ) [0-?]* [\x20-/]* [@-Z\\-~]
+                     | (?: \x{9b} | \\+ (?: u009[bB] | u\{9[bB]\} | x9[bB] ) ) [0-?]* [\x20-/]* [@-Z\\-~]
                      | (?: \(B )? \[ [0-9;]* m )
                    (?: \[ [0-2]? K )*",
         )
@@ -1485,6 +1485,9 @@ mod tests {
         for text in [
             r"so \u009b31mAKIAABCDEFGHIJKLMNOP done",
             r"so AKIAABCD\u009B1mEFGHIJKLMNOP done",
+            r"so \u{9b}31mAKIAABCDEFGHIJKLMNOP done",
+            r"so \x9b31mAKIAABCDEFGHIJKLMNOP done",
+            r"so AKIAABCD\x9b1mEFGHIJKLMNOP done",
         ] {
             let out = redact(text, Level::Floor, &People::default());
             assert!(!out.contains("ABCD") && !out.contains("EFGH"), "{out:?}");
