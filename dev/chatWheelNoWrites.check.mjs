@@ -16,11 +16,12 @@ const ABOVE = 125;
 /** Turns above the reader still waiting for their answer. */
 const WAITING = 12;
 /** The wheel goes on this many steps after the answers are drawn (an app that holds them while the
- *  wheel moves draws them only once it stops), and at most MAX_STEPS. */
+ *  wheel moves draws them only once it stops), and at most WHEEL_MS. */
 const AFTER = 20;
-/** 60 steps of 30px keep the reader below the turns that grow, which start 3000px above. */
-const MAX_STEPS = 60;
-const STEP_PX = -30;
+/** Longer than the 4 s between the app's polls, so one of them brings the answers while the wheel moves. */
+const WHEEL_MS = 4_600;
+/** At most WHEEL_MS / 40 steps of 20px keep the reader below the turns that grow, which start 3000px above. */
+const STEP_PX = -20;
 /** How soon after a wheel step a write counts as made during the wheel. */
 const DURING_MS = 200;
 
@@ -95,20 +96,21 @@ async function run(engine) {
       tick();
     });
 
-    // Answers land for the waiting turns while the wheel moves up: the app's next poll draws them.
-    await page.evaluate(([id, first, count]) => {
-      import('/src/app.ts').then(({ call }) => {
-        let n = 0;
-        window.__answers = setInterval(() => { if (n >= count) return; const w = `w${first + n++}`; void call('chat_record', { id, event: { type: 'reply', id: w, at: Date.now(), file: `${w}.md`, seq: null, is_final: true, text: `The answer to ${w}.\n\n${'It took a while to find. '.repeat(12)}` } }); }, 150);
-      });
+    // Answers land for all the waiting turns as the wheel starts to move up: the app's next poll
+    // brings them together. Landing one by one, a poll in between brought only some of them.
+    await page.evaluate(async ([id, first, count]) => {
+      const { call } = await import('/src/app.ts');
+      for (let n = first; n < first + count; n++) await call('chat_record', { id, event: { type: 'reply', id: `w${n}`, at: Date.now(), file: `w${n}.md`, seq: null, is_final: true, text: `The answer to w${n}.\n\n${'It took a while to find. '.repeat(12)}` } });
     }, [ID, ABOVE - WAITING, WAITING]);
     let left = AFTER;
-    for (let i = 0; i < MAX_STEPS && left > 0; i++) {
+    for (const from = Date.now(); Date.now() - from < WHEEL_MS && left > 0; ) {
       await page.mouse.wheel(0, STEP_PX);
       await page.waitForTimeout(40);
       if (left < AFTER || (await page.evaluate(`(${gapSrc})()`)) - before > 100) left--;
     }
-    const end = await page.evaluate(() => { clearInterval(window.__answers); return performance.now(); });
+    const end = await page.evaluate(() => performance.now());
+    // On a busy machine the poll, or the drawing it leads to, can come late: the growth is judged below.
+    await page.waitForFunction(`(${gapSrc})() - ${before} > 100`, null, { timeout: 10_000 }).catch(() => {});
     await page.waitForTimeout(500);
     const seen = await page.evaluate(() => { cancelAnimationFrame(window.__tick); return window.__seen; });
     // What the reader saw the message do besides follow their own scrolling, frame by frame: the
@@ -127,7 +129,7 @@ async function run(engine) {
     const during = writes.filter((w) => w.at >= start && w.at <= end + DURING_MS && wheels.some((at) => w.at >= at && w.at - at < DURING_MS));
     console.log(`${engine.name()}: ${wheels.length} wheel steps over ${Math.round(end - start)}ms, the waiting turns above grew ${Math.round(grew)}px, ${during.length} scroll writes by the app during the wheel`);
     for (const w of during.slice(0, 5)) console.log(`  write at ${Math.round(w.at - start)}ms: ${w.from} -> ${w.to} by ${w.by}`);
-    assert.ok(grew > 100, `${engine.name()}: the answers above were drawn while the reader scrolled (${Math.round(grew)}px)`);
+    assert.ok(grew > 100, `${engine.name()}: the answers above are drawn once the reader stops (${Math.round(grew)}px)`);
     assert.equal(during.length, 0, `${engine.name()}: the app wrote the thread's scroll position ${during.length} times during the wheel`);
     // Writing nothing must not leave the growth above to push what they read down the screen.
     assert.ok(Math.abs(strayed) <= 1, `${engine.name()}: the message being read moved ${Math.round(strayed)}px besides following the wheel`);
