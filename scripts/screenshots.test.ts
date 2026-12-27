@@ -11,7 +11,7 @@ it("publishes generated assets in isolation, preserves newer captures and refuse
 }, 50_000);
 
 it("finds each feature bullet's demo id in What's new, skips Fixes, and lists bullets with none", async () => {
-  const { featureDemos } = await import("./screenshots/release-features.mjs");
+  const { featureDemos } = await import("./changelog/release-copy.mjs");
   const notes = [
     "# Yoke v1.2.3",
     "## What's new",

@@ -2,7 +2,7 @@
 // The release gate: before a release is built, says which user-visible changes it carries and
 // whether the docs, the Features page and the changelog on yoke.is caught up with them.
 //
-//   node scripts/ci/release-gate.mjs [--since TAG] [--log FILE] [--waive KEY=REASON]...
+//   node scripts/ci/release-gate.mjs [--since TAG] [--log FILE] [--notes FILE] [--notes-only] [--waive KEY=REASON]...
 //
 // It reads the commits since the last release tag (TAG, default the newest v* tag). A commit
 // is user-visible unless the changelog's own rule calls it a chore (choreReason). With any
@@ -22,6 +22,11 @@
 // cut (key docs-release): docs can change all release long and still name an old one. Like the
 // others, it is checked only when there is a user-visible commit, so a release of chores never
 // depends on the site answering.
+// The release notes must picture the new features (key feature-notes): with more changes the changelog
+// labels Feature than pictured bullets outside Fixes in FILE (default docs/releases/vX.Y.Z.md), a feature
+// may be listed under Fixes, where it needs no picture. The gate can't tell which bullet is which change,
+// so it lists the changes and a person compares. --notes-only checks just this, for the version-bump PR,
+// while a picture can still be added.
 // The relay live on yoke.is must also have every production route relay/wrangler.toml lists at this
 // commit (key relay-routes), or the app ships calling routes that don't exist yet. This too is
 // checked only when there is a user-visible commit.
@@ -44,6 +49,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { choreReason } from "../changelog/build-changelog.mjs";
+import { featureDemos } from "../changelog/release-copy.mjs";
 
 export const SITE_REPO = "yoke-is/yoke-website";
 const APP_REPO = "yoke-is/yoke";
@@ -62,6 +68,32 @@ const entryIds = (html) => [...html.matchAll(ENTRY_ID)].map((m) => m[1]);
 export function checkChangelogPage(html, where = "yoke.is/changelog") {
   if (!entryIds(html).length) throw new Error(`${where}: no entries in the format this gate reads (an id starting with a commit's short sha)`);
   return html;
+}
+
+// The kind of change each entry is (feature, enhancement, bug_fix), by its commit's short sha. A page that
+// says none is refused: read as "no features", it would pass every release.
+export function readChangeTypes(html) {
+  const types = new Map();
+  for (const [tag] of html.matchAll(/<[a-z][^>]*>/g)) {
+    const type = /\sdata-type="([^"]+)"/.exec(tag)?.[1], id = entryIds(tag)[0];
+    if (type && id) types.set(id.slice(0, 7), type);
+  }
+  if (!types.size) throw new Error(`${CHANGELOG_URL}: no entry says what kind of change it is (data-type)`);
+  return types;
+}
+
+// The changes labelled Feature, how many pictured bullets the notes have outside Fixes, and the gap when
+// those are fewer.
+function featureNotes({ release, visible, changeTypes, notes }) {
+  const features = visible.filter((c) => changeTypes.get(c.sha.slice(0, 7)) === "feature");
+  const pictured = featureDemos(notes ?? "").ids.length;
+  const lines = [`Labelled Feature on yoke.is/changelog (${features.length}); features the release notes picture: ${pictured}`,
+    ...features.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`), ""];
+  const gap = features.length > pictured ? { key: "feature-notes", strict: true,
+    what: notes === null ? `v${release} has no release notes, and has changes labelled Feature (listed above)`
+      : `the notes for v${release} picture fewer features than the changelog labels Feature (listed above)`,
+    how: "A new feature goes under its own heading with a picture, never under Fixes, also in a same-day release. Fix the notes, or rerun with --waive feature-notes=\"which of these the notes leave out or list as fixes, and why\"" } : null;
+  return { lines, gap };
 }
 
 // yoke.is/changelog shows 50 entries a page, newest first, at /changelog?page=N, and a page past the
@@ -127,6 +159,15 @@ export function docsRelease(html) {
 // The version release-local.sh builds and tags.
 export function readRelease() {
   return JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8")).version;
+}
+
+// The release's notes: FILE, or the ones in docs/releases/, or null when there are none there yet.
+export function readNotes(file, release) {
+  if (file) return readFileSync(file, "utf8");
+  try { return readFileSync(new URL(`../../docs/releases/v${release}.md`, import.meta.url), "utf8"); } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
 }
 
 // Commits in RANGE (oldest last), with the files each touched.
@@ -213,7 +254,7 @@ export function parseWaivers(values) {
 
 // The decision, from facts already gathered. Returns the gaps (each covered by a waiver, a
 // warning, or blocking), the report text, and whether the release is blocked.
-export function evaluate({ since, release, siteLive, siteMain, docsRelease: covers, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, changelogHandled = new Set(), relay = null, switchCommits = [], switchVars = [], missingRoutes = [], waivers = new Map() }) {
+export function evaluate({ since, release, siteLive, siteMain, docsRelease: covers, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, changelogHandled = new Set(), relay = null, switchCommits = [], switchVars = [], missingRoutes = [], changeTypes = new Map(), notes = null, waivers = new Map() }) {
   const visible = commits.filter((c) => !choreReason(c));
   const switched = switchCommits.length + switchVars.length;
   const switches = [`Production switches changed since ${since} (${switched}):`,
@@ -249,6 +290,8 @@ export function evaluate({ since, release, siteLive, siteMain, docsRelease: cove
     if (changelogHandled.has(c.sha.toLowerCase())) skipped.push(c);
     else gaps.push({ key: `changelog:${short}`, what: `no entry on yoke.is/changelog for "${c.subject}"`, strict: changelogStrict });
   }
+  const noted = featureNotes({ release, visible, changeTypes, notes });
+  if (noted.gap) gaps.push(noted.gap);
   for (const g of gaps) g.state = waivers.has(g.key) ? "waived" : g.strict ? "blocking" : "warning";
 
   const lines = [`Release gate: changes since ${since}`, ""];
@@ -260,11 +303,25 @@ export function evaluate({ since, release, siteLive, siteMain, docsRelease: cove
   else lines.push(`Features page: NOT CHECKED: yoke.is doesn't have public/features.html yet`, "");
   lines.push(`Changelog: ${changelogStrict ? "checked strictly (changelog-sync's last run on main succeeded)" : "WARNING ONLY: changelog-sync's last run on main did not succeed, so missing entries can't be expected"}`, "");
   if (skipped.length) lines.push(`Judged not user-facing by changelog-sync (${skipped.length}):`, ...skipped.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`), "");
+  lines.push(...noted.lines);
   lines.push(`Relay routes live on yoke.is: ${missingRoutes.length ? `MISSING ${missingRoutes.join(", ")}` : "all of relay/wrangler.toml's"}`, "");
   lines.push(...switches, ...gapLines(gaps, waivers));
   const blocked = gaps.some((g) => g.state === "blocking");
   lines.push("", blocked ? "RELEASE BLOCKED by the gaps above." : "Release gate passed.");
   return { gaps, blocked, report: lines.join("\n") };
+}
+
+// The feature-notes check alone. A user-visible commit with no entry yet has no label, so the report counts those.
+export function evaluateNotes({ since, release, commits, changeTypes, notes, waivers = new Map() }) {
+  const visible = commits.filter((c) => !choreReason(c));
+  const { lines, gap } = featureNotes({ release, visible, changeTypes, notes });
+  const gaps = gap ? [{ ...gap, state: waivers.has(gap.key) ? "waived" : "blocking" }] : [];
+  const blocked = gaps.some((g) => g.state === "blocking");
+  const unlabelled = visible.filter((c) => !changeTypes.has(c.sha.slice(0, 7))).length;
+  const report = [`Release notes check: changes since ${since}`, "", ...lines,
+    `User-visible commits with no changelog entry, so no label: ${unlabelled}`, "", ...gapLines(gaps, waivers), "",
+    blocked ? "RELEASE NOTES BLOCKED by the gap above." : "Release notes check passed."].join("\n");
+  return { gaps, blocked, report };
 }
 
 function gapLines(gaps, waivers) {
@@ -342,17 +399,27 @@ async function getYoke(path, redirect = "manual") {
 }
 
 async function main(argv) {
-  let since = "", log = "";
+  let since = "", log = "", notesFile = "", notesOnly = false;
   const waiveArgs = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
-    if (a === "--since" && v) { since = v; i++; } else if (a === "--log" && v) { log = v; i++; } else if (a === "--waive" && v) { waiveArgs.push(v); i++; } else throw new Error(`usage: release-gate.mjs [--since TAG] [--log FILE] [--waive KEY=REASON]...`);
+    if (a === "--since" && v) { since = v; i++; } else if (a === "--log" && v) { log = v; i++; } else if (a === "--notes" && v) { notesFile = v; i++; } else if (a === "--notes-only") notesOnly = true; else if (a === "--waive" && v) { waiveArgs.push(v); i++; } else throw new Error(`usage: release-gate.mjs [--since TAG] [--log FILE] [--notes FILE] [--notes-only] [--waive KEY=REASON]...`);
   }
   const waivers = parseWaivers(waiveArgs);
   const git = (args) => run("git", args);
   since ||= git(["describe", "--tags", "--abbrev=0", "--match", "v*"]).trim();
   const sinceDate = git(["log", "-1", "--format=%cI", since]).trim();
   const commits = readRange(git, `${since}..HEAD`);
+  const release = readRelease();
+  const notes = readNotes(notesFile, release);
+  const finish = (result) => {
+    console.log(result.report);
+    if (log) writeFileSync(log, result.report + "\n");
+    return result.blocked ? 1 : 0;
+  };
+  // The changelog follows redirects, as a browser would; the relay-routes check reads them as answers.
+  const readPages = () => readChangelog((path) => getYoke(path, "follow"));
+  if (notesOnly) return finish(evaluateNotes({ since, release, commits, notes, waivers, changeTypes: readChangeTypes(await readPages()) }));
   const switchFacts = {
     relay: compiledRelay(readFileSync(new URL("../../src-tauri/src/relay.rs", import.meta.url), "utf8")),
     switchCommits: readSwitchCommits(git, `${since}..HEAD`),
@@ -363,32 +430,26 @@ async function main(argv) {
   // With nothing user-visible there is nothing to look up on the site, so a release of chores
   // doesn't depend on yoke.is or the site repo answering.
   if (!commits.some((c) => !choreReason(c))) {
-    const result = evaluate({ since, commits, waivers, ...switchFacts });
-    console.log(result.report);
-    if (log) writeFileSync(log, result.report + "\n");
-    return result.blocked ? 1 : 0;
+    return finish(evaluate({ since, commits, waivers, ...switchFacts }));
   }
-  // The changelog follows redirects, as a browser would; the relay-routes check reads them as answers.
-  const changelogHtml = await readChangelog((path) => getYoke(path, "follow"));
+  const changelogHtml = await readPages();
   const changelogHandled = readHandled(await fetchJson(HANDLED_URL));
   const siteLive = await readDeployed(getYoke);
   const siteMain = readSiteMain(gh, siteLive);
   const featuresExists = featuresOnSite(siteLive);
-  const result = evaluate({
+  return finish(evaluate({
     since, commits, waivers, siteLive, siteMain, featuresExists, ...switchFacts,
-    release: readRelease(),
+    release, notes,
     // A docs page that moved names no release: a gap, not a crash.
     docsRelease: docsRelease(siteFile(siteLive, DOCS_PAGE) ?? ""),
     docsCommits: readSiteCommits(gh, siteLive, sinceDate, DOCS_PATHS),
     featuresCommits: featuresExists ? readSiteCommits(gh, siteLive, sinceDate, FEATURES_PATHS) : [],
     changelogHtml,
+    changeTypes: readChangeTypes(changelogHtml),
     changelogHandled,
     changelogStrict: changelogSyncGreen(),
     missingRoutes: await missingRelayRoutes(relayRoutes(readFileSync(new URL("../../relay/wrangler.toml", import.meta.url), "utf8")), getYoke),
-  });
-  console.log(result.report);
-  if (log) writeFileSync(log, result.report + "\n");
-  return result.blocked ? 1 : 0;
+  }));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

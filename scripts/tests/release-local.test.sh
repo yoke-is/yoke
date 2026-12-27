@@ -124,7 +124,7 @@ leaked() { [ -s "$tmp/build-env" ] || { echo unseen; return; }
 P=--keychain-profile
 copy="node scripts/changelog/release-copy.mjs notes.md"
 gate="$copy
-node scripts/ci/release-gate.mjs --log release-gate.log"
+node scripts/ci/release-gate.mjs --log release-gate.log --notes notes.md"
 app_up="xcrun notarytool submit macos/Yoke.zip --wait --output-format json --no-s3-acceleration $P yoke-notary"
 dmg_up="xcrun notarytool submit dmg/Yoke_1.0_aarch64.dmg --wait --output-format json --no-s3-acceleration $P yoke-notary"
 staged="$gate
