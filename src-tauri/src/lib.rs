@@ -1213,7 +1213,7 @@ async fn auth_sign_in(
         // The window says only that it didn't finish; an AuthError never carries a token.
         let person = auth::sign_in(log_in.unwrap_or(false)).inspect_err(|e| {
             if *e != auth::AuthError::Cancelled {
-                eprintln!("yoke: {e}");
+                eprintln!("yoke: sign-in didn't finish: {e}");
             }
         })?;
         g.signed_in();
