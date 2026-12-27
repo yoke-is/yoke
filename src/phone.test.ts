@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { phoneSection, SHOW_MS, WATCH_MS } from "./phone";
+import { observeStop } from "./stopSignal";
 
 const signin = vi.hoisted(() => ({ person: null as { org: string | null } | null, unchecked: false }));
 vi.mock("./signin", () => ({ signedInPerson: () => signin.person, signInUnchecked: () => signin.unchecked }));
@@ -49,6 +50,7 @@ const pairButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>("but
 beforeEach(() => {
   vi.useFakeTimers();
   Object.assign(signin, { person: { org: "org_1" }, unchecked: false });
+  observeStop(false);
 });
 afterEach(() => {
   vi.clearAllTimers();
@@ -99,6 +101,19 @@ describe("Your phone", () => {
     pairButton(el).click();
     await flush();
     expect(call.mock.calls.map(([c]) => c).filter((c) => c !== "phone_devices")).toEqual(["phone_pair"]);
+  });
+
+  it("keeps a test-server pairing while everything is stopped, which refuses the new code", async () => {
+    const { call, state } = fake();
+    state.testServer = true;
+    observeStop(true);
+    const el = mount(call);
+    await flush();
+    pairButton(el).click();
+    await flush();
+    expect(call.mock.calls.every(([c]) => c === "phone_devices")).toBe(true);
+    expect(el.textContent).toContain("Stopped. Resume before pairing a phone. Your phones are still paired.");
+    expect(unpairAll(el)).toBeDefined();
   });
 
   it.each([

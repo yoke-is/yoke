@@ -4,6 +4,7 @@ import { settingsHelp } from "./settingsDetails";
 import { button, h } from "./dom";
 import type { Call } from "./settings";
 import { signedInPerson, signInUnchecked } from "./signin";
+import { connectionPauseReason, connectionsRunning } from "./stopSignal";
 
 export interface Pairing {
   link: string;
@@ -27,8 +28,9 @@ export interface Phones {
   test_server?: boolean;
 }
 
-/** Why a pairing can't be made with this Mac's sign-in, as `signed_in_org` in control.rs refuses it; empty when it can. */
+/** Why a new pairing would be refused now, by Stop or by `signed_in_org` in control.rs; empty when it wouldn't. */
 function cantPair(): string {
+  if (!connectionsRunning()) return connectionPauseReason("pairing a phone");
   const person = signedInPerson();
   if (person?.org) return "";
   if (person) return "Your sign-in has no organization. Sign out, log in again and pick your team's organization.";
@@ -102,8 +104,8 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   };
   const pair = async () => {
     if (pairingNow || unpairing) return;
-    // Moving servers forgets the pairing before the new one is made, so it doesn't start without a
-    // sign-in that can make one. Offline, or with a sign-in that expired since, the new code can still fail.
+    // Moving servers forgets the pairing before the new one is made, so it doesn't start while stopped
+    // or without a sign-in that can make one. Offline, or with a sign-in that expired since, the new code can still fail.
     const refused = testServer ? cantPair() : "";
     if (refused) {
       status = `${refused} Your phones are still paired.`;
