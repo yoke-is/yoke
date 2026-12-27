@@ -34,13 +34,14 @@ function waitersIn(p: Project): Waiter[] {
  *  once they are read its creator is always among them. */
 const peopleRead = (p: Project) => !isGuestIn(p.id) || !!joinedIn(p.id)?.server?.people.length;
 
-/** Everyone waiting, once those no longer waiting are forgotten: someone who comes back is asked about again. */
+/** Everyone waiting. Someone answered and gone is forgotten, so they are asked about if they wait again;
+ *  someone put away who only left and came back stays put away. */
 function waiters(): Waiter[] {
   const all = state.projects.flatMap(waitersIn);
   const keys = new Set(all.map((w) => w.key));
   const read = new Set(state.projects.filter(peopleRead).map((p) => p.id));
   const gone = (k: string) => !keys.has(k) && read.has((JSON.parse(k) as [string, string])[0]);
-  for (const kept of [later, answering]) for (const k of kept) if (gone(k)) kept.delete(k);
+  for (const k of answering) if (gone(k)) { answering.delete(k); later.delete(k); }
   for (const k of problems.keys()) if (gone(k)) problems.delete(k);
   return all;
 }

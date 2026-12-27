@@ -346,7 +346,7 @@ it("says to admit someone first when they aren't let in yet", async () => {
   expect(banners().map((b) => [b.title, b.body])).toEqual([["Andi is waiting to join Yoke", "Open Yoke to let them in."], ["Andi wrote to the Concierge · Yoke", "Admit them in Share first, or deny it in the Inbox."]]);
 });
 
-it("tells the host in the background of each person who starts waiting to join, once, and again if they come back", async () => {
+it("tells the host in the background of each person who starts waiting to join, once, also when they leave and come back", async () => {
   const p = project();
   const waiting = (...names: string[]) => answers((cmd) => (cmd === "room_view" ? { online: true, held: [], members: names.map((name) => ({ id: name, name, admitted: false })) } : []));
   waiting("Wren Ito");
@@ -360,7 +360,7 @@ it("tells the host in the background of each person who starts waiting to join, 
   await changed(p.id);
   waiting("Bo", "Wren Ito");
   await changed(p.id);
-  expect(banners()).toHaveLength(3);
+  expect(banners()).toHaveLength(2);
 });
 
 it("sends no banner about someone waiting while Yoke is in front, where the bar says it", async () => {

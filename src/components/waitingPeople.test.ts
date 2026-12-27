@@ -66,11 +66,21 @@ it("Not now puts them away, removes no one, and leaves them at the top of People
   expect(app.call.mock.calls.some(([cmd]) => cmd === "room_act")).toBe(false);
   expect(document.querySelector(".toast")!.textContent).toBe("Wren Ito is still waiting, at the top of People in Harbor.");
   expect(waitingList(harbor as never)!.textContent).toContain("Wren Ito Collaborator");
-  // Gone and back, they are asked about again.
+  // Gone and back, they stay put away, and in People.
   rooms.h = { members: [ana] };
   await changed("h");
   expect(waitingBar()).toBeNull();
   expect(waitingList(harbor as never)).toBeNull();
+  rooms.h = { members: [ana, wren] };
+  await changed("h");
+  expect(waitingBar()).toBeNull();
+  // Someone else is still asked about.
+  rooms.h = { members: [ana, wren, bo] };
+  await changed("h");
+  expect(rows()).toEqual(["Bo is waiting to join Harbor"]);
+  // Answered, they are asked about the next time they wait.
+  press("Remove Wren Ito", waitingList(harbor as never)).click(); await settle();
+  expect(rows()).toEqual(["Bo is waiting to join Harbor"]);
   rooms.h = { members: [ana, wren] };
   await changed("h");
   expect(rows()).toEqual(["Wren Ito is waiting to join Harbor"]);
@@ -176,7 +186,11 @@ it("keeps Not now, and an answer under way, while the web app has another projec
   expect(document.querySelector(".toast:last-of-type")!.textContent).toBe("Can't reach Yoke's server.");
   show("h", all);
   expect(press("Let Bo in").disabled).toBe(false);
-  // Really gone, then back: asked about again.
+  // Really gone, then back: still put away, until let in and waiting once more.
+  show("h", [ana]);
+  expect(show("h", all)).toEqual(["Bo is waiting to join Harbor"]);
+  press("Let Wren Ito in", waitingList(harbor as never)).click(); await settle();
+  expect(show("h", all)).toEqual(["Bo is waiting to join Harbor"]);
   show("h", [ana]);
   expect(show("h", all)).toHaveLength(2);
 });
