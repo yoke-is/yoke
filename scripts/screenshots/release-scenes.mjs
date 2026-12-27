@@ -133,11 +133,11 @@ export const SCENES = {
     },
   },
   'image-feedback': {
-    alt: 'Thumbs up, thumbs down and Annotate on an image in chat',
+    alt: 'Thumbs up, thumbs down and Sketch on an image in chat',
     query: 'media',
     steps: [
       { text: 'Give an image a thumbs up or down.', at: "main.chat .message-media .image-tool[aria-label='Thumbs up']" },
-      { text: 'Choose Annotate to draw on it and send it back.', at: "main.chat .message-media .image-tool[aria-label='Annotate']" },
+      { text: 'Choose Sketch to draw on it and send it back.', at: "main.chat .message-media .image-tool[aria-label='Sketch']" },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
@@ -1945,7 +1945,7 @@ export const SCENES = {
     query: 'media&calm&silent=1&update=none',
     steps: [
       { text: 'Point at the option you want and press the check mark. Your latest choice stays marked.', at: '.thread-panel .message-media:has(img[alt="Option B"]) [aria-label="Choose option B"]' },
-      { text: 'Or press Annotate to draw on it. Your reply names that option too.', at: '.thread-panel .message-media:has(img[alt="Option B"]) [aria-label="Annotate"]' },
+      { text: 'Or press Sketch to draw on it. Your reply names that option too.', at: '.thread-panel .message-media:has(img[alt="Option B"]) [aria-label="Sketch"]' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
