@@ -53,6 +53,25 @@ try {
   await field.fill('Bakery');
   await field.press('Enter');
   await page.waitForFunction(() => document.querySelector('nav.side .project-switch .name-text')?.textContent === 'Bakery');
+
+  // With more projects than fit, the row the menu opens on isn't under Rename, nor the heading.
+  for (const name of ['Orchard', 'Harbor', 'Meadow', 'Quarry']) {
+    await page.keyboard.press('Meta+n');
+    await page.locator('input[name=name]').fill(name);
+    await page.getByRole('button', { name: 'Add project', exact: true }).last().click();
+    await page.waitForFunction((want) => document.querySelector('nav.side .project-switch .name-text')?.textContent === want, name);
+  }
+  await trigger.click();
+  await menu.waitFor();
+  const rows = menu.locator('button.proj');
+  const n = await rows.count();
+  assert(n > 2, `enough projects to scroll: ${n}`);
+  await menu.evaluate((el) => { el.style.maxHeight = '150px'; });
+  for (const i of [...Array(n).keys(), ...Array(n).keys()].map((k, at) => (at < n ? k : n - 1 - k))) {
+    await rows.nth(i).focus();
+    const [head, row, end] = await menu.evaluate((el) => [el.querySelector('.menu-head'), document.activeElement, el.querySelector('.menu-foot')].map((x) => { const r = x.getBoundingClientRect(); return [r.top, r.bottom]; }));
+    assert(row[0] >= head[1] - 1 && row[1] <= end[0] + 1, `row ${i} is covered: heading ends ${head[1]}, row ${row}, Rename starts ${end[0]}`);
+  }
   assert.deepEqual(errors, []);
   console.log(`ok, pictures in ${out}`);
 } finally {

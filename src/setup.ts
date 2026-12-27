@@ -172,7 +172,8 @@ export function setupView(): HTMLElement {
       : null,
     checkError ? h("p", { class: "error" }, `Couldn't check the steps: ${checkError} `, button("Check again", () => void refreshSetup(), "link")) : null,
     making ? storage?.element : null,
-    error ? h("p", { class: "error" }, error) : null,
+    // Why a folder didn't open is moot once there is a project.
+    error && !own ? h("p", { class: "error" }, error) : null,
     own ? h("p", { class: "note" }, `You already have a project, ${own.name}. You can rename it, or add more, in the Projects menu.`) : null,
     making ? h("p", { class: "note" }, "Opening a folder tells Claude to trust it: its agents can read, edit and run what's in it, including its own Claude settings. Open only a folder you trust.") : null,
     h(

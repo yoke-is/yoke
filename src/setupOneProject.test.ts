@@ -93,6 +93,20 @@ it("going back while the first project is being made leaves only that one", asyn
   expect(names()).toEqual(["shop"]);
 });
 
+it("setup waits for a project the Add form is still making, then opens it", async () => {
+  await loadProjects();
+  await startSetup();
+  hold = new Promise((r) => (release = r));
+  const first = add("Launch");
+  finish().click();
+  await settled();
+  expect(setupView().querySelector(".error")!.textContent).toContain("Another project is still being added");
+  release();
+  expect(await first).toBeNull();
+  await settled();
+  expect([names(), finish().textContent, setupView().querySelector(".error")]).toEqual([["Launch"], "Open Launch", null]);
+});
+
 it("the folder window makes no second project when one was added while it was open", async () => {
   await loadProjects();
   await startSetup();
