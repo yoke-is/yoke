@@ -9,7 +9,7 @@ import { attachedCanvases } from "./canvasLogic";
 import { CanvasRoom, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 import { picture, sha256, type Call, type LivePanel } from "./panel";
 import { Presence, type Seen } from "./presence";
-import { plainWords, refusedWhilePreparing } from "../logic";
+import { plainWords } from "../logic";
 import { canvasBrief, hasDrawing } from "./brief";
 
 /** A guest's Send to agents, for the host's window to snapshot. */
@@ -144,7 +144,6 @@ export function hostClosed(id: string) {
   hosts.delete(id);
   hostCursors.get(id)?.dispose();
   hostCursors.delete(id);
-  unanswered.delete(id);
 }
 
 /** Take in the parts, cursors and Sends to agents guests sent for project `id`'s canvases. */
@@ -155,9 +154,7 @@ export async function hostTake(id: string, call: Call) {
     if (parts.length) await hostRoom(id, call).receive(parts);
   } finally {
     // Each ask is answered, so none waits on parts that couldn't be taken in.
-    const again = [...(unanswered.get(id)?.values() ?? [])];
-    unanswered.delete(id);
-    for (const a of [...again, ...asks]) await answerAsk(id, call, a);
+    for (const a of asks) await answerAsk(id, call, a);
   }
 }
 
@@ -182,13 +179,7 @@ export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
     await call("room_canvas_send_for", { ...ask, scene, png, brief });
   } catch (e) {
     // Rust already told the guest when it got as far as freezing it; this covers the rest.
-    await call("room_canvas_refuse", { ...ask, error: `the owner's Yoke couldn't send it: ${why(e)}` }).catch((no) => {
-      // The window took it, so Rust won't offer it again soon, but nothing reached Rust: the
-      // project's swarm began to be prepared meanwhile. The take once that is done answers it.
-      if (!refusedWhilePreparing(no) && (no as { kind?: string } | null)?.kind !== "swarm_unresolved") return;
-      if (!unanswered.has(id)) unanswered.set(id, new Map());
-      unanswered.get(id)!.set(key, a);
-    });
+    await call("room_canvas_refuse", { ...ask, error: `the owner's Yoke couldn't send it: ${why(e)}` }).catch(() => {});
   } finally {
     answering.delete(key);
   }
@@ -196,8 +187,6 @@ export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
 
 /** Guests' Sends this window is snapshotting now. */
 const answering = new Set<string>();
-/** Guests' Sends taken but neither sent nor refused, by project, for the next take to answer. */
-const unanswered = new Map<string, Map<string, CanvasAsk>>();
 
 /** Take in the parts the host sent; after a reconnect, sync every open canvas. */
 export async function guestTake(id: string, call: Call) {

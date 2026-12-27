@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { turns, type Author, type ChatEvent } from "./thread";
 
 const app = vi.hoisted(() => ({
-  call: vi.fn(), render: vi.fn(), onSwarmReady: vi.fn(), refreshProject: vi.fn(),
+  call: vi.fn(), render: vi.fn(), onProjectReadable: vi.fn(), refreshProject: vi.fn(),
   state: { projects: [{ id: "p" }], loaded: true, setup: false, role: "host", joined: [], mode: { kind: "view" }, view: "chat", notice: "", status: new Map() },
 }));
 const events = vi.hoisted(() => ({ listen: vi.fn(async (_name: string, _f: unknown) => () => undefined) }));

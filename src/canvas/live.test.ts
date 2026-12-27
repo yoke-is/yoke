@@ -329,53 +329,6 @@ describe("a guest's Send to agents, on the host", () => {
   });
 });
 
-describe("a guest's Send to agents taken just before the project's agents are prepared", () => {
-  const ask = { member: "m1", name: "Sam", id: "a1", bead: "yoke-1", canvas: "c1" };
-  for (const kind of ["preparing", "swarm_unresolved"]) it(`is answered at the next take, though it is offered only once (${kind})`, async () => {
-    vi.resetModules();
-    const live = await import("./live");
-    const offers = [[ask], [], []];
-    let ready = false;
-    const got: string[] = [];
-    const call = (async (cmd: string) => {
-      if (cmd === "room_canvas_take") return { parts: [], cursors: [], asks: offers.shift() };
-      if (!ready) throw { kind, message: "This project's swarm isn't ready." };
-      got.push(cmd);
-      if (cmd === "bead_show") return added;
-      if (cmd === "canvas_load") return JSON.stringify({ type: "excalidraw", elements: [], files: {} });
-      return null;
-    }) as never;
-    await live.hostTake("early", call);
-    expect(got).toEqual([]);
-    ready = true;
-    // An empty canvas: the answer is why it can't be sent.
-    await live.hostTake("early", call);
-    expect(got.filter((c) => c === "room_canvas_refuse")).toHaveLength(1);
-    await live.hostTake("early", call);
-    expect(got.filter((c) => c === "room_canvas_refuse")).toHaveLength(1);
-  });
-
-  it("is forgotten when the project's sharing ends", async () => {
-    vi.resetModules();
-    const live = await import("./live");
-    const offers = [[ask], []];
-    const got: string[] = [];
-    let ready = false;
-    const call = (async (cmd: string) => {
-      if (cmd === "room_canvas_take") return { parts: [], cursors: [], asks: offers.shift() };
-      got.push(cmd);
-      if (!ready) throw { kind: "preparing", message: "This project's swarm isn't ready." };
-      return null;
-    }) as never;
-    await live.hostTake("ended", call);
-    live.hostClosed("ended");
-    ready = true;
-    got.length = 0;
-    await live.hostTake("ended", call);
-    expect(got).toEqual([]);
-  });
-});
-
 describe("a guest's Send to agents for a canvas the task hasn't added", () => {
   it("is refused on the host without loading it", async () => {
     vi.resetModules();
