@@ -863,6 +863,114 @@ fn only_someone_who_may_ask_reaches_the_agent_and_never_past_a_channel_its_perso
 }
 
 #[test]
+fn a_message_written_in_private_reaches_an_owners_agent_only_as_that_times_peoples() {
+    let (both, kim) = (vec!["m1".to_string(), "m2".into()], vec!["m2".to_string()]);
+    let sam = vec!["m1".to_string()];
+    // Who the channel was for when Kim wrote, who it is for since it was opened, whether Kim's Yoke
+    // noted which time it was, and whether the message goes.
+    for (first, then, noted, goes) in [
+        (&both, None, true, true),
+        (&both, None, false, true),
+        (&both, Some(&both), true, true),
+        (&both, Some(&both), false, false),
+        (&kim, None, false, false),
+        (&sam, None, true, false),
+    ] {
+        let case = format!("first {first:?}, then {then:?}, noted {noted}");
+        let mut t = Two::new();
+        let host = t.d.path().join("host");
+        let (c, _) =
+            crate::channels::add(&host, "P", "Plans", None, Some(first.clone()), "Dan").unwrap();
+        let mut handed = t.h.broadcast(&[]);
+        handed.retain(|f| f.to.as_deref().is_none_or(|to| to == "m1"));
+        t.deliver(handed);
+        let key =
+            (t.g.lock().unwrap().j.channel_keys.get(&c.id)).map(|k| k.last().unwrap().clone());
+        let to = crate::room::to_people(key.as_deref().filter(|_| noted));
+        assert_eq!(to.contains(':'), noted, "{case}");
+        for people in [None, then.cloned()] {
+            crate::channels::set_people(&host, "P", &c.id, people, "Dan").unwrap();
+        }
+        let body = serde_json::json!({
+            "text": "just us", "to": to, "channel": c.id,
+            "agent": {"member": "m1", "name": "scout"},
+        });
+        let key = t.g.lock().unwrap().key.clone();
+        let f = Frame {
+            v: 1,
+            kind: "send".into(),
+            body: Some(key.seal(
+                Sender::Guest,
+                "send",
+                ROOM,
+                "k1",
+                body.to_string().as_bytes(),
+            )),
+            ..Default::default()
+        };
+        let f = relayed(vec![f], "m2", &mut t.seq).remove(0);
+        let out = t.h.on_frame(f, &t.sous, &t.relay);
+        let ack = out.iter().find(|f| f.kind == "ack").unwrap();
+        let (_, said) =
+            (key.open(Sender::Host, "ack", ROOM, ack.body.as_deref().unwrap())).unwrap();
+        let said: serde_json::Value = serde_json::from_slice(&said).unwrap();
+        let said: Ack = serde_json::from_value(said["ack"].clone()).unwrap();
+        let view = crate::channels::view(&host, "P").unwrap();
+        if !goes {
+            let error = crate::room::WRITTEN_PRIVATE.to_string();
+            assert_eq!(said, Ack::Refused { error }, "{case}");
+            assert!(t.thread().is_empty() && view.placed.is_empty(), "{case}");
+            assert_eq!(out.len(), 1, "{case}: nothing goes to the agent");
+            continue;
+        }
+        assert!(matches!(said, Ack::Sent { .. }), "{case}: {said:?}");
+        let written = crate::channels::written(&host, "P").unwrap();
+        let line = t.sous.events.borrow()[0].clone();
+        let spell = crate::channels::private_at(&view, &written, 9, &line).unwrap();
+        assert_eq!((spell.nth, spell.people), (0, &both[..]), "{case}");
+    }
+}
+
+#[test]
+fn a_private_message_isnt_sent_again_to_an_agent_whose_person_was_taken_out_since() {
+    let mut t = Two::new();
+    let host = t.d.path().join("host");
+    let both = vec!["m1".to_string(), "m2".into()];
+    let (c, _) = crate::channels::add(&host, "P", "Plans", None, Some(both), "Dan").unwrap();
+    let body = serde_json::json!({
+        "text": "just us", "to": crate::room::to_people(None), "channel": c.id,
+        "agent": {"member": "m1", "name": "scout"},
+    });
+    let key = t.g.lock().unwrap().key.clone();
+    let f = Frame {
+        v: 1,
+        kind: "send".into(),
+        body: Some(key.seal(
+            Sender::Guest,
+            "send",
+            ROOM,
+            "k1",
+            body.to_string().as_bytes(),
+        )),
+        ..Default::default()
+    };
+    // Sam's Yoke is closed, so it never says it has it.
+    let f = relayed(vec![f], "m2", &mut t.seq).remove(0);
+    t.h.on_frame(f, &t.sous, &t.relay);
+    assert_eq!(t.thread().len(), 1);
+    for people in [Some(vec!["m2".to_string()]), None] {
+        crate::channels::set_people(&host, "P", &c.id, people, "Dan").unwrap();
+    }
+    let (_, changed) = t.h.settle_asked(crate::chat::now_ms(), &t.sous);
+    assert!(changed);
+    let (role, words) = t.last();
+    assert!(
+        role == "note" && words.contains("private"),
+        "{role}: {words}"
+    );
+}
+
+#[test]
 fn an_older_yoke_that_takes_no_messages_is_named_and_a_stopped_project_sends_none() {
     let mut t = Two::new();
     let older = {

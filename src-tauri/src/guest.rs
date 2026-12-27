@@ -1257,6 +1257,13 @@ impl GuestRoom {
         }
     }
 
+    /// What the host is told of `p` when nothing was noted as it was written: a Yoke that didn't may
+    /// have left it in the outbox, from any time its channel was private.
+    fn to_older(&self, p: &Pending) -> Option<String> {
+        let private = p.channel.as_deref().is_some_and(|c| self.in_private(c));
+        private.then(|| crate::room::to_people(None))
+    }
+
     /// Whether `channel` is private, by the last list the host's app gave.
     fn in_private(&self, channel: &str) -> bool {
         (self.j.shared.iter().flat_map(|s| &s.channels))
@@ -1862,10 +1869,7 @@ impl GuestRoom {
         }
         if let Some(c) = &p.channel {
             body["channel"] = c.clone().into();
-            // The list too: a Yoke that didn't note it may have left `p` in the outbox, from any
-            // time the channel was private.
-            let to =
-                (p.to.clone()).or_else(|| self.in_private(c).then(|| crate::room::to_people(None)));
+            let to = p.to.clone().or_else(|| self.to_older(p));
             if let Some(to) = to {
                 body["to"] = to.into();
             }
@@ -2220,6 +2224,13 @@ impl GuestRoom {
                 eprintln!("yoke: a move notice from {from:?}, who isn't the host, was refused")
             }
             Ok(dm::Sealed::Channels { keys, shared, .. }) if sender == Sender::Host => {
+                // Noted while the list still says so: this one may say a channel is open now.
+                let unnoted = |p: &&mut Pending| p.ack.is_none() && p.to.is_none();
+                let mut outbox = std::mem::take(&mut self.j.outbox);
+                for p in outbox.iter_mut().filter(unnoted) {
+                    p.to = self.to_older(p);
+                }
+                self.j.outbox = outbox;
                 self.j.channel_keys = keys;
                 self.j.shared = shared;
                 for body in std::mem::take(&mut self.j.sealed) {
@@ -14246,12 +14257,11 @@ pub(crate) mod tests {
             if older {
                 // As a Yoke that didn't note it left the outbox.
                 g.j.outbox[0].to = None;
-            } else {
-                // Their own window has heard that it was opened by the time it can send this.
-                set(None);
-                for f in delivered_to(h.broadcast(&[]), "m1", &mut seq) {
-                    g.on_frame(f, Instant::now());
-                }
+            }
+            // Their own window has heard that it was opened by the time it can send this.
+            set(None);
+            for f in delivered_to(h.broadcast(&[]), "m1", &mut seq) {
+                g.on_frame(f, Instant::now());
             }
             let (_, f) = g.unacked().remove(0);
             // `to` is what a host's Yoke that doesn't know this ignores, rather than refuses.
@@ -14264,7 +14274,6 @@ pub(crate) mod tests {
             assert_eq!(said_so, private.then_some(if older { 0 } else { 17 }));
 
             // Private for others and opened while it was on its way: what counts is when they wrote.
-            set(None);
             if !older {
                 set(Some(vec!["m2".into()]));
                 set(None);

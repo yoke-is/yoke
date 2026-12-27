@@ -2809,11 +2809,10 @@ impl HostRoom {
             capped: None,
             approved: None,
         };
-        let to = msg.to.as_ref().and_then(|to| to.as_str());
-        match to.and_then(|to| to.strip_prefix(TO_CHANNEL_PEOPLE)) {
-            Some(key) => {
+        match self.written_in(msg.to.as_ref(), held.channel.as_deref()) {
+            Some(nth) => {
                 held.in_private = Some(true);
-                held.spell = Some(self.written_in(&held, key));
+                held.spell = Some(nth);
             }
             None => {
                 held.in_private = self.in_private(&held);
@@ -3084,12 +3083,12 @@ impl HostRoom {
         Some((view.channels.iter()).any(|c| c.id == id && c.people.is_some()))
     }
 
-    /// Which time the channel `h` names was private as its writer says it was then: the one with the
-    /// `key` in their `to_people`, or with none there the only one. `UNKNOWN` when that can't be told.
-    fn written_in(&self, h: &Held, key: &str) -> usize {
-        let Some(channel) = h.channel.as_deref() else {
-            return crate::channels::UNKNOWN;
-        };
+    /// Which time `channel` was private when a message in it was written, whose `to` says it was
+    /// (`to_people`): the one with the key there, or with none there the only one. `UNKNOWN` when
+    /// that can't be told; None when `to` doesn't say it.
+    fn written_in(&self, to: Option<&serde_json::Value>, channel: Option<&str>) -> Option<usize> {
+        let key = to?.as_str()?.strip_prefix(TO_CHANNEL_PEOPLE)?;
+        let channel = channel.filter(|c| *c != crate::channels::GENERAL)?;
         let nth = if key.is_empty() {
             crate::channels::only_spell(&self.store_dir, &self.room.project, channel)
         } else {
@@ -3104,7 +3103,7 @@ impl HostRoom {
                 has(k).then_some(nth)
             })
         };
-        nth.unwrap_or(crate::channels::UNKNOWN)
+        Some(nth.unwrap_or(crate::channels::UNKNOWN))
     }
 
     /// Which time the channel `h` names is private now, if it is and that can be read.
