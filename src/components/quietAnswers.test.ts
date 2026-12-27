@@ -41,6 +41,7 @@ it.each([
   ["a mention of someone else", "Merged. @Wren has the next one.", true],
   ["a mention in code", "Added `@all-people` to the list.", true],
   ["a question reply review found routine", "<!-- yoke:quiet -->\nAll done. Anything else?", true],
+  ["a mention in what reply review found routine", "<!-- yoke:quiet -->\nMerged. @all-people, the page is live.", true],
 ])("an agent's answer: %s", async (_, text, isGray) => {
   expect(await gray(asked, answer(text))).toBe(isGray);
 });
@@ -62,4 +63,23 @@ it("colours an answer by the viewer's name as it is at each draw", async () => {
   expect(await gray(asked, answer(text))).toBe(true);
   signedIn.person = { user_id: "u1", name: "Wren" };
   expect(await gray(asked, answer(text))).toBe(false);
+});
+
+it("keeps an answer that names the viewer in full in the normal colour, where someone shares their first name", async () => {
+  signedIn.person = { user_id: "u1", name: "Wren Ito" };
+  const members = [{ id: "m1", name: "Wren Cole", admitted: true, role: "viewer" }];
+  app.call.mockImplementation((async (cmd: string) => (cmd === "room_view" ? { online: true, members, held: [] } : cmd === "host_name" ? "Wren Ito" : null)) as never);
+  Object.assign(app.state, { relayUp: true });
+  try {
+    // The first draws ask who is in the project; the answers draw again.
+    for (let i = 0; i < 3; i++) {
+      await gray(asked, answer("Merged."));
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    expect(await gray(asked, answer("Merged. @Wren Ito, the page is live."))).toBe(false);
+    expect(await gray(asked, answer("Merged. @Wren Cole has the next one."))).toBe(true);
+  } finally {
+    app.call.mockImplementation(async () => null);
+    Object.assign(app.state, { relayUp: false });
+  }
 });

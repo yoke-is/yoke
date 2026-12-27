@@ -19,8 +19,8 @@ import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } f
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
-import { callOwner, featuresIn, isGuestIn, onServer } from "../role";
-import { BotPlus, ChevronRight, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
+import { callOwner, featuresIn, isGuestIn, onServer, seesPictures } from "../role";
+import { BotPlus, ChevronRight, Images, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
@@ -35,6 +35,7 @@ import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
 import { ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
+import { openPictures } from "./agentPanel";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import { setAgentsPanelCollapsed } from "./panes";
@@ -79,6 +80,62 @@ function swarmAgents(p: Project): HTMLElement {
   let body: Node;
   /** Whether this project's agents are listed, with the person's other Macs among them. */
   let listed = false;
+  // Another Mac's agents, and the jobs below, are the project's, never a channel's.
+  const macs = only ? [] : otherMacs(p);
+  /** Whether the note only says to wait: the agents are being read, or are starting again. */
+  const passing = st === undefined || st === "loading" || restartOf(st)?.state === "starting";
+  /** The project's own agents by person and Mac, or `note` in their place while they can't be listed. */
+  const everyone = (ordered: AgentState[], note: Node | null = null) => {
+    const ul = h("ul", { class: "agents" });
+    // With more than one person's agents here, or the person's other Macs, each person gets a header
+    // with their agents under it. The person's own come first: each of their Macs, this one first,
+    // with its lead and that lead's agents nested under it.
+    const me = signedInPerson();
+    // A channel's panel lists only that channel's agents, so it has no row for a viewer with none there.
+    const owned = ownerGroups(ordered, me, isGuestIn(p.id));
+    const groups = only ? owned : withViewerFirst(owned, !!me || isGuestIn(p.id));
+    // An Owner who joined has a row of their own on top, to add agents from, before they have any.
+    const ownRow = macs.length > 0 || (!only && isGuestIn(p.id) && canAddAgents(p));
+    if (ownRow && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
+    for (const g of groups) {
+      const person = groups.length > 1 || ownRow ? personHead(p, g) : null;
+      if (person) ul.append(person);
+      // Each person's group, and each of their Macs, folds from its caret. Folded, it keeps its
+      // counts; a person's keeps the rows that need them too, except those on a folded Mac, which hides every
+      // agent on it.
+      const personShut = !!person && isFolded(p.id, `person:${g.key}`);
+      const onMacs = g.you && macs.length > 0;
+      const mac = onMacs && (g.agents.length || note) ? thisMacHead(p) : null;
+      if (mac) mac.querySelector(":scope > .kind")?.after(foldCaret(p, "mac:this", "the agents on this Mac", person ? `person:${g.key}` : undefined));
+      const macShut = !!mac && isFolded(p.id, "mac:this");
+      const shown = macShut ? [] : personShut ? g.agents.filter((a) => needsPerson(p, a)) : g.agents;
+      // A kept row nests only under a lead that is drawn.
+      const hasLead = shown[0]?.role === "sous";
+      // Folded, a note stays only when it needs the person, as another Mac's does.
+      const noted = !!note && onMacs && (!(personShut || macShut) || !passing);
+      if (mac && (!personShut || shown.length || noted)) ul.append(mac);
+      if (noted) ul.append(h("li", { class: "mac-note" }, note));
+      const rows = shown.map((a) => {
+        const agent = row(p, a);
+        if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
+        if (onMacs) agent.classList.add("on-mac");
+        return withContext(agent, agentContext(p, a));
+      });
+      ul.append(...rows);
+      // Each other Mac is counted once, for its own row and for the person's.
+      const macCount = new Map((g.you && !only ? macs : []).map((r) => [r.id, macCounts(r, p.id)]));
+      const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCount.get(r.id) ?? macCounts(r, p.id)), macFold(p, personShut, `person:${g.key}`)) : [];
+      ul.append(...others);
+      // Each Mac's row counts its own agents; the person's row counts them all, across their Macs.
+      const counts = agentCounts(p, g.agents);
+      const here = countsBadge(counts);
+      if (mac && here) mac.append(here);
+      // With one person listed, the header's total is theirs, so their row doesn't repeat it.
+      const all = groups.length > 1 ? countsBadge([...macCount.values()].reduce(addCounts, counts)) : null;
+      if (person && all) person.append(all);
+    }
+    return ul;
+  };
   if (problem && !problem.connected) body = remoteProblemNote(p, problem);
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if (restartOf(st)) body = restartNote(p, restartOf(st)!);
@@ -88,72 +145,25 @@ function swarmAgents(p: Project): HTMLElement {
   else {
     readRowInputs(p, st.agents);
     const ordered = orderAgents(only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents);
-    const everyone = () => {
-      const ul = h("ul", { class: "agents" });
-      // With more than one person's agents here, or the person's other Macs, each person gets a header
-      // with their agents under it. The person's own come first: each of their Macs, this one first,
-      // with its lead and that lead's agents nested under it.
-      const me = signedInPerson();
-      // A channel's panel lists only that channel's agents, so it has no row for a viewer with none there.
-      const owned = ownerGroups(ordered, me, isGuestIn(p.id));
-      const groups = only ? owned : withViewerFirst(owned, !!me || isGuestIn(p.id));
-      // Another Mac's agents, and the jobs below, are the project's, never a channel's.
-      const macs = only ? [] : otherMacs(p);
-      // An Owner who joined has a row of their own on top, to add agents from, before they have any.
-      const ownRow = macs.length > 0 || (!only && isGuestIn(p.id) && canAddAgents(p));
-      if (ownRow && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
-      for (const g of groups) {
-        const person = groups.length > 1 || ownRow ? personHead(p, g) : null;
-        if (person) ul.append(person);
-        // Each person's group, and each of their Macs, folds from its caret. Folded, it keeps its
-        // counts; a person's keeps the rows that need them too, except those on a folded Mac, which hides every
-        // agent on it.
-        const personShut = !!person && isFolded(p.id, `person:${g.key}`);
-        const onMacs = g.you && macs.length > 0;
-        const mac = onMacs && g.agents.length ? thisMacHead(p) : null;
-        if (mac) mac.querySelector(":scope > .kind")?.after(foldCaret(p, "mac:this", "the agents on this Mac", person ? `person:${g.key}` : undefined));
-        const macShut = !!mac && isFolded(p.id, "mac:this");
-        const shown = macShut ? [] : personShut ? g.agents.filter((a) => needsPerson(p, a)) : g.agents;
-        // A kept row nests only under a lead that is drawn.
-        const hasLead = shown[0]?.role === "sous";
-        if (mac && (!personShut || shown.length)) ul.append(mac);
-        const rows = shown.map((a) => {
-          const agent = row(p, a);
-          if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
-          if (onMacs) agent.classList.add("on-mac");
-          return withContext(agent, agentContext(p, a));
-        });
-        ul.append(...rows);
-        // Each other Mac is counted once, for its own row and for the person's.
-        const macCount = new Map((g.you && !only ? macs : []).map((r) => [r.id, macCounts(r, p.id)]));
-        const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCount.get(r.id) ?? macCounts(r, p.id)), macFold(p, personShut, `person:${g.key}`)) : [];
-        ul.append(...others);
-        // Each Mac's row counts its own agents; the person's row counts them all, across their Macs.
-        const counts = agentCounts(p, g.agents);
-        const here = countsBadge(counts);
-        if (mac && here) mac.append(here);
-        // With one person listed, the header's total is theirs, so their row doesn't repeat it.
-        const all = groups.length > 1 ? countsBadge([...macCount.values()].reduce(addCounts, counts)) : null;
-        if (person && all) person.append(all);
-      }
-      return ul;
-    };
     const led = ordered[0]?.role === "sous";
     const leadsRow = (a: AgentState) => {
       const agent = row(p, a);
       if (led && a.role !== "sous") agent.classList.add("agent-child");
       return withContext(agent, agentContext(p, a));
     };
-    const ul = only ? (ordered.length ? everyone() : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false))) ?? everyone();
+    const ul = only ? (ordered.length ? everyone(ordered) : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, () => everyone(ordered), () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false))) ?? everyone(ordered);
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
     listed = true;
   }
-  // While this project's own agents can't be listed, the person's other Macs still are.
-  const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false));
-  if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
+  // While this project's own agents can't be listed, the person's Macs keep their places.
+  if (!listed && macs.length) body = everyone([], body);
   const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
   const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent"), "panel-add-agent") : null;
   if (add) withShortcut(add, "add-agent");
+  // A channel's panel lists only its own agents; the pictures are every agent's.
+  // The panel it opens takes this one's place, button and all, so focus goes on to that one's X.
+  const pictures = only || !seesPictures(p.id) ? null : withContext(focusKeyed(iconButton(Images, "Latest pictures from the agents", () => openPictures(p), "panel-pictures"), "panel-pictures", "pictures-close"), controlContext("Show the latest picture from each agent", p));
+  if (pictures) head.firstElementChild!.append(pictures);
   if (add) head.firstElementChild!.append(add);
   const total = agentsTotal(p);
   const counts = total ? countsBadge(total) : null;
