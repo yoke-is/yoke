@@ -19,7 +19,7 @@ import { prepareInvite, roomFacts } from "../room";
 import { withSettingsLinks } from "../settingsLink";
 import { AGENT_TYPES, guestHireText, heldHireText, ownAgentHelp, ownAgentStarted, signinText, type CodexAccounts, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
-import { stopOutcome } from "../nodeAgentsLogic";
+import { stopOutcome, type NodeAgent } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
 import { noteLatest } from "./team";
 import { offerActions, type OwnerOffer } from "../ownerAgentsLogic";
@@ -648,6 +648,14 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     for (const handle of [project.chief || "Concierge", project.name, slugAlias(project.name)]) taken.add(handle);
   }
   const name = h("input", { name: "cook", value: nextCookName(taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
+  // The node's own agents aren't in the roster.
+  if (p.kitchen.host === "local") {
+    void call<NodeAgent[] | null>("node_agents", { id: p.id }).then((all) => {
+      const suggested = nextCookName(taken);
+      for (const a of all ?? []) if (a.life !== "exited" && a.life !== "stopped") taken.add(a.name);
+      if (name.value === suggested) name.value = nextCookName(taken);
+    }, () => {}); // The start asks the node again.
+  }
   const folder = h("input", { name: "folder", value: p.folder, "aria-label": "Working folder", autocomplete: "off", spellcheck: "false" });
   // A folder picker only for this Mac: it can't browse another Mac's disk.
   const pick = p.kitchen.host === "local"
@@ -710,6 +718,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     if (busy) return;
     const n = name.value.trim();
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(n)) return say("A name is letters, digits, - or _, with no spaces.");
+    if (onNode?.checked && [...taken].some((x) => x.toLowerCase() === n.toLowerCase())) return say(`${n} is already used or reserved here: choose another name.`);
     busy = add.disabled = true;
     // A different runtime form may open before this request or status refresh settles.
     reserved.add(n);

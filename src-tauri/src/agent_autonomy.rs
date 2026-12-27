@@ -289,6 +289,32 @@ pub fn node_level(dir: &Path, defs: &Definitions, project: &str, cook: &str) -> 
         .unwrap_or(Autonomy::Intern))
 }
 
+/// [`node_level`] for a new agent called `cook`, which starts with nothing an earlier agent of that
+/// name was set to. `in_use` says whether an agent there still has the name, and so its setting; it
+/// is asked only when there is one. A setting that can't be cleared starts nothing.
+pub fn new_node_level(
+    dir: &Path,
+    defs: &Definitions,
+    project: &str,
+    cook: &str,
+    in_use: impl FnOnce() -> Result<bool>,
+) -> Result<Autonomy> {
+    if read(dir)?
+        .get(project)
+        .is_some_and(|p| p.contains_key(cook))
+    {
+        if in_use()? {
+            return Err(BridgeError::Invalid(name_in_use(cook)));
+        }
+        forget(dir, project, cook)?;
+    }
+    node_level(dir, defs, project, cook)
+}
+
+pub fn name_in_use(cook: &str) -> String {
+    format!("{cook} is already used here: choose another name.")
+}
+
 /// Add each agent's level, and whether it follows the host's, to a project's `status` for its row.
 pub fn stamp(dir: &Path, defs: &Definitions, project: &str, status: &mut serde_json::Value) {
     let saved = match read(dir) {
@@ -599,6 +625,51 @@ mod tests {
         let tuned = saved("teammate", "medium");
         assert_eq!(starts(&tuned, "raised"), Autonomy::Apprentice);
         assert_eq!(starts(&tuned, "other"), Autonomy::Apprentice);
+    }
+
+    #[test]
+    fn a_new_node_agent_starts_with_nothing_an_earlier_one_of_its_name_was_set_to() {
+        let d = tempfile::tempdir().unwrap();
+        let host = Definitions {
+            ask_before_acting_at: Some(crate::risk::Level::High),
+            ..defs(Autonomy::Teammate)
+        };
+        let left = Setting {
+            level: Some(Autonomy::Yolo),
+            approves: vec![megan()],
+        };
+        set(d.path(), &host, "P", "scout", left, "Dan", true, 0).unwrap();
+        let start = |cook: &str, in_use: Result<bool>| {
+            new_node_level(d.path(), &host, "P", cook, || in_use)
+        };
+        let lets = |who: &str| lets_others_task(d.path(), &host, "P", "scout", who);
+
+        // One that still has the name keeps its setting, also when nobody can say.
+        assert!(matches!(
+            start("scout", Ok(true)),
+            Err(BridgeError::Invalid(_))
+        ));
+        assert!(start("scout", Err(BridgeError::Failed("no answer".into()))).is_err());
+        assert_eq!(
+            own_level(d.path(), "P", "scout").unwrap(),
+            Some(Autonomy::Yolo)
+        );
+        assert!(lets("m1") && lets("m2"));
+
+        // A clear that can't be logged isn't made, and nothing starts.
+        let log = d.path().join(LOG);
+        let writable = std::fs::metadata(&log).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&log, read_only).unwrap();
+        assert!(start("scout", Ok(false)).is_err());
+        std::fs::set_permissions(&log, writable).unwrap();
+
+        assert_eq!(start("scout", Ok(false)).unwrap(), Autonomy::Teammate);
+        assert!(!lets("m1") && !lets("m2"));
+        // With nothing saved under the name, nobody is asked.
+        let unasked = Err(BridgeError::Failed("asked".into()));
+        assert_eq!(start("scout", unasked).unwrap(), Autonomy::Teammate);
     }
 
     #[test]

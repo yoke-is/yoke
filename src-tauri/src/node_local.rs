@@ -855,6 +855,16 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
+/// Whether an agent called `name` may still run in `project` on this Mac's node.
+pub fn runs_named(home: &Path, project: &str, name: &str) -> Result<bool, String> {
+    Ok(names_live(&list_agents(home, project)?, name))
+}
+
+fn names_live(agents: &[Value], name: &str) -> bool {
+    let named = |a: &Value| (a["name"].as_str()).is_some_and(|n| n.eq_ignore_ascii_case(name));
+    agents.iter().any(|a| !ended(a) && named(a))
+}
+
 /// This Mac's node agents that may still run, across its projects, as `agent.list` gives them, or
 /// why the node didn't say. A Mac with no node runs none, but agents can outlive a node that died.
 pub fn live_agents(home: &Path) -> Result<Vec<Value>, String> {
@@ -1904,6 +1914,18 @@ mod tests {
             assert!(!why.contains("sam"), "{why}");
         }
         assert_eq!(said(json!({"state": "new"})), None);
+    }
+
+    #[test]
+    fn a_name_is_in_use_until_every_agent_that_has_it_ended() {
+        let agents = [
+            json!({"name": "Scout", "life": "running"}),
+            json!({"name": "probe", "life": "unconfirmed"}),
+            json!({"name": "old", "life": "exited"}),
+            json!({"name": "gone", "life": "stopped"}),
+        ];
+        let used = ["scout", "probe", "old", "gone", "new"].map(|n| names_live(&agents, n));
+        assert_eq!(used, [true, true, false, false, false]);
     }
 
     #[test]

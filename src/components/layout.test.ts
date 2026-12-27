@@ -7,6 +7,7 @@ let bots: Record<string, string> = {};
 let chatList: unknown = { state: "ready", chats: [] };
 let hired: unknown = { state: "hired" };
 let nodeStopped = "cancelled";
+let nodeAgents: { name: string; life: string }[] = [];
 let started: unknown = null;
 let aliasFails = "";
 /** What `setup_install` fails with, if anything. */
@@ -58,6 +59,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   }
   if (cmd === "agent_models") return modelOffer;
   if (cmd === "node_agent_start") return "a-1";
+  if (cmd === "node_agents") return nodeAgents;
   if (cmd === "own_agents_here") return [["builder-mary", "claude"], ["acme-merger", "claude"]];
   if (cmd === "guest_offer_agent") return [{ name: a!.name, runtime: "claude", state: "asking" }];
   if (cmd === "node_agent_stop") return nodeStopped;
@@ -119,6 +121,7 @@ beforeEach(() => {
   chatList = { state: "ready", chats: [] };
   hired = { state: "hired" };
   nodeStopped = "cancelled";
+  nodeAgents = [];
   app.state.status = new Map();
   const saved = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) });
@@ -1068,6 +1071,32 @@ describe("toolbar", () => {
       d.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_stop", { id: "p", agent: "a-1" }));
       await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Stopped Atlas and everything it started."));
+    } finally {
+      d.remove();
+    }
+  });
+
+  it("starts no node agent under a name an agent here already has", async () => {
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "Dragon", role: "eng", state: "idle", active: null }] }]]);
+    nodeAgents = [{ name: "Atlas", life: "running" }, { name: "builder", life: "unconfirmed" }, { name: "Ended", life: "exited" }];
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    try {
+      withText(d, "Claude")!.click();
+      const name = d.querySelector<HTMLInputElement>('.hire input[name="cook"]')!;
+      await vi.waitFor(() => expect(name.value).not.toBe("Atlas"));
+      const node = d.querySelector<HTMLInputElement>(".hire-node input")!;
+      node.checked = true;
+      node.dispatchEvent(new Event("change"));
+      for (const used of ["dragon", "ATLAS", "builder"]) {
+        name.value = used;
+        withText(d, "Add")!.click();
+        expect(d.querySelector(".hire-status")!.textContent).toBe(`${used} is already used or reserved here: choose another name.`);
+      }
+      expect(call.mock.calls.some(([c]) => c === "node_agent_start")).toBe(false);
+      name.value = "Ended";
+      withText(d, "Add")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_start", { id: "p", name: "Ended", folder: "/y" }));
     } finally {
       d.remove();
     }
