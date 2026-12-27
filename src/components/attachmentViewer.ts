@@ -10,6 +10,7 @@ import { blogShare } from "./blogShare";
 import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
 import { topLayer } from "./modal";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
+import { zoomable } from "./viewerZoom";
 import { createViewerAnnotation } from "./viewerAnnotation";
 import { cancelStep, endSteps, focusArrow, joinSteps, wanted, type Step } from "./viewerSteps";
 
@@ -80,6 +81,9 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   note.hidden = !bar;
   const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
+  const zoom = v.pdf ? null : zoomable(first, dialog, scrim, () => {
+    if (share && !share.panel.hidden) share.dismiss(share.panel.contains(document.activeElement));
+  });
   let watcher: IntersectionObserver | null = null;
   let annotation: ReturnType<typeof createViewerAnnotation> | null = null;
   const say = (message: string) => { note.textContent = message; };
@@ -87,6 +91,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   function startAnnotation() {
     if (!tools || annotation) return;
     share?.dismiss(false);
+    zoom?.reset();
     first.hidden = tools.bar.hidden = true;
     annotation = createViewerAnnotation(first, finishAnnotation, say);
     dialog.insertBefore(annotation.el, note);
@@ -173,7 +178,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     if (pressed && !pressed.matches(".viewer-step")) cancelStep();
   }, true);
   // Focus stays in the viewer, including the active editor, Share options or PDF pages.
-  const buttons = tools?.buttons ?? (share ? [share.trigger] : []);
+  const buttons = [...(tools?.buttons ?? (share ? [share.trigger] : [])), ...(zoom?.buttons ?? [])];
   dialog.addEventListener("keydown", (e) => {
     if (e.key !== "Tab" || e.defaultPrevented) return;
     e.preventDefault();
