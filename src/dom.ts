@@ -21,15 +21,20 @@ export function button(label: Child | Child[], onClick: () => void, cls = ""): H
 
 /** Make `nodes` the children of `parent`, in order, leaving each one already in its place where it
  *  is. Taking an element out of the page, even to put it straight back, resets the scroll of every
- *  box inside it and stops a scroll under way, so a redraw that keeps an element keeps it mounted. */
+ *  box inside it and stops a scroll under way, so a redraw that keeps an element keeps it mounted.
+ *  What is new goes in before the rest comes out: Chromium lays the page out as the element with
+ *  focus is removed, and a box short of its new content then would have its scroll cut back. */
 export function mount(parent: Element, nodes: Child[]) {
   const want = nodes.filter((n): n is Node | string => !!n).map((n) => (typeof n === "string" ? document.createTextNode(n) : n));
   const keep = new Set(want);
-  for (const child of [...parent.childNodes]) if (!keep.has(child)) child.remove();
-  want.forEach((node, i) => {
-    const at = parent.childNodes[i] ?? null;
-    if (at !== node) parent.insertBefore(node, at);
-  });
+  const old = [...parent.childNodes].filter((n) => !keep.has(n));
+  let at = parent.firstChild;
+  for (const node of want) {
+    while (at && !keep.has(at)) at = at.nextSibling;
+    if (at === node) at = at.nextSibling;
+    else parent.insertBefore(node, at);
+  }
+  for (const child of old) child.remove();
 }
 
 /**

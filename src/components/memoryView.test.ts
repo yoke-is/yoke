@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { memoryId } from "../memoryIdLogic";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import type { Project } from "../logic";
 
 const calls: [string, Record<string, unknown> | undefined][] = [];
@@ -286,8 +286,7 @@ describe("the Memory view", () => {
   it("explains the redaction of what is sent and its limits", async () => {
     memory = { state: "ready", moments: [] };
     const el = await drawn();
-    expect(el.textContent).toContain("When chat is sent to Sparkle");
-    expect(el.textContent).toContain("may miss secrets");
+    expect(el.textContent).toContain("Passwords, API keys and invite links are hidden before chat is sent to Sparkle, though Yoke can miss one.");
   });
 
   it("says when Memory read with the person's own Sparkle key, without offering Try again", async () => {
@@ -334,7 +333,7 @@ describe("the Memory view", () => {
     try {
       const el = await drawn();
       const ask = el.querySelector<HTMLElement>('[aria-label="Agent conversations"]')!;
-      expect(ask.textContent).toContain("and their terminal sessions, with words that look like keys or tokens hidden first.");
+      expect(ask.textContent).toContain("and their terminal sessions, with passwords, API keys and invite links hidden first.");
       expect(ask.textContent).toContain("Until you allow it, Memory sends this project's chat as before, without those.");
       allowFails = true;
       [...ask.querySelectorAll("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
@@ -354,7 +353,7 @@ describe("the Memory view", () => {
     memory = { state: "ready", moments: [], ask_transcripts: true };
     const el = await drawn();
     const ask = el.querySelector<HTMLElement>('[aria-label="Agent conversations"]')!;
-    expect(ask.textContent).toContain("terminal sessions to Sparkle, with words that look like keys or tokens hidden first.");
+    expect(ask.textContent).toContain("terminal sessions to Sparkle, with passwords, API keys and invite links hidden first.");
     expect(ask.textContent).toContain("Until you allow it, Memory sends this project's chat and agent conversations as before, without those.");
     [...ask.querySelectorAll("button")].find((b) => b.textContent === "Send terminal sessions too")!.click();
     await flush();
@@ -695,8 +694,21 @@ describe("the Memory view", () => {
     expect(after.querySelector('.mem-history [data-id="mem:never-idle"]')!.textContent).toContain("P0");
   });
 
+  it("offers no Memory Stack to a project that isn't on it", async () => {
+    expect((await drawn()).textContent).not.toMatch(/memory ?stack/i);
+  });
+
+  it.each([["memorystack", "self-hosted MemoryStack"], ["postgres", "Postgres"]] as const)("says that a project's memories go to %s", async (memories, name) => {
+    const before = p.storage;
+    p.storage = { tasks: "beads", memories, chat: "jsonl" };
+    try { expect((await drawn()).querySelector(".board-tracker")!.textContent).toBe(`Saved memories in ${name}`); }
+    finally { p.storage = before; }
+  });
+
   it("waits for the local save and its reload before switching memory providers", async () => {
     gated = [];
+    const before = p.storage;
+    p.storage = { tasks: "beads", memories: "memorycloud", chat: "jsonl" };
     try {
       focusMemory("never-idle");
       const el = await drawn();
@@ -704,19 +716,18 @@ describe("the Memory view", () => {
       editor.querySelector("textarea")!.value = "Updated locally";
       [...editor.querySelectorAll("button")].find(b => b.textContent === "Save")!.click();
       await flush();
-      [...el.querySelectorAll("button")].find(b => b.textContent === "Connect Memory Stack")!.click();
+      [...el.querySelectorAll("button")].find(b => b.textContent === "Use local memories")!.click();
       const dialog = document.querySelector("dialog.project-registry")!;
-      dialog.querySelector("input")!.value = "fixture";
       dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
       await flush();
       expect(calls.some(([c]) => c === "change_memory_provider")).toBe(false);
       gated.shift()!();
       await flush();
       expect(calls.filter(([c]) => c === "change_memory_provider")).toEqual([
-        ["change_memory_provider", { id: "p1", provider: "beads", choice: { provider: "memorycloud", memorycloud: "fixture" } }],
+        ["change_memory_provider", { id: "p1", provider: "memorycloud", choice: { provider: "beads" } }],
       ]);
       expect(calls.map(([c]) => c).slice(-3)).toEqual(["memory_save", "memories_list", "change_memory_provider"]);
-    } finally { gated = null; }
+    } finally { gated = null; p.storage = before; }
   });
 
   it("keeps the last text saved when an earlier save of the same memory would finish after it", async () => {
@@ -954,6 +965,9 @@ describe("the Memory view", () => {
     });
 
     it("stays out of chat pills when storage was switched meanwhile", async () => {
+      const before = p.storage;
+      p.storage = { tasks: "beads", memories: "memorycloud", chat: "jsonl" };
+      onTestFinished(() => { p.storage = before; });
       memory = { state: "no_key" };
       await drawn();
       heldLists = [];
@@ -961,9 +975,8 @@ describe("the Memory view", () => {
       await flush();
       expect(heldLists).toHaveLength(1);
       leaveMemory();
-      [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
+      [...el.querySelectorAll("button")].find((b) => b.textContent === "Use local memories")!.click();
       const dialog = document.querySelector("dialog.project-registry")!;
-      dialog.querySelector("input")!.value = "fixture";
       dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
       await flush();
       expect(calls.some(([c]) => c === "change_memory_provider")).toBe(true);
@@ -1872,17 +1885,28 @@ describe("Memory left open while the account changes", () => {
     box.dispatchEvent(new Event("input"));
   };
 
+  /** The one storage switch left: from the Memory Stack an earlier version connected. */
+  const keptInMemoryStack = () => {
+    const before = p.storage;
+    p.storage = { tasks: "beads", memories: "memorycloud", chat: "jsonl" };
+    onTestFinished(() => { p.storage = before; });
+  };
+  const useLocalMemories = (el: HTMLElement) => {
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Use local memories")!.click();
+    const dialog = document.querySelector("dialog.project-registry")!;
+    dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
+    return dialog;
+  };
+
   it("drops Ana's unsaved edit when Ben signs in, so Ben can switch storage", async () => {
+    keptInMemoryStack();
     memory = { state: "no_key" };
     await typeUnsaved("Ana typed this, unsaved");
     expect(memoryBlocksRestart()).toBe(true);
     account = "ben";
     const el = await drawn();
     expect(memoryBlocksRestart()).toBe(false);
-    [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
-    const dialog = document.querySelector("dialog.project-registry")!;
-    dialog.querySelector("input")!.value = "fixture";
-    dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
+    const dialog = useLocalMemories(el);
     await flush(); await flush();
     expect(calls.filter(([c]) => c === "change_memory_provider")).toHaveLength(1);
     expect(document.body.textContent).not.toContain("Save or cancel your memory edits");
@@ -1983,16 +2007,14 @@ describe("Memory left open while the account changes", () => {
   });
 
   it("drops Ana's set-aside edit when she signs in again while a storage switch runs", async () => {
+    keptInMemoryStack();
     memory = { state: "no_key" };
     await typeUnsaved("Ana typed this, unsaved");
     account = null;
     const el = await drawn();
     let release!: () => void;
     holdForget = new Promise<void>((done) => { release = done; });
-    [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
-    const dialog = document.querySelector("dialog.project-registry")!;
-    dialog.querySelector("input")!.value = "fixture";
-    dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
+    const dialog = useLocalMemories(el);
     await flush();
     account = "ana";
     memoryView(p);
@@ -2004,14 +2026,12 @@ describe("Memory left open while the account changes", () => {
   });
 
   it("drops Ana's set-aside edit when the project's storage is switched while she is signed out", async () => {
+    keptInMemoryStack();
     memory = { state: "no_key" };
     await typeUnsaved("Ana typed this, unsaved");
     account = null;
     const el = await drawn();
-    [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
-    const dialog = document.querySelector("dialog.project-registry")!;
-    dialog.querySelector("input")!.value = "fixture";
-    dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
+    const dialog = useLocalMemories(el);
     await flush(); await flush();
     dialog.remove();
     expect(calls.filter(([c]) => c === "change_memory_provider")).toHaveLength(1);
@@ -2151,15 +2171,13 @@ describe("Memory left open while the account changes", () => {
     });
 
     it("is dropped when the project's storage is switched while Ana is signed out", async () => {
+      keptInMemoryStack();
       keep();
       await drawn();
       await deleteIn("crawl-cap");
       account = null;
       const el = await drawn();
-      [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Memory Stack")!.click();
-      const dialog = document.querySelector("dialog.project-registry")!;
-      dialog.querySelector("input")!.value = "fixture";
-      dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
+      const dialog = useLocalMemories(el);
       await flush(); await flush();
       dialog.remove();
       expect(calls.filter(([c]) => c === "change_memory_provider")).toHaveLength(1);
