@@ -728,3 +728,37 @@ fn an_agent_list_under_an_earlier_key_takes_no_one_out() {
     p.reach_guest(list(&p.h.sealing_with()));
     assert_eq!(p.g.j.offers[0].state, OfferState::Removed);
 }
+
+#[test]
+fn a_canvas_change_under_an_earlier_key_is_passed_over_and_the_canvas_synced_again() {
+    let mut p = Pair::enrolled();
+    let old = p.h.sealing_with();
+    let change = |key: &RoomKey, id: &str| {
+        let part = crate::canvas_room::Part {
+            doc: "yoke-1/c1".into(),
+            op: "update".into(),
+            id: id.into(),
+            part: 0,
+            parts: 1,
+            data: "AAA=".into(),
+        };
+        crate::canvas_room::seal(key, Sender::Host, ROOM, &part).unwrap()
+    };
+    let taken = |p: &mut Pair| -> Vec<String> {
+        let parts = p.g.take_canvas().parts;
+        parts.into_iter().map(|part| part.id).collect()
+    };
+    p.reach_guest(change(&old, "before"));
+    assert_eq!(taken(&mut p), ["before"]);
+
+    p.h.room.last_seq = 1000;
+    p.h.revoke("m2", &p.relay).unwrap();
+    let kept = p.kept();
+    p.g.take_keys(kept);
+    assert!(p.g.take_canvas().resync, "synced again under the new key");
+    p.reach_guest(change(&old, "after"));
+    assert!(taken(&mut p).is_empty());
+    assert_eq!(p.g.j.last_seq, p.seq, "not sent again");
+    p.reach_guest(change(&p.h.sealing_with(), "new"));
+    assert_eq!(taken(&mut p), ["new"]);
+}

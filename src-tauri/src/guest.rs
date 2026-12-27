@@ -2437,6 +2437,9 @@ impl GuestRoom {
                 }
                 self.j.agents = opened.or(self.j.agents.take())
             }
+            // The window sends the host what its canvas holds, as this person's own work. Nothing is
+            // lost: a new key, like each new connection, syncs every canvas again.
+            "yjs" if self.under_earlier_key(&body) => {}
             "yjs" => match crate::canvas_room::open(
                 &self.opening(&body, f.seq),
                 Sender::Host,
