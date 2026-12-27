@@ -6081,6 +6081,21 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             .unwrap();
         }
 
+        /// From here until the returned call, a remote Mac answers everything but a ticket: ssh
+        /// can't connect to send one.
+        pub(crate) fn unreachable_for_tickets(&self) -> impl FnOnce() {
+            let ssh = self.dir.path().join("ssh");
+            let up = fs::read_to_string(&ssh).unwrap();
+            let asleep = r#"said=$(cat)
+case "$said" in *"kitchen ticket "*)
+  echo 'ssh: connect to host box port 22: Operation timed out' >&2; exit 255 ;; esac
+printf '%s\n' "$said" | "#;
+            let (head, run) = up.split_at(up.rfind("\nHOME=").unwrap() + 1);
+            let run = run.replacen("exec /bin/sh", "/bin/sh", 1);
+            fs::write(&ssh, format!("{head}{asleep}{run}")).unwrap();
+            move || fs::write(&ssh, up).unwrap()
+        }
+
         /// Run the fake ssh and kitchen once. macOS checks a newly written script the first time
         /// it runs, which can take over a second: too long for a test with a short deadline.
         pub(crate) fn start_scripts(&self) {

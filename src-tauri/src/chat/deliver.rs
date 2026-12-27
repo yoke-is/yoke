@@ -1347,16 +1347,7 @@ exit $rc"#,
     fn a_ticket_that_never_reached_its_mac_leaves_the_message_as_it_was() {
         let s = Swarm::on("box");
         let id = saved_and_quit(&s);
-        let ssh = s.rig.dir.path().join("ssh");
-        let up = fs::read_to_string(&ssh).unwrap();
-        // Its Mac answers everything until the ticket itself.
-        let asleep = r#"said=$(cat)
-case "$said" in *"kitchen ticket "*)
-  echo 'ssh: connect to host box port 22: Operation timed out' >&2; exit 255 ;; esac
-printf '%s\n' "$said" | "#;
-        let (head, run) = up.split_at(up.rfind("\nHOME=").unwrap() + 1);
-        let run = run.replacen("exec /bin/sh", "/bin/sh", 1);
-        fs::write(&ssh, format!("{head}{asleep}{run}")).unwrap();
+        let wake = s.rig.unreachable_for_tickets();
         let (t, project) = (restarted(&s.rig), &s.project.id);
         let resume = |hours: u64| {
             let now = now_ms() + hours * 3_600_000;
@@ -1376,7 +1367,7 @@ printf '%s\n' "$said" | "#;
         assert_eq!(state(&events, &id), Some(Delivered::Refused));
         assert_eq!(notes(&events, "send-unconfirmed-"), 0);
 
-        fs::write(&ssh, &up).unwrap();
+        wake();
         ask().unwrap();
         assert_eq!(
             state(&t.load(project).unwrap(), &id),
