@@ -193,14 +193,19 @@ afterAll(async () => {
   // still waiting when the file ends, and once its time is up nothing may ask for a frame.
   const frame = vi.fn();
   let waiting = 0;
+  // The clock stands still, so the wait is there however long the redraw takes.
+  const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
   try {
     const { render } = await import("./app");
     const { SOON } = await import("./renderSoon");
-    render();
+    // Before the redraw: one that itself asks for a background redraw has set the timer already.
     const armed = timeouts.mock.calls.length;
+    render();
     render(SOON);
-    waiting = timeouts.mock.calls.length - armed;
+    // Rounded: the app works the delay out from fractions of a millisecond.
+    waiting = timeouts.mock.calls.slice(armed).filter(([, ms]) => Math.round(Number(ms)) === SOON_BATCH.ms).length;
   } finally {
+    clock.mockRestore();
     stopAppTimers();
     vi.stubGlobal("requestAnimationFrame", frame);
     await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 200));
