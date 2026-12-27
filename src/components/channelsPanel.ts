@@ -2,6 +2,7 @@
 // added, and + to add one. An invited person has the ones they can read, as the host's app shares
 // them (`GuestView.channels`), and can't change them, only join and leave the public ones; an
 // invited Admin can add one, which the host's app does for them.
+import { settingsUnderTask } from "../settingsFront";
 import { listen } from "@tauri-apps/api/event";
 import { call, render, state, type GuestView } from "../app";
 import { button, focusKeyed, h } from "../dom";
@@ -737,6 +738,16 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   );
 }
 
+/** Take the open marks off the gear and the conversation's row in `view` unless `shown`, the panel
+ *  that has the column on the right, is theirs: either can be open under another panel. */
+export function markOnlyShown(view: HTMLElement, shown: string | undefined) {
+  if (shown !== "channel-settings") view.querySelector(".channel-settings")?.setAttribute("aria-expanded", "false");
+  if (shown !== "dm") for (const row of view.querySelectorAll(".dm-row[aria-current]")) {
+    row.classList.remove("current");
+    row.removeAttribute("aria-current");
+  }
+}
+
 /** Above everything, the way to the threads the person is in, in every channel. */
 function threadsRow(project: string, listed: boolean, unread: number): HTMLElement {
   const said = `${unread} ${unread === 1 ? "thread has" : "threads have"} new replies`;
@@ -848,7 +859,7 @@ function addForm(p: Project, cooks: Cooks, people: People, note?: string): HTMLE
 export function openChannelSettings(project: string, channel: string) {
   const c = channelsOf(project).channels.find((x) => x.id === channel);
   if (!c) return;
-  const behind = settings?.project === project && settings.channel === channel && !settingsInFront(project);
+  const behind = settings?.project === project && settings.channel === channel && (!settingsInFront(project) || settingsUnderTask());
   if (!behind) settings = { project, channel, agents: pickOf(c.agents), people: pickOf(c.people), opened: { agents: c.agents ?? null, people: c.people ?? null } };
   putSettingsInFront(project);
   moveTo(project, channel);
@@ -883,6 +894,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     shutSettings();
     return null;
   }
+  if (settingsUnderTask()) return null;
   const { cooks, people } = offered.get(p.id) ?? { cooks: [], people: [] };
   const isPrivate = !now.people.every;
   const there = moved(p.id);
