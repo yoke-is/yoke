@@ -1543,6 +1543,33 @@ describe("what waits on the reader, far from what's drawn", () => {
     }
   });
 
+  it("counts that question's channel as waiting on them, not as a mention too", async () => {
+    const remote = { ...p, id: "far", remote_agent: true, kitchen: { host: "mini", name: "yoke" } };
+    app.state.projects = [remote];
+    app.call.mockImplementation(((cmd: string) => Promise.resolve(cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c-launch", name: "launch", at: 2 }], placed: { ask: "c-launch", hey: "c-launch" } } : null)) as never);
+    try {
+      const omar = { id: "user_omar", name: "Omar Diaz", role: "guest" as const };
+      const now = Date.now();
+      const asked: ChatEvent[] = [
+        { type: "sent", id: "ask", at: now - 9, to: "far", label: "AD", text: "@all what next?", author: omar },
+        { type: "reply", id: "ask", at: now - 8, file: "ask.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nShip it?` },
+      ];
+      const row = () => {
+        const el = chatView(remote as never).querySelector('[data-channel="c-launch"]')!;
+        return [el.querySelector(".channel-waiting")?.textContent, el.querySelector(".channel-mentions")?.textContent];
+      };
+      threads.set("far", asked);
+      chatView(remote as never);
+      await channelsRead();
+      expect(row()).toEqual(["1", undefined]);
+      threads.set("far", [...asked, { type: "sent", id: "hey", at: now - 7, to: "far", label: "AD", text: "@all look", author: omar }]);
+      expect(row()[1]).toBe("@");
+    } finally {
+      app.state.projects = [p];
+      app.call.mockImplementation(async () => null);
+    }
+  });
+
   it("marks the thread where a joined person's message didn't go, and opens it", async () => {
     const { encodeReply } = await import("../replyLogic");
     const reply = (id: string, to: string, status: string) => ({ id, at: 9, text: `Words ${id}`, context: encodeReply({ id: to, source: `message|${to}`, from: "Owner", text: "Q" }), ack: { status, message: "No" } });

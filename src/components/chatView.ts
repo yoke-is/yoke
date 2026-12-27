@@ -469,7 +469,7 @@ export function chatView(p: Project): HTMLElement {
     const root = notSent(m) ? threads.goesTo(m.context) : null;
     if (root) unsent.set(root, m.text);
   }
-  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), new Set([...answerIds, ...unlisted.keys()]), Date.now(), selfHandles(p));
+  const mentioned = unopenedMentions(p, turns, answerIds, asks);
   const ids = groups.map(([first]) => first.id);
   if (jump?.project === p.id) {
     const id = jump.key.split("#")[0];
@@ -618,13 +618,14 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
   const unsent = isGuestIn(p.id) ? joinedIn(p.id)?.outbox ?? [] : [];
   // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
   const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id)]);
-  const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds).map((t) => t.id));
+  const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds, asks).map((t) => t.id));
   const people = admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }));
   return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length);
 }
 
-const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>
-  mentionMarks(turns, viewerIn(p.id), ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
+/** Those in blue: one that also waits on the viewer's answer (`answerIds`, `asks`) is red. */
+const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>, asks: readonly { id: string }[]) =>
+  mentionMarks(turns, viewerIn(p.id), ownHandles(p), openedIn(browserStore(), p.id), new Set([...answerIds, ...asks.map((e) => e.id)]), Date.now(), selfHandles(p));
 
 /** The threads the viewer is in as last worked out, kept while no message, channel or name changed. */
 let inThreads: { events: unknown; view: unknown; key: string; threads: MyThread[] } | null = null;
@@ -678,7 +679,7 @@ export function threadsView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   mount(main, [problem ? unreachableBanner(p, problem) : chatRestart(p) ?? guestBanner(p), teamLine(p), box, terminalDrawer(p)]);
   // Only the thread open beside the list can be read here.
-  const mentioned = unopenedMentions(p, chatTurns(p), answerIds);
+  const mentioned = unopenedMentions(p, chatTurns(p), answerIds, asks);
   watchMentions = () => watchMentionsRead(null, mentioned.flatMap((t) => {
     const found = inThreadPanel(t.id);
     return found ? [watchedMention(p, t, found, found.closest(".thread-list") ?? undefined)] : [];
