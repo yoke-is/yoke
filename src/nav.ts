@@ -4,16 +4,19 @@ import { render, select, setMode, setView, state } from "./app";
 import { boardLabel, boardTask, closeBoardTask, filterBoardLabel, forgetLeftBoard, landOn, openBead } from "./board";
 import { channelGone, currentChannel, moveTo } from "./components/channelsPanel";
 import { chatTask, clearChatTask, openChatTask } from "./components/chatTaskPanel";
-import { readAt, readingPlace, type ReadingPlace } from "./components/chatView";
+import { drawThreads, readAt, readingPlace, threadsDrawn, type ReadingPlace } from "./components/chatView";
 import { NavHistory, type Place } from "./navLogic";
 import { bringBack, nameThread, newPlace, spots, type Spots } from "./navScroll";
 import { browserGuest } from "./platform";
 import { dropThread, listThreads, openThread, setThread, threadsListed } from "./threadOpen";
 
-interface Kept { spots: Spots; chat: ReadingPlace | null }
+/** `threads`: what the Threads list showed, which can be more than its first page. */
+interface Kept { spots: Spots; chat: ReadingPlace | null; threads: ReadonlySet<string> | null }
 const history = new NavHistory<Kept>();
 /** The place last noted, whose scroll is kept as it is left. */
 let last: Place | null = null;
+/** What the Threads list shows there: read now, since another project's list takes its place. */
+let listed: ReadonlySet<string> | null = null;
 /** Drawing a place gone back to: only what those draws end at is noted. */
 let restoring = false;
 /** Stops the card gone back to from opening once the Board lists it. */
@@ -39,7 +42,7 @@ function here(): Place | null {
 
 nameThread(() => (state.selected && openThread(state.selected)?.root) || "");
 
-const keep = (): Kept => ({ spots: spots(), chat: last?.project && last.channel !== undefined ? readingPlace(last.project, last.channel) : null });
+const keep = (): Kept => ({ spots: spots(), chat: last?.project && last.channel !== undefined ? readingPlace(last.project, last.channel) : null, threads: listed && new Set(listed) });
 
 /** Record the window's place; the app calls this after every draw and when the Board opens or closes a card or changes its label. */
 export function notePlace() {
@@ -50,6 +53,7 @@ export function notePlace() {
     newPlace();
   }
   last = place;
+  listed = place.project && place.threads ? threadsDrawn(place.project) : null;
   markButtons();
 }
 
@@ -81,7 +85,7 @@ function go(by: 1 | -1): boolean {
   dropCard();
   restoring = true;
   try {
-    restore(step.place, step.kept?.chat ?? null);
+    restore(step.place, step.kept);
   } finally {
     restoring = false;
   }
@@ -97,7 +101,7 @@ function cardGone() {
   markButtons();
 }
 
-function restore(place: Place, chat: ReadingPlace | null) {
+function restore(place: Place, kept: Kept | undefined) {
   if (place.mode !== "view") {
     // A full-window screen opens over the project it was opened from.
     if (place.project && state.selected !== place.project) select(place.project);
@@ -122,10 +126,11 @@ function restore(place: Place, chat: ReadingPlace | null) {
   if (place.channel !== undefined) {
     moveTo(project, place.channel);
     if (place.threads) listThreads(project);
+    if (kept?.threads) drawThreads(project, kept.threads);
     if (place.thread) setThread(project, place.thread);
     else dropThread();
     // The channel behind the list isn't drawn: its place would go to the next one that is.
-    if (chat && !place.threads) readAt(project, chat);
+    if (kept?.chat && !place.threads) readAt(project, kept.chat);
   }
   if (place.task) {
     if (state.view !== place.view) setView(place.view, place.threads);

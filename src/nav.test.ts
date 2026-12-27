@@ -30,7 +30,7 @@ vi.mock("./components/chatTaskPanel", () => ({
   clearChatTask: vi.fn(() => { chatPanel.task = null; }),
   openChatTask: vi.fn((_p: string, id: string) => { chatPanel.task = id; }),
 }));
-const chatAt = vi.hoisted(() => ({ channel: "general", gone: new Set<string>(), at: "end" }));
+const chatAt = vi.hoisted(() => ({ channel: "general", gone: new Set<string>(), at: "end", drawn: new Set<string>() }));
 vi.mock("./components/channelsPanel", () => ({
   currentChannel: () => chatAt.channel,
   channelGone: (_p: string, c: string) => chatAt.gone.has(c),
@@ -39,12 +39,14 @@ vi.mock("./components/channelsPanel", () => ({
 vi.mock("./components/chatView", () => ({
   readingPlace: () => chatAt.at,
   readAt: vi.fn((_p: string, at: string) => { chatAt.at = at; }),
+  threadsDrawn: () => chatAt.drawn,
+  drawThreads: vi.fn(),
 }));
 import { closeThreadList, dropThread, listThreads, openThread, setThread, threadsListed } from "./threadOpen";
 import { canGoBack, canGoForward, goBack, goForward, notePlace } from "./nav";
 import { forgetLeftBoard, landOn, openBead } from "./board";
 import { openChatTask } from "./components/chatTaskPanel";
-import { readAt } from "./components/chatView";
+import { drawThreads, readAt } from "./components/chatView";
 
 const go = (fn: () => void) => { fn(); notePlace(); };
 
@@ -261,4 +263,26 @@ it("passes over another project in the web app, which has one open at a time, bu
     app.state.projects = projects;
     app.state.joined = [];
   }
+});
+
+it("goes back to the Threads list with the threads it had listed when it was left", () => {
+  go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "chat"; closeThreadList(); dropThread(); chatAt.channel = "launch"; });
+  go(() => { listThreads("a"); chatAt.drawn = new Set(["t1"]); });
+  // Show more, in the same place.
+  go(() => { chatAt.drawn.add("t2"); });
+  // The other project's own list is the one drawn by the time the first is left.
+  go(() => { app.state.selected = "b"; listThreads("b"); chatAt.drawn = new Set(["u1"]); });
+  vi.mocked(drawThreads).mockClear();
+  expect(goBack()).toBe(true);
+  expect(vi.mocked(drawThreads).mock.calls).toEqual([["a", new Set(["t1", "t2"])]]);
+  notePlace();
+  expect(goForward()).toBe(true);
+  expect(drawThreads).toHaveBeenLastCalledWith("b", new Set(["u1"]));
+  notePlace();
+  // A channel has no such list.
+  go(() => { closeThreadList(); chatAt.channel = "general"; });
+  go(() => { app.state.view = "library"; });
+  vi.mocked(drawThreads).mockClear();
+  expect(goBack()).toBe(true);
+  expect(drawThreads).not.toHaveBeenCalled();
 });
