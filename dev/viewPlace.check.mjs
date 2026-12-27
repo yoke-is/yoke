@@ -163,6 +163,7 @@ async function run(engine) {
     const listed = async () => ({ list: await page.locator('.threads-list').count(), thread: await page.locator('.thread-panel').count(),
       narrow: await page.evaluate(() => document.querySelector('main.chat').classList.contains('narrow')) });
     await page.locator('.threads-row').click();
+    await page.locator('.threads-picks').getByRole('button', { name: 'All', exact: true }).click();
     await page.locator('.threads-item[data-thread="ask"]').click();
     await page.locator(LIST).waitFor();
     for (const [size, narrow] of [[WIDE, false], [SMALL, true]]) {
