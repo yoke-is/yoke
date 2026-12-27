@@ -411,7 +411,6 @@ impl Rooms {
     }
 
     fn start(&self, mut h: HostRoom) {
-        h.keep_private();
         let project = h.room.project.clone();
         if let Some(n) = self.canvas_notify.get().cloned() {
             let p = project.clone();
@@ -430,6 +429,7 @@ impl Rooms {
             token.clone(),
             Arc::clone(&links_seen),
         );
+        h.keep_private();
         let (outbox, rx) = mpsc::channel();
         let live = Live {
             room: Arc::new(Mutex::new(h)),
