@@ -533,10 +533,10 @@ class Sketch {
         this.leave();
         return;
       }
-      this.status.textContent = `${people ? "Sent" : "Attached"} the revision you chose. Your later edits remain a draft.`;
+      this.status.textContent = `${people ? "The revision you chose is on its way." : "Attached the revision you chose."} Your later edits remain a draft.`;
     } catch (e) {
       this.queue = this.queue.catch(() => {});
-      const done = people ? "Sketch sent" : "Sketch attached";
+      const done = people ? "Sketch on its way" : "Sketch attached";
       this.status.textContent = !this.io.running() ? (went() ? `Stopped. ${done}. Its saved draft remains here; Resume to finish.` : people && e instanceof Error && e.message !== "stopped" ? e.message : connectionPauseReason(people ? "sending" : "attaching")) : went()
         ? `${done}. Couldn't clear its saved draft; retry to finish.`
         : people && e instanceof Error ? e.message : "Couldn't finish attaching. Your sketch remains here to retry.";

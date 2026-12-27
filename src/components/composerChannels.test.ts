@@ -1303,6 +1303,11 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();
     await flush();
   };
+  /** Press Send to chat where there is nothing to ask: it goes at once. */
+  const sendNow = async () => {
+    document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
+    await vi.waitFor(() => expect(went()).toHaveLength(1));
+  };
   const attach = async () => {
     document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
     await vi.waitFor(() => expect(document.querySelector(".attach-strip")).not.toBeNull());
@@ -1443,9 +1448,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     document.querySelector<HTMLButtonElement>(".sketch-history-item")!.click();
     await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>(".inline-sketch input")!.value).toBe("Logo"));
     await flush();
-    await attach();
+    await sendNow();
     expect(asks()).toBe("");
-    await enter();
     expect(went()).toEqual([[expect.any(String), "general"]]);
   });
 
@@ -1455,9 +1459,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     keptSketch = { scene, note: "Move the logo" };
     await launch(true);
     await canvas();
-    await attach();
+    await sendNow();
     expect(asks()).toBe("");
-    await enter();
     expect(went()).toEqual([[expect.any(String), "general"]]);
   });
 
@@ -1517,6 +1520,8 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       keptSketch = { scene, note: "Move the logo" };
       await launch(true);
       await canvas();
+      // Beside a message being written, it waits for Send.
+      type("Look at this");
       await attach();
       expect(asks()).toBe("");
       app.state.joined = [];

@@ -8,6 +8,7 @@ import { isGuestIn, joinedIn } from "./role";
 import { fitRoomImage } from "./roomImage";
 import { connectionsRunning } from "./stopSignal";
 import { toast } from "./components/toast";
+import type { SketchDraft } from "./components/inlineSketch";
 
 export interface DmPerson {
   id: string;
@@ -38,7 +39,8 @@ export const andList = (names: readonly string[]) =>
  *  them failed, it goes only to those it hasn't reached. */
 export function sketchSender(p: Project) {
   let last = { sketch: "", reached: new Set<string>() };
-  return async (sketch: string, words: string, png: Blob, to: readonly DmPerson[]): Promise<void> => {
+  return async (draft: SketchDraft, words: string, png: Blob, to: readonly DmPerson[]): Promise<void> => {
+    const sketch = JSON.stringify([draft.scene, draft.note]);
     if (last.sketch !== sketch) last = { sketch, reached: new Set() };
     const { reached } = last;
     const picture = await fitRoomImage(PNG_URL + await blobToBase64(png));
@@ -54,12 +56,13 @@ export function sketchSender(p: Project) {
       }
     }
     const went = to.filter((x) => reached.has(x.id)).map((x) => x.name);
-    if (failed.length) throw new Error(`${went.length ? `Sent to ${andList(went)}. ` : ""}Couldn't send to ${andList(failed)}: ${why}`);
+    if (failed.length) throw new Error(`${went.length ? `On its way to ${andList(went)}. ` : ""}Couldn't send to ${andList(failed)}: ${why}`);
   };
 }
 
-/** The sketch went and closed: show the one conversation it is in, or say who has it. */
+/** The sketch is on its way and closed: show the one conversation it is in, or say whose. Each
+ *  conversation says once it is delivered. */
 export function sketchSent(p: Project, to: readonly DmPerson[]) {
   if (to.length === 1) openDm(p.id, to[0].id);
-  toast(`Sent your sketch to ${andList(to.map((x) => x.name))} as a DM.`, { plain: true });
+  toast(`Your sketch is on its way to ${andList(to.map((x) => x.name))} as a DM.`, { plain: true });
 }

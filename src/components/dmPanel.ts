@@ -148,7 +148,11 @@ export function dmPanel(p: Project): HTMLElement | null {
     d.count = messages.length;
     queueMicrotask(() => {
       const body = d.list.parentElement;
-      if (body) body.scrollTop = body.scrollHeight;
+      if (!body) return;
+      const newest = () => void (body.scrollTop = body.scrollHeight);
+      newest();
+      // A picture has no height until it loads.
+      for (const pic of d.list.querySelectorAll<HTMLImageElement>(".dm-picture img")) if (!pic.complete) pic.addEventListener("load", newest, { once: true });
     });
   }
   // On screen and in front is read; a window in the background leaves it unread.

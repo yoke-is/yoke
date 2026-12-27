@@ -607,26 +607,26 @@ it("sends a sketch as a DM to several people at once, then clears it and closes"
 it("keeps strokes drawn while a DM is on its way, whether it went or not",async()=>{
  for(const error of [undefined,"Couldn't send to Ada: offline"]){
   const r=await dmRig();r.tick("m1");await r.sendDm();r.edit("later");await r.answer(error);
-  expect(inlineSketch("p1")).toBe(r.root);expect(r.status()).toBe(error??"Sent the revision you chose. Your later edits remain a draft.");
+  expect(inlineSketch("p1")).toBe(r.root);expect(r.status()).toBe(error??"The revision you chose is on its way. Your later edits remain a draft.");
   expect(vi.mocked(r.io.save).mock.calls.some(([draft])=>draft===null)).toBe(false);expect(r.dm.sent).not.toHaveBeenCalled();
   dropSketches(new Set());
  }
 });
 it("says who a DM didn't reach and stays open with the same people picked, to press again",async()=>{
- const r=await dmRig();r.tick("m1");r.tick("m2");await r.sendDm();await r.answer("Sent to Ada. Couldn't send to Bo: offline");
- expect(r.status()).toBe("Sent to Ada. Couldn't send to Bo: offline");expect(inlineSketch("p1")).toBe(r.root);
+ const r=await dmRig();r.tick("m1");r.tick("m2");await r.sendDm();await r.answer("On its way to Ada. Couldn't send to Bo: offline");
+ expect(r.status()).toBe("On its way to Ada. Couldn't send to Bo: offline");expect(inlineSketch("p1")).toBe(r.root);
  await r.sendDm();expect(r.dm.send).toHaveBeenCalledTimes(2);await r.answer();expect(r.dm.sent).toHaveBeenCalledWith([ada,bo]);
 });
 it("Stop before the picture is made sends no DM; one that went first isn't sent again after Resume",async()=>{
  const r=await dmRig();let running=false;r.io.running=()=>running;r.tick("m1");await r.sendDm();
  expect(r.dm.send).not.toHaveBeenCalled();expect(r.status()).toContain("Stopped");
  running=true;await r.sendDm();running=false;stopped();await r.answer();
- expect(r.status()).toBe("Stopped. Sketch sent. Its saved draft remains here; Resume to finish.");
+ expect(r.status()).toBe("Stopped. Sketch on its way. Its saved draft remains here; Resume to finish.");
  running=true;await r.sendDm();expect(r.dm.send).toHaveBeenCalledTimes(1);expect(inlineSketch("p1")).toBeNull();
 });
 it("a sketch that went to one place still goes to another: only the same people are skipped",async()=>{
  const r=await dmRig();let fail=true;r.io.save=vi.fn(async draft=>{if(draft===null&&fail)throw Error("disk busy");});
- r.tick("m1");await r.sendDm();await r.answer();expect(r.status()).toContain("Sketch sent. Couldn't clear its saved draft");
+ r.tick("m1");await r.sendDm();await r.answer();expect(r.status()).toContain("Sketch on its way. Couldn't clear its saved draft");
  r.tick("m2");await r.sendDm();expect(r.dm.send).toHaveBeenCalledTimes(2);await r.answer();
  fail=false;press(r.root,"Send to chat");await flush();expect(r.io.attach).toHaveBeenCalledTimes(1);expect(r.io.attached).toHaveBeenCalled();
 });

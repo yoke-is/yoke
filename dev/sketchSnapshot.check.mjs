@@ -51,7 +51,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.locator('.composer-wrap .vc-text').evaluate((el) => { el.value = 'Look at this'; el.dispatchEvent(new Event('input')); });
     await sketch.getByLabel('Sketch note', { exact: true }).fill('Attached, not sent');
     await sketch.getByRole('button', { name: 'Send to chat', exact: true }).click();
-    await page.getByText("Your sketch is with the message you were writing. Press Send when it's ready.").waitFor();
+    await page.getByText("Your sketch is waiting in its message box. Press Send there when it's ready.").waitFor();
     await sketch.waitFor({ state: 'detached' });
     assert.equal(await page.locator('.composer-wrap .attach-strip').count(), 1, 'it waits beside the message being written');
     await page.screenshot({ path: `${out}/${engine}-attached.png` });

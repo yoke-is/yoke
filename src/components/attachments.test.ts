@@ -40,10 +40,8 @@ describe("composer attachments", () => {
       return null;
     });
     at = await import("./attachments");
-    // Like the app, which draws into its own root: a dialog open on the page stays through a render.
     app.render.mockImplementation(() => {
-      const open = [...document.querySelectorAll(".draw-scrim")];
-      document.body.replaceChildren(...[at.attachmentNote(here as never), at.attachmentChips(here as never)].filter((x) => x !== null), ...open);
+      document.body.replaceChildren(...[at.attachmentNote(here as never), at.attachmentChips(here as never)].filter((x) => x !== null));
     });
   });
   afterEach(() => {

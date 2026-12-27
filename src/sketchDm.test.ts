@@ -37,21 +37,23 @@ it("an invited person can pick the owner and whoever has written to them, never 
 
 it("sends each person the words and picture, and again only to those it didn't reach", async () => {
   const send = sketchSender(p);
+  const s1 = { scene: "s1", note: "Move the logo" };
   const png = new Blob(["picture"]);
   app.call.mockImplementation(async (_p: string, to: string) => (to === "m2" ? "Yoke couldn't send that." : null));
-  await expect(send("s1", "Move the logo", png, [ada, bo])).rejects.toThrow("Sent to Ada. Couldn't send to Bo: Yoke couldn't send that.");
+  await expect(send(s1, "Move the logo", png, [ada, bo])).rejects.toThrow("On its way to Ada. Couldn't send to Bo: Yoke couldn't send that.");
   app.call.mockClear().mockResolvedValue(null);
-  await send("s1", "Move the logo", png, [ada, bo]);
+  // Kept as a draft meanwhile, it is still the same sketch.
+  await send({ ...s1, entry: "h1" }, "Move the logo", png, [ada, bo]);
   expect(app.call.mock.calls).toEqual([["p", "m2", "Move the logo", "data:image/png;base64,cGljdHVyZQ=="]]);
   // A changed sketch is a new one for everyone.
   app.call.mockClear();
-  await send("s2", "Move the logo", png, [ada, bo]);
+  await send({ ...s1, scene: "s2" }, "Move the logo", png, [ada, bo]);
   expect(app.call.mock.calls.map((c) => c[1])).toEqual(["m1", "m2"]);
 });
 
 it("Stop between two people ends the sending there", async () => {
   app.call.mockImplementation(async () => (observeStop(true), null));
-  await expect(sketchSender(p)("s1", "Look", new Blob(["x"]), [ada, bo])).rejects.toThrow("Sent to Ada. Couldn't send to Bo: Everything is stopped.");
+  await expect(sketchSender(p)({ scene: "s1", note: "Look" }, "Look", new Blob(["x"]), [ada, bo])).rejects.toThrow("On its way to Ada. Couldn't send to Bo: Everything is stopped.");
   expect(app.call).toHaveBeenCalledTimes(1);
 });
 

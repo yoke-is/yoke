@@ -22,7 +22,7 @@ import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPane
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn, joinedIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
-import { channelGone, channelName, showChannel } from "./channelsPanel";
+import { channelGone, channelName, showChannel, waitingWords } from "./channelsPanel";
 
 const files = new Map<string, DraftAttachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
@@ -304,14 +304,15 @@ export async function editSketch(p: Project, sketch: string, name: string) {
  *  sketch reports a later failure to load in its own status line). `from`: the attached sketch
  *  `start` is the drawing of, its note, and the thread whose box it was opened in. */
 export async function draw(p: Project, start?: string, channel = currentChannel(p.id), from?: { sketch: string; note: string; thread: string }): Promise<boolean> {
-  const to = { channel, thread: from?.thread ?? placeOf(p.id) };
+  // The list of threads has no message box to draw over: the channel behind it does.
+  const unboxed = !document.querySelector(".composer-wrap");
+  const to = { channel, thread: from?.thread ?? (unboxed ? "" : placeOf(p.id)) };
   if (viewing(p.id)) {
     notes.set(p.id, { kind: "error", text: "Viewers can't attach sketches." });
     render();
     return false;
   }
-  // The list of threads has no message box to draw over: the channel behind it does.
-  if (!document.querySelector(".composer-wrap")) showChannel(p.id, channel);
+  if (unboxed) showChannel(p.id, channel);
   // The sketch shows an error noted while it is open, not one from before it.
   if (notes.get(p.id)?.kind === "error") notes.delete(p.id);
   // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
@@ -327,7 +328,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
   // A sketch already under way stays the channel's it was started in.
   if (!sketchInProgress(p.id) || !sketchedIn.has(p.id)) sketchedIn.set(p.id, to);
   // The one sketch comes to the box it was asked for in, while that is the one shown.
-  else if (placeOf(p.id) === to.thread) moveSketch(p.id, to.thread);
+  else if (unboxed || placeOf(p.id) === to.thread) moveSketch(p.id, to.thread);
   let seed: SketchDraft | null = null;
   if (start !== undefined) {
     // A saved draft this window can't read is still someone's sketch: keep it.
@@ -372,15 +373,15 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
       const from = sketchedIn.get(p.id) ?? to;
       if (!from.thread && from.channel !== currentChannel(p.id) && !channelGone(p.id, from.channel)) showChannel(p.id, from.channel);
       const box = heldAt(p.id, from.thread);
-      // One whose channel nobody knows waits in the message box, which asks where it goes.
-      if (unplacedTracker.attached(box)) return;
+      // One whose channel nobody knows waits in the message box while that asks where it goes.
+      if (unplacedTracker.attached(box) && waitingWords(p.id)) return;
       // A sketch is a picture and its drawing, or the picture alone in a joined project.
       const alone = attached(box).length === (isGuestIn(p.id) ? 1 : 2);
-      if (!alone || !sendBox(p.id, draft.note.trim())) toast("Your sketch is with the message you were writing. Press Send when it's ready.");
+      if (!alone || !sendBox(p.id, from.thread, draft.note.trim())) toast("Your sketch is waiting in its message box. Press Send there when it's ready.");
     },
     dm: {
       people: () => dmPeople(p),
-      send: (draft, png, people) => sendDm(JSON.stringify(draft), sketchName(draft), png, people),
+      send: (draft, png, people) => sendDm(draft, sketchName(draft), png, people),
       sent: (people) => sketchSent(p, people),
     },
     place: () => {

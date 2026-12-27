@@ -83,7 +83,7 @@ async function run(engine, width, height) {
     await shot('3-dm-picker');
     await press('Send DM');
     await sketch.waitFor({ state: 'detached' });
-    await page.getByText('Sent your sketch to Priya Nair and Ada Lovelace as a DM.').waitFor();
+    await page.getByText('Your sketch is on its way to Priya Nair and Ada Lovelace as a DM.').waitFor();
     assert.equal(await page.locator('.msg.me').filter({ hasText: 'Red button' }).count(), 0, "a DM isn't in the chat");
 
     await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click();
@@ -93,6 +93,7 @@ async function run(engine, width, height) {
     await press('Send DM');
     const picture = page.locator('.dm-panel .dm-picture');
     await picture.locator('img').waitFor();
+    await page.waitForFunction(() => { const b = document.querySelector('.dm-panel .dm-lines')?.parentElement; return b && b.scrollTop + b.clientHeight >= b.scrollHeight - 1; });
     assert.ok(await picture.locator('img').evaluate((el) => el.decode().then(() => el.naturalWidth > 50)));
     await page.waitForTimeout(500);
     await shot('4-dm');

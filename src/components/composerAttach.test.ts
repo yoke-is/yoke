@@ -674,7 +674,9 @@ const sketchRig=async()=>{
   if(cmd==="chat_send"){sent.push(args!);return{type:"sent",id:"m1",at:Date.now(),text:args!.text,to:"p",label:"AD"};}
   return null;
  });
- const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);
+ const {openThread}=await import("../threadOpen");
+ // As the window does: the box is in the open thread, else the channel, and a notice outlives a draw.
+ const draw=()=>document.body.replaceChildren(composer(p as never,openThread("p")?.root??""),...document.querySelectorAll(".toast"));app.render.mockImplementation(draw);
  const send=async(note:string)=>{
   await at.draw(p as never,scene);await flush();
   const box=document.querySelector<HTMLInputElement>(".inline-sketch input")!;box.value=note;box.dispatchEvent(new Event("input"));
@@ -719,4 +721,34 @@ it("with no message box on screen, as on the list of threads, the same canvas op
   await send("From Threads");
   expect(threadsListed("p")).toBe(false);expect(sent).toHaveLength(1);
  }finally{at.resetAttachments();draw();}
+});
+
+it("Sketch on the list of threads stays open over the channel when the box was last in a thread, one under way included",async()=>{
+ const {at,draw,sent}=await sketchRig();const {listThreads,setThread,placeOf}=await import("../threadOpen");
+ const full=()=>document.querySelector(".composer-wrap .inline-sketch.expanded");
+ draw();
+ try{
+  for(const underWay of [false,true]){
+   setThread("p","root");draw();await flush();expect(placeOf("p")).toBe("root");
+   if(underWay){await at.draw(p as never);await flush();expect(full()).not.toBeNull();}
+   listThreads("p");document.body.replaceChildren();
+   await at.draw(p as never);await flush();await flush();
+   expect(placeOf("p")).toBe("");expect(full()).not.toBeNull();at.resetAttachments();
+  }
+  expect(sent).toEqual([]);
+ }finally{at.resetAttachments();draw();}
+});
+
+it("Send to chat sends nothing when the box moved to a thread while the sketch was on its way",async()=>{
+ const {at,draw,send,sent}=await sketchRig();const {setThread,resetThreads,parked}=await import("../threadOpen");
+ const base=call.getMockImplementation()!;let go:()=>void=()=>{};
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{if(cmd==="chat_attach"&&String(args?.path).endsWith(".png"))await new Promise<void>(r=>{go=r;});return base(cmd,args);});
+ draw();
+ try{
+  await send("Move the logo");
+  setThread("p","root");draw();await flush();
+  go();await flush();await flush();
+  expect(sent).toEqual([]);expect(at.messageFor(parked("p",""),"").sent).toHaveLength(2);
+  expect(document.querySelector(".toast")?.textContent).toContain("Your sketch is waiting in its message box.");
+ }finally{at.resetAttachments();resetThreads();draw();await flush();}
 });

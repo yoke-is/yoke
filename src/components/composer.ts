@@ -835,9 +835,9 @@ function setDraft(b: Built, text: string) {
 }
 
 // A sketch sent from its canvas goes as one written here would: same recipients, thread and Stop.
-sendsWith((id, words) => {
+sendsWith((id, thread, words) => {
   const b = built;
-  if (!b || current?.id !== id || switching || going.has(id) || b.text.value.trim() || pastes.get(id)?.length || taskMentions.get(id)?.length) return false;
+  if (!b || current?.id !== id || placeOf(id) !== thread || switching || going.has(id) || b.text.value.trim() || pastes.get(id)?.length || taskMentions.get(id)?.length) return false;
   setDraft(b, words);
   b.vc.controller.sendNow();
   return true;
