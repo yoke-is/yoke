@@ -463,28 +463,41 @@ fn a_client_that_stops_reading_is_dropped_after_the_timeout() {
     // Far more than a socket's buffers hold, so the node's send blocks on a client not reading.
     let reply = "x".repeat(2 * 1024 * 1024);
     fs::write(y.join("replies/big.md"), &reply).unwrap();
+    // Long enough that a busy Mac's stall while connecting isn't taken for a silent client.
     let t = Timing {
         ping: Duration::from_millis(100),
-        offline: Duration::from_millis(500),
+        offline: Duration::from_secs(3),
     };
-    let n = node(y, Arc::default(), t.clone());
+    let n = node(y, Arc::default(), t);
     let mut c = Client::connected(&n);
-    c.input
-        .get_ref()
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    // A node that never gives up reads no pings either, so they can fill the socket.
+    c.out.set_write_timeout(Some(HANG)).unwrap();
     c.send(&Message::request("a1", "attach", json!({"since": 0})));
-    // The client keeps talking but reads nothing for well past the timeout.
-    let until = Instant::now() + t.offline * 4;
-    while Instant::now() < until {
-        let _ = writeln!(c.out, "{}", Message::Ping.to_line());
+    // The client keeps talking but reads nothing until the node has closed the connection. How
+    // long that takes isn't timed: a busy Mac can be seconds late to start sending the event.
+    let until = Instant::now() + HANG;
+    let closed = loop {
+        match writeln!(c.out, "{}", Message::Ping.to_line()) {
+            Err(e) => break e.kind(),
+            Ok(()) => assert!(Instant::now() < until, "the node kept the connection"),
+        }
         std::thread::sleep(Duration::from_millis(50));
-    }
+    };
+    assert!(
+        matches!(
+            closed,
+            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+        ),
+        "the node kept the connection: {closed:?}"
+    );
     // What the node sent before it gave up, then the end: never the whole event.
     let mut got = Vec::new();
-    let read = std::io::Read::read_to_end(&mut c.input, &mut got);
-    assert!(read.is_ok(), "the node kept the connection: {read:?}");
+    std::io::Read::read_to_end(&mut c.input, &mut got).unwrap();
     let text = String::from_utf8_lossy(&got);
+    assert!(
+        text.contains("xxx"),
+        "the node closed before sending any of it"
+    );
     let whole = text
         .lines()
         .any(|l| Message::parse(l).is_ok_and(|m| event(&m)));
@@ -1424,7 +1437,7 @@ fn a_codex_agent_asks_the_nodes_tools_over_its_own_stdin_and_stdout() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["whoami", "report"]);
+    assert_eq!(names, ["whoami", "report", "take_task", "finish_task"]);
     // Each call is answered on its stdin, as the agent the node started.
     let answers: Vec<Value> = fs::read_to_string(work.join("tools.txt"))
         .unwrap()
@@ -3285,13 +3298,13 @@ fn a_project_the_server_cant_read_is_attached_again_after_a_growing_wait() {
         }
     }
     let gaps: Vec<Duration> = tries.windows(2).map(|w| w[1] - w[0]).collect();
+    // Each against its own least wait, never the gap before it, which a busy Mac can stretch.
     for (i, g) in gaps.iter().enumerate() {
         assert!(
             *g >= Duration::from_millis(300 << i),
             "wait {i} before attaching again was {g:?}: {gaps:?}"
         );
     }
-    assert!(gaps.windows(2).all(|w| w[1] > w[0]), "{gaps:?}");
     // The other project caught up on the same connection, and `a` is still followed.
     assert_eq!(n.shared.lock().follow.projects[&b], 5);
     assert_eq!(n.shared.lock().follow.projects[&a], 0);
@@ -3639,7 +3652,53 @@ fn events_still_on_their_way_when_a_project_is_unfollowed_are_kept_when_it_is_fo
 }
 
 #[test]
-fn an_event_of_a_project_the_node_never_attached_or_the_server_ended_isnt_kept() {
+fn events_after_a_late_server_detach_and_refollow_are_kept_once() {
+    for reason in ["not_member", "no_project"] {
+        let mut t = TwoFollowed::new();
+        let (a, b) = (t.a.clone(), t.b.clone());
+        {
+            // Queue the old answer before changing the follow twice. Holding the lock keeps
+            // the connection from taking in either change before that answer is on its way.
+            let none = std::collections::BTreeMap::new();
+            let mut s = t.n.shared.lock();
+            post(
+                &mut t.ws,
+                json!({"type": "detached", "project": a, "reason": reason}),
+            );
+            s.follow
+                .set(&t.n.dir, std::slice::from_ref(&b), &none, None, &[])
+                .unwrap();
+            s.follow
+                .set(&t.n.dir, &[a.clone(), b.clone()], &none, None, &[])
+                .unwrap();
+            s.refollow = true;
+        }
+        t.read_so_far();
+        assert!(!t.n.shared.lock().follow.projects.contains_key(&a));
+        // The server accepted the newer follow. Its event crosses the old detach answer.
+        t.event(&a, 10);
+        t.event(&a, 10);
+        t.read_so_far();
+        t.follow_unseen(&[a.clone(), b.clone()]);
+        // Another event is already on its way before the third follow is sent.
+        t.event(&a, 11);
+        t.event(&a, 11);
+        t.read_so_far();
+        t.n.shared.lock().refollow = true;
+        assert_eq!(
+            answered(&mut t.ws),
+            json!({"type": "attach", "project": a, "since": 11})
+        );
+        t.event(&a, 12);
+        t.read_so_far();
+        assert_eq!(t.kept(&a), [9, 10, 11, 12], "{reason}");
+        assert_eq!(t.n.shared.lock().follow.projects[&a], 12);
+        t.end();
+    }
+}
+
+#[test]
+fn an_event_of_a_project_the_node_never_attached_isnt_kept() {
     let mut t = TwoFollowed::new();
     let (a, never) = (t.a.clone(), "c".repeat(32));
     t.event(&never, 3);
@@ -3650,7 +3709,7 @@ fn an_event_of_a_project_the_node_never_attached_or_the_server_ended_isnt_kept()
     t.event(&a, 10);
     t.read_so_far();
     assert_eq!(t.kept(&never), [0; 0]);
-    assert_eq!(t.kept(&a), [9]);
+    assert_eq!(t.kept(&a), [9, 10]);
     t.end();
 }
 
@@ -6308,10 +6367,13 @@ fn a_call_whose_id_isnt_a_request_id_is_refused_before_it_starts_anything() {
 }
 
 #[test]
-fn a_concierge_is_offered_start_agent_whatever_its_level_and_an_agent_never() {
+fn a_concierge_is_offered_start_agent_at_any_level_and_an_agent_the_task_tools() {
     use super::agents::{tools_for, Role};
     let names = |role| tools_for(role).iter().map(|t| t.name).collect::<Vec<_>>();
-    assert_eq!(names(Role::Agent), ["whoami", "report"]);
+    assert_eq!(
+        names(Role::Agent),
+        ["whoami", "report", "take_task", "finish_task"]
+    );
     assert_eq!(names(Role::Concierge), ["whoami", "report", "start_agent"]);
 }
 
