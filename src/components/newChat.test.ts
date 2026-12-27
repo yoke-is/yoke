@@ -83,6 +83,7 @@ it("sends to a group in its own channel and opens it", async () => {
   write("Ship it");
   await send();
   expect(m.sendMessage.mock.calls[0].slice(1, 7)).toEqual(["Ship it", undefined, false, "Ship it", [], "c1"]);
+  expect(m.sendMessage.mock.calls[0][9], "answers no agent's question").toBe(true);
   expect(m.showChannel).toHaveBeenCalledWith("p", "c1");
   expect(shown()).toBe(false);
 });

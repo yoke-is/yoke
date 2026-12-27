@@ -663,7 +663,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   };
   const forGroups = head(true);
   const forChannels = head(false);
-  const compose = newChat ? button([icon(SquarePen, 14), "New chat"], newChat, "new-chat") : null;
+  const compose = newChat ? focusKeyed(button([icon(SquarePen, 14), "New chat"], newChat, "new-chat"), `new-chat:${p.id}`) : null;
   return h("nav", { class: "channels", "aria-label": "Channels" },
     compose,
     threadsRow(p.id, listed, unreadThreads),
@@ -769,7 +769,7 @@ function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
     }
   });
   const agents = adding && !group && cooks.length ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", cooks.map((c) => ({ id: c.name, label: c.label })), adding.agents) : null;
-  const whom = adding && people.length ? picker("channel-people-choice", "People in it", group ? null : "Everyone in the project", "channel-everyone", "channel-person", people, adding.people, group ? GROUP_NOTE : moved(p.id) ? `${ONLY_THEM} ${STAYS}` : ONLY_THEM)
+  const whom = adding && people.length ? picker("channel-people-choice", "People in it", group ? null : "Everyone in the project", "channel-everyone", "channel-person", people, adding.people, group ? (moved(p.id) ? `${GROUP_NOTE} ${STAYS}` : GROUP_NOTE) : moved(p.id) ? `${ONLY_THEM} ${STAYS}` : ONLY_THEM)
     : group ? h("p", { class: "channel-note" }, "Invite people to the project first: a group is for some of them.") : null;
   const form = h("form", { class: "channel-form" }, input, agents, whom, button("Add", () => void add(p.id), "btn primary"),
     adding?.error ? h("p", { class: "channel-error", role: "alert" }, adding.error) : null);

@@ -505,6 +505,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box:has(> .channels) > .thread { contain: size; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; scrollbar-width: thin; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels > * { flex: 0 0 auto; margin: 0; }
+.compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels > :is(.new-chat, .group-list) { order: 1; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.dm-list, .group-list, ul) { display: flex; align-items: center; gap: 4px; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels :is(.dm-list, .group-list) > ul { display: flex; gap: 4px; }
 .compact-guest > main.chat:has(> .composer-wrap.sketching) > .thread-box > .channels li { flex: 0 0 auto; max-width: 220px; flex-wrap: nowrap; }
@@ -526,6 +527,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box:has(> .channels) > .thread { contain: size; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels { max-height: none; display: flex; align-items: center; gap: 8px; overflow: auto hidden; padding-block: 0; scrollbar-width: thin; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels > * { flex: 0 0 auto; margin: 0; }
+.window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels > :is(.new-chat, .group-list) { order: 1; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.dm-list, .group-list, ul) { display: flex; align-items: center; gap: 4px; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels :is(.dm-list, .group-list) > ul { display: flex; gap: 4px; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels li { flex: 0 0 auto; max-width: 220px; flex-wrap: nowrap; }
