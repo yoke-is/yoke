@@ -1050,9 +1050,49 @@ impl Threads {
                 crate::report::record(&format!(
                     "couldn't tell {cook} its agent request wasn't delivered: {error}"
                 ));
+                self.untold(bridge, source, request, &line)?;
             }
         }
         Ok(())
+    }
+
+    /// Passes on `line`, that agent request `request` wasn't delivered, when the ticket saying so
+    /// may not have reached its sender: beside the outbox file the sender wrote, or else to the person.
+    fn untold(
+        &self,
+        bridge: &KitchenBridge,
+        source: &Project,
+        request: &str,
+        line: &str,
+    ) -> Result<()> {
+        let events = self.load(&source.id)?;
+        let Some((from, to, file)) = events.iter().find_map(|event| match event {
+            Event::AgentChat {
+                id,
+                from,
+                to,
+                file,
+                resend_of,
+                ..
+            } if id == request => {
+                // The host pressed Resend: the sender's own file left `claimed/` long ago.
+                let file = file.as_deref().filter(|_| resend_of.is_none());
+                Some((&from.name, &to.name, file))
+            }
+            _ => None,
+        }) else {
+            return Err(invalid("missing agent request"));
+        };
+        if let Some(file) = file.filter(|_| crate::remote_recovery::running(bridge).is_ok()) {
+            match bridge.note_outbox(source, file, OutboxNote::Refused, line) {
+                Ok(()) => return Ok(()),
+                Err(error) => crate::report::record(&format!(
+                    "an undelivered request's note could not be left: {error}"
+                )),
+            }
+        }
+        let text = format!("{}\n**{from} may not know that its message to {to} wasn't delivered.** Yoke's note telling {from} didn't go through, and Yoke didn't send the message again. Ask {from} to check on {to}, and to send it again if it's still needed.", super::pickup::NEEDS_ANSWER);
+        self.agent_note(&source.id, &format!("{UNTOLD_NOTE}{request}.md"), &text)
     }
 
     /// A receipt is `true` or `{"ticket": …}` once kitchen took the request, `false` otherwise.
@@ -1085,6 +1125,16 @@ const UNCERTAIN_NOTE: &str = "agent-uncertain-";
 /// The agent request a post in `file` says may not have been delivered, when it is such a note.
 pub(crate) fn uncertain_request(file: &str) -> Option<&str> {
     file.strip_prefix(UNCERTAIN_NOTE)?.strip_suffix(".md")
+}
+
+/// What the file name of a note that request `id` wasn't delivered, and its sender couldn't be told,
+/// starts with; `id` follows.
+const UNTOLD_NOTE: &str = "agent-untold-";
+
+/// The undelivered agent request whose sender a post in `file` says couldn't be told, when it is
+/// such a note.
+pub(crate) fn untold_request(file: &str) -> Option<&str> {
+    file.strip_prefix(UNTOLD_NOTE)?.strip_suffix(".md")
 }
 
 /// How many one-shot agent requests still wait for an answer. Thread posts don't count.
@@ -1486,6 +1536,158 @@ mod tests {
             .unwrap();
         let told: Vec<String> = tickets(&rig).into_iter().map(|t| t[4].clone()).collect();
         assert_eq!(told, ["cedar"]);
+    }
+
+    /// The posts in `source`'s thread that wait on the person.
+    fn asks(threads: &Threads, source: &Project) -> Vec<(String, String)> {
+        let events = threads.load(&source.id).unwrap().into_iter();
+        events
+            .filter_map(|e| match e {
+                Event::Posted { file, text, .. } => Some((file, text)),
+                Event::AgentChat { id, text, .. } => Some((id, text)),
+                _ => None,
+            })
+            .filter(|(_, text)| text.starts_with("<!-- yoke:needs-answer -->\n"))
+            .collect()
+    }
+
+    #[test]
+    fn a_sender_its_ticket_cant_reach_finds_the_failure_beside_its_file_or_the_person_is_asked() {
+        use crate::agent_transport::{Message, Transport};
+        struct Refused;
+        impl Transport for Refused {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::NotDelivered("no kitchen".into()))
+            }
+        }
+        for (ticket_goes, note_goes) in [(true, true), (false, true), (false, false)] {
+            let case = format!("ticket {ticket_goes}, note {note_goes}");
+            let rig = crate::bridge::tests::Rig::new();
+            let source = pair(&rig);
+            let t = Threads::new(rig.bridge.store().dir());
+            let post = Outgoing {
+                file: "ask.md".into(),
+                text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
+            };
+            let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+            let claimed = outbox.join("claimed");
+            fs::create_dir_all(&claimed).unwrap();
+            fs::write(claimed.join("ask.md"), &post.text).unwrap();
+            if !ticket_goes {
+                fs::write(rig.dir.path().join("ticket-refused"), "no running kitchen").unwrap();
+            }
+            let mode = |bits| {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&claimed, fs::Permissions::from_mode(bits)).unwrap();
+            };
+            mode(if note_goes { 0o700 } else { 0o500 });
+            // The second read of the same file finds the failure recorded and says nothing more.
+            for _ in 0..2 {
+                assert!(t
+                    .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Refused)
+                    .unwrap());
+            }
+            mode(0o700);
+            assert_eq!(tickets(&rig).len(), 1, "{case}");
+            let request = t
+                .load(&source.id)
+                .unwrap()
+                .iter()
+                .find_map(|e| match e {
+                    Event::AgentChat {
+                        id, reply_to: None, ..
+                    } => Some(id.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            let why = fs::read_to_string(claimed.join("ask.md.why")).ok();
+            let told = format!("Your agent request msg-{request} to AP was not delivered, and Yoke did not resend it. Check AP's live screen before you send it again.\n");
+            assert_eq!(why, (!ticket_goes && note_goes).then_some(told), "{case}");
+            let asked = (
+                format!("agent-untold-{request}.md"),
+                "<!-- yoke:needs-answer -->\n**AD may not know that its message to AP wasn't delivered.** Yoke's note telling AD didn't go through, and Yoke didn't send the message again. Ask AD to check on AP, and to send it again if it's still needed.".to_string(),
+            );
+            let expected = if note_goes { vec![] } else { vec![asked] };
+            assert_eq!(asks(&t, &source), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_resend_that_fails_asks_the_person_when_its_sender_cant_be_told() {
+        use crate::agent_transport::{Message, Transport};
+        struct Refused;
+        impl Transport for Refused {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::NotDelivered("no kitchen".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@AP hello");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let Event::AgentChat { id, .. } = t.load(&source.id).unwrap()[0].clone() else {
+            panic!("a request")
+        };
+        fs::write(rig.dir.path().join("ticket-refused"), "no running kitchen").unwrap();
+        // As `resend_agent` sends it: under a file name the sender never wrote.
+        let again = Request {
+            from: "AD".into(),
+            text: "@AP hello".into(),
+            thread: false,
+            channel: None,
+            answers: None,
+        };
+        let to = route(&rig.bridge, &source, &again).unwrap();
+        let post = Outgoing {
+            file: "host-resend-1.md".into(),
+            text: MARKER.into(),
+        };
+        t.dispatch_agent(
+            &rig.bridge,
+            &source,
+            &post,
+            (again, to),
+            Some(id),
+            None,
+            &|| true,
+            &Refused,
+        )
+        .unwrap();
+        let asks = asks(&t, &source);
+        assert!(
+            matches!(&asks[..], [(file, _)] if file.starts_with("agent-untold-")),
+            "{asks:?}"
+        );
+    }
+
+    #[test]
+    fn a_stop_pressed_while_a_sender_is_told_leaves_nothing_on_its_mac_and_asks_the_person() {
+        use crate::agent_transport::{Message, Transport};
+        /// Presses Stop as the recipient's swarm refuses the request.
+        struct Stopping<'a>(&'a crate::bridge::tests::Rig);
+        impl Transport for Stopping<'_> {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                fs::write(self.0.bridge.store().dir().join(crate::stop::FILE), "").unwrap();
+                Err(BridgeError::NotDelivered("no kitchen".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        let post = Outgoing {
+            file: "ask.md".into(),
+            text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
+        };
+        let claimed = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        let claimed = claimed.join("claimed");
+        fs::create_dir_all(&claimed).unwrap();
+        fs::write(claimed.join("ask.md"), &post.text).unwrap();
+        fs::write(rig.dir.path().join("ticket-refused"), "no running kitchen").unwrap();
+        t.agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Stopping(&rig))
+            .unwrap();
+        assert!(!claimed.join("ask.md.why").exists());
+        assert_eq!(asks(&t, &source).len(), 1);
     }
 
     #[test]

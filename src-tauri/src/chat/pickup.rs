@@ -916,7 +916,7 @@ impl Threads {
 }
 
 /// Marks a line as waiting on the person (`NEEDS_ANSWER_MARKER` in src/thread.ts).
-const NEEDS_ANSWER: &str = "<!-- yoke:needs-answer -->";
+pub(super) const NEEDS_ANSWER: &str = "<!-- yoke:needs-answer -->";
 
 /// `note` as a text to the person's phone, when it is Yoke's own line in `thread`, needs them, and
 /// is the last word on the message it's about (as `waitingAsks` in src/thread.ts has it). What that

@@ -1087,10 +1087,12 @@ fn between_agents(events: &[Event], request: &str) -> bool {
 }
 
 /// Whether `e` only says that one agent's request to another wasn't delivered, or may not have
-/// been: the agents settle that themselves.
+/// been: such a note stays in Yoke, whether the agents settle it or it asks the person to.
 fn agents_delivery_error(events: &[Event], e: &Event) -> bool {
     let request = match e {
-        Event::Posted { file, .. } => crate::chat::uncertain_request(file),
+        Event::Posted { file, .. } => {
+            crate::chat::uncertain_request(file).or_else(|| crate::chat::untold_request(file))
+        }
         Event::AgentChat {
             id,
             reply_to: Some(about),
@@ -2465,6 +2467,17 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         reply(&s, "m3", 2_060, "_Shown before review._");
         request(&s, "r1", 2_100, false);
         uncertain(&s, "r1", 2_110);
+        add(
+            &s,
+            &Event::Posted {
+                id: "t-r1".into(),
+                at: 2_115,
+                file: "agent-untold-r1.md".into(),
+                text: "<!-- yoke:needs-answer -->\n**AP may not know that its message to Dragon wasn't delivered.**".into(),
+                by_concierge: false,
+                answers: None,
+            },
+        );
         let undelivered = "<!-- yoke:needs-answer -->\nAgent message was not delivered. Check Dragon's live screen before submitting a new request. It was not resent automatically.";
         let note = yokes_line(&s, "not-delivered", "r1", 2_120, undelivered);
         add(&s, &serde_json::from_value(note).unwrap());
