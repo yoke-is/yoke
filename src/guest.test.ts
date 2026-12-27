@@ -484,10 +484,10 @@ describe("the sidebar's Leave", () => {
     const { keepSettingsDraft, settingsDraft } = await import("./settingsDrafts");
     keepSettingsDraft("library-paste:r", "Notes");
     keepSettingsDraft("library-paste:other", "Theirs");
-    app.state.joined = view({ removed: true });
+    app.state.joined = [view({ removed: true })];
     app.call.mockRejectedValue({ kind: "failed", message: "No answer." });
     guestLeaveButton(rocket as never)!.click();
-    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", {}));
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" }));
     await new Promise((r) => setTimeout(r, 0));
     expect(settingsDraft("library-paste:r")).toBe("Notes");
     app.call.mockResolvedValue(null);
