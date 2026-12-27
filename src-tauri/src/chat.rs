@@ -2670,6 +2670,9 @@ impl Threads {
                 let mut asked = None;
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
+                        if self.only_telling_left(project, &post) {
+                            continue;
+                        }
                         if let Err(error) = self.held_agent_note(thread, &post) {
                             failed.get_or_insert(error);
                         }

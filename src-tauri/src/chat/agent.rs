@@ -461,6 +461,8 @@ impl Threads {
                 };
                 let why = format!("Agent request was not sent: {explanation}");
                 self.agent_note(&source.id, &post.file, &why)?;
+                // An earlier read may have sent some of its copies.
+                self.mark_untold(source, post);
                 // Even a request that doesn't parse may say who sent it.
                 let sent: Option<serde_json::Value> =
                     serde_json::from_str(post.text[MARKER.len()..].trim()).ok();
@@ -555,6 +557,7 @@ impl Threads {
         if open_thread_copies(&events) + routes.len() > MAX_OPEN_THREAD_COPIES {
             let why = format!("Agent thread post was not sent: this project already has {MAX_OPEN_THREAD_COPIES} unanswered thread posts, counting one for each participant. Wait for answers before posting again.");
             self.agent_note(&source.id, &post.file, &why)?;
+            self.mark_untold(source, post);
             tell_session(
                 bridge,
                 source,
@@ -1096,6 +1099,36 @@ impl Threads {
             untold().remove(&key);
         }
         Ok(told)
+    }
+
+    /// Whether all that is left to do with outbox file `post` is to tell its sender that an agent
+    /// didn't get it.
+    pub(super) fn only_telling_left(&self, source: &Project, post: &Outgoing) -> bool {
+        let key = untold_key(source, post);
+        let untold = || self.untold.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(only_this_left) = untold().get(&key) {
+            return *only_this_left;
+        }
+        // Yoke may have been started again since: a request to one agent has nothing left to send.
+        let hash = format!("{:x}", Sha256::digest(post.text.as_bytes()));
+        let sent = self.load(&source.id).is_ok_and(|events| {
+            let id = events.iter().find_map(|e| match e {
+                Event::AgentChat {
+                    id,
+                    file: Some(file),
+                    request_hash: Some(old),
+                    reply_to: None,
+                    thread: None,
+                    ..
+                } if file == &post.file && old == &hash => Some(format!("not-delivered-{id}")),
+                _ => None,
+            });
+            id.is_some_and(|note| {
+                (events.iter()).any(|e| matches!(e, Event::AgentChat { id, .. } if id == &note))
+            })
+        });
+        untold().insert(key, sent);
+        sent
     }
 
     fn mark_untold(&self, source: &Project, post: &Outgoing) {
@@ -1808,12 +1841,86 @@ mod tests {
         assert!(!claimed.join("ask.md.why").exists());
         assert!(read(&|| true, true));
         let why = fs::read_to_string(claimed.join("ask.md.why")).unwrap();
-        assert_eq!(why.lines().count(), 1, "{why}");
+        assert_eq!(why, "Agent message was not delivered to eng1. It was not resent automatically; check before submitting it again.\n");
         let t = Threads::new(rig.bridge.store().dir());
         assert_eq!(
             thread_copies(&t, &source.id, "@eng1 @eng2 plan it").len(),
             2
         );
+    }
+
+    #[test]
+    fn a_thread_post_refused_when_read_again_still_says_who_missed_it() {
+        let (rig, source) = five_engineers();
+        let claimed = claimed(&rig, &source);
+        fs::write(rig.dir.path().join("ticket-fails"), "no route to host").unwrap();
+        let post = thread_outgoing("ask.md", "AD", "@eng1 plan it");
+        // The first read ended before it could leave the reason, and the swarm is down by now.
+        let t = Threads::new(rig.bridge.store().dir());
+        undelivered(&rig, &source, &t, &post.text);
+        fs::remove_file(claimed.join("ask.md.why")).unwrap();
+        rig.kitchen_cases("  *) echo no >&2; exit 1 ;;");
+        let t = Threads::new(rig.bridge.store().dir());
+        assert!(t
+            .agent_outbox(&rig.bridge, &source, &post, &|| true)
+            .unwrap());
+        let why = fs::read_to_string(claimed.join("ask.md.why")).unwrap();
+        assert!(why.lines().any(|l| l == "Agent message was not delivered to eng1. It was not resent automatically; check before submitting it again."), "{why}");
+    }
+
+    #[test]
+    fn a_file_kept_only_to_tell_its_sender_isnt_called_held_while_everything_is_stopped() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        request(&rig, &source, "ask.md", "AD", "@AP hello");
+        rig.kitchen_cases("  peek) echo no >&2; exit 1 ;;");
+        // Stop comes while it is on its way.
+        let asked = std::cell::Cell::new(0);
+        let until_sent = || {
+            asked.set(asked.get() + 1);
+            asked.get() <= 2
+        };
+        let t = Threads::new(rig.bridge.store().dir());
+        let read = |t: &Threads, deliver: &dyn Fn() -> bool| {
+            t.outbox_while(&rig.bridge, &source.id, deliver).unwrap();
+        };
+        read(&t, &until_sent);
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        assert!(outbox.join("claimed/ask.md").exists());
+        // The same Yoke, then one started again meanwhile.
+        for t in [t, Threads::new(rig.bridge.store().dir())] {
+            read(&t, &|| false);
+            assert!(
+                !(t.load(&source.id).unwrap().iter()).any(|e| matches!(e, Event::Posted { .. }))
+            );
+        }
+        read(&Threads::new(rig.bridge.store().dir()), &|| true);
+        assert!(outbox.join("sent/ask.md.why").exists());
+    }
+
+    #[test]
+    fn a_stop_before_a_restart_doesnt_hide_that_a_request_may_not_have_arrived() {
+        use crate::agent_transport::{Message, Transport};
+        struct Uncertain;
+        impl Transport for Uncertain {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                panic!("Yoke quit while it was on its way")
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        request(&rig, &source, "ask.md", "AD", "@AP hello");
+        let t = Threads::new(rig.bridge.store().dir());
+        let post = rig.bridge.poll_outbox(&source).unwrap().remove(0);
+        let quit = std::panic::AssertUnwindSafe(|| {
+            t.agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Uncertain)
+        });
+        assert!(std::panic::catch_unwind(quit).is_err());
+        let t = Threads::new(rig.bridge.store().dir());
+        t.outbox_while(&rig.bridge, &source.id, &|| false).unwrap();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert!((t.load(&source.id).unwrap().iter())
+            .any(|e| matches!(e, Event::Posted { file, .. } if uncertain_request(file).is_some())));
     }
 
     #[test]
