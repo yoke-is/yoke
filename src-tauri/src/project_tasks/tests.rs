@@ -1623,7 +1623,7 @@ fn an_ask_made_once_isnt_sent_again_when_no_answer_comes() {
             let _ = std::io::Read::read(&mut connection, &mut [0; 1024]);
         }
     });
-    let server = Project::new(&at, "r1", std::sync::Arc::new(|| Ok("t".into())));
+    let server = Project::new(&at, "r1", std::sync::Arc::new(|_| Ok("t".into())));
     let why = server.ask_once("POST", "/import/finish", Some(json!({})));
     assert_eq!(why.unwrap_err().code, None);
     assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);

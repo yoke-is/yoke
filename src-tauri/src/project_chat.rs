@@ -719,7 +719,7 @@ fn in_another_room(place: &Place, room: &Option<String>) -> bool {
 }
 
 /// Tell the host of each message deleted here that may still be on `project`'s server, when it
-/// can't be asked: everything is stopped, no one is signed in, or the project's folder is away.
+/// can't be asked: everything is stopped, no one is signed in, or its record of the move can't be read.
 fn tell_of_deletes(dir: &Path, threads: &Threads, project: &str) -> Result<(), String> {
     // Before its first pass nothing of it went, and that pass is the one to say where it starts.
     if !synced(dir, project) {
