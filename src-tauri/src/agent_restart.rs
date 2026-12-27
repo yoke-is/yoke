@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 const WAIT: Duration = Duration::from_secs(60);
 const LOOK: Duration = Duration::from_secs(1);
 /// How many more looks find it still held before a restart whose answer was lost counts as not taken.
+/// Kitchen drops the hold as it takes the command, before it answers and before the old session ends,
+/// so only a command still on its way in needs the time.
 const SETTLED: u32 = 3;
 
 /// What became of a restart kitchen was asked for, as far as its status shows.
@@ -90,25 +92,28 @@ fn watch(
         let mut seen = End::Unknown;
         match b.status(project) {
             Ok(status) => match status.agents.iter().find(|a| a.name == cook) {
-                Some(a) if needs_restart(a) => {
+                // Once kitchen has said yes, a hold is a new one, from a restart that failed.
+                Some(a) if lost.is_some() && needs_restart(a) => {
                     // A command whose answer was lost may still be on its way in.
                     unchanged += 1;
                     if let Some(e) = lost.as_ref().filter(|_| unchanged > SETTLED) {
                         return Err(e.clone());
                     }
                 }
+                // Also of one that has exited: its old session ended and the new one didn't start.
+                Some(AgentState {
+                    blocked: Some(blocked),
+                    ..
+                }) if startup(blocked) => {
+                    return Ok(End::Held {
+                        blocked: blocked.clone(),
+                    })
+                }
                 Some(a) if a.state == "starting" => seen = End::Starting,
                 // For a moment its old session has ended and the new one hasn't begun.
                 Some(a) if a.state == "exited" => seen = End::Down,
-                Some(a) => {
-                    return Ok(match &a.blocked {
-                        Some(blocked) if startup(blocked) => End::Held {
-                            blocked: blocked.clone(),
-                        },
-                        // At a prompt or paused on a limit, it is up.
-                        _ => End::Back,
-                    });
-                }
+                // At a prompt or paused on a limit, it is up.
+                Some(_) => return Ok(End::Back),
                 None => {}
             },
             Err(e) => eprintln!("yoke: reading {cook} of {} as it restarts: {e}", project.id),
@@ -153,6 +158,8 @@ fn refusal(project: &Project, cook: &str, e: &BridgeError) -> BridgeError {
         ));
     } else if crate::kitchen_revive::not_open(e).is_some() || has("unknown kitchen") {
         "This project's agents aren't running."
+    } else if has("already restarting") {
+        "It is already restarting."
     } else if has("isn't held for") {
         "It isn't waiting for a restart any more."
     } else if has("is working") {
@@ -253,6 +260,23 @@ mod tests {
                 },
                 "didn't start again",
             ),
+            (
+                "exited",
+                failed,
+                End::Held {
+                    blocked: serde_json::from_str(failed).unwrap(),
+                },
+                "didn't start again",
+            ),
+            // Kitchen couldn't begin, so it is held as before.
+            (
+                "blocked",
+                HELD,
+                End::Held {
+                    blocked: serde_json::from_str(HELD).unwrap(),
+                },
+                "didn't start again",
+            ),
             ("exited", "null", End::Down, "no new one"),
         ];
         for (state, blocked, end, says_log) in cases {
@@ -285,6 +309,10 @@ mod tests {
             (
                 "restart refused: eng1 isn't held for a turn kitchen never saw end",
                 "isn't waiting for a restart any more",
+            ),
+            (
+                "restart refused: eng1 is already restarting",
+                "already restarting",
             ),
             ("restart refused: eng1 is working", "started working again"),
             (

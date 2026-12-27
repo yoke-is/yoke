@@ -109,9 +109,10 @@ export async function restartAgent(project: string, cook: string): Promise<Resta
   } catch (e) {
     return e as UiError;
   } finally {
+    // Until the status is read again its row still says it is held, and would offer Restart once more.
+    await refreshProject(project);
     restarting.delete(key);
     render();
-    void refreshProject(project);
   }
 }
 

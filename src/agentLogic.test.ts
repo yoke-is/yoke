@@ -647,6 +647,9 @@ describe("an agent held for a turn that was never seen to end", () => {
     expect(restartSays("Builder", { state: "held", blocked: { kind: "startup", reason: "No startup check-in within 30 seconds; the agent may be waiting at a popup." } })).toBe(
       "Builder didn't start again. Didn't finish starting: it may be waiting at a one-time prompt on its live screen",
     );
+    const failed = "eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end. Kitchen left it running because it couldn't restart it: Claude is not logged in. Once that is fixed, run kitchen restart eng1 again.";
+    expect(restartSays("Builder", { state: "held", blocked: { kind: "startup", reason: failed } })).toBe("Builder wasn't restarted, and is as it was: Claude is not logged in");
+    expect(needsRestart({ blocked: { reason: failed } })).toBe(true);
     expect(restartSays("Builder", { state: "down" })).toContain("hasn't started again");
     expect(restartSays("Builder", { state: "stopped" })).toBe("Everything was stopped before Builder was back.");
     expect(restartSays("Builder", { state: "unknown" })).toContain("couldn't see whether Builder is back");

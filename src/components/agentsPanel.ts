@@ -4,9 +4,9 @@ import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { kitchenDetails, restartNote, restartUnseen } from "./kitchenRestart";
 import { macRestartSays, restartOf } from "../kitchenRestartLogic";
-import { agents, autoRetire, clearFrontDesk, ensureBrief, isRestarting, keepAgent, renameAgent, renameConcierge, restartAgent, retireAgent } from "../agents";
+import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
-import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, needsRestart, restartSays, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
+import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
 import { elapsed, oldestWaiting } from "../thread";
 import { resumeBox } from "./pausedThread";
@@ -50,6 +50,8 @@ import { leadsList } from "./leadsView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 import { keptPaused, setKeptPaused } from "./limitBanner";
 import { withHelpAsk } from "./helpAsk";
+import { needsRestart, restartSays } from "../agentLogic";
+import { isRestarting, restartAgent } from "../agents";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
 function detailsNote(details: string): HTMLElement {
@@ -494,6 +496,11 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const drawnAt = Date.now();
   const oldest = sous ? oldestWaiting(threadTurns(p.id), p.id, drawnAt) : null;
   const waited = oldest === null ? null : h("span", { class: "oldest-wait" }, "Oldest message waiting ", h("span", { "data-since": String(drawnAt - oldest) }, elapsed(oldest)));
+  const restart = guest || !needsRestart(a) ? null
+    : isRestarting(p.id, a.name) ? menuNote("Restarting…")
+    : withContext(menuItem("Restart", () => void restartHeld(p, a.name, shown), "It keeps its conversation. If its last turn is still running, that turn ends."), controlContext(`Restart ${shown}`, p));
+  // The Concierge has a menu only while it needs a restart: nothing else brings it back.
+  const heldLead = sous && restart ? rowMenu(`${p.id}:${a.name}`, shown, [watch, restart, details ? detailsNote(details) : null], p) : null;
   // The mark takes the project square's colours, its task bead's state included; a borrowed task's
   // state comes from the panel's board, so another Mac's square can stay a calmer colour.
   const { color, why } = agentMark(p, a, task);
@@ -518,19 +525,16 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const keepOnLimit = (keep: boolean) => void setKeptPaused(p.id, a.name, keep).catch(() => showNotice(`Yoke couldn't save whether ${shown} stays paused on a limit. Try again.`));
   // Hovered or focused, the countdown in words, with Retire now beside it.
   const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
-  const restart = guest || !needsRestart(a) ? null
-    : isRestarting(p.id, a.name) ? menuNote("Restarting…")
-    : withContext(menuItem("Restart", () => void restartHeld(p, a.name, shown), "It keeps its conversation. If its last turn is still running, that turn ends."), controlContext(`Restart ${shown}`, p));
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
-  // renames. The host's only, and the Concierge has none unless it needs a restart.
+  // renames. The host's only, and the Concierge has none.
   const more = host
     ? rowMenu(
         `${p.id}:${a.name}`,
         shown,
         [
           watch,
-          details ? detailsNote(details) : null,
           restart,
+          details ? detailsNote(details) : null,
           left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
           keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
@@ -543,7 +547,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
         ],
         p,
       )
-    : restart ? rowMenu(`${p.id}:${a.name}`, shown, [watch, details ? detailsNote(details) : null, restart], p) : null;
+    : null;
   const marked = left !== null
     ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / waitOf(autoRetire, clockKey(p.id, a.name))), h("span", { class: "n", "data-retires-at": at, "data-wait": String(waitOf(autoRetire, clockKey(p.id, a.name))), "data-show": "ring" }, retireText(left, true))))
     : mark;
@@ -559,11 +563,11 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
     h("span", { class: "who" }, head, closedPill, status, roleLine ? roleText(roleLine) : null),
-    h("span", { class: "acts" }, more?.button),
+    h("span", { class: "acts" }, (more ?? heldLead)?.button),
     waited,
     opened ? pill : null,
     gap ? h("span", { class: "now task-gap" }, gap) : null,
-    more?.menu,
+    (more ?? heldLead)?.menu,
     owner,
     peek,
     paused,

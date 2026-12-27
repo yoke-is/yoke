@@ -122,8 +122,11 @@ export function restartSays(shown: string, end: RestartEnd): string | null {
       return null;
     case "starting":
       return `${shown} is still starting. Its row shows when it's back.`;
-    case "held":
-      return `${shown} didn't start again. ${heldLine({ blocked: end.blocked })}`.trim();
+    case "held": {
+      // Kitchen says why between these words when it never stopped the agent.
+      const why = /couldn't restart it: (.*?)\. Once that is fixed/s.exec(blockReason({ blocked: end.blocked }))?.[1];
+      return why ? `${shown} wasn't restarted, and is as it was: ${inYokeWords(why)}` : `${shown} didn't start again. ${heldLine({ blocked: end.blocked })}`.trim();
+    }
     case "down":
       return `${shown} stopped, but it hasn't started again. Its conversation is kept.`;
     case "stopped":

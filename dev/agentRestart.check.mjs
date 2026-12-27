@@ -22,6 +22,8 @@ try {
   assert.equal(await menu.getByRole("menuitem", { name: "Restart", exact: true }).count(), 0);
   await page.keyboard.press("Escape");
 
+  const held = page.locator("li.agent", { has: page.locator('button.more-btn[aria-label="More for reviewer"]') }).first().locator(".peek");
+  assert.notEqual(await held.innerText(), "", "a closed row says why its agent is held");
   await open("reviewer");
   const restart = menu.getByRole("menuitem", { name: "Restart", exact: true });
   await restart.waitFor();
@@ -33,8 +35,8 @@ try {
   assert.equal(await restart.count(), 0);
   await shot("agent-restart-under-way");
   await menu.getByText("Restarting…").waitFor({ state: "detached" });
-  await page.waitForFunction(() => !document.querySelector(".agents-panel, .agents")?.textContent.includes("never seen to end"));
   assert.equal(await restart.count(), 0);
+  await held.waitFor({ state: "detached" });
   await shot("agent-restart-back");
 } finally {
   await browser.close();

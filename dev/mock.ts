@@ -74,6 +74,7 @@
 //                       access=owner so do the agents Sam adds
 //   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
+//   heldrestart         the reviewer is held for a turn that was never seen to end, until its Restart
 //   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
@@ -1137,12 +1138,10 @@ let ownedRooms = [
   { room: "8899aabbccddeeff0011223344556677", created: Date.UTC(2026, 11, 9), project: null, name: "Launch plan", on_server: true, ...onLiveServer },
   { room: "7788990011aabbccddeeff2233445566", created: Date.UTC(2026, 6, 20), project: null, name: "Launch plan", old_room: true, relay: "https://relay-staging.yoke.is", test_server: true },
 ];
-/** Cooks `agent_retire` clocked out; they leave the mock's status. */
 /** `?heldrestart`: the reviewer is held for a turn that was never seen to end, until its Restart. */
-let heldRestart = params.has("heldrestart");
-const heldForRestart = (x: KitchenStatus["agents"][number]) => (heldRestart && x.name === "reviewer"
-  ? { ...x, state: "blocked", blocked: { id: "startup", kind: "startup", reason: "reviewer's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart reviewer on the delivery mod by itself. To restart it now with its conversation, run kitchen restart reviewer. If that turn is still running, this ends it." } }
-  : x);
+const held = params.has("heldrestart") ? status.agents.find((x) => x.name === "reviewer") : undefined;
+if (held) Object.assign(held, { state: "blocked", blocked: { id: "startup", kind: "startup", reason: "reviewer's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart reviewer on the delivery mod by itself. To restart it now with its conversation, run kitchen restart reviewer. If that turn is still running, this ends it." } });
+/** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);
 
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
@@ -1824,7 +1823,7 @@ mockIPC(async (cmd, args) => {
   }
   if (cmd === "agent_restart") {
     await new Promise((done) => setTimeout(done, 1500));
-    heldRestart = false;
+    if (held) Object.assign(held, { state: "idle", blocked: null });
     return { state: "back" };
   }
   if (cmd === "agent_retire") {
@@ -2262,7 +2261,7 @@ mockIPC(async (cmd, args) => {
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
       const theirs = guestIn(a.id) && params.has("guestowneragent") ? { owner_agents: [{ member: "m-ana", owner: "Ana Ruiz", name: "finch", runtime: "codex" }] } : {};
-      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(heldForRestart).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
+      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";

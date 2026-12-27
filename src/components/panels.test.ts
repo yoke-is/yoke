@@ -875,7 +875,13 @@ describe("agents panel", () => {
       // Under way, it can't be asked for again.
       expect(await labels("rev")).not.toContain("Restart");
       expect(row(await panel(), "rev").querySelector(".agent-menu")!.textContent).toContain("Restarting…");
+      let read!: () => void;
+      app.refreshProject.mockImplementationOnce(() => new Promise<void>((r) => (read = r)));
       answer({ state: "down" });
+      await vi.waitFor(() => expect(read).toBeTruthy());
+      // Nor until its status is read again: the last one still says it is held.
+      expect(await labels("rev")).not.toContain("Restart");
+      read();
       await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("rev stopped, but it hasn't started again. Its conversation is kept."));
       expect(await labels("rev")).toContain("Restart");
       call.mockImplementation(async (cmd: unknown) => { if (cmd === "agent_restart") throw { kind: "refused", message: "It has started working again." }; return null; });
