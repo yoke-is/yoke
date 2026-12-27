@@ -942,6 +942,7 @@ fn post_each(
     // opened while they were being added is seen as open.
     let view = channels::view(dir, project).map_err(|e| e.to_string())?;
     let written = channels::written(dir, project).map_err(|e| e.to_string())?;
+    let written = written.through(&view, &events);
     for (i, e) in events.iter().enumerate().skip(from) {
         if !running() {
             return Ok(());
@@ -952,12 +953,17 @@ fn post_each(
             let re = body["re"].as_str().unwrap_or_default();
             re.is_empty() || !place.not_posted.iter().any(|(set, _)| set == re)
         });
-        // Written for a private channel's people, and everyone reads that channel now. An answer
-        // still ends the request it is to, below, which everyone there may see.
-        if channels::private_at(&view, &written, i, e).is_some_and(|c| c.people.is_none()) {
+        // Written for a private channel's people, and that channel is for everyone now, or private
+        // again for others. An answer still ends the request it is to, below.
+        let spell = channels::private_at(&view, &written, i, e);
+        if let Some(was) = spell.filter(|s| written.now(s.channel).map(|n| n.nth) != Some(s.nth)) {
+            let why = match was.channel.people {
+                Some(_) => "private_again",
+                None => "opened",
+            };
             if let Some((id, _)) = goes.take() {
                 if !place.not_posted.iter().any(|(set, _)| *set == id) {
-                    set_aside(threads, project, place, id, refused("opened"))?;
+                    set_aside(threads, project, place, id, refused(why))?;
                 }
             }
         }
@@ -1062,6 +1068,10 @@ fn refused(code: &str) -> String {
         "no_channel" => "Its channel isn't on the project server.".into(),
         "opened" => {
             "Its channel was private when it was written, and is open to everyone now.".into()
+        }
+        "private_again" => {
+            "Its channel was opened to everyone after it was written, and is private again now."
+                .into()
         }
         "id_used" => "Someone else's message has its id.".into(),
         "agent_not_in_channel" => "The agent it's for isn't in that channel any more.".into(),

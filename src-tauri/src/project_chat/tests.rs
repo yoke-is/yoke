@@ -2484,6 +2484,41 @@ fn what_was_written_in_private_isnt_posted_once_its_channel_is_open_to_everyone(
 }
 
 #[test]
+fn what_was_written_in_private_isnt_posted_once_its_channel_is_private_for_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let threads = Threads::new(dir.path());
+    let only = |p: &str| Some(vec![p.to_string()]);
+    let (channel, _) = channels::add(
+        dir.path(),
+        PROJECT,
+        "Design",
+        None,
+        only("user_web"),
+        "Hana",
+    )
+    .unwrap();
+    start(dir.path(), &threads, PROJECT, Some(0)).unwrap();
+    let say = |id: &str, text: &str| {
+        channels::place(dir.path(), PROJECT, id, &channel.id).unwrap();
+        let said = [host_message(id, text, None)];
+        threads.add_from_server(PROJECT, &said).unwrap();
+    };
+    say(ASKED, "for the first people");
+    channels::set_people(dir.path(), PROJECT, &channel.id, None, "Hana").unwrap();
+    channels::set_people(dir.path(), PROJECT, &channel.id, only("user_new"), "Hana").unwrap();
+    say("01HOSTMESSAGE0000000000002", "for the new people");
+
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(posted_texts(&log), [json!("for the new people")]);
+    assert_eq!(
+        notices(&threads),
+        ["Yoke couldn't put a message on the project server, so no one there sees it: Its channel \
+          was opened to everyone after it was written, and is private again now."]
+    );
+}
+
+#[test]
 fn a_request_whose_answer_was_written_in_private_is_done_and_the_answer_stays_here() {
     let dir = tempfile::tempdir().unwrap();
     let threads = Threads::new(dir.path());

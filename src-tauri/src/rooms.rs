@@ -2937,10 +2937,10 @@ mod tests {
         let binding = serde_json::json!({"relay": own, "room": ROOM, "by": "Ada", "asked": 1,
             "moved": null, "nothing_there": false, "chat_from": null});
         let token = Arc::clone(&r.token);
-        r.token = Arc::new(move || {
+        r.token = Arc::new(move |server| {
             std::fs::create_dir_all(record.parent().unwrap()).unwrap();
             std::fs::write(&record, binding.to_string()).unwrap();
-            token()
+            token(server)
         });
         // The caller ends the streams of each room named here, and says the project is still shared.
         let ended = r.delete(ROOM, &own).unwrap();
@@ -2962,10 +2962,10 @@ mod tests {
         let record = d.path().join("project-server/Moved.json");
         let binding = serde_json::json!({"relay": own, "room": ROOM, "by": "Ada", "asked": 1});
         let token = Arc::clone(&r.token);
-        r.token = Arc::new(move || {
+        r.token = Arc::new(move |server| {
             std::fs::create_dir_all(record.parent().unwrap()).unwrap();
             std::fs::write(&record, binding.to_string()).unwrap();
-            token()
+            token(server)
         });
         let shares = crate::item_shares::Shares::new(d.path().to_path_buf());
         assert_eq!(
@@ -2989,10 +2989,10 @@ mod tests {
         let binding = serde_json::json!({"relay": own, "room": ROOM, "by": "Ada", "asked": 1,
             "moved": null, "nothing_there": false, "chat_from": null});
         let token = Arc::clone(&r.token);
-        r.token = Arc::new(move || {
+        r.token = Arc::new(move |server| {
             std::fs::create_dir_all(record.parent().unwrap()).unwrap();
             std::fs::write(&record, binding.to_string()).unwrap();
-            token()
+            token(server)
         });
         // The caller ends the streams of each room named here.
         let ended = r.delete(OLD_ROOM, &test).unwrap();
