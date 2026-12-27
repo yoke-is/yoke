@@ -3,11 +3,13 @@
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map(), mode: { kind: "view" } } };
 vi.mock("../app", () => app);
+const signedIn = vi.hoisted(() => ({ person: null as { user_id: string; name: string } | null }));
+vi.mock("../signin", async (real) => ({ ...(await real<typeof import("../signin")>()), signedInPerson: () => signedIn.person }));
 vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
 vi.mock("./promptRail", () => ({ promptRail: () => ({ el: document.createElement("div"), update: () => {}, layout: () => {}, back: () => {} }) }));
 beforeAll(async () => { await import("./threadTestHelpers"); }, 60_000);
 afterEach(async () => {
-  app.state.status.clear(); app.state.projects = [];
+  app.state.status.clear(); app.state.projects = []; signedIn.person = null;
   (await import("../chat")).chat.threads.delete("p");
 });
 
@@ -52,4 +54,12 @@ it("draws an Owner's own agent as it does the project's agents", async () => {
   const finch = (text: string) => gray(toBot("finch"), fromBot("finch", text, "finch (Dana's agent)"));
   expect(await finch("Merged the fix. Tests pass.")).toBe(true);
   expect(await finch("The fix is ready. Shall I merge it?")).toBe(false);
+});
+
+it("colours an answer by the viewer's name as it is at each draw", async () => {
+  const text = "Merged. @Wren, the page is live.";
+  signedIn.person = { user_id: "u1", name: "Ana" };
+  expect(await gray(asked, answer(text))).toBe(true);
+  signedIn.person = { user_id: "u1", name: "Wren" };
+  expect(await gray(asked, answer(text))).toBe(false);
 });

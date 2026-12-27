@@ -975,8 +975,10 @@ function quotesItsThread(p: Project, t: Turn): boolean {
   return !!ref && ref.image === undefined && read(() => drawing?.project === p.id && drawing.threads.top(t.id) !== t.id && drawing.threads.top(ref.id) === drawing.threads.top(t.id));
 }
 
-/** The threads of the messages being drawn. */
-let drawing: { project: string; threads: Threads } | null = null;
+/** The threads of the messages being drawn, and once one asks, the viewer's handles, which take a
+ *  list of everyone in the project to work out. Each draw sets it anew. */
+let drawing: { project: string; threads: Threads; me?: string[] } | null = null;
+const handlesInDraw = (p: Project) => (drawing?.project === p.id ? (drawing.me ??= ownHandles(p)) : ownHandles(p));
 
 /** What a turn's build did besides making nodes, done again each draw it is kept. */
 type Replay = (prompts: RailPrompt[]) => void;
@@ -1776,7 +1778,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const who = r.from || name;
     const replyKey = `${t.id}#${n}`;
     // A Plow chat's reply can be a person's words, so it is never drawn as routine.
-    const loud = (!!t.bot && !help && !fromOwnerAgent(r.from, t.bot)) || speaksToPerson(r.text, () => read(() => mentionsAny(r.text, ownHandles(p))));
+    const loud = (!!t.bot && !help && !fromOwnerAgent(r.from, t.bot)) || speaksToPerson(r.text, () => read(() => mentionsAny(r.text, handlesInDraw(p))));
     const display = withoutTicket(stripMarkers(r.text));
     const copyReply = () => withImages(p.id, copyableReply(r.text));
     // An alias that no longer reaches a Plow chat may have answered some other way.
