@@ -150,6 +150,9 @@ function merge(baseText, oursText, theirsText) {
     else if (p.lo === p.hi && endsBefore(base, p.lo) && endsBefore(ours, p.ours[1]) && endsBefore(theirs, p.theirs[1])) {
       // An addition that carries on the entry before goes ahead of one that starts a new entry.
       p.take = startsEntry(theirs, p.theirs[0]) && !startsEntry(ours, p.ours[0]) ? ["ours", "theirs"] : ["theirs", "ours"];
+      // Theirs may finish the entry and then start another: yours still belongs to the first.
+      const next = startsEntry(ours, p.ours[0]) ? -1 : theirs.words.slice(0, p.theirs[1]).findIndex((_, i) => i > p.theirs[0] && startsEntry(theirs, i));
+      if (next > 0 && !startsEntry(theirs, p.theirs[0])) p.split = next;
       p.both = true;
     } else p.clash = true;
   };
@@ -221,14 +224,16 @@ function merge(baseText, oursText, theirsText) {
       const other = name === "ours" ? theirs : ours, was = base.space[p.lo];
       const others = other.space[p[name === "ours" ? "theirs" : "ours"][0]];
       let first = side.space[from];
-      if (p.take.length === 1 && others !== was && p.lo < base.words.length) {
+      // What follows deleted words keeps the stronger break: theirs before those words, or its own.
+      if (p.take.length === 1 && from === to && p.lo < base.words.length) after = [others, side.space[to] ?? ""].sort((x, y) => breaks(y) - breaks(x))[0];
+      else if (p.take.length === 1 && others !== was && p.lo < base.words.length) {
         // The other side changed the space here. New words that begin the sentence after them take that
         // space from it, and so does whatever follows words this side deleted.
         if (p.lo === p.hi) { if (!endsBefore(side, to)) { first = others; next = side.space[to]; } }
-        else if (from === to) after = others;
         else if (first === was) first = others;
       }
-      for (const n of p.take) for (let i = p[n][0]; i < p[n][1]; i++) add((n === name && i === from ? first : sides[n].space[i]) + sides[n].words[i]);
+      const runs = p.split ? [["theirs", from, p.split], ["ours", ...p.ours], ["theirs", p.split, to]] : p.take.map((n) => [n, ...p[n]]);
+      for (const [n, lo, hi] of runs) for (let i = lo; i < hi; i++) add((n === name && i === from ? first : sides[n].space[i]) + sides[n].words[i]);
       if (p.both) notes.push([at + (at < line ? 1 : 0), `both sides added here; kept ${p.take[0] === "ours" ? "yours, then theirs" : "theirs, then yours"}`]);
     }
     b = p.hi; o = p.ours[1]; t = p.theirs[1];

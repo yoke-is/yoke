@@ -196,6 +196,21 @@ it("says the file was rewritten when only staging it fails", () => {
   expect(run.stdout).toContain("NOTES.md: settled and written, but not staged");
 });
 
+it("keeps a paragraph apart from the entry above when the branch deletes its first sentence and main splits its lines", () => {
+  const base = "- An entry.\n\nThe first goes. The second stays. So does the third.\n";
+  const { run, file } = merged(base, base.replace("The first goes. ", ""), base.replace("goes. ", "goes.\n").replace("stays. ", "stays.\n"));
+  expect(run.status, run.stdout).toBe(0);
+  expect(file).toBe("- An entry.\n\nThe second stays.\nSo does the third.\n");
+});
+
+it("keeps a sentence added to an entry in that entry when main adds to it and starts another", () => {
+  const base = "- A link opens once.\n";
+  const { run, file } = merged(base, "- A link opens once. Then it is spent.\n", "- A link opens once. It can be sent again.\n- A room keeps its members. They stay.\n");
+  expect(run.status, run.stdout).toBe(0);
+  expect(file).toBe("- A link opens once. It can be sent again. Then it is spent.\n- A room keeps its members. They stay.\n");
+  expect(run.stdout).toContain("both sides added here");
+});
+
 it("refuses a file that isn't Markdown", () => {
   const run = spawnSync("node", [script, "main.ts"], { encoding: "utf8", env });
   expect(run.status).toBe(2);
