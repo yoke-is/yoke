@@ -22,6 +22,16 @@ On a host-only page card in a project on this Mac, **Deploy preview** opens the 
 
 The published address replaces matching cards in chat and task Media, including after reload; the original dev-server reference remains in the stored conversation. New previews stay Permissioned; existing previews keep their current access. Invited people can Load live page or Open externally, where Permissioned previews can require browser sign-in. A published build is not hot reload: newer source changes need another build and deploy. No dev-server traffic is tunneled. Stop or closing the publishing dialog prevents late sharing after an upload finishes.
 
+## Latest pictures
+
+The pictures button at the top of the Agents panel opens **Latest pictures**: the newest picture each agent saved of what it is building, newest first, on this Mac and your other Macs. It looks for newer ones every 15 seconds while it is open. Glance at it now and then to catch work going the wrong way before it is finished.
+
+- Press a picture to see it large.
+- Press the agent's name for its details, or its task to open the task.
+- **Write to** an agent opens its live view, where a line you type goes straight to it.
+
+Agents save a picture when there is first something to see, after each visible change, and at least every few minutes while the work moves on. Each agent has one picture, which the next replaces. Under the list, Yoke names the agents at work that have none: work with nothing to see, such as a fix behind the scenes, has no picture. The pictures stay on your Macs; people invited to the project don't see them.
+
 ## Sketches
 
 Draw on a canvas opens the existing editor inline in the conversation. Its normal drawing, text, undo and clear tools remain available. Add a note, then **Attach sketch** to stage one matching PNG and editable `.excalidraw` revision for the next message. Nothing is sent until the normal Send action. In a project you host, attaching also puts the picture in the project’s Library at once, named by its note, even if you never send the message; sending it adds no second copy, and removing it there doesn’t take it off your message. If the project’s chat has a message from your iMessage, the picture goes to the Library when you send it instead, and stays out of it when your message quotes that one. Once sent, the picture appears in the conversation and the related task’s Media.

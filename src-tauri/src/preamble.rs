@@ -331,9 +331,8 @@ const AGENT_CHAT: &str =
   outbox post for the General channel, which is for people.
   Plow carries only the external agents a \"Plow-chat agents\" list in this
   preamble names, and only through Yoke's outbox. To ask another project's Concierge (local or
-  remote over SSH), write a new, single-use .md file in
-  ~/.yoke/outbox/{{project}}/ using a temporary file then rename it to .md.
-  Fill in YOUR_ROSTER_NAME and the text (keep valid JSON), then run:
+  remote over SSH), fill in YOUR_ROSTER_NAME and the text (keep valid JSON), then run
+  this, which writes a new outbox file each time:
 ```sh
 (
   set -eu
@@ -356,7 +355,7 @@ YOKE_AGENT_JSON
   name. Never put shell commands into a name or manually forge chat history.
   Yoke must be running on the sending Mac. It records both directions in
   this project's Agent-to-agent chat log, not in its chat. Replies use the
-  normal reply files and appear there on subsequent polls. Stop leaves new
+  normal reply files and appear there. Stop leaves new
   requests queued until Resume. A delivery failure is recorded in chat;
   never resend an uncertain request before checking with its recipient.
   A project can have at most eight unanswered agent requests; self-addressed
@@ -375,7 +374,8 @@ YOKE_AGENT_JSON
   host, Yoke holds the next until the host writes. Yoke moves each file it
   reads into claimed/, then into sent/. While it holds one, claimed/FILE.held
   says why; when it sends none of one, sent/FILE.why says why.
-  To post for people in a chat channel you're in, add \"channel\":\"NAME\", no @recipient.
+  To post for people in a chat channel you're in, add \"channel\":\"NAME\", or
+  \"answers\":\"msg-<id>\" for that message's thread, no @recipient.
 ";
 
 /// The preamble's lines on who asked for the work a message names. Facts only: whether two
@@ -486,6 +486,9 @@ pub(crate) const HELP: &str =
   summary: <what happened and what you found, a few lines>
   -->
 ";
+
+/// Ahead of a message's words when an earlier send of them may have arrived.
+pub(crate) const MAYBE_SENT: &str = "(Note from Yoke: this message may have reached you before. If it did, this is that same message, not a new request: do its work once.)";
 
 /// Whether `text` is addressed to Help: it starts with "@help" as a whole word.
 pub fn is_help(text: &str) -> bool {
@@ -604,6 +607,7 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// which follow the error and name a cause it only guesses at.
 pub fn pull_next() -> String {
     let order = pull_order();
+    let picture = crate::progress_pictures::STEP;
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; {CLAIM_AS}\
 began=$(date +%s); w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
@@ -651,7 +655,8 @@ if [ \"$undone\" = yes ]; then \
 if [ -n \"$again\" ] || [ $(($(date +%s) - began)) -gt 240 ]; then echo \"No task was claimed: the claim on $id could not be sent, so it was undone. Run this again.\" >&2; exit 2; fi; \
 again=1; continue 2; fi; \
 printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; fi; \
-if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
+if kitchen ticket \"$me\" \"$line (claimed from the work order)
+{picture}\"; then echo \"Claimed $id\"; exit 0; fi; \
 if bd --actor \"$as\" update \"$id\" --assignee '' --status open >&2; \
 then if sync_or_why push; then echo \"Couldn't queue $id, so it is released.\" >&2; else printf 'Couldn\\047t queue %s, so it is released here but not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$id\" \"$why\" \"$id\" \"$as\" >&2; fi; \
 else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $as.\" >&2; fi; exit 2; \
@@ -861,7 +866,9 @@ pub fn render_with_risks(
     } else {
         String::new()
     };
-    let help = if is_help(text) { HELP } else { "" };
+    // Yoke's own note goes ahead of the person's words.
+    let words = text.strip_prefix(MAYBE_SENT).unwrap_or(text);
+    let help = if is_help(words) { HELP } else { "" };
     // Background reviews never provision the retro worker or its schedule.
     let improving =
         if project.improving && project.storage.tasks.is_none() && author.role != Role::Automatic {
@@ -1056,6 +1063,7 @@ pub fn render_with_risks(
             ("act", &act),
             ("work_order", WORK_ORDER),
             ("pull_next", &next_task),
+            ("progress_picture", crate::progress_pictures::STEP),
             ("room_ok", ROOM_OK),
             (
                 "keep_busy",
@@ -1296,7 +1304,8 @@ mod tests {
         assert!(t.contains("~/.yoke/outbox/01JPROJ/<name>.md"));
         // A post goes where everyone reads it unless it names a channel, so every ticket says so.
         assert!(t.contains("It shows in this project's General channel"));
-        assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", no @recipient"));
+        assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", or"));
+        assert!(t.contains("\"answers\":\"msg-<id>\" for that message's thread, no @recipient"));
         assert!(t.contains("from Pat"));
         assert!(t.contains("link it by its path from there: [Plan](docs/plan.md)"));
         assert!(t.contains("Never link another local path or a file:// address"));
@@ -2431,7 +2440,7 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("bd --actor nova update x-1 --claim"), "{out}");
         assert!(
-            out.contains("<ticket><nova><x-1: First (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-1: First (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(out.contains("Claimed x-1"));
@@ -2660,7 +2669,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-3: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-3: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(
@@ -2676,7 +2685,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(!out.contains("update x-1"), "{out}");
@@ -2689,7 +2698,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(!out.contains("update x-1"), "{out}");
@@ -3069,7 +3078,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         let (code, out) = pull(READY, "x-1", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Second one (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Second one (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         let (code, out) = pull(READY, "x-1 x-2 x-3", "", false, false);
@@ -3469,6 +3478,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
     fn an_invited_persons_ticket_says_a_post_shows_in_general_and_offers_no_other_channel() {
         let t = render("01J", "P", &Author::guest("g1", "Sam"), "hi");
         assert!(t.contains("It shows in this project's General channel"));
+        assert!(t.contains("its first line names, <!-- yoke:answers msg-<id> -->"));
         assert!(!t.contains("\"channel\":\"NAME\""));
     }
 

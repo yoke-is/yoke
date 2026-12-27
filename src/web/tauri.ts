@@ -12,7 +12,8 @@ const LIST_FRESH = 30_000;
 const LIST_WAIT = 3_000;
 /** The longest a leave waits for the relay to hear of it. */
 const LEAVE_WAIT = 2_000;
-import { readableEvents } from './channels';
+import { numberedEvents } from './channels';
+import { nthPicture, referPictures } from './roomImages';
 import { showBanner, type WebBanner } from './attention';
 /** The transport boundary; the shell injects sign-in and confirmation UI. A command reaches it last:
  *  the shell's invoke in `src/web/main.ts` answers some first (`set_badge`, `open_url`), then the
@@ -167,14 +168,36 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       recoveries.delete(source.record.room); source.stop(); emit('guest-changed');
     },
   });
-  const thread = (record: RoomRecord | undefined) => readableEvents(record)
-    .map(value => {
-      const event = value as { type?: string; to?: string; author?: { role?: string; name?: string } };
+  /** Each saved message that holds pictures, as the window gets it: a refresh reads the whole thread
+   *  again, and the host's app never changes what it numbered. */
+  const referred = new Map<string, Record<string, any>>();
+  function windowCopy(record: RoomRecord, n: number, event: Record<string, any>) {
+    const key = JSON.stringify([record.room, record.join_id, n, event.text?.length, event.context?.length]);
+    const had = referred.get(key);
+    if (had) return { ...event, ...had };
+    const { text, context } = referPictures(event, record.room, n);
+    if (text === event.text && context === event.context) return event;
+    const swapped = { ...(text !== undefined && { text }), ...(context !== undefined && { context }) };
+    referred.set(key, swapped);
+    return { ...event, ...swapped };
+  }
+  /** The picture a reference in `record`'s thread names. It reads only what that thread shows: a
+   *  message can name any project here, or a channel this person can't read. */
+  function picture(record: RoomRecord | undefined, reference: string) {
+    const named = /^yoke-image:([A-Za-z0-9]+)\.(\d+)\.(\d+)\./.exec(reference);
+    const event = record && named?.[1] === record.room && numberedEvents(record).find(([n]) => n === Number(named[2]))?.[1];
+    const data = event && nthPicture(event, Number(named![3]));
+    if (!data) throw { kind: 'invalid', message: "That image isn't in this project." };
+    return data;
+  }
+  const thread = (record: RoomRecord | undefined) => numberedEvents(record)
+    .map(([n, said]) => {
+      const event = windowCopy(record!, n, said) as { type?: string; to?: string; author?: { role?: string; name?: string } };
       const name = ownerOf(record);
       const named = event.author?.role === 'host' && name ? { ...event, author: { ...event.author, name } } : event;
       return named.type === 'sent' ? { ...named, to: record?.room } : named;
     });
-  const drop = () => { server?.stop(); server = null; mine = null; asking = null; room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); emit('guest-changed'); };
+  const drop = () => { server?.stop(); server = null; mine = null; asking = null; room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); referred.clear(); emit('guest-changed'); };
   async function openStored(record: GuestRoom['record'], person: string, select = true, wait = true) {
     if (!trusted.includes(record.relay)) throw new Error('This project uses an untrusted server. Ask the owner for a new link.');
     if (room && room.sub === person && sameJoin(room.record, record)) return room;
@@ -404,6 +427,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         break;
       }
       case 'chat_history': result = thread(requested); break;
+      case 'chat_image': result = picture(requested, String(args.reference)); break;
       case 'chat_poll': case 'chat_outbox': result = { events: thread(requested), errors: [], agent_requests: [], cursor: null, full: true }; break;
       case 'beads_list': result = need((requested?.beads as any)?.beads, 'task list'); break;
       case 'has_beads': result = need<unknown[]>((requested?.beads as any)?.beads, 'task list').length > 0; break;
