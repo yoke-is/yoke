@@ -1358,7 +1358,7 @@ mod tests {
             for level in [Level::Floor, Level::Full] {
                 let hide = |text: &str| redact(text, level, &People::default());
                 let key = "ghp_ABCDEFGHIJKLMNOPQRSTUVWX";
-                let end = format!("\u{E000}s28\u{E001} done");
+                let end = "\u{E000}s28\u{E001} done";
                 assert_eq!(
                     hide(&format!("so{c}{key} done")),
                     format!("so{c}{end}"),
