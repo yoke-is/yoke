@@ -3,7 +3,7 @@ import { agentRequestControls } from "./agentRequestControls";
 import { heldAgo } from "../heldLogic";
 import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
 import { readingAnswers, readingCard as readingCardView } from "./readingCard";
-import { answersIn, readingsVersion } from "../readings";
+import { answersIn } from "../readings";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agentReference";
@@ -42,7 +42,6 @@ import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } fr
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
-import { photoKey, rosterKey } from "../ownerRoster";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { signedInPerson } from "../signin";
@@ -50,7 +49,7 @@ import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
 import { sessionNames } from "./sessionMembers";
-import { agentFace, asFace, ownSpeaker, ownSpeakerKey } from "./messageFace";
+import { agentFace, asFace, ownSpeaker } from "./messageFace";
 import { helpCard, helpFace, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
@@ -72,7 +71,7 @@ import { answersInThread, groupTurns, pageOf, privateIds, repliesLabel, summariz
 import { closeThreadList, dropThread, openThread, setThread, threadsListed, threadUnread } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
-import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
+import { eventCame, inRedraw, noting, once, read, repainted, same, stillTrue, type Made, type Shared } from "../messageReads";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { imageTools } from "./imageFeedback";
@@ -94,7 +93,7 @@ import { agentNamesFrom, firstLine, mentionHandlesFrom, showMessagesWith } from 
 import { promptCards } from "./promptCard";
 import { channelsFrom } from "../attention";
 import { mentionChannels } from "./channelsPanel";
-import { admittedMembers, needsYokeUpdate, roomMembers, waitingCards } from "../room";
+import { admittedMembers, needsYokeUpdate, waitingCards } from "../room";
 import { listenButton, redrawListen } from "./listenButton";
 import { chatHidden, chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
@@ -109,7 +108,7 @@ import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
 import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryPill } from "./libraryPill";
-import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
+import { focusMemory, savedMemory, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
 import { deliveryDetail, deliveryUnconfirmed, lookedFor, noAnswerYet, unconfirmedSend } from "../thread";
 import { aiStatusNow } from "./listenButton";
@@ -294,7 +293,7 @@ showMessagesWith((project, key) => showInChat(project, key));
  *  takes no room. In a project this Mac runs, it opens their side panel, as their name on a message does, and
  *  pressed again closes it; one with no panel to open (`mentionAuthor`) doesn't press. */
 function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
-  const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
+  const face = memberAvatar(initials(m.label), m.label, read(() => photoAt(m.person.photo)), null);
   const name = written.replace(/^@/, "");
   const words = h("span", { class: "person-name" }, ...(name !== written ? [h("span", { class: "mention-at" }, "@")] : []), name);
   const who = mentionAuthor(m.person, isGuestIn(p.id));
@@ -302,6 +301,27 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   const pill = pressesPanel(button([face, words], () => togglePersonPanel(p, who), "mention person-mention"), p, who);
   pill.setAttribute("title", m.label);
   return pill;
+}
+
+/** Who a message in `p` can name, but for what changes from minute to minute (what an agent is doing). */
+interface Cast { known: Mentionable[]; rosters: Record<string, Pick<AgentState, "name" | "role" | "backend">[]>; aliases: Record<string, Record<string, string>> }
+const castOf = (p: Project, by: "host" | "guest" = isGuestIn(p.id) ? "guest" : "host"): Cast => once(`cast ${p.id} ${by}`, () => ({
+  known: knownMentions(p, by),
+  // Every project's: a message can name another's agent.
+  rosters: Object.fromEntries(state.projects.map((x) => [x.id, rosterOf(x).map(({ name, role, backend }) => ({ name, role, backend }))])),
+  aliases: agents.aliases,
+}));
+
+/** Those `text` can mention. A few more than it does is fine: they only have it drawn again more often. */
+function mentionedIn(p: Project, text: string, by?: "host" | "guest"): Mentionable[] {
+  if (!text.includes("@")) return [];
+  return read(() => {
+    const handles = handleKey(text);
+    // Agents write a person's whole name, with its spaces.
+    const spaced = (words: string) => words.trim().replace(/\s+/g, " ").toLowerCase();
+    const names = spaced(text);
+    return castOf(p, by).known.filter((m) => handles.includes(`@${handleKey(m.handle)}`) || (isPersonMention(m) && names.includes(`@${spaced(m.person.name)}`)));
+  }, () => castOf(p, by));
 }
 
 /** What an @name in `p` can name, as the window knows it now. */
@@ -322,11 +342,16 @@ export function mentionWorld(p: Project): MentionWorld {
  *  `p`'s, another project's Concierge or agent, or a Plow chat's. Every agent's pill looks alike:
  *  its runtime's icon and its name, the name it goes by in whatever case it was typed. */
 function agentMentionPill(p: Project, written: string): HTMLElement | null {
-  const found = mentionedAgent(p, written, mentionWorld(p));
+  const found = read(() => {
+    const cast = castOf(p);
+    const named = mentionedAgent(p, written, { projects: state.projects, known: cast.known, roster: (id) => (cast.rosters[id] ?? []) as AgentState[], aliases: (id) => cast.aliases[id], bots: Object.keys(chat.bots.aliases) });
+    return named && { project: named.project, agent: named.agent?.name, name: named.name, kind: named.kind };
+  }, () => castOf(p));
   if (!found) return null;
   const said = `@${found.name}`;
   const project = state.projects.find((x) => x.id === found.project);
-  if (found.agent && project) return agentPill(project, found.agent, said, openAgentPanel);
+  const agent = project && found.agent ? repainted(() => rosterOf(project).find((a) => a.name === found.agent)) : undefined;
+  if (agent && project) return agentPill(project, agent, said, openAgentPanel);
   // One whose roster isn't read here (or a Plow chat's) has no live view or state to show.
   return h("span", { class: "chip agent-pill", title: found.name }, ...pillWords(kindOf(found.kind), said));
 }
@@ -416,7 +441,6 @@ export function chatView(p: Project): HTMLElement {
   // Read here, before anything changes, so it lays nothing out.
   const wasAt = s.el.scrollTop;
   const left = pendingRestore ?? placeNow(s);
-  const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in. An agent's line that waits on the
   // person is in every one.
   const channelsRead = jump?.project !== p.id || (chat.threads.get(p.id) ?? []).some((e) => e.type === "agent_chat" && e.id === jump?.key) || revealChannel(p.id, jump.key, jump);
@@ -491,7 +515,7 @@ export function chatView(p: Project): HTMLElement {
   const col = (s.col ??= h("div", { class: "col" }));
   // The messages are the slow part, made ahead of the change to the page. The rest is made with it:
   // some of it holds fields kept across redraws, which making it takes off the page.
-  const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
+  const messages = windowed(p, groups, start, end, wanted, s.later, prompts, answerIds, threads);
   s.pill ??= newMessagesPill(p.id, s);
   const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...(answersInThread(t) ? [] : t.replies.map((r) => r.key))])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
@@ -725,11 +749,11 @@ function newMessagesPill(project: string, s: Scroller): HTMLButtonElement {
 
 /** The message groups from `start` to `end`. A window that stops short of the end ends with
  *  `later`, then any group still waiting on the person beyond the window. */
-function windowed(p: Project, groups: TurnGroup[], start: number, end: number, waiting: string[], later: HTMLElement, known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>, threads: Threads): Node[] {
-  if (end >= groups.length) return chatMessages(p, groups.slice(start), known, prompts, answerIds, threads);
+function windowed(p: Project, groups: TurnGroup[], start: number, end: number, waiting: string[], later: HTMLElement, prompts: RailPrompt[], answerIds: ReadonlySet<string>, threads: Threads): Node[] {
+  if (end >= groups.length) return chatMessages(p, groups.slice(start), prompts, answerIds, threads);
   const wait = new Set(waiting);
   const beyond = groups.slice(end).filter(([first]) => wait.has(first.id));
-  const nodes = chatMessages(p, [...groups.slice(start, end), ...beyond], known, prompts, answerIds, threads);
+  const nodes = chatMessages(p, [...groups.slice(start, end), ...beyond], prompts, answerIds, threads);
   const from = new Set(beyond.flatMap((group) => group.map((t) => t.id)));
   const at = nodes.findIndex((n) => n instanceof Element && from.has((n.getAttribute("data-msg") ?? n.querySelector("[data-msg]")?.getAttribute("data-msg") ?? "").split("#")[0]));
   nodes.splice(at < 0 ? nodes.length : at, 0, later);
@@ -738,10 +762,10 @@ function windowed(p: Project, groups: TurnGroup[], start: number, end: number, w
 
 /** The messages of `groups` with the line for each one's thread, and timestamped agent lines between.
  *  What is in the threads is drawn too, since a new answer is read aloud from it. */
-function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>, threads: Threads): Node[] {
+function chatMessages(p: Project, groups: TurnGroup[], prompts: RailPrompt[], answerIds: ReadonlySet<string>, threads: Threads): Node[] {
   const rows: { at: number; node: Node }[] = [];
   drawing = { project: p.id, threads };
-  const { draw, done } = keeper(p, p.id, known);
+  const { draw, done } = keeper(p, p.id);
   for (const top of groups) {
     const replies = threads.under.get(top[0].id) ?? [];
     const turns = [top, ...replies].flatMap((group) => group.map((t) => ({ t, group, k: draw(t, group) })));
@@ -890,7 +914,7 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
   const first = groups.find(([t]) => t.id === root);
   if (!first) return null;
   drawing = { project: p.id, threads };
-  const { draw, done } = keeper(p, `${p.id}|thread`, knownMentions(p, "host"));
+  const { draw, done } = keeper(p, `${p.id}|thread`);
   const replies = threads.under.get(root) ?? [];
   const top: Node[] = [];
   const notes: Node[] = [];
@@ -991,9 +1015,10 @@ const kept = new Map<string, { world: string; events: ChatEvent[] | undefined; t
 
 /** Draws the turns of one redraw of `place` (a project's channel or its open thread), keeping the
  *  nodes of each that comes out as it was. `done` keeps what was drawn for the next redraw. */
-function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Turn, group: TurnGroup) => Kept; done: () => void } {
+function keeper(p: Project, place: string): { draw: (t: Turn, group: TurnGroup) => Kept; done: () => void } {
   const roster = rosterOf(p);
-  const world = worldKey(p, known, roster);
+  const world = worldKey(p);
+  const shared: Shared = new Map();
   // Each change to the thread sets a new array.
   const events = chat.threads.get(p.id);
   // Anything else changed: every turn is drawn anew, and one that comes out as it was keeps its nodes.
@@ -1001,7 +1026,7 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
   const last = drawn?.world === world ? drawn.turns : undefined;
   const now = new Map<string, Kept>();
   return {
-    draw(t, group) {
+    draw: (t, group) => inRedraw(shared, () => {
       const keeps = keepTurns.on && settled(t);
       // Which of its agents this one is, and what each is called, shows on the message.
       const sends = group.map((x) => [x.id, x.label, x.to, x.cook]);
@@ -1009,11 +1034,11 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
       if (k?.made.keeps && same(k.t, t) && same(k.sends, sends) && stillTrue(k.made) && (drawn!.events === events || eventCame(k.made))) {
         repaintAgentPills(p, k.nodes, roster, projectRoster);
         repaintPersonPills(p, k.nodes);
-        if (import.meta.env.DEV && keepTurns.check) mustMatch(t.id, k.nodes, [...turn(p, t, known, [], group).childNodes]);
+        if (import.meta.env.DEV && keepTurns.check) mustMatch(t.id, k.nodes, [...turn(p, t, [], group).childNodes]);
       } else {
         const after: Replay[] = [];
         keepTurns.made++;
-        const { value: fresh, made } = noting(keeps, () => turn(p, t, known, after, group));
+        const { value: fresh, made } = noting(keeps, () => turn(p, t, after, group));
         // The channel can show this message too: its page cards' buttons are told apart by place.
         if (place !== p.id) for (const b of fresh.querySelectorAll<HTMLElement>(".page-preview [data-focus-key]")) b.dataset.focusKey = `${place} ${b.dataset.focusKey}`;
         const nodes = [...fresh.childNodes];
@@ -1026,7 +1051,7 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
       }
       now.set(t.id, k);
       return k;
-    },
+    }),
     done() {
       kept.set(place, { world, events, turns: now });
       for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id.split("|")[0])) kept.delete(id);
@@ -1055,16 +1080,6 @@ function sameNodes(was: Node[], now: Node[]): boolean {
   return was.length === now.length && was.every((n, i) => n.isEqualNode(now[i]));
 }
 
-const ids = new WeakMap<object, number>();
-let nextId = 0;
-/** A stand-in for an object's identity in a key: maps the backend sets anew on each change. */
-const identity = (o: object | undefined) => {
-  if (!o) return 0;
-  let n = ids.get(o);
-  if (n === undefined) ids.set(o, (n = ++nextId));
-  return n;
-};
-
 function rosterOf(p: Project): AgentState[] {
   const status = state.status.get(p.id);
   return status && typeof status === "object" && "agents" in status ? status.agents : [];
@@ -1076,38 +1091,22 @@ function projectRoster(id: string): [Project, AgentState[]] | undefined {
   return q ? [q, rosterOf(q)] : undefined;
 }
 
-/** Everything outside the thread that a message's nodes are drawn from, other than agent colours. */
-function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): string {
-  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadHeld, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
+/** What every message may be drawn from and that seldom changes: who is looking, the projects, and
+ *  what this window may do. Anything else outside the thread a message asks for through `read`. */
+function worldKey(p: Project): string {
   return JSON.stringify([
     viewerIn(p.id),
     roleIn(p.id),
+    !!onServer(p.id),
     state.projects,
     Object.keys(chat.bots.aliases),
-    known.map((m) => [m.handle, m.label]),
-    // Every project's: a message can name another's agent, or have gone to its Concierge.
-    state.projects.map((x) => (x.id === p.id ? roster : rosterOf(x)).map((a) => [a.name, a.role, a.backend])),
     readyHelpOffers().map((o) => o.key),
     helpTicketsVersion(),
-    agents.aliases,
-    state.projects.map((x) => beadMaps.map((m) => identity(m.get(x.id)))),
-    [...chat.beadReadPending].sort(),
-    identity(savedMemoryList(p.id)),
-    channelsOf(p.id).channels.map((c) => [c.id, c.name]),
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
-    readingsVersion(),
     canShareSecretItem(p.id),
-    // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
-    joinedIn(p.id)?.host,
     // Whether they may add a message to the Library.
     joinedIn(p.id)?.access,
-    // The other people's names and photos, on their messages to the host or an invited Owner;
-    // each photo loads after those are first drawn.
-    isGuestIn(p.id) ? rosterKey(p.id) : photoKey(roomMembers(p) ?? []),
-    !!photoAt(joinedIn(p.id)?.host?.photo),
-    // The viewer's own, on theirs.
-    ownSpeakerKey(viewerIn(p.id)),
   ]);
 }
 
@@ -1137,9 +1136,9 @@ function rowText(runs: Child[], lead: Element | null): Child[] {
   });
 }
 
-/** What the agent log's rows are drawn from besides each line itself, other than agent colours and
- *  pull request states: a kept row has those brought up to date in place. */
-export const agentLogWorld = (p: Project): string => `${state.view} ${worldKey(p, [], rosterOf(p))}`;
+/** What the agent log's rows are drawn from besides each line itself and what it reads, other than agent
+ *  colours: a kept row has those brought up to date in place. */
+export const agentLogWorld = (p: Project): string => `${state.view} ${worldKey(p)}`;
 
 /** Above the host's message from iMessage: where it came from and when it was sent, since it can
  *  reach Yoke late. Seen only by the host: such messages never leave this Mac. */
@@ -1150,9 +1149,13 @@ function imessageNote({ text, quotesImessage }: Turn): HTMLElement | null {
   return h("div", { class: "imessage-origin" }, from.sent === null ? "From iMessage" : `From iMessage · sent ${time(from.sent)}`);
 }
 
+/** What each collapsed row's line was made from. */
+const rowReads = new WeakMap<HTMLElement, Made>();
+
 /** One agent line. `cache` keeps each collapsed row's element, so its open state, focus and pills
- *  survive redraws; `fresh` draws a kept row again, because what it was drawn from changed. */
-export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache = new Map<string, HTMLDetailsElement>(), fresh = true): HTMLElement {
+ *  survive redraws; a kept row is drawn again when `fresh`, because its world changed, or when what
+ *  it read did. `came`: the thread has a new event. */
+export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache = new Map<string, HTMLDetailsElement>(), fresh = true, came = true): HTMLElement {
   const text = stripMarkers(e.text);
   const only: Record<string, string> = e.reply_to && hostOnlyIds(chat.threads.get(p.id) ?? []).has(e.reply_to) ? { [HOST_ONLY]: "" } : {};
   const context = { kind: "chat-message" as const, project: p.name, id: e.id, from: e.from.name, to: e.to.name, text };
@@ -1187,17 +1190,20 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   const summary = row.querySelector("summary")!;
   // Closed, a line is one stop for the Tab key; opened, its pills are stops too.
   const stops = () => { for (const b of summary.querySelectorAll("button")) b.tabIndex = row!.open ? 0 : -1; };
-  if (fresh) {
-    const { task, text: said } = logRow(e, chat.beadIds.get(p.id) ?? new Set());
-    const label = e.activity === "ticket" ? "Ticket" : e.activity === "report" ? "Report" : null;
-    const lead = task ? beadChip(task, p.id) : label ? h("span", { class: "agent-activity-label" }, label) : null;
-    summary.replaceChildren(...[
-      h("time", { class: "agent-chat-time", title: new Date(e.at).toLocaleString() }, time(e.at, "2-digit")),
-      direction(),
-      lead,
-      where && h("span", { class: "agent-chat-mac", title: where }, where),
-      h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e)), true), lead)),
-    ].filter((n) => n instanceof HTMLElement));
+  const reads = rowReads.get(row);
+  if (fresh || !reads || !stillTrue(reads) || (came && !eventCame(reads))) {
+    rowReads.set(row, noting(true, () => {
+      const { task, text: said } = read(() => logRow(e, chat.beadIds.get(p.id) ?? new Set()));
+      const label = e.activity === "ticket" ? "Ticket" : e.activity === "report" ? "Report" : null;
+      const lead = task ? beadChip(task, p.id) : label ? h("span", { class: "agent-activity-label" }, label) : null;
+      summary.replaceChildren(...[
+        h("time", { class: "agent-chat-time", title: new Date(e.at).toLocaleString() }, time(e.at, "2-digit")),
+        direction(),
+        lead,
+        where && h("span", { class: "agent-chat-mac", title: where }, where),
+        h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e)), true), lead)),
+      ].filter((n) => n instanceof HTMLElement));
+    }).made);
     stops();
   } else repaintAgentPills(p, [summary], rosterOf(p), projectRoster);
   // A question its agent later settled says so where it stands, also once its line was drawn.
@@ -1667,8 +1673,8 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
 }
 
 /** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
-function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
-  const f = turnNodes(p, t, known, after, group);
+function turn(p: Project, t: Turn, after: Replay[], group: TurnGroup): DocumentFragment {
+  const f = turnNodes(p, t, after, group);
   const why = read(() => deliveryDetail(chat.threads.get(p.id) ?? [], t, answererOf(p, t)));
   for (const el of f.children) if (el.classList.contains("working")) {
     el.setAttribute("data-for", t.id);
@@ -1677,7 +1683,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
   return f;
 }
 
-function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
+function turnNodes(p: Project, t: Turn, after: Replay[], group: TurnGroup): DocumentFragment {
   const f = document.createDocumentFragment();
   if (t.interrupted) {
     f.append(interruptedNote(p, t));
@@ -1704,7 +1710,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const files = sentAttachments(t.text);
     // The words the host wrote, without the mark of one that came from iMessage.
     const body = withoutImessageMark(files ? files.body : t.text);
-    const roster = t.author.role === "guest" ? knownMentions(p, "guest") : known;
+    const roster = mentionedIn(p, body, t.author.role === "guest" ? "guest" : "host");
     // The host's own window, for a file the host attached: a guest can name any path.
     const hostFiles = roleIn(p.id) === "host" && t.author.role === "host";
     // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
@@ -1733,7 +1739,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sent = h(
       "div",
       { class: `msg spoken ${mine ? "me" : "them"}`, "data-msg": t.id, ...only },
-      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
+      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, read(() => photoAt(face.photo)), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -1761,10 +1767,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const name = answerName(p, t, group);
   const replyNodes = (n: number, r: ReplyPart): Node[] => {
     // One span: the line is a flex row, which would set each pill apart from the words around it.
-    if (r.note) {
-      let mentions: Mentionable[] | undefined;
-      return [h("div", { class: "working note" }, h("span", {}, ...agentRuns(p, mentionRuns(p, [r.text], () => (mentions ??= knownMentions(p))))))];
-    }
+    if (r.note) return [h("div", { class: "working note" }, h("span", {}, ...agentRuns(p, mentionRuns(p, [r.text]))))];
     const out: Node[] = [];
     const who = r.from || name;
     const replyKey = `${t.id}#${n}`;
@@ -1823,16 +1826,18 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const filedTicket = isGuestIn(p.id) ? null : helpTicket(t);
   if (filedTicket) f.append(filedTicket);
   // Beads that cite this message but that no reply names: shown under the answer, so filed work is tied to its ask.
-  const filed = help ? [] : (chat.filedFor.get(t.to)?.get(t.id) ?? []);
+  const filed = help ? [] : read(() => chat.filedFor.get(t.to)?.get(t.id) ?? []);
   const named = new Set(filed.length ? t.replies.flatMap((r) => beadIdsIn(r.text, filed)) : []);
   const unnamed = filed.filter((id) => !named.has(id));
   if (t.answered && unnamed.length) {
     f.append(h("div", { class: "working note filed" }, grouped ? `For ${name}, filed as ` : "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, t.to)])));
   }
   // How far the ask has got, from the tasks filed for it; a reply alone never says done.
-  const marks = chat.beadMarks.get(t.to);
-  const tasks = help ? [] : (chat.workFor.get(t.to)?.get(t.id) ?? []);
-  const work = tasks.length ? workLine(tasks, chat.beadColumns.get(t.to) ?? new Map(), chat.beadOwners.get(t.to) ?? new Map(), chat.beadNeedsYou.get(t.to), (id) => beadLabel(id, marks?.get(id)?.epic)) : null;
+  const work = help ? null : read(() => {
+    const marks = chat.beadMarks.get(t.to);
+    const tasks = chat.workFor.get(t.to)?.get(t.id);
+    return tasks?.length ? workLine(tasks, chat.beadColumns.get(t.to) ?? new Map(), chat.beadOwners.get(t.to) ?? new Map(), chat.beadNeedsYou.get(t.to), (id) => beadLabel(id, marks?.get(id)?.epic)) : null;
+  });
   if (work) {
     const column = WORK_COLUMN[work.state];
     const mark = { epic: false, color: pillDot(column, work.needsYou), words: work.words };
@@ -1840,9 +1845,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   }
   // Only the viewer's own asks, and only once a task list has been read: until then `beadIds` can
   // hold an empty set, and `filedFor` nothing.
-  const ids = chat.beadIds.get(t.to);
   const server = onServer(p.id);
-  if (!help && !server && mine && ids && chat.filedFor.has(t.to) && !chat.beadReadPending.has(t.to) && !read(() => !!chat.beadsUnread.get(t.to)?.has(t.id)) && notFiled(t, ids, filed)) {
+  const listed = !help && !server && mine && read(() => chat.beadIds.has(t.to) && chat.filedFor.has(t.to) && !chat.beadReadPending.has(t.to) && !chat.beadsUnread.get(t.to)?.has(t.id));
+  if (listed && read(() => notFiled(t, chat.beadIds.get(t.to) ?? [], filed), () => chat.beadIds.get(t.to))) {
     f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, grouped ? `${name}: not filed yet` : "Not filed yet"));
   }
   if (t.bot) {
@@ -1854,8 +1859,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const tried = waited === "working" || waited === "slow" ? noAnswerYet(t, Date.now()) : null;
   // However long it has been, nothing is asked of the person while Yoke goes on asking by itself. Past
   // its day no poll says otherwise, so what the last one said no longer counts.
-  const asking = chat.stillAsking.get(p.id);
   const looked = (waited === "slow" || !!tried) && lookedFor(t, Date.now());
+  const asking = looked ? chat.stillAsking.get(p.id) : undefined;
   // One it couldn't confirm arrived, and hasn't asked about since, the person is told of all the same:
   // while the agent's Mac doesn't answer, Yoke can't ask.
   const trying = looked && !!asking?.has(t.id) && !deliveryUnconfirmed(chat.threads.get(p.id) ?? [], t);
@@ -1945,7 +1950,7 @@ const openFolds = new Set<string>();
 
 /** A run of routine progress updates as one keyboard-reachable line, "3 agent updates · AD", with
  *  each sender's kind; it opens in place to the updates themselves, in order, with their actions. */
-function updatesFold(keys: string[], names: string[], senders: (AgentState | undefined)[], nodes: Node[]): HTMLElement {
+function updatesFold(keys: string[], names: string[], senders: (Speaker | undefined)[], nodes: Node[]): HTMLElement {
   const key = keys[0];
   const kinds = [...new Map(senders.flatMap((a) => { const k = kindOf(a?.backend); return k ? [[k.key, k] as const] : []; })).values()];
   const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), h("span", {}, foldLabel(names))), `chat-fold:${key}`);
@@ -1968,16 +1973,19 @@ function unfold(el: HTMLElement) {
 
 /** The roster agent in `p` that sent a reply of `t`: the one it names, else the turn's agent, else
  *  the project's Concierge. A bot's replies come from outside the swarm. */
-function agentFor(p: Project, t: Turn, from: string | undefined): AgentState | undefined {
+function agentFor(p: Project, t: Turn, from: string | undefined): Speaker | undefined {
   if (t.bot) return undefined;
-  const roster = rosterOf(p);
   const name = from || t.cook;
-  return name ? roster.find((a) => a.name === name) : roster.find((a) => a.role === "sous");
+  return read(() => {
+    const a = rosterOf(p).find((x) => (name ? x.name === name : x.role === "sous"));
+    return a && { role: a.role, backend: a.backend };
+  });
 }
+type Speaker = Pick<AgentState, "role" | "backend">;
 
 /** Who gave an answer, beside their name: the project's Concierge or one of its agents. Nothing when
  *  the roster doesn't say. */
-function answerRole(a: AgentState | undefined): HTMLElement | null {
+function answerRole(a: Speaker | undefined): HTMLElement | null {
   return a ? h("span", { class: "answer-role" }, a.role === "sous" ? "Concierge" : "Agent") : null;
 }
 
@@ -2137,15 +2145,16 @@ function beadRuns(p: Project, text: string): (Node | string)[] {
 const memoryNamed = (project: string, key: string) => read(() => savedMemory(project, key));
 
 function beadRunsOnly(p: Project, text: string): (Node | string)[] {
-  const known = chat.beadIds.get(p.id) ?? new Set<string>();
-  return splitMemoryKeys(text, (key) => !!memoryNamed(p.id, key)).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
+  const ids = () => chat.beadIds.get(p.id);
+  return splitMemoryKeys(text, (key) => !!memoryNamed(p.id, key)).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => read(() => splitBeadIds(t, ids() ?? new Set()), ids).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
 }
 
 /** `text` with each of the project's channels named in it as a pill that shows that channel. One
  *  an invited person can't read stays text for them, as do all from a host who shares none. */
 function channelRuns(p: Project, text: string): (Node | string)[] {
-  if (!hasChannels(p.id) || !text.includes("#")) return [text];
-  return splitChannelTags(text, channelsOf(p.id).channels).map(({ text: t, channel }) => {
+  if (!text.includes("#")) return [text];
+  const channels = () => (hasChannels(p.id) ? channelsOf(p.id).channels : null);
+  return read(() => splitChannelTags(text, channels() ?? []), channels).map(({ text: t, channel }) => {
     if (!channel) return t;
     const pill = button(t, () => showChannel(p.id, channel), "mention channel-mention");
     pill.title = "Show this channel";
@@ -2156,32 +2165,41 @@ function channelRuns(p: Project, text: string): (Node | string)[] {
 /** Decorate only prose left over after task, memory and message references. An agent that has left
  *  is named by its own name or the one it was given, which are kept after it goes. */
 function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
-  const status = state.status.get(p.id);
-  const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
+  const here = (run: string) => {
+    const written = run.toLowerCase();
+    const named = read(() => {
+      const { rosters, aliases } = castOf(p);
+      return (rosters[p.id] ?? []).map((a) => ({ ...a, shown: agentName(p, a, aliases[p.id]) })).filter((a) => [a.name, a.shown].some((name) => written.includes(name.toLowerCase())));
+    }, () => castOf(p));
+    if (!named.length) return [];
+    const names = new Set(named.map((a) => a.name));
+    return repainted(() => rosterOf(p).filter((a) => names.has(a.name)));
+  };
   // Only those named here, or an agent new to the project would have every message with an @ made again.
   const had = (run: string) => {
     const written = run.toLowerCase();
     return read(() => [...seenAgents(p.id, chat.threads.get(p.id) ?? [])].flatMap((name) => [...new Set([name, displayName(name, agents.aliases[p.id])])]).filter((name) => written.includes(`@${name.toLowerCase()}`)));
   };
   return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
-    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel, run.includes("@") ? had(run) : []) : [run]);
+    .flatMap(run => typeof run === "string" ? agentReferences(p, run, here(run), agents.aliases[p.id], openAgentPanel, run.includes("@") ? had(run) : []) : [run]);
 }
 
 /** Text an agent wrote, with each @-mention the chat knows drawn as a typed message draws it:
  *  a person's pill, an agent's pill, a group's name. Agents write people's names as they read
- *  them, so "@Mark Ku" is Mark Ku's pill. `known` is read once per message, when first needed. */
-function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionable[]): (Node | string)[] {
+ *  them, so "@Mark Ku" is Mark Ku's pill. */
+function mentionRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
   return runs.flatMap((run) => {
     if (typeof run !== "string" || !run.includes("@")) return [run];
-    const people = known().filter(isPersonMention);
+    const known = mentionedIn(p, run);
+    const people = known.filter(isPersonMention);
     return spacedNameRuns(run, people).flatMap((spaced) => {
       if (typeof spaced !== "string") return [personMentionPill(p, spaced.mention, spaced.text)];
-      return splitMentions(spaced, known()).map(({ text, mention }) => {
+      return splitMentions(spaced, known).map(({ text, mention }) => {
         if (!mention) return text;
         const handle = text.slice(1);
         const person = people.find((k) => handleKey(k.handle) === handleKey(handle));
         if (person) return personMentionPill(p, person, text);
-        const group = known().filter(isGroupMention).find((k) => k.handle === handle.toLowerCase());
+        const group = known.filter(isGroupMention).find((k) => k.handle === handle.toLowerCase());
         if (group) return h("span", { class: "mention", title: group.label }, text);
         // An agent the roster names is drawn below, by name with or without its @.
         return agentMentionPill(p, text) ?? text;
@@ -2194,8 +2212,6 @@ function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionab
  *  `mem:<key>` as memory pills that open it in the Memory view. An agent wrote it, so a bare
  *  `#1234` that GitHub confirms is a pull request becomes its pill. */
 function paragraphs(p: Project, text: string, scope: string, images?: ImageTools, owner?: object): HTMLElement[] {
-  let mentions: Mentionable[] | undefined;
-  const known = () => (mentions ??= knownMentions(p));
   return markdown(
     parseMarkdown(text, owner),
     withArci((t) =>
@@ -2203,7 +2219,7 @@ function paragraphs(p: Project, text: string, scope: string, images?: ImageTools
       // Plain confirmation phrases only; Markdown code remains literal.
       agentRuns(p, mentionRuns(p, unwrapPills(splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => memoryNamed(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
         m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
-      )), known))),
+      ))))),
     runAction(p),
     scope,
     images,

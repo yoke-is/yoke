@@ -5,7 +5,7 @@ import { read } from "../messageReads";
 import { hostOnlyMark } from "../imessageLogic";
 import type { Project } from "../logic";
 import { READING_CHOICES, answerLine, choiceRefusal, type Ask, type ReadingCard } from "../readingLogic";
-import { answerReading, answersIn, answersUnread, loadAnswers, readingBusy, readingProblem, retryReading, undoReading } from "../readings";
+import { answerReading, answersIn, answersUnread, loadAnswers, readingBusy, readingProblem, readingsVersion, retryReading, undoReading } from "../readings";
 import { stop } from "../stop";
 import { authorPlace } from "../thread";
 import { beadChip } from "./beadChip";
@@ -53,6 +53,7 @@ export function readingCard(p: Project, card: ReadingCard, who: string, show: (i
  *  who chose what, what still waits, and Undo. `proposal` is the reading as the chat shows it.
  *  The keys work while the focus is in `msg`, the card's message. */
 export function readingAnswers(p: Project, card: ReadingCard, proposal: string, msg: HTMLElement): HTMLElement | null {
+  read(readingsVersion);
   const { answer } = card;
   const answered = card.closed === "answered";
   if (card.closed && !answered) return null;

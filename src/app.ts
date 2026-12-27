@@ -14,6 +14,7 @@ import { callOwner, isGuestIn } from "./role";
 import { kitchenWorded } from "./kitchenWords";
 import { logLeftOut, plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 import { closeThreadList, openThread } from "./threadOpen";
+import { onlyThroughRead } from "./messageReads";
 
 export interface KitchenInfo {
   id: string;
@@ -95,7 +96,8 @@ export interface GuestView {
   agent_asks?: import("./ownerAgentsLogic").AgentAsk[];
 }
 
-export const state = {
+// Open to a message being made: what `worldKey` (components/chatView.ts) holds, and where the window is.
+export const state = onlyThroughRead("state", {
   /** What this copy of Yoke is: it hosts projects, only joined some, or hasn't chosen yet. A host
    *  may have joined some too; what it is in a project is `roleIn` in role.ts. */
   role: "host" as "host" | "guest" | "fresh",
@@ -120,7 +122,7 @@ export const state = {
   /** When the read behind each project's `status` began, so a line can tell a read from before a send. */
   statusReadAt: new Map<string, number>(),
   beads: new Map<string, boolean | UiError>(),
-};
+}, ["role", "joined", "projects", "selected", "view", "mode"]);
 
 type Draw = (arrived?: ReadonlySet<string>) => void;
 let renderFn: Draw = () => {};

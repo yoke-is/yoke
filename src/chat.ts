@@ -42,10 +42,12 @@ import type { OwnerAgentMention } from "./ownerAgentsLogic";
  *  under, or its group's when it goes to several agents. */
 export interface Sending { id: string; at: number; text: string; context?: string; channel: string }
 
-export const chat = {
+// Open to a message being made: who the viewer is and the Plow chats, which `worldKey` (chatView.ts)
+// holds, and whether a Plow chat still listens, since a message is made anew while it does.
+export const chat = onlyThroughRead("chat", {
   /** Each project's thread. A change always sets a new array, never edits one in place:
    *  the chat keeps drawn turns while the array is the same (chatView.ts). */
-  threads: onlyThroughRead<string, ChatEvent[]>(),
+  threads: new Map<string, ChatEvent[]>(),
   agentRequests: new Map<string, AgentRequestState[]>(),
   /** Why a thread or message couldn't be checked on the last poll, by project or message id. */
   pollError: new Map<string, string>(),
@@ -100,7 +102,7 @@ export const chat = {
   inProgress: new Map<string, number>(),
   /** Who this Mac's person is; `viewerIn` in role.ts says who they are in a given thread. */
   viewer: HOST as Author,
-};
+}, ["viewer", "bots", "live"]);
 
 const POLL_MS = 4000;
 /** How often an idle project's thread is checked for posted messages. */
