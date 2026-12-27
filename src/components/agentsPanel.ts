@@ -2,8 +2,8 @@ import "../agents.css";
 import { render, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
-import { restartNote } from "./kitchenRestart";
-import { restartOf } from "../kitchenRestartLogic";
+import { kitchenDetails, restartNote, restartUnseen } from "./kitchenRestart";
+import { macRestartSays, restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
 import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
@@ -20,7 +20,7 @@ import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
 import { callOwner, featuresIn, isGuestIn, onServer } from "../role";
-import { BotPlus, ChevronRight, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
+import { BotPlus, ChevronRight, Images, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
@@ -35,11 +35,13 @@ import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
 import { ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
+import { openPictures } from "./agentPanel";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import { setAgentsPanelCollapsed } from "./panes";
 import { atTip, leadAgents } from "../agentPrompts";
-import type { LightColor } from "../agentLogic";
+import { macClaim, taskGap, type LightColor, type OtherAgents } from "../agentLogic";
+import { isRemote } from "../logic";
 import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openDialog, openInstructions, openSessionSetup } from "./dialogs";
 import { browserGuest } from "../platform";
@@ -81,7 +83,9 @@ function swarmAgents(p: Project): HTMLElement {
   if (problem && !problem.connected) body = remoteProblemNote(p, problem);
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if (restartOf(st)) body = restartNote(p, restartOf(st)!);
-  else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
+  else if ("kind" in st) body = isUnreachable(st) || !st.details
+    ? h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message)
+    : h("div", { class: "note restart-off" }, h("p", {}, "Yoke couldn't read this project's agents."), kitchenDetails(`panel:${p.id}`, st.details));
   else {
     readRowInputs(p, st.agents);
     const ordered = orderAgents(only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents);
@@ -151,6 +155,10 @@ function swarmAgents(p: Project): HTMLElement {
   const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
   const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent"), "panel-add-agent") : null;
   if (add) withShortcut(add, "add-agent");
+  // A channel's panel lists only its own agents; the pictures are every agent's.
+  // The panel it opens takes this one's place, button and all, so focus goes on to that one's X.
+  const pictures = only || isGuestIn(p.id) ? null : withContext(focusKeyed(iconButton(Images, "Latest pictures from the agents", () => openPictures(p), "panel-pictures"), "panel-pictures", "pictures-close"), controlContext("Show the latest picture from each agent", p));
+  if (pictures) head.firstElementChild!.append(pictures);
   if (add) head.firstElementChild!.append(add);
   const total = agentsTotal(p);
   const counts = total ? countsBadge(total) : null;
@@ -213,7 +221,7 @@ function readRowInputs(p: Project, list: AgentState[]) {
   }
 }
 
-/** The app bar's button that opens the agents panel again, while it is folded away. It carries the
+/** The button in the chat's bar that opens the agents panel again, while it is folded away. It carries the
  *  panel's total, so an agent that needs the person still shows red, and says why the agents of
  *  this project or another of the person's Macs aren't listed. */
 export function agentsPanelOpener(p: Project): HTMLElement {
@@ -269,6 +277,14 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   }
   if (needs) b.append(h("span", { class: "agents-unread-mark", "aria-hidden": "true" }));
   return b;
+}
+
+/** The failed restarts the folded panel would show, so each is still read out. */
+export function foldedRestarts(p: Project): HTMLElement[] {
+  return [p, ...(limitedChannel(p.id) ? [] : otherMacs(p))].flatMap((r) => {
+    const restart = restartOf(state.status.get(r.id));
+    return restart?.state === "failed" ? [restartUnseen(r, restart, r === p ? undefined : macRestartSays(restart, r.kitchen.host))] : [];
+  });
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The
@@ -358,8 +374,35 @@ function rowTaskOf(p: Project, a: AgentState, remote = false, panel: string | nu
   const tickets = agents.briefs.get(p.id)?.tickets;
   const first = a.active ? tickets?.[a.active] : undefined;
   const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
-  const task = rowTask(own, first, p.id, remote ? panel : null, chat.beadIds.get(panel ?? "") ?? new Set());
-  return { tickets, first, task };
+  const board = remote ? panel : null;
+  // `remote` also covers this Mac's agents in a project that isn't open: only another Mac's sign after their Mac.
+  const claim = board && board !== p.id && !own && isRemote(p.kitchen.host) ? claimOn(board, p, a) : null;
+  const task = rowTask(own, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claim?.bead);
+  return { tickets, first, task, unsure: !task && !!claim?.unsure };
+}
+
+/** The task `a`, on another Mac `r`, claimed on `panel`'s board. */
+function claimOn(panel: string, r: Project, a: AgentState): ReturnType<typeof macClaim> {
+  return macClaim(a.name, macOf(r), chat.beadClaims.get(panel), otherAgents(panel, r, a));
+}
+
+const macOf = (p: Project) => ({ host: p.kitchen.host, name: p.name });
+
+const agentNames = (p: Project): string[] | null => {
+  const st = state.status.get(p.id);
+  return st && typeof st === "object" && "agents" in st ? st.agents.map((x) => x.name) : null;
+};
+
+/** The agents `panel`'s panel lists beside `a` on another Mac `r`, by Mac.
+ *  A project that shares `r`'s swarm lists `a` itself again. */
+function otherAgents(panel: string, r: Project, a: AgentState): OtherAgents {
+  const here = state.projects.find((x) => x.id === panel);
+  if (!here) return [{ mac: null, agents: null }];
+  const names = (x: Project) => {
+    const same = x.kitchen.host === r.kitchen.host && x.kitchen.name === r.kitchen.name;
+    return same ? (agentNames(x) ?? []).filter((n) => n !== a.name) : agentNames(x);
+  };
+  return [here, ...otherMacs(here)].map((x) => ({ mac: x.id === panel && !isRemote(x.kitchen.host) ? null : macOf(x), agents: names(x) }));
 }
 
 /** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark
@@ -384,13 +427,13 @@ function macCounts(r: Project, panel: string): MarkCounts {
 /** What `a` in `p` works on: its task's bead and the project that holds it, the ticket's first
  *  line, and the words for it. `remote` and `panel` as for `row`. */
 export function agentWork(p: Project, a: AgentState, remote = false, panel: string | null = null) {
-  const { tickets, first, task } = rowTaskOf(p, a, remote, panel);
+  const { tickets, first, task, unsure } = rowTaskOf(p, a, remote, panel);
   const bead = task?.bead ?? null;
   const beadProject = task?.project ?? p.id;
   // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
   const doing = isGuestIn(p.id) ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
-  return { task, bead, beadProject, first, named, doing };
+  return { task, bead, beadProject, first, named, doing, unsure };
 }
 
 /** `panel` is the project whose panel shows this row; a remote row's ticket may cite its tasks. */
@@ -401,7 +444,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const model = modelText(a.model, a.effort);
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
-  const { task, bead, beadProject, first, named, doing } = agentWork(p, a, remote, panel);
+  const { task, bead, beadProject, first, named, doing, unsure } = agentWork(p, a, remote, panel);
   // Closed, a row is its mark and the pill of its task in place of its name (the Concierge keeps its
   // name, as does an agent with no task); open, it shows its name and today's detail. A closed row's
   // screen isn't read.
@@ -446,6 +489,10 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   // A closed row on a task is its mark, arrow and pill alone: the mark's colour says its state.
   const status = !opened && !closedPill && tone === "ok"
     ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
+    : null;
+  // Another Mac's row says so, on a line of its own, when it can't show its task as this Mac's rows do.
+  const gap = remote && !sous
+    ? taskGap({ busy: a.state === "busy", task: !!bead, listRead: chat.beadClaims.has(bead ? beadProject : panel ?? p.id), ticketRead: !a.active || first !== undefined, unsure })
     : null;
   // The Concierge answers people's messages a turn at a time: how long the oldest has waited.
   // One reading of the clock for the row: a second could be a millisecond on, and move the times below.
@@ -516,6 +563,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     h("span", { class: "acts" }, more?.button),
     waited,
     opened ? pill : null,
+    gap ? h("span", { class: "now task-gap" }, gap) : null,
     more?.menu,
     owner,
     peek,
