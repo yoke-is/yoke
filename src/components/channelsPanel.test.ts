@@ -1004,6 +1004,40 @@ describe("a channel's settings panel", () => {
     told({ payload: "p" });
     await flush();
   });
+  it("closes when the list of threads takes the channel's place, and stays closed after it", async () => {
+    panel.choose("p", launch.id);
+    panel.openChannelSettings("p", launch.id);
+    drawBoth();
+    expect(document.querySelector(".channel-settings-panel")).not.toBeNull();
+    document.querySelector<HTMLButtonElement>(".threads-row")!.click();
+    drawBoth();
+    expect(document.querySelector(".threads-row")!.getAttribute("aria-current")).toBe("true");
+    expect(document.querySelector(".channel-settings-panel")).toBeNull();
+    panel.choose("p", launch.id);
+    drawBoth();
+    expect(document.querySelector(".channel-settings-panel")).toBeNull();
+  });
+  it("keeps another project's settings, and what was chosen in them, when Threads is pressed in this one", async () => {
+    panel.choose("p", launch.id);
+    panel.openChannelSettings("p", launch.id);
+    drawBoth();
+    const every = document.querySelector<HTMLInputElement>(".channel-settings-panel .channel-every")!;
+    every.checked = false;
+    every.dispatchEvent(new Event("change"));
+    // In the other project a conversation has the column, so its settings panel isn't drawn.
+    const q = { id: "q" } as never;
+    const drawOther = () => document.body.replaceChildren(panel.channelsPanel(q, turns, new Set()));
+    drawOther();
+    await flush();
+    drawOther();
+    document.querySelector<HTMLButtonElement>(".threads-row")!.click();
+    drawOther();
+    expect(document.querySelector(".threads-row")!.getAttribute("aria-current")).toBe("true");
+    drawBoth();
+    expect(document.querySelector<HTMLInputElement>(".channel-settings-panel .channel-every")?.checked).toBe(false);
+    panel.closeChannelSettings();
+    panel.choose("q", "general");
+  });
   /** A private channel for Bo and Cy on the project's server, its settings open. */
   const openPlans = async () => {
     saved = { channels: [general, { id: "c-plans", name: "plans", at: 4, people: ["m1", "m2"] }], placed: {}, moved: true } as typeof saved;

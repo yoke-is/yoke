@@ -21,12 +21,14 @@ function state(over: Partial<ShellState> = {}): ShellState {
 function actions(): ShellActions {
   return {
     go: vi.fn(),
+    open: vi.fn(),
     scan: vi.fn(),
     cancelScan: vi.fn(),
     unpair: vi.fn(),
     signIn: vi.fn(),
     signOut: vi.fn(),
     stop: vi.fn(),
+    demo: vi.fn(),
   };
 }
 
@@ -192,6 +194,16 @@ describe("pairing from an unpaired Projects or Waiting tab", () => {
   });
 });
 
+describe("the demo's way in", () => {
+  it("is on the first screen while unpaired, and gone once paired", () => {
+    const act = actions();
+    tap(shellView(state({ tab: "projects" }), act), "Try a demo");
+    expect(act.demo).toHaveBeenCalled();
+    const paired = state({ tab: "projects", link: { kind: "connecting", mac: "imac" } });
+    expect(shellView(paired, actions()).textContent).not.toContain("Try a demo");
+  });
+});
+
 describe("what the Mac said", () => {
   const control = {
     version: 4,
@@ -214,6 +226,13 @@ describe("what the Mac said", () => {
     expect(rows(shellView(state({ tab: "waiting", link, control }), actions()))).toEqual([
       "Do you want to run this?yoke, eng1",
     ]);
+  });
+
+  it("opens a project's chat on a tap", () => {
+    const act = actions();
+    const el = shellView(state({ tab: "projects", link: { kind: "connected", mac: "imac" }, control }), act);
+    el.querySelectorAll<HTMLButtonElement>(".rows button")[1].click();
+    expect(act.open).toHaveBeenCalledWith("p2");
   });
 
   it("keeps the last word under a header that says the Mac isn't answering", () => {
