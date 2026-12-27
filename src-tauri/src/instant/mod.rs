@@ -4,11 +4,13 @@
 //!
 //! - [`scope`]: who wrote a message and where, and what `authorize` answers for it.
 //! - [`session`]: one front-line session, the account it runs on and what it is bound to.
+//! - [`node`]: the app's connection to the node that runs the sessions.
 //! - [`record`]: one message's saved record, with every state its handoff can be in.
 //! - [`steps`]: what Yoke does next from a saved record, whatever stopped it before.
 //! - [`files`]: the files an agent takes a handoff by, which go to one side only.
 
 pub mod files;
+pub mod node;
 pub mod record;
 pub mod scope;
 pub mod session;

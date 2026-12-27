@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod front;
 mod wake;
 mod work;
 
@@ -94,6 +95,8 @@ fn node_keyed(
         new_key,
         budget: Mutex::new(super::budget::Budget::new(16)),
         talks: Mutex::default(),
+        front: Mutex::new(super::front::Front::open(&yoke.join("yoked")).unwrap()),
+        accounts: crate::store::Store::new(yoke.join("app")),
     });
     let dir = yoke.join("yoked");
     let l = call::listen(&dir).unwrap();
@@ -5892,6 +5895,8 @@ fn a_report_with_no_words_is_refused_and_not_recorded() {
         bare: false,
         system: None,
         partial: false,
+        unsaved: false,
+        login: None,
     };
     let mut codex = crate::adapters::adapter("codex").unwrap().protocol(&want);
     let tools = CountReports::default();

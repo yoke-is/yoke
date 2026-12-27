@@ -22,7 +22,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -248,7 +248,7 @@ pub struct Start {
 
 /// A model or effort as runtimes and providers write them (`opus[1m]`, `provider/model`, a
 /// Bedrock id ending `:0`): 1 to 128 of letters, digits and `._-:/[]@`, not starting like a flag.
-fn runtime_word(v: &str) -> bool {
+pub(super) fn runtime_word(v: &str) -> bool {
     let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._-:/[]@".contains(&b);
     (1..=128).contains(&v.len()) && !v.starts_with('-') && v.bytes().all(allowed)
 }
@@ -339,6 +339,8 @@ impl Start {
             bare: false,
             system: None,
             partial: false,
+            unsaved: false,
+            login: None,
         }
     }
 }
@@ -689,6 +691,15 @@ impl Agents {
         self.save()
     }
 
+    /// Take `id`, of which nothing runs, out of the roster with all its files.
+    pub(super) fn forget(&mut self, id: &str) -> io::Result<()> {
+        if self.by_id.remove(id).is_none() {
+            return Ok(());
+        }
+        let _ = fs::remove_dir_all(self.dir.join(id));
+        self.save()
+    }
+
     /// Set agent `id`'s autonomy.
     pub fn set_autonomy(&mut self, id: &str, autonomy: Autonomy) -> io::Result<()> {
         if let Some(a) = self.by_id.get_mut(id) {
@@ -839,13 +850,8 @@ pub fn spawn(
         use std::os::fd::AsRawFd;
         agent_end.as_raw_fd()
     };
-    let mut cmd = Command::new(&launch.program);
-    for var in &launch.env_remove {
-        cmd.env_remove(var);
-    }
-    cmd.args(&launch.args)
-        .envs(&launch.env)
-        .current_dir(folder)
+    let mut cmd = launch.command();
+    cmd.current_dir(folder)
         .env("PATH", path)
         .env("YOKE_NODE_FD", AGENT_FD.to_string())
         .env(tree::AGENT_VAR, tag)
