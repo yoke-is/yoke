@@ -94,6 +94,7 @@ impl Log {
         if id.is_some() && at.is_none() {
             return no("no_channel");
         }
+        let was = at.map(|at| channels[at].clone());
         let kind = match (method, at) {
             ("DELETE", Some(at)) => {
                 let said = |e: &Value| e["kind"] == "message" || e["kind"] == "message_deleted";
@@ -127,7 +128,10 @@ impl Log {
         let id = id.map_or_else(|| channels.last().unwrap()["id"].clone(), |id| json!(id));
         drop(channels);
         self.raw(json!({"kind": kind, "ref": id, "by": "user_host", "data": {}}));
-        let answer = json!({ "id": id });
+        let mut answer = json!({ "id": id });
+        if let Some(was) = was {
+            answer["was"] = was;
+        }
         let key = request.unwrap_or_else(crate::store::new_id);
         self.added.borrow_mut().insert(key, answer.clone());
         if self.lose_answer.replace(false) {
@@ -770,7 +774,7 @@ impl crate::room::Sous for OneMessage {
         _: Option<&str>,
         _: &Author,
         _: Option<String>,
-    ) -> Result<Event, String> {
+    ) -> Result<Event, crate::room::Undelivered> {
         unreachable!()
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
@@ -1412,6 +1416,55 @@ fn attached_files_pictures_and_yokes_markers_stay_here() {
     );
 }
 
+#[test]
+fn the_hosts_imessage_and_its_answer_stay_here_while_the_rest_go() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    let private = "01HOSTMESSAGE0000000000002";
+    let from = crate::chat::FromImessage {
+        chat: "chat-1".into(),
+        message: "m-1".into(),
+        sent: None,
+    };
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(ASKED, "Ship the fix", Some("ada")),
+                host_message(
+                    private,
+                    &crate::chat::imessage_text(&from, "my bank PIN is 4321"),
+                    Some("ada"),
+                ),
+                reply(private, "r2.md", "Noted the PIN"),
+                reply(ASKED, "r1.md", "Shipped"),
+            ],
+        )
+        .unwrap();
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(
+        posted_texts(&log),
+        [json!("Ship the fix"), json!("Shipped")]
+    );
+    // Nor is there a request for it, so nothing says it was taken or answered.
+    let asked: Vec<_> = changes(&log).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(asked, [ASKED, ASKED]);
+    // A later pass doesn't send them either.
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    let posted = log.posted.borrow().clone();
+    assert_eq!(posted.len(), 2, "{posted:?}");
+    assert!(!format!("{posted:?}").contains("PIN"), "{posted:?}");
+    // Deleted here, it has nothing there to delete, and the server isn't told of it.
+    delete(&threads, private);
+    changes(&log);
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert!(log.deletes.borrow().is_empty());
+    assert!(changes(&log).is_empty());
+    assert!(notices(&threads).is_empty());
+}
+
 fn changes(log: &Log) -> Vec<(String, String)> {
     log.changes.take()
 }
@@ -1514,6 +1567,7 @@ fn what_the_concierge_posts_and_the_host_types_to_an_agent_go_and_yokes_notes_st
         file: "note.md".into(),
         text: text.into(),
         by_concierge,
+        answers: None,
     };
     let steer = |id: &str, text: &str, entered, author: Author| Event::Steered {
         id: id.into(),
@@ -2128,6 +2182,7 @@ fn what_this_mac_posted_for_an_agent_goes_when_the_host_deletes_it_on_the_server
         file: "p.md".into(),
         text: "news".into(),
         by_concierge: true,
+        answers: None,
     };
     let events = [
         host_message(ASKED, "ask", Some("ada")),
@@ -2791,6 +2846,7 @@ fn a_reviewers_edit_of_what_was_deleted_on_the_server_never_goes_there() {
         file: format!("{id}.md"),
         text: text.into(),
         by_concierge: true,
+        answers: None,
     };
     let said = [
         host_message(ASKED, "ask", Some("ada")),
@@ -2819,6 +2875,7 @@ fn said_and_edited() -> ([Event; 3], [Event; 2]) {
         file: format!("{id}.md"),
         text: text.into(),
         by_concierge: true,
+        answers: None,
     };
     let said = [
         host_message(ASKED, "ask", Some("ada")),

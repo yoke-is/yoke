@@ -2,6 +2,7 @@
 // No DOM, no Tauri.
 
 import type { Bead, Column } from "./boardLogic";
+import { inBrackets, kitchenPlain } from "./kitchenWords";
 import type { AgentState, Project } from "./logic";
 import { waitingWhy } from "./promptLogic";
 
@@ -49,6 +50,16 @@ export function blockReason(a: Pick<AgentState, "blocked">): string {
   return typeof reason === "string" ? reason.trim() : "";
 }
 
+const BLOCK_KINDS = ["approval", "startup", "stopped", "unclaimed", "unconfirmed"] as const;
+type BlockKind = (typeof BLOCK_KINDS)[number];
+
+/** Why kitchen says it holds the agent, whatever words it gives. None from an older kitchen, which
+ *  sends only the words, or for a kind Yoke doesn't know: then the words tell. */
+function blockKind(a: Pick<AgentState, "blocked">): BlockKind | undefined {
+  const kind = (a.blocked as { kind?: unknown } | null | undefined)?.kind;
+  return BLOCK_KINDS.find((k) => k === kind);
+}
+
 /**
  * Kitchen gave up handing the agent a ticket ("Claude stopped picking up
  * tickets; ticket requeued; restart the cook."). Kitchen reports it as
@@ -56,15 +67,16 @@ export function blockReason(a: Pick<AgentState, "blocked">): string {
  * its queued work waits until it is restarted or released.
  */
 export function notTakingTickets(a: Pick<AgentState, "blocked">): boolean {
-  return !!a.blocked && /stopped picking up tickets/i.test(blockReason(a));
+  const kind = blockKind(a);
+  return kind ? kind === "unclaimed" : !!a.blocked && /stopped picking up tickets/i.test(blockReason(a));
 }
 
-/** Reasons the runtime gives for holding an agent, and what the row says instead: what is
+/** Reasons the runtime gives for holding an agent, by kind, and what the row says instead: what is
  *  wrong and the one thing to do, in a few words. The runtime's own text stays in `heldDetails`. */
-const HELD_PLAINLY: [RegExp, (m: RegExpExecArray) => string][] = [
-  [/needs approval:\s*(.*)$/is, (m) => (m[1].trim() ? `Needs your OK: ${m[1].trim()}` : "Needs your OK on its live screen")],
-  [/delivery mod|startup check-in|waiting at a popup/i, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
-  [/could not confirm delivery of ticket/i, () => "A ticket may not have reached it: check its live screen"],
+const HELD_PLAINLY: [BlockKind, RegExp, (m: RegExpExecArray | null) => string][] = [
+  ["approval", /needs approval:\s*(.*)$/is, (m) => (m?.[1].trim() ? `Needs your OK: ${m[1].trim()}` : "Needs your OK on its live screen")],
+  ["startup", /delivery mod|startup check-in|waiting at a popup/i, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
+  ["unconfirmed", /could not confirm delivery of ticket/i, () => "A ticket may not have reached it: check its live screen"],
 ];
 
 /** The row's second line for a held agent: what is wrong, in plain words when Yoke knows the
@@ -76,9 +88,12 @@ export function heldLine(a: Pick<AgentState, "blocked">, tip = false, lead = fal
   if (notTakingTickets(a)) return `Not taking tickets: ${reason}`;
   if (tip) return "At an optional tip";
   if (lead) return "Waits on the lead's answer to its permission prompt";
-  for (const [known, say] of HELD_PLAINLY) {
+  const kind = blockKind(a);
+  for (const [means, known, say] of HELD_PLAINLY) {
+    if (kind && kind !== means) continue;
     const m = known.exec(reason);
-    if (m) return say(m);
+    // A start fails in many ways, so its words still say which.
+    if (m || (kind && kind !== "startup")) return say(m);
   }
   return reason ? `Blocked: ${reason}` : "";
 }
@@ -298,20 +313,20 @@ export interface EnterOutcome {
  * connect failure, so a retry may send a second Enter.
  */
 export function enterFailed(kind: string | null, detail: string): EnterOutcome {
-  if (kind === "timeout") return { text: `Enter may have gone through (${detail}). Check the screen.`, retry: false };
-  if (kind === "unreachable") return { text: `Enter didn't go through (${detail}). Try again when it's back.`, retry: true };
+  if (kind === "timeout") return { text: `Enter may have gone through (${inBrackets(detail)}). Check the screen.`, retry: false };
+  if (kind === "unreachable") return { text: `Enter didn't go through (${inBrackets(detail)}). Try again when it's back.`, retry: true };
   // Kitchen refusing --expect. Its exact wording is unverified: a whole-word
   // "expected", not "unexpected …" (a parse error) or an argument error (old kitchen).
   if (kind === "failed" && /\bexpected\b/i.test(detail) && !/argument/i.test(detail)) {
     return { text: "Enter wasn't pressed: the typed line isn't on the screen any more, so pressing Enter could hit something else. Check the screen.", retry: false };
   }
-  return { text: `Enter didn't go through (${detail}).`, retry: false };
+  return { text: `Enter didn't go through (${inBrackets(detail)}).`, retry: false };
 }
 
 /** After the live view typed a line: nothing when sent, else `enterFailed`'s rule. */
 export function typedOutcome(cook: string, t: Typed): EnterOutcome {
   if (t.sent) return { text: "", retry: false };
-  const o = enterFailed(t.kind, t.detail ?? "no detail");
+  const o = enterFailed(t.kind, kitchenPlain(t.detail ?? "no detail", t.kind ?? undefined));
   return { text: `Typed into ${cook}. ${o.text}`, retry: o.retry };
 }
 

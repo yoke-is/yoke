@@ -133,13 +133,14 @@ describe("text contrast", () => {
   it("finds the project square's status colours", () => {
     expect(statuses).toEqual(expect.arrayContaining(["green", "gray", "red", "amber"]));
   });
-  for (const status of statuses) {
-    it(`the project square's letter on ${status} is at least 4.5:1`, () => {
-      const rule = square(`.proj .mono.${status}`);
+  // The switcher's own square, and each one in its menu, in both themes.
+  for (const [theme, colours] of [["light", vars()], ["dark", dark]] as const) for (const where of [".project-switch", ".proj"]) for (const status of statuses) {
+    it(`${theme}: the ${where} square's letter on ${status} is at least 4.5:1`, () => {
+      const rule = square(`${where} .mono.${status}`);
       const bg = prop(rule, "background");
-      const letter = prop(rule, "color") ?? prop(square(".proj .mono"), "color");
+      const letter = prop(rule, "color") ?? prop(square(`${where} .mono`), "color");
       expect(bg && letter).toBeTruthy();
-      expect(contrast(letter!, bg!)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(letter!, bg!, colours)).toBeGreaterThanOrEqual(4.5);
     });
   }
 

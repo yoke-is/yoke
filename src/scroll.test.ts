@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { keepingScroll } from "./scroll";
 
 afterEach(() => document.body.replaceChildren());
@@ -143,4 +143,69 @@ it("never reads the scroll of what a closed <details> hides, and still keeps an 
   keepingScroll(root, () => { root.innerHTML = '<main><details open><summary>Facts</summary><pre>wide line</pre></details></main>'; });
   expect(reads).toBe(0);
   expect(root.querySelector("pre")!.scrollLeft).toBe(60);
+});
+
+it("puts a view back where it was left, once what it loads is long enough, unless the reader scrolls first", async () => {
+  const root = mount("");
+  // happy-dom never clamps a scroll, so this box does, as a browser would.
+  const view = (scope: string, room: { max: number }) => {
+    const main = document.createElement("main");
+    let top = 0;
+    Object.defineProperty(main, "scrollTop", { get: () => top, set: (to: number) => { top = Math.min(to, room.max); } });
+    main.dataset.scrollScope = scope;
+    return main;
+  };
+  const show = (scope: string, max: number) => {
+    const room = { max };
+    const main = view(scope, room);
+    keepingScroll(root, () => root.replaceChildren(main));
+    return { main, room };
+  };
+  show("memory:p", 900).main.scrollTop = 640;
+  expect(show("deploy:p", 900).main.scrollTop).toBe(0);
+  const back = show("memory:p", 0);
+  expect(back.main.scrollTop).toBe(0);
+  back.room.max = 900;
+  await vi.waitFor(() => expect(back.main.scrollTop).toBe(640));
+  show("deploy:p", 900);
+  const again = show("memory:p", 100);
+  expect(again.main.scrollTop).toBe(100);
+  window.dispatchEvent(new Event("wheel"));
+  again.room.max = 900;
+  await new Promise((r) => setTimeout(r, 60));
+  expect(again.main.scrollTop).toBe(100);
+});
+
+it("starts a dialog at its top each time it is opened", () => {
+  const root = mount("");
+  const show = (html: string) => keepingScroll(root, () => { root.innerHTML = html; });
+  show('<div data-scroll-scope="dialog:share"><main></main></div>');
+  root.querySelector("main")!.scrollTop = 80;
+  show("");
+  show('<div data-scroll-scope="dialog:share"><main></main></div>');
+  expect(root.querySelector("main")!.scrollTop).toBe(0);
+});
+
+it("still puts a view back when a part of it redraws itself before the rest has loaded", async () => {
+  const root = mount("");
+  const show = (scope: string, max: number) => {
+    const lane = document.createElement("div");
+    lane.className = "lane-cards";
+    let top = 0;
+    const room = { max };
+    Object.defineProperty(lane, "scrollTop", { get: () => top, set: (to: number) => { top = Math.min(to, room.max); } });
+    const board = document.createElement("section");
+    board.append(lane);
+    const main = document.createElement("main");
+    main.dataset.scrollScope = scope;
+    main.append(board);
+    keepingScroll(root, () => root.replaceChildren(main));
+    return { lane, board, room };
+  };
+  show("board:p", 900).lane.scrollTop = 320;
+  show("chat:p", 0);
+  const back = show("board:p", 0);
+  keepingScroll(back.board, () => {});
+  back.room.max = 900;
+  await vi.waitFor(() => expect(back.lane.scrollTop).toBe(320));
 });

@@ -21,12 +21,17 @@ let last: { q: Question; yours: boolean } | null = null;
 /** The accounts to ask about, in the order their agents are listed. */
 function questions(): Question[] {
   const found = new Map<string, Question>();
+  // Projects that share a swarm each list its agents.
+  const seen = new Set<string>();
   for (const p of state.projects) {
     const st = state.status.get(p.id);
     if (!st || typeof st !== "object" || !("agents" in st)) continue;
     for (const a of st.agents) {
       const { ask: me, user_id: was, name } = a.owner ?? {};
       if (!me || !was || answered.has(keyOf({ me, was }))) continue;
+      const one = `${st.kitchen_id}/${a.name}`;
+      if (seen.has(one)) continue;
+      seen.add(one);
       const q = found.get(keyOf({ me, was })) ?? { me, was, account: name!.trim(), names: [] };
       q.names.push(agentName(p, a, agents.aliases[p.id]));
       found.set(keyOf(q), q);
