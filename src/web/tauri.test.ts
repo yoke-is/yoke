@@ -152,6 +152,10 @@ it('names the project’s people from its tasks, before and after the host’s o
     // In other letters too: the host's list of names merges the two.
     say('beads', accountable(['Dana Mac', { id: 'm2', name: 'dana mac' }]));
     await vi.waitFor(async () => expect(await people()).toEqual(['dana mac m2']));
+    // The host on another Mac of theirs is a member with their own id, whatever it is called.
+    say('beads', accountable(['Dana Mac', { id: f.host, name: 'Dana Laptop' }, { id: 'm1', name: 'Kim' }]));
+    await vi.waitFor(async () => expect(await people()).toEqual(['Kim m1']));
+    expect(await f.bridge.invoke('guest_view')).toMatchObject({ host: { name: 'Dana', id: f.host } });
     // This person's own new name isn't someone else.
     say('beads', accountable(['Dana Mac', { id: 'me', name: 'Owner Newname' }, { id: 'm1', name: 'Kim' }]));
     await vi.waitFor(async () => expect(await people()).toEqual(['Kim m1']));

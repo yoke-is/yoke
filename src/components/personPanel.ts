@@ -88,8 +88,10 @@ function asker(p: Project, e: ChatEvent): string {
  *  labelled needs-you (those not already a checklist item under Only you can do). */
 function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement {
   // Someone else of the same name has handles of their own.
-  const theirs = (x: Person) => x.name.trim().toLowerCase() === name.trim().toLowerCase() && !(who.role === "guest" && who.id && x.id && x.id !== who.id);
-  const handles = knownMentions(p).filter(isPersonMention).filter((m) => theirs(m.person)).map((m) => m.handle);
+  const named = knownMentions(p).filter(isPersonMention).filter((m) => m.person.name.trim().toLowerCase() === name.trim().toLowerCase());
+  const hostKnown = named.some((m) => m.person.host);
+  const theirs = (x: Person) => (who.role === "host" ? !hostKnown || !!x.host : !x.host && (!who.id || !x.id || x.id === who.id));
+  const handles = named.filter((m) => theirs(m.person)).map((m) => m.handle);
   const asks = asksFor(chat.threads.get(p.id) ?? [], who, writableAgents(p), handles, you && who.role === "host");
   const rows = asks.map((e) => {
     const by = asker(p, e);

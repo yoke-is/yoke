@@ -64,18 +64,19 @@ export function projectPeople(p: Project): Person[] {
   if (isGuestIn(p.id)) {
     const room = joinedIn(p.id);
     if (!room) return [];
-    const self = { id: room.member, name: room.name, self: true };
+    const self = { id: room.member, name: room.name, self: true, viewer: room.access === "viewer" };
     if (room.server) {
       const others = room.server.people.filter((m) => m.admitted && m.id !== room.member && m.name !== NO_NAME);
-      return [self, ...others.map((m) => ({ id: m.id, name: m.name, photo: m.photo }))];
+      return [self, ...others.map((m) => ({ id: m.id, name: m.name, photo: m.photo, viewer: m.role === "viewer" }))];
     }
-    const host = room.host?.name.trim() ? [{ id: room.host_id ?? undefined, name: room.host.name, photo: room.host.photo, host: true }] : [];
-    const others = room.people ?? sentPeople(roomSent(p), room, { id: room.host_id, named: host.length > 0 });
+    const hostId = room.host_id ?? room.host?.id;
+    const host = room.host?.name.trim() ? [{ id: hostId, name: room.host.name, photo: room.host.photo, host: true }] : [];
+    const others = room.people ?? sentPeople(roomSent(p), room, { id: hostId, named: host.length > 0 });
     return [...host, self, ...others.filter((x) => x.name !== NO_NAME)];
   }
   // The host on another Mac of theirs is a member too, with their own account's id.
   const me = signedInPerson()?.user_id;
-  const members = admittedMembers(p).filter((m) => !me || m.id !== me).map((m) => ({ id: m.id, name: m.name, photo: m.photo }));
+  const members = admittedMembers(p).filter((m) => !me || m.id !== me).map((m) => ({ id: m.id, name: m.name, photo: m.photo, viewer: m.role === "viewer" }));
   // Without a room there is no one else to mention.
   return members.length ? [{ id: me, name: ownName(), self: true, host: true }, ...members] : [];
 }

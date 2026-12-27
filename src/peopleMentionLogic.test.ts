@@ -40,6 +40,14 @@ describe("personMentions", () => {
     expect(mentionsAny("问 @李雷-2 吧", ["李雷"])).toBe(false);
   });
 
+  it("numbers a Viewer after the people every window lists, so a guest who isn't told of them has the same handles", () => {
+    const viewer = { id: "m1", name: "Mark Smith", viewer: true };
+    const other = { id: "m2", name: "Mark Smith" };
+    const handleOf = (people: Parameters<typeof personMentions>[1]) => personMentions("p", people, []).filter((m) => m.person.id === "m2").map((m) => m.handle).at(-1);
+    expect(handleOf([viewer, other])).toBe("Mark-Smith");
+    expect(handleOf([other])).toBe("Mark-Smith");
+  });
+
   it("lists the same member once, whatever name each copy has", () => {
     expect(handles([{ id: "m1", name: "Kim" }, { id: "m1", name: "Kim Park" }])).toEqual([["Kim", "Kim"]]);
   });

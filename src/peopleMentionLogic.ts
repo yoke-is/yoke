@@ -20,6 +20,8 @@ export interface Person {
   self?: boolean;
   /** Whose project it is. */
   host?: boolean;
+  /** A Viewer, whom a guest's window doesn't list unless it is their own. */
+  viewer?: boolean;
 }
 
 export interface PersonMention extends Mentionable {
@@ -106,8 +108,8 @@ export function personMentions(project: string, people: readonly Person[], taken
     return true;
   };
   // Of people with one whole name, the host has it plain, else the lowest id, so every Mac numbers
-  // them alike whatever order it lists them in.
-  const rank = (i: number) => (unique[i].host ? "" : unique[i].id ?? "\uffff");
+  // them alike whatever order it lists them in. Viewers come last: not every window knows of them.
+  const rank = (i: number) => (unique[i].host ? "" : `${unique[i].viewer ? 1 : 0}${unique[i].id ?? "\uffff"}`);
   const byRank = full.map((_, i) => i).sort((a, b) => (rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : a - b));
   const whole = full.map(() => false);
   const plain = new Set<string>();

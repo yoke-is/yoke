@@ -597,8 +597,8 @@ export class GuestRoom {
   /** Who else is in the project, sent with the tasks, which come even while its agents can't be read; none from
    *  a Yoke that doesn't. */
   private sharedPeople(): Person[] {
-    const { member, name, host_id } = this.record as { member?: string; name?: string; host_id?: string | null };
-    return sentPeople((this.record.beads as any)?.accountable, { member, name }, { id: host_id, named: !!this.sharedHost() });
+    const { member, name } = this.record as { member?: string; name?: string };
+    return sentPeople((this.record.beads as any)?.accountable, { member, name }, { id: this.host, named: !!this.sharedHost() });
   }
   /** This person's name as the project's people see it now; the one they joined with until the tasks bring it. */
   private ownName(): string {
@@ -606,5 +606,5 @@ export class GuestRoom {
     const now = Array.isArray(choices) ? choices.find((c: any) => c?.id && c.id === this.record.member)?.name : null;
     return typeof now === 'string' && now.trim() && now !== NO_NAME ? now : this.record.name;
   }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, name: this.ownName(), ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost() && { ...this.sharedHost(), ...(this.host && { id: this.host }) }, people: this.sharedPeople(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
 }

@@ -335,6 +335,14 @@ describe("@-mentioning the project's people", () => {
     }
   });
 
+  it("tells the host from someone of the same name in the browser, by the host's id beside their name", async () => {
+    app.state.role = "guest";
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { id: "u1", name: "Ana Lee" }, people: [{ id: "m4", name: "Ana Lee" }], access: "owner", admitted: true }];
+    const { type } = await composerOn();
+    await type("hi @");
+    expect(offered()).toEqual(["Ana Lee @Ana-Lee", "Ana Lee @Ana-Lee-2", "Sam You"]);
+  });
+
   it("offers everyone the room's view names in the browser, where the host's own name may not have come yet", async () => {
     app.state.role = "guest";
     app.state.joined = [{ room: "p", member: "m9", name: "Ana Test", host: null, people: [{ name: "Ana", host: true }, { id: "m1", name: "Mark Smith" }, { name: "Ana Test" }], access: "owner", admitted: true }];

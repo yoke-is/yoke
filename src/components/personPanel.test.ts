@@ -11,8 +11,9 @@ const role = vi.hoisted(() => ({ guest: false }));
 vi.mock("../role", () => ({ admittedOwner: () => null, joinedIn: (id: string) => (app.state.joined as { room: string }[]).find((v) => v.room === id), isGuestIn: () => role.guest, featuresIn: () => ({ library: true }) }));
 const chat = vi.hoisted(() => ({ events: [] as unknown[], turns: [] as unknown[] }));
 vi.mock("../chat", () => ({ chat: { threads: { get: () => chat.events } }, threadTurns: () => chat.turns, writableAgents: () => new Set(["ap"]), beadPriority: () => null }));
+const known = vi.hoisted(() => ({ list: [] as unknown[] }));
 const jump = vi.hoisted(() => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));
-vi.mock("./chatView", () => ({ ...jump, knownMentions: () => [{ handle: "Mark", label: "Mark Ku", project: "p", person: { name: "Mark Ku" } }] }));
+vi.mock("./chatView", () => ({ ...jump, knownMentions: () => known.list }));
 const hands = vi.hoisted(() => ({ rows: [] as HTMLElement[] }));
 vi.mock("./hands", () => ({ handsIn: () => hands.rows, handsTaskIds: () => new Set(["t2"]) }));
 const library = vi.hoisted(() => ({ items: [] as unknown, fresh: [] as boolean[] }));
@@ -36,6 +37,7 @@ beforeEach(() => {
   vi.resetModules();
   role.guest = false;
   library.fresh = [];
+  known.list = [{ handle: "Mark", label: "Mark Ku", project: "p", person: { name: "Mark Ku" } }];
   chat.events = [];
   chat.turns = [];
   library.items = [];
@@ -139,6 +141,28 @@ describe("person panel", () => {
     expect(needs.querySelector(".person-count")?.textContent).toBe("1");
     row.click();
     expect(jump.showAnswerInChat).toHaveBeenCalledWith(expect.objectContaining({ project: "p", key: "m1", at: 2 }));
+  });
+
+  it("under Needs, leaves out a question to someone else of the same name", async () => {
+    const { personDetails } = await import("./personPanel");
+    const { NEEDS_ANSWER_MARKER } = await import("../thread");
+    role.guest = true;
+    known.list = [
+      { handle: "Mark-Ku", label: "Mark Ku", project: "p", person: { id: "h1", name: "Mark Ku", host: true } },
+      { handle: "Mark-Ku-2", label: "Mark Ku", project: "p", person: { id: "g1", name: "Mark Ku" } },
+      { handle: "Mark-Ku-3", label: "Mark Ku", project: "p", person: { id: "g2", name: "Mark Ku" } },
+    ];
+    const lee = { id: "g9", name: "Lee", role: "guest" as const };
+    const asked = (handle: string) => {
+      chat.events = [
+        { type: "sent", id: "m1", at: 1, text: "Plan it", to: "p", label: "AP", cook: "ap", author: lee },
+        { type: "reply", id: "m1", at: 2, file: "m1.md", is_final: true, seq: null, text: `@${handle} which plan?\n${NEEDS_ANSWER_MARKER}` },
+      ];
+      return [{ name: "Mark Ku", role: "host" as const }, mark, { ...mark, id: "g2" }].map((who) => personDetails(p as never, who)[0].querySelectorAll(".person-row").length);
+    };
+    expect(asked("Mark-Ku")).toEqual([1, 0, 0]);
+    expect(asked("Mark-Ku-2")).toEqual([0, 1, 0]);
+    expect(asked("Mark-Ku-3")).toEqual([0, 0, 1]);
   });
 
   it("for the person at this Mac, says Needs you and Only you can do, with their needs-you tasks and checklist, and no Message", async () => {
