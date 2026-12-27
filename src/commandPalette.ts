@@ -255,7 +255,8 @@ function activate(entry: PaletteEntry) {
 export function installCommandPalette(beforeActivate?: () => void) {
   // On the next frame, once the sidebar has taken its new width.
   window.addEventListener("resize", () => requestAnimationFrame(() => { if (palette) place(palette.el); }));
-  document.addEventListener("keydown", (e) => {
+  // On the window from the start: a sketch's search, once open, takes Escape there before the document hears it.
+  window.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     if (e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(beforeActivate); return; }
     const current = palette; if (!current) return;
