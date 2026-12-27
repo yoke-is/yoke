@@ -39,7 +39,7 @@ try {
     await setup.getByRole('button', { name: 'Set up this Mac' }).click();
     await setup.getByText('1 of 5 steps done').waitFor();
     await look('3-working', 'nothing for you to choose', 'Setting up…');
-    await setup.getByText('then try again').waitFor();
+    await setup.getByText('Setup stopped before it finished').waitFor();
     await look('4-failed', 'nothing for you to choose', 'Try again');
     await setup.locator('summary').click();
     await setup.getByText('Could not resolve host').waitFor();

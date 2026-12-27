@@ -46,7 +46,7 @@ describe("host setup", () => {
     await startSetup();
     await installAll();
     expect(installed).toEqual(["kitchen"]);
-    expect(plain()).toContain("Check that this Mac is online and has free space, then try again.");
+    expect(plain()).toContain("Try again. If it stops again, open Details to see why and what it needs.");
     expect(plain()).not.toContain("SHA256SUMS");
     expect(setupView().querySelector("details")!.textContent).toContain("Swarm engine: SHA256SUMS isn't signed");
     expect(main()).toEqual(["Try again"]);
@@ -109,6 +109,20 @@ describe("host setup", () => {
     const tools = { kitchen: true, bd: true, claude: true, tmux: true };
     expect(await shown(tools)).toEqual({ say: "Almost there: sign in to Claude.", main: ["Sign in to Claude"], count: "4 of 5 steps done", fold: "Details", pickers: 0 });
     expect(await shown({ ...tools, sign_in: true })).toEqual({ say: "This Mac is ready. Choose the folder for your first project.", main: ["Choose a folder and open its lead agent…"], count: undefined, fold: "I'm technical, let me decide", pickers: 4 });
+  });
+
+  it("says it couldn't check the sign-in, not that there is none, and still offers to sign in", async () => {
+    const tools = { kitchen: true, bd: true, claude: true, tmux: true };
+    app.call.mockResolvedValue(steps(tools).map((s) => (s.id === "sign_in" ? { ...s, unchecked: true, detail: "couldn't check: timed out" } : s)));
+    await startSetup();
+    expect(setupView().querySelector(".setup-say")!.textContent).toBe("Yoke couldn't check whether you're signed in to Claude.");
+    expect(main()).toEqual(["Check again"]);
+    expect(plain()).not.toContain("timed out");
+    expect(setupView().querySelector("details")!.textContent).toContain("couldn't check: timed out");
+    app.call.mockClear();
+    press("Sign in to Claude");
+    expect(app.call).toHaveBeenCalledWith("setup_install", { step: "sign_in" });
+    await vi.waitFor(() => expect(main()).toEqual(["Check again"]));
   });
 
   it("keeps Details open across a redraw, and opens the project with the storage nobody changed", async () => {

@@ -5,7 +5,8 @@ import { call, loadProjects, render, select, state } from "./app";
 import { button, h } from "./dom";
 import type { Project, UiError } from "./logic";
 
-export type Step = { id: string; done: boolean; detail: string };
+/** `unchecked`: Yoke couldn't tell whether it is done. */
+export type Step = { id: string; done: boolean; unchecked?: boolean; detail: string };
 
 /** Each step's name and the button that does it. */
 const LABELS: Record<string, [string, string]> = {
@@ -78,8 +79,8 @@ async function run(id: string) {
   } catch (e) {
     error = {
       say: id === "sign_in"
-        ? "Yoke couldn't open the sign-in to Claude. Try again. If it keeps happening, the reason is under Details."
-        : "Setup stopped before it finished. Check that this Mac is online and has free space, then try again. If it keeps happening, the reason is under Details.",
+        ? "Yoke couldn't open the sign-in to Claude. Try again. If it stops again, open Details to see why."
+        : "Setup stopped before it finished. Try again. If it stops again, open Details to see why and what it needs.",
       why: `${LABELS[id]?.[0] ?? id}: ${(e as UiError).message}`,
     };
   } finally {
@@ -140,13 +141,17 @@ function disable(b: HTMLButtonElement, off: boolean) {
   return b;
 }
 
+const signInUnchecked = () => steps.some((s) => s.id === "sign_in" && s.unchecked);
+
 /** The one sentence and the one main button for where setup has got to. */
 function next(ready: boolean, busy: boolean): [sentence: string, act: HTMLButtonElement] {
   const main = (label: string, act: () => void, off = busy) => disable(button(label, act, "btn primary"), off);
   if (checkError) return ["Yoke couldn't check what this Mac still needs.", main("Check again", () => void refreshSetup())];
   if (!steps.length) return ["Checking this Mac…", main("Set up this Mac", () => void installAll(), true)];
   if (ready) return ["This Mac is ready. Choose the folder for your first project.", main(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous())];
-  if (steps.every((s) => s.done || s.id === "sign_in")) return ["Almost there: sign in to Claude.", main("Sign in to Claude", () => void run("sign_in"))];
+  const toSignIn = steps.every((s) => s.done || s.id === "sign_in");
+  if (toSignIn && signInUnchecked()) return ["Yoke couldn't check whether you're signed in to Claude.", main("Check again", () => void refreshSetup())];
+  if (toSignIn) return ["Almost there: sign in to Claude.", main("Sign in to Claude", () => void run("sign_in"))];
   return ["Yoke adds everything its agents need to this Mac, with nothing for you to choose.", main(busy ? "Setting up…" : error ? "Try again" : "Set up this Mac", () => void installAll())];
 }
 
@@ -187,12 +192,12 @@ export function setupView(): HTMLElement {
     steps.length && !ready
       ? h("div", { class: "setup-progress" }, h("progress", { value: `${done}`, max: `${steps.length}`, "aria-label": "Setup" }), h("span", { class: "note" }, count))
       : null,
-    signingIn && !steps.find((s) => s.id === "sign_in")?.done
+    signingIn && !signInUnchecked() && !steps.find((s) => s.id === "sign_in")?.done
       ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", button("Check again", () => void refreshSetup(), "link"))
       : null,
     error ? h("p", { class: "error" }, error.say) : null,
     ready ? h("p", { class: "note" }, "Opening a folder tells Claude to trust it: its agents can read, edit and run what's in it, including its own Claude settings. Open only a folder you trust.") : null,
-    h("div", { class: "actions" }, act, button("Skip", () => (leave(), render()), "link")),
+    h("div", { class: "actions" }, act, signInUnchecked() && !busy ? button("Sign in to Claude", () => void run("sign_in"), "link") : null, button("Skip", () => (leave(), render()), "link")),
     steps.length || checkError ? fold : null,
   );
 }
