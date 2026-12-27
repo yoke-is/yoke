@@ -1,7 +1,7 @@
 // Match the folded thread's display anchors back to durable source events.
 import { eventKey, authorName, readPart, stripMarkers, talkIn, turns, type ChatEvent, type ReplyPart, type Turn } from "./thread";
 import { parseMarkdown } from "./markdown";
-import { quoteText, compactQuote, type ReplyReference } from "./replyLogic";
+import { quoteText, compactQuote, MAX_QUOTE, type ReplyReference } from "./replyLogic";
 
 type Row = Omit<ReplyReference, "text"> & { anchor: string; part: Turn | ReplyPart; event?: ChatEvent };
 const same = (event: ChatEvent, part: ReplyPart): boolean => {
@@ -77,6 +77,15 @@ export function sourceOf(events: ChatEvent[], event: ChatEvent): ReplyReference 
     && "text" in row.event && "text" in event && row.event.text === event.text
     && (event.type !== "bot" || (row.event.type === "bot" && row.event.from === event.from)));
   return row ? sourceAt(events, row.anchor) : null;
+}
+
+/** The quoted message as it was written, for a quote to draw as the chat draws it; null for a quote of
+ *  one image, when the message isn't in `events`, or when it is too long to quote whole: cut short, an
+ *  inline picture would show its encoded data, which the snapshot never holds. */
+export function sourceWords(events: ChatEvent[], ref: ReplyReference): string | null {
+  const row = ref.image === undefined ? rowOf(events, ref) : undefined;
+  const words = row && stripMarkers(row.part.text);
+  return words && words.length <= MAX_QUOTE ? words : null;
 }
 
 /** The picture a quote of one image points at, numbered as its message shows them; null when the
