@@ -430,6 +430,125 @@ describe("replacing the call", () => {
     gone.delete(bo.user);
   });
 
+  /** Holds back Clerk's next answer about someone, worked out when it is asked: `asked` once it was. */
+  const slowly = (who: Someone) => {
+    let answer = () => {}, was = false, first = true;
+    const until = new Promise<void>((r) => { answer = r; });
+    const real = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!first || !url.startsWith("https://api.clerk.test") || !url.includes(who.user)) return real(input, init);
+      first = false;
+      const res = await real(input, init);
+      was = true;
+      await until;
+      return res;
+    });
+    return { answer, asked: () => vi.waitFor(() => expect(was).toBe(true)) };
+  };
+  const forget = (p: Project, who: Someone) => runInDurableObject(p.stub, (_, s) => void s.storage.sql.exec("UPDATE people SET checked = 0 WHERE id = ?", who.user));
+
+  it.each([["project", false], ["team", true]])("in a %s: someone gone from Clerk isn't brought back by an answer asked for before that", async (_, team) => {
+    const p = await calling({ team });
+    const bo = await person("bo");
+    if (team) joinTeam("org_t", bo);
+    await p.join(bo, "collaborator");
+    const { id } = await p.enter(p.host);
+    await p.enter(bo);
+    await forget(p, bo);
+    const clerk = slowly(bo);
+    const early = p.ask(bo, { op: "join", id });
+    await clerk.asked();
+    gone.add(bo.user);
+    expect((await p.ask(bo, { op: "join", id })).status).toBe(403);
+    await p.live(2);
+    clerk.answer();
+    expect(await early).toMatchObject({ status: 403, body: { error: "not_member" } });
+    expect((await calls(p)).call).toMatchObject({ gen: 2, passes: {} });
+    expect((await p.ask(bo, { op: "join", id })).status).toBe(403);
+    gone.delete(bo.user);
+    // Back in Clerk, and asked about since: in again.
+    expect((await p.ask(bo, { op: "join", id })).status).toBe(200);
+  });
+
+  it.each(["a link", "an address"])("nor by using %s again meanwhile", async (way) => {
+    const p = await calling();
+    const bo = await p.member("bo");
+    const { id } = await p.enter(p.host);
+    const { body: link } = await p.rooms("POST", "/invites", { role: "collaborator", reusable: true });
+    if (way === "an address") expect((await p.invite(`${bo.user}@example.com`, "owner")).status).toBe(201);
+    await forget(p, bo);
+    const clerk = slowly(bo);
+    const again = way === "a link" ? call(bo, "POST", `/api/rooms/${p.room}/redeem`, { invite: link.secret }) : p.api(bo, "POST", "/join", {});
+    await clerk.asked();
+    gone.add(bo.user);
+    expect((await p.ask(bo, { op: "join", id })).status).toBe(403);
+    clerk.answer();
+    expect(await again).toMatchObject({ status: 403, body: { error: "not_member" } });
+    expect((await p.ask(bo, { op: "join", id })).status).toBe(403);
+    gone.delete(bo.user);
+  });
+
+  it("someone whose sign-in runs out while the relay reads their request, or makes the call's room, gets no pass", async () => {
+    const p = await calling();
+    const bo = await p.member("bo");
+    const brief = async () => ({ ...bo, token: await new SignJWT({ client_id: env.CLERK_AUDIENCE }).setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+      .setSubject(bo.user).setIssuer(env.CLERK_ISSUER).setIssuedAt().setExpirationTime(Math.floor(Date.now() / 1000) + 2).sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256")) });
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const write = writable.getWriter();
+    const text = new TextEncoder().encode(JSON.stringify({ op: "start" }));
+    const answer = SELF.fetch(`${BASE}/api/rooms/${p.room}/call`, { method: "POST", headers: { authorization: `Bearer ${(await brief()).token}` }, body: readable });
+    void write.write(text.slice(0, 5));
+    await new Promise((r) => setTimeout(r, 2100));
+    void write.write(text.slice(5));
+    void write.close();
+    const res = await answer;
+    expect([res.status, await res.json()]).toEqual([401, { error: "unauthorized" }]);
+    expect(await calls(p)).toEqual({ call: null, closing: [] });
+
+    let go = () => {};
+    server.hold = { method: "CreateRoom", until: new Promise((r) => { go = r; }) };
+    const start = p.ask(await brief(), { op: "start" });
+    await p.until((s) => s.call?.state === "changing");
+    await new Promise((r) => setTimeout(r, 2100));
+    go();
+    expect(await start).toMatchObject({ status: 401, body: { error: "unauthorized" } });
+    expect((await calls(p)).call!.passes).toEqual({});
+  }, 15_000);
+
+  it("someone removed while the call server's settings are blank is out soon after they are back, with nobody here", async () => {
+    const p = await calling();
+    const bo = await p.member("bo");
+    await p.enter(p.host);
+    await p.enter(bo);
+    const { room } = (await calls(p)).call!;
+    await set(p, { LIVEKIT_URL: "" });
+    expect((await p.api(p.host, "DELETE", `/members/${bo.user}`)).status).toBe(204);
+    // Only ever the room's own alarm from here, whenever it is set for.
+    const alarm = async () => {
+      // Null while one runs, as the first does at once.
+      const at = await vi.waitFor(async () => {
+        const next = await runInDurableObject(p.stub, (_, s) => s.storage.getAlarm());
+        expect(next).not.toBeNull();
+        return next!;
+      });
+      const wait = Math.max(0, at - Date.now());
+      await later(p, wait);
+      return wait;
+    };
+    let longest = 0;
+    await alarm();
+    for (let i = 0; i < 3; i++) longest = Math.max(longest, await alarm());
+    expect(server.rooms.has(room)).toBe(true);
+    // Looks again every few minutes, not all the time.
+    expect(longest).toBeGreaterThan(4 * 60_000);
+    expect(longest).toBeLessThanOrEqual(5 * 60_000);
+    await set(p, SET);
+    await alarm();
+    await p.until((s) => !s.closing.length);
+    expect(server.rooms.has(room)).toBe(false);
+  });
+
   it("also when they had hung up, and not for hanging up, a promotion or someone never in it", async () => {
     const p = await calling();
     const [ada, bo, cy, vic] = [await p.member("ada"), await p.member("bo"), await p.member("cy"), await p.member("vic", "viewer")];
@@ -827,6 +946,18 @@ it("a call can't start while the project is being deleted, nor outlive it", asyn
   expect((await deleting).status).toBe(204);
   await vi.waitFor(() => expect(server.rooms.size).toBe(0));
   expect(await server.enter(pass)).toBeUndefined();
+});
+
+it("with the creator's account deleted and this room not closed, no one gets a pass", async () => {
+  const p = await calling();
+  const ada = await p.member("ada");
+  const { id } = await p.enter(p.host);
+  const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(p.host.user));
+  await runInDurableObject(directory, (_, s) => s.storage.put("account_deleted", true));
+  expect(await runInDurableObject(p.stub, (room) => (room as unknown as { meta(k: string): unknown }).meta("shares_closed"))).toBeUndefined();
+  for (const body of [{ op: "join", id }, { op: "start" }]) expect(await p.ask(ada, body)).toMatchObject({ status: 403, body: { error: "not_member" } });
+  await p.until((s) => !s.call && !s.closing.length);
+  expect(server.rooms.size).toBe(0);
 });
 
 it("the creator deleting their account ends it, and no one starts another", async () => {

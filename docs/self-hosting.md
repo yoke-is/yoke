@@ -197,7 +197,19 @@ The call server sees each person's network address, when they joined and for how
 that is new for each call. It never sees a Yoke account's id or name, or the key a call is encrypted with. In a
 project kept on your Yoke server, that server makes the key, so whoever runs both servers could open a call.
 
-Before you change `LIVEKIT_URL`, end any calls that are on. Yoke can't delete a room on a server it no longer uses.
+Some things take a while to reach a call:
+
+- Removing someone in Yoke moves the call at once. Someone who is out of the team, or whose account is gone
+  from Clerk, is noticed after about 5 to 6 minutes, and not while Clerk is down.
+- A pass lets someone in for about 3 minutes: the 2 it is made for, and 60 seconds more that LiveKit allows.
+  Whoever holds it can use it again in that time, until the call moves to a new room.
+- Signing out, or a sign-in that runs out, doesn't end a call someone is already in.
+- If LiveKit can't delete a call's old room, that room stays open to old passes until it can. Yoke keeps
+  trying, and it is gone up to 5 minutes after LiveKit recovers.
+
+Before you change or blank `LIVEKIT_URL`, `LIVEKIT_API_KEY` or `LIVEKIT_API_SECRET`, end any calls that are on.
+While one is blank Yoke can't delete a room, so someone you remove can stay in the call. It deletes the room up to
+5 minutes after all three are set again. It can never delete a room on a server it no longer uses.
 
 ## Updating
 
