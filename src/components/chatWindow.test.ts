@@ -355,38 +355,40 @@ describe("following the end", () => {
   };
   afterEach(() => vi.unstubAllGlobals());
 
-  it("opens an empty chat at the first-chat guide's heading, and at the end once something waits below it", async () => {
+  it("opens an empty chat at the first-chat guide's heading, and at the end for what waits below it or a reader who went there", async () => {
     const { chat } = await import("../chat");
-    const { box, redraw } = await setup();
+    const { dropScrollers, chatView } = await import("./chatView");
+    await setup();
+    dropScrollers(new Set());
+    chat.threads.set("w", []);
+    document.body.replaceChildren(chatView(p as never));
+    const box = document.body.querySelector<HTMLElement>(".thread")!;
+    Object.defineProperty(box, "scrollHeight", { get: () => 1000 });
+    Object.defineProperty(box, "clientHeight", { get: () => 100 });
     // The heading sits 300 px down a thread that shows 100 of its 1000.
     const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       return new DOMRect(0, this.classList.contains("chat-start") ? 300 - box.scrollTop : 0, 100, 100);
     });
+    const redraw = async () => {
+      document.body.replaceChildren(chatView(p as never));
+      await Promise.resolve();
+      return box.scrollTop;
+    };
     try {
-      chat.threads.set("w", []);
-      box.scrollTop = 0;
-      box.dispatchEvent(new Event("scroll"));
+      expect(await redraw()).toBe(288);
+      grow();
+      expect(box.scrollTop).toBe(288);
+      chat.sendError.set("w", "offline");
+      expect(await redraw(), "what waits under the guide is shown").toBe(900);
+      chat.sendError.delete("w");
+      expect(await redraw(), "nobody scrolled, so it goes back once that is gone").toBe(288);
       box.scrollTop = 900;
       box.dispatchEvent(new Event("scroll"));
-      await redraw();
-      expect(box.querySelector(".chat-guide")).not.toBeNull();
-      expect(box.scrollTop, "someone who scrolled past it stays at the end").toBe(900);
-      const { dropScrollers, chatView } = await import("./chatView");
-      dropScrollers(new Set());
-      document.body.replaceChildren(chatView(p as never));
-      const fresh = document.body.querySelector<HTMLElement>(".thread")!;
-      Object.defineProperty(fresh, "scrollHeight", { get: () => 1000 });
-      Object.defineProperty(fresh, "clientHeight", { get: () => 100 });
-      rects.mockImplementation(function (this: HTMLElement) {
-        return new DOMRect(0, this.classList.contains("chat-start") ? 300 - fresh.scrollTop : 0, 100, 100);
-      });
-      await redraw();
-      expect(fresh.scrollTop).toBe(288);
-      grow();
-      expect(fresh.scrollTop).toBe(288);
-      chat.sendError.set("w", "offline");
-      await redraw();
-      expect(fresh.scrollTop, "what waits under the guide is shown").toBe(900);
+      expect(await redraw()).toBe(900);
+      // Another view takes the thread off the page, which resets its scroll.
+      document.body.replaceChildren();
+      box.scrollTop = 0;
+      expect(await redraw(), "a reader who went to the end finds it there again").toBe(900);
     } finally {
       chat.sendError.delete("w");
       rects.mockRestore();

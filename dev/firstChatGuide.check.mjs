@@ -59,12 +59,26 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       // Past a redraw, nothing was sent: the guide would be gone.
       await page.waitForTimeout(4500);
       assert.equal(await examples.count(), 4, 'nothing was sent');
-      // Someone who scrolls to the end stays there through redraws.
+      // Someone who scrolls to the end gets there through the redraws on the way, and stays there.
       await thread.hover();
-      await page.mouse.wheel(0, 2000);
+      await thread.evaluate((el) => {
+        const tops = window.__tops = [];
+        const frame = () => { tops.push(el.scrollTop); window.__frames = requestAnimationFrame(frame); };
+        frame();
+      });
+      for (let step = 0; step < 12; step++) {
+        await page.mouse.wheel(0, 40);
+        await page.evaluate(async () => { (await import('/src/app.ts')).render(); });
+      }
       await page.waitForTimeout(4500);
-      const left = await thread.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+      const { tops, left } = await thread.evaluate((el) => {
+        cancelAnimationFrame(window.__frames);
+        return { tops: window.__tops, left: el.scrollHeight - el.clientHeight - el.scrollTop };
+      });
+      const back = tops.findIndex((top, i) => i > 0 && top < tops[i - 1] - 1);
+      assert.equal(back, -1, `${name} ${width}: the scroll never jumps back: ${tops.slice(Math.max(0, back - 2), back + 2)}`);
       assert.ok(left <= 1, `${name} ${width}: still at the end they scrolled to: ${left}`);
+      if (width === 820) assert.ok(new Set(tops).size > 3, `${name}: the redraws came while it moved: ${new Set(tops).size} places`);
       await page.screenshot({ path: `${out}/${name}-${width}-filled.png` });
       await page.getByRole('button', { name: 'Hide these examples for good' }).focus();
       await page.keyboard.press('Enter');
