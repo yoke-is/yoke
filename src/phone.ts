@@ -47,6 +47,8 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   let shownAt = 0;
   let pairingNow = false;
   let listError = "";
+  /** The email of the account signed in on this Mac; empty while signed out or not known. */
+  let email = "";
   let status = "";
   let watch: ReturnType<typeof setInterval> | null = null;
 
@@ -56,8 +58,17 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     watch = null;
   };
   /** What the section shows; a read that leaves it as last drawn redraws nothing. */
-  const shown = () => JSON.stringify([devices, paired, testServer, listError, status, !!pairing, pairingNow, unpairing]);
+  const shown = () => JSON.stringify([devices, paired, testServer, listError, email, status, !!pairing, pairingNow, unpairing]);
   let drawn = "";
+  // The newest read wins: an older one may answer late, for an account since signed out.
+  let accountRead = 0;
+  const readAccount = async () => {
+    const mine = ++accountRead;
+    const person = await call<{ email: string } | null>("auth_person").catch(() => null);
+    if (mine !== accountRead) return;
+    email = person?.email ?? "";
+    if (shown() !== drawn) draw();
+  };
   // One read at a time; one asked for meanwhile runs once the current one ends.
   let loading = false;
   let again = false;
@@ -93,6 +104,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     if (pairingNow || unpairing) return;
     pairingNow = true;
     draw();
+    void readAccount();
     try {
       // A phone holds the relay from its code, so moving off the test server is a new pairing:
       // the old room is forgotten first, and the code is made on the live server.
@@ -146,6 +158,8 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
       h("h2", {}, "Your phone"),
       h("p", { class: "help" }, "Sealed through Yoke's server; phones can act on your projects."),
       settingsHelp("Follow your projects from Yoke on your iPhone: chats, the board, and an alert when an agent is waiting on you. The phone talks to this Mac through Yoke's server, sealed so the server can't read it."),
+      // With the phones unread, another account may have made this pairing: name none then.
+      h("p", { class: "help phone-account" }, `To connect your iPhone to this Mac, log in on the phone with the same Yoke account as this Mac${email && !listError ? `: ${email}` : ""}.`),
       testServer && !pairing
         ? h("p", { class: "notice" }, "Your phones are paired through Yoke's test server. To move them to the live server, pair again: it cuts off every paired phone until you scan the new code with Yoke on each one.")
         : null,
@@ -156,7 +170,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
             "div",
             { class: "phone-pair" },
             qrImage(pairing.svg),
-            h("p", { class: "help" }, "Open Yoke on your iPhone, tap Scan the code and point it here: the Camera app can't pair. Log in as yourself. Keep the code to yourself: it opens your projects. It hides once your phone pairs, or in 3 minutes."),
+            h("p", { class: "help" }, "Open Yoke on your iPhone, tap Scan the code and point it here: the Camera app can't pair. Keep the code to yourself: it opens your projects. It hides once your phone pairs, or in 3 minutes."),
             button("Hide code", () => {
               hide();
               draw();
@@ -191,6 +205,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   }
 
   draw();
+  void readAccount();
   void load();
   return el;
 }
