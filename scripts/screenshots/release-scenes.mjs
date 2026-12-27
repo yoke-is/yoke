@@ -915,7 +915,7 @@ export const SCENES = {
       { text: 'Going the wrong way? Write to the agent from here.', at: '.side-panel .picture-foot .link' },
     ],
     run: async ({ page }) => {
-      await page.setViewportSize({ width: 1200, height: 810 });
+      await page.setViewportSize({ width: 1280, height: 720 });
       // The mock's own pictures are plain blocks, and only in its first project.
       await page.evaluate(() => {
         const draw = (paint) => {
@@ -961,7 +961,7 @@ export const SCENES = {
       await page.locator('.panel-head .panel-pictures').click();
       await page.locator('.side-panel[data-panel="pictures"] .picture').nth(1).waitFor();
       await settled(page, '.side-panel[data-panel="pictures"] .picture-foot');
-      return { selector: '.side-panel[data-panel="pictures"]', pad: 0 };
+      return { selector: '.window', pad: 0 };
     },
   },
   'agents-not-running': {
