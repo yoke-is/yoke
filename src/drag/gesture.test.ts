@@ -261,10 +261,10 @@ it("says why selected words can't be asked about, and nothing when they can", as
   } finally {
     app.state.selected = "p";
   }
-  // This Mac hosts projects and has joined this one: the window's own words aren't the project's.
+  // This Mac hosts projects and has joined this one: Yoke knows only the panes marked as the project's.
   app.state.joined = [{ room: "p" }];
   try {
-    expect(select()).toEqual([true, "This isn't part of the project, so it can't go in a message", 1]);
+    expect(select()).toEqual([true, "Yoke can't tell if this is from the project, so it can't go in a message", 1]);
     p.dataset.askProject = "p";
     expect(select()).toEqual([false, null, 0]);
   } finally {

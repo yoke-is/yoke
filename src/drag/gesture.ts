@@ -24,6 +24,9 @@ import { installTextSelection } from "./textSelection";
 import { guestHere, isGuestIn } from "../role";
 import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, startsAsk, textUnder, type Point, type Rect } from "./selection";
 
+/** Why neither a box nor selected words over something only the host sees can be asked about. */
+const HOST_ONLY_REFUSED = "Only you see some of this, so it can't go in a message";
+
 /** In a mixed window, only panes showing the joined project can supply its context. */
 function inAskScope(el: Element | null, project: string | null): boolean {
   return state.role !== "host" || !isGuestIn(project) || (state.mode.kind === "view" &&
@@ -32,9 +35,6 @@ function inAskScope(el: Element | null, project: string | null): boolean {
 
 /** Whether `text` repeats a message only the host sees: many views draw a thread's words. */
 const hostOnlyWords = (text: string): boolean => [...chat.threads.values()].some((events) => repeatsHostOnly(events, text));
-
-/** Why neither a box nor selected words over something only the host sees can be asked about. */
-const HOST_ONLY_REFUSED = "Only you see some of this, so it can't go in a message";
 
 /** A row of a thread, which `HOST_ONLY` marks when only the host sees it. */
 const CHAT_ROW = ".msg[data-msg]";
@@ -149,7 +149,7 @@ export function installDragToChat(): void {
   installTextSelection((text, rect, origin) => {
     const project = selectedProject();
     if (!project) return "Open a project to ask about this";
-    if (!inAskScope(origin, project.id)) return "This isn't part of the project, so it can't go in a message";
+    if (!inAskScope(origin, project.id)) return "Yoke can't tell if this is from the project, so it can't go in a message";
     if (selectsHostOnly(origin, text)) return HOST_ONLY_REFUSED;
     const block = contextBlock([{ kind: "region", text }], where());
     return () => {
