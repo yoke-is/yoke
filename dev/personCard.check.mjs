@@ -1,8 +1,7 @@
 // python3 scripts/check-ui.py -- node dev/personCard.check.mjs OUT_DIR
 // Resting the pointer on a person's name or picture in chat opens their card: a larger picture, their
 // name and Message. It stays while the pointer moves onto it and through redraws, never covers the
-// message box, closes on Escape or on leaving, and the keyboard reaches Message, also once the message has been drawn
-// again, in the chat and in its open thread. In Chromium and WebKit.
+// message box, closes on Escape or on leaving, and the keyboard reaches Message. In Chromium and WebKit.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -137,6 +136,22 @@ async function check(kind, name) {
     await gone('Message closes the card');
     await page.locator('.dm-panel .side-panel-close').click();
 
+    // A press still opens their panel, and Message by mouse opens the same conversation as the panel's.
+    await away();
+    await pill.hover();
+    await card.waitFor();
+    await pill.click();
+    await page.locator('aside.person-panel').waitFor();
+    await gone('a press on the name closes the card');
+    await pill.click();
+    await away();
+    await page.waitForTimeout(400);
+    await pill.hover();
+    await card.getByRole('button').click();
+    await page.locator('aside.dm-panel').waitFor();
+    await page.screenshot({ path: join(output, `${name}-4-message.png`) });
+    await page.locator('.dm-panel .side-panel-close').click();
+
     // The keyboard is on the name, in the chat and then in its open thread, and the message changes: a
     // reaction has it drawn again in both. The card stays, and the keyboard is on the new copy.
     await away();
@@ -178,21 +193,6 @@ async function check(kind, name) {
     }
     await page.locator('.thread-panel .side-panel-close').click();
     await page.locator('.thread-panel').waitFor({ state: 'detached' });
-
-    // A press still opens their panel, and Message by mouse opens the same conversation as the panel's.
-    await away();
-    await pill.hover();
-    await card.waitFor();
-    await pill.click();
-    await page.locator('aside.person-panel').waitFor();
-    await gone('a press on the name closes the card');
-    await pill.click();
-    await away();
-    await page.waitForTimeout(400);
-    await pill.hover();
-    await card.getByRole('button').click();
-    await page.locator('aside.dm-panel').waitFor();
-    await page.screenshot({ path: join(output, `${name}-4-message.png`) });
     assert.deepEqual(errors, []);
     console.log(`${name}: passed`);
   } finally {
