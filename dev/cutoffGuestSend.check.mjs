@@ -1,6 +1,6 @@
-// Headless check: a guest cut off from the room (?mode=guest&cutoff) is told why, has no message
-// box to send from, and can leave the project. One cut off while typing sees why the send was
-// refused and keeps their words, until the window refreshes and the note replaces the box.
+// Headless check: a guest cut off from the room (?mode=guest&cutoff) is told why, also in a
+// greyed message box, and can leave the project. One cut off while typing sees why the send was
+// refused and keeps their words, until the window refreshes and the greyed box takes its place.
 //   python3 scripts/check-ui.py -- node dev/cutoffGuestSend.check.mjs OUT_DIR [chromium|webkit]
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 const REASON = "This project no longer lets your Yoke account in. Ask DROdio for a new link, or leave it.";
 // What the core answers a send once the guest is out: `ended` (left_org) in src-tauri/src/guest.rs.
 const REFUSAL = 'This project no longer lets your Yoke account in.';
-const NOTE = "You can't send messages in this project any more.";
+const GREYED = 'Message: This project no longer lets your Yoke account in';
 const out = process.argv[2] ?? '.';
 const kind = process.argv[3] ?? 'chromium';
 const engine = kind === 'webkit' ? webkit : chromium;
@@ -23,10 +23,16 @@ try {
   await page.locator('html[data-mock-ready]').waitFor();
   const notice = page.locator('main.chat .banner').filter({ has: page.getByText(REASON, { exact: true }) });
   await notice.getByRole('button', { name: 'Leave project', exact: true }).waitFor({ timeout: 5000 });
-  assert.equal(await page.locator('main.chat .composer-wrap').innerText(), NOTE);
+  const greyed = page.locator('main.chat .composer-wrap').getByRole('textbox', { name: GREYED, exact: true });
+  await greyed.waitFor({ timeout: 5000 });
+  assert.equal(await greyed.isDisabled(), true);
+  // The browsers' own grey for a placeholder is too faint to read here.
+  const [words, faint] = await greyed.evaluate((e) => [getComputedStyle(e, '::placeholder').color, getComputedStyle(e).color]);
+  assert.equal(words, faint, 'the reason is in the theme\'s own grey');
+  assert.equal(await page.locator('main.chat .composer-wrap button').count(), 0);
   assert.equal(await page.getByRole('textbox', { name: 'Message', exact: true }).count(), 0);
   await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-${kind}-cutoff-cannot-send.png` });
-  console.log(`${kind}: told why, with no message box and a way to leave`);
+  console.log(`${kind}: told why, with a greyed message box and a way to leave`);
 
   url.searchParams.delete('cutoff');
   await page.goto(url.href);
@@ -48,9 +54,9 @@ try {
   assert.equal((await box.innerText()).trim(), 'Half a thought');
   await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-${kind}-cutoff-while-typing.png` });
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await page.locator('main.chat .composer-wrap').getByText(NOTE, { exact: true }).waitFor({ timeout: 5000 });
+  await greyed.waitFor({ timeout: 5000 });
   assert.equal(await box.count(), 0);
-  console.log(`${kind}: cut off while typing, told why with the words kept, then the note`);
+  console.log(`${kind}: cut off while typing, told why with the words kept, then the greyed box`);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

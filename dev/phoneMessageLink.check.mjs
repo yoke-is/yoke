@@ -1,6 +1,6 @@
 // The iPhone app's real page opened by a message link (https://yoke.is/m/<project>/<message>), with a
 // stand-in for its Rust core: at launch, while running, before the Mac answers, and for a message or
-// project the phone doesn't have.
+// project the phone doesn't have, and with the demo open.
 // python3 scripts/check-ui.py -- node dev/phoneMessageLink.check.mjs [OUT_DIR]
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
@@ -47,7 +47,7 @@ function core(start) {
   };
   const answers = {
     account_state: () => ({ kind: 'signed_in', person: { sub: 'u1', name: 'Sam', email: 'sam@example.com' } }),
-    link_state: () => ({ kind: 'connected', mac: 'studio' }),
+    link_state: () => (start.unpaired ? { kind: 'unpaired' } : { kind: 'connected', mac: 'studio' }),
     control_state: () => structuredClone(mirror),
     take_message_link: () => { const l = link; link = null; return l; },
     'plugin:app|version': () => '0.1.0',
@@ -132,6 +132,15 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await shot(page, 'waiting');
   await page.evaluate(() => window.core.answer());
   await inView(page, /Bed 5 is dug\./);
+  await page.close();
+
+  // Tapped while the demo is open on a phone with no Mac: the demo gives way to what the link waits for.
+  page = await launch({ unpaired: true, answered: false, link: null });
+  await page.getByRole('button', { name: 'Try a demo' }).tap();
+  await page.getByRole('button', { name: 'Try a demo' }).waitFor({ state: 'detached' });
+  await page.evaluate(() => window.core.tap({ project: 'p1', message: 'm4' }));
+  await page.getByText("To open that message, pair this phone with the Mac it's on.").waitFor();
+  await shot(page, 'from-demo');
   await browser.close();
   console.log(`${engine}: ok`);
 }

@@ -185,7 +185,7 @@ describe("person panel", () => {
     togglePersonPanel(p as never, mark);
     const panel = personPanel(p as never)!;
     expect(panel.querySelector(".side-panel-head h3")!.textContent).toBe("Mark Ku");
-    expect(panel.querySelector(".person-head")!.textContent).toContain("Collaborator, invited");
+    expect(panel.querySelector(".person-head")!.textContent).toBe("MKCollaborator");
     // A redraw keeps the same panel, so its scroll stays put; only opening it reads the Library again.
     expect(personPanel(p as never)).toBe(panel);
     expect(library.fresh).toEqual([true, false]);

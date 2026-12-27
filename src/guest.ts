@@ -2,6 +2,7 @@
 // invite link, and what the window shows about the joined room. A joined
 // project is the host's room; this Mac runs no tools for it.
 
+import { forgetCardDrafts } from "./cardDrafts";
 import { roleLabel } from "./room";
 import { listen } from "@tauri-apps/api/event";
 import logoUrl from "./assets/yoke-logo.svg";
@@ -11,16 +12,16 @@ import { forgetList } from "./beadLists";
 import { tellOfAgentAsks } from "./components/agentAsks";
 import { cancelMessage, chat, forgetThread, isCancelling, readJoined, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
-import { button, h, img } from "./dom";
+import { button, focusKeyed, h, img } from "./dom";
 import { plainWords, type KitchenStatus, type Project, type UiError } from "./logic";
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
 import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
-import { dropScrollers, showInChat, time } from "./components/chatView";
+import { dropScrollers, knownMentions, sentWords, showInChat, time } from "./components/chatView";
 import { ownSpeaker } from "./components/messageFace";
 import { dropComposers, editAgain } from "./components/composer";
 import { openJobs } from "./components/dialogs";
-import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, viewerIn, viewerOf } from "./role";
+import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, shutOutWhy, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
@@ -371,7 +372,7 @@ export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () 
 /** Join someone's room with their link; `joined` runs once the window is in it. */
 function joinForm(joined: (room: string) => void): HTMLElement {
   const link = linkField();
-  const join = h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join");
+  const join = focusKeyed(h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join"), "join-project");
   join.disabled = busy;
   const form = h(
     "form",
@@ -758,14 +759,9 @@ async function refreshGuest(room: string) {
 export function guestBanner(p: Project): HTMLElement | null {
   const v = joinedIn(p.id);
   if (!v || !isGuestIn(p.id)) return null;
-  const why = v.server && v.deleted
-    ? "This project was deleted. Leave it to close it here."
-    : v.deleted
-    ? "The owner stopped sharing this project. Leave it to take it off your projects."
-    : v.left_org
-    ? "This project no longer lets your Yoke account in. Ask the owner for a new link, or leave it."
-    : v.removed
-      ? "The owner removed you from this project. Leave it to take it off your projects."
+  const ended = shutOutWhy(v);
+  const why = ended
+    ? `${ended}. ${v.server && v.deleted ? "Leave it to close it here." : v.left_org && !v.deleted ? "Ask the owner for a new link, or leave it." : "Leave it to take it off your projects."}`
       : v.other_account
       ? "You joined this project as another Yoke account. Log in as that account, ask the owner for a new invite, or leave it."
       : v.not_let_in
@@ -943,6 +939,7 @@ async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed">
   render();
   try {
     await call("guest_leave", { id: room });
+    forgetCardDrafts(room);
     if (browserGuest || (state.role === "guest" && state.joined.length === 1)) {
       location.reload();
       return "reloading";
@@ -1054,7 +1051,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
-      h("div", { class: "bubble" }, m.text),
+      h("div", { class: "bubble" }, ...sentWords(p, m.text, knownMentions(p, "guest"), `${p.id}:${m.id}`)),
       h(
         "div",
         { class: "working note" },
