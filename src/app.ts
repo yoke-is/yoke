@@ -4,8 +4,8 @@
 import { forgetCardDrafts } from "./cardDrafts";
 import { holdForPress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
-import { forgetProjectDrafts } from "./settingsDrafts";
 import { rememberRemote } from "./remoteStatus";
+import { forgetProjectDrafts } from "./settingsDrafts";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
 import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
