@@ -869,7 +869,8 @@ struct Attempt {
     host: String,
     folder: String,
     attempt: String,
-    /// Engine ids on that Mac before the open; none of them is ever this attempt's.
+    /// Engine ids on that Mac before the open, besides stopped ones Yoke made; none of them is
+    /// ever this attempt's.
     before: Vec<String>,
 }
 fn attempts_path(b: &KitchenBridge) -> std::path::PathBuf {
@@ -1682,7 +1683,11 @@ pub fn act(
                     armed: false,
                     id: matching.filter(|_| owned).map(|k| k.id.clone()),
                     canonical: check.folder.clone(),
-                    before: kitchens.iter().map(|k| k.id.clone()).collect(),
+                    // A stopped one Yoke made is left out: the open may go on with it.
+                    before: (kitchens.iter())
+                        .filter(|k| k.running || !made_here(&k.id))
+                        .map(|k| k.id.clone())
+                        .collect(),
                     attempt: None,
                 };
                 let engine = if needs_open {
@@ -1734,9 +1739,7 @@ pub fn act(
                     )?;
                     // From here a failed Start suspends this engine by its id: with --no-wait, the
                     // receipt's status was read before the supervisor settled and may not name it.
-                    if new_engine.armed
-                        && (!new_engine.before.contains(&engine.id) || made_here(&engine.id))
-                    {
+                    if new_engine.armed && !new_engine.before.contains(&engine.id) {
                         new_engine.id = Some(engine.id.clone());
                     }
                     let cancelled = || stop.is_stopped() || cancel.load(Ordering::SeqCst);
@@ -1751,8 +1754,6 @@ pub fn act(
                 } else {
                     matching.unwrap().clone()
                 };
-                // A saved swarm the open went on with: Yoke's only if Yoke made it.
-                let owned = owned || made_here(&engine.id);
                 if created_engine && !owned && new_engine.before.contains(&engine.id) {
                     created_engine = false;
                     new_engine.armed = false;
@@ -4446,8 +4447,33 @@ esac
             !dir.path().join("engine.started").exists(),
             "Disconnect left Yoke's own swarm running"
         );
-        // So is one whose supervisor then gets stuck.
+        // A failed Start stops only the one Yoke made: here kitchen starts it, then the open fails.
         let kitchen = dir.path().join("kitchen");
+        let works = std::fs::read_to_string(&kitchen).unwrap();
+        let engine = path("engine.started");
+        let fails = works.replace(
+            &format!("*--resume*) touch {engine} ;;"),
+            &format!("*--resume*) touch {engine}; exit 1 ;;"),
+        );
+        assert_ne!(fails, works);
+        std::fs::write(&kitchen, fails).unwrap();
+        assert!(run(Action::Start).is_err());
+        assert!(
+            !dir.path().join("engine.started").exists(),
+            "a failed open left Yoke's own swarm running"
+        );
+        let owned = b.store().dir().join("worker-engines.json");
+        let record = std::fs::read(&owned).unwrap();
+        std::fs::remove_file(&owned).unwrap();
+        assert!(run(Action::Start).is_err());
+        assert!(
+            dir.path().join("engine.started").exists(),
+            "a failed open suspended a swarm Yoke didn't make"
+        );
+        std::fs::remove_file(dir.path().join("engine.started")).unwrap();
+        std::fs::write(&owned, record).unwrap();
+        std::fs::write(&kitchen, works).unwrap();
+        // Nor is it left when its supervisor gets stuck.
         let stuck = std::fs::read_to_string(&kitchen).unwrap().replace(
             r#""role":"sous""#,
             r#""role":"sous","ready":false,"blocked":{"since":9999999999,"reason":"Sign in"}"#,
