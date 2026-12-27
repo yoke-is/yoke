@@ -34,6 +34,13 @@ Yoke can't do it in-app.
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
   retire only agents it created. It requires the host's opt-in, respects Stop and Autonomy, and
   records changes with Undo. Yoke still does not call model APIs.
+- Code that restarts, starts or messages an agent, before its first commit: list every way it can end
+  (answered, taken but slow, answer lost, down, at a prompt, stopped meanwhile) and what Yoke knows in each;
+  check Stop in the same step as the action (`Stop::unless_stopped_in_turn` in `src-tauri/src/stop.rs` does,
+  for a restart); write the Audit log entry; and add it to the exceptions above, and to `AGENTS.md` where that
+  says the same. Each message that says something worked or is under way names the observed field that proves
+  it (a running process, not a setting or an accepted command), and is tested with that field saying down and
+  with it unreadable.
 - Sized for a handful of people, not thousands. Flags, parallel modes and defensive
   handling for cases nobody has hit are a cost. A fix that removes lines beats one that
   adds them.

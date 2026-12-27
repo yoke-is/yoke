@@ -43,6 +43,10 @@ npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /ap
                                        # /signed-in*, /auth-logo.svg, /.well-known/apple-app-site-association, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
+In a test, fake only the clock it needs (`vi.useFakeTimers({ toFake: ["Date"], now })`), and set a date still to come:
+workerd runs a Durable Object's alarm at once when its time is already past, and a faked `setTimeout` also shortens the
+test runtime's own waits.
+
 Both relay Workers, `yoke-relay` and `yoke-relay-staging`, are in one Cloudflare account. It isn't the
 user-content account the hosting plane uses ([hosting/README.md](../hosting/README.md)). When your
 `wrangler login` can see more than one account, every wrangler command run without a prompt fails with
