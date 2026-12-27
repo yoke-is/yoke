@@ -728,6 +728,8 @@ pub fn from_event(e: &Event) -> Fact {
         }
         Event::Delivery { id, at, state, .. } => {
             let how = match state {
+                Delivered::Saved => "A message was saved, to go to its agent",
+                Delivered::Sending => "A message was on its way to its agent",
                 Delivered::Queued => "A message was queued for its agent",
                 Delivered::Unconfirmed => "A message may not have reached its agent",
                 Delivered::Refused => "A message couldn't be queued for its agent",
@@ -839,7 +841,7 @@ mod tests {
             serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": "Ship it", "to": "p", "label": "P", "author": dro}),
             serde_json::json!({"type": "reply", "id": "m1", "at": 2, "file": "m1.1.md", "seq": 1, "is_final": false, "text": "On it"}),
             serde_json::json!({"type": "reply", "id": "m1", "at": 3, "file": "m1.md", "seq": null, "is_final": true, "text": "Shipped"}),
-            serde_json::json!({"type": "reaction", "id": "r1", "at": 4, "target": "reply|m1|m1.md", "emoji": "👍", "on": true, "author": dro}),
+            serde_json::json!({"type": "reaction", "id": "r1", "at": 4, "target": "reply|m1|m1.1.md", "emoji": "👍", "on": true, "author": dro}),
             serde_json::json!({"type": "agent_chat", "id": "c1", "at": 5, "from": {"name": "oak", "project": "p"}, "to": {"name": "elm", "project": "p"}, "text": "Review m1"}),
         ]);
         let mut approval = gated(
@@ -858,7 +860,7 @@ mod tests {
                 text("Ship it"),
                 text("On it"),
                 text("Shipped"),
-                text("Shipped"),
+                text("On it"),
                 text("Review m1"),
                 text("Ship it"),
                 Words::Missing,

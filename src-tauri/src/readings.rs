@@ -1034,6 +1034,7 @@ mod tests {
                 file: "c.md".into(),
                 text: format!("<!-- yoke:one-reading bead=task-e.2 a=msg-{A} b=msg-{B} -->\nTwo."),
                 by_concierge: false,
+                answers: None,
             }],
         );
         t.on(|d| d.answer(&t.project, card("p-e"), Choice::PickB, ""))

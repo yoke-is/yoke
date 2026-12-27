@@ -44,7 +44,7 @@ try {
     assert.match(rows[1], /Denied by Marlow/);
     assert.match(rows[2], /Waiting for approval#Generalmsg-1MOCKM3Show/);
     assert.match(rows[3], /Approved by Marlow/);
-    assert.match(rows[4], /By Megan · Agent dragon \(Marlow's agent\) · Accountable: Marlow/);
+    assert.match(rows[4], /By Tamsin · Agent dragon \(Marlow's agent\) · Accountable: Marlow/);
     assert.match(rows[4], /Waiting for approval#Generalmsg-1MOCKM2Show/);
     assert.match(rows[5], /No approval needed/);
     const alert = await dialog.locator('[role="alert"]').count();

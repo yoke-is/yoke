@@ -203,15 +203,20 @@ pub fn new_id(prefix: &str) -> String {
 
 /// A new message from `from` to `to`, checked for what any sender must keep to.
 pub fn compose(from: &str, to: &str, text: &str, at: u64) -> Result<Message, String> {
+    let m = message(from, to, text, at)?;
+    if to.is_empty() || to == from {
+        return Err(NOT_MEMBER.into());
+    }
+    Ok(m)
+}
+
+fn message(from: &str, to: &str, text: &str, at: u64) -> Result<Message, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err(EMPTY.into());
     }
     if text.chars().count() > MAX_TEXT {
         return Err(TOO_LONG.into());
-    }
-    if to.is_empty() || to == from {
-        return Err(NOT_MEMBER.into());
     }
     Ok(Message {
         id: new_id("dm-"),
@@ -222,6 +227,10 @@ pub fn compose(from: &str, to: &str, text: &str, at: u64) -> Result<Message, Str
         got: None,
     })
 }
+
+/// Where a person's notes to themselves are kept: `dm/self/<their account id>.jsonl`. Project ids
+/// are generated, so none is this word.
+const SELF: &str = "self";
 
 /// The frame that carries `s` to its recipient, sealed by `sender` for `room`.
 pub fn seal(key: &RoomKey, sender: Sender, room: &str, s: &Sealed) -> Frame {
@@ -352,6 +361,19 @@ impl Store {
         Store {
             dir: app_dir.join("dm").join(project),
         }
+    }
+
+    /// The notes people signed in on this Mac write to themselves, a file each.
+    pub fn to_self(app_dir: &Path) -> Store {
+        Store::new(app_dir, SELF)
+    }
+
+    /// Keeps `text` as a note from `me` to themselves on this Mac. Nothing is sent.
+    pub fn keep_note(&self, me: &str, text: &str, now: u64) -> Result<(), String> {
+        let m = message(me, me, text, now)?;
+        self.keep(me, &m, now)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     fn file(&self, other: &str) -> io::Result<PathBuf> {
@@ -935,6 +957,36 @@ mod tests {
         assert!(c[0].delivered);
         let file = std::fs::read_to_string(d.path().join("dm/p1/bo.jsonl")).unwrap();
         assert_eq!(file.lines().count(), 2, "{file}");
+    }
+
+    #[test]
+    fn a_note_to_yourself_stays_in_your_own_file_on_this_mac() {
+        let d = tmp();
+        let notes = Store::to_self(d.path());
+        notes.keep_note("user_ada", "  buy milk ", 10).unwrap();
+        notes.keep_note("user_bo", "bo's own", 11).unwrap();
+        let texts = |who: &str| -> Vec<String> {
+            let c = notes.conversation(who, who).unwrap();
+            c.into_iter().map(|s| s.message.text).collect()
+        };
+        assert_eq!(texts("user_ada"), ["buy milk"]);
+        assert_eq!(texts("user_bo"), ["bo's own"]);
+        assert!(d.path().join("dm/self/user_ada.jsonl").is_file());
+        assert_eq!(notes.keep_note("user_ada", " ", 12).unwrap_err(), EMPTY);
+        assert_eq!(
+            notes
+                .keep_note("user_ada", &"x".repeat(MAX_TEXT + 1), 12)
+                .unwrap_err(),
+            TOO_LONG
+        );
+        assert!(notes.keep_note("../user_ada", "out", 12).is_err());
+        // Deleting is this person's alone, and Undo brings the notes back beside a newer one.
+        assert!(notes.forget("user_ada", 20).unwrap());
+        assert!(texts("user_ada").is_empty());
+        assert_eq!(texts("user_bo"), ["bo's own"]);
+        notes.keep_note("user_ada", "after", 21).unwrap();
+        assert!(notes.unforget("user_ada", 22).unwrap());
+        assert_eq!(texts("user_ada"), ["buy milk", "after"]);
     }
 
     #[test]
