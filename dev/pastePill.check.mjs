@@ -139,19 +139,22 @@ try {
     await asking.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await asking.evaluate(async (project) => (await import('/src/app.ts')).select(project), id);
     await asking.locator('.msg[data-msg="01MSGPASTE"] .paste-open').click();
-    const words = await asking.locator('.paste-body').evaluate((el) => {
-      const line = document.createRange();
-      line.setStart(el.firstChild, 0);
-      line.setEnd(el.firstChild, 'Call notes, product review'.length);
-      const b = line.getBoundingClientRect();
-      return { left: b.left, right: b.right, y: b.top + b.height / 2 };
-    });
-    await asking.mouse.move(words.left + 1, words.y);
-    await asking.mouse.down();
-    await asking.mouse.move(words.right - 1, words.y, { steps: 8 });
-    await asking.mouse.up();
     const askButton = asking.locator('.yk-copy-ask');
-    await askButton.waitFor();
+    const pick = async () => {
+      const words = await asking.locator('.paste-body').evaluate((el) => {
+        const line = document.createRange();
+        line.setStart(el.firstChild, 0);
+        line.setEnd(el.firstChild, 'Call notes, product review'.length);
+        const b = line.getBoundingClientRect();
+        return { left: b.left, right: b.right, y: b.top + b.height / 2 };
+      });
+      await asking.mouse.move(words.left + 1, words.y);
+      await asking.mouse.down();
+      await asking.mouse.move(words.right - 1, words.y, { steps: 8 });
+      await asking.mouse.up();
+      await askButton.waitFor();
+    };
+    await pick();
     await asking.screenshot({ path: `${out}/7-${kind}-selected-${process.env.SHOT_TAG ?? 'after'}.png` });
     assert.equal(await askButton.isEnabled(), true, `${kind}: words in a paste can be asked about`);
     await askButton.click({ timeout: 5000 });
@@ -161,6 +164,13 @@ try {
     await asking.keyboard.press('Escape');
     await window.waitFor({ state: 'detached', timeout: 5000 });
     assert.equal(await asking.locator('.paste-dialog').count(), 1, `${kind}: Escape closes the Ask window and leaves the paste open`);
+    // As a notification does, with the paste still open.
+    await asking.evaluate(async (from) => {
+      const { select, state } = await import('/src/app.ts');
+      select(state.projects.find((p) => p.id !== from && p.id !== 'a'.repeat(32)).id);
+    }, id);
+    await pick();
+    assert.equal(await askButton.isEnabled(), false, `${kind}: its words can't go to another project`);
     await asking.close();
   }
   assert.deepEqual(errors, []);

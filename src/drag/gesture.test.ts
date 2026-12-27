@@ -265,10 +265,11 @@ it("in someone else's project, words in a paste opened from its pane can be aske
   main.dataset.askProject = "p";
   const outside = document.createElement("div");
   document.body.append(main, outside);
-  /** Opens a paste from `pane`, selects its words, and gives the button beside them. */
-  const askIn = (pane: HTMLElement) => {
+  /** Opens a paste from `pane`, selects its words once `then` has run, and gives the button beside them. */
+  const askIn = (pane: HTMLElement, then = () => {}) => {
     pane.replaceChildren(sentPaste("Notes from the call", 1, ""));
     pane.querySelector<HTMLButtonElement>(".paste-open")!.click();
+    then();
     const body = document.querySelector<HTMLElement>(".paste-body")!;
     body.classList.add("plain");
     body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
@@ -290,8 +291,16 @@ it("in someone else's project, words in a paste opened from its pane can be aske
     // Nor can one opened from a pane that shows another project.
     main.dataset.askProject = "q";
     expect(askIn(main).disabled).toBe(true);
+    // Nor one left open while the window goes to a project of this Mac's, from a joined one or another of its own.
+    app.state.joined = [{ room: "q" }];
+    for (const [from, pane] of [["q", main], ["own", outside]] as const) {
+      app.state.selected = from;
+      expect(askIn(pane, () => { app.state.selected = "p"; }).disabled, from).toBe(true);
+    }
+    expect(askIn(outside).disabled).toBe(false);
   } finally {
     app.state.joined = [];
+    app.state.selected = "p";
     document.querySelector<HTMLButtonElement>(".paste-close")?.click();
   }
 });
