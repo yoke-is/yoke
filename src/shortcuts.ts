@@ -166,14 +166,15 @@ const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isCon
 /** A dialog or menu on screen. Every chat message keeps a closed menu in its <details>, and some
  *  menus wait with `hidden`; neither is open. The Update ready prompt is a corner notice that can
  *  stay up for hours, so it doesn't count. */
-const shownPopup = () => [...document.querySelectorAll("[role=dialog]:not(.update-prompt), [role=menu]")].some((el) => !el.closest("[hidden], details:not([open])"));
+const POPUPS = "[role=dialog]:not(.update-prompt), [role=menu]";
+const shownPopup = (popups = POPUPS) => [...document.querySelectorAll(popups)].some((el) => !el.closest("[hidden], details:not([open])"));
 
 /** Whether something on screen may want a plain letter: what has the keyboard (a text box, the
- *  terminal, a list that jumps to what is typed), a dialog or menu, or a drawing, whose tools are
- *  letters wherever the keyboard is. */
+ *  terminal, a list that jumps to what is typed), a dialog, a menu or a question to confirm, or a drawing, whose
+ *  tools are letters wherever the keyboard is. */
 function takesLetters(e: KeyboardEvent): boolean {
   const at = [e.composedPath()[0] ?? e.target, document.activeElement];
-  return at.some((t) => editable(t) || (t instanceof Element && !!t.closest("[role=textbox], [role=searchbox], [role=combobox], [role=listbox]"))) || shownPopup() || !!document.querySelector(".canvas-host");
+  return at.some((t) => editable(t) || (t instanceof Element && !!t.closest("[role=textbox], [role=searchbox], [role=combobox], [role=listbox]"))) || shownPopup(`${POPUPS}, [role=alertdialog]`) || !!document.querySelector(".canvas-host");
 }
 
 /** The Escape press that found a dialog or menu up when it began. Its own handler may close it and

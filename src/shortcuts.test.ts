@@ -590,7 +590,7 @@ it.each([
   expect(app.setView).not.toHaveBeenCalled();
 });
 
-it.each(['<div role="menu"></div>', '<div role="dialog"></div>', '<div role="dialog" aria-modal="true"></div>', "<dialog open></dialog>", '<div class="canvas-host"></div>'])("leaves plain letters alone while %s is on screen", (html) => {
+it.each(['<div role="menu"></div>', '<div role="alertdialog"><button>Cancel</button></div>', '<div role="dialog"></div>', '<div role="dialog" aria-modal="true"></div>', "<dialog open></dialog>", '<div class="canvas-host"></div>'])("leaves plain letters alone while %s is on screen", (html) => {
   dispose = installShortcuts();
   put(html);
   expect(press("KeyF").defaultPrevented).toBe(false);
