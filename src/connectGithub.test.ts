@@ -80,6 +80,82 @@ describe('Continue with GitHub', () => {
     expect(clerk.setActive).toHaveBeenCalledWith({ session: 'sess_new' });
   });
 
+  describe('when Clerk takes no address from GitHub', () => {
+    const type = (name: string, value: string) => { document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!.value = value; submit(); };
+    const newPerson = (over: Record<string, unknown> = {}) => {
+      const done = { status: 'complete', createdSessionId: 'sess_new' };
+      const signUp: any = { status: 'missing_requirements', missingFields: ['email_address'], prepareEmailAddressVerification: vi.fn(), attemptEmailAddressVerification: vi.fn().mockResolvedValue(done), ...over };
+      signUp.update ??= vi.fn().mockResolvedValue(signUp);
+      const signIn = { firstFactorVerification: { status: 'transferable' }, create: vi.fn() };
+      const clerk = comeBack({ client: { signIn, signUp: { create: vi.fn().mockResolvedValue(signUp) } } });
+      clerk.setActive.mockImplementation(async () => { clerk.user = user; });
+      return { clerk, signUp, signIn };
+    };
+    const asked = () => vi.waitFor(() => expect(text('h1')).toBe('What\u2019s your email address?'));
+    const coded = () => vi.waitFor(() => expect(text('h1')).toBe('Check your email'));
+
+    it('asks for one and makes the account only once its emailed code is right', async () => {
+      const { clerk, signUp } = newPerson();
+      await asked();
+      expect(text('[role="alert"]')).toBe('We\u2019ll send it a code. If it already has a Yoke account, you\u2019ll log in to that one, and can connect GitHub there.');
+      expect(document.querySelector('.github')).toBeNull();
+      type('email', ' ada@example.test ');
+      await coded();
+      expect(signUp.update).toHaveBeenCalledWith({ emailAddress: 'ada@example.test' });
+      expect(signUp.prepareEmailAddressVerification).toHaveBeenCalledWith({ strategy: 'email_code' });
+      signUp.attemptEmailAddressVerification.mockRejectedValueOnce({ errors: [{ code: 'form_code_incorrect' }] });
+      type('code', '111111');
+      await vi.waitFor(() => expect(text('[role="alert"]')).toBe('Could not complete sign-in. Check the code and try again.'));
+      expect(clerk.setActive).not.toHaveBeenCalled();
+      type('code', '424242');
+      await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledWith('https://app.yoke.is/'));
+      expect(signUp.attemptEmailAddressVerification).toHaveBeenLastCalledWith({ code: '424242' });
+      expect(clerk.setActive).toHaveBeenCalledWith({ session: 'sess_new' });
+    });
+
+    it('logs in to the account an address already has, by a code to it, and never by GitHub', async () => {
+      const { clerk, signUp, signIn } = newPerson({ update: vi.fn(() => refuse('form_identifier_exists')) });
+      const login = { supportedFirstFactors: [{ strategy: 'email_code', emailAddressId: 'idn_1' }], prepareFirstFactor: vi.fn(), attemptFirstFactor: vi.fn().mockResolvedValue({ status: 'complete', createdSessionId: 'sess_old' }) };
+      signIn.create.mockResolvedValue(login);
+      await asked();
+      type('email', 'ada@example.test');
+      await coded();
+      expect(signIn.create).toHaveBeenCalledWith({ identifier: 'ada@example.test' });
+      expect(login.prepareFirstFactor).toHaveBeenCalledWith({ strategy: 'email_code', emailAddressId: 'idn_1' });
+      expect(clerk.setActive).not.toHaveBeenCalled();
+      expect(signUp.attemptEmailAddressVerification).not.toHaveBeenCalled();
+      type('code', '424242');
+      await vi.waitFor(() => expect(clerk.setActive).toHaveBeenCalledWith({ session: 'sess_old' }));
+    });
+
+    it('goes back to the address from the code, keeping the GitHub sign-up', async () => {
+      const { signUp } = newPerson();
+      await asked();
+      type('email', 'typo@example.test');
+      await coded();
+      press('.switch');
+      await asked();
+      type('email', 'ada@example.test');
+      await coded();
+      expect(signUp.update).toHaveBeenLastCalledWith({ emailAddress: 'ada@example.test' });
+    });
+
+    it('lets them try again when the code could not be sent', async () => {
+      const { signUp } = newPerson();
+      await asked();
+      signUp.update.mockImplementationOnce(() => refuse('too_many_requests'));
+      type('email', 'ada@example.test');
+      await vi.waitFor(() => expect(text('[role="alert"]')).toBe('Could not send a code. Check your email address and try again.'));
+      type('email', 'ada@example.test');
+      await coded();
+    });
+
+    it('stops at anything else missing', async () => {
+      newPerson({ missingFields: ['email_address', 'phone_number'] });
+      await vi.waitFor(() => expect(text('[role="alert"]')).toBe('Could not sign in with GitHub. Try again, or use your email.'));
+    });
+  });
+
   it('makes no account and goes nowhere when GitHub was refused', async () => {
     const create = vi.fn();
     const clerk = comeBack({ client: { signIn: { status: 'needs_identifier', firstFactorVerification: { status: 'unverified', error: { code: 'oauth_access_denied' } } }, signUp: { create } } });

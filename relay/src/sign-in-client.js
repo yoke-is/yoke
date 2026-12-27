@@ -96,6 +96,19 @@ export async function beginEmail(clerk, email, { container, load } = {}) {
   return { kind: 'sign_in', attempt };
 }
 
+/** Email a code to the address typed for a sign-up that came from GitHub without one. An address that
+ *  already has an account gets that account's own log-in code, so the page never says which it was. */
+export async function addEmail(clerk, attempt, email, protect = {}) {
+  try {
+    const next = await passProtectCheck(await attempt.update({ emailAddress: email }), protect.container, protect.load);
+    await next.prepareEmailAddressVerification({ strategy: 'email_code' });
+    return { kind: 'sign_up', attempt: next };
+  } catch (failure) {
+    if (errorCode(failure) !== 'form_identifier_exists') throw failure;
+    return beginEmail(clerk, email, protect);
+  }
+}
+
 export async function verifyEmail(flow, code, { container, load } = {}) {
   const result = flow.kind === 'sign_in'
     ? await flow.attempt.attemptFirstFactor({ strategy: 'email_code', code })
@@ -362,6 +375,14 @@ export function mountEmailPage(clerk, config, root = document) {
     }
     await proceed();
   };
+  /** The sign-up from GitHub that still needs an address, while it does. */
+  let unaddressed = null;
+  const askEmail = () => {
+    flow = null; heading.textContent = 'What\u2019s your email address?';
+    error.textContent = 'We\u2019ll send it a code. If it already has a Yoke account, you\u2019ll log in to that one, and can connect GitHub there.';
+    form.replaceChildren(field('Email address', 'email', { type: 'email', autocomplete: 'email' }), submit('Continue'));
+    toggle.textContent = 'Start over'; form.querySelector('input')?.focus();
+  };
   const finish = async (value) => {
     result = value;
     if (value.status === 'complete' && value.createdSessionId) {
@@ -369,8 +390,11 @@ export function mountEmailPage(clerk, config, root = document) {
       await enter(); return;
     }
     const missing = value.missingFields ?? [];
+    if (flow.kind === 'sign_up' && missing.includes('email_address') && missing.every((f) => ['email_address', 'first_name', 'last_name'].includes(f))) {
+      unaddressed = value; askEmail(); return;
+    }
     if (flow.kind === 'sign_up' && missing.length && missing.every((f) => f === 'first_name' || f === 'last_name')) {
-      heading.textContent = 'What should we call you?'; names = true;
+      heading.textContent = 'What should we call you?'; names = true; unaddressed = null;
       form.replaceChildren(...missing.map((f) => field(f === 'first_name' ? 'First name' : 'Last name', f, { autocomplete: f === 'first_name' ? 'given-name' : 'family-name' })), submit('Continue'));
       form.querySelector('input')?.focus(); return;
     }
@@ -421,7 +445,8 @@ export function mountEmailPage(clerk, config, root = document) {
   };
   toggle.addEventListener('click', (event) => {
     event.preventDefault(); if (busy) return;
-    if (flow) { location.reload(); return; }
+    if (flow && unaddressed) { askEmail(); return; }
+    if (flow || unaddressed) { location.reload(); return; }
     signingUp = !signingUp; showMode(); form.querySelector('input')?.focus();
   });
   form.addEventListener('submit', async (event) => {
@@ -434,7 +459,8 @@ export function mountEmailPage(clerk, config, root = document) {
       } else if (flow) {
         await finish(await verifyEmail(flow, String(data.get('code')), protect));
       } else {
-        flow = await beginEmail(clerk, String(data.get('email')).trim(), protect);
+        const email = String(data.get('email')).trim();
+        flow = await (unaddressed ? addEmail(clerk, unaddressed, email, protect) : beginEmail(clerk, email, protect));
         heading.textContent = 'Check your email';
         form.replaceChildren(field('Verification code', 'code', { inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' }), submit('Continue'));
         toggle.textContent = 'Use another email'; toggle.hidden = false; form.querySelector('input')?.focus();

@@ -4,6 +4,7 @@ type ProtectOptions = { container?: Element | null; load?: (url: string) => Prom
 export function passProtectCheck(resource: any, container?: Element | null, load?: (url: string) => Promise<any>): Promise<any>;
 export function fitTurnstile<T>(turnstile: T): T;
 export function beginEmail(clerk: any, email: string, options?: ProtectOptions): Promise<{kind: string; attempt: any}>;
+export function addEmail(clerk: any, attempt: any, email: string, options?: ProtectOptions): Promise<{kind: string; attempt: any}>;
 export function verifyEmail(flow: {kind: string; attempt: any}, code: string, options?: ProtectOptions): Promise<any>;
 export function usableName(name: string): boolean;
 export function errorCode(error: unknown): string;
