@@ -116,7 +116,15 @@ it("calls no agent working while the agents can't be listed, though their pictur
   app.call.mockImplementation(async (cmd: string) => (cmd === "progress_pictures" ? [saved("Atlas", 4)] : null));
   const panel = await opened();
   const pill = () => panel().querySelector<HTMLElement>(".picture-head > :first-child")!.outerHTML;
+  const { agents } = await import("../agents");
+  const { chat } = await import("../chat");
+  agents.briefs.set("p", { tickets: { t1: "yoke-7 Draw the page" } } as never);
+  chat.beadIds.set("p", new Set(["yoke-7"]));
+  app.render();
+  await vi.advanceTimersByTimeAsync(15_000);
   const working = pill();
+  const foot = () => panel().querySelector(".picture-foot")!.textContent;
+  expect(foot()).toContain("yoke-7");
   expect(panel().querySelector(".pictures-without")!.textContent).toContain("Birch");
   app.state.status.set("p", { kind: "not_running", message: "The swarm isn't running." });
   await vi.advanceTimersByTimeAsync(15_000);
@@ -124,7 +132,18 @@ it("calls no agent working while the agents can't be listed, though their pictur
   expect(panel().querySelector(".pictures-without")).toBeNull();
   expect(pill()).not.toBe(working);
   expect(pill()).not.toMatch(/working|busy/i);
+  expect(foot()).toBe("Write to Atlas");
   expect(panel().querySelector(".pictures-note")!.textContent).toBe("Can't tell what the agents in this project are doing right now.");
+});
+
+it.each([["a picture", true], ["none", false]])("says it can't list the agents when it never could, with %s saved, and not that there are no pictures", async (_, some) => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "progress_pictures" ? (some ? [saved("Atlas", 4)] : []) : null));
+  app.state.status.delete("p");
+  const panel = await opened();
+  expect(panel().querySelector(".side-panel-body")!.textContent).toBe("Reading the latest pictures…");
+  app.state.status.set("p", { kind: "not_running", message: "The swarm isn't running." });
+  app.render();
+  expect(panel().querySelector(".side-panel-body")!.textContent).toBe("Can't tell what the agents in this project are doing right now.");
 });
 
 it("stops its timer as it closes", async () => {

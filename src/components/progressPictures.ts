@@ -58,16 +58,17 @@ export function picturesPanel(p: Project, onClose: () => void): HTMLElement {
   const shown = rows.flatMap(({ r, a, now, picture }) => (picture ? [{ r, a, now, picture }] : [])).sort((x, y) => y.picture.at - x.picture.at);
   const without = rows.filter(({ r, a, now, picture }) => now && !picture && pictures.has(r.id) && !failed.has(r.id) && a.role !== "sous" && hasWork(a));
   const unread = from.filter((r) => failed.has(r.id));
-  const unlisted = from.filter((r) => !failed.has(r.id) && shown.some((x) => x.r === r && !x.now));
+  const listing = (r: Project) => { const st = state.status.get(r.id); return !st || st === "loading"; };
+  const unlisted = from.filter((r) => !failed.has(r.id) && !listing(r) && !agentsOf(r.id).now);
   const names = (all: Project[]) => all.map((r) => (r.id === p.id ? "this project" : r.name)).join(", ");
-  const loading = from.some((r) => !pictures.has(r.id) && !failed.has(r.id));
+  const loading = from.some((r) => !failed.has(r.id) && (!pictures.has(r.id) || listing(r)));
   const note = (cls: string, words: string) => h("p", { class: cls }, words);
   const content = [
     unread.length ? note("pictures-note", `Couldn't read the pictures from ${names(unread)}. Trying again every few seconds.`) : null,
     unlisted.length ? note("pictures-note", `Can't tell what the agents in ${names(unlisted)} are doing right now.`) : null,
     shown.length ? h("ul", { class: "pictures" }, ...shown.map(({ r, a, now, picture }) => card(p, r, a, now, picture)))
       : loading ? note("muted", "Reading the latest pictures…")
-      : unread.length ? null
+      : unread.length || unlisted.length ? null
       : note("muted", "No pictures yet. An agent building something you can see adds one here as it works, and replaces it as the work changes."),
     without.length ? note("pictures-without muted", `Working, with no picture: ${without.map(({ r, a }) => agentName(r, a, agents.aliases[r.id])).join(", ")}`) : null,
   ].filter((x) => x !== null);
