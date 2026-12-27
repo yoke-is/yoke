@@ -29,7 +29,7 @@ const urlWith = (myagents) => {
   u.search = new URLSearchParams({ mode: 'guest', access: 'owner', myagents, relay: 'up', silent: '1', update: 'none' });
   return u.href;
 };
-const WITHDRAWING = "Withdrawing it: waiting for the owner's Yoke to take it out";
+const WITHDRAWING = "Withdrawing it: waiting for DROdio's Yoke to take it out";
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2, colorScheme: 'light' });
@@ -50,8 +50,8 @@ try {
   console.log(`Rows: ${JSON.stringify(shown)}`);
   assert.deepEqual(shown, [
     "probe Withdraw In this project. Yoke can't see what it's doing yet.",
-    "scout Withdraw Waiting for the owner's Approve",
-    'ranger Offer again The owner removed it from this project',
+    "scout Withdraw Waiting for DROdio's Approve",
+    'ranger Offer again DROdio removed it from this project',
   ]);
   await shot(group, 'owner-offers');
   await shot(rows().filter({ hasText: 'scout' }), 'owner-offer-waiting');
@@ -66,13 +66,13 @@ try {
   await shot(group, 'owner-offers-withdrawing');
   await rows().filter({ hasText: 'You withdrew it from this project' }).waitFor();
   assert.deepEqual(await text(), [
-    "scout Withdraw Waiting for the owner's Approve",
+    "scout Withdraw Waiting for DROdio's Approve",
     'probe Offer again You withdrew it from this project',
-    'ranger Offer again The owner removed it from this project',
+    'ranger Offer again DROdio removed it from this project',
   ]);
   await shot(group, 'owner-offers-withdrawn');
   // Offer again, Withdraw's undo, puts it back at once; one the host removed waits for them.
-  for (const [name, then] of [['probe', 'In this project.'], ['ranger', "Waiting for the owner's Approve"]]) {
+  for (const [name, then] of [['probe', 'In this project.'], ['ranger', "Waiting for DROdio's Approve"]]) {
     await rows().filter({ hasText: name }).locator('.owner-offer-again').click();
     await rows().filter({ hasText: name }).filter({ hasText: then }).waitFor();
   }

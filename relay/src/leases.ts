@@ -19,10 +19,11 @@ export const LEASE_MINUTES = 10;
  *  18 s, so nothing there still works on the task when another Mac may take it. */
 const SHORTEST_LEASE_MINUTES = 3;
 
-/** How long a lease lasts without being renewed, in ms. */
+/** How long a lease lasts without being renewed, in whole ms: a node takes a fraction for no length
+ *  at all, and uses its own default. */
 export function leaseMs(env: LeaseEnv): number {
   const minutes = Number(env.LEASE_MINUTES);
-  return (Number.isFinite(minutes) && minutes > 0 ? Math.max(minutes, SHORTEST_LEASE_MINUTES) : LEASE_MINUTES) * 60_000;
+  return Math.round((Number.isFinite(minutes) && minutes > 0 ? Math.max(minutes, SHORTEST_LEASE_MINUTES) : LEASE_MINUTES) * 60_000);
 }
 
 /** Who a change is recorded as by when the server makes it and nobody asked. */
