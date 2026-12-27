@@ -14822,6 +14822,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_answer_to_a_deleted_message_goes_to_no_one_taken_out_since() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.placed("first");
+        t.arrives("first");
+        t.deleted("first");
+        // From an agent that had it all the same.
+        t.answered("first", "answer");
+        t.make_for(&[&["m2"], &[]]);
+        t.round();
+        let answer = replied("first", "answer");
+        let had = |who: usize| t.guests[who].1.j.events.values().any(|e| *e == answer);
+        assert_eq!([had(0), had(1), had(2)], [false, true, false]);
+    }
+
+    #[test]
+    fn a_message_cancelled_but_not_deleted_still_reaches_those_it_was_for() {
+        let mut t = Trio::new(&["m1", "m2"]);
+        t.placed("first");
+        t.arrives("first");
+        t.make_for(&[&["m2"]]);
+        let cancelled = Event::Cancelled {
+            id: "first".into(),
+            at: 5,
+            deleted: false,
+        };
+        let threads = crate::chat::Threads::new(&t.dir());
+        threads.add_from_server("P", &[cancelled]).unwrap();
+        t.round();
+        t.make_for(&[&[]]);
+        t.round();
+        assert_eq!(t.readers("first"), ["m1", "m2"]);
+    }
+
+    #[test]
     fn a_deleted_message_someone_missed_doesnt_go_again() {
         for (deleted, readers) in [(false, &["m1", "m2", "m3"][..]), (true, &["m2"])] {
             let mut t = Trio::new(&["m1", "m2"]);

@@ -127,6 +127,9 @@ struct Private {
     /// The lists of people it had before that one in the time it is private now.
     #[serde(default, skip_serializing_if = "Earlier::is_empty")]
     earlier: Earlier,
+    /// The channel's messages the host deleted, in a `Written` that has read the thread.
+    #[serde(skip)]
+    deleted: BTreeSet<String>,
 }
 
 /// The lists of people a channel had in one time it was private, before the last of them.
@@ -512,11 +515,7 @@ pub fn view(dir: &Path, project: &str) -> Result<View> {
 
 /// What of each of a project's channels was written in private.
 #[derive(Default)]
-pub struct Written {
-    private: BTreeMap<String, Private>,
-    /// The messages the host deleted, once it has read the thread (`through`).
-    deleted: BTreeSet<String>,
-}
+pub struct Written(BTreeMap<String, Private>);
 
 /// One time a channel was private.
 pub struct Spell<'a> {
@@ -544,39 +543,31 @@ impl<'a> Spell<'a> {
 }
 
 impl Written {
-    fn new(private: BTreeMap<String, Private>) -> Written {
-        Written {
-            private,
-            deleted: BTreeSet::new(),
-        }
-    }
-
-    /// Whether `e` is a message that was deleted, not a line about one.
+    /// Whether `e` is a message that was deleted, or an answer to one, which can repeat its words.
     pub fn deleted(&self, e: &crate::chat::Event) -> bool {
-        says(e).is_some_and(|m| self.deleted.contains(m))
+        let message = match e {
+            crate::chat::Event::Reply { id, .. } => Some(id.as_str()),
+            _ => says(e),
+        };
+        message.is_some_and(|m| self.0.values().any(|p| p.deleted.contains(m)))
     }
 
     /// With the messages of the whole thread `events` that were written in private, so what
     /// belongs to one is known as private wherever it is in the thread. A message was written
     /// where its first line is: a later one, such as an answer, doesn't change whose it is.
     pub fn through(mut self, view: &View, events: &[crate::chat::Event]) -> Written {
-        self.deleted = (events.iter())
-            .filter_map(|e| match e {
-                crate::chat::Event::Cancelled {
-                    id, deleted: true, ..
-                } => Some(id.clone()),
-                _ => None,
-            })
-            .collect();
-        if self.private.is_empty() {
+        if self.0.is_empty() {
             return self;
         }
         let mut seen = BTreeSet::new();
         for (at, e) in events.iter().enumerate() {
             let Some(m) = message_of(e) else { continue };
-            let Some(p) = view.placed.get(m).and_then(|c| self.private.get_mut(c)) else {
+            let Some(p) = view.placed.get(m).and_then(|c| self.0.get_mut(c)) else {
                 continue;
             };
+            if matches!(e, crate::chat::Event::Cancelled { deleted: true, .. }) {
+                p.deleted.insert(m.into());
+            }
             if seen.insert(m) && p.wrote(m).is_none() {
                 if let Some(nth) = p.spanned(at) {
                     p.note(nth, m.into());
@@ -588,7 +579,7 @@ impl Written {
 
     /// The time channel `c` is private now, if it is.
     pub fn now<'a>(&'a self, c: &'a Channel) -> Option<Spell<'a>> {
-        let (nth, people) = match (c.people.as_deref(), self.private.get(&c.id)) {
+        let (nth, people) = match (c.people.as_deref(), self.0.get(&c.id)) {
             (None, _) => return None,
             (Some(people), None) => (0, people),
             (_, Some(p)) => (p.since.map(|_| p.ended.len())?, p.people.as_slice()),
@@ -608,13 +599,13 @@ impl Written {
 pub fn written(dir: &Path, project: &str) -> Result<Written> {
     let saved = load(dir, project)?;
     if saved.opened().is_empty() {
-        return Ok(Written::new(saved.private));
+        return Ok(Written(saved.private));
     }
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
     let placed = saved.placed.clone();
     note_opened(dir, project, &mut saved, &placed);
-    Ok(Written::new(saved.private))
+    Ok(Written(saved.private))
 }
 
 /// A name as it is kept: its words, single-spaced, without a leading `#`.
@@ -1516,7 +1507,7 @@ pub fn private_at<'a>(
             },
         })
     };
-    let noted = written.private.get(&channel.id).and_then(of);
+    let noted = written.0.get(&channel.id).and_then(of);
     noted.or_else(|| written.now(channel))
 }
 
