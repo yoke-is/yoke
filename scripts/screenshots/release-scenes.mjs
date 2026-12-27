@@ -884,6 +884,29 @@ export const SCENES = {
       return { selector: '.drawer', pad: 0 };
     },
   },
+  'task-layers': {
+    alt: 'A task’s page: a large title, its description under it, a quiet column of properties on the right, and the chat below',
+    steps: [
+      { text: 'The title has a line of its own, with what the task says under it.', at: '.drawer .task-title' },
+      { text: 'Status, priority, size and risk sit in a quiet column, one to a line.', at: '.drawer .task-side .task-state' },
+      { text: 'Who’s Accountable, Responsible, Consulted and Informed is below them.', at: '.drawer .task-side .arci-rows' },
+      { text: 'The chat runs under both.', at: '.drawer .task-chat' },
+    ],
+    run: async ({ page }) => {
+      // The properties get their column only in a panel at least 620 px wide and a window 720 px high.
+      await page.setViewportSize({ width: 1440, height: 810 });
+      // The mock's task has no description of its own.
+      await page.evaluate(async () => {
+        const { HOOLI_BEADS } = await import('/dev/memoryFixture.ts');
+        HOOLI_BEADS.find((b) => b.id === 'srch-42').description = 'Newer pages should come first when two match a search equally well.\n\nWeigh each page by its age, behind the freshness flag, so we can turn it off without a release.';
+      });
+      await view(page, 'board');
+      await page.locator('main.board [data-bead="srch-42"]').click();
+      await page.locator('.drawer[data-wide] .task-compose .vc-send').waitFor();
+      await settled(page, '.drawer[data-wide]');
+      return { selector: '.drawer', pad: 0 };
+    },
+  },
   'audit-log': {
     alt: 'A task’s page with its audit log open above its chat',
     query: 'people=1',
