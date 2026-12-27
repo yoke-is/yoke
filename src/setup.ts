@@ -172,10 +172,11 @@ export function setupView(): HTMLElement {
   const [sentence, act] = next(ready, busy);
   const done = steps.filter((s) => s.done).length;
   const count = `${done} of ${steps.length} steps done`;
+  // An error that says to open Details needs one by that name.
   const fold = h(
     "details",
     details ? { open: "" } : {},
-    h("summary", {}, ready ? "I'm technical, let me decide" : "Details"),
+    h("summary", {}, ready && !error?.why && !checkError ? "I'm technical, let me decide" : "Details"),
     h("p", { class: "note" }, "Yoke runs your swarms with Claude Code and local tools. It installs what's missing into ~/.local/bin; no Homebrew or admin rights needed."),
     h("ul", { class: "setup-steps" }, ...steps.map(row)),
     error?.why ? h("p", { class: "error" }, error.why) : null,

@@ -1247,6 +1247,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .setup-progress { display: flex; align-items: center; gap: 10px; }
 .setup-progress progress { flex: 1; accent-color: var(--amber); }
 .setup > p { margin: 0; }
+.setup > .actions { flex-wrap: wrap; }
+.setup > .actions button { white-space: nowrap; }
 .setup > .actions .btn { padding: 9px 18px; font-size: 15px; }
 .setup details { margin-top: 8px; }
 .setup summary { color: var(--muted); cursor: pointer; }

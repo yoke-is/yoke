@@ -120,10 +120,15 @@ describe("host setup", () => {
     expect([...setupView().querySelectorAll(".actions .link")].map((b) => b.textContent)).toEqual(["Check again", "Sign in to Claude", "Skip"]);
     expect(plain()).not.toContain("timed out");
     expect(setupView().querySelector("details")!.textContent).toContain("couldn't check: timed out");
+    expect(setupView().querySelector("summary")!.textContent).toBe("I'm technical, let me decide");
     app.call.mockClear();
+    app.call.mockRejectedValueOnce({ kind: "failed", message: "no Terminal" });
     press("Sign in to Claude");
     expect(app.call).toHaveBeenCalledWith("setup_install", { step: "sign_in" });
     await vi.waitFor(() => expect(setupView().querySelector<HTMLButtonElement>(".btn")!.disabled).toBe(false));
+    expect(plain()).toContain("open Details to see why");
+    expect(setupView().querySelector("summary")!.textContent).toBe("Details");
+    expect(setupView().querySelector("details")!.textContent).toContain("no Terminal");
   });
 
   it("keeps Details open across a redraw, and opens the project with the storage nobody changed", async () => {
