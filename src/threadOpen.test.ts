@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
-import { markThreadRead, resetThreads, threadUnread } from "./threadOpen";
+import { markThreadRead, pickThreads, resetThreads, threadsPick, threadUnread } from "./threadOpen";
 
 beforeEach(() => {
   const saved = new Map<string, string>();
@@ -33,4 +33,15 @@ it("works with no storage", () => {
   expect(threadUnread("p", "a", now)).toBe(true);
   markThreadRead("p", "a", now);
   expect(threadUnread("p", "a", now)).toBe(false);
+});
+
+it("remembers how the list of threads was picked, and starts from the unread, newest first", () => {
+  expect(threadsPick()).toEqual({ all: false, mentions: false });
+  pickThreads({ all: true });
+  pickThreads({ mentions: true });
+  resetThreads();
+  expect(threadsPick()).toEqual({ all: true, mentions: true });
+  resetThreads();
+  localStorage.setItem("yoke.threads-list", "not JSON");
+  expect(threadsPick()).toEqual({ all: false, mentions: false });
 });

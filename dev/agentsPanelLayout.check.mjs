@@ -28,7 +28,7 @@ try {
   await page.addInitScript(() => {
     localStorage.setItem('yoke-mock-projects', JSON.stringify([
       { id: '01SEEDLOCAL', name: 'Yoke', folder: '/Users/me/agents/yoke', kitchen: { host: 'local', name: 'yoke' }, chief: 'Dragon' },
-      { id: '01SEEDREMOTE', name: 'Pool House iMac', folder: '/Users/me/Plow/agents/pool-house-imac', kitchen: { host: 'imac', name: 'pool-house-imac' }, chief: 'AP' },
+      { id: '01SEEDREMOTE', name: 'Sunroom iMac', folder: '/Users/me/Plow/agents/sunroom-imac', kitchen: { host: 'imac', name: 'sunroom-imac' }, chief: 'AP' },
     ]));
   });
   await page.goto(`${process.env.YOKE_MOCK_URL}?remotecooks&update=none`);
