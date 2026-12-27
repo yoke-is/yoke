@@ -234,6 +234,27 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
     Ok((ask, payload))
 }
 
+/// What an Owner's window says when the host's app couldn't answer with the agents' pictures: the
+/// words the Library uses for the same trouble would name the wrong thing.
+pub fn pictures_refusal(error: String) -> String {
+    let old = error
+        .get(..NOT_AN_ASK.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK));
+    if old || error == crate::guest::LIBRARY_HOST_UPDATE {
+        PICTURES_HOST_UPDATE.into()
+    } else if error == crate::guest::LIBRARY_OFFLINE {
+        PICTURES_OFFLINE.into()
+    } else {
+        error
+    }
+}
+
+/// What an Owner's window says when the host's Yoke predates sharing the agents' pictures.
+pub const PICTURES_HOST_UPDATE: &str =
+    "The owner's Yoke needs an update before it can share the agents' pictures.";
+const PICTURES_OFFLINE: &str =
+    "The owner's Yoke has to be open and online to share the agents' pictures.";
+
 /// The finds the host's Memory keeps for `project` in `dir` (its signed-in person's Memory
 /// folder), as an admitted Owner sees them: none the host dismissed, and without which Library
 /// item a find came from, which stays on the host's Mac. One that came even in part from a
@@ -273,27 +294,6 @@ pub fn memory_refusal(error: String) -> String {
     }
     error
 }
-
-/// What an Owner's window says when the host's app couldn't answer with the agents' pictures: the
-/// words the Library uses for the same trouble would name the wrong thing.
-pub fn pictures_refusal(error: String) -> String {
-    let old = error
-        .get(..NOT_AN_ASK.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK));
-    if old || error == crate::guest::LIBRARY_HOST_UPDATE {
-        PICTURES_HOST_UPDATE.into()
-    } else if error == crate::guest::LIBRARY_OFFLINE {
-        PICTURES_OFFLINE.into()
-    } else {
-        error
-    }
-}
-
-/// What an Owner's window says when the host's Yoke predates sharing the agents' pictures.
-pub const PICTURES_HOST_UPDATE: &str =
-    "The owner's Yoke needs an update before it can share the agents' pictures.";
-const PICTURES_OFFLINE: &str =
-    "The owner's Yoke has to be open and online to share the agents' pictures.";
 
 /// How the host's app starts its answer to a header it can't read as an [`Ask`].
 pub const NOT_AN_ASK: &str = "not a Library ask";
