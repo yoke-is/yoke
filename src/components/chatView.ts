@@ -63,7 +63,7 @@ import { personPill, pressesPanel, repaintPersonPills } from "./personPill";
 import { factsIn, placeBefore, togglePersonPanel } from "./personPanel";
 import { waitingRoom } from "./waitingRoom";
 import { listedOwnerAgents } from "./ownerAgents";
-import { isOwnerAgentMention, ownerAgentMentions } from "../ownerAgentsLogic";
+import { fromOwnerAgent, isOwnerAgentMention, ownerAgentMentions } from "../ownerAgentsLogic";
 import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
@@ -1784,7 +1784,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? read(() => readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : [])) : null;
     const agent = agentFor(target ?? p, t, r.from);
     // A Plow chat's reply can be a person's words, so it is never drawn as routine.
-    const loud = (!!t.bot && !help) || speaksToPerson(r.text, () => read(() => mentionsAny(r.text, ownHandles(p))));
+    const loud = (!!t.bot && !help && !fromOwnerAgent(r.from, t.bot)) || speaksToPerson(r.text, () => read(() => mentionsAny(r.text, ownHandles(p))));
     const msg = h(
       "div",
       { class: `msg spoken${loud ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key, ...only },

@@ -16,7 +16,7 @@ const lead = { name: "AD", role: "sous" as const, backend: "claude", state: "bus
 const asked = { type: "sent", id: "a", at: 1, text: "Fix the login page", to: "p", label: "AD" };
 const answer = (text: string) => ({ type: "reply", id: "a", at: 2, file: "a.md", seq: null, is_final: true, text });
 const toBot = (alias: string) => ({ type: "bot", id: "a", at: 1, alias, role: "me", from: "me", text: `@${alias} is it live` });
-const fromBot = (alias: string, text: string) => ({ type: "bot", id: "a", at: 2, alias, role: "bot", from: alias, text });
+const fromBot = (alias: string, text: string, from = alias) => ({ type: "bot", id: "a", at: 2, alias, role: "bot", from, text });
 
 /** Whether the answer in a thread of `events` is gray. */
 async function gray(...events: unknown[]) {
@@ -46,4 +46,10 @@ it.each([
 it("keeps a Plow chat's reply in the normal colour, and Help's ordinary answer gray", async () => {
   expect(await gray(toBot("grok"), fromBot("grok", "It went live at noon."))).toBe(false);
   expect(await gray(toBot("help"), fromBot("help", "Open Settings, then Rooms."))).toBe(true);
+});
+
+it("draws an Owner's own agent as it does the project's agents", async () => {
+  const finch = (text: string) => gray(toBot("finch"), fromBot("finch", text, "finch (Dana's agent)"));
+  expect(await finch("Merged the fix. Tests pass.")).toBe(true);
+  expect(await finch("The fix is ready. Shall I merge it?")).toBe(false);
 });
