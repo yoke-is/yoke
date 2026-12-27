@@ -49,3 +49,17 @@ export function collectErrors(page, errors) {
   const leaving = /^Fetch API cannot load https?:\S+ due to access control checks\.\n/;
   page.on('pageerror', (error) => { if (!leaving.test(error.stack)) errors.push(error.message); });
 }
+
+/** Takes the page's screenshot. Chromium on a busy machine can refuse one with this error though the
+ *  page is fine, so that alone is tried again, twice at most; any other error is thrown at once. */
+export async function screenshot(page, path, wait = 500) {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await page.screenshot({ path });
+    } catch (error) {
+      if (tries === 3 || !/Unable to capture screenshot/.test(error.message)) throw error;
+      console.log(`${path}: Chromium could not take the screenshot, trying again.`);
+      await new Promise((done) => setTimeout(done, wait));
+    }
+  }
+}

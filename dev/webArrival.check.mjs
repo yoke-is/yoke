@@ -9,7 +9,7 @@ import { extname, resolve, sep } from 'node:path';
 import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { collectErrors, noNetwork, webBuild } from './webBuild.mjs';
+import { collectErrors, noNetwork, screenshot, webBuild } from './webBuild.mjs';
 
 const dist = webBuild(), proxy = await noNetwork();
 const out = process.argv[2] ?? 'evidence/web/arrival';
@@ -143,7 +143,7 @@ async function check(name, browser, viewport) {
     assert.match(await note.innerText(), /Coming: see and use the projects on your Mac right here\./);
     const box = await boxOf(note);
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the explanation fits the window');
-    await page.screenshot({ path: `${out}/${name}-${size}-signed-in-no-projects.png` });
+    await screenshot(page, `${out}/${name}-${size}-signed-in-no-projects.png`);
     await settled(page);
     await page.reload();
     await signedIn(page);
@@ -188,7 +188,7 @@ async function check(name, browser, viewport) {
     assert.equal(await page.locator('.web-welcome').count(), 0, 'no start page when something is listed');
     const box = await boxOf(says);
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the line fits the window');
-    await page.screenshot({ path: `${out}/${name}-${size}-signed-in-mac-project.png` });
+    await screenshot(page, `${out}/${name}-${size}-signed-in-mac-project.png`);
     await openSidebar(page);
     await page.locator('nav.side .project-switch').getByText("Project on Sam Rivera's Mac").waitFor();
     await done();
@@ -220,7 +220,7 @@ async function check(name, browser, viewport) {
     await offer.getByRole('button', { name: 'Join Garden' }).waitFor();
     const box = await boxOf(offer);
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the offer fits the window');
-    await page.screenshot({ path: `${out}/${name}-${size}-signed-in-domain-offer.png` });
+    await screenshot(page, `${out}/${name}-${size}-signed-in-domain-offer.png`);
     await done();
   }
   {
@@ -262,7 +262,7 @@ async function check(name, browser, viewport) {
     // A picture may be shared, so it never shows a key or a secret, not even a made-up one.
     const shot = async (page, file) => {
       await box(page).evaluate((el) => { el.dataset.link = el.value; el.value = el.value.replace(/([#&][ki]=)[^&]*/g, '$1hidden'); });
-      await page.screenshot({ path: `${out}/${name}-${size}-${file}.png` });
+      await screenshot(page, `${out}/${name}-${size}-${file}.png`);
       await box(page).evaluate((el) => { el.value = el.dataset.link; delete el.dataset.link; });
     };
     // The link reaches the box a moment after the page is drawn, so give it that long to show.

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // @ts-expect-error: a plain script, with no types
-import { collectErrors, noNetwork } from "./webBuild.mjs";
+import { collectErrors, noNetwork, screenshot } from "./webBuild.mjs";
 
 const checks = readdirSync("dev").filter((file) => file.endsWith(".check.mjs") && readFileSync(join("dev", file), "utf8").includes("webBuild()"));
 
@@ -94,5 +94,39 @@ describe("the web app's browser checks", () => {
     const { status, output } = run(...helper);
     expect(status).toBe(0);
     expect(output.trim().endsWith("dist-web")).toBe(true);
+  });
+});
+
+describe("a screenshot", () => {
+  const refused = "page.screenshot: Protocol error (Page.captureScreenshot): Unable to capture screenshot";
+  // A page whose screenshots fail with `errors`, one each, and then work.
+  const failing = (...errors: string[]) => {
+    const taken: string[] = [];
+    const page = {
+      screenshot: async ({ path }: { path: string }) => {
+        taken.push(path);
+        const error = errors.shift();
+        if (error) throw new Error(error);
+      },
+    };
+    return { page, taken };
+  };
+
+  it("is taken again when Chromium could not take it", async () => {
+    const { page, taken } = failing(refused, refused);
+    await screenshot(page, "a.png", 0);
+    expect(taken).toEqual(["a.png", "a.png", "a.png"]);
+  });
+
+  it("fails the check when Chromium can't take it three times", async () => {
+    const { page, taken } = failing(refused, refused, refused);
+    await expect(screenshot(page, "a.png", 0)).rejects.toThrow(refused);
+    expect(taken).toHaveLength(3);
+  });
+
+  it("fails the check at once on any other error", async () => {
+    const { page, taken } = failing("page.screenshot: Target page, context or browser has been closed");
+    await expect(screenshot(page, "a.png", 0)).rejects.toThrow("has been closed");
+    expect(taken).toHaveLength(1);
   });
 });
