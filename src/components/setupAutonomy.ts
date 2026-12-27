@@ -44,7 +44,9 @@ export async function setupAutonomy() {
       const now = await untouched();
       if (!wanted()) return;
       if (!now) throw { message: "A level was chosen there since setup asked." };
-      await call("set_risk_levels", { definitions: { ...now, autonomy: level.code, ask_before_merging_at: level.merge, ask_before_acting_at: level.act, automatic_deploys: level.deploy } });
+      // The other thresholds follow the level. A saved ask_before_acting_at would also hold down an
+      // agent later given a higher level of its own (node_level in agent_autonomy.rs).
+      await call("set_risk_levels", { definitions: { ...now, autonomy: level.code, ask_before_merging_at: level.merge } });
     },
   };
 }

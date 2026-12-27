@@ -196,15 +196,15 @@ describe("host setup", () => {
     });
 
     it.each([
-      ["intern", "low", "low"],
-      ["teammate", "medium", "high"],
-      ["senior", "high", "very-high"],
-    ])("saves %s with that level's own thresholds, once the first project is open", async (level, merge, act) => {
+      ["intern", "low"],
+      ["teammate", "medium"],
+      ["senior", "high"],
+    ])("saves %s with its merge threshold and nothing that would hold an agent's own level down, once the first project is open", async (level, merge) => {
       await ready();
       choose(level);
       press(OPEN);
       await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
-      expect(saves()).toEqual([{ ...LEVELS, autonomy: level, ask_before_merging_at: merge, ask_before_acting_at: act, automatic_deploys: false }]);
+      expect(saves()).toEqual([{ ...LEVELS, autonomy: level, ask_before_merging_at: merge }]);
       const order = app.call.mock.calls.map(([cmd]) => cmd);
       expect(order.indexOf("set_risk_levels")).toBeGreaterThan(order.indexOf("setup_open"));
     });
@@ -213,7 +213,7 @@ describe("host setup", () => {
       await ready();
       press(OPEN);
       await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
-      expect(saves()).toEqual([{ ...LEVELS, autonomy: "teammate", ask_before_merging_at: "medium", ask_before_acting_at: "high", automatic_deploys: false }]);
+      expect(saves()).toEqual([{ ...LEVELS, autonomy: "teammate", ask_before_merging_at: "medium" }]);
     });
 
     it("saves nothing on Skip, whatever was picked", async () => {
