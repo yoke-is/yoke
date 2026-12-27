@@ -125,7 +125,7 @@ pub(super) fn answered<'a>(
 ) -> std::result::Result<Option<&'a str>, String> {
     let deleted =
         |e: &Event| matches!(e, Event::Cancelled { id: gone, deleted: true, .. } if gone == id);
-    // Help's talk is the host's own and has no threads.
+    // Pressing Help and its greeting are the host's own, so an agent answers neither.
     let message = events.iter().find(|e| match e {
         // A note that a send may not have arrived is a detail of that message, and says neither who
         // may see it nor its channel.

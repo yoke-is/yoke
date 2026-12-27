@@ -15,8 +15,6 @@ export interface ReplyThread {
   project: string;
   events: () => ChatEvent[];
   choose: (ref: ReplyReference) => void;
-  /** Whether a reply here opens a thread; Help's messages have none. */
-  thread?: boolean;
   show: (anchor: string) => void;
 }
 
@@ -32,9 +30,8 @@ export function replyActions(
     const ref = sourceAt(thread.events(), key);
     if (ref) thread.choose(ref);
   }, "message-reply");
-  const words = thread.thread === false ? "Reply" : "Reply in thread";
-  reply.setAttribute("aria-label", words);
-  reply.dataset.tip = words;
+  reply.setAttribute("aria-label", "Reply in thread");
+  reply.dataset.tip = "Reply in thread";
   return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary, remove)];
 }
 

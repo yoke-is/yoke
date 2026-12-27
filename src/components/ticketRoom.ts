@@ -3,11 +3,13 @@
 import { closeSidePanels } from "./agentPanel";
 import { dropChannelSettings } from "./channelsPanel";
 import { closeSupport } from "../supportDm";
+import { dropThread } from "../threadOpen";
 
 /** Closes every panel that would cover a ticket asked for in `project`: a conversation with the Yoke
- *  team and a channel's settings too. */
+ *  team, a channel's settings and an open thread too, which stays in front of a panel already open. */
 export function roomForTicket(project: string): void {
   closeSidePanels(project);
   closeSupport();
   dropChannelSettings();
+  dropThread();
 }

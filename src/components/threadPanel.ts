@@ -10,6 +10,7 @@ import { channelName, currentChannel } from "./channelsPanel";
 import { ThreadIcon } from "./icons";
 import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
+import { placeHelpEmails } from "./helpCard";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
 
@@ -106,6 +107,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     d.link = link;
   }
   mount(d.list, [...top, d.line, ...rest]);
+  placeHelpEmails(d.list);
   mount(d.box, [composer(p, open.root)]);
   redrawListen(d.list);
   // Once the panel is on the page.

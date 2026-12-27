@@ -1,6 +1,7 @@
-// Headless check, in Chromium and WebKit: one click on Help in the sidebar brings its greeting and the greeting's
-// buttons on screen, from another channel, a thread open there, the Board, Settings, and further up a long
-// General; so does typing @help in another channel. What was being written there stays.
+// Headless check, in Chromium and WebKit: one click on Help in the sidebar opens its greeting's own thread, with the
+// greeting's buttons on screen, from another channel, a thread open there, the Board, Settings, and further up a long
+// General; so does typing @help in another channel. What was being written there stays, and what is written in
+// Help's thread stays in it and goes to Help.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/helpGreeting.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
@@ -90,19 +91,29 @@ for (const engine of [chromium, webkit]) {
       // Under the chat's 4 s poll.
       await page.waitForTimeout(2_000);
       const seen = await page.evaluate(() => {
-        const view = document.querySelector('.thread')?.getBoundingClientRect();
+        const view = document.querySelector('.thread-panel .thread-list')?.getBoundingClientRect();
         const whole = (el) => { const r = el?.getBoundingClientRect(); return !!r && !!view && r.height > 0 && r.top >= view.top - 1 && r.bottom <= view.bottom + 1; };
-        const offers = [...document.querySelectorAll('.thread .help-offers')].at(-1);
+        const offers = [...document.querySelectorAll('.thread-panel .help-offers')].at(-1);
         return {
-          greeting: whole([...document.querySelectorAll('.thread .msg')].findLast((m) => m.textContent.includes('How can I help?'))),
+          greeting: whole([...document.querySelectorAll('.thread-panel .msg')].findLast((m) => m.textContent.includes('How can I help?'))),
           buttons: [...(offers?.querySelectorAll('button') ?? [])].filter(whole).length,
-          thread: !!document.querySelector('.thread-panel'),
+          inChannel: document.querySelectorAll('.thread .help-offers').length,
+          bar: [...document.querySelectorAll('.thread .thread-bar')].at(-1)?.textContent.includes('1 reply') ?? false,
         };
       });
       await page.screenshot({ path: `${out}/help-from-${name.replace(/\W+/g, '-').toLowerCase()}-${engine.name()}${tag}.png` });
-      const ok = seen.greeting && seen.buttons === 3 && !seen.thread;
+      const ok = seen.greeting && seen.buttons === 3 && !seen.inChannel && seen.bar;
       console.log(`${engine.name()}: from ${name}: ${ok ? 'ok' : `FAILED ${JSON.stringify(seen)}`}`);
       if (!ok) failed.push(`${engine.name()}: from ${name}`);
+      if (name === 'another channel') {
+        await page.locator('.thread-panel .vc-text').fill('Where are my settings?');
+        await page.locator('.thread-panel').getByRole('button', { name: 'Send', exact: true }).last().click();
+        await page.locator('.thread-panel .msg', { hasText: 'Where are my settings?' }).waitFor({ timeout: 5_000 });
+        const told = await page.evaluate(async (id) => (await import('/src/chat.ts')).chat.threads.get(id).at(-1).text, ID);
+        const spilled = await page.locator('.thread .msg', { hasText: 'Where are my settings?' }).count();
+        if (!told.startsWith('@help Where are my settings?') || spilled) failed.push(`${engine.name()}: a follow-up in Help's thread: ${JSON.stringify({ told, spilled })}`);
+        await page.screenshot({ path: `${out}/help-follow-up-${engine.name()}${tag}.png` });
+      }
       if (name === 'words being written') {
         await page.locator('.channels .channel-row', { hasText: 'launch' }).click();
         if (!(await box(page).innerText()).includes('Half a thought')) failed.push(`${engine.name()}: the words written in #launch`);
