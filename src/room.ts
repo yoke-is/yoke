@@ -125,7 +125,7 @@ function tellOfRequests(id: string, view: RoomView) {
     if (x.held_at === undefined || x.held_at < openedAt || toldOf.has(key)) continue;
     toldOf.add(key);
     const from = view.members.find((m) => m.id === x.member);
-    tellAboutRequest(id, heldNews(x, from?.name || "Someone who joined"), !!from?.admitted);
+    tellAboutRequest(id, heldNews(x, spelled(from?.name ?? "") || "Someone who joined"), !!from?.admitted);
   }
 }
 const notes = new Map<string, string>();
@@ -1001,7 +1001,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     }
   }
   const linkError = inviteErrors.get(p.id);
-  const nameOf = (id: string) => r.members.find((m) => m.id === id)?.name || "Someone who joined";
+  const nameOf = (id: string) => spelled(r.members.find((m) => m.id === id)?.name ?? "") || "Someone who joined";
   const admitted = (id: string) => !!r.members.find((m) => m.id === id)?.admitted;
   const section = (ic: Parameters<typeof icon>[0], title: string, ...body: (Node | string | null)[]) =>
     h("section", { class: "share-card" }, h("h3", {}, icon(ic), title), ...body);
@@ -1142,7 +1142,7 @@ export function waitingToJoin(p: Project): Member[] {
 /** Who asked to join `p` from a shared item and waits on the host's answer. */
 export function askingToJoin(p: Project): string[] {
   if (isGuestIn(p.id)) return [];
-  return (rooms.get(p.id)?.requests ?? []).filter((x) => x.status === "open").map((x) => x.name);
+  return (rooms.get(p.id)?.requests ?? []).filter((x) => x.status === "open").map((x) => spelled(x.name));
 }
 
 /** One card at the end of the host's chat for each person waiting to join, with the Share dialog's
@@ -1204,7 +1204,7 @@ export function heldRequests(projects: readonly Project[]): HeldRequest[] {
     if (!r) return [];
     return r.held.map((held) => {
       const m = r.members.find((x) => x.id === held.member);
-      return { project: p, held, who: m?.name || "Someone who joined", admitted: !!m?.admitted };
+      return { project: p, held, who: spelled(m?.name ?? "") || "Someone who joined", admitted: !!m?.admitted };
     });
   });
 }
@@ -1283,7 +1283,7 @@ function avatarButton(m: Member, pick: AvatarPick): HTMLElement {
   const face = memberAvatar(initials(m.name), m.name, photoAt(m.photo), null);
   const b = button([...face.childNodes], () => pick.open(m), "member-avatar member-avatar-open");
   b.setAttribute("title", `About ${spelled(m.name)}`);
-  b.setAttribute("aria-label", m.name);
+  b.setAttribute("aria-label", spelled(m.name));
   b.setAttribute("aria-pressed", String(pick.pressed(m)));
   return b;
 }
@@ -1307,11 +1307,12 @@ export function memberAvatars(p: Project, pick?: AvatarPick): HTMLElement | null
   const r = rooms.get(p.id);
   // Rooms need the relay: until it answers there is no one to show, and nothing to read yet.
   if (r === undefined && state.relayUp) void peek(p.id);
-  const { shown, more } = avatarRow(r?.members ?? []);
+  const { shown, more: rest } = avatarRow(r?.members ?? []);
+  const more = rest.map(spelled);
   if (!shown.length) return null;
   return h(
     "span",
-    { class: "member-avatars", role: "group", "aria-label": "People in this project", title: [...shown.map((m) => m.name), ...more].join(", ") },
+    { class: "member-avatars", role: "group", "aria-label": "People in this project", title: [...shown.map((m) => spelled(m.name)), ...more].join(", ") },
     ...shown.map((m) => (pick ? avatarButton(m, pick) : memberAvatar(initials(m.name), m.name, photoAt(m.photo)))),
     more.length ? memberAvatar(`+${more.length}`, more.join(", "), null, `${more.length} more: ${more.join(", ")}`) : null,
   );

@@ -710,6 +710,11 @@ describe("joining with no name on the account", () => {
     await new Promise((r) => setTimeout(r));
   }
 
+  it("sends the name as the account has it, not as it is spelled on screen", async () => {
+    await submitJoin({ ...nameless, name: "drodio" });
+    expect(joins()).toEqual([["guest_join", { link, name: "drodio" }]]);
+  });
+
   it("asks for a name and keeps it on the account before the invite is used", async () => {
     await submitJoin(nameless);
     const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
