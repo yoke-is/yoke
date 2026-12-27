@@ -22,7 +22,8 @@ export interface RailPrompt {
 
 
 export interface RailAnswer {
-  el: HTMLElement;
+  /** Its message, or the end of the rail its message is past when it isn't drawn. */
+  el: HTMLElement | "start" | "end";
   label: string;
   open: () => void;
   /** A message that @-mentions the viewer, drawn blue; otherwise one waiting on their answer, red. */
@@ -182,7 +183,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     const total = thread.scrollHeight;
     const view = thread.clientHeight;
     const scrolled = thread.scrollTop;
-    const answerTops = answers.map((a) => a.el.offsetTop);
+    const answerTops = answers.map((a) => (a.el === "start" ? 0 : a.el === "end" ? total : a.el.offsetTop));
     const backTop = backMark?.el.offsetTop ?? 0;
     dots = placeDots(tops, total, view);
     hot = null;
@@ -354,7 +355,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     // Only a question with an id keeps its button: one known by its place could be another question.
     const kept = new Map(answerEls.filter((tick) => tick.dataset.key).map((tick) => [tick.dataset.key, tick]));
     answerEls = answers.map((a) => {
-      const key = a.el.dataset.msg;
+      const key = typeof a.el === "string" ? `past-${a.el}` : a.el.dataset.msg;
       const reused = key ? kept.get(key) : undefined;
       const tick = reused ?? answerTick(key);
       if (key) {

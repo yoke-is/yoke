@@ -13,8 +13,8 @@ export interface KnownMember {
 
 export interface PersonFacts {
   name: string;
-  /** Their role in the project, or what is known of it. */
-  role: string;
+  /** Their role in the project; null when this window isn't told it. */
+  role: string | null;
   photo: string | null;
   /** Their account's id, where this window knows it. */
   id: string | null;
@@ -35,11 +35,11 @@ export function personFacts(
   const m = who.id ? members?.find((x) => x.id === who.id) : undefined;
   const name = m?.name.trim() || authorName(who);
   if (!m) {
-    return { name, role: "Invited", photo: null, id: who.id ?? null, note: members ? "No longer in this project." : null };
+    return { name, role: null, photo: null, id: who.id ?? null, note: members ? "No longer in this project." : null };
   }
   return {
     name,
-    role: `${roleName(m.role ?? "collaborator")}, invited`,
+    role: roleName(m.role ?? "collaborator"),
     photo: m.photo ?? null,
     id: m.id,
     note: m.admitted ? null : "Waiting to be let in.",

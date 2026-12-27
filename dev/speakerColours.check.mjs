@@ -80,6 +80,12 @@ async function run(engine, view, theme = 'light') {
     assert.ok(![priya, sam, seen.own].includes(green), 'no person is green');
     assert.ok(seen.sizes.every(([w, h]) => w === 36 && h === 36), 'a ring keeps the face its size');
     assert.equal(seen.mention, priya, 'and on a mention');
+    // The larger picture on the card their name opens.
+    await page.locator('.thread [data-msg="d"] > .who .person-pill').hover();
+    const card = page.locator('.person-card .member-avatar');
+    await card.waitFor();
+    assert.deepEqual(await card.evaluate((e) => [getComputedStyle(e).borderTopColor, e.offsetWidth]), [priya, 96], 'and on their card');
+    if (out) await page.screenshot({ path: `${out}/card-${name}${tag}.png` });
     if (view === 'host') {
       assert.equal(seen.bar.find(([t]) => t.includes('Priya'))?.[1], priya, 'the same in the top bar');
       assert.ok(seen.own, 'the person at this window has one');

@@ -22,7 +22,8 @@ let askingHost = false;
 const guestPeople = new Map<string, { people: Person[]; at: number }>();
 const askingGuest = new Set<string>();
 
-function ownName(): string {
+/** The name of the person at this Mac, or "" until it is known. */
+export function ownName(): string {
   if (hostName === null && !askingHost) {
     askingHost = true;
     void call<string>("host_name")
