@@ -366,7 +366,7 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
     vi.resetModules();
     const live = await import("./live");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
-    const mac = { away: { kind, message: "can't reach imac" } as { kind: string; message: string } | null, stopped: false, asks: [ask] as unknown[], parts: [] as unknown[] };
+    const mac = { away: { kind, message: "can't reach imac" } as { kind: string; message: string } | null, stopped: false, asks: [ask] as unknown[], parts: [] as unknown[], sending: async (_: string) => {} };
     const answers: string[] = [];
     const scenes: string[] = [];
     const posted: string[] = [];
@@ -377,7 +377,10 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
       if (mac.away && (cmd === "bead_show" || cmd === "canvas_load" || (kind === "preparing" && cmd === "room_canvas_refuse"))) throw mac.away;
       if (cmd === "bead_show") return added;
       if (cmd === "canvas_load") return drawn;
-      if (cmd === "room_canvas_send_for") scenes.push(a.scene!);
+      if (cmd === "room_canvas_send_for") {
+        scenes.push(a.scene!);
+        await mac.sending(a.ask!);
+      }
       if (cmd === "room_canvas_send") posted.push(...a.parts!.map((p) => p.op));
       if (cmd === "room_canvas_send_for" || cmd === "room_canvas_refuse") answers.push(`${cmd} ${a.ask}`);
       return null;
@@ -476,6 +479,60 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
     mac.stopped = true;
     await live.hostTake("far", call);
     expect(answers).toEqual([]);
+  });
+
+  it("is left for Resume when everything is stopped while it waits for a guest's answer", async () => {
+    const { live, mac, call, answers, posted, back } = await away("unreachable");
+    mac.parts = (await drew("y")).slice(0, 1);
+    mac.asks = [];
+    await live.hostTake("far", call);
+    mac.away = null;
+    mac.asks = [ask];
+    const took = live.hostTake("far", call);
+    for (let i = 0; i < 100 && !posted.includes("sync1"); i++) {
+      await vi.advanceTimersByTimeAsync(20);
+      await new Promise((next) => setImmediate(next));
+    }
+    expect([posted.includes("sync1"), answers]).toEqual([true, []]);
+    mac.stopped = true;
+    await back(took);
+    expect(answers).toEqual([]);
+    // Resume offers it again.
+    await vi.advanceTimersByTimeAsync(11_000);
+    mac.stopped = false;
+    mac.asks = [ask];
+    await back(live.hostTake("far", call));
+    expect(answers).toEqual(["room_canvas_send_for a1"]);
+  });
+
+  it("is left for Resume when the canvas opens while everything is stopped, after an edit was lost", async () => {
+    const { live, mac, call, answers, back } = await away("unreachable");
+    mac.parts = (await drew("y")).slice(1);
+    mac.asks = [];
+    await live.hostTake("far", call);
+    mac.stopped = true;
+    mac.asks = [ask];
+    await back(live.hostTake("far", call));
+    expect(answers).toEqual([]);
+  });
+
+  it("goes only after another Send of the same canvas, taken with it or before it, has gone or failed", async () => {
+    const { live, mac, call, back } = await away("unreachable");
+    const log: string[] = [];
+    mac.sending = async (id) => {
+      log.push(`begin ${id}`);
+      await new Promise((done) => setTimeout(done, 5_000));
+      log.push(`end ${id}`);
+      if (id === "a1") throw { kind: "failed", message: "It didn't go." };
+    };
+    mac.asks = [ask, { ...ask, member: "m2", id: "b1" }];
+    const first = live.hostTake("far", call);
+    await vi.advanceTimersByTimeAsync(1_000);
+    mac.asks = [{ ...ask, id: "a2" }];
+    const second = live.hostTake("far", call);
+    await back(Promise.all([first, second]).then(() => {}));
+    expect(log).toHaveLength(6);
+    for (let i = 0; i < 6; i += 2) expect(log[i + 1]).toBe(log[i].replace("begin", "end"));
   });
 
   for (const kind of ["unreachable", "failed"]) it(`is refused at once when an edit before it was lost (${kind})`, async () => {

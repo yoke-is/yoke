@@ -177,20 +177,35 @@ export async function answerAsk(id: string, call: Call, a: CanvasAsk) {
       if (e) await new Promise((done) => setTimeout(done, OPEN_AGAIN_MS));
       // Its project stopped being shared meanwhile, and the Send went with it.
       if (hosts.get(id) !== room) return;
-      e = await snapshot(room, call, ask, a).then(() => null, (x: unknown) => x);
+      e = await inTurn(`${id}/${a.bead}/${a.canvas}`, () => snapshot(room, call, ask, a)).then(() => null, (x: unknown) => x);
       // Once an edit was lost there is no point in waiting, but until its agents are checked the
       // project refuses the answer too.
     } while (e && mayOpenSoon(e) && (refusedWhilePreparing(e) || !room.lost.has(`${a.bead}/${a.canvas}`)) && Date.now() < until);
     if (e) throw e;
   } catch (e) {
-    // Everything was stopped first: it stays in Rust, which offers it again at Resume.
+    // Everything was stopped first, whatever it then failed for: guests can't answer meanwhile. It stays
+    // in Rust, which offers it again at Resume.
     if ((e as { kind?: string } | null)?.kind === "stopped") return;
-    if (mayOpenSoon(e) && (await call<{ stopped: boolean } | null>("stop_state").catch(() => null))?.stopped) return;
+    if ((await call<{ stopped: boolean } | null>("stop_state").catch(() => null))?.stopped) return;
     // Rust already told the guest when it got as far as freezing it; this covers the rest.
     await call("room_canvas_refuse", { ...ask, error: `the owner's Yoke couldn't send it: ${why(e)}` }).catch(() => {});
   } finally {
     answering.delete(key);
   }
+}
+
+/** The last try to send each canvas, until it is over. */
+const turns = new Map<string, Promise<void>>();
+
+/** Run `f` once every earlier try with this canvas is over. Side by side, two would mostly start saving in
+ *  the same second, to one folder, and Rust refuses the later. */
+function inTurn(canvas: string, f: () => Promise<void>): Promise<void> {
+  const mine = (turns.get(canvas) ?? Promise.resolve()).then(f);
+  const over = mine.catch(() => {}).then(() => {
+    if (turns.get(canvas) === over) turns.delete(canvas);
+  });
+  turns.set(canvas, over);
+  return mine;
 }
 
 async function snapshot(room: CanvasRoom, call: Call, ask: { id: string; member: string; ask: string }, a: CanvasAsk) {
