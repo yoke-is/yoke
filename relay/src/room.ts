@@ -768,12 +768,12 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** The verified user behind a request's bearer token, if they are a current member of the room's org. */
-  private async caller(request: Request): Promise<{ user: string; person: Person } | Response> {
+  private async caller(request: Request, fresh = false): Promise<{ user: string; person: Person } | Response> {
     const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
     const token = await verifyToken(bearer, this.env);
     if (!token) return error("unauthorized", 401);
     try {
-      const person = await this.person(token.user, token.issuer);
+      const person = await this.person(token.user, token.issuer, fresh);
       return person ? { user: token.user, person } : error("not_member", 403);
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
@@ -784,7 +784,8 @@ export class Room extends DurableObject<RoomEnv> {
   /** `caller`, for someone coming in to an older team's room: when their app can ask for a name, one
    *  Clerk's team list has no name for goes by their username, which that list leaves out. */
   private async teamCaller(request: Request, asks: unknown): Promise<{ user: string; person: Person } | Response> {
-    const caller = await this.caller(request);
+    // Coming in asks Clerk now. Reading where they stand changes nothing, so the last answer will do for that.
+    const caller = await this.caller(request, request.method === "POST");
     if (caller instanceof Response || !this.nameNeeded(caller.user, caller.person, asks)) return caller;
     try {
       const name = (await profile(this.env, caller.user, caller.person.issuer))?.name ?? "";
