@@ -5,7 +5,7 @@
 import { withoutImessageMark } from "./imessageLogic";
 import type { Column } from "./boardLogic";
 import { readOnce } from "./readOnce";
-import { HOST, markerLines, resolves, type Author, type ChatEvent } from "./thread";
+import { deletedWords, HOST, markerLines, resolves, type Author, type ChatEvent } from "./thread";
 
 /** The label that holds a bead until one reading of two people's asks is agreed. */
 export const ONE_READING = "one-reading";
@@ -137,10 +137,10 @@ function agentsWord(e: ChatEvent): e is Extract<ChatEvent, { type: "reply" | "po
   return e.type === "posted" || (e.type === "reply" && e.is_final);
 }
 
-/** The person's message `id` in the thread: what they sent, in their words. */
+/** The person's message `id` in the thread: what they sent, in their words, unless they deleted it. */
 export function askIn(events: readonly ChatEvent[], id: string): Ask {
   const sent = events.find((e) => e.type === "sent" && e.id === id);
-  return sent?.type === "sent" ? { id, found: true, author: sent.author ?? HOST, at: sent.at, text: withoutImessageMark(sent.text) } : { id, found: false };
+  return sent?.type === "sent" && !deletedWords(events).has(id) ? { id, found: true, author: sent.author ?? HOST, at: sent.at, text: withoutImessageMark(sent.text) } : { id, found: false };
 }
 
 /**

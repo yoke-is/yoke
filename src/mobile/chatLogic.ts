@@ -46,9 +46,11 @@ export function chatLines(events: unknown[]): Line[] {
     // A message to several agents is one turn for each: its words show once.
     const repeat = !!t.group_id && groups.has(t.group_id);
     if (t.group_id) groups.add(t.group_id);
-    if (!t.posted && !t.interrupted && !repeat && t.text.trim()) {
+    // Deleted, with its answers kept. One the Mac didn't send (`withParents`) names no one it went to.
+    const text = t.wordsGone && (t.to || t.bot) ? "Message deleted" : t.text;
+    if (!t.posted && !t.interrupted && !repeat && text.trim()) {
       const mine = t.author.role === "host";
-      out.push({ key: `turn|${t.id}`, who: mine ? "You" : authorName(t.author), mine, agent: false, text: t.text, at: t.at, ...(t.cancelled ? { cancelled: true } : {}) });
+      out.push({ key: `turn|${t.id}`, who: mine ? "You" : authorName(t.author), mine, agent: false, text, at: t.at, ...(t.cancelled && !t.wordsGone ? { cancelled: true } : {}) });
     }
     for (const r of t.replies) {
       if (isRoomConversation(r.text)) continue;
@@ -102,7 +104,8 @@ const HIDDEN = "REDACTED SECRET";
 
 /** The messages the thread still lacks. Only one the Mac took can be there: its answer comes before its
  *  copy, and until then the same words may have been typed on the Mac while this one is refused. Its
- *  copy is a message of the person's that came after it, with its words, or else with a key hidden. */
+ *  copy is a message of the person's that came after it, with its words, or else with a key hidden, or
+ *  with none left once it was deleted. */
 export function stillPending(pending: Pending[], project: string, events: unknown[]): Pending[] {
   const mine = pending.filter((p) => p.project === project && p.state === "delivered");
   if (!mine.length) return pending;
@@ -117,6 +120,7 @@ export function stillPending(pending: Pending[], project: string, events: unknow
   };
   for (const p of mine) claim(p, (text) => text.trim() === p.text.trim());
   for (const p of mine) if (!gone.has(p)) claim(p, (text) => text.includes(HIDDEN));
+  for (const p of mine) if (!gone.has(p)) claim(p, (text) => !text);
   // A copy stands for one message, also the next time this looks.
   return pending.filter((p) => !gone.has(p)).map((p) => (taken.size && p.project === project ? { ...p, before: new Set([...p.before, ...taken]) } : p));
 }

@@ -312,5 +312,9 @@ describe("a message someone else deleted", () => {
     expect(unreadIn(deleted, cursor, HOST, "chat")).toBe(0);
     // Both were there before.
     expect(inboxCount(box(deleted.slice(0, 3)))).toBe(2);
+    // Nor is one that had an answer, which stays.
+    const answered: ChatEvent[] = [deleted[0], deleted[1], { type: "reply", id: "s-W1", at: 32, file: "a.md", seq: null, is_final: true, text: "Noted" }, deleted[3]];
+    expect(JSON.stringify(inboxOf([project("p")], new Map([["p", answered.slice(0, 3)]]), HOST, ["DROdio"], { p: cursor }))).toContain("hunter2");
+    expect(JSON.stringify(inboxOf([project("p")], new Map([["p", answered]]), HOST, ["DROdio"], { p: cursor }))).not.toContain("hunter2");
   });
 });

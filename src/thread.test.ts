@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey, drawnPlaces, goneFrom } from "./thread";
+import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, deleteWarning, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey, drawnPlaces, goneFrom } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -395,7 +395,6 @@ describe("turns", () => {
     expect(all[0].replies).toEqual([]);
     expect(waitState(all[0], 20 * 60_000)).toBe("answered");
     expect(oldestWaiting(all, "I", 20 * 60_000)).toBe(null);
-    expect(canDelete(all, HOST, 100)).toBe(false);
     // One that only said it was under way answered nothing.
     const under = turns([sent, { ...answer, is_final: false }, { type: "cancelled", id: "a/r1.md", at: 9, deleted: true }]);
     expect(under[0].answered).toBe(false);
@@ -424,29 +423,62 @@ describe("turns", () => {
     expect(turns(partway).map((t) => [t.id, !!t.cancelled])).toEqual([["a", true], ["b", false], ["c", false], ["d", true]]);
   });
 
-  it("lets the owner delete their own message only while no agent has replied to any send of it", () => {
-    const now = 1_000;
+  it("keeps the place and the answers of a deleted message an agent had answered, without its words", () => {
+    const reply = (id: string, at: number, text = "Done."): ChatEvent => ({ type: "reply", id, at, file: `${id}.md`, seq: null, is_final: true, text });
+    const events: ChatEvent[] = [
+      { type: "sent", id: "a", at: 0, text: "@DROdio the secret", context: "[Selected] secret", to: "I", label: "AP" },
+      reply("a", 1),
+      { type: "sent", id: "b", at: 2, text: "unanswered", to: "I", label: "AP" },
+      { type: "cancelled", id: "a", at: 3, deleted: true },
+      { type: "cancelled", id: "b", at: 3, deleted: true },
+      // What an agent says of one it was told to drop goes with it.
+      reply("b", 4, "Dropped it."),
+    ];
+    const [t, ...rest] = turns(events);
+    expect(rest).toEqual([]);
+    expect(t).toMatchObject({ id: "a", text: "", context: undefined, wordsGone: true, answered: true, replies: [{ text: "Done." }] });
+    expect(events.map(goneFrom(events))).toEqual([true, false, true, true, true, true]);
+    // Someone who hasn't heard of the delete yet still reads it.
+    expect(turns(events.slice(0, 2))[0]).toMatchObject({ text: "@DROdio the secret", context: "[Selected] secret" });
+  });
+
+  it("lets whoever wrote a message delete it, answered or not, and no one else", () => {
     const mine = (id: string, extra: Partial<ChatEvent> = {}): ChatEvent => ({ type: "sent", id, group_id: "g", at: 0, text: "hi", to: "I", label: "AP", ...extra } as ChatEvent);
     const group = (more: ChatEvent[] = []) => turns([mine("a"), mine("b", { cook: "dragon" }), ...more]);
-    expect(canDelete(group(), HOST, now)).toBe(true);
-    // The front desk's receipt is a note, not an agent's reply.
-    const receipt: ChatEvent = { type: "reply", id: "b", at: 1, file: "b.md", seq: null, is_final: false, text: "<!-- yoke:front-desk-receipt -->Passed on." };
-    expect(canDelete(group([receipt]), HOST, now)).toBe(true);
+    expect(canDelete(group(), HOST)).toBe(true);
     for (const after of [
       { type: "reply", id: "b", at: 1, file: "b.md", seq: 1, is_final: false, text: "On it." },
       { type: "reply", id: "a", at: 1, file: "a.md", seq: null, is_final: true, text: "Done." },
       { type: "cancelled", id: "a", at: 1 },
-    ] as ChatEvent[]) expect(canDelete(group([after]), HOST, now)).toBe(false);
-    // Someone else's message, an invited person's own, or one past the day isn't theirs to delete here.
-    const guest: Author = { role: "guest", id: "g1", name: "Lena" };
-    expect(canDelete(group(), guest, now)).toBe(false);
-    expect(canDelete(turns([mine("x", { author: guest })]), guest, now)).toBe(false);
-    expect(canDelete(group(), HOST, 24 * 60 * 60 * 1000)).toBe(false);
-    expect(canDelete([], HOST, now)).toBe(false);
+    ] as ChatEvent[]) expect(canDelete(group([after]), HOST)).toBe(true);
+    const lena: Author = { role: "guest", id: "g1", name: "Lena" };
+    const theirs = turns([mine("x", { author: lena })]);
+    expect(canDelete(theirs, lena)).toBe(true);
+    expect(canDelete(theirs, HOST)).toBe(false);
+    expect(canDelete(theirs, { ...lena, id: "g2" })).toBe(false);
+    expect(canDelete(group(), lena)).toBe(false);
+    expect(canDelete([], HOST)).toBe(false);
+    const bot = (alias: string) => turns([{ type: "bot", id: "h", at: 0, alias, role: "me", from: "", text: "hi" } as ChatEvent]);
+    expect([canDelete(bot("ap"), HOST), canDelete(bot("help"), HOST)]).toEqual([true, false]);
+    // Nor is what Yoke sent under the host's name.
+    expect(canDelete(turns([{ type: "bot", id: "plow-outbox-1.md", at: 0, alias: "ops", role: "me", from: "Concierge", text: "@ops go" } as ChatEvent]), HOST)).toBe(false);
+    expect(canDelete(turns([mine("u", { unwatched: true } as Partial<ChatEvent>)]), HOST)).toBe(false);
     // A delete that stopped after one send can be finished; once all are deleted there's nothing left.
-    expect(canDelete(group([{ type: "cancelled", id: "a", at: 1, deleted: true }]), HOST, now)).toBe(true);
+    expect(canDelete(group([{ type: "cancelled", id: "a", at: 1, deleted: true }]), HOST)).toBe(true);
     const both = group([{ type: "cancelled", id: "a", at: 1, deleted: true }]).map((t) => ({ ...t, deleted: true }));
-    expect(canDelete(both, HOST, now)).toBe(false);
+    expect(canDelete(both, HOST)).toBe(false);
+  });
+
+  it("says what stays before a message is deleted", () => {
+    const sent: ChatEvent = { type: "sent", id: "a", at: 0, text: "hi", to: "I", label: "AP" };
+    const answer: ChatEvent = { type: "reply", id: "a", at: 1, file: "a.md", seq: null, is_final: true, text: "Done." };
+    const says = (events: ChatEvent[], now = 100) => deleteWarning(turns(events), now);
+    expect(says([sent])).toBe("It goes from this project for everyone, as each person's Yoke hears of it. An agent still on it is told to drop it, but keeps what it was sent. This can't be undone.");
+    const stays = "Its words go from this project for everyone, as each person's Yoke hears of it. “Message deleted” and the answers stay. An agent that read it keeps what it was sent. This can't be undone.";
+    expect(says([sent, answer])).toBe(stays);
+    // One a day old is waited on no more, so its agent isn't told.
+    expect(says([sent], 24 * 60 * 60 * 1000)).toBe("It goes from this project for everyone, as each person's Yoke hears of it. An agent that read it keeps what it was sent. This can't be undone.");
+    expect(says([{ type: "bot", id: "h", at: 0, alias: "ap", role: "me", from: "", text: "hi" } as ChatEvent])).toContain("The chat or agent it was sent to keeps its copy.");
   });
 
   it("makes a posted message its own answered turn that isn't the viewer's", () => {

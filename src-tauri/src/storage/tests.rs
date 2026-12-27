@@ -679,6 +679,27 @@ fn a_copy_saved_just_before_a_crash_is_acknowledged_with_its_link_and_then_clean
 }
 
 #[test]
+fn a_message_deleted_since_it_was_saved_doesnt_stop_the_look_for_links() {
+    let (url, files, _) = folder();
+    let help = bot_line("bot", &format!("Open it: {LINK}"));
+    let line = |text: &str| {
+        serde_json::json!({"type":"sent","id":"m","at":1,"to":"T","label":"AD","text":text})
+            .to_string()
+    };
+    let was = line("the secret plan");
+    let now = format!("{:<1$}", line(""), was.len());
+    let log = format!("{now}\n{help}");
+    let (tmp, store) = archived(url, &log, Some(log.len()));
+    (files.lock().unwrap()).insert(at(0), format!("{was}\n{help}"));
+    archive(&store, "T", &|| false).unwrap();
+    let saved = files.lock().unwrap()[&at(0)].clone();
+    assert!(!saved.contains("yoke.is/support"), "{saved}");
+    let looked = tmp.path().join("chat-archive/T.ticket-links.json");
+    let looked: serde_json::Value = crate::store::read_json(&looked).unwrap().unwrap();
+    assert_eq!(looked["at"], log.len());
+}
+
+#[test]
 fn an_archive_that_isnt_this_macs_log_is_never_written_over() {
     let (url, files, asked) = folder();
     let help = bot_line("bot", &format!("Open it: {LINK}"));

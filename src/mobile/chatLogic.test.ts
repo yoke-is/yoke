@@ -48,9 +48,24 @@ describe("a project's chat lines", () => {
     expect(lines.map((l) => l.text)).toEqual(["One", "Which one?", "Two", "Three"]);
     expect(lines[3].cancelled).toBe(true);
   });
+
+  it("says a deleted message was deleted above the answers it had, and names no one when the Mac didn't send whose it was", () => {
+    const deleted = { type: "cancelled", id: "m1", at: 3, deleted: true };
+    const ann = { author: { id: "u2", name: "Ann", role: "guest" } };
+    expect(shown([sent("m1", "", 1), reply("m1", "Shipped.", 2), deleted])).toEqual([["You", "Message deleted"], ["Concierge", "Shipped."]]);
+    expect(chatLines([sent("m1", "", 1), reply("m1", "Shipped.", 2), deleted])[0].cancelled).toBeUndefined();
+    expect(shown([sent("m1", "", 1, ann), reply("m1", "Shipped.", 2), deleted])).toEqual([["Ann", "Message deleted"], ["Concierge", "Shipped."]]);
+    expect(shown([reply("m1", "Shipped.", 2), deleted])).toEqual([["Agent", "Shipped."]]);
+  });
 });
 
 describe("a message on its way", () => {
+  it("goes once its copy is in the thread, also when it was deleted before the phone saw it", () => {
+    const p = { ...newPending(1, "p1", "the secret", [sent("old", "", 1)]), id: "c1", state: "delivered" as const };
+    expect(stillPending([p], "p1", [sent("old", "", 1)])).toEqual([p]);
+    expect(stillPending([p], "p1", [sent("old", "", 1), sent("m1", "", 2), { type: "cancelled", id: "m1", at: 3, deleted: true }])).toEqual([]);
+  });
+
   const start = () => ({ ...newPending(1, "p1", "hi", [sent("old", "hi", 1)]), id: "c1", state: "queued" as const });
   const took = () => ({ ...start(), state: "delivered" as const });
 

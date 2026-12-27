@@ -433,6 +433,9 @@ impl Threads {
             Some(stored) => stored,
             None => (text, context),
         };
+        // A window's copy can still hold the words of a message deleted since it was drawn.
+        let blank = context.and_then(|c| super::without_deleted(events, c));
+        let context = blank.as_deref().or(context);
         // The latest ticket its words went with, and the agent holding it after any move.
         let went_with = ticket_of(events, message).map(str::to_owned);
         let ticket = went_with.clone();
@@ -962,6 +965,34 @@ mod tests {
         s.rig.kitchen_cases(r#"  ls) echo '{"kitchens":[]}' ;;"#);
         assert!(ask(&s).is_err());
         assert!(tickets(&s).is_empty());
+    }
+
+    #[test]
+    fn words_that_go_again_leave_out_a_quote_deleted_since() {
+        for deleted in [false, true] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            if deleted {
+                s.add(Event::Cancelled {
+                    id: "g1".into(),
+                    at: s.sent + 1000,
+                    deleted: true,
+                });
+            }
+            s.says(&[("sous", idle())], &[("t0", "sous", "failed")]);
+            let quote = format!(
+                r#"{}{{"id":"g1","source":"message|g1","from":"Sam","text":"the secret"}}{}"#,
+                crate::chat::deleted::QUOTE_START,
+                crate::chat::deleted::QUOTE_END,
+            );
+            let e = (s.threads)
+                .ask_again(&s.rig.bridge, &s.project.id, "m1", "Do this", Some(&quote))
+                .unwrap();
+            assert!(resent(&e));
+            let sent = tickets(&s);
+            assert!(sent[0].contains("Do this"), "{}", sent[0]);
+            assert_eq!(sent[0].contains("the secret"), !deleted, "{}", sent[0]);
+        }
     }
 
     #[test]

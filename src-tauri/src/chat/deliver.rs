@@ -287,11 +287,8 @@ impl Threads {
         let Some(_turn) = turn else {
             return Err(BridgeError::Invalid(BEING_UPDATED.into()));
         };
-        self.note(
-            thread,
-            &[e.clone(), delivery(&id, 1, Delivered::Saved, None)],
-        )
-        .map_err(|e| unasked(e.into()))?;
+        self.save_unsent(thread, &id, &mut e)
+            .map_err(|e| unasked(e.into()))?;
         step("saved");
         let handed = self.hand_over(bridge, thread, to, &mut e, 1, desk.as_deref(), may_hand_off);
         let confirmed = match handed {
@@ -322,6 +319,27 @@ impl Threads {
             }
         }
         Ok(e)
+    }
+
+    /// Save the new message `e` (`id`), which hasn't gone. It can quote a message deleted since it was
+    /// written: one held for the host's Approve, or typed in a window that hadn't heard. That
+    /// quote's words are left out, in one step with the save, so a later delete finds it here.
+    fn save_unsent(&self, thread: &str, id: &str, e: &mut Event) -> io::Result<()> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        if let Event::Sent {
+            context: Some(c), ..
+        } = e
+        {
+            if c.starts_with(deleted::QUOTE_START) {
+                if let Some(blank) = without_deleted(&self.load(thread)?, c) {
+                    *c = blank;
+                }
+            }
+        }
+        self.append(
+            thread,
+            &[e.clone(), delivery(id, 1, Delivered::Saved, None)],
+        )
     }
 
     /// Take message `id`, which certainly didn't go, back out of the thread: its sender has the
@@ -871,6 +889,46 @@ mod tests {
     }
 
     #[test]
+    fn a_message_goes_without_the_words_of_a_quote_deleted_before_or_after_it_was_saved() {
+        for saved_first in [false, true] {
+            let rig = Rig::new();
+            let p = rig.project(LOCAL, "chef", "/work/chef");
+            let t = Threads::new(rig.bridge.store().dir());
+            let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, "the secret").unwrap()
+            else {
+                panic!("not a sent event")
+            };
+            let quote = format!(
+                r#"{}{{"id":"{id}","source":"message|{id}","from":"You","text":"the secret"}}{}"#,
+                deleted::QUOTE_START,
+                deleted::QUOTE_END,
+            );
+            let host = Author::default();
+            let send = || t.send_with(&rig.bridge, &p.id, &p, "and this?", Some(&quote), &host);
+            if saved_first {
+                quits_at("saved", send);
+            }
+            let before = rig.calls().len();
+            t.delete(&rig.bridge, &p.id, &id, None).unwrap();
+            if saved_first {
+                restarted(&rig).poll(&rig.bridge, &p.id).unwrap();
+            } else {
+                send().unwrap();
+            }
+            let file = fs::read_to_string(t.path(&p.id)).unwrap();
+            assert!(
+                file.contains("and this?") && !file.contains("the secret"),
+                "{saved_first}: {file}"
+            );
+            let went: Vec<_> = (rig.calls().split_off(before).into_iter())
+                .filter(|c| c.iter().any(|a| a.contains("and this?")))
+                .collect();
+            assert_eq!(went.len(), 1, "{saved_first}: {went:?}");
+            assert!(!went[0].iter().any(|a| a.contains("the secret")));
+        }
+    }
+
+    #[test]
     fn quitting_before_a_failed_send_is_taken_back_keeps_the_message() {
         let rig = Rig::new();
         let p = rig.project("down", "chef", "/work/chef");
@@ -975,7 +1033,9 @@ mod tests {
         // Not sent later either: its words went back to whoever wrote them.
         let t = restarted(&rig);
         t.poll(&rig.bridge, &p.id).unwrap();
-        assert_eq!(t.load(&p.id).unwrap(), events);
+        let now = t.load(&p.id).unwrap();
+        assert_eq!(only_sent(&now), (id, String::new()));
+        assert_eq!(now[1..], events[1..]);
         // Nobody cancelled it, so the audit log doesn't say so.
         let log = fs::read_to_string(
             (rig.bridge.store().dir().join("audit")).join(format!("{}.jsonl", p.id)),

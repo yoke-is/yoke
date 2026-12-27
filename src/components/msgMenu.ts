@@ -24,7 +24,8 @@ export interface MessageMenuReference {
 /** Delete in the menu: offered each time it opens while `allowed` says so. */
 export interface MessageMenuDelete {
   allowed: () => boolean;
-  run: () => void;
+  /** `from`: where focus goes back to once the question it asks is answered. */
+  run: (from: HTMLElement) => void;
 }
 
 export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null): HTMLElement {
@@ -54,9 +55,9 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
       items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
       for (const b of items.querySelectorAll<HTMLButtonElement>("button[data-app]")) b.prepend(agentTypeIcon(b.dataset.app as DesktopApp));
       if (remove) {
-        const del = button([icon(Trash2, 14), "Delete"], () => { close(); if (remove.allowed()) remove.run(); }, "item delete-message");
+        const del = button([icon(Trash2, 14), "Delete"], () => { close(); if (remove.allowed()) remove.run(summary); }, "item delete-message");
         del.setAttribute("role", "menuitem");
-        del.title = "Deletes this message for everyone in the project, and stops the agent answering it.";
+        del.title = "Deletes this message for everyone in the project. Asks first.";
         items.prepend(del);
       }
       if (addToLibrary) {
@@ -65,7 +66,6 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
         items.prepend(library);
       }
     }
-    // Once an agent has replied, deleting is no longer offered.
     const del = items.querySelector<HTMLButtonElement>("button.delete-message");
     if (del && remove) del.hidden = !remove.allowed();
     if (reference && !items.querySelector(".message-menu-id")) items.prepend(idRow(reference));

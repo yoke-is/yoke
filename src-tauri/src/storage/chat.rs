@@ -35,10 +35,22 @@ pub(super) fn check_folder(dir: &Path, c: &Credentials) -> Result<()> {
     Ok(())
 }
 
+/// Whether `saved`, a line of the archive without its ticket links, is the log's line `now`, which
+/// may have lost its words since: its message was deleted.
+fn same_line(saved: &[u8], now: &[u8]) -> bool {
+    saved == now || crate::chat::deleted::blanked_from(saved, now)
+}
+
 // A retry may include new events. Only advance across the prefix already saved, which may still
-// hold a ticket link that `batch` doesn't.
+// hold a ticket link that `batch` doesn't, or words deleted since.
 fn acknowledged(batch: &[u8], saved: &[u8]) -> Result<u64> {
-    if !saved.ends_with(b"\n") || !batch.starts_with(&cleaned(saved)) {
+    let same = |now: &[u8]| {
+        let clean = cleaned(saved);
+        let lines = |b| <[u8]>::split_inclusive(b, |b| *b == b'\n');
+        lines(&clean).count() == lines(now).count()
+            && lines(&clean).zip(lines(now)).all(|(w, n)| same_line(w, n))
+    };
+    if !saved.ends_with(b"\n") || !batch.get(..saved.len()).is_some_and(same) {
         return Err(refused(CONFLICT));
     }
     Ok(saved.len() as u64)
@@ -395,7 +407,11 @@ fn saved_lines(lines: &[(&[u8], bool)], clean: &[u8], whole: bool) -> Option<usi
     let mut left = clean;
     for (n, (line, keep)) in lines.iter().enumerate() {
         if whole || *keep {
-            left = left.strip_prefix(cleaned(line).as_slice())?;
+            let (saved, rest) = left.split_at_checked(line.len())?;
+            if !same_line(saved, &cleaned(line)) {
+                return None;
+            }
+            left = rest;
             if left.is_empty() {
                 return Some(n + 1);
             }
@@ -431,4 +447,10 @@ fn retries_only_acknowledge_a_matching_whole_prefix() {
     assert_eq!(acknowledged(b"a\nb\n", b"a\n").unwrap(), 2);
     assert!(acknowledged(b"a\nb\n", b"a").is_err());
     assert!(acknowledged(b"a\nb\n", b"c\n").is_err());
+    // A message deleted after it was saved is the same line without its words.
+    let was = b"{\"id\":\"m\",\"text\":\"secret\"}\n{\"id\":\"n\"}\n";
+    let now = b"{\"id\":\"m\",\"text\":\"\"}      \n{\"id\":\"n\"}\n";
+    assert_eq!(acknowledged(now, was).unwrap(), was.len() as u64);
+    let other = b"{\"id\":\"o\",\"text\":\"\"}      \n{\"id\":\"n\"}\n";
+    assert!(acknowledged(other, was).is_err());
 }

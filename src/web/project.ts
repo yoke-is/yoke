@@ -8,6 +8,9 @@ import type { GuestView, Pending as Waiting } from '../app';
 import type { RoomRole } from '../room';
 import type { Holder, ServerPerson as Person, StopOutcome, TaskLease } from '../serverProjectLogic';
 import type { GuestEnv } from './guest';
+import { captionOption, imageReference } from '../imageFeedbackLogic';
+import { parseMarkdown } from '../markdown';
+import { compactQuote, decodeReply, encodeReply, leadingReply, quoteText, type ReplyReference } from '../replyLogic';
 
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
 export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false }
@@ -27,7 +30,7 @@ interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: 
 type Task = Bead & { seq: number };
 /** A task a Mac took, as the server lists it (relay/README.md, "Leases, takeover and Stop"). */
 interface Lease { task: string; state: TaskLease['state']; user: string; agent: string; requester: string; outcome: StopOutcome | null; takeover?: { at: number; from: { user: string; agent: string } } }
-interface Sending { id: string; text: string; at: number; channel: string; cook?: string; error?: string; posted?: boolean }
+interface Sending { id: string; text: string; re?: string; at: number; channel: string; cook?: string; error?: string; posted?: boolean }
 
 export const UNNAMED = 'Untitled project';
 export const OPENS_LATER = "Opens fully here once it moves to Yoke's server";
@@ -56,6 +59,14 @@ export class ApiError extends Error {
   }
 }
 const newId = (): string => crypto.randomUUID();
+/** What an answer's file is here, before the server's id for it, as on the Mac (`project_chat.rs`). */
+const FILE = 'server:';
+/** The server's id for what a reply quotes: a message, or an agent's answer to one. */
+const quotedId = (ref: ReplyReference) => /^(?:message\||reply\|[^|]*\|server:)(.+)$/.exec(ref.source)?.[1];
+/** Which picture of the message a reply is about, ahead of its words: the server keeps no field for it. */
+const ABOUT = /^About image ([1-9]\d{0,2}):\n\n/;
+/** An id is its writer's alone: once the server forgets one, someone else's message can have it too. */
+const keyOf = (e: LogEvent) => `${e.by}/${e.data.id}`;
 
 export class ProjectApi {
   constructor(private env: Pick<GuestEnv, 'fetch' | 'token'>, readonly relay: string) {}
@@ -174,15 +185,19 @@ export class ServerProject {
     const had = new Set(this.channels.map(c => c.id));
     this.channels = channels.map(c => ({ id: c.id, name: c.name, at: 0, ...(c.agents && { agents: c.agents }), ...(c.people && { people: c.people }) }));
     const now = new Set(channels.map(c => c.id));
-    for (const [id, e] of this.said) if (!now.has(e.ref)) this.said.delete(id);
+    for (const [key, e] of this.said) if (!now.has(e.ref)) this.said.delete(key);
     await Promise.all(channels.filter(c => !had.has(c.id)).map(async c => {
       const { messages } = await this.call<{ messages: LogEvent[] }>('GET', `/channels/${c.id}/messages`);
       if (this.channels.some(x => x.id === c.id)) for (const e of messages) this.hear(e);
     }));
   }
   private hear(e: LogEvent) {
-    this.said.set(e.data.id, e);
-    this.sending = this.sending.filter(s => s.id !== e.data.id);
+    this.said.set(keyOf(e), e);
+    this.sent(e);
+  }
+  /** Nothing waits to be sent once the server says it has, or had, this person's own. */
+  private sent(e: LogEvent) {
+    if (e.by === this.sub) this.sending = this.sending.filter(s => s.id !== e.data.id);
   }
 
   private connect() {
@@ -267,8 +282,8 @@ export class ServerProject {
       }
       case 'message': if (this.channels.some(c => c.id === e.ref)) this.hear(e); return;
       case 'message_deleted':
-        this.said.delete(e.data.id);
-        this.sending = this.sending.filter(s => s.id !== e.data.id);
+        this.said.delete(keyOf(e));
+        this.sent(e);
         return;
       case 'request': this.requests[e.data.id] = { state: e.data.state, reason: e.data.reason }; return;
       case 'channel': case 'channel_left': return this.takeChannels((await this.call('GET', '/channels')).channels);
@@ -294,7 +309,11 @@ export class ServerProject {
     if (!text.trim()) throw new Error('Say something first.');
     if (this.removed) throw new ApiError('not_member', true);
     if (this.listed.role === 'viewer') throw new ApiError('viewer', true);
-    this.sending.push({ id: newId(), text: typeof context === 'string' && context ? `${context}\n\n${text}` : text, at: this.env.now(), channel, ...(cook && { cook }) });
+    // A reply names what it answers and never holds its words, which its writer may delete.
+    const ref = typeof context === 'string' ? decodeReply(context) : null;
+    const re = ref ? quotedId(ref) : undefined;
+    if (ref?.image) text = `About image ${ref.image}:\n\n${text}`;
+    this.sending.push({ id: newId(), text: !ref && typeof context === 'string' && context ? `${context}\n\n${text}` : text, ...(re && { re }), at: this.env.now(), channel, ...(cook && { cook }) });
     this.env.changed();
     await this.flush();
   }
@@ -309,7 +328,7 @@ export class ServerProject {
           continue;
         }
         try {
-          await this.write('POST', '/messages', { text: s.text, channel: s.channel, ...(s.cook && { to: { member: owners[0].owner, agent: s.cook } }) }, s.id);
+          await this.write('POST', '/messages', { text: s.text, channel: s.channel, ...(s.re && { re: s.re }), ...(s.cook && { to: { member: owners[0].owner, agent: s.cook } }) }, s.id);
           // Its event takes its place in the thread; until that comes it stays here as sent.
           s.posted = true; this.resendIn = 2000;
         } catch (e) {
@@ -333,14 +352,66 @@ export class ServerProject {
   }
   private name(id: string) { return this.people.get(id)?.name || this.names.get(id) || (id === this.sub ? this.me.name || 'you' : 'Someone who left'); }
 
+  /** What was said, oldest first, by the server's id. */
+  private byId(): Map<string, LogEvent[]> {
+    const said = new Map<string, LogEvent[]>();
+    for (const e of [...this.said.values()].sort((a, b) => a.seq - b.seq)) said.set(e.data.id, [...(said.get(e.data.id) ?? []), e]);
+    return said;
+  }
+  /** The message `e` answers, when an agent was asked it and `e` is that agent's answer: it goes under
+   *  that message. Anything else an agent says is its own. */
+  private asked(said: Map<string, LogEvent[]>, e: LogEvent): string | undefined {
+    const { re } = e.data;
+    return e.agent && re && said.get(re)?.some(({ data: { to } }) => to?.agent === e.agent && to.member === e.by) ? String(re) : undefined;
+  }
+  /** The words of `e` as a quote of it shows them. */
+  private quoted(e: LogEvent) {
+    const { text, re } = e.data;
+    return compactQuote(quoteText(leadingReply(text)?.text ?? (re && !e.agent ? text.replace(ABOUT, '') : text)));
+  }
+  /** Whether `ref`, a quote that copied its words, is of the answer `e`. */
+  private copied(e: LogEvent, ref: ReplyReference): boolean {
+    if (!ref.image) return this.quoted(e) === ref.text;
+    const alt = this.caption(e, ref.image);
+    // One sent before captions named options holds the caption whole.
+    return alt !== undefined && [imageReference(ref, ref.image, alt).text, `[Image ${ref.image}: ${alt.trim()}]`].includes(ref.text);
+  }
+  /** The caption of `e`'s `n`th image, from 1. */
+  private caption(e: LogEvent, n: number): string | undefined {
+    const image = parseMarkdown(e.data.text).filter(b => b.kind === 'image')[n - 1];
+    return image?.kind === 'image' ? image.alt : undefined;
+  }
+  /** A reply's own words, and the quote it shows, read from the message it names as that is here now. */
+  private reply(said: Map<string, LogEvent[]>, text: string, re?: string): { text: string; context?: string } {
+    // One sent before replies named their message holds a copy of its words: only which message it is counts.
+    const old = re ? null : leadingReply(text);
+    if (old) {
+      const { ref } = old;
+      // An answer had no name of its own then, so it is found by its words or picture.
+      const named = quotedId(ref) ?? [...said.values()].flat().find(e => ref.source === `reply|${this.asked(said, e)}|` && this.copied(e, ref))?.data.id;
+      return { text: old.text, context: this.quote(said, named ?? '', ref.image, ref.id) };
+    }
+    if (!re) return { text };
+    const image = ABOUT.exec(text);
+    return { text: image ? text.slice(image[0].length) : text, context: this.quote(said, re, image ? Number(image[1]) : undefined) };
+  }
+  private quote(said: Map<string, LogEvent[]>, re: string, image?: number, under = re): string {
+    const of = said.get(re)?.[0];
+    if (!of) return encodeReply({ id: under, source: `message|${re}`, from: '', text: "This message was deleted, or isn't loaded here." });
+    const asked = this.asked(said, of);
+    const option = image && captionOption(this.caption(of, image) ?? '')?.option;
+    return encodeReply({ id: asked ?? re, source: asked ? `reply|${asked}|${FILE}${re}` : `message|${re}`, from: of.agent ?? this.name(of.by), ...(image ? { image, ...(option && { option }), text: `[Image ${image}]` } : { text: this.quoted(of) }) });
+  }
+
   thread(): ChatEvent[] {
-    return [...this.said.values()].sort((a, b) => a.seq - b.seq).map(e => {
-      const { id, text, to, re } = e.data;
-      // An agent's answer to what it was asked goes under that message. Anything else it says is its own.
-      const asked = re && this.said.get(re)?.data.to;
-      if (e.agent && asked?.agent === e.agent && asked.member === e.by) return { type: 'reply', id: String(re), at: e.at, file: '', seq: e.seq, is_final: true, text };
+    const said = this.byId();
+    return [...said.values()].flat().sort((a, b) => a.seq - b.seq).map(e => {
+      const { id, to, re } = e.data;
+      const asked = this.asked(said, e);
+      if (asked) return { type: 'reply', id: asked, at: e.at, file: `${FILE}${id}`, seq: e.seq, is_final: true, text: e.data.text };
       const author = e.agent ? { id: `${e.by}/${e.agent}`, name: e.agent, role: 'guest' as const } : { id: e.by, name: this.name(e.by), role: 'guest' as const };
-      return { type: 'sent', id, at: e.at, text, to: this.id, label: to?.agent ?? '', author, ...(to && { cook: to.agent }) };
+      const { text, context } = e.agent ? { text: e.data.text, context: undefined } : this.reply(said, e.data.text, re);
+      return { type: 'sent', id, at: e.at, text, to: this.id, label: to?.agent ?? '', author, ...(context && { context }), ...(to && { cook: to.agent }) };
     });
   }
   /** The project's tasks and epics. An idea people are thinking over isn't work yet, so it isn't one. */
@@ -423,7 +494,8 @@ export class ServerProject {
 
   view(): GuestView {
     const { role, admitted } = this.listed;
-    const waiting: Waiting[] = this.sending.map(s => ({ id: s.id, text: s.text, at: s.at, ...(s.channel !== GENERAL && { channel: s.channel }), ack: s.error ? { status: 'refused', error: s.error } : s.posted ? { status: 'sent' } : null }));
+    const said = this.byId();
+    const waiting: Waiting[] = this.sending.map(s => ({ id: s.id, ...(s.re ? this.reply(said, s.text, s.re) : { text: s.text }), at: s.at, ...(s.channel !== GENERAL && { channel: s.channel }), ack: s.error ? { status: 'refused', error: s.error } : s.posted ? { status: 'sent' } : null }));
     const placed = Object.fromEntries([...[...this.said.values()].map(e => [e.data.id, e.ref]), ...this.sending.map(s => [s.id, s.channel])].filter(([, c]) => c !== GENERAL));
     return {
       room: this.id, member: this.sub, name: this.name(this.sub), connected: this.connected, admitted, access: role,

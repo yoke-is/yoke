@@ -90,6 +90,11 @@ describe("a thread's line", () => {
     expect(line(posted("p", 1), posted("q", 3, "p"))).toMatchObject({ count: 1, last: 3 });
   });
 
+  it("says a deleted reply that is the newest was deleted", () => {
+    const sum = line(sent("a", 1), said("a", 2), sent("b", 3, of("a")), said("b", 4), { type: "sent", id: "c", at: 5, text: "c", to: "p", label: "AD", ...of("a") }, { type: "reply", id: "c", at: 2, file: "c.md", seq: null, is_final: true, text: "ok" }, { type: "cancelled", id: "c", at: 6, deleted: true })!;
+    expect(sum.newest?.text).toBe("Message deleted");
+  });
+
   it("is there while an agent only says how it goes, and not under a message nobody answered", () => {
     expect(line(sent("a", 1), said("a", 2, false))).toMatchObject({ count: 0, progress: true });
     expect(line(sent("a", 1))).toBeNull();
