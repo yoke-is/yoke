@@ -2290,6 +2290,7 @@ impl KitchenBridge {
                 }
             })?;
         }
+        let new = person && crate::waiting::kept(self.store.dir(), id).is_none();
         // The host's iMessage, or a reminder of one, always goes to the swarm marked for it: the
         // waiting folder is shared with whichever swarm the project uses next.
         let private = text.contains(crate::chat::IMESSAGE_MARK)
@@ -2316,6 +2317,14 @@ impl KitchenBridge {
                         crate::report::record(&format!(
                             "waiting messages: {id} may have gone, and that wasn't kept: {e}"
                         ));
+                    }
+                } else if new && sent.is_err() {
+                    // The person is told it didn't go, so its agent mustn't find a copy to answer.
+                    // One that can't be deleted now goes once the ticket ahead starts.
+                    if let Some(e) = crate::waiting::kept(self.store.dir(), id) {
+                        if self.delete_waiting(&k, &e).is_ok() {
+                            let _ = crate::waiting::forget(self.store.dir(), &e);
+                        }
                     }
                 }
                 let sent = sent?;
@@ -2491,23 +2500,25 @@ impl KitchenBridge {
             maybe_sent: false,
         };
         let at = entry.at;
-        crate::waiting::keep(dir, entry).ok()?;
+        crate::waiting::keep(dir, entry.clone()).ok()?;
         if let Err(e) = self.write_waiting(k, &project.id, agent, at, id, body) {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
-            // Sent before, it may have a file there, which only what was kept can name. The write
-            // may have landed too, though it failed.
-            let _ = match before {
-                Some(e) => crate::waiting::keep(
-                    dir,
-                    crate::waiting::Entry {
-                        copy: crate::waiting::Copied::Maybe,
-                        ..e
-                    },
-                ),
-                None => crate::waiting::take(dir, id).map(drop),
-            };
+            // The write may have landed though it failed, and one sent before may have a file there
+            // already: only what is kept can name it. A new one is kept as a first message is: never
+            // sent from here, and its file goes once the ticket ahead starts.
+            let left = before.unwrap_or(crate::waiting::Entry {
+                first: true,
+                ..entry
+            });
+            let _ = crate::waiting::keep(
+                dir,
+                crate::waiting::Entry {
+                    copy: crate::waiting::Copied::Maybe,
+                    ..left
+                },
+            );
             return None;
         }
         Some(Sent {
