@@ -1,6 +1,6 @@
 /** Setup's one question about autonomy: how much agents may do without asking. */
 import { call } from "../app";
-import { AUTONOMY_LEVELS, AUTONOMY_REVIEW_KEY, untouchedAutonomy, type AutonomyCode, type RiskSettings } from "../autonomyLogic";
+import { AUTONOMY_LEVELS, untouchedAutonomy, type AutonomyCode, type RiskSettings } from "../autonomyLogic";
 import { h } from "../dom";
 
 /** What each offered level means to someone who has never used Yoke. YOLO isn't here: Settings says
@@ -10,7 +10,6 @@ const CHOICES: [level: AutonomyCode, say: string, more: string][] = [
   ["teammate", "Do everyday work, and ask me before anything risky", "They also ask before adding a change people would notice, and before putting anything online."],
   ["senior", "Do most work without asking", "They ask before the riskiest changes, before spending money, and before putting anything online."],
 ];
-const DEFAULT: AutonomyCode = "teammate";
 
 /** The saved levels, only while they are the default nobody chose. */
 async function untouched(): Promise<RiskSettings | null> {
@@ -22,7 +21,8 @@ async function untouched(): Promise<RiskSettings | null> {
 /** The question, or null when a level was already chosen on this Mac or can't be read. */
 export async function setupAutonomy() {
   if (!(await untouched().catch(() => null))) return null;
-  let pick = DEFAULT;
+  // Today's default.
+  let pick: AutonomyCode = "teammate";
   const where = h("p", { class: "note" });
   const draw = () => (where.textContent = `You can change this any time in Settings, under Autonomy, where this choice is called ${AUTONOMY_LEVELS.find((l) => l.code === pick)!.name}.`);
   const element = h("fieldset", { class: "setup-autonomy" },
@@ -36,18 +36,15 @@ export async function setupAutonomy() {
   draw();
   return {
     element,
-    /** Keep the answer, unless `wanted` says no by then. The default is left unsaved, as it is for
-     *  someone who skips. Throws when a level was chosen elsewhere meanwhile, which stays. */
+    /** Keep the answer, unless `wanted` says no by then. The default is saved like any other, so a
+     *  later default doesn't move someone who chose this one. Throws when a level was chosen
+     *  elsewhere meanwhile, which stays. */
     async save(wanted: () => boolean) {
       const level = AUTONOMY_LEVELS.find((l) => l.code === pick)!;
       const now = await untouched();
       if (!wanted()) return;
       if (!now) throw { message: "A level was chosen there since setup asked." };
-      if (pick !== DEFAULT) {
-        await call("set_risk_levels", { definitions: { ...now, autonomy: level.code, ask_before_merging_at: level.merge, ask_before_acting_at: level.act, automatic_deploys: level.deploy } });
-      }
-      // Asked and answered here, so an update doesn't ask again.
-      try { localStorage.setItem(AUTONOMY_REVIEW_KEY, new Date().toISOString()); } catch { /* then an update may ask once more */ }
+      await call("set_risk_levels", { definitions: { ...now, autonomy: level.code, ask_before_merging_at: level.merge, ask_before_acting_at: level.act, automatic_deploys: level.deploy } });
     },
   };
 }

@@ -195,16 +195,9 @@ describe("host setup", () => {
       expect(radios()).toEqual([]);
     });
 
-    it("saves nothing when the default is kept, and no update asks again", async () => {
-      await ready();
-      press(OPEN);
-      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
-      expect(saves()).toEqual([]);
-      expect(stored.has("yoke.autonomy-review.shown")).toBe(true);
-    });
-
     it.each([
       ["intern", "low", "low"],
+      ["teammate", "medium", "high"],
       ["senior", "high", "very-high"],
     ])("saves %s with that level's own thresholds, once the first project is open", async (level, merge, act) => {
       await ready();
@@ -216,12 +209,18 @@ describe("host setup", () => {
       expect(order.indexOf("set_risk_levels")).toBeGreaterThan(order.indexOf("setup_open"));
     });
 
+    it("saves the default when it is kept, so a later default doesn't move it", async () => {
+      await ready();
+      press(OPEN);
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
+      expect(saves()).toEqual([{ ...LEVELS, autonomy: "teammate", ask_before_merging_at: "medium", ask_before_acting_at: "high", automatic_deploys: false }]);
+    });
+
     it("saves nothing on Skip, whatever was picked", async () => {
       await ready();
       choose("senior");
       press("Skip");
       expect(saves()).toEqual([]);
-      expect(stored.has("yoke.autonomy-review.shown")).toBe(false);
     });
 
     it.each(["setup_open", "get_settings"])("saves nothing on Skip while %s is under way", async (held) => {
@@ -241,7 +240,6 @@ describe("host setup", () => {
       go();
       await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith("p1"));
       expect(saves()).toEqual([]);
-      expect(stored.has("yoke.autonomy-review.shown")).toBe(false);
     });
 
     it("saves nothing when the project couldn't be opened, and keeps the pick for the next try", async () => {
@@ -259,7 +257,6 @@ describe("host setup", () => {
       press(OPEN);
       await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("Yoke didn't save how much your agents may do without asking, so the setting stays as it was. Change it in Settings, under Autonomy. (disk full)"));
       expect(app.select).toHaveBeenCalledWith("p1");
-      expect(stored.has("yoke.autonomy-review.shown")).toBe(false);
     });
 
     it.each([
