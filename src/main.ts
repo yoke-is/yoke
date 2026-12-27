@@ -50,6 +50,7 @@ import { roomForTicket } from "./components/ticketRoom";
 import { provideTicket } from "./supportTicket";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
+import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
@@ -291,7 +292,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   const side = state.mode.kind !== "view" ? null : !p ? supportDmPanel() : agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? supportDmPanel() ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) ?? ticketPanel(p);
   // A narrow guest window opens and closes its Agents pane from the bar already, so it has no fold.
   const compact = guestWindow() && compactWidth?.matches === true;
-  // Folded away, the panel the chat would show gives its place to a button in the bar.
+  // Folded away, the panel the chat would show gives its place to a button in the chat's own bar.
   const folded = !side && !!p && main.classList.contains("chat") && !compact && agentsPanelCollapsed();
   const parts = new Map<string, HTMLElement>();
   const panel = settled(parts, "side", came, side) ?? settled(parts, "agents", came, p && main.classList.contains("chat") && !folded ? agentsPanel(p) : null);
@@ -322,10 +323,14 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
     focusGuestPane("projects");
     go();
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
-  // The fold's button is part of the bar before it is compared with the last draw's.
-  const freshBar = toolbar();
-  if (folded && p) (freshBar.querySelector(".bar-end") ?? freshBar).append(agentsPanelOpener(p));
-  const bar = compact ? freshBar : settled(parts, "toolbar", came, freshBar);
+  // On the row the panel's own title takes, one below the app bar, so folding moves the counts along
+  // it. It stays with a task or a thread open: those start below this row while it is here (--over-top).
+  const opener = settled(parts, "agents opener", stays ? came : undefined, folded && p ? agentsPanelOpener(p) : null);
+  const chatBar = main.querySelector<HTMLElement>(":scope > .build-bar");
+  const last = chatBar?.querySelector(":scope > .agents-panel-open");
+  if (last && last !== opener) last.remove();
+  if (chatBar && opener && opener.parentElement !== chatBar) chatBar.append(opener);
+  const bar = compact ? toolbar() : settled(parts, "toolbar", came, toolbar());
   if (compact) {
     const agents = side ? null : panel;
     // The log opens from the Agents pane, which comes back when it closes.
@@ -374,6 +379,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   mount(frame, [...beforeDialog, dialog, ...afterDialog, ...unseen]);
   mount(root, [...top, frame]);
   drawn = { showing: showing(), main, parts };
+  redrawPersonCard();
   notePlace();
 }
 
@@ -381,6 +387,7 @@ if (!browserGuest) installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
 installPressHold(document);
+installPersonCard();
 // A "Settings → …" link in one of Yoke's own messages opens that section.
 window.addEventListener(OPEN_SETTINGS_EVENT, (event) => {
   setMode({ kind: "settings" });
