@@ -353,7 +353,7 @@ it("Open Chat closes an open sketch with its drawing kept", () => {
 });
 it("the sidebar's Search is a magnifier with its ⌘K hint, and opens the palette", () => {
   const b = commandPaletteButton(); document.body.append(b);
-  expect([b.getAttribute("aria-label"), b.getAttribute("aria-keyshortcuts"), b.title, b.querySelector("kbd")!.textContent, b.querySelector("svg") !== null]).toEqual(["Search", "Meta+K", "Search (⌘K)", "⌘K", true]);
+  expect([b.getAttribute("aria-label"), b.getAttribute("aria-keyshortcuts"), b.title, b.querySelector("kbd")!.textContent, b.querySelector("svg") !== null]).toEqual(["Search", "F Meta+K", "Search (F or ⌘K)", "⌘K", true]);
   b.click();
   expect(input()).not.toBeNull();
 });
