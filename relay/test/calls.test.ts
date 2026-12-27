@@ -1106,6 +1106,47 @@ describe("the key of a call in a project shared from a Mac", () => {
     }
   });
 
+  it("isn't joined by a Mac that was told to wait, and was away while its person joined from another and hung up", async () => {
+    const { p, app, ann, bo, start, talking, soon } = await three();
+    await start(ann);
+    let release = () => {};
+    server.hold = { method: "DeleteRoom", until: new Promise((r) => { release = r; }) };
+    await p.ask(ann.who, { op: "leave", id: (await calls(p)).call!.id, seat: ann.seat.seat });
+    await p.until((s) => s.call?.state === "changing");
+    // Its own word on that hasn't come, so it asks, and is told to wait.
+    await soon(() => bo.seat.stage === "join");
+    bo.seat.join();
+    await p.until((s) => s.call?.seats[bo.who.user] === bo.seat.seat);
+    bo.drop();
+    server.hold = null;
+    release();
+    await talking(2, ann);
+    const next = await app(bo.who);
+    await soon(() => next.seat.stage === "join");
+    next.seat.join();
+    await talking(2, ann, next);
+    next.seat.leave();
+    await p.until((s) => s.call!.people.length === 1);
+    await bo.connect();
+    await later(p, AGAIN_MS);
+    await soon(() => bo.seat.over === "elsewhere");
+    expect((await calls(p)).call!.people.map((x) => x.member)).toEqual([ann.who.user]);
+  });
+
+  it("isn't made any sooner by people asking for it while the call server fails", async () => {
+    const p = await calling({ moved: false });
+    const ann = await p.member("ann");
+    const { id } = await p.enter(ann);
+    server.fails.set("DeleteRoom", "refused");
+    await p.ask(ann, { op: "leave", id });
+    const saved = () => runInDurableObject(p.stub, (room) => (room as unknown as { calls: { now: { tries: number; retry_at: number } } }).calls.now);
+    await vi.waitFor(async () => expect((await saved()).retry_at).toBeGreaterThan(Date.now()));
+    const before = await saved(), asked = server.asked.length;
+    for (const seat of ["s_1", "s_1", "s_2", "s_2"]) expect((await p.ask(ann, { op: "join", id, seat })).body).toMatchObject({ error: "changing" });
+    expect(await saved()).toMatchObject({ tries: before.tries, retry_at: before.retry_at });
+    expect(server.asked.length).toBe(asked);
+  });
+
   it("is said to be held, or missing, and the call left, only by the app its person joined from last", async () => {
     const p = await calling({ moved: false });
     const [ann, bo] = [await p.member("ann"), await p.member("bo")];

@@ -574,6 +574,10 @@ it("remembers the app someone joins from even when it has to wait for the next g
   // And when it was being replaced already.
   p.leave("ada");
   expect(p.from("ada", "s_third").refused).toMatchObject({ error: "changing" });
+  // Asking again until then is no change: the relay would save it, and ask the call server again.
+  const waiting = step(p.state, { is: "join", member: "ada", can: "speak", id: p.call.id, seat: "s_third", again: true }, p.at, String);
+  expect(waiting.refused).toMatchObject({ error: "changing" });
+  expect(waiting.state).toBe(p.state);
   expect(p.from("ada", "s_new", true).refused).toEqual({ error: "elsewhere" });
 });
 

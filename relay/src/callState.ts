@@ -131,7 +131,7 @@ export function step(state: State, event: CallEvent, at: number, fresh: (prefix:
       // Even when it is refused for now: they have moved to this app, so the one before stays out.
       const call = seat === undefined || state.call.seats[member] === seat ? state.call
         : { ...state.call, seats: { ...state.call.seats, [member]: seat } };
-      if (call.state === "changing") return { state: { call, closing }, refused: { error: "changing", retry_ms: RETRY_MS } };
+      if (call.state === "changing") return { state: call === state.call ? state : { call, closing }, refused: { error: "changing", retry_ms: RETRY_MS } };
       // Their role changed and this came before word of it: the pass to speak they hold still works.
       if (call.passes[member]?.can === "speak" && can !== "speak") {
         return { ...replace(call), refused: { error: "changing", retry_ms: RETRY_MS } };

@@ -124,15 +124,47 @@ describe("a person's place in a call", () => {
     expect(b.asks.filter((a) => a.op === "join").length).toBe(1);
   });
 
-  it("is waited for by the Mac they press Join on, however long the other is still in the call", async () => {
+  it("is waited for by the Mac they press Join on while the other is still in the call", async () => {
     const b = bo();
     b.hear({ frame: from("s_other", true) });
     b.seat.join();
     await b.answer({ error: "changing", retry_ms: 1000 });
-    b.clock.at += 5000;
+    // It hasn't told of that yet.
+    b.clock.at += 1000;
     b.hear({ frame: from("s_other", true) });
     expect([b.seat.over, b.seat.stage]).toEqual([null, "joining"]);
-    expect(b.asks).toEqual([1, 2].map(() => ({ op: "join", id: "c_1", seat: "s_bo" })));
+    const press = { op: "join", id: "c_1", seat: "s_bo" };
+    // The relay has noted who it's from, so it isn't pressed again.
+    expect(b.asks).toEqual([press, { ...press, again: true }]);
+    await b.answer({ error: "elsewhere" });
+    expect(b.seat.over).toBe("elsewhere");
+  });
+
+  it("is asked for once while the call is being replaced, and again when it is live, however long that takes", async () => {
+    const b = bo();
+    const changing = frame(2, { state: "changing", keeper: null, people: [] });
+    b.hear({ frame: changing });
+    b.seat.join();
+    await b.answer({ error: "changing", retry_ms: 1000 });
+    for (let i = 0; i < 40; i++) { b.clock.at += 1000; b.hear({ frame: changing }); }
+    const press = { op: "join", id: "c_1", seat: "s_bo" };
+    expect([b.asks, b.seat.stage]).toEqual([[press], "joining"]);
+    b.hear({ frame: frame(2, { people: [frame(2).call!.people[0]] }) });
+    expect(b.asks).toEqual([press, { ...press, again: true }]);
+  });
+
+  it("is given up when the relay hasn't answered in 15 seconds, as nobody knows what came after the press", async () => {
+    const b = bo();
+    const wait = (ms: number) => { b.clock.at += ms; b.hear({ frame: from("s_other", true) }); };
+    b.hear({ frame: from("s_other", true) });
+    b.seat.join();
+    for (const _ of [1, 2, 3, 4]) { await b.answer(null); wait(3000); }
+    expect(b.asks).toEqual(Array(5).fill({ op: "join", id: "c_1", seat: "s_bo" }));
+    await b.answer(null);
+    wait(3000);
+    expect([b.seat.over, b.seat.stage, b.asks.length]).toEqual(["server_unreachable", "join", 5]);
+    b.seat.join();
+    expect(b.asks.length).toBe(6);
   });
 
   it("isn't given up over what the relay said before this Mac joined", async () => {

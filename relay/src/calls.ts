@@ -95,8 +95,9 @@ export class Calls {
       state: next.state,
       key: !of ? undefined : key?.of === of ? key : { of, bytes: base64url(crypto.getRandomValues(new Uint8Array(32))) },
       ...(call?.state === "live" && state.call?.state !== "live" && { looked_at: Date.now(), silent: 0 }),
-      // Whatever someone just did isn't held up by how earlier requests went.
-      ...(!["closed", "made", "unmade", "tick"].includes(event.is) && { retry_at: 0 }),
+      // What someone just did isn't held up by how earlier requests went, when it needs new ones.
+      ...(!["closed", "made", "unmade", "tick"].includes(event.is)
+        && (next.state.closing !== state.closing || call?.room !== state.call?.room) && { retry_at: 0 }),
     });
     const text = JSON.stringify(frame(next.state, next.ended));
     if (text !== JSON.stringify(frame(state))) this.room.tell(text);

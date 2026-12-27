@@ -52,7 +52,11 @@ export class CallSeat {
   /** The call this person is in or on the way into, and nothing once they left. */
   private id: string | null = null;
   private pass: CallPass | null = null;
-  private passAt = 0;
+  /** When the relay last took this app as the one its person is in from: with a pass, or a wait for the
+   *  next generation. */
+  private takenAt = 0;
+  /** When the person pressed Join. */
+  private pressedAt = 0;
   /** The one key of generation `gen`. */
   private key: { gen: number; bytes: string } | null = null;
   /** Whom the relay names, and since when this person has waited for the key from them. */
@@ -60,7 +64,7 @@ export class CallSeat {
   /** When each thing was last tried: by person for a key handed out. */
   private tried = { join: -Infinity, held: -Infinity, missing: -Infinity, given: new Map<string, number>() };
   private joining = false;
-  /** It has been in this call, so from now on it comes back in by itself. */
+  /** The relay has taken it as the one its person is in from, so from now on it comes back in by itself. */
   private been = false;
   /** Goes up each time this person leaves, so an answer to an earlier ask isn't taken for this one's. */
   private turn = 0;
@@ -120,6 +124,7 @@ export class CallSeat {
     const { call } = this;
     if (!call || this.id || this.joining) return;
     this.over = null;
+    this.pressedAt = this.now();
     this.id = call.id;
     this.tick();
   }
@@ -165,17 +170,22 @@ export class CallSeat {
     if (answer && !("error" in answer)) {
       this.id = answer.id;
       this.pass = answer;
-      this.passAt = this.now();
+      this.takenAt = this.now();
       this.been = true;
       if (this.key?.gen !== answer.gen) this.key = null;
       if (answer.key.from === "relay") this.key = { gen: answer.gen, bytes: answer.key.bytes };
-      this.waiting = { keeper: null, since: this.passAt };
+      this.waiting = { keeper: null, since: this.takenAt };
       this.tried.given.clear();
       this.tick();
     } else if (answer && ask.op === "join" && answer.error !== "changing" && answer.error !== "server_unreachable") {
       this.end(answer.error);
     } else if (answer?.error === "changing") {
       this.tried.join = this.now() - AGAIN_MS + answer.retry_ms;
+      // The relay keeps who it is from even so. A start has no call to come back to yet.
+      if (this.id) {
+        this.takenAt = this.now();
+        this.been = true;
+      }
     }
     return answer;
   }
@@ -199,11 +209,16 @@ export class CallSeat {
     }
     if (call && this.key && call.gen > this.key.gen) this.key = null;
     // The last word heard can be from before this app joined, and name the one they moved from.
-    if (this.been && this.heard!.at - this.passAt >= AGAIN_MS && call?.people.some((x) => x.member === me && x.seat !== this.seat)) {
+    if (this.been && this.heard!.at - this.takenAt >= AGAIN_MS && call?.people.some((x) => x.member === me && x.seat !== this.seat)) {
       return this.end("elsewhere");
     }
     if (!this.pass) {
-      if (this.joining || call?.state === "changing" || at - this.tried.join < AGAIN_MS) return;
+      if (this.joining || at - this.tried.join < AGAIN_MS) return;
+      // The relay can only say to wait, which is worth asking for once: it notes who it's from.
+      if (this.been && call?.state === "changing") return;
+      // Until the relay answers it can't tell a press from before they joined elsewhere from one after,
+      // so an old one isn't asked again: they can press it again.
+      if (!this.been && at - this.pressedAt >= LOST_MS) return this.end("server_unreachable");
       this.tried.join = at;
       void this.enter({ op: "join", id, seat: this.seat, ...(this.been && { again: true }) });
       return;
@@ -213,7 +228,7 @@ export class CallSeat {
       // The pass can be ahead of the frame that says so. Longer than that, and the relay has let this
       // person go, or the call has ended: joining again says which. Counted to when the relay was last
       // heard: while it can't be, what it last said is no reason.
-      if (this.heard!.at - this.passAt >= AGAIN_MS) this.pass = null;
+      if (this.heard!.at - this.takenAt >= AGAIN_MS) this.pass = null;
       return;
     }
     if (this.pass.key.from === "keeper") this.keep(call!.keeper, call!.people, mine, at);
