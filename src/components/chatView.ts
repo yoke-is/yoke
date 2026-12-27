@@ -90,6 +90,7 @@ import { editSketch } from "./attachments";
 import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { chatRestart } from "./kitchenRestart";
+import { firstChatGuide } from "./firstChatGuide";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
@@ -2358,7 +2359,7 @@ export function memoryChip(key: string, project: string): HTMLElement {
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
 }
 
-/** A new project's empty chat: what to ask, and the host's way to invite people. In someone else's
+/** A new project's empty chat: what to ask, with examples until they are hidden, and the host's way to invite people. In someone else's
  *  project, what it waits for. */
 function startHere(p: Project): HTMLElement | null {
   const events = chat.threads.get(p.id);
@@ -2371,6 +2372,7 @@ function startHere(p: Project): HTMLElement | null {
     "div",
     { class: "chat-start" },
     h("h2", {}, `Ask ${p.chief?.trim() || "the Concierge"} for something`),
+    firstChatGuide(p),
     h("p", { class: "muted" }, state.relayUp
       ? "Type below, or invite people."
       // relayUp is also false before the first check has answered, so this can't say sharing is down.
