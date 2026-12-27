@@ -12,6 +12,10 @@ Beads runs where the project folder lives, including on a Mac reached over SSH. 
 
 The host Mac makes provider connections. It keeps credentials in the login Keychain. The add action records the providers and can be undone. Undo or removing a project disconnects storage and leaves the provider’s records intact. A new project gets a fresh ID even when reusing a folder. Save the old ID from the host’s `projects.json` before removing a project if you need its archive later.
 
+## Keeping a local task list quick
+
+`bd` opens the project's whole task store for each command, and the store's journal grows with every change. For each local project a Mac hosts, Yoke checks the journal every 10 minutes, and once it passes 200 MB runs `dolt gc` in the store's folder, with Dolt's usage reports off. That drops only data nothing refers to: every task, comment and past change stays. It waits its turn behind `bd` commands, they wait while it runs (seconds, for most stores), and it stops with **Stop everything**. It needs `dolt`, which Homebrew installs with `bd`; without it nothing is compacted. The app's log says what each run did.
+
 ## Project environments
 
 Choose **Local (dev)**, **Staging** or **Prod** when adding a project. Existing projects start in Local (dev). The label goes with the project's details when it is shared. All three environments have the same storage options. Relabeling a project preserves its ID, providers and records.
@@ -51,6 +55,8 @@ On a Board that uses Linear, add the `epic` label to an issue to represent an ep
 ## Chat delivery and recovery
 
 Chat remains a local append-only JSONL delivery log, including images, context and agent messages. When Postgres or WebDAV is selected, Yoke also archives complete lines during project polling. Anyone with access to the destination can read the full log. Stop pauses new copies. A failed copy leaves the local log intact and shows a retry notice in Chat.
+
+The archive never gets the link of a support ticket that Help filed. Versions before that rule may have copied one, so Yoke reads each older batch once and puts “a private link” in its place, filled with spaces to the same length so the offsets still hold. Links people wrote themselves stay. Your iMessages, which are never archived, leave gaps that Yoke looks past. If any other WebDAV file or Postgres row is missing, Yoke stops there and doesn’t look at the ones after it.
 
 To recover the archive, concatenate WebDAV files named `<project id>-<zero-padded byte offset>.jsonl` in filename order. For Postgres, concatenate the `events` bytes returned by the following query in order. Check that every offset equals the length of the data recovered so far. Keep the original log until you have verified the recovery.
 

@@ -735,7 +735,7 @@ impl HostChains {
         };
         match self.accept(host, Statement::by_host(host, body))? {
             Accepted::Countersigned(c) => Ok(c),
-            _ => unreachable!("the host's own revocation needs no confirmation"),
+            _ => unreachable!("the owner's own revocation needs no confirmation"),
         }
     }
 
@@ -1046,6 +1046,12 @@ impl MemberView {
         self.trusted.get(id).filter(|_| self.accepts_from(id))
     }
 
+    /// Whether `id` is revoked in this chain, or a trusted device's revocation of it waits for
+    /// the host.
+    pub fn refuses(&self, id: &str) -> bool {
+        self.revoked.contains(id) || self.refused.values().any(|t| t == id)
+    }
+
     /// Whether this device takes statements signed by `id`.
     pub fn accepts_from(&self, id: &str) -> bool {
         self.trusts(id) && !self.refused.values().any(|t| t == id)
@@ -1054,6 +1060,7 @@ impl MemberView {
 
 pub mod code;
 pub mod epochs;
+pub mod link;
 pub mod numbers;
 
 #[cfg(test)]

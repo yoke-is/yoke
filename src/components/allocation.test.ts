@@ -6,7 +6,7 @@ const project = (id: string, name: string) => ({ id, name, folder: "/", kitchen:
 const macs = (...caps: (number | null)[]) => ({ agents: 0, capacity: caps.reduce<number>((n, c) => n + (c ?? 0), 0), complete: !caps.includes(null), hosts: caps.map((capacity, i) => ({ host: `mac${i}`, agents: 0, capacity })) });
 let capacity: unknown = macs(36);
 const app = {
-  state: { projects: [project("a", "Yoke"), project("b", "Site")] as unknown[], role: "host", joined: null as unknown },
+  state: { projects: [project("a", "Yoke"), project("b", "Site")] as unknown[], role: "host", joined: [] as unknown[] },
   call: vi.fn(async () => {
     if (capacity instanceof Error) throw { kind: "failed", message: capacity.message };
     return capacity;
@@ -41,14 +41,14 @@ describe("agent allocation", () => {
   });
 
   it("splits nothing with the project this Mac joined, whose agents run on its host's Mac", () => {
-    app.state.joined = { room: "c" };
+    app.state.joined = [{ room: "c" }];
     app.state.projects.push(project("c", "Launch"));
     try {
       expect(["a", "b", "c"].map((id) => allocationBadge(id)?.textContent)).toEqual(["50%", "50%", undefined]);
       app.state.projects = [project("a", "Yoke"), project("c", "Launch")];
       expect(allocationBadge("a")).toBeNull();
     } finally {
-      app.state.joined = null;
+      app.state.joined = [];
     }
   });
 

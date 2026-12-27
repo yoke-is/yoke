@@ -92,6 +92,28 @@ pub async fn set_title<R: Runtime>(app: AppHandle<R>, title: String) -> Result<(
     }
 }
 
+/// Light, dark, or the Mac's own setting, for the window's title bar, menus and dialogs
+/// (src/theme.ts draws the page).
+#[tauri::command]
+pub async fn set_theme<R: Runtime>(app: AppHandle<R>, theme: String) -> Result<(), String> {
+    match app.get_webview_window("main") {
+        Some(w) => w
+            .set_theme(window_theme(&theme)?)
+            .map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// The window's theme for a choice; none follows the Mac.
+fn window_theme(theme: &str) -> Result<Option<tauri::Theme>, String> {
+    match theme {
+        "system" => Ok(None),
+        "light" => Ok(Some(tauri::Theme::Light)),
+        "dark" => Ok(Some(tauri::Theme::Dark)),
+        other => Err(format!("no theme is called {other}")),
+    }
+}
+
 /// A banner for `thread`. A click brings Yoke forward and asks the window to open the thread,
 /// and `message` in it when given, or the chat of `task`, or the Inbox with `inbox`.
 #[tauri::command]
@@ -199,6 +221,14 @@ mod tests {
         assert!(slots.take(now).is_none());
         drop(held);
         assert!(slots.take(now).is_some());
+    }
+
+    #[test]
+    fn the_window_follows_the_mac_unless_a_theme_was_chosen() {
+        assert_eq!(window_theme("system"), Ok(None));
+        assert_eq!(window_theme("light"), Ok(Some(tauri::Theme::Light)));
+        assert_eq!(window_theme("dark"), Ok(Some(tauri::Theme::Dark)));
+        assert!(window_theme("sepia").is_err());
     }
 
     #[test]

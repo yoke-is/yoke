@@ -20,10 +20,11 @@ import { openProjectTask } from "./components/chatTaskPanel";
 import { openDialog } from "./components/dialogs";
 import { openLive } from "./components/liveView";
 import { AGENT_CHAT_LOG_TITLE, openAgentChatLog } from "./components/agentChatLogPanel";
+import { keepInlineSketch } from "./components/inlineSketch";
 import { hasAgentTalk, searchInbox, unreadCount } from "./components/inboxView";
-import { isRemoteAgent } from "./logic";
 import { openReport } from "./components/reportProblem";
 import { openShortClip } from "./components/shortClip";
+import { openCopyLogs } from "./components/copyLogs";
 import { focusSettingsSection } from "./settings";
 import { featuresIn, roleIn } from "./role";
 
@@ -51,8 +52,8 @@ function destinations(): PaletteEntry[] {
     if (roleIn(p.id) === "host" && st && typeof st === "object" && "agents" in st) for (const a of st.agents) {
       entries.push({ id: `agent:${p.id}:${a.name}`, label: agentName(p, a, agents.aliases[p.id]), detail: `${p.name} · ${stateWord(a)}`, keywords: `${a.name} ${a.backend ?? ""}`, target: { kind: "agent", project: p.id, agent: a.name } });
     }
-    // The log opens beside any view, so this reaches it from the Board or Library too.
-    if (!isRemoteAgent(p) && hasAgentTalk(p.id)) {
+    // The log's way in, for the person's other Macs' own logs too. It opens beside any view.
+    if (hasAgentTalk(p.id)) {
       const n = unreadCount(p.id, "agents");
       entries.push({ id: `agent-log:${p.id}`, label: p.name, detail: n ? `${AGENT_CHAT_LOG_TITLE} · ${n} new` : AGENT_CHAT_LOG_TITLE, keywords: "agent conversations agents talk", target: { kind: "agent-log", project: p.id } });
     }
@@ -74,7 +75,7 @@ function destinations(): PaletteEntry[] {
       const now = Date.now();
       for (const c of channelsOf(p.id).channels) entries.push({ id: `chat:${p.id}:${c.id}`, label: channelTag(c.name), detail: c.at ? `${p.name} · ${shortDate(c.at, now)}` : p.name, keywords: `${c.name} chat channel`, target: { kind: "chat", project: p.id, channel: c.id } });
     }
-    action("chat", "Open Chat", p.name); action("board", "Open Board", p.name, "tasks");
+    action("chat", "Open Chat", p.name, "discuss"); action("board", "Open Board", p.name, "tasks build");
     action("library", "Open Library", p.name, "files links recordings");
     if (featuresIn(p.id).memory) action("memory", "Open Memory", p.name);
     action("message", "Focus message box", p.name, "compose send chat");
@@ -89,6 +90,7 @@ function destinations(): PaletteEntry[] {
     action("record-short", "Record a short…", "Action", "video clip youtube shorts tiktok screen recording");
   }
   action("report", "Report a problem…", "Action", "help support");
+  action("copy-logs", "Copy logs", "Action", "help support diagnostics troubleshoot clipboard");
   return entries;
 }
 
@@ -210,10 +212,11 @@ function activate(entry: PaletteEntry) {
   else if (t.kind === "inbox") searchInbox(t.query);
   else {
     const p = selectedProject();
-    if (["chat", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "library" | "memory"); }
+    if (["chat", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "library" | "memory"); if (p && t.action === "chat") keepInlineSketch(p.id); }
     else if (t.action === "settings") setMode({ kind: "settings" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();
+    else if (t.action === "copy-logs") openCopyLogs();
     else if (t.action === "record-short") openShortClip();
     else if (p && ["add-agent", "invite"].includes(t.action)) { setMode({ kind: "view" }); openDialog(t.action === "invite" ? "invite" : "bots", p.id); }
     else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus(); }

@@ -188,7 +188,7 @@ describe("join page", () => {
     expect(onMac.download.hidden).toBe(false);
     // Yoke for Mac may not be installed yet: the download is offered under it.
     expect(onMac.download.className).toBe("mac");
-    // The smaller browser link goes under the main button.
+    // The smaller browser link goes after the main button.
     expect(onMac.mac.moved).toEqual([onMac.open]);
     for (const nav of [iphone, ipad, undefined]) {
       const phone = page("i=INV&w=TOKEN", nav);

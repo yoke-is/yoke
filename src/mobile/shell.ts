@@ -3,7 +3,7 @@
 import { button, h } from "../dom";
 import { accountView, type Account, type Pending } from "./accountLogic";
 import { askLine, projectLine, type Mirror } from "./controlLogic";
-import { emptyState, linkLine, TABS, type Link, type Tab } from "./shellLogic";
+import { emptyState, linkLine, PAIR_HINT, TABS, type Link, type Tab } from "./shellLogic";
 import { stopView, type Stop, type StopAction } from "./stopLogic";
 
 export interface ShellState {
@@ -96,7 +96,10 @@ function scanView(act: ShellActions): HTMLElement {
 
 function page(s: ShellState, act: ShellActions): HTMLElement {
   const empty = emptyState(s.tab, s.link, s.control);
-  if (empty) return h("section", { class: "empty" }, h("h2", {}, empty.title), h("p", {}, empty.body));
+  const unpaired = s.link.kind === "unpaired";
+  if (empty) {
+    return h("section", { class: "empty" }, h("h2", {}, empty.title), h("p", {}, empty.body), ...(unpaired ? scanAction(s, act) : []));
+  }
   if (s.tab === "projects") {
     return h(
       "ul",
@@ -118,21 +121,26 @@ function page(s: ShellState, act: ShellActions): HTMLElement {
       }),
     );
   }
-  const unpaired = s.link.kind === "unpaired";
   return h(
     "section",
     { class: "settings" },
     h("h2", {}, "Your Mac"),
     h("p", {}, linkLine(s.link)),
-    unpaired
-      ? h("p", { class: "hint" }, "On your Mac, open Yoke, then Settings, Your phone, Pair iPhone, and scan the code it shows.")
-      : null,
-    s.pairError ? h("p", { class: "error", role: "alert" }, s.pairError) : null,
-    unpaired ? button("Scan the code", act.scan, "action") : button("Unpair", act.unpair, "action danger"),
+    unpaired ? h("p", { class: "hint" }, PAIR_HINT) : null,
+    ...(unpaired ? scanAction(s, act) : [pairErrorLine(s), button("Unpair", act.unpair, "action danger")]),
     ...accountSection(s, act),
     h("h2", {}, "This phone"),
     s.version ? h("p", { class: "version" }, `Yoke ${s.version}`) : null,
   );
+}
+
+function pairErrorLine(s: ShellState): HTMLElement | null {
+  return s.pairError ? h("p", { class: "error", role: "alert" }, s.pairError) : null;
+}
+
+/** The scanner's button, under why the last scan didn't pair. */
+function scanAction(s: ShellState, act: ShellActions): (HTMLElement | null)[] {
+  return [pairErrorLine(s), button("Scan the code", act.scan, "action")];
 }
 
 function accountSection(s: ShellState, act: ShellActions): (HTMLElement | null)[] {

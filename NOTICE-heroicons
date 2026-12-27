@@ -1,0 +1,12 @@
+DiscussIcon and ChatIcon use Heroicons. Copyright (c) Tailwind Labs, Inc.
+Licensed under the MIT License; see LICENSES/MIT-heroicons.txt.
+
+DiscussIcon: outline/light-bulb, version 1.0.6 (HiOutlineLightBulb in react-icons/hi).
+Source: https://github.com/tailwindlabs/heroicons/blob/71b15b9e72e0211c5dbb28fb75f280deedaec28d/optimized/outline/light-bulb.svg
+
+ChatIcon: outline/chat-bubble-left, version 2.1.5 (HiOutlineChatBubbleLeft in react-icons/hi2).
+Source: https://github.com/tailwindlabs/heroicons/blob/ad0ad1f6d51bd64dcd67e363d2b2833a8de25154/optimized/24/outline/chat-bubble-left.svg
+
+The path definitions are unchanged. src/assets/light-bulb.svg and
+src/assets/chat-bubble-left.svg supply Yoke's 1.75 stroke weight and embed the
+MIT notice in SVG metadata so it travels with each icon.

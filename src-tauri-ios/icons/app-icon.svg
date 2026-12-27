@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Yoke app icon">
+<title>Yoke app icon</title>
+<!-- docs/brand/yoke-symbol-on-dark.svg on the Mac icon's tile, at its proportions. It fills the square: iOS rounds the corners itself. Run scripts/ios-icons.mjs after a change. -->
+<path d="M0 0H1024V1024H0Z" fill="#15140F"/>
+<g transform="translate(512 512) scale(5.708) translate(13.475 66.9)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<path d="M-63 -104.9C-45 -104.9 -22 -70.45 0 -70.45M-63 -85.9C-45 -85.9 -22 -68.68 0 -68.68M-63 -66.9H0M-63 -47.9C-45 -47.9 -22 -65.12 0 -65.12M-63 -28.9C-45 -28.9 -22 -63.35 0 -63.35" stroke="#fff" stroke-width="6.1"/>
+<path d="M.4 -66.9H32.5" stroke="#FFB200" stroke-width="13.2"/>
+</g>
+</svg>

@@ -16,6 +16,9 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
   await page.evaluate(async () => {
     const app = await import('/src/app.ts');
+    // Yoke for Mac provides the ticket piece at start: take every piece back to see the greeting without them.
+    const help = await import('/src/help.ts');
+    for (const key of ['dm', 'ticket', 'logs']) help.provideHelpOffer(key, null);
     app.setMode({ kind: 'view' });
     app.setView('chat');
     await (await import('/src/chat.ts')).startHelp(app.selectedProject());

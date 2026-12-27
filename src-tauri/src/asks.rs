@@ -64,6 +64,9 @@ pub struct Ask {
     /// An offer the agent's tool makes that nothing waits on (see [`Prompt::optional`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// Whether the project's lead has it or the person does (`prompt_route`); none when no lead can.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<crate::prompt_route::Route>,
 }
 
 /// A numbered choice on a screen: the question above it and each option's
@@ -399,6 +402,7 @@ pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
             .collect(),
         multi_select: p.multi_select,
         optional: p.optional,
+        route: None,
     }
 }
 
@@ -420,6 +424,7 @@ pub fn task_ask(project: &str, bead: &str, title: &str) -> Ask {
         options: Vec::new(),
         multi_select: false,
         optional: false,
+        route: None,
     }
 }
 

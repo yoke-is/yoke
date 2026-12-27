@@ -100,10 +100,10 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   }
   try {
     // Out of the projects they joined, read from the list each room adds them to (rooms from before
-    // that list, which they haven't opened since, aren't in it). Before the marker below clears the
-    // list, so a failed room stays on it for the retry.
+    // that list, which they haven't opened since, aren't in it), and out of those they left that keep
+    // their device chain. Before the marker below clears the list, so a failed room stays on it for the retry.
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
-    for (const { room } of await directory.notedProjects()) {
+    for (const room of await directory.joinedRooms()) {
       await env.ROOMS.get(env.ROOMS.idFromName(room)).forgetJoined(person.user);
       // Off the list once done, so a retry after a failure goes on from there.
       await directory.forgetProject(room);
@@ -116,8 +116,10 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     // marker covers rooms the directory doesn't list; the rooms it lists are cleared now.
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
     await directory.markDeleted();
-    for (const { room } of await directory.rooms()) {
-      await env.ROOMS.get(env.ROOMS.idFromName(room)).closeItemShares(person.user);
+    const rooms = (await directory.rooms()).map(({ room }) => env.ROOMS.idFromName(room).toString());
+    // Their videos are deleted now even in a room the directory doesn't list: no one may ask there again.
+    for (const room of new Set([...rooms, ...await directory.videoRooms()])) {
+      await env.ROOMS.get(env.ROOMS.idFromString(room)).closeItemShares(person.user);
     }
   } catch {
     return answer("item_shares_revoke_failed", 502);

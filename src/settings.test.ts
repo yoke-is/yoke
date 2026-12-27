@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p1", name: "Search" }, { id: "p2", name: "Mail" }] } }));
+vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p1", name: "Search", kitchen: { host: "local" } }, { id: "p2", name: "Mail", kitchen: { host: "imac" } }] } }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
 
@@ -589,6 +589,46 @@ describe("Settings switch threshold", () => {
   });
 });
 
+describe("Settings lead audit", () => {
+  it("is off until saved on, in Autonomy, and keeps the saved choice if a change is refused", async () => {
+    let saved = false;
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, backlog_sweep: false, lead_audit: saved, guidelines: "", instructions: "" };
+      if (cmd === "set_lead_audit") {
+        if (args?.on === false) throw { kind: "stopped", message: "Everything is stopped" };
+        saved = args?.on === true;
+      }
+      if (cmd === "accounts_list") return [];
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    const box = () => el.querySelector<HTMLInputElement>('input[name="lead_audit"]')!;
+    try {
+      await flush();
+      expect(box().closest("section")?.querySelector("h2")?.textContent).toBe("Autonomy");
+      expect(box().closest("label")?.textContent).toBe("Audit the Concierge's answers to me every hour");
+      expect(box().checked).toBe(false);
+      box().click();
+      expect(box().disabled).toBe(true);
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_lead_audit", { on: true });
+      expect(box().checked).toBe(true);
+      expect(box().disabled).toBe(false);
+      box().click();
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_lead_audit", { on: false });
+      expect(box().checked).toBe(true);
+      expect(el.textContent).toContain("Everything is stopped");
+    } finally {
+      closeSettings();
+      el.remove();
+    }
+  });
+});
+
 describe("Settings backlog sweep", () => {
   it("saves the opt-in and restores the saved choice if a change is refused", async () => {
     let saved = false;
@@ -628,6 +668,32 @@ describe("Settings backlog sweep", () => {
     } finally {
       closeSettings();
       el.remove();
+    }
+  });
+});
+
+describe("Settings: Idle agents", () => {
+  it("retires in this Mac's projects at first, and in another Mac's only once it is ticked", async () => {
+    vi.resetModules();
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    const call = vi.fn(async (cmd: string) => (cmd === "get_settings" ? { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" } : cmd === "accounts_list" ? [] : null));
+    const { closeSettings, settingsView } = await import("./settings");
+    const { loadAutoRetire } = await import("./autoRetire");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    try {
+      await flush();
+      const boxes = () => [...el.querySelectorAll<HTMLInputElement>(".retire-in input")];
+      expect(boxes().map((b) => [b.closest("label")!.textContent, b.checked])).toEqual([["Search", true], ["Mail, on imac", false]]);
+      boxes()[1].click();
+      boxes()[0].click();
+      expect([...loadAutoRetire().projects!]).toEqual(["p2"]);
+    } finally {
+      closeSettings();
+      el.remove();
+      vi.unstubAllGlobals();
     }
   });
 });

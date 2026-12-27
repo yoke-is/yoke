@@ -60,18 +60,18 @@ Merged is not delivered. A PR is delivered only when its merge commit is in what
 **Which shipment.** Yoke answers this itself only where GitHub's records point one way:
 
 1. The host's choice for the project, once made.
-2. An environment named `production` (in any capitals) with at least one deployment: its newest successful one.
+2. An environment named `production` (in any capitals) with at least one deployment, in a repository without a published release that isn't a prerelease: its newest successful one. With such a release too, the host picks (rule 4): a site and an app can ship apart, and following the site would show the app's PRs as delivered before its release. If the releases can't be read, what shipped is unknown.
 3. A repository with releases and no deployments at all: its latest published release that isn't a prerelease.
 4. Anything else with an environment or a release to pick from: the host picks once.
 5. Nothing to pick from: unknown, and the Delivered column says why: "GitHub has no record of a deployment or release here".
 
-Rules 2 and 3 are today's (`shipped_point` in `src-tauri/src/pull_requests.rs`), with two repairs. Yoke asks for the `production` environment's own deployments, so a run of staging deployments can't push it out of view. And it walks back past failed and unfinished ones to the newest that succeeded, of the latest 30, because a failed deploy leaves the earlier one live. If none succeeded, or the read fails, what shipped is unknown: it never falls through to a release.
+Rules 2 and 3 are today's (`shipped_point` in `src-tauri/src/pull_requests.rs`), with two repairs, except that `shipped_point` still follows production beside a release until step 5. Yoke asks for the `production` environment's own deployments, so a run of staging deployments can't push it out of view. And it walks back past failed and unfinished ones to the newest that succeeded, of the latest 30, because a failed deploy leaves the earlier one live. If none succeeded, or the read fails, what shipped is unknown: it never falls through to a release.
 
 **Picking.** This repository needs rule 4: it records staging deployments and ships releases, so today no PR here can ever read as delivered. Until the host picks, merged PRs stay under Merged and the Delivered column holds one question, "What counts as in production?", with a button for each environment and for Releases, and the recommended one first. The recommendation is the environment GitHub marks as production when there is exactly one, else Releases when there are any, else none. GitHub keeps that mark on deployments, so Yoke reads it from each environment's own newest one. It only orders the buttons: nothing reads as delivered because of it.
 
 Once settled, the column's second line says what was read, "In release v0.1.33" or "In the production deployment of Dec 22", with **Change** beside it, which offers the same list and None. After None the line says "Not following a deployment or release", with Change still beside it, and Delivered stays empty. The choice is saved on the Mac in `ship-target.json`, each change a line in `ship-target.jsonl` with who, when, before and after, and Undo.
 
-**The check.** One comparison, `compare/<shipped>...<default branch>`, lists the commits not shipped yet. A merged PR whose merge commit is in that list isn't delivered; one that isn't in the list is. The default branch is resolved to its newest commit first and the comparison uses that commit, so pages can't shift under it. A PR that merged at or after GitHub's own time on the answer naming that commit stays under Merged until the next read, or one that merged between the two reads would look delivered. The commit's date can't decide it: a merge queue makes the commit minutes before the PR merges. Tried here against v0.1.33: it found 14 PRs not in the release, agreed with a separate comparison for each of 12 PRs, and caught 2 that merged before the release was published but aren't in it, which comparing dates would have got wrong.
+**The check.** One comparison, `compare/<shipped>...<default branch>`, lists the commits not shipped yet. A merged PR whose merge commit is in that list isn't delivered; one that isn't in the list is. One that GitHub gives no merge commit for can't be looked up, so it stays under Merged as unknown. The default branch is resolved to its newest commit first and the comparison uses that commit, so pages can't shift under it. GitHub dates that answer once it is ready, so the branch may have been read up to 30 seconds before, the longest Yoke waits for one. A PR that merged from then on stays under Merged until the next read, or one that merged between the two reads would look delivered. The commit's date can't decide it: a merge queue makes the commit minutes before the PR merges. Tried here against v0.1.33: it found 14 PRs not in the release, agreed with a separate comparison for each of 12 PRs, and caught 2 that merged before the release was published but aren't in it, which comparing dates would have got wrong.
 
 **Unknown is said, not guessed.** Each of these leaves a merged PR under Merged, with the reason in the column's second line or on the PR:
 
@@ -105,9 +105,9 @@ A project with no GitHub repository has no Ship board in this version. Its tasks
 
 ## 6. Reading GitHub
 
-- One new command, `ship_board`, read through the `gh` sign-in and repository lookup that PR pills use (`repo_for`), which also finds the repository cloned inside a project folder. Deploy discovery reads only the folder's own origin, so it finds none for such a project.
+- One new command, `ship_board`, read through the `gh` sign-in and repository lookup that PR pills use (`repo_for`), which also finds the repository cloned inside a project folder: the folder's own, else the clone named like the folder, else the only one. The answer names the other GitHub repositories found there, and says so when none can be chosen. Deploy discovery reads only the folder's own origin, so it finds none for such a project.
 - One GraphQL query a page, 50 PRs each, for number, title, description, state, draft, branch, base, times, merge commit and the messages of its first 100 commits. A PR with more has the rest read once per head; until then, or if that fails, it says "Not all of its commits were read", never "No task named". Measured here: 261 open PRs is 6 pages at 1 point each, from an allowance of 5,000 an hour.
-- Merged PRs are read by last update, newest first. A PR's last update is never before its merge, so once a page is older than the oldest unshipped commit (undelivered ones, so an added stage is covered too), no unshipped PR is left to find; with nothing unshipped, that is so from the start. Reading stops there if 100 delivered PRs are found too, and at 500 either way. When what shipped is unknown, only 100 merged PRs are read. Commits pushed without a PR don't affect this. A window in days wouldn't do: this repository merged 2,276 PRs in its last 30.
+- Merged PRs are read by last update, newest first. A PR's last update is never before its merge, so once a page is older than the oldest unshipped commit (undelivered ones, so an added stage is covered too), no unshipped PR is left to find; with nothing unshipped, that is so from the start. Reading stops there once 100 delivered PRs are found that merged no earlier than that page's last update, so no newer one is left out, and after 500 (10 pages) either way. One updated between two pages is in both; it counts twice toward that and shows once. When what shipped is unknown, only 100 merged PRs are read. Commits pushed without a PR don't affect this. A window in days wouldn't do: this repository merged 2,276 PRs in its last 30.
 - Whenever a limit cuts the read off, the headings say so: "from the latest 500 merged PRs", or 100. Delivered can then be short or empty, which is honest: what was read is all still waiting to ship.
 - Read when Ship's Board opens, then every 2 minutes while it is on screen, and on Refresh. Never while everything is stopped. The last answer stays up with its age; a failed read says so and keeps it.
 - The Mac keeps the last answer in memory only.
@@ -139,11 +139,12 @@ The done-task line on the Board (`pull_request_stage`) uses the same shipment, i
 
 ### What `ship_board` answers
 
-Made in step 3, read by 4, 5 and 6. Every field is always there; one that doesn't apply is `null`, or `[]` for a list. Times are milliseconds since 1970. This is the second mockup's project, with one PR from each column:
+Made in step 3, read by 4, 5 and 6, and kept as `test-fixtures/ship-board.json`, which both sides test against. Every field is always there; one that doesn't apply is `null`, or `[]` for a list. Times are milliseconds since 1970. This is the second mockup's project, with one PR from each column:
 
 ```json
 {
   "repo": "acme/notes",
+  "other_repos": ["acme/notes-site"],
   "read_at": 1797984000000,
   "shipped": {
     "state": "known",
@@ -224,8 +225,10 @@ Made in step 3, read by 4, 5 and 6. Every field is always there; one that doesn'
 
 | Field | Values |
 |---|---|
-| `shipped.state` | `known`; `ask`: the host has to pick (rule 4); `nothing`: nothing to pick from (rule 5); `failed`: the target has nothing Yoke can use (no successful deployment among its latest 30, no published release that isn't a prerelease, or a tag Yoke won't put in a request); `unread`: GitHub couldn't be read; `choice_unread`: `ship-target.json` couldn't be read; `none`: the host picked None. Except in `known`, `tag`, `sha`, `at` and `compared` are `null`. |
-| `shipped.target` | What the column follows: `kind` is `releases` or `environment`, and only an environment has a `name`. `null` in `ask`, `nothing`, `none`, `choice_unread`, and in `unread` when the failed read left it undecided. |
+| `repo` | The repository the board follows, or `null` in `no_repo`. |
+| `other_repos` | The other GitHub repositories in the project's folder, as `owner/name`, or `[]`. In `no_repo`, every one found. |
+| `shipped.state` | `known`; `ask`: the host has to pick (rule 4); `nothing`: nothing to pick from (rule 5); `failed`: the target has nothing Yoke can use (no successful deployment among its latest 30, no published release that isn't a prerelease, or a tag Yoke won't put in a request); `unread`: GitHub couldn't be read; `no_repo`: no repository could be chosen in the project's folder, so `prs` and `choices` are `[]` (an answer, not an error, since an error keeps the last one up); `choice_unread`: `ship-target.json` couldn't be read; `none`: the host picked None. Except in `known`, `tag`, `sha`, `at` and `compared` are `null`. |
+| `shipped.target` | What the column follows: `kind` is `releases` or `environment`, and only an environment has a `name`. `null` in `ask`, `nothing`, `no_repo`, `none`, `choice_unread`, and in `unread` when the failed read left it undecided. |
 | `shipped.chosen` | Whether the host picked it. `true` for `none`, `null` for `choice_unread`. |
 | `shipped.tag` | The release's tag; `null` for an environment. |
 | `compared` | `all`; `cut`: the comparison was cut short; `unread`: it couldn't be read. |
@@ -235,7 +238,7 @@ Made in step 3, read by 4, 5 and 6. Every field is always there; one that doesn'
 | `changed_at` | When the PR last changed column on GitHub: opened, or merged. Columns sort by it. |
 | `column` | `open`, `merged`, `stage` or `delivered`. |
 | `unknown` | Which checks couldn't be made for a merged PR: `delivered`, `stage`, both or neither. It has `delivered` whenever `shipped.state` isn't `known`. |
-| `tasks` | Every word shaped like a task id, as written, with the first place it was found: `commit`, `branch` or `description`. Both forms count: the tracker's own (`notes-a1b2.3`) and the one Yoke shows (`task-a1b2`). The window turns them into tracker ids with `beadReferences` (`src/beadReferenceLogic.ts`), which drops any the tracker doesn't have. It adds those whose close reason names the PR (`shippedIn`), then keeps each task once. |
+| `tasks` | Every word shaped like a task id, as written, with the first place it was found: `commit`, `branch` or `description`. Both forms count: the tracker's own (`notes-a1b2.3`) and the one Yoke shows (`task-a1b2`). The window turns them into tracker ids with `beadNamed` (`src/beadReferenceLogic.ts`), which drops any the tracker doesn't have. It adds those whose close reason names the PR (`shippedIn`), then keeps each task once. |
 | `commits_all_read` | `false` shows "Not all of its commits were read". |
 
 When the PRs themselves can't be read, the command fails with a message for the window, which keeps its last answer.
