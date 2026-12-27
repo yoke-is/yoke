@@ -1694,6 +1694,8 @@ mod tests {
             undelivered(&rig, &source, &t, &text);
             assert!(!claimed.join("ask.md.why").exists());
             mode(0o755);
+            // Yoke was started again meanwhile.
+            let t = Threads::new(rig.bridge.store().dir());
             undelivered(&rig, &source, &t, &text);
             assert_eq!(
                 fs::read_to_string(claimed.join("ask.md.why")).unwrap(),
@@ -1773,6 +1775,45 @@ mod tests {
         assert!(why.contains("to eng1.") && !why.contains("eng2"), "{why}");
         assert_eq!(copies(), 2, "each participant once");
         assert!(!(t.load(&source.id).unwrap().iter()).any(|e| matches!(e, Event::Posted { .. })));
+    }
+
+    #[test]
+    fn a_thread_post_cut_short_says_who_missed_it_once_the_rest_has_gone() {
+        use crate::agent_transport::{Message, Transport};
+        struct Goes(bool);
+        impl Transport for Goes {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                match self.0 {
+                    true => Ok(None),
+                    false => Err(BridgeError::NotDelivered("no kitchen".into())),
+                }
+            }
+        }
+        let (rig, source) = five_engineers();
+        let claimed = claimed(&rig, &source);
+        let post = thread_outgoing("ask.md", "AD", "@eng1 @eng2 plan it");
+        let read = |deliver: &dyn Fn() -> bool, goes| {
+            // Yoke is started again before each read.
+            let t = Threads::new(rig.bridge.store().dir());
+            t.agent_outbox_with_transport(&rig.bridge, &source, &post, deliver, &Goes(goes))
+                .unwrap()
+        };
+        // Stop comes once the first copy is on its way.
+        let asked = std::cell::Cell::new(0);
+        let once = || {
+            asked.set(asked.get() + 1);
+            asked.get() == 1
+        };
+        assert!(!read(&once, false));
+        assert!(!claimed.join("ask.md.why").exists());
+        assert!(read(&|| true, true));
+        let why = fs::read_to_string(claimed.join("ask.md.why")).unwrap();
+        assert_eq!(why.lines().count(), 1, "{why}");
+        let t = Threads::new(rig.bridge.store().dir());
+        assert_eq!(
+            thread_copies(&t, &source.id, "@eng1 @eng2 plan it").len(),
+            2
+        );
     }
 
     #[test]
