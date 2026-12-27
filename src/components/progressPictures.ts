@@ -1,0 +1,134 @@
+// "Latest pictures": the newest picture each agent saved of what it is building, newest first, read
+// again while the panel is on screen. Agents save them with the script their tickets name
+// (src-tauri/src/progress_pictures.rs). A glance shows work going the wrong way; the button under a
+// picture opens that agent's live view, where a line typed goes to it.
+import "./progressPictures.css";
+import { Images } from "lucide";
+import { call, render, state } from "../app";
+import { agents } from "../agents";
+import { agentName, hasWork } from "../agentLogic";
+import { ago } from "../agoLogic";
+import { button, focusKeyed, h } from "../dom";
+import type { AgentState, Project } from "../logic";
+import { SOON } from "../renderSoon";
+import { rosterIn, openAgentPanel } from "./agentPanel";
+import { agentPill } from "./agentReference";
+import { agentWork, taskPill } from "./agentsPanel";
+import { openViewer } from "./attachmentViewer";
+import { openLive } from "./liveView";
+import { startPoll, stopPoll } from "./previewPoll";
+import { otherMacs } from "./remoteAgents";
+import { sidePanel } from "./sidePanel";
+
+export const PICTURES_MS = 15_000;
+
+/** `size` holds the picture's place while a redraw loads it again, or the panel would lose its scroll. */
+interface Picture { stamp: string; at: number; words: string; image: string; size: { width: string; height: string } | null }
+interface Read { agent: string; stamp: string; at: number; new: { words: string; image: string } | null }
+
+/** Project (this one, or another of the person's Macs) → agent → its newest picture. */
+const pictures = new Map<string, Map<string, Picture>>();
+/** Projects whose last read failed. */
+const failed = new Set<string>();
+const reading = new Set<string>();
+let drawn: { project: string; panel: HTMLElement; body: HTMLElement } | null = null;
+
+/** Every project whose agents `p`'s agents panel lists: its own, then those on the person's other Macs. */
+const listed = (p: Project): Project[] => [p, ...otherMacs(p)];
+
+export function picturesPanel(p: Project, onClose: () => void): HTMLElement {
+  const from = listed(p);
+  const unasked = (r: Project) => !pictures.has(r.id) && !failed.has(r.id) && !reading.has(r.id);
+  if (startPoll(poll, PICTURES_MS, "pictures") || from.some(unasked)) void readAll(p);
+  const rows = from.flatMap((r) => rosterIn(r.id).map((a) => ({ r, a, picture: pictures.get(r.id)?.get(a.name) })));
+  const shown = rows.flatMap(({ r, a, picture }) => (picture ? [{ r, a, picture }] : [])).sort((x, y) => y.picture.at - x.picture.at);
+  const without = rows.filter(({ a, picture }) => !picture && a.role !== "sous" && hasWork(a));
+  const unread = from.filter((r) => failed.has(r.id));
+  const loading = from.some((r) => !pictures.has(r.id) && !failed.has(r.id));
+  const note = (cls: string, words: string) => h("p", { class: cls }, words);
+  const content = [
+    unread.length ? note("pictures-note", `Couldn't read the pictures from ${unread.map((r) => (r.id === p.id ? "this project" : r.name)).join(", ")}. Trying again every few seconds.`) : null,
+    shown.length ? h("ul", { class: "pictures" }, ...shown.map(({ r, a, picture }) => card(p, r, a, picture)))
+      : loading ? note("muted", "Reading the latest pictures…")
+      : unread.length ? null
+      : note("muted", "No pictures yet. An agent building something you can see adds one here as it works, and replaces it as the work changes."),
+    without.length ? note("pictures-without muted", `Working, with no picture: ${without.map(({ r, a }) => agentName(r, a, agents.aliases[r.id])).join(", ")}`) : null,
+  ].filter((x) => x !== null);
+  // One panel lives across redraws, so a new picture arriving doesn't stop a scroll under way.
+  if (drawn?.project !== p.id || !drawn.panel.isConnected) {
+    const body = h("div", {});
+    const panel = sidePanel({ name: "pictures", label: "the latest pictures", kicker: "Agents", icon: Images, title: "Latest pictures", onClose }, body);
+    panel.dataset.project = p.id;
+    drawn = { project: p.id, panel, body };
+  }
+  const now = h("div", {}, ...content);
+  if (!drawn.body.isEqualNode(now)) drawn.body.replaceChildren(...content);
+  return drawn.panel;
+}
+
+function card(p: Project, r: Project, a: AgentState, picture: Picture): HTMLElement {
+  const shown = agentName(r, a, agents.aliases[r.id]);
+  const alt = picture.words || `${shown}'s latest picture`;
+  const { bead, beadProject, first, named } = agentWork(r, a, r.id !== p.id, p.id);
+  const key = `${r.id}:${a.name}`;
+  // A redraw can replace the button while the picture is open large.
+  const opener = () => document.querySelector<HTMLElement>(`.picture-open[data-picture="${CSS.escape(key)}"]`);
+  const open = button(h("img", { src: picture.image, alt, draggable: "false", ...picture.size }), () => void openViewer({ name: `${shown}: ${alt}`, picture: picture.image }, opener), "picture-open");
+  open.dataset.picture = key;
+  focusKeyed(open, `picture:${key}`);
+  open.title = "Show it large";
+  const write = button(`Write to ${shown}`, () => openLive(r, a.name), "link");
+  focusKeyed(write, `picture-write:${key}`);
+  write.title = `Opens ${shown}'s live view, where a line you type goes to it`;
+  return h("li", { class: "picture" },
+    h("div", { class: "picture-head" }, agentPill(r, a, shown, (_, cook) => openAgentPanel(r, cook)), h("span", { class: "muted" }, ago(Date.now() - picture.at))),
+    open,
+    picture.words ? h("p", { class: "picture-words" }, picture.words) : null,
+    h("div", { class: "picture-foot" }, bead ? taskPill(bead, beadProject, named ? first : undefined) : null, write));
+}
+
+/** One round of the poll: stops once the panel is gone, and waits while the window is hidden. */
+function poll() {
+  const panel = document.querySelector<HTMLElement>('.side-panel[data-panel="pictures"]');
+  if (!panel) return stopPoll("pictures");
+  const p = state.projects.find((x) => x.id === panel.dataset.project);
+  if (p && !document.hidden) void readAll(p);
+}
+
+async function readAll(p: Project) {
+  await Promise.all(listed(p).map(read));
+  // Even with nothing new, so each picture's age stays right.
+  render(SOON);
+}
+
+async function sizeOf(image: string): Promise<Picture["size"]> {
+  const img = new Image();
+  img.src = image;
+  try {
+    await img.decode();
+    return { width: String(img.naturalWidth), height: String(img.naturalHeight) };
+  } catch {
+    return null;
+  }
+}
+
+async function read(r: Project) {
+  // A Mac slow to answer is asked again only once it has.
+  if (reading.has(r.id)) return;
+  reading.add(r.id);
+  const had = pictures.get(r.id) ?? new Map<string, Picture>();
+  try {
+    const got = await call<Read[]>("progress_pictures", { id: r.id, have: Object.fromEntries([...had].map(([agent, x]) => [agent, x.stamp])) });
+    const now = new Map<string, Picture>();
+    for (const { agent, stamp, at, new: fresh } of got) {
+      const kept = fresh ? { ...fresh, size: await sizeOf(fresh.image) } : had.get(agent);
+      if (kept) now.set(agent, { ...kept, stamp, at });
+    }
+    pictures.set(r.id, now);
+    failed.delete(r.id);
+  } catch {
+    failed.add(r.id);
+  } finally {
+    reading.delete(r.id);
+  }
+}
