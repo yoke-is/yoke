@@ -231,12 +231,14 @@ export function showAnswerInChat(item: InboxItem) {
 export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id) ? "guest" : "host"): Mentionable[] {
   // Agents' names first, then people's, then the groups in whatever names are left, then the
   // Owners' own agents, whose names their people picked: none is Help's, which a guest writes to too,
-  // nor one an agent here is shown by, which its pill answers to.
+  // nor one an agent here is shown by, which its pill answers to. A group someone made takes only a
+  // name none of these has, so making one never changes who a message goes to.
   const withPeople = (cooks: Mentionable[]) => {
     const people = peopleMentions(p, cooks.map((k) => k.handle));
     const everyone = [...cooks, ...groupMentions(p.id, [...cooks, ...people].map((k) => k.handle)), ...people];
-    const known = [...everyone, ...madeGroupMentions(p.id, groupsOf(p.id), [...everyone.map((k) => k.handle), "help"])];
-    return [...known, ...(onServer(p.id) ? [] : ownerAgentMentions(listedOwnerAgents(p), [...known.map((k) => k.handle), ...rosterOf(p).map((a) => agentName(p, a, agents.aliases[p.id])), "help"]))];
+    const taken = [...everyone.map((k) => k.handle), ...rosterOf(p).map((a) => agentName(p, a, agents.aliases[p.id])), "help"];
+    const owned = onServer(p.id) ? [] : ownerAgentMentions(listedOwnerAgents(p), taken);
+    return [...everyone, ...madeGroupMentions(p.id, groupsOf(p.id), [...taken, ...owned.map((k) => k.handle)]), ...owned];
   };
   if (by === "guest") return withPeople([...(onServer(p.id) ? [] : mentionables([p])), ...cookMentionables(p.id, projectCooks(p))]);
   const joined = isGuestIn(p.id);

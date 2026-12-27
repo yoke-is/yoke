@@ -129,6 +129,18 @@ describe("@all, @all-people and @all-agents", () => {
     expect(ownHandles(p as never)).not.toContain("engineering");
   });
 
+  it("leaves the name of an Owner's agent to that agent, and still offers groups with other names", async () => {
+    const { knownMentions } = await import("./chatView");
+    const { isGroupMention } = await import("../groupMentionLogic");
+    const { isOwnerAgentMention } = await import("../ownerAgentsLogic");
+    app.state.role = "guest";
+    app.state.status.set("p", { agents: [], owner_agents: [{ member: "m-dana", owner: "Dana Ruiz", name: "finch", runtime: "codex" }] });
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true, outbox: [], channels: { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "Finch", at: 1, people: ["m9", "m1"] }, { id: "c2", name: "Engineering", at: 2, people: ["m9", "m1"] }], placed: {}, names: {} } }];
+    const known = knownMentions(p as never);
+    expect(known.filter(isOwnerAgentMention).map((m) => m.handle)).toEqual(["finch"]);
+    expect(known.filter(isGroupMention).filter((m) => m.group === "people" && m.label.startsWith("Everyone in")).map((m) => m.handle)).toEqual(["engineering"]);
+  });
+
   it("tells the host of a group's mention in a project they haven't opened", async () => {
     const people = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "Engineering", at: 1, people: ["m1"] }], placed: {} };
     call.mockImplementation(async (cmd: string) => (cmd === "channels_list" ? people : cmd === "chat_history" ? [] : null));
