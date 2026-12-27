@@ -46,12 +46,12 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
       { class: "owner-agents" },
       ...(own
         ? [
-            h("li", { class: "owner-agents-head own", title: "Your own agents, on this Mac" }, avatar(own.name, null), h("span", { class: "owner-name" }, `${own.name} (you)`)),
+            h("li", { class: "owner-agents-head own", title: "Your own agents, on this Mac" }, avatar(own.name, null), h("span", { class: "owner-name" }, `${spelled(own.name)} (you)`)),
             ...own.offers.map((o) => offerRow(p, o)),
           ]
         : []),
       ...groups.flatMap((g) => [
-        h("li", { class: "owner-agents-head", title: `${g.name}'s own agents, on their Mac` }, avatar(g.name, null), h("span", { class: "owner-name" }, g.name)),
+        h("li", { class: "owner-agents-head", title: `${spelled(g.name)}'s own agents, on their Mac` }, avatar(g.name, null), h("span", { class: "owner-name" }, spelled(g.name))),
         ...g.agents.map((a) => row(p, a, host)),
       ]),
     ),

@@ -3,11 +3,14 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { defaultLabel } from "./accountableLogic";
 import { arciLabeller } from "./arciPeople";
 import { auditLog, createdEntry, epicStopQuestion } from "./boardLogic";
+import { guestChannels } from "./channelsLogic";
 import { directory } from "./directoryLogic";
 import { withComments } from "./epicDiscussionLogic";
 import { liveOwnerLine, ownerLine, ownerTitle, rowOwnerLine, workerLine } from "./ownerLogic";
+import { ownerAgentLine, removeOwnerAgentQuestion, whoseAgent } from "./ownerAgentsLogic";
 import { personFacts } from "./personLogic";
 import { memberAvatar } from "./photos";
 import { waitingTitle } from "./shareLogic";
@@ -17,7 +20,7 @@ import { authorName } from "./thread";
 
 it("spells a known name its owner's way, whatever case it was recorded in, and leaves every other name alone", () => {
   expect(["drodio", " Drodio ", "DROdio"].map(spelled)).toEqual(["DROdio", "DROdio", "DROdio"]);
-  expect(["Ana", "drodio2", "drodio@example.com", ""].map(spelled)).toEqual(["Ana", "drodio2", "drodio@example.com", ""]);
+  expect(["Ana", " drodio2 ", "drodio@example.com", " "].map(spelled)).toEqual(["Ana", "drodio2", "drodio@example.com", ""]);
 });
 
 it("shows it that way wherever a recorded name is drawn", () => {
@@ -25,7 +28,11 @@ it("shows it that way wherever a recorded name is drawn", () => {
   const at = "2026-12-20T00:00:00Z";
   const bead = { id: "a-1", title: "T", status: "open", issue_type: "task", assignee: "drodio", created_by: "drodio", created_at: at } as never;
   const member = { id: "u", name: "drodio", role: "collaborator", admitted: false } as never;
+  const agent = { name: "finch", runtime: "claude", owner: "drodio", member: "u" } as never;
   const said = {
+    default: [defaultLabel({ name: "drodio", from: "creator" }), defaultLabel({ name: "drodio", from: "chosen" })],
+    ownAgents: [ownerAgentLine(agent), whoseAgent(agent), removeOwnerAgentQuestion(agent, "Site").detail],
+    channel: guestChannels({ member: "me", host: { name: "drodio" }, outbox: [], channels: { channels: [], placed: {}, names: { u: "drodio" } } as never })?.people.map((x) => x.label),
     waiting: waitingTitle(member),
     avatar: memberAvatar("D", "drodio").outerHTML,
     signedIn: [shownName({ user_id: "u", name: "", email: "drodio@example.com", org: null, org_name: null }), shownName({ user_id: "u", name: "drodio", email: "", org: null, org_name: null })],

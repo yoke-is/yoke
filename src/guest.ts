@@ -784,7 +784,7 @@ export function guestBanner(p: Project): HTMLElement | null {
   // A close saved by an older build that let it be closed doesn't hide the way out.
   if (!why || (!shutOut(v) && isClosed(slot, why))) return null;
   // Closing it is remembered by the words without the name, which can arrive after the notice shows.
-  const name = v.host?.name?.trim();
+  const name = spelled(v.host?.name ?? "");
   const named = name && why.startsWith("Owner offline.") ? why.replace("Owner offline.", () => `${name} is offline.`) : callOwner(why, p?.id);
   // Nothing is left to do in a project the guest is shut out of but leave it, so the notice does that in one press.
   const out = shutOut(v) ? button(leavePending === v.room ? "Leaving…" : "Leave project", () => void leaveRoom(v.room), "btn danger") : null;
@@ -878,7 +878,7 @@ let autoLeaves: Promise<unknown> = Promise.resolve();
 
 /** The words of that note. */
 export function shutOutNote(v: GuestView, project: string): string {
-  const host = v.host?.name?.trim() || "The owner";
+  const host = spelled(v.host?.name ?? "") || "The owner";
   if (v.server) return v.deleted ? `${project} was deleted.` : `You're no longer in ${project}.`;
   return v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`;
 }
