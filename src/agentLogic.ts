@@ -73,6 +73,12 @@ export function notTakingTickets(a: Pick<AgentState, "blocked">): boolean {
 
 const STARTUP_WORDS = /delivery mod|startup check-in|waiting at a popup/i;
 
+/** Whether kitchen holds the agent at a permission prompt. */
+export function heldAtPrompt(a: Pick<AgentState, "blocked">): boolean {
+  const kind = blockKind(a);
+  return kind ? kind === "approval" : !!a.blocked && /needs approval/i.test(blockReason(a));
+}
+
 /** Whether kitchen holds the agent because it never finished starting. */
 export function heldAtStart(a: Pick<AgentState, "blocked">): boolean {
   const kind = blockKind(a);

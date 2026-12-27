@@ -1,4 +1,4 @@
-import { blockReason, heldAtStart, inYokeWords } from "./agentLogic";
+import { blockReason, heldAtPrompt, heldAtStart, inYokeWords } from "./agentLogic";
 import type { AgentState, KitchenStatus, UiError } from "./logic";
 import type { ChatEvent, Turn } from "./thread";
 
@@ -83,10 +83,15 @@ export function startNote(f: {
   if (down) {
     if (!closed && (!a || a.state === "starting")) return { state: "stuck", says: `${Name} is taking longer than a minute to start.${saved}`, ...(a ? { fix: "look" as const } : {}) };
     const details = a ? inYokeWords(blockReason(a)) : "";
-    const why = ended ? "Its program closed before it could answer." : "Claude opened, but never said it was ready.";
+    const why = closed ? "Yoke tried to start it again, and couldn't." : ended ? "Its program closed before it could answer." : "Claude opened, but never said it was ready.";
     return { state: "stuck", says: `${Name} didn't start. ${why}${saved}`, fix: "start", ...(details ? { details } : {}) };
   }
-  if (a!.blocked) return { state: "stuck", says: `${Name} is up, but waits at a prompt on its screen.${saved}`, fix: "look" };
+  if (a!.blocked) {
+    const details = inYokeWords(blockReason(a!));
+    return heldAtPrompt(a!)
+      ? { state: "stuck", says: `${Name} is up, but waits at a prompt on its screen.${saved}`, fix: "look" }
+      : { state: "stuck", says: `${Name} is up, but isn't taking messages right now.${saved}`, fix: "look", ...(details ? { details } : {}) };
+  }
   if (a!.paused) return { state: "stuck", says: `${Name} can't answer right now: Claude stopped it, as it does at a usage limit.${saved}`, fix: "look", details: inYokeWords(a!.paused) };
   if (a!.state === "busy") return { state: "stuck", says: `${Name} is up and working, but hasn't answered yet.${saved}`, fix: "look" };
   return { state: "stuck", says: f.taken ? `${Name} is up, but hasn't answered yet.` : `${Name} is up, but hasn't taken your message yet.${saved}`, fix: "ask" };

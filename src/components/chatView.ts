@@ -84,7 +84,7 @@ import { sentAttachmentStrip } from "./attachmentTile";
 import { editSketch } from "./attachments";
 import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
-import { conciergeStart, firstAnswerDue, saysWhy, startingAgain } from "./conciergeStart";
+import { conciergeStart, firstAnswerDue, saysWhy } from "./conciergeStart";
 import { chatRestart } from "./kitchenRestart";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
@@ -1916,7 +1916,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
 }
 
 /** Above the chat: that the project's agents aren't running, or what a new project's Concierge waits on. */
-const startLine = (p: Project) => (startingAgain(p) ? conciergeStart(p) : chatRestart(p) ?? conciergeStart(p));
+const startLine = (p: Project) => conciergeStart(p) ?? chatRestart(p);
 
 /** That there is no answer though Yoke has asked again a few times, with the press to ask now. It says
  *  when Yoke last asked, not when it asks next: a try that falls due can still be held back. Once

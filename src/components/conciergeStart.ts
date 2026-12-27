@@ -26,7 +26,7 @@ interface Watch {
   since: number | null;
   restarting: boolean;
   /** Why the last press didn't work, with the app's own words apart. */
-  error: { says: string; details?: string } | null;
+  error: { says: string; details?: string; starting?: boolean } | null;
   signingIn: number | null;
 }
 const watches = new Map<string, Watch>();
@@ -43,9 +43,6 @@ const waiting = (p: Project) => firstWait(chat.threads.get(p.id) ?? [], threadTu
 /** Whether the Concierge of `p` has written nothing yet: the note above the chat tells of the wait for
  *  its first answer, so no message counts Yoke's tries. */
 export const firstAnswerDue = (p: Project): boolean => chat.threads.has(p.id) && waiting(p) !== undefined;
-
-/** Whether Yoke is starting `p`'s Concierge again, which takes its swarm down for a moment. */
-export const startingAgain = (p: Project): boolean => !!watches.get(p.id)?.restarting;
 
 /** What a press that failed says: a refusal's own words, else `says`, with the error under Details. */
 const failure = (e: unknown, says: string) => ((e as UiError).kind === "refused" ? { says: (e as UiError).message } : { says, details: (e as UiError).message ?? String(e) });
@@ -98,7 +95,7 @@ async function startAgain(p: Project, w: Watch) {
     w.since = Date.now();
     startedAt.set(p.id, w.since);
   } catch (e) {
-    w.error = failure(e, "That didn't work. Try again, or write to us from Help.");
+    w.error = { ...failure(e, "That didn't work. Try again, or write to us from Help."), starting: true };
     // Signed out since is the usual reason, so what Yoke last found of Claude no longer counts.
     claude.at = 0;
   }
@@ -138,7 +135,7 @@ function noteNow(p: Project): { note: StartNote; asked: Turn | null; w: Watch } 
   if (notUp(status)) w.since ??= now;
   else if (sous) {
     w.since = null;
-    if (!w.signingIn) w.error = null;
+    if (w.error?.starting) w.error = null;
   }
   const from = asked ? Math.max(asked.at, startedAt.get(p.id) ?? 0) : null;
   const here = checksClaude(p);

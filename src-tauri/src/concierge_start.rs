@@ -129,9 +129,9 @@ fn once(
             if sous.state != "exited" && !held_at_start(sous) {
                 return match sous.state.as_str() {
                     "starting" => Err(refused("It is still starting. Give it a minute.")),
-                    _ if sous.blocked.is_some() => {
-                        Err(refused("It is up, and waiting at a prompt on its screen."))
-                    }
+                    _ if sous.blocked.is_some() => Err(refused(
+                        "It is up, so Yoke won't start it over. Its screen shows what it waits on.",
+                    )),
                     _ => Ok(()),
                 };
             }
@@ -316,11 +316,11 @@ mod tests {
             (agent("paused"), None),
             (
                 r#"{"name":"sous","role":"sous","state":"busy","active":"t1","blocked":{"reason":"Claude blocked, needs approval: Bash"}}"#.into(),
-                Some("waiting at a prompt"),
+                Some("It is up"),
             ),
             (
                 r#"{"name":"sous","role":"sous","state":"blocked","active":"t1","blocked":{"kind":"approval","reason":"Needs approval: Bash"}}"#.into(),
-                Some("waiting at a prompt"),
+                Some("It is up"),
             ),
             (
                 format!(r#"{STUCK},{{"name":"ana","role":"eng","state":"idle"}}"#),

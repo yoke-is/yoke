@@ -7,10 +7,12 @@ const FAILED = lead({ state: "blocked", blocked: { kind: "startup", reason: "no 
 let status: unknown;
 let signedIn = true;
 let startFails: string | null = null;
+let signInFails = false;
 const state = { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" }, joined: [] as unknown[] };
 const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
   if (cmd === "setup_status") return ["claude", "sign_in"].map((id) => ({ id, done: id === "claude" || signedIn, detail: "sign in to Claude, then come back" }));
   if (cmd === "kitchen_status") { if ((status as { kind?: string }).kind) throw status; return status; }
+  if (cmd === "setup_install" && signInFails) throw { kind: "failed", message: "no Terminal" };
   if (cmd === "concierge_start_again") { if (startFails) { status = { kind: "concierge_down", message: "off" }; throw { kind: "failed", message: startFails }; } status = lead({}); }
   return null;
 });
@@ -38,6 +40,7 @@ describe("a new project's chat", () => {
     call.mockClear();
     signedIn = true;
     startFails = null;
+    signInFails = false;
     (await import("../stopSignal")).observeStop(false);
     const { chat } = await import("../chat");
     const view = await import("./chatView");
@@ -115,6 +118,17 @@ describe("a new project's chat", () => {
     draw();
     set(FAILED);
     expect(draw().querySelector(".concierge-start-error")).toBeNull();
+  });
+
+  it("says when the sign-in couldn't open, for a Concierge that is up", async () => {
+    signedIn = false;
+    signInFails = true;
+    set(lead({}));
+    draw();
+    for (let i = 0; i < 21; i++) { await vi.advanceTimersByTimeAsync(3_000); draw(); }
+    press()!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(draw().querySelector(".concierge-start-error")!.textContent).toMatch(/^Yoke couldn't open the sign-in/);
   });
 
   it("draws a cancelled message", () => {

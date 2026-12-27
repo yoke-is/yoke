@@ -34,6 +34,8 @@ describe("a new project's Concierge", () => {
     expect(late({ status: lead({ state: "busy" }) })[0]).toBe("look");
     for (const blocked of [{ reason: "Claude blocked, needs approval: Bash" }, { kind: "approval", reason: "Needs approval: Bash" }])
       expect(late({ status: lead({ state: "blocked", blocked }) })).toEqual(["look", "AD is up, but waits at a prompt on its screen. Your message is saved."]);
+    for (const kind of ["unclaimed", "unconfirmed"])
+      expect(note({ now: at + 60_000, status: lead({ state: "blocked", blocked: { kind, reason: "Claude stopped picking up tickets" } }) })).toMatchObject({ fix: "look", says: "AD is up, but isn't taking messages right now. Your message is saved.", details: "Claude stopped picking up tickets" });
     expect(late({ status: lead({ state: "paused", paused: "rate_limit" }) })[0]).toBe("look");
   });
 
@@ -45,7 +47,7 @@ describe("a new project's Concierge", () => {
 
   it("offers to start it when starting it again left it closed, and not while that is under way", () => {
     const status = { kind: "concierge_down", message: "off" };
-    expect(note({ status })).toMatchObject({ state: "stuck", fix: "start" });
+    expect(note({ status })).toMatchObject({ state: "stuck", fix: "start", says: "AD didn't start. Yoke tried to start it again, and couldn't. Your message is saved." });
     expect(note({ status, restarting: true })!.state).toBe("getting");
   });
 
