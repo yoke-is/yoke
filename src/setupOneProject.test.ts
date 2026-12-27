@@ -11,7 +11,7 @@ vi.mock("./components/team", () => ({ noteLatest: vi.fn() }));
 vi.mock("./components/toast", () => ({ toast: vi.fn() }));
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
-const { state, addProject, loadProjects } = await import("./app");
+const { state, addProject, loadProjects, refreshProject } = await import("./app");
 const { SETUP_PENDING, resumeSetup, setupView, startSetup } = await import("./setup");
 
 /** This Mac's projects as the app keeps them, one more for each command that makes one. */
@@ -19,6 +19,8 @@ let made: Project[] = [];
 /** Holds a command that makes a project until it is called. */
 let hold: Promise<void> | null = null;
 let release = () => {};
+/** List reads held by `holdLists`. */
+let reads: (() => void)[] = [];
 const project = (name: string, folder = `/Users/me/Projects/${name}`): Project => ({ id: name.toLowerCase(), name, folder, kitchen: { host: "local", name: name.toLowerCase() } }) as Project;
 
 beforeEach(() => {
@@ -43,6 +45,9 @@ beforeEach(() => {
 // Setup and the app remember what is under way: each test ends with nothing left running.
 afterEach(async () => {
   release();
+  invoke.mockImplementation(async (cmd: string) => (cmd === "list_projects" || cmd === "ensure_project_swarms" ? [...made] : {}));
+  for (const answer of reads) answer();
+  reads = [];
   await settled();
 });
 
@@ -105,6 +110,61 @@ it("setup waits for a project the Add form is still making, then opens it", asyn
   expect(await first).toBeNull();
   await settled();
   expect([names(), finish().textContent, setupView().querySelector(".error")]).toEqual([["Launch"], "Open Launch", null]);
+});
+
+/** Holds each `list_projects` from now on: calling one answers it with the list as it was when it began. */
+function holdLists() {
+  const now = invoke.getMockImplementation()!;
+  invoke.mockImplementation((cmd: string, a: object) => {
+    if (cmd !== "list_projects") return now(cmd, a);
+    const list = [...made];
+    return new Promise((r) => reads.push(() => r(list)));
+  });
+}
+
+it("setup knows a project just added before the list has been read again", async () => {
+  await loadProjects();
+  await startSetup();
+  holdLists();
+  expect(await add("Launch")).toBeNull();
+  expect(reads).toHaveLength(1);
+  finish().click();
+  await settled();
+  expect(names()).toEqual(["Launch"]);
+  expect([state.setup, state.selected]).toEqual([false, "launch"]);
+});
+
+it("setup started again knows the project it just made before the list has been read again", async () => {
+  await loadProjects();
+  await startSetup();
+  holdLists();
+  finish().click();
+  await settled();
+  expect([names(), state.setup]).toEqual([["shop"], false]);
+  pick.mockResolvedValue("/Users/me/other");
+  await startSetup();
+  finish().click();
+  await settled();
+  expect(names()).toEqual(["shop"]);
+});
+
+it("a list read from before the project was added doesn't take it out again", async () => {
+  made = [project("Theirs")];
+  state.joined = [{ room: "theirs" }] as never;
+  await loadProjects();
+  await startSetup();
+  holdLists();
+  // Coming back to the window reads the joined project's status, then the list.
+  const refresh = refreshProject("theirs");
+  await settled();
+  expect(await add("Launch")).toBeNull();
+  await settled();
+  expect(reads).toHaveLength(2);
+  reads[1]();
+  await settled();
+  reads[0]();
+  await refresh;
+  expect(finish().textContent).toBe("Open Launch");
 });
 
 it("the folder window makes no second project when one was added while it was open", async () => {

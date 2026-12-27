@@ -373,7 +373,12 @@ export async function refreshProject(id: string, draw = true) {
   if (p && st.status === "fulfilled") rememberRemote(p);
   state.beads.set(id, beads.status === "fulfilled" ? beads.value : (beads.reason as UiError));
   // Refresh can discover metadata, but must never provision swarms or run host work for guests.
-  try { state.projects = await call<Project[]>("list_projects"); } catch { /* keep what we have */ }
+  // A load begun meanwhile has the newer list.
+  const load = projectLoad;
+  try {
+    const projects = await call<Project[]>("list_projects");
+    if (load === projectLoad) state.projects = projects;
+  } catch { /* keep what we have */ }
   render();
 }
 
@@ -450,13 +455,16 @@ let adding = false;
 
 const STILL_ADDING: UiError = { kind: "busy", message: "Another project is still being added. Try again once it's in the list." };
 
-/** Run setup's `make`, which makes a project, unless one is being made already: the Add form can be
- *  open over setup, and two at once would leave two projects. */
-export async function makingProject<T>(make: () => Promise<T>): Promise<T> {
+/** Run `make`, which makes a project, unless one is being made already: the Add form can be open over
+ *  setup, and two at once would leave two projects. The project is listed before another can be made,
+ *  since setup asks the list whether there is one and reading it again takes a while. */
+export async function makingProject(make: () => Promise<Project>): Promise<Project> {
   if (adding) throw STILL_ADDING;
   adding = true;
   try {
-    return await make();
+    const p = await make();
+    state.projects = [...state.projects.filter((x) => x.id !== p.id), p];
+    return p;
   } finally {
     adding = false;
   }
@@ -466,9 +474,8 @@ export async function makingProject<T>(make: () => Promise<T>): Promise<T> {
  *  form stays where they went and is told how the add ended. */
 export async function addProject(f: { name: string; folder: string; host: string; kitchen: string; storage?: import("./components/projectStorage").StorageRequest }, shown: () => boolean = () => true): Promise<UiError | null> {
   if (adding) return STILL_ADDING;
-  adding = true;
   try {
-    const p = await call<Project>("add_project", f);
+    const p = await makingProject(() => call<Project>("add_project", f));
     if (shown()) {
       state.mode = { kind: "view" };
       state.selected = p.id;
@@ -480,7 +487,5 @@ export async function addProject(f: { name: string; folder: string; host: string
   } catch (e) {
     if (!shown()) toast(`Couldn't add ${f.name}: ${plainWords(call, e, { from: "that Mac", failed: "Yoke couldn't set it up.", unconfirmed: "Add it again and stay on the form to see how to fix that." })}`);
     return e as UiError;
-  } finally {
-    adding = false;
   }
 }
