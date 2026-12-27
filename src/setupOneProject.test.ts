@@ -134,10 +134,11 @@ it("setup knows a project just added before the list has been read again", async
   expect([state.setup, state.selected]).toEqual([false, "launch"]);
 });
 
-it("setup started again knows the project it just made before the list has been read again", async () => {
+it("setup started again knows the project it just made when the list couldn't be read again", async () => {
   await loadProjects();
   await startSetup();
-  holdLists();
+  const now = invoke.getMockImplementation()!;
+  invoke.mockImplementation((cmd: string, a: object) => (cmd === "list_projects" ? Promise.reject({ kind: "failed", message: "timed out" }) : now(cmd, a)));
   finish().click();
   await settled();
   expect([names(), state.setup]).toEqual([["shop"], false]);
