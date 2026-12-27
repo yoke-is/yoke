@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import worker, { type Env } from "../src/index";
 import { SIGNUP_UNITS, UNITS_PER_CREDIT } from "../src/credits";
 import { speechCredits } from "../src/speech";
+import { signedUp } from "./signedUp";
 
 let settings: Env;
 let limited: string[];
@@ -26,6 +27,7 @@ beforeEach(async () => {
   allow = true;
   settings = { ...env, ROOMS_RL: { limit: async ({ key }: { key: string }) => { limited.push(key); return { success: allow }; } } } as Env;
   subject = `user_speech${user++}`;
+  await signedUp(subject);
   bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject(subject).setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
