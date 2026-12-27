@@ -908,11 +908,14 @@ const RECEIPTS: &str = "receipts=\"$root/receipts\"";
 /// `kitchen open` starts the swarm with its supervisor (an agent with role `sous`), so a worker's
 /// swarm always has one beside the cook Start hires; Disconnect suspends the swarm once only the
 /// sous is left. A test's stubbed `status` should list it too.
+/// A plain open that kitchen refuses, changing nothing, because the folder's saved sous has a
+/// conversation goes on with that one (`setup::SAVED_SOUS`).
 fn open_with_receipt(target: &Target, attempt: &str, resume: bool) -> String {
     format!(
-        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nstarted=$(date +%s)\nnowait=\nkitchen open --help </dev/null 2>/dev/null | grep -q -- --no-wait && nowait=--no-wait\nkitchen open --detach $nowait {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nprintf '\\n%s %s\\n' {STATUS_MARK} \"$started\"\ncat \"$r\" 2>/dev/null\nexit $opened",
+        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nstarted=$(date +%s)\nnowait=\nkitchen open --help </dev/null 2>/dev/null | grep -q -- --no-wait && nowait=--no-wait\nkitchen open --detach $nowait {resume} </dev/null 2>\"$r.err\"\nopened=$?\nif [ $opened -ne 0 ] && grep -q {saved} \"$r.err\" && grep -q 'kitchen open --resume' \"$r.err\"; then\n  kitchen open --resume --detach $nowait </dev/null 2>\"$r.err\"\n  opened=$?\nfi\ncat \"$r.err\" >&2\nrm -f \"$r.err\"\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nprintf '\\n%s %s\\n' {STATUS_MARK} \"$started\"\ncat \"$r\" 2>/dev/null\nexit $opened",
         a = sh_quote(attempt),
         f = sh_quote(&target.folder),
+        saved = sh_quote(crate::setup::SAVED_SOUS),
         resume = if resume { "--resume" } else { "" }
     )
 }
@@ -2282,6 +2285,65 @@ mod tests {
         let body = open_with_receipt(&target(), "attempt-1", false);
         assert!(body.contains("grep -q -- --no-wait && nowait=--no-wait"));
         const { assert!(SUPERVISOR_WAIT.as_secs() >= 120) };
+    }
+    /// Runs the open's script against a kitchen whose `open` does `open`; gives how it ended and
+    /// each `open` it was asked for.
+    fn run_open(open: &str) -> (std::process::Output, Vec<String>) {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let mut target = target();
+        target.folder = home.path().display().to_string();
+        let kitchen = home.path().join("kitchen");
+        std::fs::write(
+            &kitchen,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n  *--help*) echo ' --no-wait' ;;\n  open*) echo \"$*\" >> \"$HOME/opens\"; {open} ;;\n  status) echo '{{\"kitchen_id\":\"saved\"}}' ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&kitchen, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let body = script(&target, &open_with_receipt(&target, "attempt-1", false));
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &with_kitchen(&kitchen.display().to_string(), &body)])
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        let receipts = home.path().join(".local/share/yoke-worker/receipts");
+        assert!(!receipts.join("attempt-1.err").exists());
+        let receipt = std::fs::read_to_string(receipts.join("attempt-1")).unwrap();
+        assert!(receipt.contains("saved"), "{receipt}");
+        let opens = std::fs::read_to_string(home.path().join("opens")).unwrap();
+        (out, opens.lines().map(str::to_owned).collect())
+    }
+    #[test]
+    fn the_supervisor_open_goes_on_with_a_saved_conversation_kitchen_wont_replace() {
+        let plain = "open --detach --no-wait";
+        let resume = "open --resume --detach --no-wait";
+        for says in [
+            "ERR_KITCHEN this kitchen's sous has a saved conversation, and kitchen open doesn't replace it. Run kitchen open --resume to go on with it, or kitchen start-over to start a new one and keep a record of the old one.",
+            "ERR_KITCHEN the sous has a saved change of account or model; use kitchen open --resume",
+        ] {
+            let says = sh_quote(says);
+            let (out, opens) = run_open(&format!(
+                "case \"$*\" in *--resume*) ;; *) echo {says} >&2; exit 1 ;; esac"
+            ));
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(opens, [plain, resume]);
+            // One that can't be resumed fails with that reason.
+            let (out, opens) = run_open(&format!(
+                "case \"$*\" in *--resume*) echo lost >&2; exit 3 ;; *) echo {says} >&2; exit 1 ;; esac"
+            ));
+            assert_eq!(out.status.code(), Some(3));
+            assert_eq!(String::from_utf8_lossy(&out.stderr), "lost\n");
+            assert_eq!(opens, [plain, resume]);
+        }
+        let (out, opens) = run_open("echo 'the sous did not start' >&2; exit 4");
+        assert_eq!(out.status.code(), Some(4));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "the sous did not start\n"
+        );
+        assert_eq!(opens, [plain]);
     }
     #[test]
     fn a_kitchen_that_doesnt_say_whether_its_sous_is_ready_counts_it_ready() {
@@ -4293,6 +4355,81 @@ esac
             assert!(!actions.lines().any(|line| line.ends_with(" other")));
             assert!(folder.is_dir());
         }
+    }
+    /// `kitchen ls` names no folder for a stopped swarm, so Start can't tell it is this folder's
+    /// until kitchen refuses to replace its sous. It goes on with that swarm, which was there
+    /// before: Disconnect takes only the worker out of it.
+    #[test]
+    fn a_saved_swarm_start_goes_on_with_is_never_taken_for_one_yoke_made() {
+        use std::os::unix::fs::PermissionsExt;
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let folder = dir.path().join("project");
+        std::fs::create_dir(&folder).unwrap();
+        let target = Target {
+            host: "box".into(),
+            folder: folder.display().to_string(),
+            name: "Worker".into(),
+            signin_code: None,
+        };
+        let path = |name: &str| sh_quote(&dir.path().join(name).display().to_string());
+        let sous = serde_json::json!({"name":"sous","role":"sous","state":"idle"});
+        let cook =
+            serde_json::json!({"name":target.cook(),"role":"eng","state":"idle","backend":"codex"});
+        let agents = |a: &[&serde_json::Value]| serde_json::json!({"kitchen_id":"mine","agents":a});
+        let body = format!(
+            r#"#!/bin/sh
+id=''
+if [ "$1" = --kitchen-id ]; then id="$2"; shift 2; fi
+printf '%s\n' "$*" >> {log}
+case "$1" in
+ls) if [ -f {engine} ]; then printf '%s\n' {on}; else printf '%s\n' {off}; fi ;;
+open) case "$*" in
+  *--resume*) touch {engine} ;;
+  *) echo "ERR_KITCHEN this kitchen's sous has a saved conversation, and kitchen open doesn't replace it. Run kitchen open --resume to go on with it" >&2; exit 1 ;;
+  esac ;;
+status) [ -f {engine} ] || exit 44; if [ -f {hired} ]; then printf '%s\n' {both}; else printf '%s\n' {alone}; fi ;;
+hire) touch {hired} ;;
+clock-out) rm -f {hired} ;;
+suspend) rm -f {engine} ;;
+esac
+"#,
+            log = path("actions"),
+            engine = path("engine.started"),
+            hired = path("cook.started"),
+            on = sh_quote(&serde_json::json!({"kitchens":[{"id":"mine","name":"mine","cwd":target.folder,"running":true}]}).to_string()),
+            off = sh_quote(&serde_json::json!({"kitchens":[{"id":"mine","name":"mine","running":false}]}).to_string()),
+            both = sh_quote(&agents(&[&sous, &cook]).to_string()),
+            alone = sh_quote(&agents(&[&sous]).to_string()),
+        );
+        let bin = dir.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(dir.path().join("kitchen"), body).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
+        let ssh = format!(
+            "#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",
+            facts = sh_quote(&facts(true, true)),
+            home = sh_quote(&dir.path().display().to_string())
+        );
+        for (file, text) in [
+            (bin.join("node"), "#!/bin/sh\ncat >/dev/null\n"),
+            (dir.path().join("ssh"), ssh.as_str()),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let b = Arc::new(bridge);
+        let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+        let run = |action| act(Arc::clone(&b), Arc::clone(&stop), target.clone(), action);
+        assert_eq!(run(Action::Start).unwrap().phase, "running");
+        let actions = std::fs::read_to_string(dir.path().join("actions")).unwrap();
+        assert!(actions.contains("open --resume --detach"), "{actions}");
+        assert!(!load(&b).unwrap()[0].created_engine);
+        run(Action::Disconnect).unwrap();
+        assert!(!dir.path().join("cook.started").exists());
+        assert!(
+            dir.path().join("engine.started").exists(),
+            "Disconnect suspended a swarm Yoke didn't make"
+        );
     }
     /// SSH drops right after `kitchen open` runs, before Yoke learns the new engine's id. After
     /// reconnecting, undo suspends exactly that engine and retry resumes it; engines that

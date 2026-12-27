@@ -641,17 +641,12 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
         return Ok(k);
     }
     let same_folder = |ks: Vec<KitchenInfo>| ks.into_iter().find(|k| matches(k, canonical));
-    let out = b.run(
-        host,
-        Some(canonical),
-        &[
-            "kitchen".into(),
-            "open".into(),
-            "--detach".into(),
-            "--no-wait".into(),
-        ],
-        Duration::from_secs(120),
-    )?;
+    let out = open_swarm(|args| {
+        let argv: Vec<String> = (["kitchen"].iter().chain(args))
+            .map(|a| a.to_string())
+            .collect();
+        b.run(host, Some(canonical), &argv, Duration::from_secs(120))
+    })?;
     if !out.success() {
         return Err(crate::bridge::BridgeError::Failed(
             "Could not start this project's swarm on its Mac.".into(),
@@ -665,6 +660,27 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
             "The project's swarm started but is not available yet.".into(),
         )
     })
+}
+
+/// Whether kitchen refused a plain `kitchen open`, changing nothing, because the sous it saved
+/// comes back only with `kitchen open --resume`: it has a conversation, or an unfinished change of
+/// account or model. An older kitchen replaces that conversation and never says the first.
+fn needs_resume(stderr: &str) -> bool {
+    stderr.contains(SAVED_SOUS) && stderr.contains("kitchen open --resume")
+}
+/// The words both of those refusals share.
+pub(crate) const SAVED_SOUS: &str = "sous has a saved ";
+
+/// Start a folder's swarm: a new one, or the saved one with the conversation it had. `open` runs
+/// `kitchen` in the folder with the arguments it is given.
+fn open_swarm(
+    mut open: impl FnMut(&[&str]) -> BResult<crate::exec::Output>,
+) -> BResult<crate::exec::Output> {
+    let out = open(&["open", "--detach", "--no-wait"])?;
+    if out.success() || !needs_resume(&out.stderr) {
+        return Ok(out);
+    }
+    open(&["open", "--resume", "--detach", "--no-wait"])
 }
 
 /// The running kitchen whose folder is `folder`, starting one there when none runs.
@@ -703,24 +719,23 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     crate::accounts::trust_folders(b.store(), &[folder.to_string()]);
     // Everything kitchen's supervisor needs, on the PATH it keeps.
     let tools = kitchen_tools(&b.tools(LOCAL)?, &claude, &tmux);
-    let out = run(
-        &kitchen,
-        &["open", "--detach", "--no-wait"],
-        Path::new(folder),
-        &tools,
-        Duration::from_secs(120),
-    )
-    .map_err(failed)?;
-    if !out.success() {
-        return Err(crate::bridge::BridgeError::Failed(format!(
-            "kitchen open: {}",
-            out.stderr.trim()
-        )));
-    }
+    open_here(&kitchen, folder, &tools)?;
     until_listed(LISTED_TRIES, LISTED_PAUSE, || {
         Ok(kitchen_in(&b.list_kitchens(LOCAL)?, folder, true))
     })?
     .ok_or_else(|| failed("the swarm started but isn't listed".into()))
+}
+
+/// Start the swarm of `folder` on this Mac.
+fn open_here(kitchen: &Path, folder: &str, tools: &[String]) -> BResult<()> {
+    let failed = crate::bridge::BridgeError::Failed;
+    let wait = Duration::from_secs(120);
+    let out =
+        open_swarm(|args| run(kitchen, args, Path::new(folder), tools, wait).map_err(failed))?;
+    if !out.success() {
+        return Err(failed(format!("kitchen open: {}", out.stderr.trim())));
+    }
+    Ok(())
 }
 
 /// The kitchen whose folder is `folder` (the same real path), if listed; with
@@ -1541,6 +1556,67 @@ mod tests {
         let again = open_named(&rig.bridge, "/work/chef", "Again").unwrap();
         assert_eq!(again.id, p.id);
         assert!(!again.improving);
+    }
+
+    /// What a kitchen with `start-over` says to a plain open over a saved sous, and what any
+    /// says when a change of its account or model wasn't finished.
+    const REFUSALS: [&str; 2] = [
+        "ERR_KITCHEN this kitchen's sous has a saved conversation, and kitchen open doesn't replace it. Run kitchen open --resume to go on with it, or kitchen start-over to start a new one and keep a record of the old one.",
+        "ERR_KITCHEN the sous has a saved change of account or model; use kitchen open --resume",
+    ];
+    fn opens(rig: &crate::bridge::tests::Rig) -> Vec<String> {
+        (rig.calls().iter())
+            .filter(|c| c[0] == "open")
+            .map(|c| c.join(" "))
+            .collect()
+    }
+    /// `open` fails with `says` unless it is given `--resume`, which `resumed` answers.
+    fn refusing(rig: &crate::bridge::tests::Rig, says: &str, resumed: &str, cwd: &str) {
+        rig.kitchen_cases(&format!(
+            r#"  open) case "$*" in *--resume*) {resumed} ;; *) echo {says} >&2; exit 1 ;; esac ;;
+  ls) if [ -e "$(dirname "$0")/resumed" ]; then echo '{{"kitchens":[{{"id":"i7","name":"saved","cwd":"{cwd}","running":true}}]}}'; else echo '{{"kitchens":[{{"id":"i7","name":"saved","cwd":"{cwd}","running":false}}]}}'; fi ;;"#,
+            says = crate::quote::sh_quote(says),
+        ));
+    }
+
+    #[test]
+    fn starting_a_swarm_whose_sous_has_a_conversation_goes_on_with_it() {
+        for says in REFUSALS {
+            let rig = crate::bridge::tests::Rig::new();
+            let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
+            refusing(&rig, says, ": > \"$(dirname \"$0\")/resumed\"", &folder);
+            let kitchen = rig.dir.path().join("kitchen");
+            open_here(&kitchen, &folder, &[]).unwrap();
+            let both = [
+                "open --detach --no-wait",
+                "open --resume --detach --no-wait",
+            ];
+            assert_eq!(opens(&rig), both);
+
+            // On another Mac too.
+            std::fs::remove_file(rig.dir.path().join("resumed")).unwrap();
+            let k = ensure_kitchen_on(&rig.bridge, "box", &folder).unwrap();
+            assert_eq!((k.id.as_str(), k.running), ("i7", true));
+            assert_eq!(opens(&rig)[2..], both);
+        }
+    }
+
+    #[test]
+    fn a_swarm_that_cannot_resume_says_why_and_any_other_failure_is_not_retried() {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
+        let kitchen = rig.dir.path().join("kitchen");
+        let lost = "echo 'ERR_KITCHEN its transcript file is missing' >&2; exit 1";
+        refusing(&rig, REFUSALS[0], lost, &folder);
+        let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
+        assert!(e.contains("its transcript file is missing"), "{e}");
+        assert_eq!(opens(&rig).len(), 2);
+
+        let rex = "ERR_KITCHEN The sous did not start. Run `kitchen open --resume` from a terminal outside Rex.";
+        refusing(&rig, rex, ":", &folder);
+        let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
+        assert!(e.contains("outside Rex"), "{e}");
+        assert_eq!(opens(&rig).len(), 3);
     }
 
     #[test]
