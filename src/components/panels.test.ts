@@ -1644,9 +1644,9 @@ describe("remote agents", () => {
     vi.spyOn(chat, "savedThread").mockReturnValue([{ type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" }]);
     const panel = agentsPanel(p as never);
     expect([panel.classList.contains("help-ask-host"), panel.querySelector(".panel-head h2 > button.help-ask")?.getAttribute("aria-label")], "the heading's ? asks about the whole panel").toEqual([true, "Ask about the agents list"]);
-    // The header reads, in order: fold it away, its name, Add agents, then the total.
+    // The header reads, in order: fold it away, its name, Latest pictures, Add agents, then the total.
     const head = panel.querySelector(".panel-head")!;
-    expect([...head.children].flatMap((c) => (c.classList.contains("panel-title") ? [...c.children] : [c])).map((c) => c.getAttribute("aria-label") ?? c.tagName)).toEqual(["Collapse the agents panel", "H2", "Add agents to Yoke", "1 working, 1 idle"]);
+    expect([...head.children].flatMap((c) => (c.classList.contains("panel-title") ? [...c.children] : [c])).map((c) => c.getAttribute("aria-label") ?? c.tagName)).toEqual(["Collapse the agents panel", "H2", "Latest pictures from the agents", "Add agents to Yoke", "1 working, 1 idle"]);
     expect(panel.querySelector(".remote-mac")).not.toBeNull();
     const { toolbar } = await import("./toolbar");
     for (const el of [panel, toolbar()]) expect(el.querySelector('[title^="Agent-to-agent"], [aria-label^="Agent-to-agent"]')).toBeNull();
