@@ -436,6 +436,24 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_kitchen_takes_a_little_after_its_answer_was_lost_is_seen() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        says(&rig, "now.json", "blocked", LEFT);
+        says(&rig, "next.json", "idle", "null");
+        // The first two looks still find it as an earlier restart left it.
+        rig.kitchen_cases(
+            "  restart) touch \"$(dirname \"$0\")/drop\" ;;\n  status) d=$(dirname \"$0\"); echo look >> \"$d/looks\"; if [ $(wc -l < \"$d/looks\") -le 2 ]; then cat \"$d/now.json\"; else cat \"$d/next.json\"; fi ;;",
+        );
+        lossy(&rig);
+        assert_eq!(press(&rig, &p), Ok(End::Back));
+        assert_eq!(
+            logged(&rig, &p),
+            ["Restarted the agent eng1: it is back, with its conversation"]
+        );
+    }
+
+    #[test]
     fn nothing_is_restarted_while_everything_is_stopped() {
         let (rig, p) = held(TAKEN);
         let stop = std::sync::Arc::new(Stop::load(rig.bridge.store().dir()));
