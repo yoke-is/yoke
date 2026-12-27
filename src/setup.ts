@@ -99,12 +99,20 @@ export async function installAll() {
 }
 let all = false;
 
+/** Say what is wrong in the form, if anything is: whether that stops the add. */
+function stopFor(issue: string | null | undefined): boolean {
+  if (error || issue) {
+    error = issue ?? null;
+    render();
+  }
+  return !!issue;
+}
+
 /** Add the first project the way Add project does: in `folder`, or in a new one when it is empty. */
 async function addFirst(name: string, folder: string) {
   if (working || all || !first) return;
   const form = { name, folder, host: LOCAL, kitchen: "", storage: storage?.value() };
-  error = validateNewProject(form)[0] ?? storage?.error() ?? null;
-  if (error) return render();
+  if (stopFor(validateNewProject(form)[0] ?? storage?.error())) return;
   working = "open";
   render();
   const { element } = first;
@@ -125,7 +133,7 @@ export function setupView(): HTMLElement {
   const busy = working !== null || all;
   if (ready) {
     (storage ??= projectStorage()).element.disabled = busy;
-    (first ??= firstProject((name, folder) => void addFirst(name, folder))).busy(busy, working === "open");
+    (first ??= firstProject((name, folder) => void addFirst(name, folder), () => !stopFor(storage?.error()))).busy(busy, working === "open");
   }
   const row = (s: Step) => {
     const [name, act] = LABELS[s.id] ?? [s.id, "Do it"];

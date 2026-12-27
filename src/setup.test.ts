@@ -138,11 +138,26 @@ describe("the first project", () => {
     expect(app.addProject).not.toHaveBeenCalled();
   });
 
+  it("says what the chosen storage still needs before the folder window opens, and before it makes a folder", async () => {
+    const chat = document.querySelector<HTMLSelectElement>(".project-storage select[name=chat]")!;
+    chat.value = "webdav";
+    chat.dispatchEvent(new Event("change", { bubbles: true }));
+    field().value = "Garden";
+    for (const label of ["Use a folder I already have…", "Create project"]) {
+      press(label);
+      await vi.waitFor(() => expect(document.querySelector(".error")?.textContent).toContain("Enter a private WebDAV HTTPS folder"));
+    }
+    expect(dialog.open).not.toHaveBeenCalled();
+    expect(app.addProject).not.toHaveBeenCalled();
+  });
+
   it("stays, with the name typed, when it couldn't be made, and says why", async () => {
     app.addProject.mockResolvedValue({ kind: "failed", message: "Couldn't make a folder for it in ~/Projects. Use an existing folder instead." });
     field().value = "Garden";
     press("Create project");
     await vi.waitFor(() => expect(document.querySelector(".error")?.textContent).toContain("Couldn't make a folder for it in ~/Projects."));
     expect([app.state.setup, stored.get("yoke.setupPending"), field().value]).toEqual([true, "1", "Garden"]);
+    // A redraw that finds the button enabled again gives it back the keyboard.
+    expect([...document.querySelectorAll<HTMLElement>(".first-project [data-focus-key]")].map((x) => x.dataset.focusKey)).toEqual(["first-project-name", "first-project-create", "first-project-folder"]);
   });
 });
