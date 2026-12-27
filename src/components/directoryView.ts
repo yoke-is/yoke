@@ -1,8 +1,8 @@
 import "../deploy.css";
 import { call, inboxShown, render, selectedProject, setMode, state } from "../app";
-import { agentName, taskBead } from "../agentLogic";
+import { agentName } from "../agentLogic";
 import { agents as agentsState } from "../agents";
-import { beadTitle, chat } from "../chat";
+import { beadTitle } from "../chat";
 import { isRemoteAgent } from "../logic";
 import { signedInPerson } from "../signin";
 import { availability } from "../availability";
@@ -11,6 +11,7 @@ import { directory, type DirMember, type Person, type PersonAgent } from "../dir
 import { roleName } from "../roleNames";
 import { initials } from "../memberAvatarsLogic";
 import { askMembers } from "../ownerRoster";
+import { ownTask } from "./agentColor";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { openAgent, openPerson, openPersonInbox } from "./directoryOpen";
@@ -77,10 +78,8 @@ export function currentDirectory(): Person[] {
     (shown ? [shown] : []).map((p) => {
       const st = state.status.get(p.id);
       const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
-      const tickets = agentsState.briefs.get(p.id)?.tickets;
-      const known = chat.beadIds.get(p.id) ?? new Set<string>();
       const agents = list.map((a) => {
-        const bead = taskBead(a, tickets, known, chat.beadClaims.get(p.id));
+        const { bead } = ownTask(p.id, a);
         return { ...a, shown: agentName(p, a, agentsState.aliases[p.id]), on: bead ? beadTitle(p.id, bead) ?? null : null };
       });
       const local = p.kitchen.host === "local";

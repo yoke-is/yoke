@@ -611,6 +611,8 @@ describe("another Mac's agent's claim on the panel's board", () => {
     expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: true, unsure: true })).toBe("Can't tell which task");
     expect(taskGap({ busy: true, task: false, listRead: false, ticketRead: true })).toBe("Task not read");
     expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: false })).toBe("Task not read");
+    // Its own project's list left it unsure, whether or not the open project's was read.
+    expect(taskGap({ busy: true, task: false, listRead: false, ticketRead: true, unsure: true })).toBe("Can't tell which task");
     // The unread ticket may name the task, whatever the claims say.
     expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: false, unsure: true })).toBe("Task not read");
     expect(taskGap({ busy: false, task: false, listRead: false, ticketRead: true })).toBeNull();

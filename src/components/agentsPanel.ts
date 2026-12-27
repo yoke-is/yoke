@@ -6,7 +6,7 @@ import { kitchenDetails, restartNote, restartUnseen } from "./kitchenRestart";
 import { macRestartSays, restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
-import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
+import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
 import { elapsed, oldestWaiting } from "../thread";
 import { resumeBox } from "./pausedThread";
@@ -36,7 +36,7 @@ import { nodeAgents } from "./nodeAgents";
 import { ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
-import { markColor } from "./agentColor";
+import { markColor, ownTask } from "./agentColor";
 import { setAgentsPanelCollapsed } from "./panes";
 import { atTip, leadAgents } from "../agentPrompts";
 import { macClaim, taskGap, type LightColor, type OtherAgents } from "../agentLogic";
@@ -368,12 +368,12 @@ export function remoteAgentRow(r: Project, a: AgentState, panel: string | null =
 function rowTaskOf(p: Project, a: AgentState, remote = false, panel: string | null = null) {
   const tickets = agents.briefs.get(p.id)?.tickets;
   const first = a.active ? tickets?.[a.active] : undefined;
-  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
+  const own = ownTask(p.id, a);
   const board = remote ? panel : null;
   // `remote` also covers this Mac's agents in a project that isn't open: only another Mac's sign after their Mac.
-  const claim = board && board !== p.id && !own && isRemote(p.kitchen.host) ? claimOn(board, p, a) : null;
-  const task = rowTask(own, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claim?.bead);
-  return { tickets, first, task, unsure: !task && !!claim?.unsure };
+  const claim = board && board !== p.id && !own.bead && isRemote(p.kitchen.host) ? claimOn(board, p, a) : null;
+  const task = rowTask(own.bead, first, p.id, board, chat.beadIds.get(board ?? "") ?? new Set(), claim?.bead);
+  return { tickets, first, task, unsure: !task && (own.unsure || !!claim?.unsure) };
 }
 
 /** The task `a`, on another Mac `r`, claimed on `panel`'s board. */

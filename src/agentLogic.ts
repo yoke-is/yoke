@@ -259,7 +259,8 @@ export function macClaim(
 export function taskGap(f: { busy: boolean; task: boolean; listRead: boolean; ticketRead: boolean; unsure?: boolean }): string | null {
   if (f.task) return f.listRead ? null : "Priority and size not read";
   if (!f.busy) return null;
-  if (!f.listRead || !f.ticketRead) return "Task not read";
+  // Being unsure takes a list that was read: the agent's own project's when it isn't the open one's.
+  if ((!f.listRead && !f.unsure) || !f.ticketRead) return "Task not read";
   return f.unsure ? "Can't tell which task" : "No task found in this project";
 }
 
