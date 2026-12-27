@@ -2192,10 +2192,31 @@ impl GuestRoom {
         if f.seq.is_some_and(|s| self.j.dms_taken.contains(&s)) {
             return self.dm_handled(f.seq);
         }
+        let earlier = self.under_earlier_key(body);
+        // The relay sends what this Mac missed in order, so one with a place it has passed is new
+        // under a key that is over.
+        if earlier && f.seq.is_none_or(|s| s <= self.j.last_seq) {
+            eprintln!("yoke: a direct message under an earlier key came out of order: refused");
+            return;
+        }
         let store = self.dms();
         let me = self.j.member.clone();
         let key = self.opening(body, f.seq);
         match dm::open(&key, sender, &self.j.room, from, &me, body) {
+            // Words and receipts are history, and a Halt only ends work: it holds even when the
+            // host's app isn't there to say it again. The rest takes the newest key, and the
+            // host's app sends again what still stands.
+            Ok(s)
+                if earlier
+                    && !matches!(
+                        s,
+                        dm::Sealed::Message(_)
+                            | dm::Sealed::Receipt { .. }
+                            | dm::Sealed::Halt { .. }
+                    ) =>
+            {
+                eprintln!("yoke: a notice from {from:?} under an earlier key was passed over")
+            }
             Ok(dm::Sealed::Message(m)) => {
                 // Not kept: left for the relay to replay on the next connection.
                 if let Err(e) = store.keep(&me, &m, now_ms()) {
@@ -2409,11 +2430,16 @@ impl GuestRoom {
             "agents" => {
                 let opened: Option<serde_json::Value> =
                     self.open_body("agents", &body, f.seq).map(|(_, v)| v);
-                if let Some(v) = &opened {
+                // One under an earlier key is shown, but puts no agent in or out: that starts and
+                // stops messages for it, and the host's app sends the list again after a change.
+                if let Some(v) = opened.as_ref().filter(|_| !self.under_earlier_key(&body)) {
                     self.reconcile_offers(v);
                 }
                 self.j.agents = opened.or(self.j.agents.take())
             }
+            // The window sends the host what its canvas holds, as this person's own work. Nothing is
+            // lost: a new key, like each new connection, syncs every canvas again.
+            "yjs" if self.under_earlier_key(&body) => {}
             "yjs" => match crate::canvas_room::open(
                 &self.opening(&body, f.seq),
                 Sender::Host,

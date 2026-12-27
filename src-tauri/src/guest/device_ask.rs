@@ -264,6 +264,13 @@ impl GuestRoom {
         theirs.unwrap_or_else(|| self.key.clone())
     }
 
+    /// Whether a frame's body is under an earlier key than the newest this device knows of. False
+    /// for a guest without a seat, who knows of one key only.
+    pub(super) fn under_earlier_key(&self, body: &str) -> bool {
+        let epoch = crate::seal::epoch_of(body);
+        (self.j.device.as_ref()).is_some_and(|s| !epoch.is_ok_and(|e| s.keys.may_act_on(e)))
+    }
+
     /// Whether a frame can't be read with this device's keys. One under a newer epoch waits, and
     /// the relay's keys are read; one under an epoch this device never got is passed for good.
     pub(super) fn unread(&mut self, f: &Frame) -> bool {

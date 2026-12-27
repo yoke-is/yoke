@@ -1340,3 +1340,58 @@ fn the_tasks_go_again_right_after_a_key_change() {
     let again = h.snapshot("beads", &tasks).unwrap();
     assert_eq!(crate::seal::epoch_of(again.body.as_deref().unwrap()), Ok(2));
 }
+
+#[test]
+fn channels_and_unanswered_messages_for_a_members_agent_go_again_right_after_a_key_change() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let sous = FakeSous::default();
+    let mut h = room(d.path(), &relay);
+    h.room.members[0].role = RoomRole::Owner;
+    h.room.ask_takers.insert(ANN.into());
+    h.room.owner_agents.push(crate::room::OwnerAgent {
+        member: ANN.into(),
+        name: "scout".into(),
+        runtime: "claude".into(),
+        approved_at: 1,
+    });
+    h.use_device_keys(keys(&Kc::default(), &Kc::default()), 1);
+    let hello = Frame {
+        dm: Some(true),
+        channels: Some(true),
+        ..hello()
+    };
+    h.on_frame(hello, &sous, &relay);
+    let scout = crate::room::OwnerAgentRef {
+        member: ANN.into(),
+        name: "scout".into(),
+    };
+    h.ask_owner_agent(&Author::default(), None, &scout, "go", None, None, &sous)
+        .unwrap();
+    // What goes to Ann by direct message in one round, opened with the room's key now.
+    let round = |h: &mut HostRoom| {
+        let mut frames = h.tick(&sous, false);
+        frames.extend(h.settle_asked(crate::chat::now_ms(), &sous).0);
+        let mut kinds = Vec::new();
+        for f in frames.iter().filter(|f| f.to.as_deref() == Some(ANN)) {
+            let body = f.body.as_deref().unwrap();
+            let (_, plain) = h
+                .key
+                .open(Sender::Host, crate::dm::KIND, "r1", body)
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+            kinds.push(v["kind"].as_str().unwrap().to_string());
+        }
+        kinds
+    };
+    assert_eq!(
+        round(&mut h),
+        ["channels"],
+        "the message went as it was sent"
+    );
+    assert!(round(&mut h).is_empty());
+    h.revoke(BO, &relay).unwrap();
+    assert_eq!(h.key.epoch(), 2);
+    assert_eq!(round(&mut h), ["channels", "ask"]);
+    assert!(round(&mut h).is_empty());
+}
