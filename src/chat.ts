@@ -1,5 +1,6 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
+import { onlyThroughRead } from "./messageReads";
 import { noteBlockStarts } from "./blockedFor";
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
@@ -44,7 +45,7 @@ export interface Sending { id: string; at: number; text: string; context?: strin
 export const chat = {
   /** Each project's thread. A change always sets a new array, never edits one in place:
    *  the chat keeps drawn turns while the array is the same (chatView.ts). */
-  threads: new Map<string, ChatEvent[]>(),
+  threads: onlyThroughRead<string, ChatEvent[]>(),
   agentRequests: new Map<string, AgentRequestState[]>(),
   /** Why a thread or message couldn't be checked on the last poll, by project or message id. */
   pollError: new Map<string, string>(),
@@ -1251,16 +1252,22 @@ function open(id: string): Turn[] {
   return threadTurns(id).filter((t) => !t.answered && !t.cancelled && inWindow(t) && state.projects.some((p) => p.id === t.to));
 }
 
+/** Whether a message in project `id`'s thread is still being sent, however old: only a poll sends
+ *  it, or says that it didn't go or may not have. */
+function unsent(id: string): boolean {
+  return threadTurns(id).some((t) => t.sending && !t.answered && !t.cancelled);
+}
+
 export function inWindow(t: Turn): boolean {
   return Date.now() - waitingSince(t) < POLL_FOR_MS;
 }
 
-/** Poll every thread with an open message, and every project's thread now and then for what
+/** Poll every thread with an open or unsent message, and every project's thread now and then for what
  *  its Concierge posts unasked; keep the answering kitchens' state fresh. */
 export function startPolling() {
   setInterval(() => {
     for (const id of chat.threads.keys()) {
-      if (open(id).length || chat.pollError.has(id) || chat.agentRequests.get(id)?.some(r => r.can_poll)) void poll(id);
+      if (open(id).length || unsent(id) || chat.pollError.has(id) || chat.agentRequests.get(id)?.some(r => r.can_poll)) void poll(id);
     }
   }, POLL_MS);
   setInterval(() => {

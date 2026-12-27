@@ -285,6 +285,23 @@ fn refused_before_queueing(detail: &str) -> bool {
         || detail.contains("ERR_KITCHEN unknown cook ")
 }
 
+/// Whether ssh says it never got in, so the command it was given didn't run. Anything else it says,
+/// such as a connection that closed, can come after the command ran.
+fn never_connected(said: &str) -> bool {
+    [
+        "connect to host",
+        "Could not resolve hostname",
+        "Permission denied",
+        "Too many authentication failures",
+        "Host key",
+        HOST_KEY_UNCONFIRMED,
+        "kex_exchange_identification",
+        "banner exchange",
+    ]
+    .iter()
+    .any(|words| said.contains(words))
+}
+
 /// What the chief of staff is told when the human cancels message `id`: the
 /// message quoted (its start, if long) so it can tell which ticket that was.
 pub(crate) fn cancel_notice(
@@ -1920,6 +1937,7 @@ impl KitchenBridge {
     ) -> Result<()> {
         let (_, agent) = chief_of_staff(project);
         self.send_review_to(project, agent, id, text, threads)
+            .map(|_| ())
     }
 
     pub(crate) fn send_review_to(
@@ -1929,7 +1947,7 @@ impl KitchenBridge {
         id: &str,
         text: &str,
         threads: &crate::chat::Threads,
-    ) -> Result<()> {
+    ) -> Result<Sent> {
         crate::agents::check_cook(agent)?;
         let author = Author {
             role: Role::Automatic,
@@ -1947,7 +1965,6 @@ impl KitchenBridge {
             threads,
             false,
         )
-        .map(|_| ())
     }
 
     /// Withdraw a scheduled review without attributing the request to a person.
@@ -2173,7 +2190,24 @@ impl KitchenBridge {
         let sent = match joined {
             Some(sent) => sent,
             None => {
-                let sent = self.queue_message(&k, agent, id, &body)?;
+                let sent = self.queue_message(&k, agent, id, &body);
+                let unknown = match &sent {
+                    Ok(sent) => sent.ticket_id().is_none(),
+                    Err(e) => matches!(
+                        e,
+                        BridgeError::Unconfirmed(_)
+                            | BridgeError::Unreachable(_)
+                            | BridgeError::Timeout(_)
+                    ),
+                };
+                if person && unknown {
+                    if let Err(e) = crate::waiting::may_have_gone(self.store.dir(), id) {
+                        crate::report::record(&format!(
+                            "waiting messages: {id} may have gone, and that wasn't kept: {e}"
+                        ));
+                    }
+                }
+                let sent = sent?;
                 if let Some(ticket) = sent.ticket_id().filter(|_| person) {
                     if let Err(e) = crate::waiting::set_last_ticket(
                         self.store.dir(),
@@ -2285,10 +2319,6 @@ impl KitchenBridge {
         crate::remote_recovery::running(self)
             .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
         self.queue_message(&kitchen, cook, id, body)
-            .map_err(|error| match error {
-                BridgeError::Unreachable(detail) => BridgeError::Unconfirmed(detail),
-                other => other,
-            })
     }
 
     fn queue_message(
@@ -2304,6 +2334,7 @@ impl KitchenBridge {
             .map_err(|e| match e {
                 BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
                 BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
+                BridgeError::Unreachable(d) if !never_connected(&d) => BridgeError::Unconfirmed(d),
                 e => e,
             })?;
         Ok(Sent {
@@ -2329,17 +2360,19 @@ impl KitchenBridge {
         if self.ticket_status(k, &ahead).ok()?.as_deref() != Some(crate::waiting::QUEUED) {
             return None;
         }
+        let before = crate::waiting::kept(dir, id);
         let entry = crate::waiting::Entry {
             id: id.into(),
             thread: thread.into(),
             project: project.id.clone(),
             agent: agent.into(),
             ticket: ahead.clone(),
-            at: crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms),
+            at: (before.as_ref()).map_or_else(crate::chat::now_ms, |e| e.at),
             body: body.into(),
             resent: false,
             first: false,
             copy: crate::waiting::Copied::No,
+            maybe_sent: false,
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
@@ -2347,7 +2380,18 @@ impl KitchenBridge {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
-            let _ = crate::waiting::take(dir, id);
+            // Sent before, it may have a file there, which only what was kept can name. The write
+            // may have landed too, though it failed.
+            let _ = match before {
+                Some(e) => crate::waiting::keep(
+                    dir,
+                    crate::waiting::Entry {
+                        copy: crate::waiting::Copied::Maybe,
+                        ..e
+                    },
+                ),
+                None => crate::waiting::take(dir, id).map(drop),
+            };
             return None;
         }
         Some(Sent {
@@ -2382,6 +2426,7 @@ impl KitchenBridge {
                 resent: false,
                 first: true,
                 copy: crate::waiting::Copied::No,
+                maybe_sent: false,
             },
         );
         if let Err(e) = kept {
@@ -2443,6 +2488,19 @@ impl KitchenBridge {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// The swarm's id for the ticket whose text names message `id`, or `None` when it has none.
+    /// Reads the swarm's whole ticket history, so it is for a send that couldn't be confirmed.
+    pub(crate) fn ticket_naming(&self, k: &KitchenRef, id: &str) -> Result<Option<String>> {
+        check_id(id)?;
+        let text = self.kitchen_call(&k.host, &k.name, &["status", "--full"])?;
+        let listed: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| BridgeError::Parse(format!("kitchen status --full: {e}")))?;
+        Ok((listed["tickets"].as_array().into_iter().flatten())
+            .find(|t| t["text"].as_str().is_some_and(|text| text.contains(id)))
+            .and_then(|t| t["id"].as_str())
+            .map(str::to_string))
     }
 
     /// Writes message `id` into `agent`'s waiting folder on the Mac it runs on.

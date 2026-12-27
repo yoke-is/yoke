@@ -1148,7 +1148,7 @@ export const SCENES = {
     query: 'asks',
     steps: [
       { text: 'Click an Inbox item: a card says what it needs from you, why, and what’s recommended.', at: '.inbox-card .inbox-card-part strong' },
-      { text: 'Approve sends the answer. Discuss talks it over with the project lead, inside the card.', at: '.inbox-card .inbox-card-actions button' },
+      { text: 'The first button is the step it needs: here, Approve sends the answer. Show in the chat opens the question there.', at: '.inbox-card .inbox-card-actions button' },
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
@@ -1273,8 +1273,6 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
-      // Only you can do starts closed; its heading opens it.
-      await page.locator('section[aria-label="Only you can do"] .needs-toggle').click();
       await page.locator('section[aria-label="Only you can do"] [data-hands-id]').first().waitFor();
       await page.locator('section[aria-label="Tasks that need you"] .inbox-item').first().waitFor();
       return { selector: '.window', pad: 0 };
@@ -1631,6 +1629,49 @@ export const SCENES = {
       });
       await page.locator('.chat-new-messages').waitFor({ timeout: 10_000 });
       return { selector: '.chat-new-messages', pad: 220 };
+    },
+  },
+  'chat-voices': {
+    alt: 'The main chat with other people’s words larger, a line where the next conversation starts, and a thread with a gray routine answer above one that needs you, in the normal colour',
+    query: 'agentnames&members=3',
+    steps: [
+      { text: 'What other people write is a size larger.', at: '.thread-list .msg.them .bubble p' },
+      { text: 'A line marks where another person starts the next conversation.', at: '.thread [data-msg="voices3"] .who' },
+      { text: 'An agent’s routine answer is gray.', at: '.thread-list .msg.under-ask:not(.needs-person) > .reply-body p' },
+      { text: 'One marked as needing you keeps its normal colour.', at: '.thread-list .msg.needs-person > .reply-body p' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      // Only these conversations, read from the mock's storage.
+      await page.evaluate(async () => {
+        const id = '01SEEDLOCAL', now = Date.now();
+        const priya = { id: 'm1', name: 'Priya Nair', role: 'guest' }, sam = { id: 'm0', name: 'Sam Ortiz', role: 'guest' };
+        const sent = (msg, m, text, author) => ({ type: 'sent', id: msg, at: now - m * 60_000, to: id, label: 'Concierge', text, ...(author ? { author } : {}) });
+        const answer = (msg, m, n, text, from) => ({ type: 'reply', id: msg, at: now - m * 60_000, file: `${msg}-${n}.md`, seq: null, is_final: true, text, from });
+        localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify([
+          sent('voices1', 41, 'Can we give people a little longer to pause while they dictate?', priya),
+          answer('voices1', 38, 1, 'Yes. The countdown now waits two seconds before it sends.', 'Atlas'),
+          sent('voices2', 27, 'Does Stop still end the recording right away?'),
+          answer('voices2', 24, 1, 'Yes. The button and the shortcut both stop it at once.', 'Cedar'),
+          sent('voices3', 12, 'I tried the new build on my laptop. Two seconds feels right.', sam),
+          answer('voices3', 10, 1, 'The headset kept recording through a two-second pause, and the tests pass.', 'Atlas'),
+          answer('voices3', 6, 2, 'Shall I merge it before the demo?\n\n<!-- yoke:needs-answer -->', 'Atlas'),
+        ]));
+        const [{ state, select, render }, { chat, loadThreads }] = await Promise.all([import('/src/app.ts'), import('/src/chat.ts')]);
+        select(id);
+        chat.threads.delete(id);
+        await loadThreads(state.projects);
+        chat.threads.set(id, chat.threads.get(id).filter((e) => e.id.startsWith('voices')));
+        render();
+      });
+      await page.getByRole('button', { name: 'Collapse the sidebar' }).click();
+      await page.locator('.thread .thread-bar[data-thread="voices3"]').click();
+      // Off the messages, so none shows its hover buttons.
+      await page.mouse.move(0, 0);
+      await page.locator('.thread-list .msg.needs-person').waitFor();
+      await settled(page, '.thread-list .msg.needs-person');
+      return { selector: '.window', pad: 0 };
     },
   },
   'settled-ask': {
