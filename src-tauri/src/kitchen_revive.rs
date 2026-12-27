@@ -430,12 +430,13 @@ fn up_within(
 ) -> bool {
     let mut down_until = Instant::now() + coming_up;
     while !stop.is_stopped() {
-        // Read before the status, so a reopen that ends in between is seen by the next one. Only a
-        // kitchen that is down waits for it: the pass may be busy with another Mac's for minutes.
-        let reopening = !stop.kitchen_turn_free();
+        // Read before the status, so a reopen that ends in between is seen by the next one.
+        let reopening = stop.is_reopening(&project.kitchen);
         match status(b, stop, project) {
+            Ok(_) => break,
+            // However it reads: its Mac may be one Resume can't reach yet.
+            Err(_) if reopening => down_until = Instant::now() + coming_up,
             Err(Down::Starting) => {}
-            Err(Down::NotRunning(_)) if reopening => down_until = Instant::now() + coming_up,
             Err(Down::NotRunning(_)) if Instant::now() < down_until => {}
             _ => break,
         }
@@ -736,6 +737,39 @@ mod tests {
         read(&f, &k).unwrap();
         f.stop.stop_and_wait("key", Duration::from_secs(20));
         waited(&|| drop(f.stop.resume(&[]).unwrap()));
+    }
+
+    #[test]
+    fn a_ticket_waits_while_resume_retries_the_kitchens_mac_until_it_answers_or_fails() {
+        for back in [true, false] {
+            let f = fake();
+            f.project("box");
+            let p = f.b.store().load_projects().unwrap().unwrap().remove(0);
+            fs::write(f.path("up"), "").unwrap();
+            f.stop.stop_and_wait("key", Duration::from_secs(20));
+            assert!(!f.path("up").exists(), "the stop suspended it");
+            let (ssh, kept) = (f.path("ssh"), f.path("ssh-kept"));
+            fs::rename(&ssh, &kept).unwrap();
+            fs::write(
+                &ssh,
+                "#!/bin/sh\necho 'ssh: connect to host box port 22: Operation timed out' >&2\nexit 255\n",
+            )
+            .unwrap();
+            fs::set_permissions(&ssh, fs::metadata(&kept).unwrap().permissions()).unwrap();
+            let tries = if back { 5 } else { 1 };
+            f.stop
+                .set_reopen_waits(&vec![Duration::from_secs(2); tries]);
+            f.stop.resume(&[]).unwrap();
+            let (b, stop, q) = (Arc::clone(&f.b), Arc::clone(&f.stop), p.clone());
+            let wait = std::thread::spawn(move || up_within(&b, &stop, &q, Duration::ZERO));
+            std::thread::sleep(Duration::from_secs(1));
+            assert!(!wait.is_finished(), "Resume tries its Mac again");
+            if back {
+                fs::rename(&kept, &ssh).unwrap();
+            }
+            assert!(wait.join().unwrap());
+            assert_eq!(f.path("up").exists(), back);
+        }
     }
 
     #[test]

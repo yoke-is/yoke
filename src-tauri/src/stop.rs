@@ -332,7 +332,7 @@ impl Stop {
     }
 
     #[cfg(test)]
-    fn set_reopen_waits(&self, waits: &[Duration]) {
+    pub(crate) fn set_reopen_waits(&self, waits: &[Duration]) {
         *self.reopen_waits.lock().unwrap() = waits.to_vec();
     }
 
@@ -924,6 +924,19 @@ impl Stop {
         drop(self.kitchen_turn.hold());
     }
 
+    /// Whether Resume still has `k` to reopen: it waits its turn, is being opened, or is on a Mac
+    /// that couldn't be reached and is tried again. Not one whose reopen failed, or one left from
+    /// a run of Yoke that quit.
+    pub fn is_reopening(&self, k: &KitchenRef) -> bool {
+        let owed = |r: &KitchenStop| r.names(k) && r.problem.is_none();
+        let busy = *self
+            .kitchen_turn
+            .busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        busy && self.reopening().iter().any(owed)
+    }
+
     /// Run `f`, a kitchen job on `k` outside Stop's own (reopening a kitchen that went down by
     /// itself), in the kitchen turn, unless everything is stopped or this stop suspended `k`
     /// once the turn is ours. A stop's pass waits for `f` to finish, as it waits for Resume's
@@ -940,13 +953,9 @@ impl Stop {
         self.kitchen_turn.hold()
     }
 
-    /// Whether no kitchen reopen or suspend pass is under way.
-    pub(crate) fn kitchen_turn_free(&self) -> bool {
-        !*self
-            .kitchen_turn
-            .busy
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+    #[cfg(test)]
+    fn kitchen_turn_free(&self) -> bool {
+        !*self.kitchen_turn.busy.lock().unwrap()
     }
 
     /// `patient`: a Mac that can't be reached is tried again before its failure shows.
