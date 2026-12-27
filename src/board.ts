@@ -60,6 +60,7 @@ import {
   buildBoard,
   columnOf,
   columnTitle,
+  STATUS_COLOR,
   commentTicket,
   posted,
   type Posted,
@@ -100,6 +101,7 @@ import {
   APPROVED,
   citedMessages,
 } from "./boardLogic";
+import { hostOnlyMark, sendingHostOnly } from "./imessageLogic";
 import { discussionSignature, withComments, type DiscussionLine } from "./epicDiscussionLogic";
 import { CanvasIcon, icon } from "./components/icons";
 import type { SecretLinkTarget } from "./components/secretLinkButton";
@@ -108,6 +110,7 @@ import { docLink } from "./components/docLink";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnconfirmed, isUnreachable, plainWords, type Project, type UiError } from "./logic";
+import { leaseLines, leaseMark, type TaskLease } from "./serverProjectLogic";
 import { attachedCanvases, canvasPath, hasCanvas, newCanvasId, sendTicket } from "./canvas/canvasLogic";
 import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
@@ -139,8 +142,9 @@ export const TOAST_MS = 8000;
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
-  /** The project is on the server: whether this person may change its tasks, and who may hold one. */
-  server?: () => { write: boolean; people: string[] } | undefined;
+  /** The project is on the server: whether this person may change its tasks, who may hold one, and
+   *  which of them a Mac took. */
+  server?: () => { write: boolean; people: string[]; leases?: Record<string, TaskLease> } | undefined;
   pageAccess?: () => Pick<PageAccess, "publications" | "deploy">;
   media?: (id: string, sources: string[]) => TaskMedia[];
   mentions: (id: string) => BeadMention[];
@@ -398,6 +402,10 @@ class Board {
   /** The agents on each card as last drawn, and that map as text, so a poll can tell it changed. */
   private onCards: ReadonlyMap<string, Worker[]> = new Map();
   private onCardsKey = "";
+  /** What the cards and the open task last said about the Macs that took them. */
+  private drawnLeases = "";
+  /** Tasks whose Stop or Allow again is on its way. */
+  private leasing = new Set<string>();
   /** `deferredKey` when last drawn. */
   private drawnDeferred = "";
   private drawnStartReason: string | null = null;
@@ -512,7 +520,7 @@ class Board {
       if (same && this.beads) beads = this.beads;
       // An agent moving between cards redraws them too, not only a change in bd. Anything else a
       // card shows that can change while the list doesn't needs its key here or a `tickAges` read.
-      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || (!!this.detail && this.startReason() !== this.drawnStartReason);
+      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || this.leasesKey() !== this.drawnLeases || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
       this.stale = false;
@@ -1460,7 +1468,9 @@ class Board {
     })) : null;
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => void this.close());
-    return h("div", { class: "drawer-head" }, this.idChip(id, data, heading, canvasOpen), heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
+    const chip = this.idChip(id, data, heading, canvasOpen);
+    focusKeyed(chip.querySelector<HTMLElement>(".pill-open")!, "task-id");
+    return h("div", { class: "drawer-head" }, chip, heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
   }
 
   /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask. */
@@ -1571,6 +1581,7 @@ class Board {
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
     this.drawnDeferred = deferredKey(this.beads ?? []);
+    this.drawnLeases = this.leasesKey();
     this.drawnStartReason = this.startReason();
     const active = document.activeElement;
     const focusedResize = active === this.resize;
@@ -1702,7 +1713,7 @@ class Board {
   /** How many Backlog tasks an agent's claim command may take now: fewer than Backlog when some
    *  are held, waiting on the person, kept for the host's approval or lessons. */
   private claimable(backlog: Bead[], byId: Map<string, Bead>): HTMLElement {
-    const n = backlog.filter((b) => claimableNow(b, byId)).length;
+    const n = backlog.filter((b) => claimableNow(b, byId) && !this.stopOn(b)).length;
     const count = h("p", { class: "lane-claimable", title: callOwner("Tasks an agent may claim now: open, not held, waiting on no open task, with no open child task, and not kept for you, the owner's approval, an access agents lack, or a lesson.") }, `${n} claimable now`);
     if (!this.order.size) return count;
     const note = h("p", { class: "lane-order-note" }, `${callOwner("Your tasks share one line with the owner's.")} An agent asking for its next task gets the highest priority first, then by epic order, then the oldest.`);
@@ -2332,6 +2343,7 @@ class Board {
       ),
       blocked ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
+      this.leaseMark(b),
       column === "in_progress" ? this.age(b) : null,
       column === "done" && !this.room ? this.shipping(b) : null,
       // A task marked blocked by label is still in the claim command's line, but its card says Blocked.
@@ -2365,6 +2377,7 @@ class Board {
       // Its line counts held tasks; a hold on the epic itself is said as a task card says it.
       columnOf(b, byId) === "blocked" ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
+      this.leaseMark(b),
       epicBoard(s.strip, (id) => void this.open(id)),
       h("div", { class: "epic-foot" },
         h("p", { class: "line" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
@@ -2731,6 +2744,7 @@ class Board {
     let body: Node[];
     let talk: HTMLElement | null = null;
     let state: HTMLElement | null = null;
+    let lease: HTMLElement | null = null;
     // A task with no read yet, or whose read bd was too slow for, is drawn from the Board's list.
     // Its comments aren't known, so neither is what depends on them; each poll reads it again.
     const failed = data && "kind" in data ? data : null;
@@ -2752,6 +2766,7 @@ class Board {
       const status = statusColumn(known, this.beads ?? [], byId);
       const workers = this.onCards.get(b.id) ?? [];
       const responsible = workers.find((w) => w.agent.toLowerCase() === assignee.assignee?.trim().toLowerCase());
+      lease = this.leaseSection(known);
       const labels = plainLabels(known);
       const risk = this.riskPill({ ...known, labels: b.labels });
       // Agents on the task beside the one Responsible for it: nothing else on the card names them.
@@ -2805,7 +2820,7 @@ class Board {
     const epic = !!talk?.classList.contains("epic-discussion");
     const panel = h("aside", { class: "drawer", "aria-label": "Task details", "data-card": id, "data-parts": [talk && "chat", writes && "box", this.canvas && "canvas"].filter(Boolean).join(" ") }, this.resize,
       h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` },
-        h("div", { class: "task-top" }, head, state, howLong),
+        h("div", { class: "task-top" }, head, state, lease, howLong),
         h("div", { class: "task-meta" }, note, ...body),
         talk ? h("div", { class: "task-chat" }, talk) : null,
         writes ? h("div", { class: "task-compose", "data-epic": String(epic) }) : null));
@@ -2813,6 +2828,57 @@ class Board {
     if (this.canvas) panel.hidden = true;
     else closesOnEscape(panel, () => void this.close());
     return panel;
+  }
+
+  private leasesKey(): string {
+    const leases = this.server?.leases ?? {};
+    const status = new Map((this.beads ?? []).map((b) => [b.id, b.status]));
+    return JSON.stringify(Object.entries(leases).map(([id, l]) => [id, leaseLines(l, status.get(id) ?? "open", Date.now()), l.state, l.stop, l.allow]));
+  }
+
+  /** The Stop that keeps every agent off an unfinished task: asked for, or done and not allowed again. */
+  private stopOn(b: Bead): TaskLease | null {
+    const l = this.server?.leases?.[b.id];
+    return l && b.status !== "closed" && (l.state === "stopping" || l.state === "stopped") ? l : null;
+  }
+
+  private leaseMark(b: Bead): HTMLElement | null {
+    const l = this.server?.leases?.[b.id];
+    const mark = l && leaseMark(l, b.status, Date.now());
+    return mark ? h("p", { class: "card-lease", "data-state": l.state }, mark) : null;
+  }
+
+  /** Who took the open task on which Mac, how a Stop of it stands, and Stop or Allow again for whoever may. */
+  private leaseSection(b: Bead): HTMLElement | null {
+    const l = this.server?.leases?.[b.id];
+    const lines = l ? leaseLines(l, b.status, Date.now()) : [];
+    if (!l || !lines.length) return null;
+    const act = l.stop ? "stop" : l.allow ? "allow" : null;
+    const press = act && h("button", { type: "button", class: "btn", "aria-label": `${act === "stop" ? "Stop" : "Allow again"}: ${b.title || this.label(b)}` }, act === "stop" ? "Stop" : "Allow again");
+    press?.addEventListener("click", () => void this.stopOrAllow(b, act!));
+    const said = h("div", { class: "task-lease-lines" }, ...lines.map((line) => h("p", {}, line)));
+    // The keyboard goes to what a press led to and stays there, never on to the opposite button: a held
+    // Enter on Stop would allow it again as soon as its Mac answered. Once the words go too, to the task's id.
+    said.tabIndex = -1;
+    focusKeyed(said, "task-lease", "task-id");
+    if (press) focusKeyed(press, `task-lease-${act}`, "task-lease", "task-id");
+    return h("div", { class: "task-lease", "data-state": l.state }, said, press);
+  }
+
+  private async stopOrAllow(b: Bead, act: "stop" | "allow") {
+    if (this.leasing.has(b.id)) return;
+    this.leasing.add(b.id);
+    try {
+      const outcome = await this.call<string | null>(act === "stop" ? "server_stop_task" : "server_allow_task", { id: this.project.id, bead: b.id });
+      // The others show on the task.
+      if (act === "stop" && outcome === "already_finished" && !this.server?.leases?.[b.id]) this.toast(`${this.label(b)} had already finished.`);
+      if (outcome === "not_found") this.toast(`No agent has taken ${this.label(b)}.`);
+    } catch (e) {
+      this.toast(`Couldn't ${act === "stop" ? "stop" : "allow"} ${this.label(b)}${act === "allow" ? " again" : ""}: ${plainWords(this.call, e)}`);
+    } finally {
+      this.leasing.delete(b.id);
+      this.reread();
+    }
   }
 
   private async create(title: string): Promise<boolean> {
@@ -2877,7 +2943,11 @@ class Board {
   private identityPill(b: Bead, byId: Map<string, Bead>, options: TaskPillOptions & { open?: () => void } = {}): HTMLElement {
     const size = sizeOf(b);
     const { open, ...pillOptions } = options;
-    const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark: beadMark(b, this.beads ?? [], byId), priority: b.priority, size: size?.code }, open ?? (() => void this.open(b.id)), { stopPropagation: true, ...pillOptions });
+    let mark = beadMark(b, this.beads ?? [], byId);
+    // Its status stays In progress until someone allows it again, but nothing is to run on it: no green.
+    const stop = this.stopOn(b);
+    if (stop) mark = { ...mark, color: STATUS_COLOR.blocked, words: leaseMark(stop, b.status, Date.now())! };
+    const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark, priority: b.priority, size: size?.code }, open ?? (() => void this.open(b.id)), { stopPropagation: true, ...pillOptions });
     if (size) pill.querySelector<HTMLElement>(".pill-size")!.title = `Size ${size.code}: ${size.meaning}`;
     return pill;
   }
@@ -3160,6 +3230,13 @@ class Board {
       if (this.detail) this.render();
       return;
     }
+    if (this.leasesKey() !== this.drawnLeases) {
+      this.render();
+      // Whose task it is and where it stands moved with it.
+      void this.reread();
+      if (this.detail) void this.reload(this.detail.id);
+      return;
+    }
     // The move a task offers redraws as Share's does: asked, moving, then moved.
     if (this.drawnMove !== null && this.drawnMove !== liveServerMoveKey(this.project)) {
       // A keyboard press of the move keeps focus on what replaces it (Move sharing, after the first press).
@@ -3229,7 +3306,9 @@ class Board {
         jump.title = "Show in the agent-to-agent chat log";
         jump.setAttribute("aria-label", `${jump.textContent}. ${jump.title}`);
       }
-      return h("li", { class: `discussion-line${l.mine ? " mine" : ""}${l.reply ? " reply" : ""}${l.comment ? " card-comment" : ""}`, "data-msg": l.key },
+      const events = chat.threads.get(this.project.id);
+      const only = l.sending ? sendingHostOnly(events, chat.sending.get(this.project.id)?.find((m) => m.id === l.turn)) : hostOnlyMark(events, l.turn);
+      return h("li", { class: `discussion-line${l.mine ? " mine" : ""}${l.reply ? " reply" : ""}${l.comment ? " card-comment" : ""}`, "data-msg": l.key, ...only },
         h("div", { class: "who" }, h("b", {}, l.who), Number.isFinite(l.at) ? ` ${when(new Date(l.at).toISOString())}` : "", jump),
         h("div", { class: "text" }, ...this.mediaProse(l.text, !l.comment)),
         tasks.length ? h("div", { class: "discussion-tasks" }, h("span", { class: "muted" }, "Filed from this:"), ...tasks.map((t) => this.identityPill(t, byId))) : null);

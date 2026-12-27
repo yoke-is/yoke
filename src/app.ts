@@ -67,7 +67,7 @@ export interface GuestView {
   /** The project is on the server, so nothing waits on a host's Mac: where each request to an agent
    *  is, who is in it, whether this person made the project, and the server's address (`at`). Only
    *  the web app opens one so far. */
-  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[]; at?: string };
+  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[]; at?: string; leases?: Record<string, import("./serverProjectLogic").TaskLease> };
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
   /** How many of those were open; an older Yoke doesn't say. */
@@ -349,6 +349,8 @@ export function statusWriter(id: string) {
 /** Read a project's status again. `draw` is false for a caller that redraws right after. */
 export async function refreshProject(id: string, draw = true) {
   if (!isGuestIn(id) && (state.swarmFailures.has(id) || swarmPreparing(id))) return;
+  // One the web app can only name has nothing to read here.
+  if (state.projects.find((p) => p.id === id)?.on_mac) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
   const began = Date.now();

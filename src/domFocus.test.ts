@@ -3,7 +3,7 @@ import { beforeEach, expect, it } from "vitest";
 import { focusKeyed, keepingFocus } from "./dom";
 
 const btn = (key: string, fallback?: string, disabled = false) => {
-  const b = focusKeyed(document.createElement("button"), key, fallback);
+  const b = focusKeyed(document.createElement("button"), key, ...(fallback ? [fallback] : []));
   b.disabled = disabled;
   b.textContent = key;
   return b;
@@ -31,6 +31,18 @@ it("falls back when the keyed element is gone or disabled, and leaves focus alon
   document.body.replaceChildren(btn("a"));
   document.querySelector<HTMLElement>("button")!.focus();
   expect(redraw(btn("b"))).toBe("body");
+});
+
+it("tries several fallbacks in the order given", () => {
+  const from = () => {
+    const b = focusKeyed(document.createElement("button"), "a", "x", "y");
+    document.body.replaceChildren(b);
+    b.focus();
+  };
+  from();
+  expect(redraw(btn("y"), btn("x"))).toBe("x");
+  from();
+  expect(redraw(btn("y"))).toBe("y");
 });
 
 it("re-keying an element without a fallback drops the old one", () => {

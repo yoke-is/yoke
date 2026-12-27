@@ -175,21 +175,21 @@ function inboxPage(project: Project, p: Person, people: readonly Person[]): HTML
   );
 }
 
-/** One person's page: what People shows of them, then what they shipped in this project. Shipped
+/** One person's page: what they shipped in this project, then what People shows of them. Shipped
  *  work is counted by name, so a name two people share gets no graph rather than both of theirs. */
 function personPage(project: Project, p: Person, people: readonly Person[]): HTMLElement {
   const shared = people.filter((x) => x.mac === null && x.name.toLowerCase() === p.name.toLowerCase()).length > 1;
   const who = authorOf(p, p === people[0], isGuestIn(project.id) && state.joined ? { member: state.joined.member } : null);
+  // A Mac's account isn't a person anyone makes Accountable.
+  const graph = p.mac ? null : shared
+    ? h("p", { class: "muted dir-shared-name" }, `More than one person here is named ${p.name}, and shipped work is counted by name, so it isn't shown for either.`)
+    : shippingSection(project, p.name);
   return h(
     "main",
     { class: "form-view directory person-page", "aria-label": `${p.name} in ${project.name}` },
-    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), ...personFacts(p), p.mac ? null : h("p", { class: "dir-links" }, inboxLink(p, project.id))),
+    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), graph, ...personFacts(p), p.mac ? null : h("p", { class: "dir-links" }, inboxLink(p, project.id))),
     // What needs them, what only they can do, their messages and Library items, as their side panel shows.
     who ? h("section", { class: "person-details", "aria-label": `About ${p.name}` }, ...personDetails(project, who)) : null,
-    // A Mac's account isn't a person anyone makes Accountable.
-    p.mac ? null : shared
-      ? h("p", { class: "muted dir-shared-name" }, `More than one person here is named ${p.name}, and shipped work is counted by name, so it isn't shown for either.`)
-      : shippingSection(project, p.name),
   );
 }
 

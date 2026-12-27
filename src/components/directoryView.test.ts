@@ -217,6 +217,8 @@ it("opens a person's page from their name, and shows that person alone with what
     expect(mine.getAttribute("aria-label")).toBe("DROdio in Yoke");
     expect(mine.textContent).toContain("Away");
     expect(mine.querySelector(".dir-agent")!.textContent).toContain("Concierge");
+    // The graph comes right after their name, above their roles and agents.
+    expect([...mine.querySelector(".dir-person")!.children].map((c) => c.className || c.tagName)).toEqual(["H2", "ship-stats", "dir-roles", "dir-agents", "dir-links"]);
     expect(mine.querySelector(".ship-stats")!.textContent).toBe("Shipped by DROdio");
     expect(shippingSection).toHaveBeenLastCalledWith(expect.objectContaining({ id: "p" }), "DROdio");
     expect(mine.querySelector(".person-stub")!.textContent).toBe("host:");
