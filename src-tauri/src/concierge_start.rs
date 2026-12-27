@@ -9,25 +9,86 @@
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
 use crate::chat::{Event, Threads};
 use crate::store::{KitchenRef, Project};
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
-/// A swarm by app folder, Mac and name.
-type Key = (PathBuf, String, String);
+/// The swarms suspended here and not open again yet, in the app's folder: a reopen that failed can
+/// be tried again after a relaunch too, and a swarm someone else suspended never is.
+const FILE: &str = "concierge-reopen.json";
 
-/// The ids of swarms suspended here whose reopen failed: pressing again only has to reopen them.
-static DOWN: Mutex<Option<HashMap<Key, String>>> = Mutex::new(None);
+/// Held while a swarm is suspended and reopened, and to change `FILE`.
+static TURN: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Suspended {
+    kitchen: KitchenRef,
+    id: String,
+}
+
+fn path(b: &KitchenBridge) -> PathBuf {
+    b.store().dir().join(FILE)
+}
+
+fn suspended(b: &KitchenBridge) -> Vec<Suspended> {
+    let saved = std::fs::read(path(b)).ok();
+    saved
+        .and_then(|s| serde_json::from_slice(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Saves that `k` was suspended here as `id`, or, with none, that it is open again.
+fn save(
+    b: &KitchenBridge,
+    k: &KitchenRef,
+    id: Option<&str>,
+    _: &MutexGuard<()>,
+) -> std::io::Result<()> {
+    let mut all = suspended(b);
+    all.retain(|s| s.kitchen != *k);
+    all.extend(id.map(|id| Suspended {
+        kitchen: k.clone(),
+        id: id.into(),
+    }));
+    crate::setup::write_private(&path(b), &serde_json::to_value(all)?)
+}
+
+/// Whether `k` is down because starting its Concierge again suspended it and couldn't reopen it.
+pub fn left_down(b: &KitchenBridge, k: &KitchenRef) -> bool {
+    suspended(b).iter().any(|s| s.kitchen == *k)
+}
+
+/// A status read found `k` open, so nothing is left to reopen. Not while a start is under way: the
+/// read may be from before its suspend.
+pub fn seen_open(b: &KitchenBridge, k: &KitchenRef) {
+    if !left_down(b, k) {
+        return;
+    }
+    let turn = match TURN.try_lock() {
+        Ok(turn) => turn,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(TryLockError::WouldBlock) => return,
+    };
+    if let Err(e) = save(b, k, None, &turn) {
+        eprintln!("yoke: {FILE} not written: {e}");
+    }
+}
 
 fn refused(why: &str) -> BridgeError {
     BridgeError::Refused(why.into())
 }
 
-/// Whether kitchen says the Concierge is stuck at its start, or its program ended. An older
-/// kitchen gives no kind, and blocks a Concierge for nothing else.
-fn stuck(a: &AgentState) -> bool {
-    let startup = |b: &serde_json::Value| b.get("kind").is_none_or(|k| k == "startup");
-    a.state == "exited" || a.blocked.as_ref().is_some_and(startup)
+/// Whether kitchen holds the agent at its start. An older kitchen gives only the words.
+fn held_at_start(a: &AgentState) -> bool {
+    let Some(b) = &a.blocked else { return false };
+    if let Some(kind) = b.get("kind").and_then(|k| k.as_str()) {
+        return kind == "startup";
+    }
+    let reason = b.get("reason").and_then(|r| r.as_str()).or(b.as_str());
+    let reason = reason.unwrap_or_default().to_lowercase();
+    ["delivery mod", "startup check-in", "waiting at a popup"]
+        .iter()
+        .any(|w| reason.contains(w))
 }
 
 /// Whether the Concierge has written anything in `thread`.
@@ -61,14 +122,16 @@ fn once(
     project: &Project,
     k: &KitchenRef,
 ) -> Result<(), BridgeError> {
-    let key = (b.store().dir().into(), k.host.clone(), k.name.clone());
-    let down = || DOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let id = match b.status(project) {
         Ok(st) => {
             let sous = (st.sous()).ok_or_else(|| refused("This project has no Concierge."))?;
-            if !stuck(sous) {
+            if sous.state != "exited" && !held_at_start(sous) {
                 return match sous.state.as_str() {
                     "starting" => Err(refused("It is still starting. Give it a minute.")),
+                    _ if sous.blocked.is_some() => {
+                        Err(refused("It is up, and waiting at a prompt on its screen."))
+                    }
                     _ => Ok(()),
                 };
             }
@@ -84,22 +147,49 @@ fn once(
                     ));
                 }
             }
-            b.suspend_kitchen(&k.host, &st.kitchen_id)?;
-            down()
-                .get_or_insert_with(HashMap::new)
-                .insert(key.clone(), st.kitchen_id.clone());
-            st.kitchen_id
+            // Saved first: a suspend that times out may still have taken effect.
+            save(b, k, Some(&st.kitchen_id), &turn)?;
+            b.suspend_kitchen(&k.host, &st.kitchen_id)
+                .map(|()| st.kitchen_id)
         }
-        Err(e) => match down().as_ref().and_then(|d| d.get(&key)) {
-            Some(id) if crate::kitchen_revive::not_open(&e) == Some(true) => id.clone(),
+        Err(e) => match suspended(b).into_iter().find(|s| s.kitchen == *k) {
+            Some(s) if crate::kitchen_revive::not_open(&e) == Some(true) => Ok(s.id),
             _ => return Err(e),
         },
     };
-    b.reopen_kitchen(k, Some(&id))?;
-    if let Some(d) = down().as_mut() {
-        d.remove(&key);
+    let done = id.and_then(|id| b.reopen_kitchen(k, Some(&id)));
+    log(b, project, done.is_ok());
+    done?;
+    if let Err(e) = save(b, k, None, &turn) {
+        eprintln!("yoke: {FILE} not written: {e}");
     }
     Ok(())
+}
+
+/// The project's audit log says that its Concierge was started again, or that it couldn't be.
+/// There is nothing to undo: it had done nothing, and its waiting messages are kept.
+fn log(b: &KitchenBridge, project: &Project, started: bool) {
+    let dir = b.store().dir();
+    let host = crate::audit::host_name(dir).unwrap_or_else(|| "The owner".into());
+    let mut fact = crate::audit::Fact::new(
+        crate::chat::now_ms(),
+        "start",
+        if started {
+            "Started the Concierge again, since it hadn't come up"
+        } else {
+            "Tried to start the Concierge again, since it hadn't come up, but it didn't start"
+        }
+        .into(),
+        crate::audit::Actor {
+            name: host,
+            kind: "person".into(),
+            id: None,
+        },
+    );
+    fact.agent = Some("sous".into());
+    if let Err(e) = crate::audit::record(dir, &project.id, &[fact]) {
+        eprintln!("yoke: audit log for {} not written: {e}", project.id);
+    }
 }
 
 #[cfg(test)]
@@ -109,6 +199,7 @@ mod tests {
     use crate::store::LOCAL;
 
     const STUCK: &str = r#"{"name":"sous","role":"sous","state":"blocked","active":null,"blocked":{"kind":"startup","reason":"no check-in"}}"#;
+    const OLD_STUCK: &str = r#"{"name":"sous","role":"sous","state":"blocked","active":null,"blocked":{"reason":"startup check-in never came"}}"#;
 
     struct Fake {
         rig: Rig,
@@ -163,11 +254,15 @@ mod tests {
     fn a_concierge_that_never_started_is_started_again() {
         for agent in [
             STUCK,
+            OLD_STUCK,
             r#"{"name":"sous","role":"sous","state":"exited","active":null}"#,
         ] {
             let f = Fake::new(agent);
             assert_eq!(f.again(), Ok(()));
             assert_eq!(f.changes(), BOTH);
+            assert!(!left_down(&f.rig.bridge, &f.p.kitchen));
+            let log = crate::audit::read(f.rig.bridge.store().dir(), &f.p.id).unwrap();
+            assert!(log.entries[0].action.starts_with("Started the Concierge"));
         }
     }
 
@@ -177,6 +272,9 @@ mod tests {
         let fails = f.rig.dir.path().join("open-fails");
         std::fs::write(&fails, "").unwrap();
         assert!(f.again().unwrap_err().contains("not logged in"));
+        assert!(left_down(&f.rig.bridge, &f.p.kitchen));
+        let log = crate::audit::read(f.rig.bridge.store().dir(), &f.p.id).unwrap();
+        assert!(log.entries[0].action.contains("didn't start"));
         std::fs::remove_file(&fails).unwrap();
         assert_eq!(f.again(), Ok(()));
         assert_eq!(f.changes(), [BOTH[0], BOTH[1], BOTH[1]]);
@@ -184,6 +282,26 @@ mod tests {
         std::fs::write(f.rig.dir.path().join("down"), "").unwrap();
         assert!(f.again().unwrap_err().contains("is not open"));
         assert_eq!(f.changes().len(), 3);
+    }
+
+    #[test]
+    fn one_seen_open_since_is_no_longer_left_down_except_during_a_start() {
+        let f = Fake::new(STUCK);
+        let (b, k) = (&f.rig.bridge, &f.p.kitchen);
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        save(b, k, Some("i1"), &turn).unwrap();
+        seen_open(b, k);
+        assert!(left_down(b, k));
+        drop(turn);
+        // Another test may hold the turn for a moment.
+        for _ in 0..100 {
+            seen_open(b, k);
+            if !left_down(b, k) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("still left down");
     }
 
     #[test]
@@ -196,6 +314,14 @@ mod tests {
             (agent("busy"), None),
             (agent("starting"), Some("still starting")),
             (agent("paused"), None),
+            (
+                r#"{"name":"sous","role":"sous","state":"busy","active":"t1","blocked":{"reason":"Claude blocked, needs approval: Bash"}}"#.into(),
+                Some("waiting at a prompt"),
+            ),
+            (
+                r#"{"name":"sous","role":"sous","state":"blocked","active":"t1","blocked":{"kind":"approval","reason":"Needs approval: Bash"}}"#.into(),
+                Some("waiting at a prompt"),
+            ),
             (
                 format!(r#"{STUCK},{{"name":"ana","role":"eng","state":"idle"}}"#),
                 Some("Other agents"),

@@ -71,11 +71,19 @@ export function notTakingTickets(a: Pick<AgentState, "blocked">): boolean {
   return kind ? kind === "unclaimed" : !!a.blocked && /stopped picking up tickets/i.test(blockReason(a));
 }
 
+const STARTUP_WORDS = /delivery mod|startup check-in|waiting at a popup/i;
+
+/** Whether kitchen holds the agent because it never finished starting. */
+export function heldAtStart(a: Pick<AgentState, "blocked">): boolean {
+  const kind = blockKind(a);
+  return kind ? kind === "startup" : !!a.blocked && STARTUP_WORDS.test(blockReason(a));
+}
+
 /** Reasons the runtime gives for holding an agent, by kind, and what the row says instead: what is
  *  wrong and the one thing to do, in a few words. The runtime's own text stays in `heldDetails`. */
 const HELD_PLAINLY: [BlockKind, RegExp, (m: RegExpExecArray | null) => string][] = [
   ["approval", /needs approval:\s*(.*)$/is, (m) => (m?.[1].trim() ? `Needs your OK: ${m[1].trim()}` : "Needs your OK on its live screen")],
-  ["startup", /delivery mod|startup check-in|waiting at a popup/i, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
+  ["startup", STARTUP_WORDS, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
   ["unconfirmed", /could not confirm delivery of ticket/i, () => "A ticket may not have reached it: check its live screen"],
 ];
 

@@ -3046,7 +3046,18 @@ async fn kitchen_status(
     let bridge = Arc::clone(b.inner());
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
-        let mut st = kitchen_revive::status(&bridge, &stop, &project).map_err(revive_error)?;
+        let mut st = kitchen_revive::status(&bridge, &stop, &project).map_err(|down| {
+            let saved = matches!(down, kitchen_revive::Down::NotRunning(_));
+            if saved && concierge_start::left_down(b, &project.kitchen) {
+                return UiError {
+                    kind: "concierge_down".into(),
+                    message: "The Concierge didn't start. Start it again from the project's chat."
+                        .into(),
+                };
+            }
+            revive_error(down)
+        })?;
+        concierge_start::seen_open(b, &project.kitchen);
         // As saved once `status` has looked it up, so a kitchen not yet named is named here.
         if stop.is_stopped()
             && stop.suspended(

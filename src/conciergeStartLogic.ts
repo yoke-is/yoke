@@ -1,4 +1,4 @@
-import { blockReason, inYokeWords } from "./agentLogic";
+import { blockReason, heldAtStart, inYokeWords } from "./agentLogic";
 import type { AgentState, KitchenStatus, UiError } from "./logic";
 import type { ChatEvent, Turn } from "./thread";
 
@@ -31,12 +31,15 @@ export function firstWait(events: readonly ChatEvent[], turns: readonly Turn[], 
 const lead = (st: KitchenStatus | UiError | "loading" | undefined): AgentState | undefined =>
   st && st !== "loading" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
 
+/** Whether its swarm is down because starting the Concierge again couldn't reopen it. */
+const startLeftDown = (st: KitchenStatus | UiError | "loading" | undefined): boolean => !!st && st !== "loading" && "kind" in st && st.kind === "concierge_down";
+
 /** Whether a project's Concierge hasn't come up: still starting, stuck at its start, or its program
- *  ended. Kitchen blocks a Concierge for nothing but its start. False when its status isn't known. */
+ *  ended. One waiting at a prompt is up. False when its status isn't known. */
 export function notUp(st: KitchenStatus | UiError | "loading" | undefined): boolean {
-  if (st && st !== "loading" && "kind" in st) return st.kind === "preparing";
+  if (st && st !== "loading" && "kind" in st) return st.kind === "preparing" || startLeftDown(st);
   const a = lead(st);
-  return !!a && (["starting", "blocked", "exited"].includes(a.state) || !!a.blocked);
+  return !!a && (["starting", "exited"].includes(a.state) || heldAtStart(a));
 }
 
 /** What the chat says of a new project's Concierge: that it is getting ready, or, a minute on, why
@@ -54,19 +57,20 @@ export function startNote(f: {
   host: boolean;
   signingIn?: boolean;
   restarting?: boolean;
-  /** Starting it again failed, and left its swarm closed. */
-  closed?: boolean;
+  /** The first message reached the Concierge, or may have. */
+  taken?: boolean;
 }): StartNote | null {
   // Without a name of its own it is "the Concierge".
   const [Name, name] = f.name === "Concierge" ? ["The Concierge", "the Concierge"] : [f.name, f.name];
   const kept = f.asked === null ? "You can write to it now: your message is kept until it can answer." : "Your message is saved, and it answers as soon as it's ready.";
   const getting: StartNote = { state: "getting", says: `${Name} is getting ready. Claude is starting in this project's folder. ${kept}` };
   if (f.restarting) return getting;
-  const down = !!f.closed || notUp(f.status);
+  const closed = startLeftDown(f.status);
+  const down = notUp(f.status);
   const a = lead(f.status);
   if (!down && (!a || f.asked === null)) return null;
   const from = Math.min(f.asked ?? Infinity, down ? f.since ?? f.now : Infinity);
-  const ended = !!f.closed || a?.state === "exited";
+  const ended = closed || a?.state === "exited";
   if (f.now - from < FIRST_WAIT_MS && !(ended && f.claude)) return down ? getting : null;
   if (!f.host) return down ? { state: "stuck", says: `${Name} hasn't started yet. The project's owner can start it from their Yoke.${f.asked === null ? "" : " Your message is saved."}` } : null;
   const saved = f.asked === null ? "" : " Your message is saved.";
@@ -77,12 +81,13 @@ export function startNote(f: {
   }
   if (f.claude === "missing") return { state: "stuck", says: `Claude Code isn't on this Mac any more, so ${name} can't start.${saved}`, fix: "setup" };
   if (down) {
-    if (!f.closed && (!a || a.state === "starting")) return { state: "stuck", says: `${Name} is taking longer than a minute to start.${saved}`, ...(a ? { fix: "look" as const } : {}) };
+    if (!closed && (!a || a.state === "starting")) return { state: "stuck", says: `${Name} is taking longer than a minute to start.${saved}`, ...(a ? { fix: "look" as const } : {}) };
     const details = a ? inYokeWords(blockReason(a)) : "";
     const why = ended ? "Its program closed before it could answer." : "Claude opened, but never said it was ready.";
     return { state: "stuck", says: `${Name} didn't start. ${why}${saved}`, fix: "start", ...(details ? { details } : {}) };
   }
+  if (a!.blocked) return { state: "stuck", says: `${Name} is up, but waits at a prompt on its screen.${saved}`, fix: "look" };
   if (a!.paused) return { state: "stuck", says: `${Name} can't answer right now: Claude stopped it, as it does at a usage limit.${saved}`, fix: "look", details: inYokeWords(a!.paused) };
   if (a!.state === "busy") return { state: "stuck", says: `${Name} is up and working, but hasn't answered yet.${saved}`, fix: "look" };
-  return { state: "stuck", says: `${Name} is up, but hasn't taken your message yet.${saved}`, fix: "ask" };
+  return { state: "stuck", says: f.taken ? `${Name} is up, but hasn't answered yet.` : `${Name} is up, but hasn't taken your message yet.${saved}`, fix: "ask" };
 }

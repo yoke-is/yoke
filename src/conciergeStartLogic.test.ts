@@ -30,7 +30,10 @@ describe("a new project's Concierge", () => {
     expect(late({ status: failed, claude: "signed_out", signingIn: true })[1]).toContain("Finish signing in");
     expect(late({ status: failed, claude: "missing" })[0]).toBe("setup");
     expect(late({ status: lead({}) })).toEqual(["ask", "AD is up, but hasn't taken your message yet. Your message is saved."]);
+    expect(late({ status: lead({}), taken: true })).toEqual(["ask", "AD is up, but hasn't answered yet."]);
     expect(late({ status: lead({ state: "busy" }) })[0]).toBe("look");
+    for (const blocked of [{ reason: "Claude blocked, needs approval: Bash" }, { kind: "approval", reason: "Needs approval: Bash" }])
+      expect(late({ status: lead({ state: "blocked", blocked }) })).toEqual(["look", "AD is up, but waits at a prompt on its screen. Your message is saved."]);
     expect(late({ status: lead({ state: "paused", paused: "rate_limit" }) })[0]).toBe("look");
   });
 
@@ -41,9 +44,9 @@ describe("a new project's Concierge", () => {
   });
 
   it("offers to start it when starting it again left it closed, and not while that is under way", () => {
-    const status = { kind: "not_running", message: "off" };
-    expect(note({ status, closed: true })).toMatchObject({ state: "stuck", fix: "start" });
-    expect(note({ status, closed: true, restarting: true })!.state).toBe("getting");
+    const status = { kind: "concierge_down", message: "off" };
+    expect(note({ status })).toMatchObject({ state: "stuck", fix: "start" });
+    expect(note({ status, restarting: true })!.state).toBe("getting");
   });
 
   it("without a name of its own is the Concierge", () => {
@@ -68,7 +71,7 @@ describe("a new project's Concierge", () => {
   });
 
   it("knows a Concierge that hasn't come up", () => {
-    expect([starting, failed, lead({ state: "exited" }), { kind: "preparing", message: "" }].map(notUp)).toEqual([true, true, true, true]);
+    expect([starting, failed, lead({ state: "exited" }), { kind: "preparing", message: "" }, { kind: "concierge_down", message: "" }, lead({ state: "blocked", blocked: { reason: "startup check-in never came" } })].map(notUp)).toEqual([true, true, true, true, true, true]);
     expect([undefined, "loading" as const, lead({}), lead({ state: "busy" }), { kind: "unreachable", message: "" }].map(notUp)).toEqual([false, false, false, false, false]);
   });
 });

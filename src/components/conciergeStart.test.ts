@@ -11,7 +11,7 @@ const state = { role: "host", projects: [p], selected: "p" as string | null, sta
 const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
   if (cmd === "setup_status") return ["claude", "sign_in"].map((id) => ({ id, done: id === "claude" || signedIn, detail: "sign in to Claude, then come back" }));
   if (cmd === "kitchen_status") { if ((status as { kind?: string }).kind) throw status; return status; }
-  if (cmd === "concierge_start_again") { if (startFails) { status = { kind: "not_running", message: "off", details: "off" }; throw { kind: "failed", message: startFails }; } status = lead({}); }
+  if (cmd === "concierge_start_again") { if (startFails) { status = { kind: "concierge_down", message: "off" }; throw { kind: "failed", message: startFails }; } status = lead({}); }
   return null;
 });
 const app = {
@@ -73,11 +73,12 @@ describe("a new project's chat", () => {
     set(FAILED);
     draw();
     await vi.advanceTimersByTimeAsync(61_000);
-    startFails = "No room.";
+    startFails = "command failed: no room";
     press()!.click();
     await vi.advanceTimersByTimeAsync(0);
     expect(draw().querySelector(".restart-chat")).toBeNull();
-    expect(draw().querySelector(".concierge-start-error")!.textContent).toBe("No room.");
+    expect(draw().querySelector(".concierge-start-error")!.textContent).toBe("That didn't work. Try again, or write to us from Help.");
+    expect(draw().querySelector(".restart-details p")!.textContent).toBe("command failed: no room");
     startFails = null;
     press()!.click();
     await vi.advanceTimersByTimeAsync(0);
@@ -101,6 +102,31 @@ describe("a new project's chat", () => {
     await vi.advanceTimersByTimeAsync(3_100);
     expect(call).toHaveBeenCalledWith("concierge_start_again", { id: "p" });
     expect(says()).toBeNull();
+  });
+
+  it("drops why a start failed once the swarm is up another way", async () => {
+    set(FAILED);
+    draw();
+    await vi.advanceTimersByTimeAsync(61_000);
+    startFails = "command failed: no room";
+    press()!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    set(lead({}));
+    draw();
+    set(FAILED);
+    expect(draw().querySelector(".concierge-start-error")).toBeNull();
+  });
+
+  it("draws a cancelled message", () => {
+    set(lead({}));
+    events([sent, { type: "cancelled", id: "01A", at: START + 1 }]);
+    expect(draw().textContent).toContain("Cancelled");
+  });
+
+  it("draws an answered message", () => {
+    set(lead({}));
+    events([sent, { type: "reply", id: "01A", at: START + 1, file: "01A.md", seq: null, is_final: true, text: "All set." }]);
+    expect(draw().textContent).toContain("1 reply");
   });
 
   it("counts no tries for a first message, and does after the Concierge has written", async () => {

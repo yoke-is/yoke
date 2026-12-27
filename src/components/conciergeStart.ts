@@ -7,7 +7,7 @@ import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import { isGuestIn } from "../role";
 import type { KitchenStatus, Project, UiError } from "../logic";
-import type { Turn } from "../thread";
+import { pickupConfirmed, pickupUnsure, type Turn } from "../thread";
 import { startSetup, type Step } from "../setup";
 import { connectionsRunning } from "../stopSignal";
 import { kitchenDetails } from "./kitchenRestart";
@@ -25,11 +25,9 @@ const SIGN_IN_WAIT_MS = 15 * 60_000;
 interface Watch {
   since: number | null;
   restarting: boolean;
-  /** Why the last press didn't work. */
-  error: string | null;
+  /** Why the last press didn't work, with the app's own words apart. */
+  error: { says: string; details?: string } | null;
   signingIn: number | null;
-  /** A failed start again left its swarm closed. */
-  closed: boolean;
 }
 const watches = new Map<string, Watch>();
 let claude: { is: Claude; at: number; asking: boolean } = { is: null, at: 0, asking: false };
@@ -46,8 +44,11 @@ const waiting = (p: Project) => firstWait(chat.threads.get(p.id) ?? [], threadTu
  *  its first answer, so no message counts Yoke's tries. */
 export const firstAnswerDue = (p: Project): boolean => chat.threads.has(p.id) && waiting(p) !== undefined;
 
-/** Whether `p`'s swarm is down because Yoke is starting its Concierge again, or couldn't. */
-export const startingAgain = (p: Project): boolean => { const w = watches.get(p.id); return !!w && (w.restarting || w.closed); };
+/** Whether Yoke is starting `p`'s Concierge again, which takes its swarm down for a moment. */
+export const startingAgain = (p: Project): boolean => !!watches.get(p.id)?.restarting;
+
+/** What a press that failed says: a refusal's own words, else `says`, with the error under Details. */
+const failure = (e: unknown, says: string) => ((e as UiError).kind === "refused" ? { says: (e as UiError).message } : { says, details: (e as UiError).message ?? String(e) });
 
 function claudeFrom(steps: Step[]): Claude {
   const step = (id: string) => steps.find((s) => s.id === id);
@@ -76,7 +77,7 @@ function lookLater(p: Project) {
       else await lookAtClaude();
       if (w.signingIn && claude.is === "ready") {
         w.signingIn = null;
-        if (w.closed || notUp(state.status.get(p.id))) void startAgain(p, w);
+        if (notUp(state.status.get(p.id))) void startAgain(p, w);
       }
     }
     if (!w?.restarting) {
@@ -97,14 +98,12 @@ async function startAgain(p: Project, w: Watch) {
     w.since = Date.now();
     startedAt.set(p.id, w.since);
   } catch (e) {
-    w.error = (e as UiError).message;
+    w.error = failure(e, "That didn't work. Try again, or write to us from Help.");
     // Signed out since is the usual reason, so what Yoke last found of Claude no longer counts.
     claude.at = 0;
   }
   const write = statusWriter(p.id);
   await call<KitchenStatus>("kitchen_status", { id: p.id }).then(write, (e) => write(e as UiError));
-  const st = state.status.get(p.id);
-  w.closed = !!w.error && !!st && st !== "loading" && "kind" in st && st.kind === "not_running";
   w.restarting = false;
   render();
 }
@@ -122,7 +121,7 @@ async function press(p: Project, fix: Fix, w: Watch) {
     await call("setup_install", { step: "sign_in" });
     w.signingIn = Date.now();
   } catch (e) {
-    w.error = (e as UiError).message ?? String(e);
+    w.error = failure(e, "Yoke couldn't open the sign-in. Open Terminal and run claude to sign in.");
   }
   render();
 }
@@ -131,17 +130,21 @@ async function press(p: Project, fix: Fix, w: Watch) {
 function noteNow(p: Project): { note: StartNote; asked: Turn | null; w: Watch } | null {
   const asked = chat.threads.has(p.id) ? waiting(p) : undefined;
   if (asked === undefined || !connectionsRunning()) return null;
-  const w = watches.get(p.id) ?? { since: null, restarting: false, error: null, signingIn: null, closed: false };
+  const w = watches.get(p.id) ?? { since: null, restarting: false, error: null, signingIn: null };
   watches.set(p.id, w);
   const now = Date.now();
   const status = state.status.get(p.id);
   const sous = status && status !== "loading" && "agents" in status ? status.agents.find((a) => a.role === "sous") : undefined;
-  if (w.closed || notUp(status)) w.since ??= now;
-  else if (sous) w.since = null;
+  if (notUp(status)) w.since ??= now;
+  else if (sous) {
+    w.since = null;
+    if (!w.signingIn) w.error = null;
+  }
   const from = asked ? Math.max(asked.at, startedAt.get(p.id) ?? 0) : null;
   const here = checksClaude(p);
   const name = sous ? agentName(p, sous, agents.aliases[p.id]) : "Concierge";
-  const note = startNote({ name, status, since: w.since, asked: from, now, claude: here ? claude.is : "unknown", host: !isGuestIn(p.id), signingIn: !!w.signingIn, restarting: w.restarting, closed: w.closed });
+  const events = chat.threads.get(p.id) ?? [];
+  const note = startNote({ name, status, since: w.since, asked: from, now, claude: here ? claude.is : "unknown", host: !isGuestIn(p.id), signingIn: !!w.signingIn, restarting: w.restarting, taken: !!asked && (pickupConfirmed(events, asked.id) || pickupUnsure(events, asked.id)) });
   return note && { note, asked, w };
 }
 
@@ -159,11 +162,11 @@ function follow(p: Project) {
   if (asked === undefined) watches.delete(p.id);
   if (asked === undefined || isGuestIn(p.id) || !connectionsRunning()) return;
   const w = watches.get(p.id);
-  const down = !!w?.closed || notUp(status);
+  const down = notUp(status);
   if (!down && !asked && !w?.signingIn) return;
   lookLater(p);
   const from = Math.min(asked ? Math.max(asked.at, startedAt.get(p.id) ?? 0) : Infinity, w?.since ?? Infinity);
-  const ended = !!w?.closed || (status && status !== "loading" && "agents" in status && status.agents.some((a) => a.role === "sous" && a.state === "exited"));
+  const ended = !!status && status !== "loading" && ("kind" in status ? status.kind === "concierge_down" : status.agents.some((a) => a.role === "sous" && a.state === "exited"));
   if (checksClaude(p) && (ended || Date.now() - from > FIRST_WAIT_MS - AHEAD_MS) && Date.now() - claude.at > CLAUDE_FRESH_MS) void lookAtClaude();
 }
 
@@ -180,7 +183,7 @@ export function conciergeStart(p: Project): HTMLElement | null {
   return h("div", { class: `concierge-start ${note.state}`, role: "status" },
     h("div", { class: "concierge-start-says" },
       h("p", {}, note.says),
-      w.error && note.state === "stuck" ? h("p", { class: "concierge-start-error" }, w.error) : null,
-      note.details ? kitchenDetails(`start:${p.id}`, note.details) : null),
+      w.error && note.state === "stuck" ? h("p", { class: "concierge-start-error" }, w.error.says) : null,
+      w.error?.details && note.state === "stuck" ? kitchenDetails(`start-error:${p.id}`, w.error.details) : note.details ? kitchenDetails(`start:${p.id}`, note.details) : null),
     act);
 }

@@ -1873,8 +1873,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const wait = (trying || unknown) && waited === "slow" ? "working" : waited;
   // Shown above the wait it restarted, so the person sees their press took.
   // A new person's first message shows no count of tries: the note above the chat says what it waits on.
-  const first = !!target && t.to === p.id && !t.cook && firstAnswerDue(p);
-  const again = (wait === "working" || wait === "slow") && !(first && t.askedAgain?.retry && !isAskingAgain(t.id)) ? askedAgainNote(t, name, grouped, trying) : [];
+  const waits = wait === "working" || wait === "slow";
+  const first = waits && !!target && t.to === p.id && !t.cook && firstAnswerDue(p);
+  const again = waits && !(first && t.askedAgain?.retry && !isAskingAgain(t.id)) ? askedAgainNote(t, name, grouped, trying) : [];
   // After a few of Yoke's own tries, in that line's place: that there is still no answer.
   const none = trying || unknown ? null : tried;
   const why = first && saysWhy(p);
@@ -1926,7 +1927,7 @@ function triesLine(p: Project, t: Turn, none: NonNullable<ReturnType<typeof noAn
   return h(
     "div",
     { class: "working slow", ...(none.stopped ? {} : { title: `Yoke asks again on its own, less and less often, for about a day. It waits while everything is stopped or ${name} can't take it.` }) },
-    !counted ? `${name} hasn't ${answered} yet.` : none.stopped ? `${name} hadn't ${answered} when Yoke stopped asking. It asked again ${count}.` : `${name} hasn't ${answered}. Yoke has asked again ${count}, last at ${time(none.at)}.`,
+    !counted ? (none.stopped ? `${name} hadn't ${answered} when Yoke stopped asking.` : `${name} hasn't ${answered} yet.`) : none.stopped ? `${name} hadn't ${answered} when Yoke stopped asking. It asked again ${count}.` : `${name} hasn't ${answered}. Yoke has asked again ${count}, last at ${time(none.at)}.`,
     mine ? askAgainButton(p, t, name, grouped) : null,
   );
 }
