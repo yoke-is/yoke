@@ -1305,6 +1305,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "dm_unforget",
     "hands_list",
     "hands_set_done",
+    // Notes to oneself are a file on this Mac and go nowhere.
+    "self_dm_add",
+    "self_dm_delete",
+    "self_dm_list",
+    "self_dm_undelete",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
     // Which saved Codex accounts it can offer: files on this Mac, and kitchen's own list and help.
@@ -1505,6 +1510,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "knightwatch_settings",
     "list_plow_chats",
     "log_copy_text",
+    "progress_pictures",
     // Deleting a link only takes back what was sent; listing reads this Mac's own file.
     "log_link_delete",
     "log_links",

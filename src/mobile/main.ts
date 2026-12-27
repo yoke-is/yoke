@@ -18,7 +18,8 @@ import { followLink } from "./linkLogic";
 import { createPushRegistration } from "./pushLogic";
 import { followControl, type Mirror } from "./controlLogic";
 import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
-import type { Link, Tab } from "./shellLogic";
+import { createNameAsk } from "./nameAsk";
+import { emptyState, type Link, type Tab } from "./shellLogic";
 import "../theme.css";
 import "./mobile.css";
 
@@ -41,6 +42,22 @@ const state: ShellState = {
 /** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
 let accountTurn = 0;
 
+const names = createNameAsk({
+  needed: () => invoke<string | null>("name_needed"),
+  save: (account, name) => invoke<string>("save_name", { account, name }),
+  kept: (account, name) => {
+    if (state.account?.kind !== "signed_in" || state.account.person.sub !== account) return;
+    state.account = { kind: "signed_in", person: { ...state.account.person, name } };
+    render();
+  },
+});
+
+/** Who is signed in with their projects on screen; null while that isn't so. */
+function atProjects(): string | null {
+  if (state.tab !== "projects" || state.pending || state.scanning || state.account?.kind !== "signed_in") return null;
+  return emptyState("projects", state.link, state.control) ? null : state.account.person.sub;
+}
+
 function render() {
   document.documentElement.classList.toggle("scanning", state.scanning);
   const root = document.getElementById("app")!;
@@ -59,9 +76,12 @@ function render() {
       root.replaceChildren(chat.el);
       chat.shown();
     }
+    // The name question would cover the chat and take its keyboard: it waits for the list.
+    names.see(null);
     return;
   }
   root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop }));
+  names.see(atProjects());
 }
 
 /** The project whose chat is open. */
@@ -82,6 +102,7 @@ function open(project: string) {
 }
 
 function go(tab: Tab) {
+  if (tab !== "projects") names.leave();
   state.tab = tab;
   render();
 }
@@ -146,6 +167,7 @@ async function unpair() {
 async function accountCall(cmd: "sign_in" | "sign_out", fallback: string) {
   if (state.pending) return;
   accountTurn++;
+  names.forget();
   state.pending = cmd;
   state.accountError = null;
   render();
