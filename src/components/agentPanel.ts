@@ -40,7 +40,7 @@ export function openAgentPanel(p: Project, cook: string): void {
   toggle(p, cook);
 }
 
-/** Opens the agents' latest pictures in the same column; pressing its button again closes them. */
+/** Opens the agents' latest pictures in the same column. */
 export function openPictures(p: Project): void {
   toggle(p, null);
 }

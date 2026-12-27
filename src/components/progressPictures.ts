@@ -42,7 +42,7 @@ export function picturesPanel(p: Project, onClose: () => void): HTMLElement {
   if (startPoll(poll, PICTURES_MS, "pictures") || from.some(unasked)) void readAll(p);
   const rows = from.flatMap((r) => rosterIn(r.id).map((a) => ({ r, a, picture: pictures.get(r.id)?.get(a.name) })));
   const shown = rows.flatMap(({ r, a, picture }) => (picture ? [{ r, a, picture }] : [])).sort((x, y) => y.picture.at - x.picture.at);
-  const without = rows.filter(({ a, picture }) => !picture && a.role !== "sous" && hasWork(a));
+  const without = rows.filter(({ r, a, picture }) => !picture && pictures.has(r.id) && !failed.has(r.id) && a.role !== "sous" && hasWork(a));
   const unread = from.filter((r) => failed.has(r.id));
   const loading = from.some((r) => !pictures.has(r.id) && !failed.has(r.id));
   const note = (cls: string, words: string) => h("p", { class: cls }, words);
@@ -59,6 +59,8 @@ export function picturesPanel(p: Project, onClose: () => void): HTMLElement {
     const body = h("div", {});
     const panel = sidePanel({ name: "pictures", label: "the latest pictures", kicker: "Agents", icon: Images, title: "Latest pictures", onClose }, body);
     panel.dataset.project = p.id;
+    // Closing brings back the button that opened it.
+    focusKeyed(panel.querySelector<HTMLElement>(".side-panel-close")!, "pictures-close", "panel-pictures");
     drawn = { project: p.id, panel, body };
   }
   const now = h("div", {}, ...content);
@@ -95,10 +97,10 @@ function poll() {
   if (p && !document.hidden) void readAll(p);
 }
 
+/** Each project is drawn as its read ends, so a Mac slow to answer holds up only its own pictures.
+ *  Even with nothing new, so each picture's age stays right. */
 async function readAll(p: Project) {
-  await Promise.all(listed(p).map(read));
-  // Even with nothing new, so each picture's age stays right.
-  render(SOON);
+  await Promise.all(listed(p).map((r) => read(r).then(() => render(SOON))));
 }
 
 async function sizeOf(image: string): Promise<Picture["size"]> {

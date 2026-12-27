@@ -263,8 +263,10 @@ mod tests {
 
         #[test]
         fn a_picture_an_agent_saves_is_read_back_small_and_the_next_replaces_it() {
-            let home = tempfile::tempdir().unwrap();
-            let h = home.path();
+            let rig = crate::bridge::tests::Rig::new();
+            let p = rig.project("local", "yoke", "/work/yoke");
+            let h = rig.dir.path();
+            assert_eq!(latest(&rig.bridge, &p, &none()).unwrap(), []);
             assert_eq!(
                 sh(
                     h,
@@ -295,16 +297,7 @@ mod tests {
             );
             assert_eq!(save("birch", "small.bmp Icons, drawn again").0, 0);
 
-            let read = |have: &BTreeMap<String, String>| -> Vec<Picture> {
-                let mut args = vec!["yoke".to_string()];
-                args.extend(have.iter().map(|(a, s)| format!("{a}:{s}")));
-                let (code, out) = sh(h, "x", &format!("set -- {}\n{READ_SCRIPT}", sh_join(&args)));
-                assert_eq!(code, 0, "{out}");
-                parse_files(&out)
-                    .iter()
-                    .filter_map(|(head, body)| picture(head, body, have))
-                    .collect()
-            };
+            let read = |have: &BTreeMap<String, String>| latest(&rig.bridge, &p, have).unwrap();
             let first = read(&none());
             let names: Vec<&str> = first.iter().map(|p| p.agent.as_str()).collect();
             assert_eq!(names, ["atlas", "birch"]);
@@ -319,11 +312,15 @@ mod tests {
                 ("960".into(), "100".into())
             );
 
-            let have: BTreeMap<_, _> = first
+            let mut have: BTreeMap<_, _> = first
                 .iter()
                 .map(|p| (p.agent.clone(), p.stamp.clone()))
                 .collect();
             assert!(read(&have).iter().all(|p| p.new.is_none()));
+            // A stamp or a name that isn't one never reaches the shell, and hides nothing.
+            have.insert("$(touch pwned)".into(), "1-1".into());
+            have.insert("cedar".into(), "* x".into());
+            assert_eq!(read(&have).len(), 2);
             assert_eq!(save("birch", "small.bmp Second try").0, 0);
             let next = read(&have);
             assert_eq!(next[0].new, None);
@@ -333,6 +330,10 @@ mod tests {
                 .unwrap()
                 .count();
             assert_eq!(left, 2);
+            for name in ["../yoke", ".hidden"] {
+                let elsewhere = rig.project("local", name, "/work/other");
+                assert!(latest(&rig.bridge, &elsewhere, &none()).is_err(), "{name}");
+            }
         }
 
         #[test]

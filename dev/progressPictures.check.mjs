@@ -16,9 +16,12 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&pictures=1`);
       await page.locator('html[data-mock-ready]').waitFor();
       const button = page.locator('.panel-head .panel-pictures');
-      await button.click();
+      await button.focus();
+      await page.keyboard.press('Enter');
       const panel = page.locator('.side-panel[data-panel="pictures"]');
       await panel.locator('.picture').nth(1).waitFor();
+      const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+      assert.equal(await focused(), 'Close the latest pictures');
       const words = () => panel.locator('.picture-words').allTextContents();
       assert.deepEqual(await words(), ['Settings, first layout', 'Empty Board with its first-task hint']);
       const fits = await panel.locator('.picture').evaluateAll((all) => all.map((li) => {
@@ -71,8 +74,10 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await page.waitForTimeout(400);
       await page.screenshot({ path: `${out}/latest-pictures-write-${name}-${colorScheme}.png` });
       await page.keyboard.press('Escape');
-      await panel.locator('.side-panel-close').click();
+      await panel.locator('.side-panel-close').focus();
+      await page.keyboard.press('Enter');
       await panel.waitFor({ state: 'detached' });
+      assert.equal(await focused(), 'Latest pictures from the agents');
       assert.deepEqual(errors, []);
       await page.close();
     }

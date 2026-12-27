@@ -109,6 +109,28 @@ it("lists the agents on the person's other Macs too", async () => {
   expect(words(panel())).toEqual(["Cedar's page", "Atlas's page"]);
 });
 
+it("draws this Mac's pictures while another Mac's read is out, and calls no agent pictureless until its Mac is read", async () => {
+  app.state.projects = [project, { id: "m", name: "imac", folder: "/y", kitchen: { host: "imac", name: "yoke" }, chief: "AD", remote_agent: true }];
+  app.state.status.set("m", { kitchen_id: "k2", agents: [agent("Cedar")] });
+  const held = () => {
+    let resolve!: (x: unknown) => void, reject!: (x: unknown) => void;
+    const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+    return { promise, resolve, reject };
+  };
+  const here = held(), there = held();
+  app.call.mockImplementation((cmd: string, args: Asked) => (cmd !== "progress_pictures" ? Promise.resolve(null) : args.id === "m" ? there.promise : here.promise));
+  const panel = await opened();
+  expect(panel().querySelector(".side-panel-body")!.textContent).toBe("Reading the latest pictures…");
+  here.resolve([saved("Atlas", 4)]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(words(panel())).toEqual(["Atlas's page"]);
+  expect(panel().querySelector(".pictures-without")!.textContent).toBe("Working, with no picture: Birch, Moss");
+  there.reject({ kind: "unreachable" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(panel().querySelector(".pictures-note")!.textContent).toContain("Couldn't read the pictures from imac.");
+  expect(panel().querySelector(".pictures-without")!.textContent).toBe("Working, with no picture: Birch, Moss");
+});
+
 it("offers no pictures to an invited person", async () => {
   guest.on = true;
   const { agentsPanel } = await import("./agentsPanel");
