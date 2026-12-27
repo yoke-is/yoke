@@ -398,7 +398,7 @@ describe("a person's card", () => {
     expect(card()!.style.top).toBe("262px");
     at(box, 200, 415, 800, 285);
     redrawPersonCard();
-    expect(card()?.style.top).not.toBe("262px");
+    expect(card()!.style.top).toBe("211px");
     leave();
     // At the top of the screen there is only the message box to cover.
     at(pill, 300, 100, 80, 20);
