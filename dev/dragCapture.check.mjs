@@ -136,8 +136,8 @@ try {
       }
       await page.mouse.up();
       assert.equal(await chosen(), '', `${show}, after`);
-      // The same in one move, as a busy window may see it.
-      await page.mouse.move(at.x + 1, at.y + 1);
+      // The same in one move, as a busy window may see it, from above the logo.
+      await page.mouse.move(at.x + 20, 5);
       await page.mouse.down();
       await page.mouse.move(width * 0.8, height * 0.8);
       await page.mouse.up();
