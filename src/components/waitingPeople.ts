@@ -9,11 +9,11 @@ import { memberAvatar, photoAt } from "../photos";
 import { isGuestIn, joinedIn, shutOut } from "../role";
 import { roleName } from "../roleNames";
 import { letIn, takeOut, waitingToJoin } from "../room";
-import { ASKED_AGAIN_CHECK } from "../shareLogic";
+import { ASKED_AGAIN_CHECK, REMOVED_BEFORE_NOTE } from "../shareLogic";
 import { askKey, putAway, removing } from "../waitingAsks";
 import { toast } from "./toast";
 
-interface Waiter { project: Project; key: string; id: string; name: string; photo: string | null; role: string; again: boolean }
+interface Waiter { project: Project; key: string; id: string; name: string; photo: string | null; role: string; again: boolean; returning: boolean }
 
 /** Being let in or removed, or let in with the list that says so still on its way. */
 const answering = new Set<string>();
@@ -25,7 +25,7 @@ function waitersIn(p: Project): Waiter[] {
   const people = v ? (v.server?.mine && !shutOut(v) ? v.server.people.filter((m) => !m.admitted) : []) : p.on_mac ? [] : waitingToJoin(p);
   return people.map((m) => ({
     project: p, key: askKey(p.id, m.id), id: m.id, name: m.name.trim() || "Someone with no name", photo: m.photo ?? null,
-    role: roleName(m.role ?? "collaborator"), again: "asked_again" in m && !!m.asked_again,
+    role: roleName(m.role ?? "collaborator"), again: "asked_again" in m && !!m.asked_again, returning: !!m.returning,
   }));
 }
 
@@ -88,10 +88,10 @@ let drawn: { from: string; bar: HTMLElement } | null = null;
 /** The bar above every view while someone waits; null when no one does, or each was put away. */
 export function waitingBar(): HTMLElement | null {
   const now = waiters().filter((w) => !putAway.has(w.key));
-  const spoken = now.map((w) => `${w.name} is waiting to join ${w.project.name}.`).join(" ");
+  const spoken = now.map((w) => `${w.name} is waiting to join ${w.project.name}.${w.returning ? ` ${REMOVED_BEFORE_NOTE}.` : ""}`).join(" ");
   if (live.textContent !== spoken) live.textContent = spoken;
   if (!now.length) return (drawn = null);
-  const from = JSON.stringify(now.map((w) => [w.key, w.name, w.project.name, w.role, w.again, photoAt(w.photo), answering.has(w.key), problems.get(w.key)]));
+  const from = JSON.stringify(now.map((w) => [w.key, w.name, w.project.name, w.role, w.again, w.returning, photoAt(w.photo), answering.has(w.key), problems.get(w.key)]));
   if (drawn?.from === from) return drawn.bar;
   const bar = h(
     "div",
@@ -99,7 +99,7 @@ export function waitingBar(): HTMLElement | null {
     ...now.flatMap((w) => [
       h("div", { class: "limit-moved" },
         memberAvatar(initials(w.name), w.name, photoAt(w.photo), null),
-        h("span", {}, h("strong", {}, `${w.name} ${w.again ? "asked to join" : "is waiting to join"} ${w.project.name}${w.again ? " again" : ""}`), ` as ${w.role}. ${w.again ? ASKED_AGAIN_CHECK : "Let them in if you know who they are: an invite link works for whoever opens it."}`),
+        h("span", {}, h("strong", {}, `${w.name} ${w.again ? "asked to join" : "is waiting to join"} ${w.project.name}${w.again ? " again" : ""}`), ` as ${w.role}. ${w.returning ? `${REMOVED_BEFORE_NOTE}. ` : ""}${w.again ? ASKED_AGAIN_CHECK : "Let them in if you know who they are: an invite link works for whoever opens it."}`),
         h("div", { class: "limit-moved-actions" },
           admit(w, "bar"),
           press(w, "bar", "Not now", `Not now: ${w.name}`, `Leave ${w.name} waiting to join ${w.project.name}`, () => {
@@ -124,7 +124,7 @@ export function waitingList(p: Project): HTMLElement | null {
     h("h2", {}, "Waiting to be let in"),
     h("ul", {}, ...now.map((w) => h("li", {},
       memberAvatar(initials(w.name), w.name, photoAt(w.photo), null),
-      h("span", { class: "dir-waiting-name" }, h("strong", {}, w.name), h("span", { class: "muted" }, ` ${w.role}${w.again ? ` · ${ASKED_AGAIN_CHECK}` : ""}`)),
+      h("span", { class: "dir-waiting-name" }, h("strong", {}, w.name), h("span", { class: "muted" }, ` ${w.role}${w.returning ? ` · ${REMOVED_BEFORE_NOTE}` : ""}${w.again ? ` · ${ASKED_AGAIN_CHECK}` : ""}`)),
       admit(w, "people"),
       press(w, "people", "Remove", `Remove ${w.name}`, `Remove ${w.name} from ${p.name}`, () => void answer(w, "remove"), "btn"),
       said(w)))),

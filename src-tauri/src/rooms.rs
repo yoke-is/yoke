@@ -254,7 +254,7 @@ pub struct RoomView {
     pub moved: bool,
     /// The host is no longer in the room's organization: the room stays offline until Yoke starts again.
     pub cut_off: bool,
-    pub members: Vec<Member>,
+    pub members: Vec<ShownMember>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub member_names: std::collections::BTreeMap<String, Vec<String>>,
     /// The members whose Yoke has said it can read private channels. Anyone else's is older, or
@@ -269,6 +269,16 @@ pub struct RoomView {
     pub left_domain: Vec<room::LeftDomain>,
     /// Requests to join from shared items that wait on the host or were answered with an invite.
     pub requests: Vec<RequestView>,
+}
+
+/// Someone in the room, and whether they wait for Admit after the host removed them: the saved
+/// room keeps that apart from its members (`HostRoom::returned`).
+#[derive(Serialize)]
+pub struct ShownMember {
+    #[serde(flatten)]
+    pub member: Member,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub returning: bool,
 }
 
 /// A request to join, and the item whose shared link they asked from, when this Mac has it.
@@ -1127,7 +1137,7 @@ impl Rooms {
             movable: movable(&h.room, &self.relay),
             moved: h.room.moved_from.is_some(),
             cut_off: h.is_cut_off(),
-            members: h.room.members.clone(),
+            members: shown_members(&h),
             member_names: h.room.member_names.clone(),
             channel_readers: h.channel_readers(),
             held: h.room.held.iter().map(Held::for_window).collect(),
@@ -1858,6 +1868,16 @@ impl room::Members for JoinRooms {
             Err(e) => Err(e),
         }
     }
+}
+
+/// The room's people, as the host's window shows them.
+fn shown_members(h: &HostRoom) -> Vec<ShownMember> {
+    (h.room.members.iter())
+        .map(|m| ShownMember {
+            returning: !m.admitted && h.room.returned.contains(&m.id),
+            member: m.clone(),
+        })
+        .collect()
 }
 
 /// The requests to join Share shows: open or invited ones, from someone not let in yet. The links
@@ -3141,6 +3161,34 @@ mod tests {
                 ("user_both", room::JoinStatus::Open)
             ],
             "a links room that can't be read keeps its last requests, as the host answered them"
+        );
+    }
+
+    #[test]
+    fn the_window_is_told_who_waits_after_the_host_removed_them() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h =
+            HostRoom::new(d.path(), room::new_room("p", NOWHERE, ROOM, "org_1", 0)).unwrap();
+        for (id, admitted) in [("user_back", false), ("user_new", false), ("user_in", true)] {
+            h.room.members.push(Member {
+                id: id.into(),
+                admitted,
+                ..Member::default()
+            });
+        }
+        // Only someone waiting is marked: one let in no longer is, whatever is still kept.
+        h.room.returned = vec!["user_back".into(), "user_in".into()];
+        let shown = serde_json::to_value(shown_members(&h)).unwrap();
+        let marks: Vec<_> = (shown.as_array().unwrap().iter())
+            .map(|m| (m["id"].as_str().unwrap(), m.get("returning").cloned()))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                ("user_back", Some(true.into())),
+                ("user_new", None),
+                ("user_in", None)
+            ]
         );
     }
 

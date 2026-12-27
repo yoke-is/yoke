@@ -81,3 +81,22 @@ it("tells only the creator's log clients that who is in the project changed", as
   expect(people(o)).toBe(0);
   expect(JSON.stringify([...h.got, ...o.got])).not.toContain(wim.user);
 });
+
+it("tells the creator alone who waits after a removal, until they are let in", async () => {
+  const p = await hosted();
+  const olive = await p.member("olive", "owner");
+  const [wim, zoe] = [await person("wim"), await person("zoe")];
+  await p.join(wim, "viewer", false);
+  await p.join(zoe, "viewer", false);
+  const marks = async (who: Someone) => {
+    const { body } = await p.api(who, "GET", "/members");
+    return body.members.filter((m: Msg) => [wim.user, zoe.user].includes(m.id)).map((m: Msg) => [m.id, m.returning]);
+  };
+  expect(await marks(p.host)).toEqual([[wim.user, undefined], [zoe.user, undefined]]);
+  expect((await p.rooms("DELETE", `/members/${wim.user}`)).status).toBe(204);
+  await p.join(wim, "viewer", false);
+  expect(new Map(await marks(p.host))).toEqual(new Map([[wim.user, true], [zoe.user, undefined]]));
+  expect(new Map(await marks(olive))).toEqual(new Map([[wim.user, undefined], [zoe.user, undefined]]));
+  expect((await p.rooms("POST", `/members/${wim.user}/admit`)).status).toBe(204);
+  expect(new Map(await marks(p.host))).toEqual(new Map([[wim.user, undefined], [zoe.user, undefined]]));
+});

@@ -37,6 +37,12 @@ it("shows the creator who waits, and lets them in, withdraws, and reads the invi
   expect(draw(room, true, [hana]).querySelector(".server-invites")).toBeNull();
 });
 
+it("says who waits after a removal, and nothing extra of someone new", () => {
+  const row = (p: object) => [...draw(`r${n++}`, true, [hana, p as typeof vera]).querySelectorAll("li")].find((li) => li.textContent!.includes("Vera"))!.querySelector("span:not(.member-avatar)")!.textContent;
+  expect(row(vera)).toBe("Vera · Viewer · waiting to be let in");
+  expect(row({ ...vera, returning: true })).toBe("Vera · Viewer · waiting to be let in · You removed them before");
+});
+
 it("offers Team lead, invites at it, and names a Team lead's invite", async () => {
   const room = `r${n++}`;
   draw(room); await settle();

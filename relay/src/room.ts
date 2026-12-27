@@ -1588,6 +1588,8 @@ export class Room extends DurableObject<RoomEnv> {
       .map((p) => ({
         id: p.id, name: personName(p.name), photo: p.photo, role: p.role ?? "owner", admitted: p.id === host || p.admitted === 1,
         online: this.sockets(p.id).length > 0, ...(owner && { email: p.email }), ...(user === host && this.joinedNameless(p.id, p.name)),
+        // For the creator alone, who lets people in: until then, that they removed this person before.
+        ...(user === host && p.admitted === 0 && this.isRemoved(p.id) && { returning: true }),
       }));
   }
 

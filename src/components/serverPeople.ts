@@ -9,6 +9,7 @@ import type { UiError } from "../logic";
 import { joinedIn } from "../role";
 import { ROLES, type RoomRole } from "../room";
 import type { ServerPerson } from "../serverProjectLogic";
+import { REMOVED_BEFORE_NOTE } from "../shareLogic";
 import { confirmDialog } from "./confirmDialog";
 
 interface Waiting { id: string; email: string; role: RoomRole }
@@ -66,7 +67,7 @@ export function serverPeople(room: string, me: string, mine: boolean, people: re
   const off = (b: HTMLButtonElement) => ((b.disabled = s.busy), b);
   const row = (p: ServerPerson) => h("li", {},
     memberAvatar(initials(p.name), p.name, photoAt(p.photo), null),
-    h("span", {}, `${p.name}${p.id === me ? " (you)" : ""} · ${roleName(p.role)}${p.admitted ? "" : " · waiting to be let in"}`),
+    h("span", {}, `${p.name}${p.id === me ? " (you)" : ""} · ${roleName(p.role)}${p.admitted ? "" : ` · waiting to be let in${p.returning ? ` · ${REMOVED_BEFORE_NOTE}` : ""}`}`),
     mine && p.id !== me && !p.admitted ? off(button(`Let ${p.name} in`, () => void act(room, async () => (await call("server_admit", { id: room, member: p.id }), `${p.name} is in.`)), "link server-admit")) : null,
     mine && p.id !== me ? remove(p) : null);
   function remove(p: ServerPerson) {

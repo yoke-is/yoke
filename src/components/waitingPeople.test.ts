@@ -21,6 +21,7 @@ let hold: Promise<void> | null;
 let heard: ((e: { payload: string }) => void) | undefined;
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (event: string, on: typeof heard) => (event === "room-changed" && (heard = on), () => {})) }));
 const { watchRooms, waitingCards } = await import("../room");
+const { roomFacts } = await import("../room");
 const { tellOfWaiting } = await import("../attention");
 const { told, putAway } = await import("../waitingAsks");
 watchRooms();
@@ -112,6 +113,50 @@ for (const [how, answered] of answers) it(`asks again about someone put away who
   expect(rows()).toEqual(["Gil is waiting to join Harbor"]);
 });
 
+it("says whom the host removed before, in the bar, People, the chat's card and Share, until they are let in", async () => {
+  rooms.h = { members: [ana, bo, { ...wren, returning: true } as never] };
+  await changed("h");
+  const places = () => ({
+    bar: [...(waitingBar()?.querySelectorAll(".limit-moved") ?? [])], people: [...(waitingList(harbor as never)?.querySelectorAll("li") ?? [])],
+    chat: waitingCards(harbor as never), share: [...roomFacts(harbor as never).querySelectorAll(".share-person")].filter((r) => !r.textContent!.includes("Ana")),
+  });
+  for (const [where, found] of Object.entries(places())) {
+    const marked = found.map((e) => [e.textContent!.includes("Wren Ito"), /You removed them before|Removed before/.test(e.textContent!)]);
+    expect(marked.sort(), where).toEqual([[false, false], [true, true]]);
+  }
+  expect(document.querySelector(".waiting-live")!.textContent).toBe("Bo is waiting to join Harbor. Wren Ito is waiting to join Harbor. You removed them before.");
+  rooms.h = { members: [ana, { ...wren, admitted: true }] };
+  await changed("h");
+  expect(Object.values(places()).flat().map((e) => e.textContent).join()).not.toMatch(/emoved/);
+});
+
+it("asks again about someone put away once a removal elsewhere is behind their waiting, and not each time they come back", async () => {
+  const back = { ...gil, returning: true };
+  const list = async (...m: object[]) => { rooms.h = { members: [ana, ...m] as never }; await changed("h"); };
+  await list(gil);
+  press("Not now: Gil").click();
+  // Removed on another device, or by an invited Admin: this window only sees them go.
+  await list();
+  await list(back);
+  expect(rows()).toEqual(["Gil is waiting to join Harbor"]);
+  press("Not now: Gil").click();
+  await list(); await list(back);
+  expect(waitingBar()).toBeNull();
+});
+
+it("asks again about someone put away once the project was no longer shared and is shared again", async () => {
+  const other = { ...wren };
+  rooms.h = { members: [ana, gil] }; rooms.g = { members: [other] };
+  await changed("h"); await changed("g");
+  press("Not now: Gil").click(); press("Not now: Wren Ito").click();
+  const shared = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string, a: { id: string }) => (cmd === "room_view" && a.id === "h" ? null : shared(cmd, a)));
+  await changed("h");
+  app.call.mockImplementation(shared);
+  await changed("h"); await changed("g");
+  expect(rows(), "and no one in another project").toEqual(["Gil is waiting to join Harbor"]);
+});
+
 it("a Remove that fails leaves them put away", async () => {
   rooms.h = { members: [ana, gil] };
   await changed("h");
@@ -199,6 +244,9 @@ it("in a project on the server, asks its creator alone", async () => {
   expect(waitingBar()).toBeNull();
   app.state.joined = [view(true)];
   expect(rows()).toEqual(["Wren Ito is waiting to join Harbor"]);
+  expect(waitingBar()!.textContent).not.toContain("removed them");
+  Object.assign(people[1], { returning: true });
+  expect(waitingBar()!.textContent).toContain("as Collaborator. You removed them before. Let them in if");
   press("Let Wren Ito in").click(); await settle();
   expect(app.call).toHaveBeenCalledWith("server_admit", { id: "h", member: "wren" });
   // Not offered again while the list that says so is on its way.
