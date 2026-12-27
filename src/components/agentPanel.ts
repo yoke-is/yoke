@@ -15,7 +15,7 @@ import { closePersonPanel, personPanelShown } from "./personPanel";
 import { button, h } from "../dom";
 import type { AgentState, Project } from "../logic";
 import { modelText } from "../addAgent";
-import { isGuestIn } from "../role";
+import { isGuestIn, seesPictures } from "../role";
 import { putSettingsBehind, settingsInFront } from "../settingsFront";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { agentWork, taskPill } from "./agentsPanel";
@@ -101,7 +101,7 @@ export function agentPanel(view: Project): HTMLElement | null {
   if (!open) return null;
   const p = state.projects.find((x) => x.id === open.project);
   if (!p) return null;
-  if (open.cook === null) return isGuestIn(p.id) ? null : picturesPanel(p, closeAgentPanel);
+  if (open.cook === null) return seesPictures(p.id) ? picturesPanel(p, closeAgentPanel) : null;
   const a = rosterIn(p.id).find((x) => x.name === open.cook);
   const shown = agentName(p, a ?? { name: open.cook }, agents.aliases[p.id]);
   const body = a ? details(p, a, shown, view.id) : [h("p", { class: "muted" }, `${shown} isn't among ${p.name}'s agents now.`)];

@@ -4,6 +4,8 @@
 import { button, h, mount } from "../dom";
 import { afterCommand, chatLines, lineOf, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
 import { phoneMarkdown } from "./phoneMarkdown";
+import { prepareSpeech } from "../speech/prepare";
+import { createTalk, type TalkView, type Voice } from "./talk";
 import { linkLine, type Link } from "./shellLogic";
 import { canStop, type CommandState } from "./stopLogic";
 
@@ -14,6 +16,7 @@ export interface ChatDeps {
   withdraw(id: string): Promise<boolean>;
   read(id: string): Promise<CommandState | null>;
   back(): void;
+  voice: Voice;
 }
 
 export interface ChatState {
@@ -29,10 +32,12 @@ export interface Chat {
   update(s: ChatState): void;
   /** Show message `id` of the open project, now or once the Mac has sent it. */
   reveal(id: string): void;
-  /** Taken off the page: what a link asked for there is over. */
-  left(): void;
   /** Just put on the page: its sizes can be read now. */
   shown(): void;
+  /** Taken off the page: what a link asked for there is over, and nothing listens or speaks. */
+  left(): void;
+  /** The app is off the screen, the chat still open: nothing listens or speaks. */
+  quiet(): void;
   /** The app core reported on a command. */
   command(id: string, c: CommandState | null): void;
   /** The phone left its Mac: what was on its way there is gone. */
@@ -57,6 +62,8 @@ export function createChat(deps: ChatDeps): Chat {
   let wanted: string | null = null;
   /** The line the link opened, marked until the person moves on. */
   let marked: string | null = null;
+  /** Projects whose text box holds words that were heard but cut off, which only a tap sends. */
+  const unsure = new Set<string>();
   const drawn = new Map<string, { sig: string; el: HTMLElement }>();
 
   const head = h("header", { class: "phone-head chat-head" });
@@ -68,17 +75,87 @@ export function createChat(deps: ChatDeps): Chat {
   const sendButton = button("Send", send, "chat-send");
   // A tap on Send keeps the text box's focus, so the keyboard stays up. Not on pointerdown: WebKit then drops the tap.
   sendButton.addEventListener("mousedown", (e) => e.preventDefault());
-  const el = h("div", { class: "phone chat" }, head, note, page, h("div", { class: "chat-composer" }, box, sendButton));
+  const holdButton = h("button", { type: "button", class: "chat-talk" }, "Push to Talk");
+  const speakButton = button("Speak", () => talk.toggleSpeak(), "chat-talk");
+  const heard = h("div", { class: "chat-heard", role: "status" });
+  const el = h("div", { class: "phone chat" }, head, note, page, h("div", { class: "chat-composer" }, heard, box, h("div", { class: "chat-buttons" }, sendButton, holdButton, speakButton)));
+
+  const talk = createTalk({ voice: deps.voice, place: () => s?.project.id ?? "", send: sendSpoken, keep: keepSpoken, changed: drawTalk });
+  /** Agents' messages already here, or already read, while this chat is open. */
+  let known = new Set<string>();
+
+  // The finger owns the hold wherever it slides, so letting go is always heard.
+  holdButton.addEventListener("pointerdown", (e) => {
+    if (holdButton.disabled || e.button !== 0) return;
+    holdButton.setPointerCapture(e.pointerId);
+    talk.holdStart();
+  });
+  holdButton.addEventListener("pointerup", () => talk.holdEnd());
+  holdButton.addEventListener("pointercancel", () => talk.holdCancel());
+  // A long press would otherwise select the label or open a menu, which ends the hold.
+  holdButton.addEventListener("contextmenu", (e) => e.preventDefault());
+  for (const b of [holdButton, speakButton]) b.addEventListener("mousedown", (e) => e.preventDefault());
+
+  /** What was typed in `project`'s text box, with `words` after it. */
+  const withDraft = (project: string, words: string) => `${drafts.get(project)?.trim() ?? ""} ${words}`.trim();
+
+  function setDraft(project: string, text: string) {
+    drafts.set(project, text);
+    if (s?.project.id !== project) return;
+    box.value = text;
+    fit();
+  }
+
+  /** What was said goes after what was typed, as one message; words cut off earlier stay behind. */
+  function sendSpoken(project: string, words: string) {
+    const text = unsure.has(project) ? words : withDraft(project, words);
+    if (!unsure.has(project)) setDraft(project, "");
+    if (s?.project.id === project) moveOn();
+    dispatch(project, text);
+    if (s?.project.id === project) toEnd();
+  }
+
+  function keepSpoken(project: string, words: string) {
+    setDraft(project, withDraft(project, words));
+    unsure.add(project);
+  }
+
+  function drawTalk() {
+    const v = talk.view();
+    holdButton.classList.toggle("on", !v.speak && v.phase !== "idle");
+    speakButton.classList.toggle("on", v.speak);
+    speakButton.setAttribute("aria-pressed", String(v.speak));
+    const line = talkLine(v);
+    heard.classList.toggle("problem", !!v.problem);
+    if (heard.textContent !== line) heard.textContent = line;
+    fit();
+  }
+
+  /** Read an agent's messages that came since the last look. */
+  function readNew(lines: Line[]) {
+    for (const l of lines) {
+      if (!l.agent || known.has(l.key)) continue;
+      known.add(l.key);
+      if (talk.view().speak) talk.reply(spoken(l.text));
+    }
+  }
 
   box.addEventListener("input", () => {
-    if (s) drafts.set(s.project.id, box.value);
+    if (s) {
+      drafts.set(s.project.id, box.value);
+      if (!box.value.trim()) unsure.delete(s.project.id);
+    }
     fit();
   });
 
   function fit() {
     box.style.height = "auto";
     if (box.scrollHeight) box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
-    sendButton.disabled = !box.value.trim() || !s || !canStop(s.link);
+    const can = !!s && canStop(s.link);
+    // What is typed goes with the spoken words on their way: it isn't added to, or sent apart from them.
+    box.readOnly = !!s && talk.sending() === s.project.id;
+    sendButton.disabled = !can || box.readOnly || !box.value.trim();
+    holdButton.disabled = speakButton.disabled = !can;
   }
 
   function send() {
@@ -87,6 +164,7 @@ export function createChat(deps: ChatDeps): Chat {
     box.value = "";
     drafts.delete(s.project.id);
     moveOn();
+    unsure.delete(s.project.id);
     dispatch(s.project.id, text);
     fit();
     toEnd();
@@ -216,6 +294,7 @@ export function createChat(deps: ChatDeps): Chat {
     mount(list, rows.length ? rows : [h("li", { class: "chat-none" }, `No messages yet. Write to ${s.project.name} below.`)]);
     if (following) toEnd();
     find();
+    readNew(lines);
   }
 
   function pendingRow(p: Pending, mac: string): HTMLElement {
@@ -241,12 +320,16 @@ export function createChat(deps: ChatDeps): Chat {
       toEnd();
       find();
     },
-    left: moveOn,
     reveal(id) {
       moveOn();
       wanted = id;
       find();
     },
+    left() {
+      moveOn();
+      talk.off();
+    },
+    quiet: () => talk.off(),
     command,
     forget() {
       pending = [];
@@ -255,6 +338,7 @@ export function createChat(deps: ChatDeps): Chat {
     refresh: () => pending.forEach((p) => p.id && refreshOne(p.id)),
     update(next) {
       const opened = s?.project.id !== next.project.id;
+      if (opened) talk.off();
       s = next;
       head.replaceChildren(
         h("div", { class: "head-row" }, button("Projects", deps.back, "chat-back"), h("h1", {}, next.project.name), ...next.stop.button),
@@ -264,6 +348,7 @@ export function createChat(deps: ChatDeps): Chat {
       if (opened) {
         moveOn();
         drawn.clear();
+        known = new Set(chatLines(next.events).map((l) => l.key));
         box.value = drafts.get(next.project.id) ?? "";
       }
       drawLines();
@@ -274,6 +359,30 @@ export function createChat(deps: ChatDeps): Chat {
       }
     },
   };
+}
+
+/** What the bar over the text box says; empty while there is nothing to say. */
+function talkLine(v: TalkView): string {
+  if (v.problem) return v.problem;
+  switch (v.phase) {
+    case "idle":
+      return "";
+    case "starting":
+      return "Starting the microphone…";
+    case "listening":
+      return v.words || (v.speak ? "Listening. Pause to send." : "Listening. Let go to send.");
+    case "finishing":
+      return v.words || "Listening…";
+    case "reading":
+      return "Reading the reply aloud…";
+  }
+}
+
+/** A message in the pieces it is read aloud in, without its links' addresses. */
+function spoken(text: string): string[] {
+  const el = phoneMarkdown(text);
+  el.querySelectorAll(".md-href").forEach((x) => x.remove());
+  return prepareSpeech(el).map((p) => p.naturalText ?? p.text);
 }
 
 function lineRow(l: Line): HTMLElement {
