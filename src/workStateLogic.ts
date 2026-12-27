@@ -16,8 +16,8 @@ export interface WorkLine {
  * `workOf`), read from those tasks' own columns and Responsible owners. Done only
  * when every one is done; Working when any is in progress; Assigned when an open one has a
  * Responsible owner; else Received (filed, nobody on it yet). Null when no task is filed for it, or
- * none of them has loaded: then nothing is claimed. Null too when any is blocked: its own pill says
- * which, and the rest being under way would hide that.
+ * none of them has loaded: then nothing is claimed. Null too when any is blocked: the word alone
+ * wouldn't say which, and saying the rest is under way would hide it.
  */
 export function workLine(
   filed: readonly string[],

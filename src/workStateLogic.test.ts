@@ -34,7 +34,7 @@ describe("a message's work state", () => {
     expect(workLine(["a", "b", "c"], cols({ a: "in_progress", b: "in_progress", c: "in_progress" }), owners({ a: "eng1", b: "eng2", c: "eng3" }))).toMatchObject({ words: "Working: eng1, eng2 and eng3" });
   });
 
-  it("says nothing while a filed task is blocked: that task's pill does", () => {
+  it("says nothing while a filed task is blocked, not that the rest is under way", () => {
     expect(workLine(["t-1", "t-2"], cols({ "t-1": "in_progress", "t-2": "blocked" }), owners({ "t-1": "eng1" }))).toBeNull();
   });
 
