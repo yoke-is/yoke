@@ -56,9 +56,10 @@ function fullHandle(name: string): string {
     .join("-");
 }
 
-/** Everyone else in a guest's room, from who may be Accountable and then the Viewers, as the host's
- *  app sends them with the tasks (an older Yoke sends no Viewers). The first names the host by their Mac's account, so they are left out once `host` names them.
- *  `choices` has each member's id; an older Yoke sends `people`, the names alone. */
+/** Everyone else in a guest's room, as the host's app sends them with the tasks: who may be
+ *  Accountable, then the Viewers (none from an older Yoke). The host is among the first by their
+ *  Mac's account name, and left out once `host` names them. `choices` has each member's id; an older
+ *  Yoke sends `people`, the names alone. */
 export function sentPeople(sent: unknown, me: { member?: string; name?: string }, host: { id?: string | null; named: boolean }): Person[] {
   const from = (sent ?? {}) as { host?: unknown; people?: unknown; choices?: unknown; viewers?: unknown };
   const listed: unknown = from.choices ?? from.people;
