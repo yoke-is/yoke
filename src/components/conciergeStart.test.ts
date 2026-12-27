@@ -1,0 +1,117 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const p = { id: "p", name: "Site", folder: "/s", kitchen: { host: "local", name: "site" }, chief: "AD" };
+const lead = (over: object) => ({ kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null, ...over }] });
+const FAILED = lead({ state: "blocked", blocked: { kind: "startup", reason: "no check-in within 30 s" } });
+let status: unknown;
+let signedIn = true;
+let startFails: string | null = null;
+const state = { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" }, joined: [] as unknown[] };
+const call = vi.fn(async (cmd: string, _a?: unknown): Promise<unknown> => {
+  if (cmd === "setup_status") return ["claude", "sign_in"].map((id) => ({ id, done: id === "claude" || signedIn, detail: "sign in to Claude, then come back" }));
+  if (cmd === "kitchen_status") { if ((status as { kind?: string }).kind) throw status; return status; }
+  if (cmd === "concierge_start_again") { if (startFails) { status = { kind: "not_running", message: "off", details: "off" }; throw { kind: "failed", message: startFails }; } status = lead({}); }
+  return null;
+});
+const app = {
+  call, state, render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), setMode: vi.fn(), initBeads: vi.fn(), showNotice: vi.fn(), selectedProject: () => p,
+  statusWriter: (id: string) => (st: unknown) => void state.status.set(id, st),
+};
+vi.mock("../app", () => app);
+const store = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
+
+const START = 1_800_000_000_000;
+const sent = { type: "sent", id: "01A", at: START, text: "Set up my site", to: "p", label: "AD" };
+
+describe("a new project's chat", () => {
+  let draw: () => HTMLElement;
+  let events: (e: unknown[]) => void;
+  const set = (st: unknown) => { status = st; state.status.set("p", st); };
+  const says = () => draw().querySelector(".concierge-start")?.querySelector("p")?.textContent ?? null;
+  const press = () => draw().querySelector<HTMLButtonElement>(".concierge-start .btn");
+
+  beforeEach(async () => {
+    vi.resetModules();
+    vi.useFakeTimers({ now: START });
+    call.mockClear();
+    signedIn = true;
+    startFails = null;
+    (await import("../stopSignal")).observeStop(false);
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    chat.stillAsking.set("p", new Set(["01A"]));
+    events = (e) => void chat.threads.set("p", e as never);
+    draw = () => view.chatView(p as never);
+    events([sent]);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("says a slow start is getting ready, then nothing once it is up", async () => {
+    set(lead({ state: "starting" }));
+    expect(says()).toMatch(/^AD is getting ready\./);
+    expect(press()).toBeNull();
+    status = lead({ state: "busy" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(says()).toBeNull();
+  });
+
+  it("starts a Concierge that failed to start again, and its wait begins anew", async () => {
+    set(FAILED);
+    draw();
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(says()).toMatch(/^AD didn't start\./);
+    press()!.click();
+    expect(says()).toMatch(/^AD is getting ready\./);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call).toHaveBeenCalledWith("concierge_start_again", { id: "p" });
+    expect(says()).toBeNull();
+  });
+
+  it("offers the press again when starting it failed, though its swarm is now closed", async () => {
+    set(FAILED);
+    draw();
+    await vi.advanceTimersByTimeAsync(61_000);
+    startFails = "No room.";
+    press()!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(draw().querySelector(".restart-chat")).toBeNull();
+    expect(draw().querySelector(".concierge-start-error")!.textContent).toBe("No room.");
+    startFails = null;
+    press()!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(draw().querySelector(".concierge-start-error")).toBeNull();
+    expect(says()).toBeNull();
+  });
+
+  it("opens the sign-in for a signed-out Claude, and starts the Concierge once signed in", async () => {
+    signedIn = false;
+    set(FAILED);
+    draw();
+    for (let i = 0; i < 21; i++) { await vi.advanceTimersByTimeAsync(3_000); draw(); }
+    expect(says()).toMatch(/^Claude isn't signed in on this Mac/);
+    expect(press()!.textContent).toBe("Sign in to Claude");
+    press()!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call).toHaveBeenCalledWith("setup_install", { step: "sign_in" });
+    expect(says()).toMatch(/^Finish signing in/);
+    expect(call).not.toHaveBeenCalledWith("concierge_start_again", { id: "p" });
+    signedIn = true;
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(call).toHaveBeenCalledWith("concierge_start_again", { id: "p" });
+    expect(says()).toBeNull();
+  });
+
+  it("counts no tries for a first message, and does after the Concierge has written", async () => {
+    set(lead({}));
+    const again = { type: "asked_again", id: "01A", at: START + 60_000, resent: false, ticket: "t", retry: 2 };
+    events([sent, again]);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(draw().textContent).not.toMatch(/Retry|retry|\d+ times| of 13/);
+    expect(says()).toMatch(/^AD is up, but hasn't taken your message yet/);
+    events([sent, again, { type: "posted", id: "x", at: START, file: "a.md", text: "Hello", by_concierge: true }]);
+    expect(draw().textContent).toMatch(/Retry 2 of 13/);
+    expect(says()).toBeNull();
+  });
+});

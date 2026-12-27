@@ -428,6 +428,9 @@ const unreachable = params.has("unreachable");
 /** `?restart=`: the local project's kitchen, or with `mac-` the other Mac's, as Yoke starts it again
  *  after it went down on its own. */
 let mockRestart = params.get("restart");
+/** `?concierge=`: a project added here has a Concierge that is `slow` to start, `failed` to start until
+ *  it is started again, or `signedout`: stuck until Claude is signed in, then started again. */
+let mockConcierge = params.get("concierge");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
@@ -1632,7 +1635,7 @@ const load = (): Project[] => firstRun ?? JSON.parse(localStorage.getItem(KEY) ?
 /** Projects added in the mock start as a new swarm would: its Concierge and no tasks. */
 const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK");
 /** Host setup steps installed so far; on a first run, none. */
-const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
+const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", ...(params.get("concierge") === "signedout" ? [] : ["sign_in"])]);
 const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
 const find = (id: unknown) => load().find((p) => p.id === id) ?? (id === INVITED || id === SECOND ? { ...seed[0], id } : undefined);
 // The joined project borrows seed[0]'s fields (find), but its swarm is on the host's Mac: agents
@@ -2252,7 +2255,8 @@ mockIPC(async (cmd, args) => {
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
       const theirs = guestIn(a.id) && params.has("guestowneragent") ? { owner_agents: [{ member: "m-ana", owner: "Ana Ruiz", name: "finch", runtime: "codex" }] } : {};
-      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
+      const startup = (x: KitchenStatus["agents"][number]) => (mockConcierge && added(a.id) && x.role === "sous" ? { ...x, active: null, ...(mockConcierge === "slow" ? { state: "starting" } : { state: "blocked", blocked: { kind: "startup", reason: "no check-in within 30 s: delivery mod not loaded" } }) } : x);
+      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, agents: listed.map(startup).filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
@@ -3736,6 +3740,11 @@ mockIPC(async (cmd, args) => {
     case "bd_init":
       await new Promise((r) => setTimeout(r, 9000));
       throw { kind: "failed", message: "bd init: mock has no remote folder" };
+    case "concierge_start_again":
+      await new Promise((r) => setTimeout(r, 1200));
+      if (mockConcierge === "signedout" && !setupDone.has("sign_in")) throw { kind: "failed", message: "command failed: kitchen open on local: Claude is not logged in; sign in before opening a kitchen" };
+      mockConcierge = null;
+      return null;
     case "setup_install":
       await new Promise((r) => setTimeout(r, 800));
       setupDone.add(a.step);

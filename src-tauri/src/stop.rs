@@ -1136,6 +1136,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("capacity_estimate", "estimate available room"),
     ("chat_ask_again", "ask an agent again"),
     ("chat_interrupt", "interrupt an agent"),
+    ("concierge_start_again", "start the Concierge"),
     ("chat_send", "send to an agent"),
     ("deploy_note_save", "write the deployment note"),
     ("fleet_read", "read your Macs' agents"),

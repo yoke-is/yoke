@@ -381,12 +381,7 @@ fn open_in(
         if let Some(dir) = made {
             let _ = std::fs::remove_dir(dir);
         }
-        let detail = e.to_string();
-        let message = if detail.contains("logged-in desktop session") || detail.contains("bootstrap") {
-            "Could not prepare this project's swarm. Log in to the selected Mac's desktop as its SSH account, then retry."
-        } else {
-            "Could not prepare this project's swarm. Check its folder and setup, then retry."
-        };
+        let message = not_prepared(host, &e.to_string());
         crate::bridge::BridgeError::Failed(message.into())
     })?;
     let folder = if host == LOCAL {
@@ -613,6 +608,17 @@ pub(crate) fn remote_folder(b: &KitchenBridge, host: &str, folder: &str) -> BRes
         ));
     }
     Ok(path.to_string())
+}
+
+/// What the person is told when a new project's swarm couldn't start on `host`, from its error.
+fn not_prepared(host: &str, detail: &str) -> &'static str {
+    if host == LOCAL && detail.contains("Claude is not logged in") {
+        "Claude isn't signed in on this Mac, so this project's Concierge can't start. Sign in to Claude, then add the project again."
+    } else if detail.contains("logged-in desktop session") || detail.contains("bootstrap") {
+        "Could not prepare this project's swarm. Log in to the selected Mac's desktop as its SSH account, then retry."
+    } else {
+        "Could not prepare this project's swarm. Check its folder and setup, then retry."
+    }
 }
 
 /// Resolve only a swarm in this project's folder, on the selected Mac.
@@ -1094,6 +1100,15 @@ mod tests {
             crate::bridge::BridgeError::Failed(m)
                 if m == "Couldn't make a folder for it in ~/Projects. Use an existing folder instead."
         ));
+    }
+
+    #[test]
+    fn a_project_added_while_claude_is_signed_out_says_so() {
+        let out = "kitchen open: Claude is not logged in; sign in before opening a kitchen";
+        assert!(super::not_prepared(super::LOCAL, out).starts_with("Claude isn't signed in"));
+        // Over SSH, Claude can say so of a Mac nobody is logged in to.
+        assert!(super::not_prepared("box", out).starts_with("Could not prepare"));
+        assert!(super::not_prepared(super::LOCAL, "no room").starts_with("Could not prepare"));
     }
 
     #[test]

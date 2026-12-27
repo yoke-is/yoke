@@ -41,6 +41,7 @@ pub mod chat;
 pub mod claude_pointer;
 mod codex_update;
 mod concierge_brief;
+mod concierge_start;
 pub mod control;
 pub mod deploy;
 pub mod desktop;
@@ -379,6 +380,7 @@ const HOST_ONLY: &[&str] = &[
     "chat_interrupt",
     "claude_pointer_offer",
     "codex_accounts",
+    "concierge_start_again",
     "dismiss_project_action",
     "ensure_project_swarms",
     "epic_deploy_target_set",
@@ -3817,6 +3819,22 @@ async fn chat_interrupt(
         b.store().get_project(&id)?;
         let to = b.store().get_project(&to)?;
         Ok(t.interrupt_cook(b, &id, &to, &cook)?)
+    })
+    .await
+}
+
+/// Start project `id`'s Concierge again when it never got going. Host only.
+#[tauri::command]
+async fn concierge_start_again(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<()> {
+    let (t, stop) = (Arc::clone(t.inner()), Arc::clone(s.inner()));
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(concierge_start::again(b, &t, &stop, &project)?)
     })
     .await
 }
@@ -10879,6 +10897,7 @@ pub fn run() {
             chat_image,
             chat_send,
             chat_interrupt,
+            concierge_start_again,
             hands_list,
             hands_refresh,
             hands_set_done,
@@ -14120,6 +14139,7 @@ mod tests {
             "deploy_inspect",
             "deploy_merged_count",
             "chat_interrupt",
+            "concierge_start_again",
             "chat_agent_action",
             "library_make_memories",
             "bd_init",
