@@ -205,17 +205,21 @@ it("keeps a paragraph apart from the entry above when the branch deletes its fir
 
 it("keeps a sentence added to an entry in that entry when main adds to it and starts another", () => {
   const base = "- A link opens once.\n";
-  const { run, file } = merged(base, "- A link opens once. Then it is spent.\n", "- A link opens once. It can be sent again.\n- A room keeps its members. They stay.\n");
-  expect(run.status, run.stdout).toBe(0);
-  expect(file).toBe("- A link opens once. It can be sent again. Then it is spent.\n- A room keeps its members. They stay.\n");
-  expect(run.stdout).toContain("line 1: both sides added here");
+  for (const added of ["It can be sent again.", "Send it with `again`"]) {
+    const { run, file } = merged(base, "- A link opens once. Then it is spent.\n", `- A link opens once. ${added}\n- A room keeps its members. They stay.\n`);
+    expect(run.status, run.stdout).toBe(0);
+    expect(file).toBe(`- A link opens once. ${added} Then it is spent.\n- A room keeps its members. They stay.\n`);
+    expect(run.stdout).toContain("line 1: both sides added here");
+  }
 });
 
 it("doesn't put an added sentence inside one that main wrapped in a quote", () => {
   const base = "> A link opens once.\n";
-  const { run, file } = merged(base, "> A link opens once. Then it is spent.\n", "> A link opens once. It can be sent\n> again later.\n");
-  expect(run.status, run.stdout).toBe(0);
-  expect(file).toBe("> A link opens once. It can be sent\n> again later. Then it is spent.\n");
+  for (const added of ["It can be sent\n> again later.", "It can be sent.\n> Then again."]) {
+    const { run, file } = merged(base, "> A link opens once. Then it is spent.\n", `> A link opens once. ${added}\n`);
+    expect(run.status, run.stdout).toBe(0);
+    expect(file).toBe(`> A link opens once. ${added} Then it is spent.\n`);
+  }
 });
 
 it("names the line of two added entries that a blank line sets apart", () => {
