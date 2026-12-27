@@ -14781,10 +14781,6 @@ pub(crate) mod tests {
         // deleted, and before the channel is opened.
         for case in 0..16 {
             let [open, late, shared, looks] = [1, 2, 4, 8].map(|bit| case & bit != 0);
-            if open && !late && !shared && !looks {
-                // Written and first shared with the channel open, it is everyone's.
-                continue;
-            }
             let mut t = Trio::new(&["m1", "m2"]);
             if open {
                 t.make_for(&[&[]]);
@@ -14818,7 +14814,9 @@ pub(crate) mod tests {
             };
             let case = format!("open {open}, late {late}, shared {shared}, looks {looks}");
             let words = said("first", "first");
-            assert!(!got(0).contains(&words), "{case}: {:?}", got(0));
+            // Written and first shared with the channel open, it is everyone's.
+            let everyones = open && !late && !shared && !looks;
+            assert_eq!(got(0).contains(&words), everyones, "{case}");
             assert_eq!(got(1), [words, deleted], "{case}");
         }
     }
