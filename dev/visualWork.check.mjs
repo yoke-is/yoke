@@ -18,7 +18,7 @@ try{
  const cancelledPoll=/^Fetch API cannot load \S+\/dev\/beads\.local\.json(\?t=\d+)? due to access control checks\.\n/;
  page.on('pageerror',error=>{if(!(engine==='webkit'&&cancelledPoll.test(error.stack)))errors.push(error.message);});
  const csp=JSON.parse(await readFile('src-tauri/tauri.conf.json','utf8')).app.security.csp;
- await page.route('**/dev/mock.html*',async route=>{const response=await route.fetch();await route.fulfill({response,headers:{...response.headers(),'content-security-policy':csp}});});
+ await page.route('**/dev/mock.html*',async route=>{const response=await route.fetch({ maxRetries: 2 });await route.fulfill({response,headers:{...response.headers(),'content-security-policy':csp}});});
  // The fixture uses the built-in board, independently of any developer's optional local dump.
  await page.route('**/dev/beads.local.json*',route=>route.fulfill({status:404,contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:'{}'}));
  // Each wrapper address replays, in order, the responses Rust's protocol gave one token (dev/previewWrapper.check.mjs).
