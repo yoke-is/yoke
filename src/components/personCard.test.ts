@@ -388,6 +388,30 @@ describe("a person's card", () => {
     expect(card()).not.toBeNull();
   });
 
+  it("minds the actions of a row that has no group for them, as an opened line between agents", () => {
+    const { el, pill, words } = line(sam);
+    const copy = document.createElement("button");
+    copy.className = "copy";
+    const more = document.createElement("details");
+    more.className = "msg-menu";
+    const body = document.createElement("div");
+    const bar = document.createElement("div");
+    bar.className = "who";
+    bar.append(copy, more);
+    body.append(bar);
+    el.append(body);
+    at(copy, 420, 360, 24, 24);
+    over(pill);
+    rest();
+    expect(card()!.style.top).toBe("426px");
+    leave();
+    more.open = true;
+    over(words);
+    over(pill);
+    rest();
+    expect(card()).toBeNull();
+  });
+
   it("goes when a message's More opens", () => {
     const { pill } = line(sam);
     const more = toolsOn(line(ana, 300).el, 600, 300, 160, 22);

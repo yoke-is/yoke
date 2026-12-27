@@ -24,8 +24,8 @@ const FACE = ".who > .member-avatar";
 /** Where words are written, and the names and emoji offered above it: the card never covers these. */
 const WRITING = ".composer-wrap, .dm-compose, .vc, .mentions, .emoji-suggestions, .emoji-picker";
 /** The actions on the name's own message, and one of any message's menus while it is open. */
-const TOOLS = ":scope > .who > .who-tools";
-const OPEN_MENU = ".who-tools > details[open]";
+const TOOLS = ".who > :is(.who-tools, .copy, .msg-menu)";
+const OPEN_MENU = ":is(.msg-menu, .reaction-add)[open]";
 const FIELD = "input, textarea, [contenteditable=''], [contenteditable='true']";
 
 /** Which of a person's names in the page one is: the same message can be in the chat and in the thread
