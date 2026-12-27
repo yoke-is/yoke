@@ -6,12 +6,15 @@ export interface AgentOwner {
   user_id?: string | null;
   /** The name is this Mac's account, not a Yoke sign-in. */
   this_mac: boolean;
-  /** The signed-in person's id, when this is an earlier account of theirs (`mark_earlier_accounts`
+  /** The signed-in person's id, when this is an earlier account of theirs, or nobody was signed in and
+   *  they said the agent is theirs (`mark_earlier_accounts`
    *  in src-tauri/src/owners.rs says what proves it). */
   same_as?: string | null;
-  /** The signed-in person's id, when only a matching name links this account to them and they
-   *  haven't said whether its agents are theirs (src/components/ownerAsk.ts asks). */
+  /** The signed-in person's id, when only a matching name links this account to them, or nobody
+   *  was signed in, and they haven't said whether its agents are theirs (src/components/ownerAsk.ts asks). */
   ask?: string | null;
+  /** What the answer goes under, for an agent added while nobody was signed in. */
+  ask_as?: string | null;
 }
 
 /** The signed-in person. */
@@ -26,7 +29,7 @@ export interface Viewer {
  *  account of theirs. A shown name or an email never decides it here. In someone else's project only
  *  the account says. */
 export function isViewer(o: Pick<AgentOwner, "user_id" | "same_as">, viewer: Viewer | null, guest = false): boolean {
-  if (!o.user_id || !viewer) return false;
+  if (!viewer) return false;
   return o.user_id === viewer.user_id || (!guest && o.same_as === viewer.user_id);
 }
 
@@ -53,7 +56,7 @@ export function rowOwnerLine(o: AgentOwner | null | undefined, host: string, vie
   const name = o?.name.trim();
   if (!o || !name) return null;
   // A Mac-account name alone does not identify the person who later signs in.
-  const own = o.user_id ? isViewer(o, viewer, guest) : o.this_mac && !viewer;
+  const own = isViewer(o, viewer, guest) || (!o.user_id && o.this_mac && !viewer);
   if (host === "local" && !guest && own) return null;
   return `${name}'s agent · ${place(host, guest)}`;
 }
