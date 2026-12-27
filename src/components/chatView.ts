@@ -255,6 +255,14 @@ function handlesOf(p: Project, own: (m: Mentionable) => boolean): string[] {
   const known = knownMentions(p);
   return [...known.filter(own).map((m) => m.handle), ...accountHandles(p, known.map((m) => m.handle))];
 }
+/** `ownHandles`, worked out once for each draw: it takes a list of everyone in the project. */
+const drawnHandles = new WeakMap<object, string[]>();
+function handlesInDraw(p: Project): string[] {
+  if (drawing?.project !== p.id) return ownHandles(p);
+  const me = drawnHandles.get(drawing) ?? ownHandles(p);
+  drawnHandles.set(drawing, me);
+  return me;
+}
 mentionHandlesFrom(ownHandles);
 agentNamesFrom((p) => {
   const projects = isGuestIn(p.id) ? [p] : ownProjects();
@@ -975,10 +983,8 @@ function quotesItsThread(p: Project, t: Turn): boolean {
   return !!ref && ref.image === undefined && read(() => drawing?.project === p.id && drawing.threads.top(t.id) !== t.id && drawing.threads.top(ref.id) === drawing.threads.top(t.id));
 }
 
-/** The threads of the messages being drawn, and once one asks, the viewer's handles, which take a
- *  list of everyone in the project to work out. Each draw sets it anew. */
-let drawing: { project: string; threads: Threads; me?: string[] } | null = null;
-const handlesInDraw = (p: Project) => (drawing?.project === p.id ? (drawing.me ??= ownHandles(p)) : ownHandles(p));
+/** The threads of the messages being drawn. */
+let drawing: { project: string; threads: Threads } | null = null;
 
 /** What a turn's build did besides making nodes, done again each draw it is kept. */
 type Replay = (prompts: RailPrompt[]) => void;
