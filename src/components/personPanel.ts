@@ -18,6 +18,7 @@ import { personFacts, type PersonFacts } from "../personLogic";
 import { isPersonMention } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
 import { memberAvatar, photoAt } from "../photos";
+import { ownPhoto } from "../profile";
 import { featuresIn, isGuestIn, joinedIn } from "../role";
 import { roomMembers } from "../room";
 import { authorName, type Author, type ChatEvent } from "../thread";
@@ -211,7 +212,7 @@ export function personPanel(p: Project): HTMLElement | null {
   const title = drawn.panel.querySelector(".side-panel-head h3");
   if (title) title.textContent = facts.name;
   drawn.body.replaceChildren(
-    h("div", { class: "person-head" }, memberAvatar(initials(facts.name), facts.name, photoAt(facts.photo), null),
+    h("div", { class: "person-head" }, memberAvatar(initials(facts.name), facts.name, isViewer(p, open.who) ? ownPhoto() : photoAt(facts.photo), null),
       h("div", {}, h("span", {}, facts.role), facts.note ? h("span", { class: "muted" }, facts.note) : null)),
     ...personDetails(p, open.who, opening));
   return drawn.panel;

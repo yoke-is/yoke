@@ -683,6 +683,8 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .msg .who:has(> .review-badge) > span { white-space: nowrap; }
 .person-pill { padding: 0 2px; border: 0; border-radius: var(--radius-chip); background: none; color: inherit; font: inherit; cursor: pointer; }
 .person-pill:hover, .person-pill[aria-pressed="true"] { background: var(--side); }
+.person-face { cursor: pointer; }
+.person-face:hover { opacity: 0.85; }
 /* A person's side panel and their People page (personPanel.ts). */
 .person-head { display: flex; gap: 10px; align-items: center; margin: 4px 0 12px; }
 .person-head .member-avatar { width: 40px; height: 40px; font-size: 15px; }
