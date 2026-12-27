@@ -1,5 +1,50 @@
 {
-  "version": "0.1.42",
-  "source": "84b10c9f0b2912b317e01a41913b08cb27f50f04",
-  "images": []
+  "version": "0.1.44",
+  "source": "0a3ec3192b9021c93e0ead9fe0b202a5385c959d",
+  "images": [
+    {
+      "id": "task-layers",
+      "file": "task-layers.png",
+      "alt": "A task’s page: a large title, its description under it, a quiet column of properties on the right, and the chat below",
+      "steps": [
+        {
+          "text": "The title has a line of its own, with what the task says under it.",
+          "x": 70.2,
+          "y": 9.7
+        },
+        {
+          "text": "Status, priority, size and risk sit in a quiet column, one to a line.",
+          "x": 88.7,
+          "y": 19.3
+        },
+        {
+          "text": "Who’s Accountable, Responsible, Consulted and Informed is below them.",
+          "x": 88.7,
+          "y": 51.2
+        },
+        {
+          "text": "The chat runs under both.",
+          "x": 58.4,
+          "y": 73.5
+        }
+      ]
+    },
+    {
+      "id": "inbox-card",
+      "file": "inbox-card.png",
+      "alt": "An Inbox question open as a card, with the recommendation and Approve",
+      "steps": [
+        {
+          "text": "Click an Inbox item: a card says what it needs from you, why, and what’s recommended.",
+          "x": 26.3,
+          "y": 35
+        },
+        {
+          "text": "The first button is the step it needs: here, Approve sends the answer. Show in the chat opens the question there.",
+          "x": 20.2,
+          "y": 83.5
+        }
+      ]
+    }
+  ]
 }

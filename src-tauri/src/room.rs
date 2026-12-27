@@ -674,9 +674,11 @@ pub struct Room {
     /// The members whose Yoke has said it can read private channels (`dm::Sealed::Reads`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     channel_readers: BTreeSet<String>,
-    /// The members whose Yoke has said it takes messages for their own agents (`Reads::asks`).
+    /// Those of `channel_readers` whose Yoke said, with that, that it takes no messages for their
+    /// own agents (`Reads::asks`). Not the takers: a Yoke before v0.1.36 kept only the readers, so
+    /// for one it heard this is unknown.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    ask_takers: BTreeSet<String>,
+    ask_refusers: BTreeSet<String>,
     /// The messages to Owners' own agents whose answers haven't come (`owner_asks`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     asked: Vec<owner_asks::Asked>,
@@ -4786,12 +4788,15 @@ impl HostRoom {
             Ok(dm::Sealed::Reads { asks, .. }) => {
                 let reads = self.room.channel_readers.insert(from.into());
                 // One who went back to an older Yoke doesn't take them any more.
-                let takes = match asks {
-                    true => self.room.ask_takers.insert(from.into()),
-                    false => self.room.ask_takers.remove(from),
+                let changed = match asks {
+                    true => self.room.ask_refusers.remove(from),
+                    false => self.room.ask_refusers.insert(from.into()),
                 };
-                if reads || takes {
+                if reads || changed {
                     self.persist();
+                }
+                if asks {
+                    self.resend_unheard(from);
                 }
                 Vec::new()
             }
@@ -6952,9 +6957,9 @@ impl HostRoom {
         let mut readers = std::mem::take(&mut self.room.channel_readers);
         readers.retain(|m| self.let_in(m));
         self.room.channel_readers = readers;
-        let mut takers = std::mem::take(&mut self.room.ask_takers);
-        takers.retain(|m| self.let_in(m));
-        self.room.ask_takers = takers;
+        let mut refusers = std::mem::take(&mut self.room.ask_refusers);
+        refusers.retain(|m| self.let_in(m));
+        self.room.ask_refusers = refusers;
         out
     }
 
@@ -8090,7 +8095,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         channel_keys: BTreeMap::new(),
         channel_told: BTreeMap::new(),
         channel_readers: BTreeSet::new(),
-        ask_takers: BTreeSet::new(),
+        ask_refusers: BTreeSet::new(),
         asked: Vec::new(),
         placed_before: Some(BTreeMap::new()),
     }

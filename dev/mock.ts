@@ -366,6 +366,8 @@ if (params.has("members")) {
 }
 // `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
 const peopleDemo = params.has("people");
+/** Notes to oneself (self_dm_*). */
+const mockSelf: { notes: { id: string; text: string; when: number }[]; deleted: { id: string; text: string; when: number }[] | null } = { notes: [], deleted: null };
 /** Direct messages: project → the other member → the messages, oldest first; and what was read. */
 type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number };
 const mockDms = new Map<string, Map<string, MockDm[]>>();
@@ -384,7 +386,7 @@ if (params.has("dms") && params.get("mode") === "guest") {
   ]]]));
 }
 if (params.has("livemove")) rooms.set("01SEEDLOCAL", { ...(rooms.get("01SEEDLOCAL") as object ?? { online: true, held: [], members: [] }), movable: true });
-if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
+if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner", ...photoOf(0) }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?", held_at: Date.now() - 2 * 3_600_000 });
@@ -2871,7 +2873,7 @@ mockIPC(async (cmd, args) => {
     }
     case "support_ticket_read":
       if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
-      if (params.get("support") === "replaced") throw { kind: "support", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
+      if (params.get("support") === "replaced") throw { kind: "support-link", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       if (mockTicket.messages.at(-1)?.role === "user") {
         mockTicket.messages.push({ role: "admin", body: "Thanks, we're looking into it. Which version of Yoke are you on?", created_at: new Date().toISOString() });
         mockTicket.status = "awaiting_user";
@@ -2879,7 +2881,7 @@ mockIPC(async (cmd, args) => {
       return mockTicket;
     case "support_ticket_send":
       if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
-      if (params.get("support") === "replaced") throw { kind: "support", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
+      if (params.get("support") === "replaced") throw { kind: "support-link", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       mockTicket.messages.push({ role: "user", body: String(a.message).trim(), created_at: new Date().toISOString() });
       mockTicket.status = "awaiting_support";
       return mockTicket;
@@ -2971,6 +2973,28 @@ mockIPC(async (cmd, args) => {
     case "support_dm_block":
       supportAsked(a);
       return { ok: true, blocked: Boolean(a?.on) };
+    case "self_dm_list":
+      supportAsked(a);
+      return mockSelf.notes;
+    case "self_dm_add": {
+      supportAsked(a);
+      const text = String(a?.text ?? "").trim();
+      if (!text) throw { kind: "account", message: "Type a message first" };
+      mockSelf.notes = [...mockSelf.notes, { id: `dm-self-${mockSelf.notes.length}`, text, when: Date.now() }];
+      return null;
+    }
+    case "self_dm_delete":
+      supportAsked(a);
+      mockSelf.deleted = mockSelf.notes;
+      mockSelf.notes = [];
+      return null;
+    case "self_dm_undelete": {
+      supportAsked(a);
+      const back = mockSelf.deleted;
+      mockSelf.deleted = null;
+      if (back) mockSelf.notes = [...back, ...mockSelf.notes];
+      return back !== null;
+    }
     case "dm_conversations":
     case "dm_conversation":
     case "dm_read":
