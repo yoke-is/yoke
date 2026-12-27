@@ -1007,14 +1007,9 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
-      await view(page, 'chat');
-      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'view' }));
       // Until the project's agents are read, Help opens the report form instead.
-      await page.waitForFunction(async () => {
-        const { state } = await import('/src/app.ts');
-        return !!state.status.get(state.selected)?.agents;
-      });
-      await page.evaluate(async () => (await import('/src/chat.ts')).startHelp((await import('/src/app.ts')).selectedProject()));
+      await page.locator('aside.panel .agent-pill, aside.panel .task-id-pill').first().waitFor();
+      await page.locator('nav.side').getByRole('button', { name: 'Help', exact: true }).click();
       await page.locator('.help-offers').last().getByRole('button', { name: 'Send DM' }).click();
       const panel = page.locator('.dm-panel');
       await panel.locator('.dm-to-list').selectOption({ label: 'Yourself' });
