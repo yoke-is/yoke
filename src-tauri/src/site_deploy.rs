@@ -1166,6 +1166,18 @@ pub struct Asked {
     pub unread: bool,
 }
 
+/// What `ask` (`ask_at`) hears, asked only for a project on this Mac and while nothing is stopped.
+pub fn asked(local: bool, stopped: bool, ask: impl FnOnce() -> Asked) -> Asked {
+    if local && !stopped {
+        return ask();
+    }
+    // Stopped, the relay may still have something up. Another Mac's project isn't deployed here.
+    Asked {
+        unread: local,
+        ..Asked::default()
+    }
+}
+
 /// Asks the relay about preview `id`'s billing and, when `id` is a project's own preview, about
 /// the project's previews this Mac never logged (`unlisted_while_quiet`), both at once.
 pub fn ask_at(
@@ -3689,6 +3701,11 @@ pub(crate) mod tests {
         };
         assert_eq!(without(crate::auth::SIGNED_OUT), Asked::default());
         assert!(without("clerk.yoke.is couldn't be reached").unread);
+
+        let not_asked = |local, stopped| asked(local, stopped, || panic!("asked the relay"));
+        assert!(not_asked(true, true).unread);
+        assert_eq!(not_asked(false, false), Asked::default());
+        assert_eq!(asked(true, false, Asked::default), Asked::default());
     }
 
     #[test]

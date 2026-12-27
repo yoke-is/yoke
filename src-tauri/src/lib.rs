@@ -2248,14 +2248,9 @@ async fn site_deploy_state(
             pack,
             unlisted,
             unread,
-        } = if local && !stopped {
+        } = site_deploy::asked(local, stopped, || {
             site_deploy::ask_at(&relay::base(), &relay::clerk_token(), store, &id, &write)
-        } else {
-            site_deploy::Asked {
-                unread: local,
-                ..Default::default()
-            }
-        };
+        });
         // The same choice the deploy makes, with the relay's answer to whether it hosts Workers
         // from the read above (None, when it couldn't be read, refuses as a deploy does).
         let hosts = pack.as_ref().map(|p| p.workers.unwrap_or(false));
