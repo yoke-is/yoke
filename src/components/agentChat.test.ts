@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { Person } from "../signin";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "p", view: "chat", joined: null as { member: string } | null, mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "p", view: "chat", joined: [] as { member: string }[], mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const session = { person: null as Person | null };
 vi.mock("../signin", () => ({ signedInPerson: () => session.person }));
@@ -18,7 +18,7 @@ async function logPanel() {
 // The chat view's first import takes seconds on a loaded Mac. Loaded here, under its own limit,
 // it can't time out a test, or leave the next one a half-loaded module.
 beforeAll(async () => {
-  await import("./chatView");
+  await import("./threadTestHelpers");
 }, 60_000);
 
 beforeEach(() => {
@@ -27,13 +27,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   session.person = null;
   app.state.role = "host";
-  app.state.joined = null;
+  app.state.joined = [];
   document.body.replaceChildren();
 });
 
 it("keeps routine agent lines out of the project chat and shows both directions in the agent-to-agent chat log", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const agentChatLogPanel = await logPanel();
   chat.threads.set("p", [
     { type: "sent", id: "human", at: 1, to: "p", label: "AD", text: "Coordinate this" },
@@ -61,35 +61,10 @@ it("keeps routine agent lines out of the project chat and shows both directions 
   expect(chat.threads.get("p")).toHaveLength(5);
 });
 
-it("opens the log from its monitor button, and closes it by X and by Escape, back to that button", async () => {
+it("opens the log, and closes it by X and by Escape, back to the project's row", async () => {
   const log = await import("./agentChatLogPanel");
   const { closeSidePanel } = await import("./sidePanel");
   log.dropAgentChatLogs(new Set());
-  const button = log.agentChatLogButton(p as never) as HTMLButtonElement;
-  expect(button.title).toBe("Agent-to-agent chat log");
-  document.body.replaceChildren(button);
-  expect(log.agentChatLogPanel(p as never)).toBeNull();
-  button.click();
-  expect(app.render).toHaveBeenCalled();
-  const open = log.agentChatLogPanel(p as never)!;
-  document.body.append(open);
-  expect(open.getAttribute("aria-label")).toBe("Agent-to-agent chat log");
-  // The same monitor starts the panel's heading.
-  expect(open.querySelector(".side-panel-head")?.firstElementChild?.innerHTML).toBe(button.querySelector("svg")!.innerHTML);
-  expect(open.querySelector(".side-panel-resize")).not.toBeNull();
-  // The panel stays the same element across redraws, so focus and a drag survive a poll.
-  expect(log.agentChatLogPanel(p as never)).toBe(open);
-  open.querySelector<HTMLButtonElement>('button[aria-label="Close Agent-to-agent chat log"]')!.click();
-  expect(log.agentChatLogPanel(p as never)).toBeNull();
-  expect(document.activeElement).toBe(button);
-  button.blur();
-  button.click();
-  document.body.append(log.agentChatLogPanel(p as never)!);
-  // The app's one Escape handler (shortcuts.ts closePanel) closes the newest side panel.
-  expect(closeSidePanel()).toBe(true);
-  expect(log.agentChatLogPanel(p as never)).toBeNull();
-  expect(document.activeElement).toBe(button);
-  // Opened from the command palette in a view without the agents panel, it gives the focus to the project's row.
   const row = document.createElement("button");
   row.className = "proj";
   row.setAttribute("aria-current", "true");
@@ -97,9 +72,25 @@ it("opens the log from its monitor button, and closes it by X and by Escape, bac
   side.className = "side";
   side.append(row);
   document.body.replaceChildren(side);
+  expect(log.agentChatLogPanel(p as never)).toBeNull();
+  log.openAgentChatLog("p");
+  expect(app.render).toHaveBeenCalled();
+  const open = log.agentChatLogPanel(p as never)!;
+  document.body.append(open);
+  expect(open.getAttribute("aria-label")).toBe("Agent-to-agent chat log");
+  expect(open.querySelector(".side-panel-head")?.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+  expect(open.querySelector(".side-panel-resize")).not.toBeNull();
+  // The panel stays the same element across redraws, so focus and a drag survive a poll.
+  expect(log.agentChatLogPanel(p as never)).toBe(open);
+  open.querySelector<HTMLButtonElement>('button[aria-label="Close Agent-to-agent chat log"]')!.click();
+  expect(log.agentChatLogPanel(p as never)).toBeNull();
+  expect(document.activeElement).toBe(row);
+  row.blur();
   log.openAgentChatLog("p");
   document.body.append(log.agentChatLogPanel(p as never)!);
-  closeSidePanel();
+  // The app's one Escape handler (shortcuts.ts closePanel) closes the newest side panel.
+  expect(closeSidePanel()).toBe(true);
+  expect(log.agentChatLogPanel(p as never)).toBeNull();
   expect(document.activeElement).toBe(row);
   // A project that is gone takes its open log with it.
   log.openAgentChatLog("p");
@@ -111,13 +102,13 @@ it("separates unsigned guests from the local host", async () => {
   const { chatPreferencePerson } = await import("../agentChatPreference");
   expect(chatPreferencePerson()).toBe("local-host");
   app.state.role = "guest";
-  app.state.joined = { member: "guest-1" };
+  app.state.joined = [{ member: "guest-1" }];
   expect(chatPreferencePerson()).toBe("guest:guest-1");
 });
 
 it("keeps overlapping human turns grouped with agent conversations out of the chat", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   chat.threads.set("p", [
     { type: "sent", id: "first", at: 1, to: "p", label: "AD", text: "First question" },
     { type: "sent", id: "second", at: 3, to: "p", label: "AD", text: "Second question" },
@@ -161,19 +152,19 @@ it("collapses routine activity to a native one-line summary and retains expansio
 
 it("keeps marked needs-you agent lines expanded and full-color even when routine activity is hidden", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const { NEEDS_ANSWER_MARKER } = await import("../thread");
   chat.threads.set("p", [{ type: "agent_chat", id: "urgent", at: 1, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `_Unreviewed: its reviewer is unavailable._\n\n${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt on Pool House iMac` }]);
   const view = chatView(p as never);
   expect(view.querySelector('.agent-needs-you')?.textContent).toContain("AP is waiting on a permission prompt");
   expect(view.querySelector('details.agent-needs-you')).toBeNull();
   expect(view.querySelector('.agent-needs-you')?.textContent).not.toContain("yoke:needs-answer");
-  expect(view.querySelector(".agent-needs-you .review-badge")?.textContent).toBe("Unreviewed");
+  expect(view.textContent).not.toMatch(/review/i);
 });
 
 it("renders lifecycle and ticket/report labels with both Mac names in the log without changing human styling", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const agentChatLogPanel = await logPanel();
   chat.threads.set("p", [
     { type: "sent", id: "person", at: 1, to: "p", label: "AD", text: "Keep me informed" },
@@ -187,12 +178,12 @@ it("renders lifecycle and ticket/report labels with both Mac names in the log wi
   expect(rows[1].querySelector('.agent-chat-direction')?.textContent).toBe("ADaddedAP");
   expect(rows[0].querySelector('.agent-chat-direction')?.textContent).toBe("ADstoppedAP");
   expect(rows[3].querySelector('.agent-chat-mac')?.getAttribute('title')).toBe("MacBook Pro → Pool House iMac");
-  expect(view.querySelector('[data-msg="person"]')?.className).toBe("msg me");
+  expect(view.querySelector('[data-msg="person"]')?.className).toBe("msg spoken me");
 });
 
 it("clears red needs-you state when the viewer answers, leaving the line collapsed in the log", async () => {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const { NEEDS_ANSWER_MARKER } = await import("../thread");
   const agentChatLogPanel = await logPanel();
   const urgent = { type: "agent_chat" as const, id: "resolved", at: 50, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nReview this prompt` };
@@ -457,8 +448,8 @@ it("makes a bare pull request number in an agent's line a pill once it is confir
   app.call.mockImplementation((async (cmd: string, args?: { repo: string | null; number: number }) => {
     if (cmd !== "pull_request") return null;
     // The project's repository has #955; yoke-site has #957; nothing has #956.
-    const repo = args!.repo === "yoke-site" ? "team/yoke-site" : "team/app";
-    const has = (args!.repo === null && args!.number === 955) || (args!.repo === "yoke-site" && args!.number === 957);
+    const repo = args!.repo?.includes("/") ? args!.repo : args!.repo === "yoke-site" ? "team/yoke-site" : "team/app";
+    const has = (args!.repo === "team/app" && args!.number === 955) || (args!.repo === "team/yoke-site" && args!.number === 957);
     return { repo, url: `https://github.com/${repo}/pull/${args!.number}`, state: has ? "open" : null };
   }) as never);
   try {
@@ -471,6 +462,35 @@ it("makes a bare pull request number in an agent's line a pill once it is confir
       "https://github.com/team/app/pull/955", "https://github.com/team/yoke-site/pull/957",
     ]);
     expect(preview().textContent).toContain("then #956 and yoke-site");
+  } finally { app.call.mockImplementation(async () => null); }
+});
+
+it("keeps a pill that arrives in a closed line out of the Tab order until the line opens, and in it when the line is open", async () => {
+  const { chat } = await import("../chat");
+  (await import("./agentChatLogPanel")).dropAgentChatLogs(new Set());
+  const agentChatLogPanel = await logPanel();
+  let answer = () => {};
+  const asked = new Promise<void>((resolve) => { answer = resolve; });
+  app.call.mockImplementation((async (cmd: string, args?: { number: number }) => {
+    if (cmd !== "pull_request") return null;
+    await asked;
+    return { repo: "team/app", url: `https://github.com/team/app/pull/${args!.number}`, state: "open" };
+  }) as never);
+  try {
+    const line = (id: string, at: number, number: number) => ({ type: "agent_chat" as const, id, at, from: { name: "AD", project: "p" }, to: { name: "cook", project: "p" }, text: `Second look at #${number}` });
+    chat.threads.set("p", [line("shut", 1, 971), line("open", 2, 972)]);
+    document.body.replaceChildren(agentChatLogPanel(p as never));
+    const row = (id: string) => document.querySelector<HTMLDetailsElement>(`details[data-msg="${id}"]`)!;
+    const pill = (id: string) => row(id).querySelector<HTMLButtonElement>(":scope > summary .pr-pill");
+    const toggle = (id: string, open: boolean) => { row(id).open = open; row(id).dispatchEvent(new Event("toggle")); };
+    toggle("open", true);
+    expect([pill("shut"), pill("open")]).toEqual([null, null]);
+    answer();
+    await vi.waitFor(() => expect([pill("shut"), pill("open")]).not.toContain(null));
+    expect(pill("shut")!.tabIndex).toBe(-1);
+    expect(pill("open")!.tabIndex).toBe(0);
+    toggle("shut", true);
+    expect(pill("shut")!.tabIndex).toBe(0);
   } finally { app.call.mockImplementation(async () => null); }
 });
 
@@ -489,4 +509,30 @@ it("puts the keyboard on a settling line that asks something new, drawn as a Nee
   expect(settling.matches("div.agent-needs-you")).toBe(true);
   panel.querySelector<HTMLElement>('details[data-msg="asked"] .agent-chat-settled .msg-pill')!.click();
   expect(document.activeElement).toBe(settling);
+});
+
+it("says above the chat that the project's agents aren't running, with Kitchen's own words only under Details", async () => {
+  const { chatView } = await import("./threadTestHelpers");
+  const { observeStop } = await import("../stopSignal");
+  observeStop(false);
+  const raw = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open";
+  const said = (kind: string, message = raw) => {
+    app.state.status.set("p", { kind, message });
+    const note = chatView(p as never).querySelector(".restart-chat");
+    note?.querySelector("details")?.remove();
+    return note?.textContent ?? null;
+  };
+  try {
+    expect(said("not_running")).toBe("This project's agents aren't running.This version of Yoke can't restart them safely yet. Report a problem");
+    expect(said("kitchen_closed")).toBe("This project's agents aren't running.");
+    expect(said("restart_failed")).toBe("Yoke couldn't start this project's agents again.This version of Yoke can't restart them safely yet. Report a problem");
+    expect(said("restarting")).toBe("This project's agents are starting again.");
+    app.state.status.set("p", { kind: "not_running", message: raw });
+    const details = chatView(p as never).querySelector<HTMLDetailsElement>(".restart-chat details")!;
+    expect([details.open, details.querySelector("p")!.textContent]).toEqual([false, raw]);
+    app.state.status.set("p", { kitchen_id: "k", agents: [] });
+    expect(chatView(p as never).querySelector(".restart-chat")).toBeNull();
+  } finally {
+    app.state.status.delete("p");
+  }
 });

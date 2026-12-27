@@ -42,8 +42,8 @@ try {
     for (const label of ['Upload files', 'Paste content', 'Add a URL']) {
       if (!(await page.getByRole('button', { name: label }).isVisible())) failures.push(`Library: ${label} is not visible`);
     }
-    // The breadcrumb's Yoke goes back to the project's chat.
-    await page.locator('header.app-bar .breadcrumb-back').click();
+    // The breadcrumb's project goes back to its chat.
+    await page.locator('header.app-bar .crumb-lead').click();
     await page.locator('main.chat').waitFor();
   }
   if (errors.length) failures.push(`page errors: ${errors.join('; ')}`);

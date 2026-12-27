@@ -71,7 +71,7 @@ it("keeps PR context across emphasis without taking it from code", () => {
   expect(h.querySelector("strong .pr-pill")).not.toBeNull();
 });
 
-it("resolves shorthand destinations even while all four state slots are busy", async () => {
+it("resolves shorthand destinations even while every state slot is busy", async () => {
   const gates: (() => void)[] = [];
   let released = false;
   const info = { repo: "team/app", url: "https://github.com/team/app/pull/1", state: "merged" };
@@ -79,17 +79,17 @@ it("resolves shorthand destinations even while all four state slots are busy", a
     ? Promise.resolve({ ...info, state: null })
     : released ? Promise.resolve(info) : new Promise(resolve => gates.push(() => resolve(info))));
   try {
-    Array.from({ length: 4 }, (_, i) => prPill({ ...ref, repo: "team/other", number: i + 100 }, "p", invoke as never));
-    await vi.waitFor(() => expect(gates).toHaveLength(4));
-    const pills = Array.from({ length: 8 }, (_, i) => prPill({ ...ref, number: i + 100 }, "p", invoke as never) as HTMLButtonElement);
+    Array.from({ length: 50 }, (_, i) => prPill({ ...ref, repo: "team/other", number: i + 100 }, "p", invoke as never));
+    await vi.waitFor(() => expect(gates).toHaveLength(50));
+    const pills = Array.from({ length: 60 }, (_, i) => prPill({ ...ref, number: i + 100 }, "p", invoke as never) as HTMLButtonElement);
     await vi.waitFor(() => expect(pills.every(p => !p.disabled)).toBe(true));
-    expect(pills.at(-1)?.dataset.href).toBe("https://github.com/team/app/pull/107");
-    expect(gates).toHaveLength(4);
+    expect(pills.at(-1)?.dataset.href).toBe("https://github.com/team/app/pull/159");
+    expect(gates).toHaveLength(50);
     expect(invoke.mock.calls.filter(([, args]) => args?.destinationOnly)).toHaveLength(1);
     gates.splice(0).forEach(done => done());
-    await vi.waitFor(() => expect(gates).toHaveLength(4));
+    await vi.waitFor(() => expect(gates).toHaveLength(50));
     gates.splice(0).forEach(done => done());
-    await vi.waitFor(() => expect(gates).toHaveLength(4));
+    await vi.waitFor(() => expect(gates).toHaveLength(10));
     gates.splice(0).forEach(done => done());
     await vi.waitFor(() => expect(pills.every(p => p.dataset.state === "merged")).toBe(true));
   } finally {
@@ -215,5 +215,68 @@ it("shows a number to confirm as text until GitHub says the pull request exists,
   await vi.waitFor(() => expect(line.querySelector(".pr-pill")?.getAttribute("data-href")).toBe("https://github.com/team/app/pull/955"));
   expect(line.querySelectorAll(".pr-pill")).toHaveLength(1);
   expect(line.textContent).toMatch(/^See #955 · open and #956$/);
-  expect(invoke).toHaveBeenCalledWith("pull_request", { id: "confirm-project", repo: null, number: 956 });
+  expect(invoke).toHaveBeenCalledWith("pull_request", { id: "confirm-project", repo: "team/app", number: 956 });
+});
+
+it("reads nine open pull requests together, about ten times in ten minutes, however they came on screen", async () => {
+  vi.useFakeTimers({ now: 1_800_000_000_000 });
+  observeStop(false);
+  try {
+    const merged = new Set<number>();
+    const asked: { at: number; number: number }[] = [];
+    const invoke = vi.fn(async (_: string, args?: Record<string, unknown>) => {
+      const number = args!.number as number;
+      asked.push({ at: Date.now(), number });
+      return { repo: "team/app", url: `https://github.com/team/app/pull/${number}`, state: merged.has(number) ? "merged" : "open" };
+    });
+    const list = document.createElement("div");
+    // One comes on screen every 5 seconds, as a chat fills; the list looks again every 4.
+    for (let i = 0; i < 9; i++) setTimeout(() => list.append(prPill({ ...ref, repo: "team/app", number: 700 + i }, "p", invoke as never)), i * 5_000);
+    const poll = setInterval(() => rereadPrPills(list), 4_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(list.children).toHaveLength(9);
+    asked.length = 0;
+    await vi.advanceTimersByTimeAsync(600_000);
+    // Those asked in the same instant go to GitHub in one call.
+    const calls = new Set(asked.map(a => a.at)).size;
+    expect(calls).toBeGreaterThanOrEqual(9);
+    expect(calls).toBeLessThanOrEqual(11);
+    expect(asked.filter(a => a.at === asked[0].at).map(a => a.number)).toEqual([700, 701, 702, 703, 704, 705, 706, 707, 708]);
+    // One that merges shows it within about a minute, whenever that is.
+    merged.add(704);
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect((list.children[4] as HTMLElement).dataset.state).toBe("merged");
+    clearInterval(poll);
+  } finally { vi.useRealTimers(); }
+});
+
+it("reads again after the Mac's clock is set back", async () => {
+  const invoke = vi.fn(async () => ({ repo: "team/app", url: "https://github.com/team/app/pull/1001", state: "open" }));
+  const r = { ...ref, repo: "team/app", number: 1001 };
+  const realNow = Date.now.bind(Date);
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 86_400_000);
+  try {
+    const ahead = prPill(r, "p", invoke as never);
+    await vi.waitFor(() => expect(ahead.dataset.state).toBe("open"));
+    clock.mockImplementation(realNow);
+    const back = prPill(r, "p", invoke as never);
+    await vi.waitFor(() => expect(back.dataset.state).toBe("open"));
+    expect(invoke).toHaveBeenCalledTimes(2);
+    // And only once: the next one shares that read.
+    const next = prPill(r, "p", invoke as never);
+    await vi.waitFor(() => expect(next.dataset.state).toBe("open"));
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally { clock.mockRestore(); }
+});
+
+it("confirms bare numbers through one look at the project's repository, and shares the read with their pills", async () => {
+  const invoke = vi.fn(async (_: string, args?: Record<string, unknown>) => ({ repo: "team/app", url: "", state: args?.destinationOnly ? null : "open" }));
+  const host = document.createElement("div");
+  host.append(...prText("see #811 and #812", "p", t => [t], invoke as never, false, true));
+  await vi.waitFor(() => expect(host.querySelectorAll('.pr-pill[data-state="open"]')).toHaveLength(2));
+  expect(invoke.mock.calls.map(([, args]) => args)).toEqual([
+    { id: "p", repo: null, number: 811, destinationOnly: true },
+    { id: "p", repo: "team/app", number: 811 },
+    { id: "p", repo: "team/app", number: 812 },
+  ]);
 });

@@ -15,11 +15,12 @@ the builds use:
 
   YOKE_CARGO_MAX_GIB=1 python3 ../scripts/cargo-prune.py --dry-run
   YOKE_CARGO_WARM_DIR="" YOKE_CARGO_MAX_GIB=1 YOKE_CARGO_PRUNE_EVERY=0 \
-    YOKE_CARGO_PRUNE_WAIT_EVERY=0 ../scripts/cargo-slot.sh check -h
+    YOKE_CARGO_PRUNE_WAIT_EVERY=0 YOKE_CARGO_MIN_FREE_GIB=0 ../scripts/cargo-slot.sh check -h
 
 `check -h` builds nothing, and cargo-slot.sh takes the slots the builds use. Without these settings
 a pass can end without a word: the folder is under its limit, or another build tried a little while
-ago. Run it again for as long as it says it stopped when its time was up.
+ago. The last one is for a nearly full disk, where cargo-slot.sh otherwise refuses to start. Run it
+again for as long as it says it stopped when its time was up.
 
 It removes, under <build folder>/debug/build/<package>/<hash>/out for the workspace's own packages,
 the object files (*.rcgu.o) of builds since replaced. rustc gives every build's objects new names
@@ -66,6 +67,8 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -326,14 +329,16 @@ def remove(debug, packages, limit, held, warm, seconds, start="", dry=False):
         if replaced is None or (replaced and busy(output, paths, inodes)):
             left_out = True
             continue
-        for path, inode in replaced:
-            if dry:
-                print(path)
-            else:
-                os.unlink(path)
-            space.remove(output, inode)
-            objects += 1
-            # Each object goes on its own, so stopping between two is safe.
+        # Every name of one object goes before the time is looked at: removing one makes the others
+        # look new to the next pass (superseded), which would leave them.
+        for inode, names in groupby(sorted(replaced, key=itemgetter(1)), key=itemgetter(1)):
+            for path, _ in names:
+                if dry:
+                    print(path)
+                else:
+                    os.unlink(path)
+                space.remove(output, inode)
+                objects += 1
             if time.monotonic() >= deadline:
                 stopped = name
                 break

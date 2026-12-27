@@ -1,10 +1,9 @@
 // A person's name as a pill: pressing it opens their side panel (personPanel.ts), and pressing it
 // again closes it.
 
-import { state } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import { isGuestIn } from "../role";
+import { isGuestIn, joinedIn } from "../role";
 import { isShared } from "../room";
 import { dmLists } from "../dm";
 import { mayWrite } from "../dmLogic";
@@ -13,20 +12,26 @@ import { factsIn, personPanelOpen, togglePersonPanel } from "./personPanel";
 
 export function personPill(p: Project, who: Author): HTMLElement {
   const facts = factsIn(p, who);
-  const pill = button(h("b", {}, facts.name), () => togglePersonPanel(p, who), "person-pill");
-  pill.dataset.personRole = who.role;
-  if (who.id) pill.dataset.personId = who.id;
-  pill.setAttribute("aria-pressed", String(personPanelOpen(p.id, who)));
+  const pill = pressesPanel(button(h("b", {}, facts.name), () => togglePersonPanel(p, who), "person-pill"), p, who);
   pill.setAttribute("title", `About ${facts.name}`);
   return pill;
 }
 
-/** Says again, on each person pill among `nodes`, whether that person's panel is open: a message
+/** Marks `pill` as opening `who`'s side panel: whether it is open now, and who it is for, so
+ *  [`repaintPersonPills`] can say again on a kept message. */
+export function pressesPanel(pill: HTMLElement, p: Project, who: Author): HTMLElement {
+  pill.dataset.personRole = who.role;
+  if (who.id) pill.dataset.personId = who.id;
+  pill.setAttribute("aria-pressed", String(personPanelOpen(p.id, who)));
+  return pill;
+}
+
+/** Says again, on each person pill and @mention among `nodes`, whether that person's panel is open: a message
  *  kept from an earlier draw keeps the pill it was built with. */
 export function repaintPersonPills(p: Project, nodes: readonly Node[]): void {
   for (const node of nodes) {
     if (!(node instanceof Element)) continue;
-    for (const pill of node.querySelectorAll<HTMLElement>(".person-pill[data-person-role]")) {
+    for (const pill of node.querySelectorAll<HTMLElement>(":is(.person-pill, .person-mention)[data-person-role]")) {
       const who = { name: "", role: pill.dataset.personRole as Author["role"], ...(pill.dataset.personId ? { id: pill.dataset.personId } : {}) };
       pill.setAttribute("aria-pressed", String(personPanelOpen(p.id, who)));
     }
@@ -38,8 +43,8 @@ export function repaintPersonPills(p: Project, nodes: readonly Node[]): void {
 export function messageTarget(p: Project, who: Author, note: string | null): string | null {
   const guest = isGuestIn(p.id);
   if (note || !(guest || isShared(p.id))) return null;
-  const to = who.role === "host" ? (guest ? state.joined?.host_id ?? null : null) : who.id ?? null;
-  if (!to || (guest && to === state.joined?.member)) return null;
-  const viewer = guest && state.joined?.access === "viewer";
+  const to = who.role === "host" ? (guest ? joinedIn(p.id)?.host_id ?? null : null) : who.id ?? null;
+  if (!to || (guest && to === joinedIn(p.id)?.member)) return null;
+  const viewer = guest && joinedIn(p.id)?.access === "viewer";
   return mayWrite(viewer, dmLists.get(p.id), to) ? to : null;
 }

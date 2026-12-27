@@ -56,7 +56,9 @@ interrupt is ended after 2 seconds), keeps a copy of the original
 in a temp folder until the restore is confirmed, and ends by naming the tests that went
 red with their failing file:line (cargo, Vitest and Python unittest output), or by saying
 the mutation survived, or that the command failed without naming a test, as a build error
-does. It exits with the command's status. Apply one mutation per run.
+does. Before it says CAUGHT it runs the command once more on the restored file: a test that
+is red there too is listed as NOT PROVEN instead. It exits with the command's status, or with
+4 when nothing was proven. Apply one mutation per run.
 
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
 
@@ -94,6 +96,7 @@ folder for a look.
 
 - **Secrets:** `CLAUDE_CODE_OAUTH_TOKEN` (run `claude setup-token` while signed in to the Claude subscription, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN -R yoke-is/yoke` and paste it) and `CHANGELOG_TOKEN` (the same value as yoke.is's Worker secret). Without either, both workflows print a notice and stop, green. The token expires; when it does, sync runs fail and Changelog health goes red, and a fresh `claude setup-token` fixes it.
 - **Backfill:** run `Changelog sync` by hand with `backfill` checked and a higher `limit`; backfilled entries are never emailed. Locally, `CHANGELOG_TOKEN=… node scripts/changelog/build-changelog.mjs --backfill --limit 400` uses the logged-in `claude` CLI.
+- **Contributors:** after the entries, `scripts/changelog/credits.mjs` tells yoke.is who shipped each one, and [yoke.is/changelog/contributors.json](https://yoke.is/changelog/contributors.json) lists it. A person is credited when GitHub ties one of the PR's own commits (or a commit pushed without a PR) to their own account, as author or co-author, and that account is in the script's `PEOPLE` list. Their public id is `gh-` and their GitHub account number, never an email address. The `drodio` account's changes are credited to DROdio, including work other people's agents did from it, plus anyone else the commits name. A person and the agents they bring count as one: an agent that commits from its person's account is that person already, and a commit by an agent's own account (`AGENTS` in the script) counts for the people it names as co-authors, or else for whoever opened the PR (a co-author GitHub ties to no account doesn't count as named). A change says `unknown` when every commit is from an account on no list or tied to none, or from an agent that names no person's account, pushed without a PR or in one no person's account opened; one that such an account wrote part of names only the people who are known. Only a PR's first 100 commits are read. Commits a PR only carries from a PR that landed on `main` before it don't count for it, unless one person wrote every commit and nobody else is named: then the PR isn't read that closely. Whoever merged a PR, opened one that others wrote, updated its branch or is Accountable for a task is never credited for that. To credit someone new, add their account to `PEOPLE`: the next run goes back over every past entry.
 - **Tests:** `npx vitest run scripts/changelog`.
 
 ## Voice (on-device, optional)
@@ -124,8 +127,9 @@ swarm runtime under the same license, and their notice is beside Sparkle's.
 ## Worktree hygiene
 
 `python3 scripts/worktree-cleanup.py --root /path/to/agents` prints a JSON dry run. Add
-`--apply` to remove only generated artifacts that still satisfy the guards immediately before
-removal. Run it from the managed workspace’s Beads and swarm context; `git`, `bd`, `kitchen`,
+`--apply --manifest FILE` to remove only generated artifacts that still satisfy the guards immediately
+before removal. FILE gets a line before and after each removal, and nothing is removed when it can't
+be written. One run removes at most 20 artifacts (`--most N`). Run it from the managed workspace’s Beads and swarm context; `git`, `bd`, `kitchen`,
 `gh`, `ps` and `lsof` must all work. Unknown metadata or incomplete process visibility refuses
 cleanup. No process is stopped by this tool.
 
@@ -137,14 +141,16 @@ for that exact legacy checkout. The bound task must exist and remain closed at e
 A bare path is refused, and the binding never overrides an active path-derived claim or any
 other guard.
 
-Only `src-tauri/target` and `node_modules` can be removed. Rust output becomes disposable with
+Only `src-tauri/target` and `node_modules` can be removed, and each only when it holds the file its
+tool leaves there (`CACHEDIR.TAG`, `.package-lock.json`): being ignored by git doesn't show that a
+directory can be rebuilt. Rust output becomes disposable with
 its retired task; dependencies additionally require two days without changes to the checkout
 or dependency tree. This does **not** assume `target` is unused merely because Cargo has an
 external build directory: final binaries and bundles can still land there. Source files and
 worktrees are retained, and symlink destinations are never traversed. Removal claims a directory
 by renaming it, checks live ownership again, then removes that exact artifact; a failed check
-restores it. JSON reports logical bytes removed, not physical disk savings (APFS clones may share
-blocks).
+restores it. JSON reports logical bytes removed, which can be more than the disk gains (APFS clones may
+share blocks), and, after `--apply`, the free disk before and after.
 
 For a headless UI check, run `python3 scripts/check-ui.py --timeout 120 -- <command> <args>`.
 It starts its own Vite server on a free localhost port and passes the dev-mock URL to the

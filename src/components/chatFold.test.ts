@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map(), mode: { kind: "view" } } };
 vi.mock("../app", () => app);
 vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
 vi.mock("./promptRail", () => ({ promptRail: () => ({ el: document.createElement("div"), update: () => {}, layout: () => {}, back: () => {} }) }));
@@ -9,7 +9,7 @@ afterEach(async () => {
   const { chat } = await import("../chat");
   chat.threads.delete("p");
 });
-beforeAll(async () => { await import("./chatView"); }, 60_000);
+beforeAll(async () => { await import("./threadTestHelpers"); }, 60_000);
 const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const lead = { name: "AD", role: "sous" as const, backend: "claude", state: "busy", active: null };
 const asked = (id: string, at: number, text: string, author?: object) => ({ type: "sent", id, at, text, to: "p", label: "AD", ...(author ? { author } : {}) });
@@ -18,7 +18,7 @@ const answer = (id: string, at: number, text: string) => ({ type: "reply", id, a
 
 async function setup(events: unknown[]) {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   app.state.projects = [project];
   app.state.status.set("p", { kitchen_id: "k", agents: [lead] });
   chat.threads.set("p", events as never);
@@ -93,15 +93,15 @@ it("stays open, with the keyboard on it, through a redraw that brings a new upda
 });
 
 it("stays open when the answer joins it to an earlier line, and closes when pressed", async () => {
-  const notice = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.\n\n<!-- yoke:reviews joined.1.md -->";
-  const working = [asked("joined", 1, "Write the launch page"), progress("joined", 1, notice), progress("joined", 2, "Drafting the copy."), progress("joined", 3, "Checking links."), progress("joined", 4, "Polishing.")];
+  const working = [asked("joined", 1, "Write the launch page"), progress("joined", 2, "Drafting the copy."), progress("joined", 3, "Checking links."), progress("joined", 4, "Polishing.")];
   const { chat, draw } = await setup(working);
   const fold = () => { const all = draw().querySelectorAll<HTMLDetailsElement>("details.chat-fold"); expect(all).toHaveLength(1); return all[0]; };
   const first = fold();
-  expect([...first.querySelectorAll("[data-msg]")].map((m) => m.getAttribute("data-msg"))).toEqual(["joined#1", "joined#2"]);
+  expect([...first.querySelectorAll("[data-msg]")].map((m) => m.getAttribute("data-msg"))).toEqual(["joined#0", "joined#1"]);
   first.open = true;
   first.dispatchEvent(new Event("toggle"));
-  const answered = [...working, answer("joined", 20, "Done.")];
+  // The first update is read last, along with the answer.
+  const answered = [working[0], progress("joined", 1, "Reading the page."), ...working.slice(1), answer("joined", 20, "Done.")];
   chat.threads.set("p", answered as never);
   const joined = fold();
   expect(joined.querySelectorAll("[data-msg]")).toHaveLength(4);
@@ -117,7 +117,7 @@ it("stays open when the answer joins it to an earlier line, and closes when pres
 
 it("opens the fold that holds a message asked for from elsewhere", async () => {
   const { draw } = await setup([asked("a", 1, "Write the launch page"), ...updates, answer("a", 20, "Done.")]);
-  const { showInChat } = await import("./chatView");
+  const { showInChat } = await import("./threadTestHelpers");
   draw();
   showInChat("p", "a#1");
   const el = draw();

@@ -15,7 +15,7 @@ try {
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   // An agent moves the task back to To do, as `bd update --status` would.
   await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("bead_write", { id: "p", bead: "yoke-7k2.4", write: { kind: "status", status: "open" } }));
-  await page.getByText("Board", { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   await page.locator('[data-bead="yoke-7k2.4"]').first().click();
   const drawer = page.locator(".drawer");
   await drawer.locator(".title-edit").waitFor();

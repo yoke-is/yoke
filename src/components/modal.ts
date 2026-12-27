@@ -11,6 +11,12 @@ function top(): Element | undefined {
   return [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].at(-1);
 }
 
+/** Where something drawn over the window goes: inside the dialog `showModal()` has open on top, since
+ *  the browser draws that above all of <body> and lets nothing outside it be pressed; else <body>. */
+export function topLayer(): HTMLElement {
+  return [...document.querySelectorAll<HTMLElement>('dialog[open]:not([aria-modal="false"])')].at(-1) ?? document.body;
+}
+
 /** Make `el` modal until the returned release is called. `escape` runs on Escape while `el` is
  *  on top; release gives focus back to `from` when it is still on the page. */
 export function modal(el: HTMLElement, o: { escape?: () => void; from?: HTMLElement | null } = {}): (refocus?: boolean) => void {

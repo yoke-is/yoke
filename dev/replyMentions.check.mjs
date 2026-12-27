@@ -3,6 +3,7 @@
 //   python3 scripts/check-ui.py -- node dev/replyMentions.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
@@ -13,7 +14,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?members=3&photos&calm&silent&relay=up&replymentions`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  const reply = page.locator('.reply-body', { hasText: 'screenshots' });
+  const reply = (await openReplies(page, 'screenshots')).locator('.reply-body', { hasText: 'screenshots' });
   await reply.waitFor();
   await page.waitForTimeout(1500);
   const pills = reply.locator(':is(.person-mention, .agent-pill)');
@@ -26,7 +27,7 @@ try {
     assert.ok(words.some((w) => w.endsWith('@Sam Ortiz')), 'a name written with a space is one pill');
     assert.ok(words.some((w) => w.endsWith('@Priya')));
     assert.equal(await reply.locator('.agent-pill').count(), 1, 'the agent is a pill');
-    // Pressing a person's pill opens their side panel; pressing it again closes it.
+    // Pressing a person's pill opens their side panel in the thread's place.
     const sam = reply.locator('.person-mention', { hasText: '@Sam Ortiz' });
     await sam.click();
     const panel = page.locator('aside.person-panel');
@@ -34,7 +35,8 @@ try {
     assert.equal(await panel.locator('.side-panel-head h3').innerText(), 'Sam Ortiz');
     assert.equal(await page.locator('main.person-page').count(), 0, 'the chat stays in place');
     await page.screenshot({ path: `${out}/reply-mentions-opened-${tag}.png` });
-    await sam.click();
+    assert.equal(await page.locator('.thread-panel').count(), 0, 'one panel at a time');
+    await page.keyboard.press('Escape');
     await panel.waitFor({ state: 'detached', timeout: 5000 });
   }
   assert.deepEqual(errors, []);

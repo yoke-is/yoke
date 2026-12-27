@@ -179,6 +179,15 @@ step_case() { # step, want condition
 }
 for step in Swatinem/rust-cache@v2 "Rust build" "Install bd" "Rust tests" Clippy; do step_case "$step" matrix.rust; done
 for step in "Release script tests" "Script tests under bash 3.2"; do step_case "$step" matrix.ui; done
+# The tests that mount real disk images run in one step of one leg, and nothing else switches them on.
+step_case "Private image on the real hdiutil" "matrix.ui && matrix.rust"
+switches=$(grep -rn 'YOKE_REAL_HDIUTIL' .github | grep -v '^[^:]*:[0-9]*:[[:space:]]*#')
+if [ "$(grep -c . <<<"$switches")" = 1 ] && grep -q "^.github/workflows/ci.yml:.*YOKE_REAL_HDIUTIL: '1'" <<<"$switches"; then
+  echo "ok   one step switches the real hdiutil tests on"
+else
+  echo "FAIL only ci.yml's hdiutil step may set YOKE_REAL_HDIUTIL, found [$switches]"
+  fail=1
+fi
 # A PR skips the macOS legs, so a Linux job checks Rust formatting on every run, and ci-gate
 # requires it: a fmt slip shows on the PR instead of dropping it from the merge queue.
 fmt_job=$(awk '
@@ -246,6 +255,7 @@ web_job=$(awk '
 app_checks=$(awk '
   /^      - / { step = 0 }
   /^      - name: Web app checks$/ { step = 1; next }
+  step && $0 == "        if: matrix.part == \047app\047" { next }
   step && /^        (if|continue-on-error):/ { print "exit 3" }
   step && /^          / { sub(/^          /, ""); print }
 ' <<<"$web_job")
@@ -262,20 +272,46 @@ app_checks_case() { # the check that fails, or none; then the status the step sh
   ) > /dev/null
   local got=$? ran
   ran=$(sort "$output" | paste -sd' ' -)
-  if [ "$got" = "$2" ] && [ "$ran" = "webMacBanner.check webPhoneTaps.check webStart.check" ]; then
-    echo "ok   web app checks with $1 broken: all three run, exit $2"
+  if [ "$got" = "$2" ] && [ "$ran" = "webArrival.check webInvite.check webMacBanner.check webPhoneTaps.check webShell.check webStart.check" ]; then
+    echo "ok   web app checks with $1 broken: all six run, exit $2"
   else
-    echo "FAIL web app checks with $1 broken must run all three and exit $2, ran [$ran] and exited $got"
+    echo "FAIL web app checks with $1 broken must run all six and exit $2, ran [$ran] and exited $got"
     fail=1
   fi
 }
 app_checks_case none 0
-for name in webMacBanner webStart webPhoneTaps; do app_checks_case "$name" 1; done
-# The slowest check needs the relay and stays in the merge queue, which keeps a PR's run short.
-if grep -A1 'name: Web project check' <<<"$web_job" | grep -qF "if: github.event_name != 'pull_request'"; then
-  echo "ok   web-project leaves the web project check to the merge queue"
+for name in webMacBanner webStart webPhoneTaps webArrival webShell webInvite; do app_checks_case "$name" 1; done
+# One job for both parts came near its time limit in the queue, so each part has a leg. The slowest
+# check needs the relay and stays in the merge queue, which keeps a PR's run short.
+web_leg() { # what it does, then a line the job must have, then the line right after it, if that matters
+  if grep -xF -A1 -- "$2" <<<"$web_job" | grep -qxF -- "${3-$2}"; then
+    echo "ok   web-project $1"
+  else
+    echo "FAIL web-project $1: ci.yml must have [$2]${3:+ and then [$3]}"
+    fail=1
+  fi
+}
+# The whole strategy, word for word: a leg lost to an `exclude:` is one ci-gate never hears of.
+# Comments are skipped first, as one indented like the job's keys would look like the block's end.
+strategy=$(awk '/^ *(#|$)/ { next } /^    strategy:/ { on = 1; next } on && /^    [^ ]/ { exit } on' <<<"$web_job")
+if [ "$strategy" = "      fail-fast: false
+      matrix:
+        part: \${{ fromJSON(github.event_name == 'pull_request' && '[\"app\"]' || '[\"app\", \"project\"]') }}" ]; then
+  echo "ok   web-project runs the app leg everywhere and the project leg outside PRs, each to its end"
 else
-  echo "FAIL web-project must skip the web project check on a pull request"
+  echo "FAIL web-project must run the app leg everywhere and the project leg outside PRs, each to its end, has [$strategy]"
+  fail=1
+fi
+web_leg "runs the web app checks in the app leg" "      - name: Web app checks" "        if: matrix.part == 'app'"
+web_leg "runs the web project check in the project leg" "      - name: Web project check" "        if: matrix.part == 'project'"
+web_leg "names each leg's artifact for the leg, as two of one name fail the upload" \
+  "          name: queue-web-project-\${{ matrix.part }}-\${{ github.sha }}"
+# Any other condition could leave a step out of both legs, and the job would pass without it. YAML
+# reads a quoted key as the same key.
+if [ "$(grep -cE "^ +(- )?['\"]?(if|continue-on-error)['\"]? *:" <<<"$web_job")" = 4 ] && grep -qxF '        if: failure()' <<<"$web_job"; then
+  echo "ok   web-project has no other condition"
+else
+  echo "FAIL web-project may have only its own if, one for each part and failure() on the upload"
   fail=1
 fi
 
@@ -294,7 +330,7 @@ web_project_case() { # event, changed paths, want web_project
 # A PR runs the job only for the web app's own files, so a break in them shows before queueing. The
 # app's shared code (src/) changes in about a third of PRs, so it waits for the queue.
 for changed in src/web/main.ts src/web/shell.css src/guest.ts web/worker.mjs web.html vite.web.config.ts \
-  dev/webArrival.check.mjs dev/webMacBanner.check.mjs dev/webPhoneTaps.check.mjs dev/webProject.check.mjs \
+  dev/webArrival.check.mjs dev/webInvite.check.mjs dev/webMacBanner.check.mjs dev/webPhoneTaps.check.mjs dev/webProject.check.mjs \
   dev/webShell.check.mjs dev/webStart.check.mjs dev/webBuild.mjs "docs/ci.md src/guest.ts"; do
   web_project_case pull_request "$changed" true
   web_project_case merge_group "$changed" true
@@ -439,12 +475,14 @@ else
   echo "FAIL web-project must install Chromium and WebKit during a Microsoft APT outage and propagate install failures"
   fail=1
 fi
-if chromium_install .github/workflows/ci.yml app-bar-fit macOS 0; then
-  echo "ok   app-bar-fit installs Chromium on macOS without touching APT"
-else
-  echo "FAIL app-bar-fit must install Chromium on macOS without touching APT"
-  fail=1
-fi
+for job in app-bar-fit build-and-test; do
+  if chromium_install .github/workflows/ci.yml "$job" macOS 0; then
+    echo "ok   $job installs Chromium on macOS without touching APT"
+  else
+    echo "FAIL $job must install Chromium on macOS without touching APT"
+    fail=1
+  fi
+done
 
 for cut in 124 137 100; do
   if chromium_install .github/workflows/ci.yml web-project Linux 0 webkit "$cut" &&

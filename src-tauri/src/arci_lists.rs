@@ -142,7 +142,7 @@ pub fn set(
         .find(|p| p.eq_ignore_ascii_case(by.trim()))
         .ok_or_else(|| {
             BridgeError::Invalid(
-                "only an Owner or Collaborator can change who is Consulted or Informed".into(),
+                "only an Admin or Collaborator can change who is Consulted or Informed".into(),
             )
         })?;
     let after = clean(names)?;

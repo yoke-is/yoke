@@ -57,7 +57,7 @@ The gap: a project room today exists only once a host invites someone, and the r
 
 The UI is phone-shaped: a new mobile shell (tab bar: Projects, Waiting, Settings; a stack per project: Chat and Board) built from the existing components, not the desktop layout squeezed down. If the WKWebView feel fails DROdio's bar after Chunk 4, the Rust core stays and only the view layer is redone in SwiftUI, calling it through UniFFI.
 
-**Sign-in on iOS.** Clerk OAuth with PKCE as on the desktop (multiplayer D16), but the redirect is the custom scheme `is.yoke.ios://oauth/callback`, run through ASWebAuthenticationSession, because iOS has no loopback listener. Tokens go in the Keychain.
+**Sign-in on iOS.** Clerk OAuth with PKCE as on the desktop (multiplayer D16), but the redirect is the custom scheme `is.yoke.ios://oauth/callback`, run through ASWebAuthenticationSession, because iOS has no loopback listener. A build made with `YOKE_IOS_HTTPS_CALLBACK=1` ends it on `https://yoke.is/signed-in/iphone` instead on iOS 17.4 and newer, an address iOS hands only to this app; it needs the Associated Domains capability on the App ID and that address beside the scheme in Clerk (`.github/workflows/testflight.yml`). Tokens go in the Keychain.
 
 **Voice.** A hold-to-talk button using on-device `SFSpeechRecognizer` (`requiresOnDeviceRecognition`, so audio never leaves the phone), filling the composer; keyboard dictation works for free. Auto-send is off on the phone (as for invited people, D10). The desktop's whisper model is too big to ship in the app.
 

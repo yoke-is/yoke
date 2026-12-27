@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { foldLabel, foldReplies, routine, superseded } from "./chatFoldLogic";
+import { foldLabel, foldReplies, routine } from "./chatFoldLogic";
 import { turns, type ChatEvent, type ReplyPart } from "./thread";
 
 const progress = (text: string, n = 0): ReplyPart => ({ key: `reply|t|t.${n}.md`, at: n, text, isFinal: false });
-/** As `src-tauri/src/chat/review_queue.rs` writes it. */
-const UNREVIEWED = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.\n\n<!-- yoke:reviews t.1.md -->";
 const final = (text: string, n = 9): ReplyPart => ({ key: `reply|t|t.md`, at: n, text, isFinal: true });
 
 describe("routine", () => {
@@ -99,12 +97,6 @@ describe("foldReplies", () => {
     expect(foldReplies(replies)).toEqual([{ kind: "fold", at: [0] }, { kind: "reply", at: 1 }, { kind: "fold", at: [2] }, { kind: "reply", at: 3 }]);
   });
 
-  it("folds a line that a reply went out unreviewed once the answer is in, not before", () => {
-    const quiet = progress(UNREVIEWED, 0);
-    expect(foldReplies([quiet, final("Fixed.", 1)])).toEqual([{ kind: "fold", at: [0] }, { kind: "reply", at: 1 }]);
-    expect(foldReplies([quiet, progress("Trying again.", 1), progress("Still on it.", 2)])).toEqual([{ kind: "reply", at: 0 }, { kind: "reply", at: 1 }, { kind: "reply", at: 2 }]);
-  });
-
   it("keeps a failure in view that came after the answer", () => {
     expect(foldReplies([progress("The deploy failed after all.", 5), final("Deployed.", 1)])).toEqual([{ kind: "reply", at: 0 }, { kind: "reply", at: 1 }]);
   });
@@ -114,18 +106,17 @@ describe("foldReplies", () => {
   });
 });
 
-describe("superseded", () => {
-  it("is a line that a reply went out unreviewed, but no other line Yoke marked", () => {
-    expect(superseded(progress(UNREVIEWED))).toBe(true);
+describe("an update an answer replaces", () => {
+  it("is no line Yoke marked", () => {
     for (const text of ["_Reviewer objected: claims the tests passed without output_\n\n<!-- yoke:reviews t.1.md -->", "_Reviewer objected: claims the tests passed without output_\n\nThe tests passed.", "<!-- yoke:quiet -->\nFinish the store listing.\n\n_Added to your Hands list._\n\n<!-- yoke:reviews t.1.md -->"])
-      expect(superseded(progress(text)), text).toBe(false);
+      expect(routine(progress(text)), text).toBe(false);
   });
 
   it("is never an answer, a status line, or an update that may still ask something of the person", () => {
-    expect(superseded(final("Done."))).toBe(false);
-    expect(superseded({ ...progress("Picked up."), note: true })).toBe(false);
+    expect(routine(final("Done."))).toBe(false);
+    expect(routine({ ...progress("Picked up."), note: true })).toBe(false);
     for (const text of ["Monthly or yearly?", "Asked @Priya for the logo files.", "Blocked on the staging password.", "This needs your approval before I merge.", "I need you to sign in.", "Please confirm the domain.", "Waiting on Priya for the copy.", "**Monthly or yearly?**", "You\u2019ll need to restart Yoke.", "I\u2019ll need the API key to finish.", "Tell me whether to ship it.", "The decision is yours: monthly or yearly.", "<!-- yoke:needs-answer -->\nPick one.", "<!-- yoke:urgent -->\nThe site is down.", "<!-- yoke:quiet -->\n<!-- yoke:urgent -->\nThe site is down."])
-      expect(superseded(progress(text)), text).toBe(false);
+      expect(routine(progress(text)), text).toBe(false);
   });
 });
 

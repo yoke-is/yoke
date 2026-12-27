@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
 import { choicesBehindX, pickBehindX, selectedPerson } from "./boardPeopleTestHelpers";
 
-const app = vi.hoisted(() => ({ state: { relayUp: true, joined: { access: "collaborator" } } }));
+const app = vi.hoisted(() => ({ state: { relayUp: true, joined: [{ room: "p", access: "collaborator" }] } }));
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
 vi.mock("./app", () => app);
 
@@ -43,7 +43,7 @@ it("the host's board offers each of two people named alike, and saves the one pi
     }
     return null;
   });
-  await vi.waitFor(() => expect(choicesBehindX(acc)).toEqual(["DROdio", "Sam (Owner)", "Sam (Collaborator)"]));
+  await vi.waitFor(() => expect(choicesBehindX(acc)).toEqual(["DROdio", "Sam (Admin)", "Sam (Collaborator)"]));
   pickBehindX(acc, "Sam (Collaborator)", "Sam");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Sam", member: "user_2222", expect: "" }));
   await vi.waitFor(() => expect(el.textContent).toContain("Sam is Accountable now."));
@@ -69,4 +69,14 @@ it("a guest's board offers each of them too, and asks the host for the one picke
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", {
     id: "p", bead: "demo-1", name: "Sam", member: "user_1111", expect: "Sam", expect_member: "user_2222",
   }));
+});
+
+it("names a Team lead's role in full where it tells two people apart", async () => {
+  const members = [
+    { id: "user_1111", name: "Sam", admitted: true, role: "lead" },
+    { id: "user_2222", name: "Sam", admitted: true, role: "viewer" },
+    { id: "user_3333", name: "Sam", admitted: true, role: "collaborator" },
+  ];
+  const { acc } = await open(false, (cmd) => (cmd === "room_view" ? { online: true, members, held: [] } : cmd === "accountable_list" ? {} : null));
+  await vi.waitFor(() => expect(choicesBehindX(acc)).toEqual(["DROdio", "Sam (Team lead)", "Sam (Collaborator)"]));
 });

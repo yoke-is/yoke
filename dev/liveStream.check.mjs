@@ -45,6 +45,8 @@ try {
   await open({});
   await dialogOpen();
   await dialog.waitFor();
+  assert.equal(await visibility.inputValue(), 'members', 'A new stream is for project members');
+  await visibility.selectOption('anyone');
   assert.equal(await hide.isChecked(), true);
   assert.equal(await hide.isDisabled(), true, 'Hide is locked on for anyone with the link');
   await shot('live-stream-anyone-hide-locked.png');
@@ -103,6 +105,45 @@ try {
   await dialog.getByRole('textbox', { name: 'Secret link' }).waitFor();
   assert.equal(await visibility.inputValue(), 'anyone');
   assert.equal(await unsure.count(), 0);
+
+  // A stream on a server this Yoke doesn't use: nothing says it was stopped, only forgotten.
+  const forgotten = "Live stream forgotten on this Mac. Its server wasn't asked, so its link may work until the stream ends by itself.";
+  await open({ streamelsewhere: '' });
+  await dialogOpen();
+  await dialog.getByRole('button', { name: 'Create link', exact: true }).click();
+  await bar.getByText("Live stream on a server Yoke doesn't use", { exact: true }).waitFor();
+  await dialog.getByText("so Yoke can't change or stop it there.", { exact: false }).waitFor();
+  assert.equal(await visibility.isDisabled(), true);
+  await shot('live-stream-elsewhere.png');
+  await dialog.getByRole('button', { name: 'Forget live stream', exact: true }).click();
+  const forget = page.getByRole('dialog', { name: 'Forget this live stream?' });
+  await forget.getByText("Yoke can't stop it on its server.", { exact: false }).waitFor();
+  await shot('live-stream-elsewhere-confirm.png');
+  await forget.getByRole('button', { name: 'Forget', exact: true }).click();
+  await dialog.getByText(forgotten).waitFor();
+  await dialog.getByRole('button', { name: 'Create link', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await bar.getByRole('button', { name: 'Forget', exact: true }).click();
+  await page.getByText(forgotten).first().waitFor();
+  await shot('live-stream-elsewhere-forgotten.png');
+
+  // The server ends the stream by itself after its 7 days: the bar says so, never Live, until dismissed.
+  await open({});
+  await dialogOpen();
+  await dialog.getByRole('button', { name: 'Create link', exact: true }).click();
+  await bar.getByText('Live · 0 watching', { exact: true }).waitFor();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.evaluate(async () => {
+    const { endStreamsByServer } = await import('/dev/mockStreams.ts');
+    endStreamsByServer('mock-stream-project', true);
+    window.dispatchEvent(new CustomEvent('yoke:live-streams', { detail: 'mock-stream-project' }));
+  });
+  await bar.getByText('The live stream ended', { exact: true }).waitFor();
+  await bar.getByText('It ran for its 7 days.', { exact: true }).waitFor();
+  assert.equal(await bar.getByText(/^Live/).count(), 0, 'an ended stream never reads as live');
+  await shot('live-stream-ended.png');
+  await bar.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await bar.waitFor({ state: 'hidden' });
 
   assert.deepEqual(errors, []);
   console.log(`live stream screenshots in ${output}`);
