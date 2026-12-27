@@ -862,6 +862,7 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
     key: `thread:${p.id}|${root}`,
     version: () => chat.threads.get(p.id),
     read: () => threadPreviewRows(p, root),
+    words: (text) => unwrapPills(beadRuns(p, text)),
     open: () => el.click(),
     shown: () => openThread(p.id)?.root === root,
   });
