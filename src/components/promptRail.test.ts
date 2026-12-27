@@ -143,7 +143,7 @@ describe("the rail", () => {
     expect(at(360)).toBe("356px");
     // A waiting question's mark counts as one too, near the end or not.
     expect(at(40, 120)).toBe("");
-    expect(at(40, 360)).toBe("358.5px");
+    expect(at(40, 360)).toBe("356px");
   });
 
   it("draws a dot per prompt (or cluster) and fills the current one", () => {
@@ -380,8 +380,8 @@ describe("the rail", () => {
       r.update(prompts.slice(0, 50), [{ el: msg, label: "Answer Ada's question", open: () => {} }]);
       r.layout();
       const tick = r.el.querySelector<HTMLElement>(".rail-answer")!;
-      // The red bar is 3 px tall, centred on the tick's place.
-      expect(end(r)).toBe(`${parseFloat(tick.style.top) - 1.5}px`);
+      // The red mark's dot is 8 px across, centred on the tick's place.
+      expect(end(r)).toBe(`${parseFloat(tick.style.top) - 4}px`);
     });
 
     it("runs the rail's whole height with no mark on it", () => {
