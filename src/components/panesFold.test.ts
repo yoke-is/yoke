@@ -66,3 +66,27 @@ it("narrows the sidebar for a side panel in a small window, and gives its width 
     panes.showPanel(true);
   }
 });
+
+it("keeps the sidebar's chosen width when a small window has no room to widen it beside a side panel", () => {
+  const was = window.innerWidth;
+  const handle = panes.paneHandle("side");
+  document.body.append(handle);
+  const press = (key: string) => handle.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  const sidebar = () => document.documentElement.style.getPropertyValue("--side-w");
+  try {
+    window.innerWidth = 800;
+    panes.showPanel(false, true);
+    expect(sidebar()).toBe("200px");
+    press("ArrowRight");
+    expect(sidebar()).toBe("200px");
+    expect(saved()).toEqual({ side: 232, panel: 264 });
+    // Narrower fits, so it is kept.
+    press("ArrowLeft");
+    expect(sidebar()).toBe("184px");
+    expect(saved()).toEqual({ side: 184, panel: 264 });
+  } finally {
+    window.innerWidth = was;
+    panes.showPanel(true);
+    handle.remove();
+  }
+});

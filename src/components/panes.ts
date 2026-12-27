@@ -113,10 +113,16 @@ function setWidth(pane: Pane, px: number) {
   const want = clampWidth(pane, px, shown[pane] < LIMITS[pane][0] ? PANE_FLOOR : LIMITS[pane][0]);
   // Nothing would change on screen: keep the saved width.
   if (want === shown[pane]) return;
+  const was = { width: widths[pane], shown: shown[pane], lead };
   widths[pane] = want;
   lead = pane;
   fit();
-  widths[pane] = shown[pane];
+  if (shown[pane] === was.shown) {
+    // No room for it here: the width chosen for a larger window stays.
+    widths[pane] = was.width;
+    lead = was.lead;
+    fit();
+  } else widths[pane] = shown[pane];
 }
 
 const save = () => localStorage.setItem(key(), JSON.stringify({ ...widths, ...(collapsed ? { collapsed } : {}), ...(panelCollapsed ? { panelCollapsed } : {}) }));
