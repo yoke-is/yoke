@@ -267,11 +267,6 @@ pub(crate) fn notice_body(text: &str) -> String {
     format!("Yoke notice, not from a person: {text} No action is needed. Make your entire final message exactly SILENT.")
 }
 
-/// The swarm has no agent by the name a ticket went to, for example one clocked out since.
-pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
-    matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
-}
-
 /// No swarm on that Mac has the name or id a call went to.
 pub(crate) fn unknown_kitchen(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown kitchen"))
@@ -611,41 +606,6 @@ impl KitchenBridge {
 
     pub fn config(&self) -> Config {
         self.config.lock().unwrap().clone()
-    }
-
-    pub(crate) fn front_desk(&self, project: &Project) -> Option<String> {
-        self.config
-            .lock()
-            .unwrap()
-            .front_desks
-            .get(&project.id)
-            .cloned()
-    }
-
-    pub(crate) fn set_front_desk(&self, project: &Project, cook: Option<&str>) -> Result<()> {
-        if let Some(cook) = cook {
-            crate::agents::check_cook(cook)?;
-            if !self
-                .status(project)?
-                .agents
-                .iter()
-                .any(|a| a.name == cook && a.role != "sous")
-            {
-                return Err(BridgeError::Refused(
-                    "Choose an agent in this project's swarm other than the project lead.".into(),
-                ));
-            }
-        }
-        let mut current = self.config.lock().unwrap();
-        let mut next = current.clone();
-        if let Some(cook) = cook {
-            next.front_desks.insert(project.id.clone(), cook.into());
-        } else {
-            next.front_desks.remove(&project.id);
-        }
-        self.save_config(&next)?;
-        *current = next;
-        Ok(())
     }
 
     /// Guest mode on or off: while on, every tool lookup and run is refused.

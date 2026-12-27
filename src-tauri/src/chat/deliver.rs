@@ -49,8 +49,8 @@ pub(super) fn went(events: &[Event], id: &str) -> bool {
         .is_none_or(|h| matches!(h.state, Delivered::Queued | Delivered::Unconfirmed))
 }
 
-/// A message an agent that had left was meant for went to the lead: its `Sent` line, written
-/// before that was known, then reads as sent to the lead.
+/// An earlier version gave the lead a message meant for a front desk that had left: its `Sent`
+/// line, written before that was known, then reads as sent to the lead.
 pub(super) fn name_who_took_it(events: &mut [Event]) {
     let took: Vec<(String, String)> = events
         .iter()
@@ -240,24 +240,16 @@ impl Threads {
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
-        let desk = if intake && matches!(author.role, Role::Host | Role::Guest) {
-            bridge
-                .front_desk(to)
-                .filter(|desk| cook.is_none_or(|cook| cook == desk))
-        } else {
-            None
-        };
         // The host's message that names no agent is the lead's to answer, however busy it is. Only
         // the lead may have a researcher look into it. An invited person's message was admitted
         // by the lead's autonomy, so the lead isn't offered that for it.
-        let may_hand_off = intake && desk.is_none() && cook.is_none() && author.role == Role::Host;
-        let label = match (&desk, cook) {
-            (Some(_), _) => desk_label(to),
-            (None, Some(cook)) => {
+        let may_hand_off = intake && cook.is_none() && author.role == Role::Host;
+        let label = match cook {
+            Some(cook) => {
                 crate::agents::check_cook(cook)?;
                 crate::agents::cook_label(bridge, to, cook)?
             }
-            (None, None) => lead_label(to),
+            None => lead_label(to),
         };
         let id = id.unwrap_or_else(crate::store::new_id);
         let at = now_ms();
@@ -267,7 +259,7 @@ impl Threads {
             text: text.to_string(),
             to: to.id.clone(),
             label,
-            cook: desk.as_deref().or(cook).map(str::to_string),
+            cook: cook.map(str::to_string),
             context: (context.map(str::trim).filter(|c| !c.is_empty())).map(str::to_string),
             author: Author {
                 name: display_name(&author.name),
@@ -293,7 +285,7 @@ impl Threads {
         )
         .map_err(|e| unasked(e.into()))?;
         step("saved");
-        let handed = self.hand_over(bridge, thread, to, &mut e, 1, desk.as_deref(), may_hand_off);
+        let handed = self.hand_over(bridge, thread, to, &mut e, 1, may_hand_off);
         let confirmed = match handed {
             Ok(confirmed) => confirmed,
             Err(failed) => {
@@ -340,10 +332,9 @@ impl Threads {
         }
     }
 
-    /// Hand the saved message `e` to `to`'s swarm: to `desk` when it is routed there, else to the
-    /// agent it names or the lead. Saves each step, fills in `e`'s ticket, and says whether the
-    /// swarm confirmed it. `may_hand_off`: the lead is told it can have a researcher look into it.
-    #[allow(clippy::too_many_arguments)]
+    /// Hand the saved message `e` to `to`'s swarm: to the agent it names, or the lead. Saves each
+    /// step, fills in `e`'s ticket, and says whether the swarm confirmed it. `may_hand_off`: the
+    /// lead is told it can have a researcher look into it.
     fn hand_over(
         &self,
         bridge: &KitchenBridge,
@@ -351,7 +342,6 @@ impl Threads {
         to: &Project,
         e: &mut Event,
         attempt: u32,
-        desk: Option<&str>,
         may_hand_off: bool,
     ) -> std::result::Result<bool, Undelivered> {
         let before = |error: BridgeError| Undelivered {
@@ -381,7 +371,7 @@ impl Threads {
         } else {
             to
         };
-        if let Some(cook) = cook.as_deref().filter(|_| desk.is_none()) {
+        if let Some(cook) = cook.as_deref() {
             let here = bridge.status(to).map_err(before)?;
             if !here
                 .agents
@@ -398,41 +388,17 @@ impl Threads {
         self.note(thread, &[delivery(&id, attempt, Delivered::Sending, None)])
             .map_err(|e| before(e.into()))?;
         step("sending");
-        let ticket = |agent: &str, hand_off: bool| {
-            bridge.send_ticket_in_thread(
-                to,
-                agent,
-                &text,
-                context.as_deref(),
-                &author,
-                &id,
-                thread,
-                self,
-                hand_off,
-            )
-        };
-        let mut left = None;
-        let sent = match desk {
-            None => ticket(cook.as_deref().unwrap_or("sous"), hand_off),
-            Some(desk) => {
-                front_desk::record_route(bridge, thread, to, desk, &id).map_err(after)?;
-                let sent = front_desk::desk_prompt(bridge, thread, to, e)
-                    .and_then(|prompt| bridge.send_desk_prompt(to, desk, &id, &prompt));
-                if !matches!(sent, Ok(_) | Err(BridgeError::Unconfirmed(_))) {
-                    front_desk::forget_route(bridge, &id);
-                }
-                match sent {
-                    // The chosen desk left the swarm; nothing was queued, so the lead takes it.
-                    Err(e) if crate::bridge::unknown_cook(&e) => {
-                        left = Some(desk);
-                        ticket("sous", false)
-                    }
-                    sent => sent,
-                }
-            }
-        };
-        let lead = left.map(|_| lead_label(to));
-        let label = lead.clone().unwrap_or(label);
+        let sent = bridge.send_ticket_in_thread(
+            to,
+            cook.as_deref().unwrap_or("sous"),
+            &text,
+            context.as_deref(),
+            &author,
+            &id,
+            thread,
+            self,
+            hand_off,
+        );
         let (state, ticket) = match sent {
             Ok(sent) => (Delivered::Queued, sent.ticket_id()),
             Err(BridgeError::Unconfirmed(detail)) => {
@@ -448,7 +414,7 @@ impl Threads {
             attempt,
             state,
             ticket: ticket.clone(),
-            lead: lead.clone(),
+            lead: None,
         }];
         if state == Delivered::Unconfirmed {
             came.push(maybe_sent_note(&id, &label));
@@ -461,38 +427,10 @@ impl Threads {
             ));
         }
         step("recorded");
-        if let Event::Sent {
-            ticket: t,
-            cook: c,
-            label: l,
-            ..
-        } = e
-        {
+        if let Event::Sent { ticket: t, .. } = e {
             *t = ticket;
-            if let Some(lead) = lead {
-                (*c, *l) = (None, lead);
-            }
-        }
-        if let Some(desk) = left {
-            self.note_desk_left(bridge, thread, to, desk);
         }
         Ok(state == Delivered::Queued)
-    }
-
-    /// Say in `thread`, once, that `desk` has left the swarm and the lead takes its messages.
-    fn note_desk_left(&self, bridge: &KitchenBridge, thread: &str, to: &Project, desk: &str) {
-        let shown =
-            crate::agents::cook_label(bridge, to, desk).unwrap_or_else(|_| desk.to_string());
-        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        let noted = self.load(thread).and_then(|events| {
-            match front_desk::away_note(&events, desk, &shown) {
-                Some(note) => self.append(thread, &[note]),
-                None => Ok(()),
-            }
-        });
-        if let Err(err) = noted {
-            eprintln!("yoke: couldn't note that the front desk left: {err}");
-        }
     }
 
     /// Time a person's message `e`, sent from `began` on and handed over now.
@@ -646,13 +584,9 @@ impl Threads {
         // Asked first, while nothing has gone: past here, a Mac that stops answering leaves it
         // unknown whether the message went.
         bridge.status(&project)?;
-        let desk = (bridge.front_desk(&project)).filter(|desk| {
-            cook.as_deref() == Some(desk) && matches!(author.role, Role::Host | Role::Guest)
-        });
         // Sending may decline a permission prompt an agent on another Mac is at. That is for a
         // message the person just sent; this one waits until the prompt is answered.
-        if desk.is_none()
-            && author.role != Role::Guest
+        if author.role != Role::Guest
             && crate::remote_recovery::at_prompt(
                 bridge,
                 &project,
@@ -661,15 +595,7 @@ impl Threads {
         {
             return Ok(false);
         }
-        match self.hand_over(
-            bridge,
-            thread,
-            &project,
-            &mut e,
-            attempt,
-            desk.as_deref(),
-            false,
-        ) {
+        match self.hand_over(bridge, thread, &project, &mut e, attempt, false) {
             Ok(confirmed) => {
                 self.time_sent(bridge, thread, &e, e.at(), confirmed);
                 Ok(true)
@@ -1632,32 +1558,6 @@ printf '%s\n' "$said" | "#;
             assert_eq!(sent, tickets, "{at}");
             assert_eq!(only_sent(&events).0, id);
         }
-    }
-
-    #[test]
-    fn a_message_the_desk_never_got_doesn_t_make_yoke_say_again_that_it_left() {
-        let sent = |id: &str| Event::Sent {
-            id: id.into(),
-            at: 1,
-            text: "hi".into(),
-            to: "P".into(),
-            label: "Desk".into(),
-            cook: Some("desk".into()),
-            context: None,
-            author: Author::default(),
-            ticket: None,
-            group_id: None,
-            unwatched: false,
-        };
-        let told = front_desk::away_note(&[], "desk", "Desk").unwrap();
-        let mut events = vec![
-            told,
-            sent("m1"),
-            delivery("m1", 1, Delivered::Refused, None),
-        ];
-        assert!(front_desk::away_note(&events, "desk", "Desk").is_none());
-        events.extend([sent("m2"), delivery("m2", 1, Delivered::Queued, None)]);
-        assert!(front_desk::away_note(&events, "desk", "Desk").is_some());
     }
 
     #[test]
