@@ -48,6 +48,25 @@ describe("the phone's chat", () => {
     expect(lines()[0]).toContain("You");
   });
 
+  it("says 10 minutes after a message that may not have arrived that no answer came, with nothing new from the Mac", () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      const { chat, lines } = mount();
+      const events = [
+        { type: "sent", id: "m1", at: 1_000_000, text: "Ship it", to: "p1", label: "yoke" },
+        { type: "posted", id: "n1", at: 1_000_001, file: "send-unconfirmed-m1.md", text: "x" },
+      ];
+      chat.update(base({ events }));
+      vi.advanceTimersByTime(599_999);
+      expect(lines()).toHaveLength(1);
+      expect(lines()[0]).toMatch(/Ship itYoke couldn't confirm that Concierge got this message/);
+      vi.advanceTimersByTime(1);
+      expect(lines()[0]).toMatch(/Ship itNo answer from Concierge after 10 minutes\./);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a message that failed, and sends it again on a tap", async () => {
     const { deps, tap, type, lines } = mount(vi.fn().mockRejectedValueOnce("This phone isn't paired with a Mac.").mockResolvedValue("c2"));
     type("hi");

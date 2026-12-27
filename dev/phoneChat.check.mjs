@@ -67,6 +67,17 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   assert.equal(await page.getByRole('button', { name: 'Stop' }).count(), 1, 'Stop is here too');
   await shot('chat');
 
+  await page.evaluate(() => {
+    window.core.say({ type: 'sent', id: 'u1', at: Date.now() - 11 * 60_000, text: 'Is the hose fixed?', to: 'p1', label: 'Garden plan', author: { name: 'Sam', role: 'host' } });
+    window.core.say({ type: 'posted', id: 'u2', at: Date.now() - 11 * 60_000, file: 'send-unconfirmed-u1.md', text: "Yoke couldn't confirm that Concierge got this message." });
+  });
+  const unsure = page.locator('.line', { hasText: 'Is the hose fixed?' }).locator('.line-state');
+  await unsure.waitFor();
+  assert.equal(await unsure.innerText(), "No answer from Concierge after 10 minutes. Yoke couldn't confirm that Concierge got this message. It may have arrived: check before sending it again.");
+  assert.equal(await page.getByText("Yoke couldn't confirm").count(), 1, 'said once, under its message, and not as a post');
+  await fits('a message that may not have arrived');
+  await shot('unconfirmed');
+
   await box.tap();
   await box.pressSequentially('Order the se');
   await page.evaluate(() => window.core.say({ type: 'posted', id: 'o1', at: Date.now(), file: 'a.md', text: 'The rain has stopped.' }));
