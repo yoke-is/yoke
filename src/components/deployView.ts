@@ -143,12 +143,12 @@ function watchNote(p: Project, state: Loaded) {
 }
 
 /** The person writes the note themselves: how it ships, or a link to where that is written down. */
-function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement {
+function writeNote(p: Project, state: Loaded, refresh: () => void | Promise<void>): HTMLElement {
   const box = h("textarea", { class: "deploy-note-text", rows: "4", "aria-label": "How this project ships", placeholder: "For example: this ships through the release workflow in GitHub Actions, with its link" }) as HTMLTextAreaElement;
   box.value = state.draft ?? "";
   box.addEventListener("input", () => (state.draft = box.value));
   box.addEventListener("input", () => keepSettingsDraft(noteDraft(p.id), box.value || null));
-  // The form goes once the note is saved, and words typed meanwhile would go with it.
+  // The form goes once the saved note is read back, and words typed meanwhile would go with it.
   box.readOnly = !!state.saving;
   const save = button(state.saving ? "Saving…" : "Save note", () => {
     const text = box.value.trim();
@@ -157,9 +157,9 @@ function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement 
     state.saveError = undefined;
     render();
     call("deploy_note_save", { id: p.id, text }).then(
-      () => { state.draft = undefined; refresh(); },
+      () => { keepSettingsDraft(noteDraft(p.id), null); return refresh(); },
       (e) => { state.saveError = plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't save the note." }); },
-    ).finally(() => { if (!state.saveError) keepSettingsDraft(noteDraft(p.id), null); state.saving = false; render(); });
+    ).finally(() => { state.saving = false; render(); });
   }, "deploy-note-save");
   save.disabled = !!state.saving;
   return h("details", { class: "deploy-note-write", ...(state.draft ? { open: "" } : {}) },
@@ -263,14 +263,14 @@ export function deployView(p: Project): HTMLElement {
     const current = state;
     queueMicrotask(() => void refresh(p, current));
   }
-  return discoveryView(p, state, () => void refresh(p, state!));
+  return discoveryView(p, state, () => refresh(p, state!));
 }
 
 /** Kept separate from loading so each visible state can be exercised without a backend. */
-export function discoveryView(p: Project, state: Loaded, refresh: () => void): HTMLElement {
+export function discoveryView(p: Project, state: Loaded, refresh: () => void | Promise<void>): HTMLElement {
   const value = state.value;
-  // As kept: from before a restart, or gone with a project that was left.
-  state.draft = settingsDraft(noteDraft(p.id));
+  // As kept: from before a restart, or gone with a project that was left. A note being saved stays as it was sent.
+  if (!state.saving) state.draft = settingsDraft(noteDraft(p.id));
   const reviews = knightwatchAsk(p, refresh);
   const retry = button(state.loading ? "Inspecting…" : "Refresh", refresh, "deploy-refresh");
   focusKeyed(retry, "deploy-refresh");
