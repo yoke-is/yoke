@@ -126,7 +126,6 @@ try {
       await (await import('/src/components/hands.ts')).refreshHands(true);
     });
     const only = list.locator("section[aria-label='Only you can do']");
-    await only.locator('.needs-toggle').click();
     await only.locator('[data-hands-id="token"] .pill-open').first().click();
     await page.locator('main.board').waitFor();
     assert.equal(await bar.locator('strong').textContent(), 'DROdio', 'Only you can do names it too');

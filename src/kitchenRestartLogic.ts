@@ -2,14 +2,14 @@ import type { AgentState, KitchenStatus, UiError } from "./logic";
 
 /** What the window says about a project's agents while Yoke starts their kitchen again after it went
  *  down on its own (a Mac restart ends every kitchen): starting, or it couldn't; or that it stays
- *  down. Kitchen's own error is the failure's message, shown only in its details. */
-export type Restart = { state: "starting" } | { state: "failed"; details: string } | { state: "off" };
+ *  down, with its agents saved or, once closed, with none. Kitchen's own error is only in `details`. */
+export type Restart = { state: "starting" } | { state: "failed"; details: string } | { state: "off"; saved: boolean; details: string };
 
 export function restartOf(st: KitchenStatus | UiError | "loading" | undefined): Restart | null {
   if (!st || st === "loading" || !("kind" in st)) return null;
   if (st.kind === "restarting") return { state: "starting" };
-  if (st.kind === "restart_failed") return { state: "failed", details: st.message };
-  if (st.kind === "not_running") return { state: "off" };
+  if (st.kind === "restart_failed") return { state: "failed", details: st.details ?? st.message };
+  if (st.kind === "not_running" || st.kind === "kitchen_closed") return { state: "off", saved: st.kind === "not_running", details: st.details ?? st.message };
   return null;
 }
 
@@ -24,6 +24,8 @@ export const conciergeOff = (st: KitchenStatus | UiError | "loading" | undefined
 export const RESTART_STARTING = "This project's agents are starting again.";
 export const RESTART_FAILED = "Yoke couldn't start this project's agents again.";
 export const NOT_RUNNING = "This project's agents aren't running.";
+/** Why there is no button to start them: `kitchen open --resume` can replace a saved agent with a new one. */
+export const NO_SAFE_RESTART = "This version of Yoke can't restart them safely yet.";
 
 /** The same, for another Mac's agents as a project's panel lists them. */
 export const macRestartSays = (r: Restart, host: string): string =>
