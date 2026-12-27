@@ -1506,7 +1506,8 @@ describe("what waits on the reader, far from what's drawn", () => {
     try {
       const asked: ChatEvent[] = [
         { type: "sent", id: "mine", at: 1, to: "w", label: "AD", text: "Ship?", author: { id: "g1", name: "Sam", role: "guest" } },
-        { type: "reply", id: "mine", at: 2, file: "mine.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nTonight or tomorrow?` },
+        { type: "reply", id: "mine", at: 2, file: "mine.md", seq: 1, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nWhich build?` },
+        { type: "reply", id: "mine", at: 3, file: "mine2.md", seq: 2, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nTonight or tomorrow?` },
       ];
       threads.set("w", [...asked, ...posts(300)]);
       let view = chatView(p as never);
@@ -1515,18 +1516,21 @@ describe("what waits on the reader, far from what's drawn", () => {
       view = await press(view, 0);
       expect(view.querySelector('[data-msg="mine"].shown')).not.toBeNull();
       // The question is a reply, which only its thread shows.
-      expect(openThread("w")).toMatchObject({ root: "mine", show: "mine#0" });
+      expect(openThread("w")).toMatchObject({ root: "mine", show: "mine#1" });
       expect(labels(view)).toEqual(["Needs you: Tonight or tomorrow?"]);
     } finally {
       Object.assign(app.state, { role: "host", joined: null });
     }
   });
 
-  it("marks a question an agent on another Mac asks in its own project, which the Inbox leaves out", async () => {
+  it("marks a question an agent on another Mac asks in its own project, which the Inbox leaves out, in red alone", async () => {
     const remote = { ...p, remote_agent: true, kitchen: { host: "mini", name: "yoke" } };
     app.state.projects = [remote];
     try {
-      threads.set("w", inOrder([...posts(300), question("ask", 95, "Ship it?")]));
+      threads.set("w", inOrder([...posts(300),
+        { type: "sent", id: "ask", at: 95, to: "w", label: "AD", text: "@all what next?", author: { id: "user_omar", name: "Omar Diaz", role: "guest" } },
+        { type: "reply", id: "ask", at: 96, file: "ask.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nShip it?` },
+      ]).map((e) => ({ ...e, at: Date.now() - 36_000_000 + e.at })));
       let view = chatView(remote as never);
       expect(turnIds(view)).toHaveLength(30);
       expect(labels(view)).toEqual(["Needs you: Ship it?"]);

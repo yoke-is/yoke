@@ -459,13 +459,17 @@ export function chatView(p: Project): HTMLElement {
   // each be thousands of messages back, and a redraw costs about as much as what it draws: one that
   // isn't drawn has its mark at the end of the rail it is past (`show`).
   const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p));
+  // The Inbox lists no question of a joined project's, or of an agent's on another Mac: one for each
+  // message, as it does.
+  const unlisted = new Map<string, { key: string; at: number; text: string }>();
+  if (isGuestIn(p.id) || isRemoteAgent(p)) for (const e of asks) if ("text" in e && !answerIds.has(e.id) && !unlisted.has(e.id)) unlisted.set(e.id, { key: e.id, at: e.at, text: e.text });
   // The first message of each thread where the viewer's own didn't go, with the newest one's words.
   const unsent = new Map<string, string>();
   if (isGuestIn(p.id)) for (const m of channelTurns(p.id, joinedIn(p.id)?.outbox ?? [])) {
     const root = notSent(m) ? threads.goesTo(m.context) : null;
     if (root) unsent.set(root, m.text);
   }
-  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
+  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), new Set([...answerIds, ...unlisted.keys()]), Date.now(), selfHandles(p));
   const ids = groups.map(([first]) => first.id);
   if (jump?.project === p.id) {
     const id = jump.key.split("#")[0];
@@ -517,9 +521,7 @@ export function chatView(p: Project): HTMLElement {
       const at = ids.indexOf(threads.top(id));
       if (at >= 0) past.push({ at, tick: { el: at < start ? "start" : "end", key: id, ...tick } });
     };
-    // The Inbox lists no question of a joined project's, or of an agent's on another Mac.
-    const unlisted = guest || isRemoteAgent(p) ? asks.flatMap((e) => ("text" in e && !answerIds.has(e.id) ? [{ key: e.id, at: e.at, text: e.text }] : [])) : [];
-    for (const item of [...answers, ...unlisted]) {
+    for (const item of [...answers, ...unlisted.values()]) {
       const key = answerKey(item, turns.find((t) => t.id === item.key));
       mark(item.key, near(key), { label: `Needs you: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) });
     }
