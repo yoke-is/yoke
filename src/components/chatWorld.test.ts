@@ -264,7 +264,9 @@ it("draws again only the agent log's lines that show what changed", async () => 
   const line = (id: string, at: number, text: string) => ({ type: "agent_chat", id, at, from: { name: "AD", project: "p" }, to: { name: "cx-g", project: "p" }, text });
   let list: object[] = [];
   answers.memories_list = () => [...list];
-  chat.threads.set("p", [line("a", 1, "Take yoke-1"), line("b", 2, "Kept in mem:harbour-lamp"), line("c", 3, "Nothing here")] as never);
+  chat.threads.set("p", [line("a", 1, "Take yoke-1"), line("b", 2, "Kept in mem:harbour-lamp"), line("c", 3, "Nothing here"),
+    // Names its task past what a row shows of it.
+    { ...line("d", 4, `${"Take the next one, please. ".repeat(8)}It is yoke-1`), activity: "ticket" }] as never);
   log.dropAgentChatLogs(new Set());
   log.openAgentChatLog("p");
   const names = () => {
@@ -277,7 +279,8 @@ it("draws again only the agent log's lines that show what changed", async () => 
     const first = names();
     tasks([{ id: "yoke-1" }]);
     const listed = names();
-    expect(["a", "b", "c"].map((id) => listed[id] === first[id])).toEqual([false, true, true]);
+    expect(["a", "b", "c", "d"].map((id) => listed[id] === first[id])).toEqual([false, true, true, false]);
+    expect((listed.d.parentElement!.querySelector(":scope > [data-bead-id]") as HTMLElement | null)?.dataset.beadId).toBe("yoke-1");
     expect(listed.a.parentElement!.querySelector(".task-id-pill")).not.toBeNull();
     // A memory saved after its line was drawn.
     const detail = () => (names().b.querySelector(".mem-pill") as HTMLElement).title;
