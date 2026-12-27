@@ -24,8 +24,9 @@
 // depends on the site answering.
 // The release notes must picture the new features (key feature-notes): with more changes the changelog
 // labels Feature than pictured bullets outside Fixes in FILE (default docs/releases/vX.Y.Z.md), a feature
-// may be listed under Fixes, where it needs no picture. The gate can't tell which bullet is which change,
-// so it lists the changes and a person compares. --notes-only checks just this, for the version-bump PR,
+// may be listed under Fixes, where it needs no picture. The gate can't tell which bullet is which change:
+// a pictured improvement can make up for a feature under Fixes, and one bullet can cover two changes. So
+// it lists the changes and the pictures, and a person compares. --notes-only checks just this, for the version-bump PR,
 // while a picture can still be added.
 // The relay live on yoke.is must also have every production route relay/wrangler.toml lists at this
 // commit (key relay-routes), or the app ships calling routes that don't exist yet. This too is
@@ -86,13 +87,13 @@ export function readChangeTypes(html) {
 // those are fewer.
 function featureNotes({ release, visible, changeTypes, notes }) {
   const features = visible.filter((c) => changeTypes.get(c.sha.slice(0, 7)) === "feature");
-  const pictured = featureDemos(notes ?? "").ids.length;
-  const lines = [`Labelled Feature on yoke.is/changelog (${features.length}); features the release notes picture: ${pictured}`,
+  const { ids } = featureDemos(notes ?? "");
+  const lines = [`Labelled Feature on yoke.is/changelog (${features.length}); features the release notes picture: ${ids.length}${ids.length ? ` (${ids.join(", ")})` : ""}`,
     ...features.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`), ""];
-  const gap = features.length > pictured ? { key: "feature-notes", strict: true,
+  const gap = features.length > ids.length ? { key: "feature-notes", strict: true,
     what: notes === null ? `v${release} has no release notes, and has changes labelled Feature (listed above)`
       : `the notes for v${release} picture fewer features than the changelog labels Feature (listed above)`,
-    how: "A new feature goes under its own heading with a picture, never under Fixes, also in a same-day release. Fix the notes, or rerun with --waive feature-notes=\"which of these the notes leave out or list as fixes, and why\"" } : null;
+    how: "A new feature goes under its own heading with a picture, never under Fixes, also in a same-day release. Fix the notes, or rerun with --waive feature-notes=\"which of these the notes leave out, list as fixes or cover in one bullet, and why\"" } : null;
   return { lines, gap };
 }
 

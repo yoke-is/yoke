@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { messageLinkPage } from "../../relay/src/messageLinkPage";
 import { describe, expect, it } from "vitest";
-import { checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, evaluateNotes, missingRelayRoutes, parseWaivers, readChangeTypes, readDeployed, readHandled, readRange, readRelease, readSiteCommits, readSiteMain, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
+import { checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, evaluateNotes, missingRelayRoutes, parseWaivers, readChangeTypes, readDeployed, readHandled, readNotes, readRange, readRelease, readSiteCommits, readSiteMain, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -140,7 +142,9 @@ describe("new features in the release notes", () => {
   });
 
   it("passes once the feature has its own heading and picture, and not with the heading alone", () => {
-    expect(evaluate({ ...facts, notes: pictured }).gaps).toEqual([]);
+    const passed = evaluate({ ...facts, notes: pictured });
+    expect(passed.gaps).toEqual([]);
+    expect(passed.report).toContain("features the release notes picture: 1 (zoom)\n");
     expect(keys(evaluate({ ...facts, notes: pictured.replace(" <!-- demo:zoom -->", "") }), "blocking")).toEqual(["feature-notes"]);
   });
 
@@ -175,6 +179,17 @@ describe("new features in the release notes", () => {
     expect(r.report).toContain("User-visible commits with no changelog entry, so no label: 1\n");
     expect(evaluateNotes({ ...early, notes: pictured }).blocked).toBe(false);
     expect(evaluateNotes({ ...early, notes: underFixes, waivers: parseWaivers(["feature-notes=not new"]) }).blocked).toBe(false);
+  });
+
+  it("reads the release's own notes, the file it is given instead, or null when the release has none", () => {
+    expect(readNotes("", "0.1.40")).toMatch(/^# Yoke v0\.1\.40\n/);
+    expect(readNotes("", "0.0.0")).toBe(null);
+    const dir = mkdtempSync(join(tmpdir(), "yoke-gate-notes-"));
+    try {
+      writeFileSync(join(dir, "notes.md"), underFixes);
+      expect(readNotes(join(dir, "notes.md"), "0.1.40")).toBe(underFixes);
+      expect(() => readNotes(join(dir, "missing.md"), "0.1.40")).toThrow(/ENOENT/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it("refuses a changelog page that names no kinds, instead of reading it as no features", () => {
