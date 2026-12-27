@@ -34,6 +34,9 @@ describe("a long address in short", () => {
     expect(shown("https://evil.example\\@github.com/yoke-is/yoke/blob/main/README.md")).toBeNull();
     expect(shown("https://github.com\\evil.example/yoke-is/yoke/blob/main/README.md")).toBeNull();
     expect(shown("https://github.com\\someone\\repo\\@github.com/yoke-is/yoke/blob/main/README.md")).toBeNull();
+    for (const up of ["..", "%2e%2E", ".%2e"]) expect(shown(`https://github.com/yoke-is/yoke/blob/main/src/${`${up}/`.repeat(5)}someone/repo/blob/main/README.md`)).toBeNull();
+    expect(shown("https://example.com/guides/v1..v2/the-whole-of-it?from=../chat")).toBe("example.com/guides/v1..v2/");
+    expect(shown("https://example.com/guías/para-empezar/instalar%20en-un-mac")).toBe("example.com/guías/para-empezar/");
     expect(shown("https://EXAMPLE.com:8443/guides/getting-started/installing-on-a-mac")).toBe("EXAMPLE.com:8443/guides/getting-started/");
     expect(shown("https://example.com/@someone/a-post-with-a-rather-long-name")).toBe("example.com/@someone/");
   });
