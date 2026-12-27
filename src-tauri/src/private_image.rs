@@ -42,6 +42,10 @@ const HDIUTIL_LIMIT: Duration = Duration::from_secs(120);
 const LOOKS: usize = 3;
 const LOOK_GAP: Duration = Duration::from_millis(100);
 
+/// How many times a forced close is asked again while the volume or its disk is busy: at least 30
+/// seconds. macOS's own `storagekitd` has been seen to keep a disk open for 10.
+const FORCED_TRIES: u32 = 100;
+
 /// Where an image's keys are kept: the Keychain in the app, a stand-in in tests.
 pub trait Keys {
     fn get(&self, id: &str) -> Result<Option<Vec<u8>>, String>;
@@ -82,6 +86,10 @@ pub trait Disk {
     /// to the Mac, where it opens without its key. Not being able to tell is an error. Without `force`, one a
     /// program is using somewhere else stays.
     fn eject(&self, bundle: &Path, force: bool) -> Result<(), Closing>;
+    /// How long a forced close waits before it asks again.
+    fn busy_gap(&self) -> Duration {
+        Duration::from_millis(300)
+    }
 }
 
 /// Why closing didn't happen.
@@ -782,16 +790,34 @@ fn first_in(dir: &Path) -> std::io::Result<Option<String>> {
 /// it, since it can be given up on partway or after closing the image all the same: closed is when
 /// nothing is open there, the folder is locked, and the image isn't left unlocked on the Mac.
 ///
-/// Even a forced one can be told the volume is busy, for a moment after it opened, sometimes with
-/// the volume out of its folder already: then what is left to do is tried again, ten times.
+/// Even a forced one can be told the volume is busy, while macOS itself has its disk open, often with
+/// the volume out of its folder already. What is left to do is tried again, [`FORCED_TRIES`] times,
+/// and the log says which part was busy. One still busy then has failed, and says so.
 fn unmount(place: &Place, disk: &dyn Disk, bundle: &Path, force: bool) -> Result<(), Closing> {
-    let mut tries = if force { 10 } else { 0 };
+    let start = std::time::Instant::now();
+    let mut busy = 0;
+    let mut part = "";
     loop {
-        match unmount_once(place, disk, bundle, force) {
-            Err(Closing::Busy) if tries > 0 => tries -= 1,
-            done => return done,
+        let done = unmount_once(place, disk, bundle, force);
+        let took = start.elapsed().as_secs_f32();
+        if !force || done != Err(Closing::Busy) {
+            if busy > 0 {
+                let end = if done.is_ok() { "closed" } else { "not closed" };
+                eprintln!("yoke: a private image is {end} after {took:.1} s; macOS was busy {busy} times, last when {part}");
+            }
+            return done;
         }
-        std::thread::sleep(Duration::from_millis(300));
+        busy += 1;
+        part = match disk.mounted(&place.at) {
+            true => "taking the volume out of its folder",
+            false => "ejecting its disk",
+        };
+        if busy > FORCED_TRIES {
+            let why = format!("macOS was still busy after {took:.1} s, when {part}");
+            eprintln!("yoke: a private image is not closed: {why}");
+            return Err(Closing::Failed(why));
+        }
+        std::thread::sleep(disk.busy_gap());
     }
 }
 
@@ -855,8 +881,8 @@ fn check_mark(place: &Place) -> Result<(), Mark> {
 }
 
 /// Close the image. Without `force` it stays open while a program uses a file in it
-/// ([`Closing::Busy`]); with it, those programs' next read or write fails and the image closes,
-/// unless macOS goes on saying it is busy.
+/// ([`Closing::Busy`]); with it, those programs' next read or write fails and the image closes. That
+/// can take 30 seconds or more while macOS itself is busy with its disk, and fails if macOS stays so.
 pub fn close(place: &Place, disk: &dyn Disk, force: bool) -> Result<(), Closing> {
     let _held = place.hold().map_err(|e| match e == IN_USE {
         true => Closing::InUse,

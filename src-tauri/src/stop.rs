@@ -1457,6 +1457,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "project_accountable_set",
     "room_accountable",
     "room_memory",
+    "room_pictures",
     "room_task_changes",
     // A person's own drawing on a room's canvas, over a room that is already open.
     "canvas_export",
