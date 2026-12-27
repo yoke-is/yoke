@@ -181,7 +181,8 @@ try {
       render();
     });
     assert.equal(await heard(), 1, 'a failed restart is read out while the panel is folded');
-    assert.equal(await page.getByText(says).filter({ visible: true }).count(), 1, 'only the read-out line holds the words');
+    assert.equal(await page.locator('.restart-chat').getByText(says).count(), 1, 'the chat says it');
+    assert.equal(await page.getByText(says).filter({ visible: true }).count(), 2, 'only the chat and the read-out line hold the words');
     assert.equal(await page.locator('.restart-unseen').first().isVisible(), false, 'nothing of the note shows');
     await page.screenshot({ path: `${out}/5-folded-restart-failed-${tag}.png` });
     await page.evaluate(async () => {
