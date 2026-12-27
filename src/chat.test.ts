@@ -605,6 +605,17 @@ describe("sendMessage", () => {
       await typed("Go on.", quote("message|q1"));
       await sendMessage(p, "Go on.", quote("message|q1"), true, "Go on.", [], true, undefined, true);
       expect(calls.map(({ cook }) => cook ?? null)).toEqual(["dragon", "otter"]);
+      // The second agent just asked them something: words typed answer it, and a fresh message doesn't.
+      const at = Date.now() - 60_000;
+      const author = { id: "user_sam", name: "Sam", role: "guest" as const };
+      chat.threads.set(fanHome.id, [
+        { type: "sent", id: "q1", at, text: "@Otter plan it", to: fanHome.id, label: "Otter", cook: "otter", author },
+        { type: "reply", id: "q1", at: at + 1000, file: "q1.md", seq: null, is_final: true, text: "Shall I start?" },
+      ]);
+      calls.length = 0;
+      await typed("Yes.");
+      await sendMessage(p, "Lunch is at noon.", undefined, false, undefined, [], "c1", undefined, false, true);
+      expect(calls.map(({ cook }) => cook ?? null)).toEqual(["otter", "dragon"]);
     } finally {
       choose(fanHome.id, "general");
       chat.threads.delete(fanHome.id);
