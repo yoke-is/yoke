@@ -30,11 +30,13 @@ export type CodeAction = (text: string, lang: string | undefined) => HTMLElement
 /** `literal` restores source text in links and captions that bypass inline decoration. `agent`:
  *  an agent wrote it, so a bare `#1234` there is taken for a pull request to confirm, in bold
  *  and in list items too, even where nothing says "PR". `folder`: where `text` is itself a document,
- *  its folder with a final slash, which its links to other documents start from. Parsed blocks can
- *  be supplied when the caller keeps them with a source event. */
-export function markdown(text: string | readonly Block[], decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t, agent = false, folder = ""): HTMLElement[] {
+ *  its folder with a final slash, which its links to other documents start from. `pills`:
+ *  false where no project is behind the text, so a pull request's number or link stays as written.
+ *  Parsed blocks can be supplied when the caller keeps them with a source event. */
+export function markdown(text: string | readonly Block[], decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t, agent = false, folder = "", pills = true): HTMLElement[] {
   const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
   const inl = (xs: Inline[]): Child[] => {
+    if (!pills) return xs.flatMap(x => inline(x, decorate, project, literal, folder, false, false));
     const context = saysPr(literal(prose(xs)));
     const pr = agent ? (t: string) => prText(t, project, decorate, call, context, true) : (t: string) => prText(t, project, decorate, call, context);
     return xs.flatMap(x => inline(x, pr, project, literal, folder));
@@ -71,7 +73,7 @@ export function markdown(text: string | readonly Block[], decorate: Decorate = (
   return grouped;
 }
 
-function inline(x: Inline, decorate: Decorate, project: string | null, literal: (text: string) => string, folder: string, inLink = false): Child[] {
+function inline(x: Inline, decorate: Decorate, project: string | null, literal: (text: string) => string, folder: string, inLink = false, pills = true): Child[] {
   switch (x.kind) {
     case "text":
       return decorate(x.text);
@@ -80,9 +82,9 @@ function inline(x: Inline, decorate: Decorate, project: string | null, literal: 
       return [inLink ? codeText(literal(x.text)) : codeChip(literal(x.text))];
     case "strong":
     case "em":
-      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, folder, inLink)))];
+      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, folder, inLink, pills)))];
     case "link":
-      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true)), project)];
+      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true, pills)), project, pills)];
     case "doc": {
       const id = project ?? state.selected ?? "";
       return [docLink(x.path.startsWith("/") ? x.path : folder + x.path, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true)), { call, project: id, guest: roleIn(id) !== "host" })];
@@ -91,8 +93,8 @@ function inline(x: Inline, decorate: Decorate, project: string | null, literal: 
 }
 
 /** A link that opens `href` (already checked http(s)) in the default browser, never in this window. */
-export function link(href: string, children: Child[], project: string | null = null): HTMLElement {
-  const ref = prReferences(href);
+export function link(href: string, children: Child[], project: string | null = null, pills = true): HTMLElement {
+  const ref = pills ? prReferences(href) : [];
   if (ref.length === 1 && ref[0].kind === "pr" && ref[0].url === href) {
     return prPill({ ...ref[0], text: children.map(c => typeof c === "string" ? c : c instanceof Node ? c.textContent : "").join("") }, project, call);
   }
