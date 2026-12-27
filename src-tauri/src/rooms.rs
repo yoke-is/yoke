@@ -1158,6 +1158,43 @@ impl Rooms {
         })
     }
 
+    /// The project's video call, as this Mac has heard of it.
+    pub fn call_seen(&self, project: &str) -> Result<crate::calls::Seen, String> {
+        self.with(project, |h, _, _| {
+            (
+                Ok(h.calls.seen(h.me(), std::time::Instant::now())),
+                Vec::new(),
+            )
+        })
+    }
+
+    /// Ask the project's relay about its call. Without the room held: it can be slow.
+    pub fn call_ask(
+        &self,
+        project: &str,
+        ask: &crate::calls::Ask,
+    ) -> Result<Option<crate::calls::Answer>, String> {
+        let (relay, room) = self.with(project, |h, _, _| {
+            (Ok((h.room.relay.clone(), h.room.room.clone())), Vec::new())
+        })?;
+        relay::call(&relay, &self.token, &room, ask)
+    }
+
+    /// Hand a call's key to `to`, someone in it.
+    pub fn call_give(
+        &self,
+        project: &str,
+        to: &str,
+        call: &str,
+        gen: u64,
+        bytes: &str,
+    ) -> Result<(), String> {
+        self.with(project, |h, _, _| match h.call_key(to, call, gen, bytes) {
+            Ok(f) => (Ok(()), vec![f]),
+            Err(e) => (Err(e), Vec::new()),
+        })
+    }
+
     /// Send the host's `text` to the invited Owner's own agent `to`, in `channel` of `project`.
     pub fn ask_owner_agent(
         &self,

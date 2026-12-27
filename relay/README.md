@@ -452,6 +452,11 @@ tries go on, after the project itself is deleted too. A call also ends a minute 
 the call server who is there each minute, as an app that quits says nothing. If it has lost the call's room, or doesn't
 answer five times in a row, the call is replaced in the same way.
 
+In a project shared from a Mac the call state names a `keeper`, whose app makes the generation's key and sends it to each
+other person in the call as a `dm` whose body starts with `dl-`. The relay passes that on and never stores it: a key is no
+use to someone who comes back later, and the keeper sends it again to anyone the state lists with `key: false`
+(`src/callKeys.ts`).
+
 The call server learns a random name for each person in each generation, never an account's id or name.
 `LIVEKIT_BIN=… npm run test:calls` runs a removal and a demotion against a real one, as CI does.
 
@@ -530,7 +535,7 @@ shows only when that didn't happen, and asks the person to log in again.
 | `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
 | `library-reply` | host only | the admitted guest named in `to`, as `presence` | no (no `seq`) |
 | `epoch` | host only | the admitted guest named in `to` | no (no `seq`) |
-| `dm` | the host or an admitted guest (a Viewer too) | the Mac of the admitted member or host named in `to`, never the phone | yes |
+| `dm` | the host or an admitted guest (a Viewer too) | the Mac of the admitted member or host named in `to`, never the phone | yes, but for a video call's key |
 | `yjs` | anyone admitted | everyone else | yes |
 | `member` | the relay only (`from: "relay"`) | host only | yes |
 | `share-reply` | the relay only, from `POST …/shares/<id>/reply` (`from` is the member who posted); a socket that sends one gets `relay_only` | the host's Mac only, never the phone or a guest | yes |

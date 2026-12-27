@@ -33,6 +33,9 @@ const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const READ_EVERY: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_secs(20);
+/// While a call is on: someone who lost the relay may go on sending in it for 15 seconds from when
+/// the relay was last heard (`LOST_MS` in `src/callKeys.ts`), and nobody should be cut off sooner.
+pub(crate) const CALL_PING_EVERY: Duration = Duration::from_secs(4);
 /// How often the host tells guests it is here while someone may be connected: with one lost,
 /// the gap still stays inside the guest's "host gone" window (`crate::guest::HOST_GONE_AFTER`).
 const PRESENCE_EVERY: Duration = Duration::from_secs(15);
@@ -441,6 +444,47 @@ pub fn profile_changed(base: &str, token: &Token, room: &str) -> Result<(), Stri
         .call()
         .map(drop)
         .map_err(why)
+}
+
+/// Any answer about a call that the app has no other words for.
+const CALL_FAILED: &str = "Yoke couldn't reach the call. Try again.";
+
+/// Asks `room` about its video call as the signed-in person. None when the relay took it and has
+/// nothing to say.
+pub fn call(
+    base: &str,
+    token: &Token,
+    room: &str,
+    ask: &crate::calls::Ask,
+) -> Result<Option<crate::calls::Answer>, String> {
+    let answer = agent()
+        .post(&format!("{base}/api/rooms/{room}/call"))
+        .set("Authorization", &bearer(token, base)?)
+        .send_json(serde_json::json!(ask));
+    let (status, resp) = match answer {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r),
+        Err(e) => {
+            eprintln!("yoke: asking about a call: {e}");
+            return Err(CALL_FAILED.into());
+        }
+    };
+    if status == 204 {
+        return Ok(None);
+    }
+    // What it said isn't logged: it may hold a pass.
+    let said = resp.into_string().ok();
+    match said.and_then(|s| crate::calls::Answer::read(&s)) {
+        Some(a) if (status == 200) == matches!(a, crate::calls::Answer::Pass(_)) => Ok(Some(a)),
+        _ => {
+            eprintln!("yoke: asking about a call: the relay answered {status}");
+            Err(match status {
+                401 => SIGN_IN_REFUSED,
+                503 => SIGN_IN_SERVICE_DOWN,
+                _ => CALL_FAILED,
+            }
+            .into())
+        }
+    }
 }
 
 /// The close code of every socket in a room its host deleted: final, never reconnected.
@@ -1509,6 +1553,8 @@ impl Outgoing {
         let mut again = std::mem::take(&mut self.sent);
         again.append(&mut self.queue);
         again.append(&mut self.library);
+        // The call may have moved on; the window hands out its key again to whoever still lacks it.
+        again.retain(|f| !crate::dm::is_call_key(f));
         self.add(again);
         self.awaiting = None;
     }
@@ -1630,7 +1676,13 @@ fn keep_connected(
         let ended = {
             let mut h = room.lock().unwrap_or_else(|e| e.into_inner());
             h.lost_track();
-            h.is_closed() || h.is_cut_off()
+            let ended = h.is_closed() || h.is_cut_off();
+            if ended || stop.load(Ordering::Relaxed) {
+                h.calls.clear();
+            } else {
+                h.calls.offline();
+            }
+            ended
         };
         if online.swap(false, Ordering::Relaxed) || ended {
             changed();
@@ -2005,7 +2057,12 @@ fn session(
                 snapped = Instant::now();
             }
         }
-        if pinged.elapsed() >= PING_EVERY && out.ping() {
+        let ping = if lock().calls.on() {
+            CALL_PING_EVERY
+        } else {
+            PING_EVERY
+        };
+        if pinged.elapsed() >= ping && out.ping() {
             pinged = Instant::now();
             if let Err(e) = ws.send(Message::Ping(Vec::new())) {
                 return end(greeted, Err(e.to_string()));
@@ -2024,8 +2081,13 @@ fn session(
         match ws.read() {
             Ok(m) => {
                 heard = Instant::now();
+                lock().calls.heard(heard);
                 match m {
                     Message::Text(t) => match serde_json::from_str::<Frame>(&t) {
+                        Ok(f) if f.kind == crate::calls::KIND => {
+                            lock().calls.told(crate::calls::read_news(&t), heard);
+                            changed();
+                        }
                         Ok(f) if f.kind == "hello" => {
                             greeted = true;
                             // What a read found while away can be hours old by now.
@@ -2786,6 +2848,63 @@ mod tests {
                 "{other}"
             );
         }
+    }
+
+    #[test]
+    fn asking_about_a_call_tells_a_pass_a_refusal_and_a_failure_apart() {
+        use crate::calls::{Answer, Ask, Refusal};
+        let ask = |status: &str, body: &str| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", l.local_addr().unwrap());
+            let reply = json_reply(status, body);
+            let asked = std::thread::spawn(move || {
+                let mut tcp = l.accept().unwrap().0;
+                let asked = read_whole(&mut tcp);
+                std::io::Write::write_all(&mut tcp, reply.as_bytes()).unwrap();
+                asked
+            });
+            let token: Token = std::sync::Arc::new(|_| Ok("t".into()));
+            let said = call(&base, &token, "r1", &Ask::Join { id: "c_1".into() });
+            (said, asked.join().unwrap())
+        };
+        let fixtures: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/calls.json")).unwrap();
+        let (said, asked) = ask("200 OK", &fixtures["pass"].to_string());
+        assert!(matches!(said, Ok(Some(Answer::Pass(_)))), "{said:?}");
+        assert!(asked.starts_with("POST /api/rooms/r1/call "), "{asked}");
+        assert!(
+            asked.ends_with(r#"{"id":"c_1","op":"join"}"#)
+                || asked.ends_with(r#"{"op":"join","id":"c_1"}"#),
+            "{asked}"
+        );
+        assert_eq!(ask("204 No Content", "").0, Ok(None));
+        let changing = r#"{"error":"changing","retry_ms":1000}"#;
+        assert_eq!(
+            ask("409 Conflict", changing).0,
+            Ok(Some(Answer::Refused(Refusal::Changing { retry_ms: 1000 })))
+        );
+        assert_eq!(
+            ask("401 Unauthorized", r#"{"error":"unauthorized"}"#).0,
+            Err(SIGN_IN_REFUSED.into())
+        );
+        // A pass is only ever a yes.
+        let odd = ask("500 Internal Server Error", &fixtures["pass"].to_string());
+        assert_eq!(odd.0, Err(CALL_FAILED.into()));
+    }
+
+    #[test]
+    fn a_calls_key_isnt_sent_again_on_a_new_connection() {
+        let frame = |id: &str| Frame {
+            kind: crate::dm::KIND.into(),
+            body: Some(format!("{id}1.v2.x")),
+            ..Frame::default()
+        };
+        let mut out = Outgoing::default();
+        out.add([frame("dl-"), frame("dm-"), frame("dl-")]);
+        out.sent();
+        out.reconnect();
+        let left: Vec<_> = out.queue.iter().map(|f| f.body.clone().unwrap()).collect();
+        assert_eq!(left, ["dm-1.v2.x"]);
     }
 
     #[test]

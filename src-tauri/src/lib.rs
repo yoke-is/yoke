@@ -553,6 +553,11 @@ const GUEST_SAFE: &[&str] = &[
     "blog_draft",
     "blog_list",
     "blog_undo",
+    // A project's video call: the relay decides who may do what, and a key goes only from whoever
+    // it names to someone in the call.
+    "call_ask",
+    "call_give",
+    "call_seen",
     // Direct messages: each Mac's own copy, and a send its Rust side checks.
     "dm_conversation",
     "dm_conversations",
@@ -7250,6 +7255,60 @@ struct DmThread {
     messages: Vec<dm::Shown>,
 }
 
+/// Project `id`'s video call, as this Mac has heard of it from the relay and the call's keeper.
+#[tauri::command]
+async fn call_seen(g: GuestState<'_>, r: RoomsState<'_>, id: String) -> R<calls::Seen> {
+    on_dms(g, r, move |g, r| {
+        if g.hosts(&id) {
+            r.call_seen(&id)
+        } else {
+            g.call_seen(&id)
+        }
+    })
+    .await
+}
+
+/// Start, join, leave or end project `id`'s call, or say how its key stands. None when the relay
+/// took it and has nothing to say.
+#[tauri::command]
+async fn call_ask(
+    g: GuestState<'_>,
+    r: RoomsState<'_>,
+    id: String,
+    ask: calls::Ask,
+) -> R<Option<calls::Answer>> {
+    on_dms(g, r, move |g, r| {
+        if g.hosts(&id) {
+            r.call_ask(&id, &ask)
+        } else {
+            g.call_ask(&id, &ask)
+        }
+    })
+    .await
+}
+
+/// Hand `bytes`, the key of generation `gen` of project `id`'s call `call`, to `to`, sealed and
+/// through the project's relay to that person's Mac alone.
+#[tauri::command]
+async fn call_give(
+    g: GuestState<'_>,
+    r: RoomsState<'_>,
+    id: String,
+    to: String,
+    call: String,
+    gen: u64,
+    bytes: String,
+) -> R<()> {
+    on_dms(g, r, move |g, r| {
+        if g.hosts(&id) {
+            r.call_give(&id, &to, &call, gen, &bytes)
+        } else {
+            g.call_give(&id, &to, &call, gen, &bytes)
+        }
+    })
+    .await
+}
+
 /// Every direct-message conversation this person has in project `id`, newest first. A project
 /// with no one to write to here is refused as `invalid`; a read of this Mac's files that failed
 /// is `failed`, so the window keeps what it last read.
@@ -10773,6 +10832,9 @@ pub fn run() {
     // stop::REFUSED or stop::SAFE_WHILE_STOPPED; tests fail until it is.
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
+            call_seen,
+            call_ask,
+            call_give,
             dm_conversations,
             dm_conversation,
             dm_read,

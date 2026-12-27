@@ -1109,6 +1109,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("blog_connect", "connect a blog"),
     ("blog_draft", "save a blog draft"),
     ("blog_undo", "delete a blog draft"),
+    ("call_ask", "start or join a call"),
+    ("call_give", "hand out a call's key"),
     ("dm_resend", "send a direct message again"),
     ("dm_send", "send a direct message"),
     ("hands_refresh", "checking tasks for the daily checklist"),
@@ -1297,6 +1299,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "blog_disconnect",
     "blog_list",
     // Direct messages already on this Mac.
+    "call_seen",
     "dm_conversation",
     "dm_conversations",
     "dm_read",
