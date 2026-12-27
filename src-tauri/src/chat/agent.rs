@@ -991,11 +991,10 @@ impl Threads {
         // A file read again, as after an ack that failed, was told about the first time, even
         // before a restart; other words in a file of the same name are another request.
         let request = Sha256::digest(format!("{}\n{}\n{}", source.id, post.file, post.text));
-        let told = self.dispatch_path(&format!("refused-{request:x}"));
-        if told.exists() {
+        let marked = self.dispatch_path(&format!("refused-{request:x}"));
+        if marked.exists() {
             return Ok(());
         }
-        crate::store::write_json(&told, &true)?;
         // Only a name on the roster is ticketed: `from` is a claim. Reading the roster may have
         // waited on SSH, and a stop that landed meanwhile holds here too.
         if !matches!(member(bridge, source, from), Ok(Member::Agent)) || !deliver() {
@@ -1023,6 +1022,8 @@ impl Threads {
         if last {
             line.push_str(" Yoke won't tell you like this about more refused requests for up to an hour; sent/FILE.why in your outbox still says why for each.");
         }
+        // Before the ticket, so a restart in between never sends two.
+        crate::store::write_json(&marked, &true)?;
         if let Err(error) = bridge.send_yoke_ask(source, cook, &line) {
             crate::report::record(&format!(
                 "couldn't tell {cook} its agent request was refused: {error}"
@@ -1985,7 +1986,8 @@ mod tests {
         refuse("a.md", 2);
         assert!(tickets(&rig).is_empty());
         assert!(t.refusals_told.lock().unwrap().is_empty());
-        refuse("b.md", 3);
+        // Read again once Yoke may send, it is told.
+        refuse("a.md", 3);
         assert_eq!(tickets(&rig).len(), 1);
     }
 
