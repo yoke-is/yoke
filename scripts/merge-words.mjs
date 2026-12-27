@@ -88,15 +88,21 @@ function sentences(line) {
   return [...out, line.slice(start)];
 }
 
-/** `text` with each line longer than `longest` broken after its sentences, indented to stay in its entry. */
+/** `text` with each line longer than `longest` broken after its sentences, indented to stay in its
+ *  entry, and `at`, which gives a line's number after that. */
 function breakLong(text, longest) {
-  let fence = false;
-  return text.split("\n").map((line) => {
+  let fence = false, added = 0;
+  const moved = [];
+  const out = text.split("\n").map((line) => {
+    moved.push(added);
     if (/^\s*(```|~~~)/.test(line)) fence = !fence;
     if (fence || line.length <= longest || /^\s*\|/.test(line)) return line;
     const indent = " ".repeat(line.match(/^\s*(?:(?:[-+*]|\d+[.)])\s+)?/)[0].length);
-    return sentences(line).join(`\n${indent}`);
+    const parts = sentences(line);
+    added += parts.length - 1;
+    return parts.join(`\n${indent}`);
   }).join("\n");
+  return { out, at: (line) => line + moved[line - 1] };
 }
 
 function merge(baseText, oursText, theirsText) {
@@ -161,31 +167,51 @@ function merge(baseText, oursText, theirsText) {
 
   let out = "", line = 1;
   const notes = [], clashes = [];
-  const add = (s) => { out += s; line += s.split("\n").length - 1; };
+  let marked = false;
+  // The closing marker stays alone on its line, whatever comes next.
+  const add = (s) => {
+    if (!s) return;
+    if (marked && !/^[ \t]*\n/.test(s)) s = `\n${s.trimStart()}`;
+    marked = false;
+    out += s;
+    line += s.split("\n").length - 1;
+  };
   const sides = { ours, theirs };
   let b = 0, o = 0, t = 0;
   const lineOf = new Map();
+  let next; // the space before the next kept word, when a change just before it decides that
   const keep = (hi) => {
     for (; b < hi; b++, o++, t++) {
       const s = base.space[b];
-      add(theirs.space[t] === s ? ours.space[o] : theirs.space[t]);
+      add((next ?? (theirs.space[t] === s ? ours.space[o] : theirs.space[t])) + base.words[b]);
+      next = undefined;
       lineOf.set(b, line);
-      add(base.words[b]);
     }
   };
   for (const p of places) {
     keep(p.lo);
     if (p.clash) {
-      const show = (name) => sides[name].words.slice(...p[name]).map((w, i) => (i ? sides[name].space[p[name][0] + i] : "") + w).join("");
-      const lead = theirs.space[p.theirs[0]] ?? "";
-      add(`${lead.includes("\n") ? lead.replace(/[^\n]*$/, "") : "\n"}`);
-      clashes.push(line);
-      add(`<<<<<<< yours\n${show("ours")}\n=======\n${show("theirs")}\n>>>>>>> theirs`);
-      if (p.hi < base.words.length && !(theirs.space[p.theirs[1]] ?? "\n").startsWith("\n")) add("\n");
+      const lead = [theirs, ours].map((side, i) => side.space[p[i ? "ours" : "theirs"][0]] ?? "").find((s) => s.includes("\n")) ?? "\n";
+      const indent = lead.replace(/^[^]*\n/, "");
+      const show = (name) => sides[name].words.slice(...p[name]).map((w, i) => (i ? sides[name].space[p[name][0] + i] : indent) + w).join("");
+      add(`${lead.slice(0, lead.length - indent.length)}<<<<<<< yours\n${show("ours")}\n=======\n${show("theirs")}\n>>>>>>> theirs`);
+      clashes.push(out.slice(0, out.lastIndexOf("<<<<<<< yours")).split("\n").length);
+      marked = true;
     } else {
       const at = line;
-      for (const name of p.take) for (let i = p[name][0]; i < p[name][1]; i++) add(sides[name].space[i] + sides[name].words[i]);
-      if (p.both) notes.push(`line ${at + (at < line ? 1 : 0)}: both sides added here; kept ${p.take[0] === "ours" ? "yours, then theirs" : "theirs, then yours"}`);
+      const [name] = p.take, [from, to] = p[name], side = sides[name];
+      const other = name === "ours" ? theirs : ours, was = base.space[p.lo];
+      const others = other.space[p[name === "ours" ? "theirs" : "ours"][0]];
+      let first = side.space[from];
+      if (p.take.length === 1 && others !== was && p.lo < base.words.length) {
+        // The other side changed the space here. New words that begin the sentence after them take that
+        // space from it, and so does whatever follows words this side deleted.
+        if (p.lo === p.hi) { if (!endsBefore(side, to)) { first = others; next = side.space[to]; } }
+        else if (from === to) next = others;
+        else if (first === was) first = others;
+      }
+      for (const n of p.take) for (let i = p[n][0]; i < p[n][1]; i++) add((n === name && i === from ? first : sides[n].space[i]) + sides[n].words[i]);
+      if (p.both) notes.push([at + (at < line ? 1 : 0), `both sides added here; kept ${p.take[0] === "ours" ? "yours, then theirs" : "theirs, then yours"}`]);
     }
     b = p.hi; o = p.ours[1]; t = p.theirs[1];
   }
@@ -196,7 +222,7 @@ function merge(baseText, oursText, theirsText) {
   // Sentences of the base that each side changed on its own.
   const starts = base.words.map((_, i) => i).filter((i) => endsBefore(base, i));
   const touched = (changes) => new Set(changes.flatMap((c) => {
-    if (c.from === c.to && endsBefore(base, c.from)) return [];
+    if (c.from === c.to && endsBefore(base, c.from) && endsBefore(sides[c.name], c.end)) return []; // whole sentences
     const got = [];
     for (let i = c.from; i < Math.max(c.to, c.from + 1); i++) got.push(starts.findLastIndex((s) => s <= i));
     return got;
@@ -207,27 +233,36 @@ function merge(baseText, oursText, theirsText) {
     if (!theirSentences.has(s)) continue;
     const end = starts[s + 1] ?? base.words.length;
     let at; for (let i = starts[s]; i < end && !at; i++) at = lineOf.get(i);
-    notes.push(`line ${at ?? "?"}: both sides changed this sentence: ${base.words.slice(starts[s], Math.min(end, starts[s] + 12)).join(" ")}…`);
+    notes.push([at, `both sides changed this sentence: ${base.words.slice(starts[s], Math.min(end, starts[s] + 12)).join(" ")}…`]);
   }
-  return { out: breakLong(out, longest), clashes, notes };
+  const broken = breakLong(out, longest);
+  return { out: broken.out, clashes: clashes.map(broken.at), notes: notes.map(([n, say]) => `line ${n ? broken.at(n) : "?"}: ${say}`) };
 }
 
 let left = 0;
 for (const file of files) {
+  let versions;
   try {
-    const { out, clashes, notes } = merge(...[1, 2, 3].map((n) => git("show", `:${n}:./${file}`)));
-    writeFileSync(file, out);
-    if (clashes.length) {
-      left++;
-      console.log(`${file}: ${clashes.length === 1 ? "one place still clashes" : `${clashes.length} places still clash`}, marked at line ${clashes.join(", ")}; the rest is settled`);
-    } else {
-      git("add", "--", file);
-      console.log(`${file}: settled word by word and staged`);
-    }
-    if (notes.length) console.log(`${file}: read ${notes.length === 1 ? "this" : "these"} before you commit:\n${notes.map((n) => `  ${n}`).join("\n")}`);
+    versions = [1, 2, 3].map((n) => git("show", `:${n}:./${file}`));
   } catch (e) {
     console.log(`${file}: can't read all three versions (${String(e.message).split("\n")[0]}); left as git left it`);
     left++;
+    continue;
   }
+  const { out, clashes, notes } = merge(...versions);
+  writeFileSync(file, out);
+  if (clashes.length) {
+    left++;
+    console.log(`${file}: ${clashes.length === 1 ? "one place still clashes" : `${clashes.length} places still clash`}, marked at line ${clashes.join(", ")}; the rest is settled`);
+  } else {
+    try {
+      git("add", "--", file);
+      console.log(`${file}: settled word by word and staged`);
+    } catch (e) {
+      console.log(`${file}: settled and written, but not staged (${String(e.message).split("\n")[1] ?? "git add failed"})`);
+      left++;
+    }
+  }
+  if (notes.length) console.log(`${file}: read ${notes.length === 1 ? "this" : "these"} before you commit:\n${notes.map((n) => `  ${n}`).join("\n")}`);
 }
 process.exit(left ? 1 : 0);

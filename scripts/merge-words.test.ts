@@ -30,7 +30,7 @@ function merged(base: string, yours: string, theirs: string) {
   git("switch", "-q", "branch");
   expect(git("merge", "-q", "main").status, "the fixture should conflict").not.toBe(0);
   const run = spawnSync("node", [script, "NOTES.md"], { cwd: dir, encoding: "utf8", env });
-  return { run, file: readFileSync(join(dir, "NOTES.md"), "utf8"), unmerged: git("diff", "--name-only", "--diff-filter=U").stdout };
+  return { dir, run, file: readFileSync(join(dir, "NOTES.md"), "utf8"), unmerged: git("diff", "--name-only", "--diff-filter=U").stdout };
 }
 
 const one = "# Notes\n\n- **Rooms:** The relay keeps members. The host sends records. Guests read them later.\n\n- **Links:** A link opens once.\n";
@@ -64,7 +64,7 @@ it("marks only the sentence both sides rewrote, and leaves the file unmerged", (
   expect(run.stdout).toContain("NOTES.md: one place still clashes, marked at line 4; the rest is settled");
   expect(file).toBe([
     "# Notes", "", "- **Rooms:** The relay keeps members.",
-    "<<<<<<< yours", "The host sends sealed records.", "=======", "The host sends short records.", ">>>>>>> theirs",
+    "<<<<<<< yours", "  The host sends sealed records.", "=======", "  The host sends short records.", ">>>>>>> theirs",
     "  Guests read them later.", "", "- **Links:** A link opens twice.", "",
   ].join("\n"));
   expect(unmerged).toBe("NOTES.md\n");
@@ -99,6 +99,57 @@ it("breaks a line that comes out very long after its sentences, never inside cod
   const { run, file } = merged(one, one.replace("later.", `later. ${added}`), split);
   expect(run.status, run.stdout + run.stderr).toBe(0);
   expect(file).toContain("here.\n  Mine sends one.\n  Another (see A. B) stays whole.\n  `x. Y` is code.\n  The last one ends here.\n");
+});
+
+it("leaves the closing marker alone on its line when text was added right after the clash", () => {
+  const { run, file } = merged(one,
+    one.replace("The host sends records.", "The host sends sealed records. Mine is new."),
+    split.replace("The host sends records.", "The host sends short records."));
+  expect(run.status).toBe(1);
+  expect(file).toContain("\n>>>>>>> theirs\n");
+  expect(file).toContain("Mine is new.");
+});
+
+it("keeps main's line break when the branch changed, deleted or added words at the start of that line", () => {
+  const changed = merged(one, one.replace("The host sends", "Our host sends"), split);
+  expect(changed.file).toBe(split.replace("The host sends", "Our host sends"));
+  const deleted = merged(one, one.replace("The host sends", "host sends"), split);
+  expect(deleted.file).toBe(split.replace("The host sends", "host sends"));
+  const added = merged(one, one.replace("The host sends", "Unless stopped, The host sends"), split);
+  expect(added.file).toBe(split.replace("The host sends", "Unless stopped, The host sends"));
+});
+
+it("lists a sentence that one side gave a new beginning and the other changed further on", () => {
+  const long = "- It starts. The host sends every sealed record to each guest who asks today.\n";
+  const { run, file } = merged(long, long.replace("The host", "Unless stopped, The host"), long.replace("today", "tomorrow"));
+  expect(run.status, run.stdout).toBe(0);
+  expect(file).toBe("- It starts. Unless stopped, The host sends every sealed record to each guest who asks tomorrow.\n");
+  expect(run.stdout).toContain("both sides changed this sentence: The host sends");
+});
+
+it("names a clash's line as it is after a long line above it was broken up", () => {
+  const added = `It goes on ${"and on ".repeat(150)}here. One more. And another.`;
+  const { run, file } = merged(one, one.replace("members.", `members. ${added}`).replace("opens once", "opens twice"), split.replace("opens once", "opens often"));
+  expect(run.status).toBe(1);
+  const at = file.split("\n").indexOf("<<<<<<< yours") + 1;
+  expect(at).toBeGreaterThan(8);
+  expect(run.stdout).toContain(`marked at line ${at};`);
+});
+
+it("keeps a nested item's indentation inside the markers", () => {
+  const nested = "- **Rooms:** They open.\n    - The host sends records.\n";
+  const { file } = merged(nested, nested.replace("records", "sealed records"), nested.replace("records", "short records"));
+  expect(file).toContain("<<<<<<< yours\n    - The host sends sealed records.\n=======\n    - The host sends short records.\n>>>>>>> theirs\n");
+});
+
+it("says the file was rewritten when only staging it fails", () => {
+  const { dir } = merged(one, one.replace("keeps members", "keeps no members"), split.replace("Guests read", "Guests never read"));
+  spawnSync("git", ["reset", "-q", "--hard"], { cwd: dir, env });
+  spawnSync("git", ["merge", "-q", "main"], { cwd: dir, env });
+  writeFileSync(join(dir, ".git/index.lock"), "");
+  const run = spawnSync("node", [script, "NOTES.md"], { cwd: dir, encoding: "utf8", env });
+  expect(run.status).toBe(1);
+  expect(run.stdout).toContain("NOTES.md: settled and written, but not staged");
 });
 
 it("refuses a file that isn't Markdown", () => {
