@@ -103,8 +103,8 @@ pub struct Front {
     roster: Agents,
     /// The ones that can be talked to, or are answering their warm-up.
     talks: HashMap<String, Talk>,
-    /// Those ended while they were being spawned: their start ends them once it has.
-    cancelled: HashSet<String>,
+    /// Those ended while they were being spawned, and why: their start ends them once it has.
+    cancelled: HashMap<String, No>,
     /// The connections open now, by number.
     open: HashSet<u64>,
     connections: u64,
@@ -172,7 +172,7 @@ impl Front {
         Ok(Front {
             roster: Agents::open(&dir.join("front"))?,
             talks: HashMap::new(),
-            cancelled: HashSet::new(),
+            cancelled: HashMap::new(),
             open: HashSet::new(),
             connections: 0,
         })
@@ -242,12 +242,7 @@ pub fn closed(shared: &Shared, owner: u64) {
         let its = f.talks.iter().filter(|(_, t)| t.owner == owner);
         its.map(|(id, _)| id.clone()).collect()
     };
-    end_each(
-        shared,
-        &ids,
-        Reason::Gone,
-        "The app that started it is gone.",
-    );
+    end_each(shared, &ids, Reason::Gone, OWNER_GONE);
 }
 
 /// Run request `id`, one of [`METHODS`], from connection `owner`. Its response goes to `to` when
@@ -396,17 +391,17 @@ fn start(shared: &Arc<Shared>, owner: u64, id: &str, start: Start) -> Result<Ses
     .map(Arc::new);
     let (to, answer) = mpsc::channel();
     let late = {
-        let s = shared.lock();
         let mut f = shared.front();
         let cancelled = f.cancelled.remove(id);
         let pid = sp.child.id() as i32;
         if let Err(e) = f.roster.set(id, Life::Running, Some(pid), None) {
             eprintln!("yoked: couldn't save session {id}: {e}");
         }
-        if s.stopped() || s.stops != stops {
-            Some((Reason::Stopped, STOPPED_MEANWHILE.to_string()))
-        } else if cancelled || !f.open.contains(&owner) {
-            Some((Reason::Gone, "It was ended as it started.".into()))
+        // A Stop from here on finds it running and ends it.
+        if cancelled.is_some() {
+            cancelled
+        } else if !f.open.contains(&owner) {
+            Some((Reason::Gone, OWNER_GONE.into()))
         } else {
             match &live {
                 Err(e) => Some((Reason::Failed, format!("It ended as it started: {e}"))),
@@ -495,6 +490,7 @@ fn printed(output: &Path) -> String {
     }
 }
 
+const OWNER_GONE: &str = "The app that started it is gone.";
 const STOPPED_MEANWHILE: &str = "Everything was stopped meanwhile.";
 
 /// Give a session a person's message, whose answer goes to `to` as it comes.
@@ -604,7 +600,7 @@ fn end(shared: &Shared, id: &str, reason: Reason, why: &str) -> Result<(), Strin
         };
         // Not spawned yet: its start sees this once it has spawned it, and ends it then.
         if row.life == Life::Starting {
-            f.cancelled.insert(id.into());
+            f.cancelled.insert(id.into(), (reason, why.into()));
             return Ok(());
         }
         (row, f.roster.listing())

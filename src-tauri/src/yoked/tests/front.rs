@@ -384,6 +384,32 @@ fn a_stop_ends_a_session_still_starting_though_resume_came_at_once() {
 }
 
 #[test]
+fn a_stop_and_resume_before_a_session_is_spawned_call_it_off() {
+    let s = stage();
+    let app = s.app();
+    // The start reads its account from a pipe, so it waits here until it is written to.
+    let login = s._d.path().join("login-2/.claude.json");
+    let kept = fs::read(&login).unwrap();
+    fs::remove_file(&login).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&login).status();
+    assert!(made.unwrap().success());
+    let mut c = Client::connected(&s.n);
+    // one-shot: joined before the scope ends.
+    std::thread::scope(|scope| {
+        let start = scope.spawn(|| app.start(&wanted("acc-2")));
+        // Opens once the start reads it.
+        let mut pipe = fs::OpenOptions::new().write(true).open(&login).unwrap();
+        let stop = body(&c.ask("s1", "stop", json!({"agents_only": true})));
+        assert_eq!(stop["ok"], true);
+        assert_eq!(body(&c.ask("r1", "resume", json!({})))["ok"], true);
+        pipe.write_all(&kept).unwrap();
+        drop(pipe);
+        assert_eq!(reason(start.join().unwrap()), Reason::Stopped);
+    });
+    assert_eq!(app.list().unwrap(), Vec::<Value>::new());
+}
+
+#[test]
 fn a_session_ends_with_the_connection_that_started_it() {
     let s = stage();
     let (app, other) = (s.app(), s.app());
