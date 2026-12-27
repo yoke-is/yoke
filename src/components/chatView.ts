@@ -11,6 +11,7 @@ import { chatPreferencePerson } from "../agentChatPreference";
 import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agentReference";
 import { mentionedAgent, seenAgents, type MentionWorld } from "../agentMentionLogic";
 import { agents, autoRetire } from "../agents";
+import { readsSame, setClocks } from "../arrivalRedraw";
 import { openLive } from "./liveView";
 import { openAgentPanel } from "./agentPanel";
 import { messagePill, messageReferences } from "./messageReference";
@@ -1133,9 +1134,11 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
         if (place !== p.id) for (const b of fresh.querySelectorAll<HTMLElement>(".page-preview [data-focus-key]")) b.dataset.focusKey = `${place} ${b.dataset.focusKey}`;
         const nodes = [...fresh.childNodes];
         const was = drawn?.turns.get(t.id);
-        // Drawn the same as last time: the nodes on the page stay, so the message being read is never
-        // replaced, and with them what points at them.
-        k = was && sameNodes(was.nodes, nodes)
+        // Drawn the same as last time, but for its clocks: the nodes on the page stay, so the message
+        // being read is never replaced, and with them what points at them.
+        const stays = was && sameNodes(was.nodes, nodes);
+        if (stays) was.nodes.forEach((n, i) => setClocks(n, nodes[i]));
+        k = stays
           ? { t, sends, made: { ...made, later: was.made.later }, nodes: was.nodes, after: was.after }
           : { t, sends, made, nodes, after };
       }
@@ -1165,9 +1168,9 @@ function sameAsBefore(col: HTMLElement, nodes: Child[]): Child[] {
   });
 }
 
-/** Whether two draws of a turn made the same nodes. */
+/** Whether two draws of a turn made the same nodes, but for how far its clocks have moved. */
 function sameNodes(was: Node[], now: Node[]): boolean {
-  return was.length === now.length && was.every((n, i) => n.isEqualNode(now[i]));
+  return was.length === now.length && was.every((n, i) => readsSame(n, now[i]));
 }
 
 const ids = new WeakMap<object, number>();
