@@ -300,7 +300,8 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   const who = mentionAuthor(m.person, isGuestIn(p.id));
   if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, words);
   const pill = pressesPanel(button([face, words], () => togglePersonPanel(p, who), "mention person-mention"), p, who);
-  pill.setAttribute("title", m.label);
+  // Not a `title`: its tooltip would show beside their card (personCard.ts).
+  pill.setAttribute("aria-description", m.label);
   return pill;
 }
 

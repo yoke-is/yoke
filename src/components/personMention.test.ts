@@ -180,7 +180,7 @@ describe("@-mentioning the project's people", () => {
       ["MS@mark", true, false],
       ["@marble", false, true],
     ]);
-    expect(pills[1].getAttribute("title")).toBe("Mark Smith");
+    expect([pills[1].getAttribute("aria-description"), pills[1].hasAttribute("title")]).toEqual(["Mark Smith", false]);
     // Its @ is set apart, as an agent pill's is, so it takes no room but stays in a copy.
     expect([...pills].map((m) => m.querySelector(".mention-at")?.textContent)).toEqual(["@", "@", "@"]);
     expect(pills[0].querySelector(".person-name")?.textContent).toBe("@Ana-Lee");
@@ -272,7 +272,7 @@ describe("@-mentioning the project's people", () => {
         draw();
         await settle();
       }
-      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.getAttribute("title"))).toEqual(["Łukasz Nowak", "Zoë"]);
+      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.getAttribute("aria-description"))).toEqual(["Łukasz Nowak", "Zoë"]);
     } finally {
       members.splice(3);
     }
