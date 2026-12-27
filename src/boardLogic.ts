@@ -33,8 +33,9 @@ export interface Bead {
   /** An epic's rank, 1 first (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
   /** In a room's tasks, an in-progress task's newest comment time as the host's Mac read it; null
-   *  when it has none, and missing altogether from a host's Yoke that doesn't send them. */
-  last_comment?: string | null;
+   *  when it has none, false when that Mac couldn't read them (an older Yoke sends null then too),
+   *  and missing altogether from a host's Yoke that doesn't send them. */
+  last_comment?: string | null | false;
 }
 
 export interface Comment {

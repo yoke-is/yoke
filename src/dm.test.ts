@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { projects: [{ id: "p", name: "P" }] as unknown[], joined: null as unknown } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { projects: [{ id: "p", name: "P" }] as unknown[], joined: [] as unknown[] } }));
 vi.mock("./app", () => app);
 vi.mock("./chat", () => ({ chat: { threads: new Map() } }));
 vi.mock("./role", () => ({ isGuestIn: () => false }));
