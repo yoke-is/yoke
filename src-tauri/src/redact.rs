@@ -1621,7 +1621,14 @@ mod tests {
         let boxes = "ok\u{1b}(0lqqk ".repeat(12);
         for level in [Level::Floor, Level::Full] {
             let out = redact(&format!("{boxes}{key}\nnext"), level, &People::default());
-            assert_eq!(out, "\u{E000}x48\u{E001}\nnext", "{level:?}");
+            // Whichever kind it is hidden as, when something in it is found as well.
+            let (line, next) = out.split_once('\n').unwrap();
+            assert!(
+                line.starts_with(OPEN) && line.ends_with("48\u{E001}"),
+                "{level:?}: {out:?}"
+            );
+            assert_eq!(line.matches(OPEN).count(), 1, "{level:?}: {out:?}");
+            assert_eq!(next, "next");
         }
     }
 
