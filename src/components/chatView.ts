@@ -60,7 +60,7 @@ import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { reviewBadge } from "./reviewBadge";
 import { personPill, pressesPanel, repaintPersonPills } from "./personPill";
-import { factsIn, togglePersonPanel } from "./personPanel";
+import { factsIn, placeBefore, togglePersonPanel } from "./personPanel";
 import { waitingRoom } from "./waitingRoom";
 import { listedOwnerAgents } from "./ownerAgents";
 import { isOwnerAgentMention, ownerAgentMentions } from "../ownerAgentsLogic";
@@ -68,8 +68,8 @@ import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
-import { closeThreadList, dropThread, openThread, setThread, threadsListed, threadUnread } from "../threadOpen";
+import { answersInThread, groupTurns, mentionsFirst, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { closeThreadList, dropThread, openThread, pickThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
@@ -90,7 +90,7 @@ import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promp
 import { watchMentionsRead } from "./mentionReading";
 import { currentInbox, openInboxFor } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
-import { agentNamesFrom, firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
+import { agentNamesFrom, firstLine, mentionHandlesFrom, needsPerson, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
 import { channelsFrom } from "../attention";
 import { mentionChannels } from "./channelsPanel";
@@ -354,7 +354,7 @@ function askWindowOnly(p: Project, now = Date.now()): Set<string> {
 
 /** The thread the chat shows: everything but what was said inside an Inbox card and not moved
  *  here, and what stays in an Ask window. */
-const chatTurns = (p: Project) => {
+export const chatTurns = (p: Project) => {
   const askOnly = askWindowOnly(p);
   return readableTurns(p.id, threadTurns(p.id)).filter((t) => !inCardOnly(t) && !askOnly.has(t.id));
 };
@@ -641,6 +641,37 @@ const THREADS_PAGE = 50;
 /** `drawn`: the threads listed since it was opened, which stay however far down they are. */
 let list: { project: string; main: HTMLElement; box: HTMLElement; el: HTMLElement; drawn: Set<string> } | null = null;
 
+/** The messages in `p` that the viewer's Inbox lists for an answer. It lists only their own projects'. */
+const inboxAnswers = (p: Project): ReadonlySet<string> => new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
+const openAsks = (p: Project) => waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
+/** Every message in `p` that waits on the viewer, as the channels count them: one that asks, or one their
+ *  reply to didn't go. */
+const waitingOn = (p: Project, answers = inboxAnswers(p), asks = openAsks(p)): ReadonlySet<string> => new Set([...answers, ...asks.map((e) => e.id),
+  ...(isGuestIn(p.id) ? joinedIn(p.id)?.outbox ?? [] : []).filter(notSent).map((m) => decodeReply(m.context)?.id ?? "")]);
+
+/** The threads the list shows, as picked above it. Unread keeps a read one while it waits on the viewer. */
+function pickedThreads(p: Project, due: ReadonlySet<string>): MyThread[] {
+  const { all, mentions } = threadsPick();
+  const threads = all ? myThreads(p) : myThreads(p).filter((t) => listedUnread(p, t) || threadWaits(t, due));
+  return mentions ? mentionsFirst(threads) : threads;
+}
+
+/** Two of the list's choices side by side, the one in use pressed. */
+function threadsChoice(label: string, sides: [string, Partial<ThreadsPick>][]): HTMLElement {
+  const now = threadsPick();
+  return h("div", { class: "modes", role: "group", "aria-label": label }, ...sides.map(([words, change]) => {
+    const on = (Object.keys(change) as (keyof ThreadsPick)[]).every((k) => now[k] === change[k]);
+    const b = focusKeyed(button(words, () => {
+      pickThreads(change);
+      // The new list starts from its first page.
+      list?.drawn.clear();
+      render();
+    }, ""), `threads-pick:${words}`);
+    b.setAttribute("aria-pressed", String(on));
+    return b;
+  }));
+}
+
 /** The threads the viewer is in, in every channel, in place of the channel: each opens beside them. */
 export function threadsView(p: Project): HTMLElement {
   if (list?.project !== p.id) {
@@ -650,20 +681,24 @@ export function threadsView(p: Project): HTMLElement {
   const { main, box, el } = list;
   const now = list;
   if (!main.isConnected) now.drawn = new Set();
-  const all = myThreads(p);
-  const answerIds = new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
-  const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
-  const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, answerIds) || listedUnread(p, t));
+  const answerIds = inboxAnswers(p);
+  const asks = openAsks(p);
+  const due = waitingOn(p, answerIds, asks);
+  const all = pickedThreads(p, due);
+  const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, due) || listedUnread(p, t));
   for (const t of shown) now.drawn.add(t.root.id);
   // Replies waiting to be read aloud are the channel's, which is off screen.
   chatHidden();
   mount(el, sameAsBefore(el, [
     h("h2", {}, "Threads"),
-    ...(all.length ? [] : [h("p", { class: "note" }, "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
-    ...shown.map((t) => threadRow(p, t, answerIds)),
+    h("div", { class: "threads-picks" },
+      threadsChoice("Which threads", [["Unread", { all: false }], ["All", { all: true }]]),
+      threadsChoice("Order", [["Most recent", { mentions: false }], ["Mentions first", { mentions: true }]])),
+    ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
+    ...shown.map((t) => threadRow(p, t, due)),
     ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
       // Read at the press: a redraw keeps a button that looks the same, with this handler.
-      for (const t of myThreads(p).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
+      for (const t of pickedThreads(p, waitingOn(p)).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
       render();
     }, "link threads-more")] : []),
   ]));
@@ -680,18 +715,18 @@ export function threadsView(p: Project): HTMLElement {
   return main;
 }
 
-const threadWaits = (t: MyThread, answerIds: ReadonlySet<string>) => t.turns.some((x) => underRoot(x, t.root.id) && answerIds.has(x.id));
+const threadWaits = (t: MyThread, due: ReadonlySet<string>) => t.turns.some((x) => due.has(x.id));
 
-function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTMLElement {
+function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>): HTMLElement {
   const { root, channel, sum } = t;
   const unread = listedUnread(p, t);
-  const waiting = threadWaits(t, answerIds);
+  const waiting = threadWaits(t, due);
   const name = channelName(p.id, channel);
   const by = sum.newest!.by;
   const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);
   const words = (text: string) => firstLine(quoteText(withoutTicket(sentWithFiles(text))), 200);
   const open = openThread(p.id)?.root === root.id;
-  const row = focusKeyed(button([
+  const row: HTMLElement = focusKeyed(button([
     h("span", { class: "threads-where" }, h("span", { class: "threads-channel" }, `#${name}`), h("span", { class: "threads-when" }, lastReplyAt(sum.last))),
     h("span", { class: "threads-about" }, words(root.posted ? root.replies[0]?.text ?? "" : root.text) || "Thread"),
     h("span", { class: "threads-last" }, h("b", {}, `${who}: `), words(sum.newest!.text)),
@@ -699,8 +734,13 @@ function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTM
       h("span", { class: "thread-faces" }, ...sum.who.slice(0, 5).map((w) => participantFace(p, w))),
       repliesLabel(sum.count),
       unread ? h("span", { class: "threads-new" }, "New") : null,
-      waiting ? h("span", { class: "thread-waiting" }, "Needs your answer") : null),
-  ], () => openListed(p.id, channel, root.id), `threads-item${unread ? " unread" : ""}${open ? " current" : ""}`), `thread:${p.id}|${root.id}`);
+      waiting ? h("span", { class: "threads-needs-you" }, "Needs you") : null),
+  ], () => {
+    const held = document.activeElement === row;
+    openListed(p.id, channel, root.id);
+    // A list of only unread threads loses the row just pressed, and the keyboard's place with it.
+    if (held && document.activeElement === document.body) document.querySelector<HTMLElement>(".thread-panel .thread-list")?.focus({ preventScroll: true });
+  }, `threads-item${unread ? " unread" : ""}${open ? " current" : ""}`), `thread:${p.id}|${root.id}`);
   row.dataset.thread = root.id;
   const hostOnly = hostOnlyIds(chat.threads.get(p.id) ?? []);
   if (t.turns.some((x) => hostOnly.has(x.id))) row.setAttribute(HOST_ONLY, "");
@@ -1742,7 +1782,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sent = h(
       "div",
       { class: `msg spoken ${mine ? "me" : "them"}`, "data-msg": t.id, ...only },
-      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
+      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -1787,7 +1827,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const agent = agentFor(target ?? p, t, r.from);
     const msg = h(
       "div",
-      { class: `msg spoken${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
+      { class: `msg spoken${needsPerson(r.text) ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
       h("div", { class: "who" },
         help ? asFace(helpFace())
           // A Plow chat can answer with a person's words, and nothing here says which it was.
@@ -1957,7 +1997,7 @@ const openFolds = new Set<string>();
 function updatesFold(keys: string[], names: string[], senders: (AgentState | undefined)[], nodes: Node[]): HTMLElement {
   const key = keys[0];
   const kinds = [...new Map(senders.flatMap((a) => { const k = kindOf(a?.backend); return k ? [[k.key, k] as const] : []; })).values()];
-  const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), h("span", {}, foldLabel(names))), `chat-fold:${key}`);
+  const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), ...foldLabel(names).split(/(?= · )/).map((part) => h("span", {}, part))), `chat-fold:${key}`);
   const box = h("details", { class: "chat-fold", "data-fold": key }, summary, h("div", { class: "chat-fold-body" }, ...nodes)) as HTMLDetailsElement;
   box.open = read(() => keys.some((k) => openFolds.has(k)));
   const keep = (open: boolean) => void (open ? openFolds.add(key) : keys.forEach((k) => openFolds.delete(k)));

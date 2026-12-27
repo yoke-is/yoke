@@ -4115,7 +4115,7 @@ fn outbox_name(f: &str) -> bool {
 }
 
 /// (file name, trimmed text) of each whole file a poll script printed.
-fn parse_files(stdout: &str) -> Vec<(String, String)> {
+pub(crate) fn parse_files(stdout: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for chunk in stdout.split("\x1eYOKE-FILE ").skip(1) {
         let Some((name, body)) = chunk.split_once('\n') else {
