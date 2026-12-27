@@ -18,7 +18,8 @@ export interface Viewed {
   name: string;
   /** The picture to show (a PDF's first page), as a data URL. */
   picture: string;
-  /** Makes what shows under the picture's actions, if anything, given what closes the viewer. */
+  /** Makes what shows under the picture's actions, if anything, given what closes the viewer.
+   *  Its style hides it while the Share options are open, and Tab passes it by. */
   extra?: (close: () => void) => HTMLElement | null;
   /** A PDF, and where it is on this Mac when it is. */
   pdf?: { path?: string };
@@ -191,7 +192,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     )].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length)] :
       v.pdf ? [close, ...arrows, body] : [...(edit ? [edit] : []), close, ...arrows, ...buttons.flatMap((tool) =>
         share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls().filter((control) => !(control as HTMLButtonElement).disabled && !control.closest("[hidden]"))] : [tool],
-      ), ...(under?.isConnected ? under.querySelectorAll<HTMLElement>("a, button") : [])];
+      ), ...(under?.isConnected && (!share || share.panel.hidden) ? under.querySelectorAll<HTMLElement>("a, button") : [])];
     const at = stops.indexOf(document.activeElement as HTMLElement);
     const next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
     stops[next].focus();

@@ -136,7 +136,8 @@ export const HELP_BOX_MS = 500;
 const HELP_PAD = 6;
 
 export function installDragToChat(): void {
-  let start: (Point & { project: string }) | null = null;
+  /** The press that may become a drag. `still` with drag to capture off: it draws and selects nothing. */
+  let start: (Point & { project: string; still: boolean }) | null = null;
   let box: HTMLElement | null = null;
   let popover: Popover | null = null;
   let capture: Rect | null = null;
@@ -223,7 +224,7 @@ export function installDragToChat(): void {
 
   function endDrag() {
     start = null;
-    document.documentElement.classList.remove("yk-dragging");
+    document.documentElement.classList.remove("yk-dragging", "yk-still");
     box?.remove();
     box = null;
   }
@@ -296,13 +297,14 @@ export function installDragToChat(): void {
       drawing = null;
       if (target?.closest(".image-scrim")) return;
       if (popover && !target?.closest(".yk-pop")) dismiss();
-      if (!dragCaptureOn()) return;
+      const on = dragCaptureOn();
+      const alt = e.altKey && on;
       const project = selectedProject();
       if (!mayStartDrag(e) || !target || !project || !inAskScope(target, project.id)) return;
       // xterm selects on its own surface, including cells with no DOM text node.
-      if (target.closest(".term-host, .yk-copy") || pressOnText(target, e.clientX, e.clientY, e.altKey)) return;
-      if (!startsAsk(target, e.altKey)) return;
-      start = { x: e.clientX, y: e.clientY, project: project.id };
+      if (target.closest(".term-host, .yk-copy") || pressOnText(target, e.clientX, e.clientY, alt)) return;
+      if (!startsAsk(target, alt)) return;
+      start = { x: e.clientX, y: e.clientY, project: project.id, still: !on };
     },
     true,
   );
@@ -314,6 +316,11 @@ export function installDragToChat(): void {
       const at = { x: e.clientX, y: e.clientY };
       if (!box) {
         if (!isDrag(start, at)) return;
+        if (start.still) {
+          document.documentElement.classList.add("yk-still");
+          window.getSelection()?.removeAllRanges();
+          return;
+        }
         box = h("div", { class: "yk-box", "aria-hidden": "true" });
         topLayer().append(box);
         document.documentElement.classList.add("yk-dragging");
@@ -333,10 +340,7 @@ export function installDragToChat(): void {
         return;
       }
       if (!start) return;
-      if (!box) {
-        start = null;
-        return;
-      }
+      if (!box) return endDrag();
       const sel = rectOf(start, { x: e.clientX, y: e.clientY });
       const project = start.project;
       const kept = box;
@@ -372,7 +376,7 @@ export function installDragToChat(): void {
         return;
       }
       // From the press on, before a box shows as well as after: the release then does nothing.
-      if (start) {
+      if (start && !start.still) {
         e.preventDefault();
         endDrag();
         cancelled = true;

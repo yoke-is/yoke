@@ -117,6 +117,7 @@ it("turned off, no drag draws the box or takes a picture, Option held or not, an
   const drag = async (altKey: boolean) => {
     for (const [type, at] of [["pointerdown", 205], ["pointermove", 280], ["pointerup", 280]] as const) blank.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, altKey, clientX: at, clientY: at }));
     await new Promise((r) => setTimeout(r, 5));
+    expect(document.documentElement.className).toBe("");
     return app.call.mock.calls.filter(([cmd]) => cmd === "selection_capture").length;
   };
   try {
@@ -379,4 +380,31 @@ it("over an open dialog, draws the box and shows the viewer inside it, and asks 
   expect(ask.mock.calls[0]?.[2]).toContain("in the dialog");
   expect(ask.mock.calls[0]?.[2]).not.toContain("behind the dialog");
   dialog.close();
+});
+
+it("turned off, a drag from empty space selects none of the words it passes", async () => {
+  await installed();
+  const { setDragCapture } = await import("./capturePreference");
+  const blank = document.createElement("div");
+  const words = document.createElement("p");
+  words.textContent = "Words the drag passes";
+  document.body.append(blank, words);
+  const send = (type: string, at: number) => blank.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, clientX: at, clientY: at }));
+  try {
+    setDragCapture(false);
+    send("pointerdown", 205);
+    // What the browser does by itself as the pointer moves.
+    const range = document.createRange();
+    range.selectNodeContents(words);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    send("pointermove", 280);
+    expect(window.getSelection()!.toString()).toBe("");
+    expect(document.documentElement.classList.contains("yk-still")).toBe(true);
+    expect(document.querySelector(".yk-box")).toBeNull();
+    send("pointerup", 280);
+    expect(document.documentElement.classList.contains("yk-still")).toBe(false);
+  } finally {
+    localStorage.removeItem("yoke.drag-capture");
+  }
 });

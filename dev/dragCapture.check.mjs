@@ -61,6 +61,14 @@ try {
         assert.equal(await note.count(), 0);
         await viewer.getByRole('button', { name: 'Cancel' }).click();
         await note.waitFor();
+        // So it does for the Share options, which leave the picture in view.
+        const share = viewer.getByRole('button', { name: /^Share/ }).first();
+        await share.click();
+        await note.waitFor({ state: 'hidden' });
+        const picture = await viewer.locator(':scope > img').boundingBox();
+        assert.ok(picture.width > 60 && picture.height > 60, `the picture shows beside Share: ${JSON.stringify(picture)}`);
+        await share.click();
+        await note.waitFor();
       }
       if (time === 2) {
         // The note's link closes the picture and opens Settings at the switch.
@@ -105,6 +113,25 @@ try {
     assert.equal(await drag(), 0);
     await page.waitForTimeout(300);
     assert.equal(await viewer.count(), 0);
+
+    // Longer drags from empty space, over chat, the board and Settings: no words are selected on the way or after.
+    for (const show of ['chat', 'board', 'settings']) {
+      await page.evaluate(async (view) => {
+        const app = await import('/src/app.ts');
+        if (view === 'settings') app.setMode({ kind: 'settings' }); else { app.setMode({ kind: 'view' }); app.setView(view); }
+      }, show);
+      await page.waitForTimeout(300);
+      const logo = await page.getByRole('img', { name: 'Yoke', exact: true }).boundingBox();
+      await page.mouse.move(logo.x + 1, logo.y + 1);
+      await page.mouse.down();
+      const chosen = () => page.evaluate(() => getSelection().toString());
+      for (const [x, y] of [[0.3, 0.4], [0.6, 0.6], [0.9, 0.9]]) {
+        await page.mouse.move(width * x, height * y, { steps: 4 });
+        assert.equal(await chosen(), '', `${show}, on the way`);
+      }
+      await page.mouse.up();
+      assert.equal(await chosen(), '', `${show}, after`);
+    }
 
     // On again from Settings: a drag takes a picture, without the note.
     await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
