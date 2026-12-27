@@ -38,7 +38,7 @@ try {
   await again.click();
   const note = thread.locator('.asked-again', { hasText: /^Asked again at / });
   await note.waitFor({ timeout: 5_000 });
-  const messages = await thread.locator('[data-msg]').count();
+  const messages = await thread.locator('[data-msg]:not([data-msg^="01HELLO"])').count();
   assert.equal(messages, 1, `Ask again keeps one message in the thread, not ${messages}`);
   const under = await page.locator('[data-msg="01ASKAGAIN"]').evaluate((msg) => {
     const out = [];

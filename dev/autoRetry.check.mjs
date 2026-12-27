@@ -64,7 +64,7 @@ try {
   assert.equal(await ask.count(), 0, 'Nothing to press while Yoke goes on asking');
   const title = await thread.locator('.asked-again').first().getAttribute('title');
   assert.match(title ?? '', /^Yoke asked again on its own: /);
-  assert.equal(await thread.locator('[data-msg]').count(), 3, 'Retries add no second copy of a message');
+  assert.equal(await thread.locator('[data-msg]:not([data-msg^="01HELLO"])').count(), 3, 'Retries add no second copy of a message');
   await thread.screenshot({ path: join(output, `auto-retry-${tag}.png`), animations: 'disabled' });
   await page.evaluate(() => localStorage.setItem('yoke-mock-at-prompt', JSON.stringify(['01BUSY'])));
   await page.waitForFunction(() => document.body.innerText.includes('who is stopped at a prompt'));
