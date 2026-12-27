@@ -80,6 +80,16 @@ describe("What's new with demos", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
+  it("draws a pull request's long address short, still without a pill", () => {
+    const url = "https://github.com/yoke-is/yoke-website/pull/1234";
+    const el = shown(`### Inbox\n- Fixed in ${url}`);
+    expect(el.querySelector(".pr-pill")).toBeNull();
+    const a = el.querySelector<HTMLElement>("a")!;
+    expect([a.textContent, a.dataset.href]).toEqual([url, url]);
+    a.querySelectorAll(".link-unseen").forEach((part) => part.remove());
+    expect(a.textContent).toBe("github.com/yoke-is/yoke-website/pull/");
+  });
+
   it("a click outside the enlarged demo closes it", () => {
     const el = shown();
     el.querySelector<HTMLElement>(".demo-open")!.click();
