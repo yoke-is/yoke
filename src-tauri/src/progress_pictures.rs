@@ -15,7 +15,7 @@ use crate::quote::sh_join;
 use crate::store::Project;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a ticket tells an agent to do. It goes inside a double-quoted shell string in
 /// `preamble::pull_next`, so it holds no `"`, `$`, backtick or backslash.
@@ -40,11 +40,12 @@ sips -s format jpeg -s formatOptions 70 "$@" "$t/in" --out "$t/out.jpg" >/dev/nu
 echo "Saved: Yoke shows it as $me's latest picture."
 "#;
 
-/// Prints each agent's picture in swarm `$1`, but only its name and stamp for one named after it
+/// Prints the picture of each agent in swarm `$1` that `$2` names (between spaces; empty for
+/// everyone's), but only its name and stamp for one named after them
 /// as `AGENT:STAMP`, which the caller already has. A picture nobody replaced in a week is deleted.
 /// It prints at most 8 MB of pictures: what is left out comes with the next read, whose caller has
 /// these by then.
-const READ_SCRIPT: &str = r#"d="$HOME/.yoke/progress/$1"; shift
+const READ_SCRIPT: &str = r#"d="$HOME/.yoke/progress/$1"; only=$2; shift 2
 [ -d "$d" ] || exit 0
 left=8000000
 find "$d" -maxdepth 1 -name '*.picture' -mtime +7 -exec rm -f {} + 2>/dev/null
@@ -53,6 +54,7 @@ for f in "$d"/*.picture; do
   s=$(stat -f '%m-%i %z' "$f") || continue
   size=${s#* }; [ "$size" -le 2000000 ] || continue
   s=${s% *}; n=${f##*/}; n=${n%.picture}
+  case "${only:- $n }" in *" $n "*) ;; *) continue;; esac
   case " $* " in *" $n:$s "*) size=0;; esac
   [ "$size" -le "$left" ] || continue
   left=$((left - size))
@@ -86,12 +88,17 @@ pub struct Content {
 }
 
 /// Every agent's newest picture in `project`'s swarm. `have` names the stamp the caller holds for
-/// each agent, whose picture isn't sent again.
+/// each agent, whose picture isn't sent again. With `only`, no other agent's is read, so none takes
+/// up what one read may send.
 pub fn latest(
     b: &KitchenBridge,
     project: &Project,
     have: &BTreeMap<String, String>,
+    only: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Picture>> {
+    if only.is_some_and(BTreeSet::is_empty) {
+        return Ok(Vec::new());
+    }
     let k = b.kitchen_of(project)?;
     if k.name.is_empty() || k.name.starts_with('.') || k.name.contains('/') {
         return Err(BridgeError::Invalid(format!(
@@ -99,7 +106,10 @@ pub fn latest(
             k.name
         )));
     }
-    let mut args = vec![k.name.clone()];
+    let only: String = (only.into_iter().flatten())
+        .map(|agent| format!(" {agent} "))
+        .collect();
+    let mut args = vec![k.name.clone(), only];
     args.extend(
         have.iter()
             .filter(|(a, s)| check_cook(a).is_ok() && saved_at(s).is_some())
@@ -319,7 +329,7 @@ mod tests {
             let rig = crate::bridge::tests::Rig::new();
             let p = rig.project("local", "yoke", "/work/yoke");
             let h = rig.dir.path();
-            assert_eq!(latest(&rig.bridge, &p, &none()).unwrap(), []);
+            assert_eq!(latest(&rig.bridge, &p, &none(), None).unwrap(), []);
             assert_eq!(
                 sh(
                     h,
@@ -350,7 +360,8 @@ mod tests {
             );
             assert_eq!(save("birch", "small.bmp Icons, drawn again").0, 0);
 
-            let read = |have: &BTreeMap<String, String>| latest(&rig.bridge, &p, have).unwrap();
+            let read =
+                |have: &BTreeMap<String, String>| latest(&rig.bridge, &p, have, None).unwrap();
             let first = read(&none());
             let names: Vec<&str> = first.iter().map(|p| p.agent.as_str()).collect();
             assert_eq!(names, ["atlas", "birch"]);
@@ -385,7 +396,10 @@ mod tests {
             assert_eq!(left, 2);
             for name in ["../yoke", ".hidden"] {
                 let elsewhere = rig.project("local", name, "/work/other");
-                assert!(latest(&rig.bridge, &elsewhere, &none()).is_err(), "{name}");
+                assert!(
+                    latest(&rig.bridge, &elsewhere, &none(), None).is_err(),
+                    "{name}"
+                );
             }
         }
 
@@ -400,14 +414,14 @@ mod tests {
             for n in 0..6 {
                 std::fs::write(d.join(format!("a{n}.picture")), &big).unwrap();
             }
-            let first = latest(&rig.bridge, &p, &none()).unwrap();
+            let first = latest(&rig.bridge, &p, &none(), None).unwrap();
             let names: Vec<&str> = first.iter().map(|p| p.agent.as_str()).collect();
             assert_eq!(names, ["a0", "a1", "a2", "a3"]);
             let have = first
                 .iter()
                 .map(|p| (p.agent.clone(), p.stamp.clone()))
                 .collect();
-            let next = latest(&rig.bridge, &p, &have).unwrap();
+            let next = latest(&rig.bridge, &p, &have, None).unwrap();
             let new: Vec<bool> = next.iter().map(|p| p.new.is_some()).collect();
             assert_eq!(new, [false, false, false, false, true, true]);
         }

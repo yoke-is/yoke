@@ -7181,6 +7181,7 @@ async fn progress_pictures(
             b,
             &b.store().get_project(&id)?,
             &have,
+            None,
         )?)
     })
     .await

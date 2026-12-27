@@ -1173,9 +1173,14 @@ pub trait Sous {
     fn hire_then(&self, name: &str, backend: &str, done: HireDone) {
         done(self.hire(name, backend))
     }
-    /// The agents' latest pictures, but for those `have` names, then `done` with them: off the
+    /// The latest pictures of the `only` agents, but for those `have` names, then `done` with them: off the
     /// room's thread where this sous can, as their Mac can be slow to answer. Here there are none.
-    fn pictures_then(&self, _have: BTreeMap<String, String>, done: PicturesDone) {
+    fn pictures_then(
+        &self,
+        _have: BTreeMap<String, String>,
+        _only: BTreeSet<String>,
+        done: PicturesDone,
+    ) {
         done(Ok(Vec::new()))
     }
     /// The project's jobs, sent with the agents so everyone in the room sees them; None when
@@ -4127,10 +4132,13 @@ impl HostRoom {
         if self.pictures.iter().any(|p| p.member == member) {
             return Err(lr::PICTURES_UNREADY.into());
         }
-        have.retain(|agent, _| self.shows_agent(agent));
+        // Before the first list of agents is sent, whose pictures may go isn't known.
+        let only = self.shown_agents().ok_or(lr::PICTURES_UNREADY)?;
+        have.retain(|agent, _| only.contains(agent));
         let (tx, read) = std::sync::mpsc::channel();
         sous.pictures_then(
             have,
+            only,
             Box::new(move |done| {
                 let _ = tx.send(done);
             }),
@@ -4138,9 +4146,9 @@ impl HostRoom {
         Ok(read)
     }
 
-    /// Whether `agent` is among the project's agents, as the people in the room were last sent them.
-    fn shows_agent(&self, agent: &str) -> bool {
-        (self.sent_agents.as_ref()).is_some_and(|(_, sent)| sent.what.has(agent))
+    /// The project's agents, as the people in the room were last sent them.
+    fn shown_agents(&self) -> Option<BTreeSet<String>> {
+        (self.sent_agents.as_ref()).map(|(_, sent)| sent.what.names())
     }
 
     /// The answers to Owners' asks for the agents' pictures that have been read by now. Whoever
@@ -4165,7 +4173,8 @@ impl HostRoom {
             let owner = (self.member(member)).is_some_and(|m| m.role == RoomRole::Owner);
             let answer = if owner {
                 read.and_then(|mut all| {
-                    all.retain(|p| self.shows_agent(&p.agent));
+                    let shown = self.shown_agents().unwrap_or_default();
+                    all.retain(|p| shown.contains(&p.agent));
                     let sent = serde_json::to_vec(&all).map_err(|e| e.to_string())?;
                     self.spend_library(member, sent.len() as u64)?;
                     Ok((Reply::Pictures {}, sent))
@@ -7716,13 +7725,18 @@ impl Sous for AppSous<'_> {
             done(hire_on(&bridge, &project, &name, &backend))
         });
     }
-    fn pictures_then(&self, have: BTreeMap<String, String>, done: PicturesDone) {
+    fn pictures_then(
+        &self,
+        have: BTreeMap<String, String>,
+        only: BTreeSet<String>,
+        done: PicturesDone,
+    ) {
         let Some(bridge) = self.shared.clone() else {
-            return done(pictures_on(self.bridge, &self.project, &have));
+            return done(pictures_on(self.bridge, &self.project, &have, &only));
         };
         let project = self.project.clone();
         crate::stop::spawn("owner-pictures", move || {
-            done(pictures_on(&bridge, &project, &have))
+            done(pictures_on(&bridge, &project, &have, &only))
         });
     }
 }
@@ -7733,9 +7747,10 @@ fn pictures_on(
     bridge: &crate::bridge::KitchenBridge,
     project: &str,
     have: &BTreeMap<String, String>,
+    only: &BTreeSet<String>,
 ) -> Result<Vec<crate::progress_pictures::Picture>, String> {
     (bridge.store().get_project(project).map_err(Into::into))
-        .and_then(|p| crate::progress_pictures::latest(bridge, &p, have))
+        .and_then(|p| crate::progress_pictures::latest(bridge, &p, have, Some(only)))
         .map_err(|e: crate::bridge::BridgeError| {
             eprintln!("yoke: reading the agents' pictures for an Owner: {e}");
             crate::library_room::PICTURES_UNREADY.into()
@@ -8506,7 +8521,12 @@ pub(crate) mod tests {
                 author: author.clone(),
             })
         }
-        fn pictures_then(&self, _: BTreeMap<String, String>, done: PicturesDone) {
+        fn pictures_then(
+            &self,
+            _: BTreeMap<String, String>,
+            _: BTreeSet<String>,
+            done: PicturesDone,
+        ) {
             self.pictures.borrow_mut().push(done);
         }
         /// `app` is already taken in the project.
@@ -11794,6 +11814,14 @@ pub(crate) mod tests {
             .map(|p| p.new.as_ref().unwrap().words.as_str())
             .collect();
         assert_eq!(words, ["atlas in chef", "birch in chef"]);
+        // Those of agents who left take none of what one read may send.
+        let dir = rig.dir.path().join(".yoke/progress/chef");
+        let mut big = b"Big\n/9j/4AAQ".to_vec();
+        big.resize(2_000_000, b'A');
+        for n in 0..4 {
+            std::fs::write(dir.join(format!("a{n}.picture")), &big).unwrap();
+        }
+        assert_eq!(read(&[]), got);
         let again = read(&[("atlas", &got[0].stamp), ("birch", "1-1")]);
         assert!(again[0].new.is_none() && again[1].new.is_some());
     }
@@ -11853,6 +11881,21 @@ pub(crate) mod tests {
             let frames = h.pictures_read();
             assert_eq!(pictures_in(&h, frames), answer);
         }
+    }
+
+    /// An empty answer would take the pictures the Owner's window holds off its screen.
+    #[test]
+    fn until_the_agents_are_sent_an_owner_is_told_to_wait_for_the_pictures() {
+        use crate::library_room::PICTURES_UNREADY;
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, relay) = host_with_agents(d.path(), RoomRole::Owner);
+        h.sent_agents = None;
+        let ask = pictures_ask(&h, &[]);
+        let frames = h.on_frame(ask, &sous, &relay);
+        let unready = Some(Err(PICTURES_UNREADY.to_string()));
+        assert_eq!(pictures_in(&h, frames), unready);
+        assert!(sous.pictures.borrow().is_empty());
     }
 
     #[test]

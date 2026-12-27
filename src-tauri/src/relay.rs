@@ -3853,6 +3853,9 @@ mod tests {
         owner.0[0].role = RoomRole::Owner;
         let mut h = host_room(d.path());
         h.admit("m1", &FakeSous::default(), &owner).1.unwrap();
+        let agents =
+            serde_json::json!({"agents": [{"name": "atlas", "role": "eng", "state": "busy"}]});
+        h.snapshot("agents", &agents).unwrap();
         let have = Default::default();
         let ask = library_ask(&h, "m1", &crate::library_room::Ask::Pictures { have });
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
