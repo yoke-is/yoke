@@ -59,7 +59,7 @@ const inPanel = () => [...document.querySelectorAll<HTMLElement>(".thread-panel 
 
 describe("the thread panel", () => {
   // The first load reads and transforms every module: done here, it isn't counted in the first test's time.
-  beforeAll(async () => { await start(); }, 30_000);
+  beforeAll(async () => { await start(); }, 60_000);
   beforeEach(() => {
     vi.resetModules();
     call.mockClear();
