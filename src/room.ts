@@ -256,7 +256,7 @@ const chatShown = new Map<string, number>();
 
 /** A guest's message or a room change: show the thread and room as they are now. */
 export function watchRooms() {
-  // A guest's canvas edit: only the canvas code takes it in, loaded with the first.
+  // Guests' canvas edits and Sends: only the canvas code takes them in, loaded with the first take.
   // A take that fails leaves the parts in Rust for the next one.
   const take = (id: string) => void import("./canvas/live").then((m) => m.hostTake(id, call)).catch(() => {});
   void (async () => {

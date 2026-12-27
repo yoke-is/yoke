@@ -7387,6 +7387,7 @@ async fn room_canvas_take(r: RoomsState<'_>, id: String) -> R<room::HostTake> {
 async fn room_canvas_send_for(
     b: State<'_, Bridge>,
     r: RoomsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     member: String,
     ask: String,
@@ -7394,6 +7395,17 @@ async fn room_canvas_send_for(
     png: Option<String>,
     brief: String,
 ) -> R<()> {
+    // First, as the ticket is tried only once: at launch and at Resume the window can come before
+    // the project's kitchen is up again.
+    let (bridge, stop, project) = (Arc::clone(b.inner()), Arc::clone(s.inner()), id.clone());
+    let up = blocking(&b, move |b| {
+        let project = b.store().get_project(&project)?;
+        Ok(kitchen_revive::wait_until_up(&bridge, &stop, &project))
+    })
+    .await?;
+    if let Some(refused) = stopped_refusal(!up, "room_canvas_send_for") {
+        return Err(refused);
+    }
     let rooms = Arc::clone(r.inner());
     let asked = from_room(rooms.with(&id, |h, _, _| (h.asked(&member, &ask), Vec::new())))?;
     let project = id.clone();

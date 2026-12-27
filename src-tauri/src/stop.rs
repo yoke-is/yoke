@@ -337,7 +337,7 @@ impl Stop {
     }
 
     /// Sleep for `d`, or less when everything is stopped meanwhile. False when stopped.
-    fn wait_unless_stopped(&self, d: Duration) -> bool {
+    pub(crate) fn wait_unless_stopped(&self, d: Duration) -> bool {
         let end = std::time::Instant::now() + d;
         loop {
             if self.is_stopped() {
