@@ -112,6 +112,7 @@ mod preview_cleanup;
 pub mod private_image;
 pub mod product_links;
 pub mod products;
+pub mod progress_pictures;
 pub mod project_channels;
 pub mod project_chat;
 mod project_forget;
@@ -171,6 +172,8 @@ pub mod task_changes;
 mod task_informed;
 pub mod team;
 pub mod terminal;
+#[cfg(test)]
+mod test_git;
 mod tracker_upkeep;
 mod transcripts;
 pub mod unblock_replacement;
@@ -310,11 +313,9 @@ const HOST_ONLY: &[&str] = &[
     "sketch_scene",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
-    // Reads an image out of the host's thread file; a guest's room sends its images inline.
-    "chat_agent_action",
     // The host posts into the agent thread as themself; a guest reads it only.
     "agent_thread_post",
-    "chat_image",
+    "chat_agent_action",
     // The terminal is the person's own shell on this Mac.
     "account_accept",
     "account_add",
@@ -411,6 +412,7 @@ const HOST_ONLY: &[&str] = &[
     "phone_pair",
     "phone_unpair",
     "point_claude_md",
+    "progress_pictures",
     "project_registry",
     "reading_answer",
     "reading_retry",
@@ -559,6 +561,11 @@ const GUEST_SAFE: &[&str] = &[
     "dm_resend",
     "dm_send",
     "dm_unforget",
+    // A person's notes to themselves: a file on this Mac.
+    "self_dm_add",
+    "self_dm_delete",
+    "self_dm_list",
+    "self_dm_undelete",
     // Messages with Yoke's customer success group: the person's own account, in no project.
     "support_dm_block",
     "support_dm_list",
@@ -571,6 +578,7 @@ const GUEST_SAFE: &[&str] = &[
     "jobs_status",
     "room_accountable",
     "room_memory",
+    "room_pictures",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
     "resume_all",
@@ -643,6 +651,7 @@ const GUEST_SAFE: &[&str] = &[
     // An Owner's or Collaborator's own message: the host's app checks both.
     "chat_cancel",
     "chat_history",
+    "chat_image",
     "chat_outbox",
     "chat_poll",
     "chat_send",
@@ -1415,7 +1424,7 @@ async fn on_support<T: Send + 'static>(
             message: e.to_string(),
         })?
         .map_err(|message| UiError {
-            kind: "support".into(),
+            kind: support_api::error_kind(&message).into(),
             message,
         })
 }
@@ -3043,7 +3052,7 @@ async fn kitchen_status(
         if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
-        let mut st = owners::for_window(b.store(), st, auth::known_person().as_ref())?;
+        let mut st = owners::for_window(b.store(), &id, st, auth::known_person().as_ref())?;
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
         Ok(st)
@@ -3457,7 +3466,7 @@ async fn chat_history(
     since: Option<u64>,
 ) -> R<History> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| r.thread())).map(History::Events);
+        return from_room(g.window_thread(&id)).map(History::Events);
     }
     let t = Arc::clone(t.inner());
     if cursor == Some(true) {
@@ -3480,18 +3489,23 @@ async fn chat_image(
     id: String,
     reference: String,
 ) -> R<String> {
+    let not_here = || UiError {
+        kind: "invalid".into(),
+        message: "That image isn't in this project.".into(),
+    };
+    if g.mode_in(&id) != guest::Mode::Host {
+        return from_room(g.window_image(&id, &reference))?.ok_or_else(not_here);
+    }
     if !own_image(&g, &id, &reference) {
-        return Err(UiError {
-            kind: "invalid".into(),
-            message: "That image isn't in this project.".into(),
-        });
+        return Err(not_here());
     }
     let t = Arc::clone(t.inner());
     blocking(&b, move |_| Ok(t.image(&reference)?)).await
 }
 
 /// Whether `reference` names an image in project `id`'s own thread on this Mac. A message in a
-/// joined project can name any thread here, so the room's text never reads this Mac's files.
+/// joined project can name any thread here, so the room's text never reads this Mac's files: its
+/// own images come from the room (`Guest::window_image`).
 fn own_image(g: &guest::Guest, id: &str, reference: &str) -> bool {
     let thread = reference
         .strip_prefix(chat::IMAGE_REF)
@@ -3756,15 +3770,19 @@ async fn channel_agents(
 }
 
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
+/// The channels after it, with the one `removed` as it was.
 #[tauri::command]
 async fn channel_remove(
     app: tauri::AppHandle,
     b: State<'_, Bridge>,
     id: String,
     channel: String,
-) -> R<channels::View> {
+) -> R<serde_json::Value> {
     change_channel(app, &b, id, move |dir, id, server, by| {
-        project_channels::remove(dir, id, server, &channel, by)
+        let (view, removed) = project_channels::remove(dir, id, server, &channel, by)?;
+        let mut answer = serde_json::json!(view);
+        answer["removed"] = serde_json::json!(removed);
+        Ok(answer)
     })
     .await
 }
@@ -3899,7 +3917,7 @@ async fn chat_cancel(
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room(g.cancel(&id, &message))?;
-            from_room(g.with(&id, |r| r.thread()))
+            from_room(g.window_thread(&id))
         })
         .await;
     }
@@ -4191,7 +4209,7 @@ async fn chat_poll(
     since: Option<u64>,
 ) -> R<Polled> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
+        return from_room(g.window_thread(&id)).map(Polled::whole);
     }
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
@@ -4215,7 +4233,7 @@ async fn chat_outbox(
     since: Option<u64>,
 ) -> R<Polled> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
+        return from_room(g.window_thread(&id)).map(Polled::whole);
     }
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
@@ -6095,7 +6113,13 @@ async fn library_change_in_room(
 ) -> R<library::Shown> {
     let g = Arc::clone(g.inner());
     blocking(b, move |_| {
-        from_room(g.library(&id, &ask, &payload).and_then(|r| match r {
+        let answer = g.library(&id, &ask, &payload).map_err(|e| match &ask {
+            library_room::Ask::Edit {
+                labels: Some(_), ..
+            } => library_room::labels_refusal(e),
+            _ => e,
+        });
+        from_room(answer.and_then(|r| match r {
             (library_room::Reply::Changed { item }, _) => Ok(item.shown(false)),
             _ => Err(library_room::OTHER_REPLY.into()),
         }))
@@ -6118,7 +6142,7 @@ async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<S
     .await
 }
 
-/// Rename an item, and for a text item replace its words. A guest's goes to the host's app.
+/// Rename an item, set its labels, and for a text item replace its words. A guest's goes to the host's app.
 #[tauri::command]
 async fn library_edit(
     b: State<'_, Bridge>,
@@ -6134,6 +6158,7 @@ async fn library_edit(
             item,
             title: change.title,
             words,
+            labels: change.labels,
             expected: change.expected,
         };
         return library_change_in_room(&b, &g, id, ask, payload).await;
@@ -7140,6 +7165,53 @@ async fn agent_peek(
     .await
 }
 
+/// Each agent's newest progress picture; `have` is the stamps the window already holds.
+#[tauri::command]
+async fn progress_pictures(
+    b: State<'_, Bridge>,
+    id: String,
+    have: std::collections::BTreeMap<String, String>,
+) -> R<Vec<progress_pictures::Picture>> {
+    blocking(&b, move |b| {
+        Ok(progress_pictures::latest(
+            b,
+            &b.store().get_project(&id)?,
+            &have,
+            None,
+        )?)
+    })
+    .await
+}
+
+/// For an admitted Owner in a project on someone else's Mac: the newest picture of each of its
+/// agents, read from the host's app over the room.
+#[tauri::command]
+async fn room_pictures(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    have: std::collections::BTreeMap<String, String>,
+) -> R<Vec<progress_pictures::Picture>> {
+    if g.mode_in(&id) == guest::Mode::Host {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "This project's agents are on this Mac.".into(),
+        });
+    }
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(
+            match g.library(&id, &library_room::Ask::Pictures { have }, &[]) {
+                Ok((library_room::Reply::Pictures {}, sent)) => progress_pictures::from_host(&sent)
+                    .ok_or_else(|| library_room::OTHER_REPLY.into()),
+                Ok(_) => Err(library_room::OTHER_REPLY.into()),
+                Err(e) => Err(library_room::pictures_refusal(e)),
+            },
+        )
+    })
+    .await
+}
+
 #[tauri::command]
 async fn agent_brief(b: State<'_, Bridge>, id: String) -> R<agents::Brief> {
     blocking(&b, move |b| {
@@ -7342,6 +7414,61 @@ async fn dm_unforget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: Str
     on_dms(g, r, move |g, r| {
         with_dms(g, r, &id, |store, _| store.unforget(&with, chat::now_ms()))?
             .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// The notes `expected_user` writes to themselves, refused once someone else is signed in: two
+/// people sharing this Mac never read each other's.
+async fn on_self_dms<T: Send + 'static>(
+    b: State<'_, Bridge>,
+    expected_user: String,
+    f: impl FnOnce(&dm::Store, &str) -> Result<T, String> + Send + 'static,
+) -> R<T> {
+    let dir = b.store().dir().to_path_buf();
+    on_auth(move || {
+        auth::is_signed_in(&expected_user)?;
+        f(&dm::Store::to_self(&dir), &expected_user).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// The person's notes to themselves on this Mac, oldest first.
+#[tauri::command]
+async fn self_dm_list(b: State<'_, Bridge>, expected_user: String) -> R<Vec<dm::Shown>> {
+    on_self_dms(b, expected_user, |s, me| {
+        s.conversation(me, me).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Keep `text` as a note to themselves. It stays on this Mac; nothing is sent.
+#[tauri::command]
+async fn self_dm_add(b: State<'_, Bridge>, expected_user: String, text: String) -> R<()> {
+    on_self_dms(b, expected_user, move |s, me| {
+        s.keep_note(me, &text, chat::now_ms())
+    })
+    .await
+}
+
+/// Delete the person's notes to themselves, kept a day for `self_dm_undelete`.
+#[tauri::command]
+async fn self_dm_delete(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+    on_self_dms(b, expected_user, |s, me| {
+        match s.forget(me, chat::now_ms()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("There are no notes to delete.".into()),
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
+}
+
+/// Undo: bring back the notes deleted within the day. False when there is nothing left to bring back.
+#[tauri::command]
+async fn self_dm_undelete(b: State<'_, Bridge>, expected_user: String) -> R<bool> {
+    on_self_dms(b, expected_user, |s, me| {
+        s.unforget(me, chat::now_ms()).map_err(|e| e.to_string())
     })
     .await
 }
@@ -10758,6 +10885,10 @@ pub fn run() {
             dm_resend,
             dm_forget,
             dm_unforget,
+            self_dm_list,
+            self_dm_add,
+            self_dm_delete,
+            self_dm_undelete,
             deploy_inspect,
             deploy_note_read,
             deploy_note_save,
@@ -11037,6 +11168,8 @@ pub fn run() {
             session_connect,
             session_disconnect,
             agent_peek,
+            progress_pictures,
+            room_pictures,
             agent_brief,
             agent_type,
             agent_press,
@@ -14131,6 +14264,7 @@ mod tests {
         assert!(super::host_only_refusal(&only_host, "deploy_inspect", &bytes).is_none());
         // What a guest may run answers for either project, and Mac-wide commands still run.
         assert_eq!(refused(&g, "chat_history", json!({ "id": room })), None);
+        assert_eq!(refused(&g, "chat_image", json!({ "id": room })), None);
         assert_eq!(refused(&g, "accounts_list", json!({})), None);
         // A Mac that doesn't host runs none of them, whatever they name.
         let fresh = crate::guest::Guest::new(d.path().join("fresh"));
@@ -14430,7 +14564,13 @@ mod tests {
         // Rooms the host made: a guest reads its room's snapshot or asks the host's app instead.
         for cmd in GUEST_SAFE.iter().filter(|c| c.starts_with("room_")) {
             assert!(
-                ["room_accountable", "room_memory", "room_task_changes"].contains(cmd),
+                [
+                    "room_accountable",
+                    "room_memory",
+                    "room_pictures",
+                    "room_task_changes"
+                ]
+                .contains(cmd),
                 "{cmd}"
             );
         }
