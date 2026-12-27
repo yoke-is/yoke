@@ -1,0 +1,382 @@
+//! Restart in an agent's ⋯ menu: starts one agent again, with its conversation, that kitchen holds
+//! because a turn it had given up on was never seen to end. No other agent is touched.
+
+use crate::bridge::{AgentState, BridgeError, KitchenBridge, Result};
+use crate::stop::Stop;
+use crate::store::Project;
+use serde::Serialize;
+use serde_json::Value;
+use std::time::{Duration, Instant};
+
+/// How long a press waits for the agent to be back, and how often it looks. Kitchen gives the old
+/// session 12 seconds to exit and the new one 30 to check in.
+const WAIT: Duration = Duration::from_secs(60);
+const LOOK: Duration = Duration::from_secs(1);
+/// How many more looks find it still held before a restart whose answer was lost counts as not taken.
+const SETTLED: u32 = 3;
+
+/// What became of a restart kitchen was asked for, as far as its status shows.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum End {
+    /// It is up again.
+    Back,
+    /// It is still starting.
+    Starting,
+    /// Kitchen holds it again: `blocked` says why, as the agent's row does.
+    Held { blocked: Value },
+    /// Its old session ended and no new one is running.
+    Down,
+    /// Everything was stopped before it was seen back.
+    Stopped,
+    /// Nothing says how it ended.
+    Unknown,
+}
+
+/// Restart `cook`, and answer once it is back or a minute has passed. The project's audit log gets
+/// an entry unless kitchen refused, and then nothing was changed. There is nothing to undo: the
+/// agent has the conversation it had.
+pub fn restart(b: &KitchenBridge, stop: &Stop, project: &Project, cook: &str) -> Result<End> {
+    restart_within(b, stop, project, cook, WAIT, LOOK)
+}
+
+fn restart_within(
+    b: &KitchenBridge,
+    stop: &Stop,
+    project: &Project,
+    cook: &str,
+    wait: Duration,
+    look: Duration,
+) -> Result<End> {
+    crate::agents::check_cook(cook)?;
+    let k = b.kitchen_of(project)?;
+    // In the kitchen turn, so a Stop comes before the restart, which then isn't asked for, or after it.
+    let asked = stop.unless_stopped_in_turn(&k, || {
+        b.kitchen_call(&k.host, &k.name, &["restart", "--", cook])
+    });
+    let lost = match asked {
+        None => {
+            return Err(BridgeError::Refused(
+                "Everything is stopped. Resume to restart an agent.".into(),
+            ))
+        }
+        Some(Ok(_)) => None,
+        Some(Err(e @ BridgeError::Failed(_))) => return Err(refusal(project, cook, &e)),
+        // The answer was lost, so the restart may be under way: the status says.
+        Some(Err(e @ (BridgeError::Timeout(_) | BridgeError::Unreachable(_)))) => Some(e),
+        Some(Err(e)) => return Err(e),
+    };
+    let end = watch(b, stop, project, cook, lost, wait, look)?;
+    log(b, project, cook, &end);
+    Ok(end)
+}
+
+fn watch(
+    b: &KitchenBridge,
+    stop: &Stop,
+    project: &Project,
+    cook: &str,
+    lost: Option<BridgeError>,
+    wait: Duration,
+    look: Duration,
+) -> Result<End> {
+    let until = Instant::now() + wait;
+    let mut unchanged = 0;
+    loop {
+        if stop.is_stopped() {
+            return Ok(End::Stopped);
+        }
+        // What this look shows, if it's the last one.
+        let mut seen = End::Unknown;
+        match b.status(project) {
+            Ok(status) => match status.agents.iter().find(|a| a.name == cook) {
+                Some(a) if needs_restart(a) => {
+                    // A command whose answer was lost may still be on its way in.
+                    unchanged += 1;
+                    if let Some(e) = lost.as_ref().filter(|_| unchanged > SETTLED) {
+                        return Err(e.clone());
+                    }
+                }
+                Some(a) if a.state == "starting" => seen = End::Starting,
+                // For a moment its old session has ended and the new one hasn't begun.
+                Some(a) if a.state == "exited" => seen = End::Down,
+                Some(a) => {
+                    return Ok(match &a.blocked {
+                        Some(blocked) if startup(blocked) => End::Held {
+                            blocked: blocked.clone(),
+                        },
+                        // At a prompt or paused on a limit, it is up.
+                        _ => End::Back,
+                    });
+                }
+                None => {}
+            },
+            Err(e) => eprintln!("yoke: reading {cook} of {} as it restarts: {e}", project.id),
+        }
+        if Instant::now() >= until {
+            return Ok(seen);
+        }
+        std::thread::sleep(look);
+    }
+}
+
+/// Whether kitchen holds the agent for a turn it never saw end; `needsRestart` in
+/// `src/agentLogic.ts` goes by the same words.
+fn needs_restart(a: &AgentState) -> bool {
+    let reason = a.blocked.as_ref().and_then(|b| b["reason"].as_str());
+    reason.is_some_and(|r| r.contains("hasn't seen it end"))
+}
+
+/// Whether kitchen's `blocked` says that a session didn't start. A kitchen too old to give a kind
+/// has no `restart` either.
+fn startup(blocked: &Value) -> bool {
+    blocked["kind"] == "startup"
+}
+
+/// Kitchen's refusal, in words for the person. Nothing was changed.
+fn refusal(project: &Project, cook: &str, e: &BridgeError) -> BridgeError {
+    let said = e.to_string();
+    eprintln!(
+        "yoke: kitchen didn't restart {cook} of {}: {said}",
+        project.id
+    );
+    let has = |words: &str| said.contains(words);
+    // An app update replaces the kitchen command, while a swarm keeps the one it was opened with.
+    let why = if has("unrecognized subcommand 'restart'") || has("UNSUPPORTED") {
+        let place = if project.is_local() {
+            "this Mac"
+        } else {
+            project.kitchen.host.as_str()
+        };
+        return BridgeError::Refused(format!(
+            "Kitchen, the swarm engine on {place}, is too old to restart one agent. Update it, then try again."
+        ));
+    } else if crate::kitchen_revive::not_open(e).is_some() || has("unknown kitchen") {
+        "This project's agents aren't running."
+    } else if has("isn't held for") {
+        "It isn't waiting for a restart any more."
+    } else if has("is working") {
+        "It has started working again."
+    } else if has("own terminal") {
+        "It runs in a Terminal window of its own, where Yoke can't restart it."
+    } else if has("isn't running") {
+        "It isn't running any more."
+    } else if has("no longer exists") {
+        "Its folder is gone. Put the folder back, then try again."
+    } else if has("transcript is missing") {
+        "Its saved conversation is missing, so it couldn't go on with it."
+    } else {
+        "Yoke's log says why."
+    };
+    BridgeError::Refused(why.into())
+}
+
+fn log(b: &KitchenBridge, project: &Project, cook: &str, end: &End) {
+    let how = match end {
+        End::Back => "it is back, with its conversation",
+        End::Starting => "it was still starting after a minute",
+        End::Held { .. } => "it didn't start again",
+        End::Down => "its old session ended, and no new one was running",
+        End::Stopped => "everything was stopped before it was back",
+        End::Unknown => "nothing said how it ended",
+    };
+    let dir = b.store().dir();
+    let host = crate::audit::Actor {
+        name: crate::audit::host_name(dir).unwrap_or_else(|| "The owner".into()),
+        kind: "person".into(),
+        id: None,
+    };
+    let mut fact = crate::audit::Fact::new(
+        crate::yoked::log::now_secs(),
+        "agent_restart",
+        format!("Restarted the agent {cook}: {how}"),
+        host,
+    );
+    fact.agent = Some(cook.into());
+    if let Err(e) = crate::audit::record(dir, &project.id, &[fact]) {
+        crate::applog::write(&format!("audit log for {} not written: {e}", project.id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+
+    const HELD: &str = r#"{"id":"startup","kind":"startup","reason":"eng1's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart eng1 by itself."}"#;
+
+    /// Writes what `kitchen status` says of eng1 to `file`.
+    fn says(rig: &Rig, file: &str, state: &str, blocked: &str) {
+        let status = format!(
+            r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"idle"}},{{"name":"eng1","role":"eng","state":"{state}","blocked":{blocked}}}]}}"#
+        );
+        std::fs::write(rig.dir.path().join(file), status).unwrap();
+    }
+
+    /// A project whose eng1 is held, and whose kitchen does `restart` when asked to.
+    fn held(restart: &str) -> (Rig, Project) {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        says(&rig, "now.json", "blocked", HELD);
+        rig.kitchen_cases(&format!(
+            "  restart) d=$(dirname \"$0\"); {restart} ;;\n  status) cat \"$(dirname \"$0\")/now.json\" ;;"
+        ));
+        (rig, p)
+    }
+
+    fn press(rig: &Rig, p: &Project) -> Result<End> {
+        let stop = Stop::load(rig.bridge.store().dir());
+        let (wait, look) = (Duration::from_millis(1500), Duration::from_millis(20));
+        restart_within(&rig.bridge, &stop, p, "eng1", wait, look)
+    }
+
+    fn logged(rig: &Rig, p: &Project) -> Vec<String> {
+        let log = crate::audit::read(rig.bridge.store().dir(), &p.id).unwrap();
+        log.entries.into_iter().map(|e| e.action).collect()
+    }
+
+    const TAKEN: &str = r#"cp "$d/next.json" "$d/now.json"; echo '{}'"#;
+
+    #[test]
+    fn a_restart_names_one_agent_and_says_how_it_ended() {
+        let failed = r#"{"id":"startup","kind":"startup","reason":"the restart failed"}"#;
+        let asks = r#"{"id":"dialog","kind":"approval","reason":"needs approval"}"#;
+        let cases = [
+            ("idle", "null", End::Back, "it is back"),
+            ("blocked", asks, End::Back, "it is back"),
+            ("starting", "null", End::Starting, "still starting"),
+            (
+                "blocked",
+                failed,
+                End::Held {
+                    blocked: serde_json::from_str(failed).unwrap(),
+                },
+                "didn't start again",
+            ),
+            ("exited", "null", End::Down, "no new one"),
+        ];
+        for (state, blocked, end, says_log) in cases {
+            let (rig, p) = held(TAKEN);
+            says(&rig, "next.json", state, blocked);
+            assert_eq!(press(&rig, &p), Ok(end), "{state} {blocked}");
+            let calls = rig.calls();
+            let asked: Vec<_> = calls.iter().filter(|c| c[0] != "status").collect();
+            assert_eq!(asked, [&["restart", "--kitchen", "chef", "--", "eng1"]]);
+            let log = logged(&rig, &p);
+            assert_eq!(log.len(), 1, "{log:?}");
+            assert!(
+                log[0].starts_with("Restarted the agent eng1: ") && log[0].contains(says_log),
+                "{log:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_restart_says_why_and_logs_nothing() {
+        for (said, why) in [
+            (
+                "error: unrecognized subcommand 'restart'",
+                "too old to restart one agent",
+            ),
+            (
+                r#"ERR_KITCHEN UNSUPPORTED: this kitchen doesn't know the request op "restart"."#,
+                "too old to restart one agent",
+            ),
+            (
+                "restart refused: eng1 isn't held for a turn kitchen never saw end",
+                "isn't waiting for a restart any more",
+            ),
+            ("restart refused: eng1 is working", "started working again"),
+            (
+                "restart refused: eng1 isn't running. kitchen open --resume starts it",
+                "isn't running any more",
+            ),
+            (
+                "restart refused: eng1 runs in someone's own terminal",
+                "Terminal window",
+            ),
+            (
+                "restart refused: eng1's folder /old no longer exists",
+                "folder is gone",
+            ),
+            (
+                "restart refused: eng1's saved transcript is missing",
+                "conversation is missing",
+            ),
+            ("restart refused: no space left", "log says why"),
+        ] {
+            let (rig, p) = held("cat \"$d/said\" >&2; exit 1");
+            std::fs::write(rig.dir.path().join("said"), said).unwrap();
+            match press(&rig, &p) {
+                Err(BridgeError::Refused(told)) => assert!(told.contains(why), "{said}: {told}"),
+                other => panic!("{said}: {other:?}"),
+            }
+            assert!(logged(&rig, &p).is_empty());
+        }
+    }
+
+    /// Makes the rig's ssh lose the connection after the command that leaves a `drop` file.
+    fn lossy(rig: &Rig) {
+        let (ssh, real) = (rig.dir.path().join("ssh"), rig.dir.path().join("ssh.real"));
+        std::fs::rename(&ssh, &real).unwrap();
+        std::fs::copy(&real, &ssh).unwrap();
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\nd=$(dirname \"$0\")\n\"$d/ssh.real\" \"$@\"\nrc=$?\n[ -e \"$d/drop\" ] || exit $rc\nrm \"$d/drop\"\nexit 255\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_restart_whose_answer_was_lost_is_judged_by_the_status() {
+        for taken in [true, false] {
+            let (rig, _) = held(if taken {
+                r#"cp "$d/next.json" "$d/now.json"; touch "$d/drop""#
+            } else {
+                r#"touch "$d/drop""#
+            });
+            let p = rig.project("box", "chef", "/work/chef");
+            says(&rig, "next.json", "idle", "null");
+            lossy(&rig);
+            let end = press(&rig, &p);
+            if taken {
+                assert_eq!(end, Ok(End::Back));
+            } else {
+                assert!(matches!(end, Err(BridgeError::Unreachable(_))), "{end:?}");
+            }
+            assert_eq!(logged(&rig, &p).len(), usize::from(taken));
+        }
+    }
+
+    #[test]
+    fn nothing_is_restarted_while_everything_is_stopped() {
+        let (rig, p) = held(TAKEN);
+        let stop = std::sync::Arc::new(Stop::load(rig.bridge.store().dir()));
+        stop.stop_and_wait("key", Duration::from_secs(20));
+        let (wait, look) = (Duration::from_millis(200), Duration::from_millis(20));
+        let refused = restart_within(&rig.bridge, &stop, &p, "eng1", wait, look);
+        assert!(
+            matches!(&refused, Err(BridgeError::Refused(why)) if why.starts_with("Everything is stopped")),
+            "{refused:?}"
+        );
+        assert!(rig.calls().iter().all(|c| c[0] != "restart"));
+        assert!(logged(&rig, &p).is_empty());
+    }
+
+    #[test]
+    fn a_stop_while_the_agent_comes_back_ends_the_wait() {
+        let (rig, p) = held(TAKEN);
+        says(&rig, "next.json", "starting", "null");
+        let stop = std::sync::Arc::new(Stop::load(rig.bridge.store().dir()));
+        let presser = std::sync::Arc::clone(&stop);
+        let pressed = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            presser.stop_and_wait("key", Duration::from_secs(20));
+        });
+        let (wait, look) = (Duration::from_secs(20), Duration::from_millis(20));
+        let end = restart_within(&rig.bridge, &stop, &p, "eng1", wait, look);
+        assert_eq!(end, Ok(End::Stopped));
+        pressed.join().unwrap();
+        assert!(logged(&rig, &p)[0].contains("everything was stopped"));
+    }
+}

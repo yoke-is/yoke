@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // These tests read an open row's detail; the closed-row test sets rows.allOpen = false.
 const rows = vi.hoisted(() => ({ allOpen: true }));
@@ -848,6 +848,47 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "rev", warned: false }));
     el = await panel();
     expect(row(el, "rev").querySelector(".ask-del")).toBeNull();
+  });
+
+  describe("an agent held for a turn that was never seen to end", () => {
+    const held = { id: "startup", kind: "startup", reason: "Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart by itself." };
+    const labels = async (name: string) => (await menuOf(name)).map((b) => b.querySelector(".menu-label")?.textContent ?? b.textContent);
+    const hold = (name: string) => {
+      const a = app.state.status.get("p").agents.find((x: { name: string }) => x.name === name);
+      Object.assign(a, { state: "blocked", blocked: held });
+    };
+    beforeEach(() => vi.mocked(app.showNotice).mockClear());
+    afterEach(() => {
+      app.state.role = "host";
+      call.mockImplementation(async () => null);
+    });
+
+    it("has Restart in its menu, which restarts it alone and says how that failed", async () => {
+      expect(await labels("rev")).not.toContain("Restart");
+      hold("rev");
+      expect(await labels("app")).not.toContain("Restart");
+      let answer!: (end: unknown) => void;
+      call.mockImplementation((cmd: unknown) => (cmd === "agent_restart" ? new Promise((r) => (answer = r)) : Promise.resolve(null)));
+      const press = async () => click((await menuOf("rev")).find((b) => b.querySelector(".menu-label")?.textContent === "Restart")!);
+      await press();
+      expect(call.mock.calls.filter((c) => c[0] === "agent_restart")).toEqual([["agent_restart", { id: "p", cook: "rev" }]]);
+      // Under way, it can't be asked for again.
+      expect(await labels("rev")).not.toContain("Restart");
+      expect(row(await panel(), "rev").querySelector(".agent-menu")!.textContent).toContain("Restarting…");
+      answer({ state: "down" });
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("rev stopped, but it hasn't started again. Its conversation is kept."));
+      expect(await labels("rev")).toContain("Restart");
+      call.mockImplementation(async (cmd: unknown) => { if (cmd === "agent_restart") throw { kind: "refused", message: "It has started working again." }; return null; });
+      await press();
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("Couldn't restart rev: It has started working again."));
+    });
+
+    it("gives a held Concierge a menu with Restart too, and a guest neither", async () => {
+      hold("sous");
+      expect(await labels("Concierge")).toEqual(["Open live view", "Restart"]);
+      app.state.role = "guest";
+      expect(row(await panel(), "Concierge").querySelector(".more-btn")).toBeNull();
+    });
   });
 
   it("warns before retiring a working agent what it loses", async () => {

@@ -4,9 +4,9 @@ import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { kitchenDetails, restartNote, restartUnseen } from "./kitchenRestart";
 import { macRestartSays, restartOf } from "../kitchenRestartLogic";
-import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
+import { agents, autoRetire, clearFrontDesk, ensureBrief, isRestarting, keepAgent, renameAgent, renameConcierge, restartAgent, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
-import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
+import { agentName, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, needsRestart, restartSays, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds, threadTurns } from "../chat";
 import { elapsed, oldestWaiting } from "../thread";
 import { resumeBox } from "./pausedThread";
@@ -518,8 +518,11 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const keepOnLimit = (keep: boolean) => void setKeptPaused(p.id, a.name, keep).catch(() => showNotice(`Yoke couldn't save whether ${shown} stays paused on a limit. Try again.`));
   // Hovered or focused, the countdown in words, with Retire now beside it.
   const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
+  const restart = guest || !needsRestart(a) ? null
+    : isRestarting(p.id, a.name) ? menuNote("Restarting…")
+    : withContext(menuItem("Restart", () => void restartHeld(p, a.name, shown), "It keeps its conversation. If its last turn is still running, that turn ends."), controlContext(`Restart ${shown}`, p));
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
-  // renames. The host's only, and the Concierge has none.
+  // renames. The host's only, and the Concierge has none unless it needs a restart.
   const more = host
     ? rowMenu(
         `${p.id}:${a.name}`,
@@ -527,6 +530,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
         [
           watch,
           details ? detailsNote(details) : null,
+          restart,
           left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
           keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
@@ -539,7 +543,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
         ],
         p,
       )
-    : null;
+    : restart ? rowMenu(`${p.id}:${a.name}`, shown, [watch, details ? detailsNote(details) : null, restart], p) : null;
   const marked = left !== null
     ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / waitOf(autoRetire, clockKey(p.id, a.name))), h("span", { class: "n", "data-retires-at": at, "data-wait": String(waitOf(autoRetire, clockKey(p.id, a.name))), "data-show": "ring" }, retireText(left, true))))
     : mark;
@@ -643,6 +647,12 @@ function workingRetire(p: Project, a: AgentState, shown: string): HTMLElement {
 async function clockOut(p: Project, cook: string, shown: string, warned: boolean) {
   const err = await retireAgent(p.id, cook, warned);
   if (err) showNotice(`Couldn't retire ${shown}: ${err.message}`);
+}
+
+async function restartHeld(p: Project, cook: string, shown: string) {
+  const end = await restartAgent(p.id, cook);
+  const says = "state" in end ? restartSays(shown, end) : `Couldn't restart ${shown}: ${end.message}`;
+  if (says) showNotice(says);
 }
 
 // The rename box survives re-renders (status refreshes) while it's open.

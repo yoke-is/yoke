@@ -3,7 +3,7 @@
 
 import { call, refreshProject, render, showNotice, state, statusWriter } from "./app";
 import { SOON } from "./renderSoon";
-import { agentName, unknownTickets } from "./agentLogic";
+import { agentName, unknownTickets, type RestartEnd } from "./agentLogic";
 import { clockKey, keptUnsent, loadAutoRetire, observe, optIn, retires, saveAutoRetire, setKeptUnsent, shortTime, standBy } from "./autoRetire";
 import type { AgentState, KitchenStatus, Project, UiError } from "./logic";
 import { shownStatus } from "./statusLights";
@@ -91,6 +91,26 @@ export async function retireAgent(project: string, cook: string, warned: boolean
   } catch (e) {
     return e as UiError;
   } finally {
+    void refreshProject(project);
+  }
+}
+
+/** Agents a Restart is under way for, as `project:cook`. */
+const restarting = new Set<string>();
+export const isRestarting = (project: string, cook: string) => restarting.has(`${project}:${cook}`);
+
+/** Restart an agent held for a turn that was never seen to end; it keeps its conversation. */
+export async function restartAgent(project: string, cook: string): Promise<RestartEnd | UiError> {
+  const key = `${project}:${cook}`;
+  restarting.add(key);
+  render();
+  try {
+    return await call<RestartEnd>("agent_restart", { id: project, cook });
+  } catch (e) {
+    return e as UiError;
+  } finally {
+    restarting.delete(key);
+    render();
     void refreshProject(project);
   }
 }

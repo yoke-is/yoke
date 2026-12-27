@@ -1138,6 +1138,11 @@ let ownedRooms = [
   { room: "7788990011aabbccddeeff2233445566", created: Date.UTC(2026, 6, 20), project: null, name: "Launch plan", old_room: true, relay: "https://relay-staging.yoke.is", test_server: true },
 ];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
+/** `?heldrestart`: the reviewer is held for a turn that was never seen to end, until its Restart. */
+let heldRestart = params.has("heldrestart");
+const heldForRestart = (x: KitchenStatus["agents"][number]) => (heldRestart && x.name === "reviewer"
+  ? { ...x, state: "blocked", blocked: { id: "startup", kind: "startup", reason: "reviewer's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart reviewer on the delivery mod by itself. To restart it now with its conversation, run kitchen restart reviewer. If that turn is still running, this ends it." } }
+  : x);
 const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);
 
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
@@ -1817,6 +1822,11 @@ mockIPC(async (cmd, args) => {
     // The lead's move back is a request Kitchen finishes when the lead resumes on the account.
     return { state: a.cook === "sous" ? "lead_pending" : "moved" };
   }
+  if (cmd === "agent_restart") {
+    await new Promise((done) => setTimeout(done, 1500));
+    heldRestart = false;
+    return { state: "back" };
+  }
   if (cmd === "agent_retire") {
     if (status.agents.find((x) => x.name === a.cook)?.role === "sous") throw { kind: "invalid", message: "The Concierge can't be retired." };
     retired.add(a.cook);
@@ -2252,7 +2262,7 @@ mockIPC(async (cmd, args) => {
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
       const theirs = guestIn(a.id) && params.has("guestowneragent") ? { owner_agents: [{ member: "m-ana", owner: "Ana Ruiz", name: "finch", runtime: "codex" }] } : {};
-      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
+      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(heldForRestart).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
