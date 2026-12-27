@@ -33,6 +33,12 @@ beforeEach(async () => {
 });
 afterEach(() => vi.useRealTimers());
 
+it("gives an invited person their own role in their window, which isn't told anyone else's", () => {
+  app.state.joined = [joined({ access: "viewer" })];
+  expect(factsIn(p, { id: "me", name: "Sam", role: "guest" }).role).toBe("Viewer");
+  expect(factsIn(p, kim).role).toBeNull();
+});
+
 describe("another invited person's photo", () => {
   it("shows in an invited Owner's window once the host's app has answered, asked for once", async () => {
     expect(factsIn(p, kim).photo).toBeNull();

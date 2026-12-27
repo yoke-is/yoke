@@ -19,6 +19,7 @@ import { isPersonMention } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { featuresIn, isGuestIn, joinedIn } from "../role";
+import { roleName } from "../roleNames";
 import { roomMembers } from "../room";
 import { authorName, authorPlace, type Author, type ChatEvent } from "../thread";
 import { beadChip } from "./beadChip";
@@ -40,7 +41,9 @@ export function factsIn(p: Project, who: Author): PersonFacts {
   const facts = personFacts(who, guest ? null : roomMembers(p), guest ? joinedIn(p.id)?.host ?? null : null);
   // An invited Owner's list is from one moment, so it gives a photo, but not a role or whether
   // someone is still in the project: those may have changed since.
-  return guest && who.role === "guest" && who.id ? { ...facts, photo: rosterPhoto(p.id, who.id) } : facts;
+  if (!guest || who.role !== "guest" || !who.id) return facts;
+  const own = who.id === joinedIn(p.id)?.member ? joinedIn(p.id)?.access : null;
+  return { ...facts, role: own ? roleName(own) : null, photo: rosterPhoto(p.id, who.id) };
 }
 
 /** What stands before the time of what `who` wrote: their place in the project, when this window
