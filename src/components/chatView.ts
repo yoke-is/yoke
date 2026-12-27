@@ -23,7 +23,8 @@ import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage
 import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
+import { openNewChat } from "./newChat";
+import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
@@ -39,7 +40,7 @@ import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
 import { accountHandles, peopleMentions } from "../people";
 import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
-import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
+import { groupMentions, isGroupMention, madeGroupMentions, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
 import { photoKey, rosterKey } from "../ownerRoster";
@@ -233,7 +234,8 @@ export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id)
   // nor one an agent here is shown by, which its pill answers to.
   const withPeople = (cooks: Mentionable[]) => {
     const people = peopleMentions(p, cooks.map((k) => k.handle));
-    const known = [...cooks, ...groupMentions(p.id, [...cooks, ...people].map((k) => k.handle)), ...people];
+    const everyone = [...cooks, ...groupMentions(p.id, [...cooks, ...people].map((k) => k.handle)), ...people];
+    const known = [...everyone, ...madeGroupMentions(p.id, groupsOf(p.id), [...everyone.map((k) => k.handle), "help"])];
     return [...known, ...(onServer(p.id) ? [] : ownerAgentMentions(listedOwnerAgents(p), [...known.map((k) => k.handle), ...rosterOf(p).map((a) => agentName(p, a, agents.aliases[p.id])), "help"]))];
   };
   if (by === "guest") return withPeople([...(onServer(p.id) ? [] : mentionables([p])), ...cookMentionables(p.id, projectCooks(p))]);
@@ -611,7 +613,9 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
   const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id)]);
   const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds).map((t) => t.id));
   const people = admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }));
-  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length);
+  // A Viewer can't write in a channel or start a direct message.
+  const viewer = isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer";
+  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p));
 }
 
 const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>

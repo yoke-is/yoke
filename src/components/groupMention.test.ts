@@ -116,6 +116,19 @@ describe("@all, @all-people and @all-agents", () => {
     }
   });
 
+  it("tells the people in a group, and no one else, when the group is mentioned", async () => {
+    const { ownHandles, knownMentions } = await import("./chatView");
+    const { isGroupMention } = await import("../groupMentionLogic");
+    app.state.role = "guest";
+    const joined = (channels: unknown[]) => [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true, outbox: [], channels: { channels: [{ id: "general", name: "General", at: 0 }, ...channels], placed: {}, names: {} } }];
+    app.state.joined = joined([{ id: "c1", name: "Engineering", at: 1, people: ["m9", "m1"] }]);
+    expect(ownHandles(p as never)).toContain("engineering");
+    expect(knownMentions(p as never).filter(isGroupMention).find((m) => m.handle === "engineering")?.label).toBe("Everyone in Engineering");
+    // The host's app shares a group only with the people in it.
+    app.state.joined = joined([]);
+    expect(ownHandles(p as never)).not.toContain("engineering");
+  });
+
   it("offers a guest only @all-people: a guest's message reaches one agent", async () => {
     app.state.role = "guest";
     app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true }];

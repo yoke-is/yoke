@@ -27,7 +27,7 @@ interface Group {
 /** Who this person may write to in `p`, by member id: whoever their Message button would write to.
  *  An invited person's Yoke knows the others by their messages and conversations; one it has no name
  *  for can't be told from another in a list, so they aren't in it. */
-function peopleIn(p: Project): string[] {
+export function peopleIn(p: Project): string[] {
   const j = joinedIn(p.id);
   if (isGuestIn(p.id) && (!j?.admitted || j.removed || j.not_let_in || j.other_account)) return [];
   const guest = (id: string): Author => ({ id, name: "", role: "guest" });
