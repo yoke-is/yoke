@@ -96,9 +96,9 @@ pub struct People {
 }
 
 impl People {
-    /// The same people, and each name that holds unseen characters also without them and with a
-    /// space for each, as some join two parts of one word and some stand between two words. Not one
-    /// that is then the host's or an agent's.
+    /// The same people, and each name that holds unseen characters also without them, as some join
+    /// two parts of one word, and, whole, with a space for them, as some stand between two words.
+    /// Not one that is then the host's or an agent's.
     fn seen(&self) -> Cow<'_, People> {
         let unseen = |n: &&String| n.contains(is_invisible);
         if !self.names.iter().chain(&self.whole).any(|n| unseen(&n)) {
@@ -110,21 +110,19 @@ impl People {
             n.replace(['\u{200C}', '\u{200D}'], "")
                 .replace(is_invisible, " ")
         };
-        let shown: Vec<String> = self
-            .host
-            .iter()
-            .chain(&self.agents)
+        let shown: Vec<String> = (self.host.iter().chain(&self.agents))
             .flat_map(|n| [bare(n), spaced(n)])
             .collect();
-        let more = |names: &[String]| -> Vec<String> {
-            (names.iter().filter(unseen))
-                .flat_map(|n| [bare(n), spaced(n)])
+        let more = |names: &[String], written: &dyn Fn(&String) -> String| -> Vec<String> {
+            (names.iter().filter(unseen).map(written))
                 .filter(|n| !shown.iter().any(|s| same_name(s, n)))
                 .collect()
         };
         let mut people = self.clone();
-        people.names.extend(more(&self.names));
-        people.whole.extend(more(&self.whole));
+        people.names.extend(more(&self.names, &bare));
+        people.whole.extend(more(&self.whole, &bare));
+        // No first name is taken from one: `A lex` would hide every `a`.
+        people.whole.extend(more(&self.names, &spaced));
         Cow::Owned(people)
     }
 
@@ -326,13 +324,10 @@ fn starts_number(text: &str) -> bool {
 }
 
 /// Whether `unseen` and the `text` after it are a terminal's code for a character set named by a
-/// digit, as `ESC (0` before the lines of a box, and not a phone number's `(0`.
+/// digit, as `ESC (0` before the lines of a box.
 fn names_charset(unseen: &str, text: &str) -> bool {
-    let mut after = text.chars();
-    unseen.ends_with('\u{1b}')
-        && after.next() == Some('(')
-        && after.next().is_some_and(|c| c.is_ascii_digit())
-        && !(after.next()).is_some_and(|c| c.is_ascii_digit() || c == ')')
+    let set = text.strip_prefix('(');
+    unseen.ends_with('\u{1b}') && set.is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// What the detectors find in `text` read without the characters `dropped`
@@ -1634,7 +1629,16 @@ mod tests {
 
     #[test]
     fn a_known_name_whose_words_an_unseen_character_parts_is_hidden_in_each_spelling() {
-        for part in ['\u{200B}', '\u{2800}', '\u{AD}', '\u{F8FF}', '\u{1}'] {
+        let parts = [
+            "\u{200B}",
+            "\u{2800}",
+            "\u{AD}",
+            "\u{F8FF}",
+            "\u{1}",
+            "\u{2800}\u{2800}",
+            "\u{200B}\u{2060}",
+        ];
+        for part in parts {
             let name = format!("Dana{part}Example");
             let of = |names: &[&str], whole: &[&str]| People {
                 names: names.iter().map(|n| n.to_string()).collect(),
@@ -1652,6 +1656,18 @@ mod tests {
                 assert!(!out.contains("Dana"), "{part:?} {said:?}: {out:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_name_broken_after_its_first_letter_hides_no_other_letter() {
+        let people = People {
+            names: vec!["A\u{AD}lex".into()],
+            ..People::default()
+        };
+        assert_eq!(
+            redact("a plan for Alex, and a A\u{AD}lex", Level::Full, &people),
+            "a plan for \u{E000}n4\u{E001}, and a \u{E000}n8\u{E001}"
+        );
     }
 
     #[test]
