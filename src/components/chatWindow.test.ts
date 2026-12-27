@@ -8,6 +8,9 @@ const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi
 vi.mock("../app", () => app);
 vi.mock("../signin", () => ({ signedInPerson: () => null }));
 
+// These draw hundreds of messages several times over: up to 6 s for one test on a slow CI runner, past the usual 5 s limit.
+vi.setConfig({ testTimeout: 60_000 });
+
 /** `n` answered turns: a question and its reply each. */
 const thread = (n: number) => Array.from({ length: n }, (_, i) => [
   { type: "sent" as const, id: `t${i}`, at: i * 10 + 1, to: "w", label: "AD", text: `Question **${i}**` },
