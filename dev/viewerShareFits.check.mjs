@@ -21,6 +21,14 @@ async function check(kind, name) {
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await page.addInitScript(() => {
+        // This layout fixture keeps its caption in the page, away from the Mac's clipboard.
+        let copied = "";
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+          writeText: async (text) => { copied = text; },
+          readText: async () => copied,
+        } });
+      });
+      await page.addInitScript(() => {
         // Camera permission is unrelated to fitting the saved panel; headless WebKit can leave it unanswered.
         MediaDevices.prototype.getUserMedia = async () => { throw new DOMException("", "NotAllowedError"); };
       });
@@ -64,6 +72,7 @@ async function check(kind, name) {
       await options.getByRole("button", { name: "Copy caption", exact: true }).click();
       const note = viewer.locator(".viewer-note:not(:empty)");
       await note.waitFor();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "A caption", `${at}: Copy caption writes the exact words`);
       await onScreen(note, "the line under the options");
 
       await page.keyboard.press("Escape");
