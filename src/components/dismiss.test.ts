@@ -227,6 +227,8 @@ describe("the list of dialogs", () => {
       "components/inlineSketch.ts: aria-modal on this.root",
       // What modal() itself does; its callers are listed below.
       "components/modal.ts: aria-modal on el",
+      // The iPhone app's own, which closes on its cancel event and Not now, also while it saves.
+      "mobile/nameAsk.ts: name-ask",
     ]);
     expect(names(true)).toEqual([
       "commandPalette.ts: command-palette",
