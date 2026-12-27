@@ -61,7 +61,9 @@ export async function availabilitySettings(away = false) {
   render();
 }
 export async function setAvailability(mode: "here" | "away") {
-  if (mode === "away" && !availability.value?.recipient) { await availabilitySettings(true); return; }
+  // The control then says to choose a chat; the settings open only from there or their own button.
+  availability.choosingAway = mode === "away" && !availability.value?.recipient;
+  if (availability.choosingAway) { render(); return; }
   await update("presence_set", { mode });
 }
 export async function configureAvailability(id: string | null, minutes: number) {
