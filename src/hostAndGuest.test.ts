@@ -191,7 +191,8 @@ afterAll(async () => {
     const armed = timeouts.mock.calls.length;
     render();
     render(SOON);
-    waiting = timeouts.mock.calls.length - armed;
+    // Rounded: the app works the delay out from fractions of a millisecond.
+    waiting = timeouts.mock.calls.slice(armed).filter(([, ms]) => Math.round(Number(ms)) === SOON_BATCH.ms).length;
   } finally {
     clock.mockRestore();
     stopAppTimers();
