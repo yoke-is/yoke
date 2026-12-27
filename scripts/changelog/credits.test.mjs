@@ -36,7 +36,7 @@ describe("creditFor", () => {
     expect(ids(asked("asked-by: @Bo ", agent)), "agents wrote all of it").toEqual(["gh-12"]);
     expect(ids(asked("Asked-by: ada", person)), "the author asked: once").toEqual(["gh-11"]);
     expect(creditFor([asked("Asked-by: ada", { ...person, login: "ada-new" })], lists).contributors, "under GitHub's name").toEqual([{ id: "gh-11", login: "ada-new" }]);
-    expect(ids(asked("Asked-by: claude")), "never an agent").toEqual([]);
+    expect(creditFor([asked("Asked-by: Claude")], lists), "never an agent, which is on a list").toEqual({ contributors: [], unlisted: [] });
     for (const line of ["It was Asked-by: bo", "Asked-by: bo and others", "Accountable: bo", "Asked by bo"]) expect(ids(asked(line)), line).toEqual([]);
     expect(creditFor([asked("Asked-by: newcomer")], lists)).toEqual({ contributors: [], unlisted: ["newcomer"] });
   });

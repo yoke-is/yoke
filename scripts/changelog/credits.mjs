@@ -63,14 +63,14 @@ const askersOf = (c) => [...(c?.message ?? "").matchAll(/^asked-by:[ \t]*@?([a-z
 // no list. Those who asked come after those who wrote it, under the name PEOPLE has: an Asked-by line holds no number.
 export function creditFor(commits, { people, shared, agents, asked = new Map() } = LISTS, pr = null) {
   const names = commits.flatMap(askersOf);
-  const byName = (name) => [...people].find(([, login]) => login.toLowerCase() === name.toLowerCase());
+  const byName = (name, list = people) => [...list].find(([, login]) => login.toLowerCase() === name.toLowerCase());
   const askers = [...names.map(byName).filter(Boolean), ...[...people].filter(([id]) => pr && asked.get(id)?.includes(pr))]
     .map(([databaseId, login]) => ({ databaseId, login }));
   const wrote = usersOf(commits);
   const unique = [...new Map([...askers, ...wrote].map((u) => [u.databaseId, u])).values()].sort((a, b) => wrote.includes(b) - wrote.includes(a));
   return {
     contributors: unique.filter((u) => people.has(u.databaseId)).map((u) => ({ id: `gh-${u.databaseId}`, login: u.login })),
-    unlisted: [...new Set([...unique.filter((u) => ![people, shared, agents].some((l) => l.has(u.databaseId))).map((u) => u.login), ...names.filter((n) => !byName(n))])],
+    unlisted: [...new Set([...unique.filter((u) => ![people, shared, agents].some((l) => l.has(u.databaseId))).map((u) => u.login), ...names.filter((n) => ![people, shared, agents].some((l) => byName(n, l)))])],
   };
 }
 
