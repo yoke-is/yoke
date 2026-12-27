@@ -138,7 +138,7 @@ export function installDragToChat(): void {
   let box: HTMLElement | null = null;
   let popover: Popover | null = null;
   let capture: Rect | null = null;
-  /** Esc ended a drag with the button still down: its release mustn't click. */
+  /** Esc or a right-click ended a drag with the button still down: its release mustn't click. */
   let cancelled = false;
   /** The help icon's box while it draws: a press elsewhere or Esc takes it away and asks nothing. */
   let drawing: HTMLElement | null = null;
@@ -287,7 +287,7 @@ export function installDragToChat(): void {
     "pointerdown",
     (e) => {
       const target = e.target instanceof Element ? e.target : null;
-      // A new press: an Esc-cancelled drag's release, if it never came here, is gone.
+      // A new press: a cancelled drag's release, if it never came here, is gone.
       cancelled = false;
       capture = null;
       drawing?.remove();
