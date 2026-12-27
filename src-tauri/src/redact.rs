@@ -1588,6 +1588,43 @@ mod tests {
         }
     }
 
+    /// What was hidden stays hidden because of this: every stretch between two of `gaps` is still read.
+    #[test]
+    fn every_gap_has_each_gap_a_line_is_read_between() {
+        let unseen = [
+            "\u{200B}",
+            "\u{1}",
+            "\u{1b}",
+            "\u{F8FF}",
+            "\u{F8FF}\u{1}",
+            "\u{1}\u{200B}",
+        ];
+        let shown = [
+            "a", "7", "_", "+4", "(4", "+", "(", "é", "语", ".", " ", "\t", "[31m",
+        ];
+        for run in unseen {
+            for before in shown {
+                for after in shown {
+                    let line = format!("{run}{before}{run}{after}{run}{before}{run}");
+                    let every = every_gap(&line);
+                    for gap in gaps(&line) {
+                        assert!(every.contains(&gap), "{line:?}: {gap:?} not in {every:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_of_many_box_drawing_codes_is_hidden_whole() {
+        let key = "\u{1b}(0ghp_ABCDEFGHIJKL";
+        let boxes = "ok\u{1b}(0lqqk ".repeat(12);
+        for level in [Level::Floor, Level::Full] {
+            let out = redact(&format!("{boxes}{key}\nnext"), level, &People::default());
+            assert_eq!(out, "\u{E000}x48\u{E001}\nnext", "{level:?}");
+        }
+    }
+
     #[test]
     fn a_crowded_line_loses_no_reading_to_a_rarer_gap() {
         // Eight gaps without each rarer one at the end, all of which the key's reading needs.
