@@ -2441,18 +2441,6 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         add(s, &e);
     }
 
-    fn post_in(s: &Setup, file: &str, at: u64, text: &str) {
-        let e = Event::Posted {
-            id: file.into(),
-            at,
-            file: file.into(),
-            text: text.into(),
-            by_concierge: false,
-            answers: None,
-        };
-        add(s, &e);
-    }
-
     fn reply(s: &Setup, id: &str, at: u64, text: &str) {
         let e = serde_json::json!({
             "type": "reply", "id": id, "file": "a.md", "at": at, "text": text, "seq": null,
@@ -2517,7 +2505,6 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         post_as_written(&s, "p1", 2_000, "Merged the login fix.");
         request(&s, "r1", 2_100, false);
         uncertain(&s, "r1", 2_110);
-        post_in(&s, "agent-untold-r1.md", 2_120, "<!-- yoke:needs-answer -->\nAP's message to Dragon was not delivered, and Yoke couldn't make sure AP knows. Check Dragon's live screen, then ask AP to send it again.");
         // They turn Away on by themselves no more than they are sent.
         let snap = tick(&s, 20 * MINUTE, true);
         assert_eq!((snap.mode, snap.pending), (Mode::Here, 0));

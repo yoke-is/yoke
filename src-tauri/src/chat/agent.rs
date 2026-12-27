@@ -413,8 +413,11 @@ impl Threads {
                     source,
                     id,
                     crate::remote_recovery::running(bridge).is_ok(),
-                    Some(&post.file),
+                    None,
                 )?;
+                if deliver() {
+                    self.leave_undelivered(bridge, source, post);
+                }
             } else if !self.dispatch_confirmed(id) {
                 self.uncertain_note(&source.id, id)?;
             } else {
@@ -507,6 +510,9 @@ impl Threads {
             .filter(|route| !sent(&events, &route.to))
             .collect();
         if routes.is_empty() {
+            if deliver() {
+                self.leave_undelivered(bridge, source, post);
+            }
             self.agent_note(
                 &source.id,
                 &format!("agent-replay-{post_id}.md"),
@@ -764,7 +770,7 @@ impl Threads {
                 eprintln!("yoke: agent request {id}: {error}");
                 if matches!(error, BridgeError::NotDelivered(_)) {
                     // A resend's file is Yoke's own, not one its sender wrote.
-                    let written = resend_of.is_none().then_some(post.file.as_str());
+                    let written = resend_of.is_none().then_some(post);
                     self.not_delivered_note(bridge, source, &id, deliver(), written)?;
                     if message.from.session {
                         let why = format!("Agent message was not delivered to {}. It was not resent automatically; check before submitting it again.", message.to.name);
@@ -990,15 +996,14 @@ impl Threads {
     /// only when the person sent the request; an agent's own is its sender's to handle, so while
     /// Yoke may `tell`, that agent is ticketed one line saying so (a session hears through its
     /// inbox, where its sending code tells it). If that ticket fails, the reason goes beside
-    /// `written`, the file the agent wrote; with no such file, or if that fails too, the person is
-    /// asked.
+    /// `written`, the file the agent wrote.
     fn not_delivered_note(
         &self,
         bridge: &KitchenBridge,
         source: &Project,
         request: &str,
         tell: bool,
-        written: Option<&str>,
+        written: Option<&Outgoing>,
     ) -> Result<()> {
         let thread = source.id.as_str();
         let write = self.write.lock().unwrap_or_else(|e| e.into_inner());
@@ -1036,12 +1041,12 @@ impl Threads {
             ""
         };
         let sender = (!to.person && !to.session).then(|| {
-            let cook = if to.name == chief(source) {
+            if to.name == chief(source) {
                 crate::bridge::CHIEF_OF_STAFF
             } else {
                 to.name.as_str()
-            };
-            (cook.to_string(), to.name.clone())
+            }
+            .to_string()
         });
         self.append(thread, &[Event::AgentChat {
             id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None, session: false, person: false }, to,
@@ -1050,34 +1055,58 @@ impl Threads {
         }])?;
         // The ticket can wait on a slow Mac: the thread takes other writes meanwhile.
         drop(write);
-        if let Some((cook, name)) = sender.filter(|_| tell) {
+        if let Some(cook) = sender.filter(|_| tell) {
             let line = format!("Your agent request msg-{request} to {} was not delivered, and Yoke did not resend it. {check} before you send it again.", recipient.name);
             if let Err(error) = bridge.send_yoke_ask(source, &cook, &line) {
                 crate::report::record(&format!(
                     "couldn't tell {cook} its agent request wasn't delivered: {error}"
                 ));
-                let why = format!("Agent message was not delivered to {}. It was not resent automatically; check before submitting it again.", recipient.name);
-                let left = written.is_some_and(|file| {
-                    let left = bridge.note_outbox(source, file, OutboxNote::Refused, &why);
-                    if let Err(error) = &left {
-                        crate::report::record(&format!(
-                            "an outbox refusal could not be left: {error}"
-                        ));
-                    }
-                    left.is_ok()
-                });
-                if !left {
-                    let ask = format!("<!-- yoke:needs-answer -->\n{name}'s message to {} was not delivered, and Yoke couldn't make sure {name} knows. {check}, then ask {name} to send it again.", recipient.name);
-                    let file = format!("{UNTOLD_NOTE}{request}.md");
-                    if let Err(error) = self.agent_note(thread, &file, &ask) {
-                        crate::report::record(&format!(
-                            "the person could not be asked about it either: {error}"
-                        ));
-                    }
+                if let Some(post) = written {
+                    self.leave_undelivered(bridge, source, post);
                 }
             }
         }
         Ok(())
+    }
+
+    /// Leaves beside agent request file `post` a line for each agent it didn't reach, for a sender
+    /// whose ticket saying so may have failed. When that fails too, as with a Mac that can't be
+    /// reached, the file is still in `claimed/`, so Yoke reads it again and this runs again.
+    fn leave_undelivered(&self, bridge: &KitchenBridge, source: &Project, post: &Outgoing) {
+        let events = match self.load(&source.id) {
+            Ok(events) => events,
+            Err(error) => {
+                crate::report::record(&format!("an outbox refusal could not be left: {error}"));
+                return;
+            }
+        };
+        let hash = format!("{:x}", Sha256::digest(post.text.as_bytes()));
+        for event in &events {
+            let Event::AgentChat {
+                id,
+                from,
+                to,
+                file: Some(file),
+                request_hash: Some(old),
+                reply_to: None,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let note = format!("not-delivered-{id}");
+            if file != &post.file
+                || old != &hash
+                || from.session
+                || !(events.iter()).any(|e| matches!(e, Event::AgentChat { id, .. } if id == &note))
+            {
+                continue;
+            }
+            let why = format!("Agent message was not delivered to {}. It was not resent automatically; check before submitting it again.", to.name);
+            if let Err(error) = bridge.note_outbox(source, file, OutboxNote::Refused, &why) {
+                crate::report::record(&format!("an outbox refusal could not be left: {error}"));
+            }
+        }
     }
 
     /// A receipt is `true` or `{"ticket": …}` once kitchen took the request, `false` otherwise.
@@ -1106,15 +1135,10 @@ impl Threads {
 
 /// What the file name of a note that request `id` may not have arrived starts with; `id` follows.
 const UNCERTAIN_NOTE: &str = "agent-uncertain-";
-/// The same for a note that request `id` wasn't delivered and its sender may not know.
-const UNTOLD_NOTE: &str = "agent-untold-";
 
-/// The agent request a post in `file` says wasn't, or may not have been, delivered, when it is such
-/// a note.
+/// The agent request a post in `file` says may not have been delivered, when it is such a note.
 pub(crate) fn uncertain_request(file: &str) -> Option<&str> {
-    file.strip_prefix(UNCERTAIN_NOTE)
-        .or_else(|| file.strip_prefix(UNTOLD_NOTE))?
-        .strip_suffix(".md")
+    file.strip_prefix(UNCERTAIN_NOTE)?.strip_suffix(".md")
 }
 
 /// How many one-shot agent requests still wait for an answer. Thread posts don't count.
@@ -1602,42 +1626,48 @@ mod tests {
     }
 
     #[test]
-    fn the_person_hears_once_when_an_agent_cant_be_told_its_request_wasnt_delivered() {
+    fn a_sender_on_a_mac_that_cant_be_reached_finds_the_reason_once_yoke_reads_its_file_again() {
         use std::os::unix::fs::PermissionsExt;
-        let rig = crate::bridge::tests::Rig::new();
-        let source = pair(&rig);
-        let t = Threads::new(rig.bridge.store().dir());
-        fs::write(rig.dir.path().join("ticket-fails"), "no route to den-imac").unwrap();
-        let claimed = claimed(&rig, &source);
-        let mode = |m| fs::set_permissions(&claimed, fs::Permissions::from_mode(m)).unwrap();
-        mode(0o555);
-        undelivered(
-            &rig,
-            &source,
-            &t,
-            &format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
-        );
-        mode(0o755);
-        assert!(!claimed.join("ask.md.why").exists());
-        assert_eq!(asks_of_the_person(&t, &source), [UNTOLD]);
+        let hello = format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}");
+        let plan = thread_outgoing("ask.md", "AD", "@eng1 plan it").text;
+        let one = || {
+            let rig = crate::bridge::tests::Rig::new();
+            let source = pair(&rig);
+            (rig, source)
+        };
+        for ((rig, source), text, to) in [(one(), hello, "AP"), (five_engineers(), plan, "eng1")] {
+            let t = Threads::new(rig.bridge.store().dir());
+            fs::write(rig.dir.path().join("ticket-fails"), "no route to host").unwrap();
+            let claimed = claimed(&rig, &source);
+            let mode = |m| fs::set_permissions(&claimed, fs::Permissions::from_mode(m)).unwrap();
+            mode(0o555);
+            undelivered(&rig, &source, &t, &text);
+            assert!(!claimed.join("ask.md.why").exists());
+            mode(0o755);
+            undelivered(&rig, &source, &t, &text);
+            assert_eq!(
+                fs::read_to_string(claimed.join("ask.md.why")).unwrap(),
+                format!("Agent message was not delivered to {to}. It was not resent automatically; check before submitting it again.\n")
+            );
+            assert_eq!(tickets(&rig).len(), 1, "{to}: ticketed once");
+            assert!(asks_of_the_person(&t, &source).is_empty());
+        }
     }
 
-    const UNTOLD: &str = "<!-- yoke:needs-answer -->\nAD's message to AP was not delivered, and Yoke couldn't make sure AD knows. Check AP's live screen, then ask AD to send it again.";
-
     #[test]
-    fn a_resend_that_fails_is_told_to_the_person_when_its_ticket_fails_too() {
+    fn a_corrected_request_of_the_same_name_isnt_told_of_the_first_ones_failure() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);
         let t = Threads::new(rig.bridge.store().dir());
-        request(&rig, &source, "ask.md", "AD", "@AP hello");
-        t.outbox(&rig.bridge, &source.id).unwrap();
-        let sent = t.load(&source.id).unwrap().remove(0);
-        // Nothing goes to AP while its screen can't be read, and AD's own ticket fails.
-        rig.kitchen_cases("  peek|ticket) echo no >&2; exit 1 ;;");
-        // The file AD wrote is long gone from `claimed/`, so nothing can be left beside it.
-        t.resend_agent(&rig.bridge, &source, &sent, &|| true)
-            .unwrap();
-        assert_eq!(asks_of_the_person(&t, &source), [UNTOLD]);
+        let words = |text: &str| format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"{text}\"}}");
+        undelivered(&rig, &source, &t, &words("@AP hello"));
+        let project = rig.bridge.store().load_projects().unwrap().unwrap();
+        let ap = project.iter().find(|p| p.chief == "AP").unwrap();
+        rig.bridge.store().set_chief(&ap.id, "Fern").unwrap();
+        let claimed = claimed(&rig, &source);
+        undelivered(&rig, &source, &t, &words("@Fern hello"));
+        let why = fs::read_to_string(claimed.join("ask.md.why")).unwrap();
+        assert!(why.contains("to Fern.") && !why.contains("AP"), "{why}");
     }
 
     #[test]
