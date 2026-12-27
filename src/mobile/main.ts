@@ -12,6 +12,7 @@ import {
 } from "@tauri-apps/plugin-barcode-scanner";
 import { afterFailure, failure, type Account } from "./accountLogic";
 import { createChat } from "./chat";
+import { createDemo } from "./demo";
 import { shellView, stopBar, stopButtons, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
@@ -42,6 +43,8 @@ const state: ShellState = {
 };
 /** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
 let accountTurn = 0;
+/** The demo, while it is open. */
+let demo: HTMLElement | null = null;
 
 const names = createNameAsk({
   needed: () => invoke<string | null>("name_needed"),
@@ -60,6 +63,10 @@ function atProjects(): string | null {
 }
 
 function render() {
+  // The demo is for a phone with no Mac: one that turns out to be paired shows its own projects.
+  // A scan takes its place too: the camera shows through the page, with Cancel on it.
+  if (state.link.kind !== "unpaired" || state.scanning) demo = null;
+  if (demo) return;
   document.documentElement.classList.toggle("scanning", state.scanning);
   const root = document.getElementById("app")!;
   const project = state.control?.projects?.find((p) => p.id === openProject);
@@ -82,8 +89,20 @@ function render() {
     return;
   }
   if (root.firstElementChild === chat.el) chat.left();
-  root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop }));
+  root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop, demo: openDemo }));
   names.see(atProjects());
+}
+
+/** On the page once: the demo redraws itself until the person leaves it. */
+function openDemo() {
+  demo = createDemo(() => {
+    demo = null;
+    state.tab = "projects";
+    render();
+    // What coming back to the app does, which the demo held off.
+    invoke("link_wake").catch(() => {});
+  });
+  document.getElementById("app")!.replaceChildren(demo);
 }
 
 /** The project whose chat is open. */
@@ -279,6 +298,7 @@ followControl({
 // iOS drops the connection in the background: coming back connects again and catches up.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return chat.left();
+  if (demo) return;
   notifications.reset();
   invoke("link_wake").catch(() => {});
   refreshStop();
