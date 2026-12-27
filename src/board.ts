@@ -130,6 +130,7 @@ import type { PageAccess } from "./components/pagePreview";
 import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
 import { beadsRead } from "./beadsReads";
+import { spelled } from "./spelledName";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
 import { onItsWay } from "./components/waitingRoom";
@@ -2695,7 +2696,7 @@ class Board {
     const owned = !!b.assignee && on.some((w) => same(w.owner?.name) === same(b.assignee));
     return [
       line ? h("span", { class: "worker", title: line }, line) : null,
-      b.assignee && !owned ? h("span", { class: "assignee" }, b.assignee) : null,
+      b.assignee && !owned ? h("span", { class: "assignee" }, spelled(b.assignee)) : null,
     ].filter((x): x is HTMLElement => x !== null);
   }
 
@@ -2763,7 +2764,7 @@ class Board {
   /** Who has the task, and for an unassigned one a way to start it. */
   private assigneeRow(b: Bead, worker?: Worker): Node | string {
     if (this.server) {
-      return this.server.write && !isEpic(b) ? holderPicker(b.assignee?.trim() ?? "", this.server.people, (to) => void this.hold(b, to)) : b.assignee || nobody();
+      return this.server.write && !isEpic(b) ? holderPicker(b.assignee?.trim() ?? "", this.server.people, (to) => void this.hold(b, to)) : spelled(b.assignee ?? "") || nobody();
     }
     // The host picks who has a task or epic; a guest sees who does.
     if (!this.room && b.status !== "closed") {
@@ -2773,10 +2774,10 @@ class Board {
       return h("div", { class: "assignee-row" }, pick, start);
     }
     if (b.assignee && (worker || this.roster().some((name) => name.toLowerCase() === b.assignee?.trim().toLowerCase()))) {
-      return worker ? taskAgent(worker, b.assignee) : h("span", { class: "task-agent" }, b.assignee);
+      return worker ? taskAgent(worker, spelled(b.assignee)) : h("span", { class: "task-agent" }, spelled(b.assignee));
     }
-    if (this.onCards.get(b.id)?.length) return b.assignee || "Not recorded on the task";
-    if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || nobody();
+    if (this.onCards.get(b.id)?.length) return spelled(b.assignee ?? "") || "Not recorded on the task";
+    if (b.assignee || b.issue_type === "epic" || b.status === "closed") return spelled(b.assignee ?? "") || nobody();
     return this.startRow(b);
   }
 

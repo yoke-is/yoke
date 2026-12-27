@@ -50,6 +50,7 @@ import { withShortcut } from "../shortcuts";
 import { leadsList } from "./leadsView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 import { keptPaused, setKeptPaused } from "./limitBanner";
+import { spelled } from "../spelledName";
 import { withHelpAsk } from "./helpAsk";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
@@ -294,7 +295,7 @@ function serverAgents(p: Project): HTMLElement {
   const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
   return h("aside", { class: "panel" }, panelHead(`Agents in ${p.name}`).head,
     list.length
-      ? h("ul", { class: "agents server-agents" }, ...list.map((a) => h("li", {}, h("span", { class: "name" }, a.name), a.owner?.name ? h("span", { class: "note" }, ` · ${a.owner.name}'s`) : null)))
+      ? h("ul", { class: "agents server-agents" }, ...list.map((a) => h("li", {}, h("span", { class: "name" }, a.name), a.owner?.name ? h("span", { class: "note" }, ` · ${spelled(a.owner.name)}'s`) : null)))
       : h("p", { class: "note" }, "An agent shows here once it has written in the chat."));
 }
 
@@ -312,7 +313,7 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   // A name recorded as an email shows as the email's local part, as a signed-in name does, unless
   // that would read as the viewer's own name on someone else's header.
   const recorded = g.owner?.name.trim() ?? "";
-  const local = /^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded;
+  const local = /^[^@\s]+@[^@\s]+$/.test(recorded) ? spelled(recorded.split("@")[0]) : spelled(recorded);
   const viewer = signedInPerson();
   const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
   const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Someone unknown");

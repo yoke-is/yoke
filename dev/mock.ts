@@ -874,7 +874,7 @@ const bead = (b: Record<string, unknown>) => ({
 });
 
 // `?noname`: the person never set a name, so their email's first part stands in for it.
-const MOCK_PERSON = { user_id: "user_mock", name: params.has("noname") ? "" : params.has("firstsignin") ? "DROdio" : "Ana Lee", email: params.has("noname") ? "drodio@example.com" : "ana@example.com", org: params.has("noteam") ? null : "org_mock", org_name: params.has("noteam") ? null : params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
+const MOCK_PERSON = { user_id: "user_mock", name: params.has("noname") ? "" : params.has("firstsignin") ? "DROdio" : "Ana Lee", email: params.has("noname") ? "sam@example.com" : "ana@example.com", org: params.has("noteam") ? null : "org_mock", org_name: params.has("noteam") ? null : params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
 let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : null;
 /** The signed-in person's photo: `?ownphoto` starts with one. */
 let ownPhoto = params.has("ownphoto") ? mockFace(5) : null;

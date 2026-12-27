@@ -42,7 +42,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
         configurable: true,
         get: () => real && (async (cmd, ...rest) => {
           const got = await real(cmd, ...rest);
-          return cmd === 'auth_person' && got ? { ...got, name: '', email: 'drodio@example.com' } : got;
+          return cmd === 'auth_person' && got ? { ...got, name: '', email: 'sam@example.com' } : got;
         }),
         set: (f) => { real = f; },
       });
@@ -77,7 +77,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
     };
 
     await open('signedin=1&noname=1&members=5');
-    assert.equal(await row.textContent(), 'Ddrodio');
+    assert.equal(await row.textContent(), 'Ssam');
     const header = page.locator('.app-bar .member-avatars');
     await header.waitFor();
     const waiting = page.locator('.agent-prompt').filter({ hasText: 'Wren Ito is waiting to join' });
@@ -97,7 +97,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       await dialog.waitFor();
       await menu.waitFor({ state: 'detached' });
       const name = dialog.getByRole('textbox', { name: 'Name' });
-      assert.equal(await name.inputValue(), 'drodio');
+      assert.equal(await name.inputValue(), 'sam');
       assert.equal(await name.evaluate((el) => el === document.activeElement), true, 'the name is ready to type over');
       assert.equal(await dialog.getByRole('button', { name: 'Remove photo' }).count(), 0);
       await shot('3-dialog');
@@ -152,7 +152,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.equal(await name.inputValue(), 'DROdio', 'choosing a picture keeps what is typed');
       await shot('4-dialog-filled');
       // Nothing is saved until Save.
-      assert.equal(await row.textContent(), 'Ddrodio');
+      assert.equal(await row.textContent(), 'Ssam');
       await name.press('Enter');
       await dialog.getByRole('button', { name: 'Saving…' }).waitFor();
       await dialog.waitFor({ state: 'detached' });

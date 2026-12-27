@@ -1,0 +1,65 @@
+// @vitest-environment happy-dom
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { assigneeChoices } from "./assigneeLogic";
+import { arciLabeller } from "./arciPeople";
+import { auditLog, createdEntry, epicStopQuestion } from "./boardLogic";
+import { directory } from "./directoryLogic";
+import { withComments } from "./epicDiscussionLogic";
+import { liveOwnerLine, ownerLine, ownerTitle, rowOwnerLine, workerLine } from "./ownerLogic";
+import { personFacts } from "./personLogic";
+import { shownName } from "./signin";
+import { spelled } from "./spelledName";
+import { authorName } from "./thread";
+
+it("spells a known name its owner's way, whatever case it was recorded in, and leaves every other name alone", () => {
+  expect(["drodio", " Drodio ", "DROdio"].map(spelled)).toEqual(["DROdio", "DROdio", "DROdio"]);
+  expect(["Ana", "drodio2", "drodio@example.com", ""].map(spelled)).toEqual(["Ana", "drodio2", "drodio@example.com", ""]);
+});
+
+it("shows it that way wherever a recorded name is drawn", () => {
+  const owner = { name: "drodio", this_mac: false, user_id: "u" };
+  const at = "2026-12-20T00:00:00Z";
+  const bead = { id: "a-1", title: "T", status: "open", issue_type: "task", assignee: "drodio", created_by: "drodio", created_at: at } as never;
+  const said = {
+    signedIn: [shownName({ user_id: "u", name: "", email: "drodio@example.com", org: null, org_name: null }), shownName({ user_id: "u", name: "drodio", email: "", org: null, org_name: null })],
+    chat: authorName({ name: "drodio", role: "guest" }),
+    person: [personFacts({ name: "x", role: "guest", id: "u" }, [{ id: "u", name: "drodio", admitted: true }] as never, null).name, personFacts({ name: "", role: "host" }, null, { name: "drodio" }).name],
+    owners: [ownerLine(owner), ownerTitle(owner), rowOwnerLine(owner, "Studio", null), liveOwnerLine(owner, "Studio"), workerLine([{ agent: "fern", owner }])],
+    people: directory("drodio", null, []).map((p) => p.name),
+    choices: assigneeChoices("Ana", [{ name: "drodio", admitted: true }], null, false).people,
+    held: assigneeChoices("Ana", [], "drodio", false, ["fern"]).others,
+    accountable: arciLabeller([], () => undefined)({ id: "u", name: "drodio" }),
+    log: auditLog(
+      [{ author: "drodio", text: "noted", created_at: at }],
+      [{ at: 1, by: "drodio", before: "drodio", after: "drodio" }] as never,
+      undefined,
+      createdEntry(bead),
+      [{ at, by: "drodio", field: "assignee", before: "drodio", after: "drodio" }, { at, by: "drodio", field: "assignee", before: "drodio", after: null }, { at, by: "drodio", field: "claim", before: null, after: "drodio" }] as never,
+    ),
+    comments: withComments([], [{ author: "drodio", text: "ok", created_at: at }]).map((l) => l.who),
+    stop: epicStopQuestion({ id: "a", title: "E", status: "open", issue_type: "epic" } as never, [bead], "backlog"),
+  };
+  expect(JSON.stringify(said)).not.toMatch(/drodio/);
+  expect(JSON.stringify(said)).toMatch(/DROdio/);
+});
+
+it("is never written in lower case in the app's own words or the docs", () => {
+  const root = process.cwd();
+  const files = execFileSync("git", ["ls-files", "-z", "--", "src/*.ts", "relay/src/*", "src-tauri/src/*.rs", "*.html", "*.md"], { cwd: root, encoding: "utf8" })
+    .split("\0").filter((f) => f && !/\.test\.|^evidence\/|^test-fixtures\/|^src\/spelledName\.ts$/.test(f));
+  expect(files.length).toBeGreaterThan(500);
+  // A login or folder in a path, address, link or `code` keeps its spelling, as do Rust's own tests.
+  const bare = /(?<![\w/.-])drodio(?![\w/@-]|\.\w)/;
+  expect(bare.test("Ask @drodio.")).toBe(true);
+  expect(["github.com/drodio", "drodio/sparkle", "me@drodio.com", "/Users/drodio/x"].filter((s) => bare.test(s))).toEqual([]);
+  const found = files.flatMap((f) => {
+    let text = readFileSync(join(root, f), "utf8");
+    if (f.endsWith(".rs")) text = text.split(/^#\[cfg\(test\)\]\n(?:pub(?:\(crate\))? )?mod /m)[0];
+    if (f.endsWith(".md")) text = text.replace(/`[^`\n]*`/g, "");
+    return text.split("\n").flatMap((line, i) => (bare.test(line) ? [`${f}:${i + 1}`] : []));
+  });
+  expect(found).toEqual([]);
+});
