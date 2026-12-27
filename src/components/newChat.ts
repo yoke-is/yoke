@@ -46,7 +46,9 @@ export async function openNewChat(p: Project): Promise<void> {
   /** The send a retry repeats: the same words to the same place go under the same id, once. */
   let press = { of: "", id: "" };
 
+  // Not while sending: a failure would have nowhere to show, and reopened, the words could go twice.
   const close = () => {
+    if (sending) return;
     release(false);
     if (el.open) el.close();
     el.remove();

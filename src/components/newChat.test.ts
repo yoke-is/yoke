@@ -115,6 +115,24 @@ it("sends each person their own message, and a second press only to those it did
   expect(shown()).toBe(false);
 });
 
+it("stays open while a message is on its way, so a failure is seen", async () => {
+  let answer = (_: boolean) => {};
+  m.sendMessage.mockImplementationOnce(() => new Promise((done) => { answer = done; }));
+  tick("Engineering");
+  write("Ship it");
+  await send();
+  $<HTMLButtonElement>("button").click();
+  document.querySelector(".new-chat-dialog")!.dispatchEvent(new Event("cancel", { cancelable: true }));
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(shown()).toBe(true);
+  m.sendError.set("p", "That channel is gone.");
+  answer(false);
+  await new Promise((r) => setTimeout(r, 0));
+  expect($(".channel-error").textContent).toBe("That channel is gone.");
+  $<HTMLButtonElement>("button").click();
+  expect(shown()).toBe(false);
+});
+
 it("keeps what was written when closed without sending", async () => {
   write("Half a thought");
   $<HTMLButtonElement>("button").click();

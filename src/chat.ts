@@ -33,7 +33,7 @@ import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, le
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
 import { listen } from "@tauri-apps/api/event";
-import { channelName, currentChannel, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
+import { channelName, currentChannel, haveChannels, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
 import { sentAttachments } from "./attachLogic";
 import type { OwnerAgentMention } from "./ownerAgentsLogic";
@@ -378,6 +378,7 @@ export async function loadThreads(projects: Project[]) {
     projects
       .filter((p) => !p.on_mac && !chat.threads.has(p.id))
       .map(async (p) => {
+        haveChannels(p.id);
         try {
           // With its cursor, so the first poll reads only what came after it, not the whole
           // thread again; a joined room's thread (and an older backend) comes without one.

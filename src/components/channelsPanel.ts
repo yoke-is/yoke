@@ -201,6 +201,12 @@ export function channelsOf(project: string): ChannelsView {
   return view ?? ONLY_GENERAL;
 }
 
+/** Read the host's channels if they never were, so a message naming a group is known to name them in a
+ *  project they haven't opened yet. */
+export function haveChannels(project: string): void {
+  if (!isGuestIn(project) && !views.has(project) && !loading.has(project)) void loadChannels(project);
+}
+
 function loadChannels(project: string): Promise<void> {
   const read = readSaved(project);
   reading.set(project, read);
@@ -661,7 +667,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   return h("nav", { class: "channels", "aria-label": "Channels" },
     compose,
     threadsRow(p.id, listed, unreadThreads),
-    invited && !groups.length ? null : h("section", { class: "dm-list group-list", "aria-label": "Groups" }, forGroups.head, h("ul", {}, ...groups.map(draw)), forGroups.form),
+    invited && !groups.length ? null : h("section", { class: "group-list", "aria-label": "Groups" }, forGroups.head, h("ul", {}, ...groups.map(draw)), forGroups.form),
     dmSection(p.id),
     forChannels.head,
     h("ul", {}, ...rest.map(draw)),

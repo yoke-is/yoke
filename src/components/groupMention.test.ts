@@ -129,6 +129,24 @@ describe("@all, @all-people and @all-agents", () => {
     expect(ownHandles(p as never)).not.toContain("engineering");
   });
 
+  it("tells the host of a group's mention in a project they haven't opened", async () => {
+    const people = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "Engineering", at: 1, people: ["m1"] }], placed: {} };
+    call.mockImplementation(async (cmd: string) => (cmd === "channels_list" ? people : cmd === "chat_history" ? [] : null));
+    try {
+      app.state.role = "host";
+      app.state.joined = [];
+      const { ownHandles } = await import("./chatView");
+      const { loadThreads } = await import("../chat");
+      const other = { ...p, id: "unopened" };
+      expect(ownHandles(other as never)).not.toContain("engineering");
+      await loadThreads([other as never]);
+      await settle();
+      expect(ownHandles(other as never)).toContain("engineering");
+    } finally {
+      call.mockReset();
+    }
+  });
+
   it("offers a guest only @all-people: a guest's message reaches one agent", async () => {
     app.state.role = "guest";
     app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true }];
