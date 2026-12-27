@@ -232,10 +232,15 @@ fn earlier_in(all: &Owners, me: &Person, email: &str) -> Earlier {
         .filter(not_now)
         .cloned()
         .collect();
-    // What they said under an account proven to be theirs stands; what they say now goes over it.
-    let said: BTreeMap<&String, bool> = (verified.iter().chain([&me.user_id]))
-        .filter_map(|by| all.claims.get(by))
-        .flat_map(|c| c.iter().map(|(id, c)| (id, c.yours)))
+    // What they said under an account proven to be theirs stands, the newest answer over the others;
+    // what they said under the account signed in now goes over them all.
+    let mut answers: Vec<_> = (verified.iter().chain([&me.user_id]))
+        .filter_map(|by| Some((*by == me.user_id, all.claims.get(by)?)))
+        .flat_map(|(now, c)| c.iter().map(move |(id, c)| (now, c.at, id, c.yours)))
+        .collect();
+    answers.sort_by_key(|(now, at, ..)| (*now, *at));
+    let said: BTreeMap<&String, bool> = (answers.into_iter())
+        .map(|(_, _, id, yours)| (id, yours))
         .collect();
     let owners = || {
         let current = all.projects.values().flat_map(BTreeMap::values);
@@ -1052,6 +1057,45 @@ pub(crate) mod tests {
             mine_and_asked(&s, &["old"]),
             (vec!["user_later".into()], vec![])
         );
+    }
+
+    #[test]
+    fn the_newest_answer_given_under_an_earlier_account_wins_and_one_given_under_this_one_beats_it()
+    {
+        let (_d, s) = known_by_name();
+        // Each account had an address of its own when it answered, so each was asked.
+        for (by, email, yours) in [
+            ("user_z", "z@example.com", true),
+            ("user_b", "b@example.com", false),
+        ] {
+            sign_in(by, email);
+            assert_eq!(read(&s, &["old"]), ["user_other", "old"]);
+            claim(&s, by, "user_other", Some(yours)).unwrap();
+        }
+        // Both have since verified the address of the account they use now.
+        for by in ["user_z", "user_b"] {
+            sign_in(by, "dro@example.com");
+            read(&s, &["old"]);
+        }
+        let answered_at = |by: &str, at: u64| {
+            edit(&s, |all| {
+                let said = all.claims.get_mut(by).unwrap();
+                said.get_mut("user_other").unwrap().at = at;
+            })
+            .unwrap();
+        };
+        answered_at("user_z", 1);
+        answered_at("user_b", 2);
+        sign_in("user_now", "dro@example.com");
+        assert_eq!(read(&s, &["old"]), ["user_other", ""], "a later no");
+        answered_at("user_z", 3);
+        assert_eq!(read(&s, &["old"]), ["user_now", ""], "a later yes");
+        // What they said under the account signed in now goes over a later answer under another.
+        sign_in("user_b", "dro@example.com");
+        assert_eq!(read(&s, &["old"]), ["user_other", ""], "this one's no");
+        answered_at("user_b", 4);
+        sign_in("user_z", "dro@example.com");
+        assert_eq!(read(&s, &["old"]), ["user_z", ""], "this one's yes");
     }
 
     fn sign_in(id: &str, email: &str) {
