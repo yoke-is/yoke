@@ -410,6 +410,13 @@ pub fn redact_for_memory(text: &str) -> String {
     marked(text, past_codes(text, memory_spans))
 }
 
+/// [`redact_for_memory`], with the first `start` bytes of `text` hidden too, whatever is in them.
+pub fn redact_for_memory_after(start: usize, text: &str) -> String {
+    let mut hide = past_codes(text, memory_spans);
+    hide.push(0..start);
+    marked(text, hide)
+}
+
 /// Byte ranges of `text` that [`redact_for_memory`] hides, not sorted; one can be part of another.
 fn memory_spans(text: &str) -> Vec<Range<usize>> {
     let mut hide: Vec<Range<usize>> = PEM.find_iter(text).map(|m| m.range()).collect();

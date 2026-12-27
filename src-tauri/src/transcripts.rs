@@ -227,11 +227,7 @@ fn redacted(lines: Vec<String>) -> Vec<String> {
             && rest.len() >= MIN_REST
             && (rest.bytes()).any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
         {
-            // Another secret in that word is hidden already: what is left of the word before it.
-            let marker = crate::secrets::MARKER;
-            let shown = out[i].find(marker).unwrap_or(out[i].len()).min(rest.len());
-            let after = &out[i][shown..];
-            out[i] = format!("{marker}{}", after.strip_prefix(marker).unwrap_or(after));
+            out[i] = crate::secrets::redact_for_memory_after(rest.len(), b);
             continue;
         }
         let tail = &a[a.trim_end_matches(word).len()..];
@@ -435,8 +431,35 @@ mod tests {
             let out = redacted(vec![first.to_string(), second]);
             let marker = crate::secrets::MARKER;
             assert!(out[0].ends_with(marker), "{out:?}");
-            assert_eq!(out[1], format!(r#"{marker}"}} done"#), "{first}");
+            assert_eq!(out[1], format!("{marker} done"), "{first}");
         }
+    }
+
+    #[test]
+    fn a_wrapped_secrets_next_word_is_hidden_whole_with_a_code_written_out_in_it() {
+        let m = crate::secrets::MARKER;
+        let link = "https://yoke.is/join/acme/0123456789abcdef#i=ab";
+        let jwt = "tok eyJhbGciOiJIUzI1NiJ9.eyJzdWIi";
+        for (first, word) in [
+            (
+                link,
+                r"Zx81kQ9aa7B\u001b[1mc3D4e5F6g7H8\u001b[0m&w=Qp93kLm2",
+            ),
+            (link, "Zx81kQ9aa7B[1mc3D4e5F6g7H8[0m&w=Qp93kLm2"),
+            (link, "c1Zx81kQ9aa7^[[1mB3D4e5F6g7H8&w=Qp93kLm2"),
+            (jwt, r"OiIx7fN5pQ8\u001b[1msT1vW4yZ7cF0iL.abcdefghij_1Q"),
+            (
+                "password=correcthorse",
+                r"Battery9\u001b[1mAKIAABCDEFGHIJKLMNOP\u001b[0m:Staple77",
+            ),
+        ] {
+            let out = redacted(lines(&[first, &format!("{word} then")]));
+            assert!(out[0].ends_with(m), "{out:?}");
+            assert_eq!(out[1], format!("{m} then"), "{first} {word}");
+        }
+        // That word can name a secret itself: the one after it is hidden as it was.
+        let out = redacted(lines(&[link, "c12&Password: hunter22zqx then"]));
+        assert_eq!(out[1], format!("{m} {m} then"));
     }
 
     #[test]
