@@ -72,8 +72,9 @@ pub trait Host {
     /// The tasks as they are now, for a command that decides a write from one.
     fn beads_now(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
     fn thread(&self, project: &str) -> Result<Vec<Event>, String>;
-    /// A message from the host to the project's Concierge.
-    fn send(&self, project: &str, text: &str) -> Result<(), String>;
+    /// A message from the host to the project's Concierge, `id` being the command's: the same
+    /// command again sends nothing more.
+    fn send(&self, project: &str, text: &str, id: &str) -> Result<(), String>;
     /// The desktop board's move: status, a comment, and a ticket to the Concierge.
     fn move_card(&self, project: &str, bead: &str, column: &str) -> Result<(), String>;
     /// The desktop board's comment: on the bead, and passed to the Concierge.
@@ -739,7 +740,7 @@ impl Control {
                 },
                 Vec::new(),
             ),
-            Ok(op) => self.apply(op, host),
+            Ok(op) => self.apply(op, &id, host),
             Err(e) => (
                 Ack::Refused {
                     error: format!("not a command this Mac takes: {e}"),
@@ -799,7 +800,7 @@ impl Control {
         self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
     }
 
-    fn apply(&mut self, op: Op, host: &dyn Host) -> (Ack, Vec<Wire>) {
+    fn apply(&mut self, op: Op, id: &str, host: &dyn Host) -> (Ack, Vec<Wire>) {
         let refuse = |e: &str| {
             (
                 Ack::Refused {
@@ -825,7 +826,7 @@ impl Control {
                 if !known(&project) {
                     return refuse("No such project on this Mac.");
                 }
-                done(host.send(&project, text.trim()))
+                done(host.send(&project, text.trim(), id))
             }
             Op::Move { project, bead, to } => {
                 if !COLUMNS.iter().any(|(c, _, _)| *c == to) {
@@ -1275,6 +1276,9 @@ pub fn qr_svg(link: &str) -> Result<String, String> {
         .build())
 }
 
+/// What the phone is told of a command whose message, already in the thread, didn't go.
+const NOT_SENT: &str = "That message didn't go. Send it again.";
+
 /// The real Mac: kitchen, bd and the project threads.
 pub struct AppHost {
     pub bridge: Arc<KitchenBridge>,
@@ -1420,15 +1424,32 @@ impl Host for AppHost {
             .map(|p| p.events)
             .map_err(|e| e.to_string())
     }
-    fn send(&self, project: &str, text: &str) -> Result<(), String> {
+    fn send(&self, project: &str, text: &str, id: &str) -> Result<(), String> {
+        // Yoke quit after the thread had it and before the phone was told.
+        let id = Some(id).filter(|id| crate::bridge::check_id(id).is_ok());
+        match id.and_then(|id| self.threads.fate(project, id)) {
+            Some(crate::chat::Fate::Sent) => return Ok(()),
+            Some(crate::chat::Fate::NotSent) => return Err(NOT_SENT.into()),
+            None => {}
+        }
+        // Or after it failed: under this id its answer would stay hidden with it.
+        if let Some(id) = id {
+            let gone = self.threads.taken_back(project, id);
+            if gone.map_err(|e| e.to_string())? {
+                return Err(NOT_SENT.into());
+            }
+        }
         self.threads
-            .send_intake_with(
+            .send_from_room(
                 &self.bridge,
                 project,
                 &self.project(project)?,
+                None,
                 text,
                 None,
                 &self.bridge.host_author(),
+                true,
+                id.map(str::to_string),
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -2497,7 +2518,7 @@ mod tests {
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(self.thread.borrow().clone())
         }
-        fn send(&self, p: &str, text: &str) -> Result<(), String> {
+        fn send(&self, p: &str, text: &str, _: &str) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("send {p} {text}"));
             Ok(())
         }
@@ -2764,7 +2785,7 @@ mod tests {
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(Vec::new())
         }
-        fn send(&self, _: &str, _: &str) -> Result<(), String> {
+        fn send(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
         fn move_card(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
