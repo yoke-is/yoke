@@ -28,7 +28,7 @@ const AWAY_MS = 250;
 /** The most replies drawn: the thread itself has the rest. */
 export const MOST = 20;
 const MAX_HEIGHT_PX = 420;
-/** The fade over what is scrolled out above, as tall in threadPreview.css. */
+/** The most the fade covers of what is scrolled out above. */
 const FADE_PX = 20;
 const GAP_PX = 4;
 const EDGE_PX = 12;
@@ -237,12 +237,16 @@ function draw(o: Open) {
   const newest = drawn.at(-1);
   if (!newest) return;
   const kept = reading && drawn.find((row) => row.dataset.row === reading.dataset.row);
-  // The fade falls on the reply before it, not on who wrote it.
-  list.scrollTop = newest.offsetTop - list.offsetTop - FADE_PX;
+  const start = newest.offsetTop - list.offsetTop;
+  // To the end when the newest fits, and otherwise to its start, with the fade on the reply before it.
+  list.scrollTop = newest.offsetHeight <= list.clientHeight ? list.scrollHeight : start - FADE_PX;
   o.from = list.scrollTop;
   if (top !== null) list.scrollTop = kept ? kept.offsetTop - list.offsetTop + into : top;
   const fade = () => {
     list.classList.toggle("more-above", list.scrollTop > 1);
+    // Never over who wrote the newest, just below the edge.
+    const room = start - list.scrollTop;
+    list.style.setProperty("--fade", `${room >= 0 ? Math.min(FADE_PX, room) : FADE_PX}px`);
     list.classList.toggle("more-below", list.scrollHeight - list.clientHeight - list.scrollTop > 1);
   };
   fade();

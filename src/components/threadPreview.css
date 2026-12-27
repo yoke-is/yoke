@@ -3,7 +3,7 @@
 .thread-preview-count { flex: none; margin-bottom: 8px; color: var(--muted); font-size: 12px; }
 /* It fades at an edge that has more past it. */
 .thread-preview-list { --above: 0px; --below: 0px; flex: 0 1 auto; min-height: 0; overflow: hidden auto; mask-image: linear-gradient(transparent, #000 var(--above), #000 calc(100% - var(--below)), transparent); -webkit-mask-image: linear-gradient(transparent, #000 var(--above), #000 calc(100% - var(--below)), transparent); }
-.thread-preview-list.more-above { --above: 20px; }
+.thread-preview-list.more-above { --above: var(--fade); }
 .thread-preview-list.more-below { --below: 32px; }
 .thread-preview-row + .thread-preview-row { margin-top: 10px; }
 .thread-preview-who { display: flex; align-items: baseline; gap: 8px; }

@@ -481,6 +481,15 @@ describe("the preview of a thread", () => {
     expect(card()).not.toBeNull();
   });
 
+  it("shows a newest reply that just fits to its end, with no fade on who wrote it", async () => {
+    layOut(100, (text) => (text === "Thanks." ? 90 : 60));
+    await start();
+    await rest();
+    expect([list().scrollTop, fades(), list().style.getPropertyValue("--fade")]).toEqual([110, ["more-above"], "10px"]);
+    scrollTo(20);
+    expect(list().style.getPropertyValue("--fade")).toBe("20px");
+  });
+
   it("keeps the replies being read in place when one comes, and shows the new one when none were scrolled to", async () => {
     layOut(100, () => 60);
     const many = Array.from({ length: 20 }, (_, i) => answer("a", 10 + i, `Reply ${i}`));
