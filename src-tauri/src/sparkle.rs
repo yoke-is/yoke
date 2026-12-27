@@ -360,7 +360,7 @@ pub struct Origin {
 /// An agent's `text` without what Yoke or a reply's reviewer put around the words: Yoke's markers, a
 /// notice that the reply wasn't reviewed, and a reviewer's edit note with the original it replaced.
 /// Code stays as written.
-fn words_said(text: &str) -> String {
+pub(crate) fn words_said(text: &str) -> String {
     static MARKUP: OnceLock<Regex> = OnceLock::new();
     static NOTICE: OnceLock<Regex> = OnceLock::new();
     // Code comes first, so markup inside it is kept with it.
@@ -2257,14 +2257,24 @@ mod tests {
         let answer: Event = serde_json::from_value(serde_json::json!({"type":"reply","id":"i",
             "at":2000,"file":"i.md","seq":null,"is_final":true,"text":"private answer"}))
         .unwrap();
+        let unsure = |id: &str, agent: &str| -> Event {
+            serde_json::from_value(serde_json::json!({"type":"posted","id":format!("u-{id}"),
+                "at":2500,"file":format!("send-unconfirmed-{id}.md"),
+                "text":format!("Yoke couldn't confirm that {agent} got this message.")}))
+            .unwrap()
+        };
         let events = vec![
             sent("i", 1000, &private, Author::default(), None),
             answer,
+            unsure("i", "Ada"),
             sent("m2", 3000, "Public ask", Author::default(), None),
+            unsure("m2", "Bo"),
         ];
         let (out, _) = turns(&events, "You");
         let all = serde_json::to_string(&out).unwrap();
         assert!(!all.contains("private"), "{all}");
+        assert!(!all.contains("confirm that Ada"), "{all}");
+        assert!(all.contains("confirm that Bo"), "{all}");
         assert!(all.contains("Public ask"), "{all}");
     }
 
@@ -2355,6 +2365,7 @@ mod tests {
             file: format!("{id}.md"),
             text: text.into(),
             by_concierge: true,
+            answers: None,
         };
         let events = [
             answer("A.md", "_Shown before review._\n\nTests pass; merged."),
@@ -2731,6 +2742,7 @@ mod tests {
             file: format!("{id}.md"),
             text: text.into(),
             by_concierge: true,
+            answers: None,
         };
         let answer = |file: &str, text: &str| Event::Reply {
             id: "m1".into(),
@@ -2780,6 +2792,7 @@ mod tests {
                 file: "o1.md".into(),
                 text: "Research finished".into(),
                 by_concierge: false,
+                answers: None,
             },
             Event::Cancelled {
                 id: "m2".into(),
@@ -2909,6 +2922,7 @@ mod tests {
                 file: "o1.md".into(),
                 text: "Research finished".into(),
                 by_concierge: false,
+                answers: None,
             },
             sent("m2", 4_000, "Cap it", Author::default(), None),
         ];

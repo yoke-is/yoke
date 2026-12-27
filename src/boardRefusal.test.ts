@@ -15,6 +15,8 @@ describe("what a refused task change says", () => {
 
   it("keeps a refusal Yoke worded for the person", () => {
     expect(refusalWords({ kind: "refused", message: "Viewers can't change tasks." })).toBe("Viewers can't change tasks.");
+    for (const code of ["the Keychain refused a new node key (-25293)", "couldn't save the pairing: Permission denied (os error 13)"])
+      expect(refusalWords({ kind: "refused", message: code }, { failed: "Yoke couldn't pair this Mac." })).toBe("Yoke couldn't pair this Mac. Try again, and use Report a problem if it keeps happening.");
   });
 
   it("never shows bd's own words for any other failure", () => {
