@@ -46,9 +46,9 @@ export async function until(what, check) {
   throw new Error(`timed out waiting for ${what}\n${log}`);
 }
 
-/** Builds the Worker and answers its address, two signed-in people, `start`, which starts it and answers
- *  its process, and `call`, a request as one of them. Only inside `endAfter`. */
-export async function localServer() {
+/** Builds the Worker and answers its address, two signed-in people, `start`, which starts it (with
+ *  `optional` settings) and answers its process, and `call`, a request as one of them. Only inside `endAfter`. */
+export async function localServer(optional = []) {
   const bundle = spawnSync(process.execPath, [resolve("node_modules/wrangler/bin/wrangler.js"), "deploy", "--dry-run", "--env=", "--outdir", join(dir, "bundle")], { encoding: "utf8", env: { ...process.env, WRANGLER_SEND_METRICS: "false" } });
   assert.equal(bundle.status, 0, bundle.stdout + bundle.stderr);
 
@@ -81,15 +81,15 @@ const server :Workerd.Worker = (
   ],
   bindings = [
     ${Object.entries(classes).map(([name, c]) => `(name = "${name}", durableObjectNamespace = "${c}"),`).join("\n    ")}
-    ${Object.keys(settings).map((k) => `(name = "${k}", fromEnvironment = "${k}"),`).join("\n    ")}
+    ${[...Object.keys(settings), ...optional].map((k) => `(name = "${k}", fromEnvironment = "${k}"),`).join("\n    ")}
   ],
   durableObjectNamespaces = [${Object.values(classes).map((c) => `(className = "${c}", uniqueKey = "yoke-${c}", enableSql = true)`).join(", ")}],
   durableObjectStorage = (localDisk = "data"),
 );
 `);
   const base = `http://127.0.0.1:${port}`;
-  const start = async () => {
-    const child = run(resolve("node_modules/.bin/workerd"), ["serve", join(dir, "config.capnp")], settings);
+  const start = async (more = {}) => {
+    const child = run(resolve("node_modules/.bin/workerd"), ["serve", join(dir, "config.capnp")], { ...settings, ...more });
     await until("workerd", async () => (await fetch(`${base}/api/health`)).ok);
     return child;
   };

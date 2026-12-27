@@ -162,6 +162,53 @@ describe("@-mentioning the project's people", () => {
     expect(reply.textContent).toContain("ana@mary.com");
   });
 
+  it("sets apart the messages that name the reader, and the reader's name in them", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    const mark = { author: { id: "m1", name: "Mark Smith", role: "guest" } };
+    const sent = (id: string, at: number, text: string, more: object = {}) => ({ type: "sent", id, at, text, to: "p", label: "AD", ...more });
+    chat.threads.set("p", [
+      sent("name", 1, "@Ana and @Mary, is it up?", mark), { type: "reply", id: "name", at: 2, file: "n.md", seq: null, is_final: true, text: "@Ana Lee it is." },
+      sent("all", 3, "@all lunch", mark), sent("people", 4, "@all-people lunch", mark), sent("agents", 5, "@all-agents stop", mark),
+      sent("other", 6, "@Mary lunch?", mark), sent("code", 7, "Run `@Ana` as is", mark), sent("quote", 8, "> @Ana said so", mark),
+      sent("mine", 9, "@all I am late"), sent("reminder", 10, "@Ana renew the domain"),
+    ] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const set = [...document.querySelectorAll<HTMLElement>(".msg.names-you")];
+    expect(set.map((m) => [m.dataset.msg, [...m.querySelectorAll(".mention.you")].map((x) => x.textContent)])).toEqual([
+      ["name", ["AL@Ana"]],
+      ["name#0", ["AL@Ana Lee"]],
+      ["all", ["@all"]],
+      ["people", ["@all-people"]],
+      ["reminder", ["AL@Ana"]],
+    ]);
+  });
+
+  it("sets apart an agent's message that names the reader in full, where someone else shares their first name", async () => {
+    members.push({ id: "m4", name: "Ana Kim", admitted: true, role: "viewer" });
+    try {
+      const { chat } = await import("../chat");
+      const view = await import("./threadTestHelpers");
+      const draw = () => document.body.replaceChildren(view.chatView(p as never));
+      const reply = (id: string, at: number, text: string) => ({ type: "reply", id, at, file: `${id}.md`, seq: null, is_final: true, text });
+      chat.threads.set("p", [
+        { type: "sent", id: "s1", at: 1, text: "who?", to: "p", label: "AD" }, reply("s1", 2, "@Ana Lee it is."),
+        { type: "sent", id: "s2", at: 3, text: "who else?", to: "p", label: "AD" }, reply("s2", 4, "@Ana Kim, or @Ana, not `@Ana Lee`."),
+      ] as never);
+      for (let i = 0; i < 3; i++) {
+        draw();
+        await settle();
+      }
+      expect([...document.querySelectorAll<HTMLElement>(".msg.names-you")].map((m) => m.dataset.msg)).toEqual(["s1#0"]);
+    } finally {
+      members.pop();
+    }
+  });
+
   it("shows a person's mention as a person pill with their face, and an agent's as its agent pill", async () => {
     const { chat } = await import("../chat");
     const view = await import("./threadTestHelpers");
@@ -181,6 +228,9 @@ describe("@-mentioning the project's people", () => {
       ["@marble", false, true],
     ]);
     expect(pills[1].getAttribute("title")).toBe("Mark Smith");
+    // Its @ is set apart, as an agent pill's is, so it takes no room but stays in a copy.
+    expect([...pills].map((m) => m.querySelector(".mention-at")?.textContent)).toEqual(["@", "@", "@"]);
+    expect(pills[0].querySelector(".person-name")?.textContent).toBe("@Ana-Lee");
     // Each person's pill opens their side panel: a room member by their id, the host as themself.
     const { personPanelOpen } = await import("./personPanel");
     (pills[1] as HTMLElement).click();

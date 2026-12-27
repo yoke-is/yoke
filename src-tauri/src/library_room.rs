@@ -6,13 +6,13 @@
 //! passes a guest's parts only to the host. It delivers each host reply only to its admitted
 //! requester as transient presence. A guest also checks the sealed recipient before using it.
 //! An admitted Owner reads the project's Memory finds the same way: the host's app answers
-//! with what its own Memory has found, to that Owner only.
+//! with what its own Memory has found, to that Owner only. So do the agents' latest pictures.
 
 use crate::room::Frame;
 use crate::seal::{RoomKey, Sender};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 /// The relay frame type the parts travel as.
@@ -77,6 +77,12 @@ pub enum Ask {
     },
     /// What the host's Memory has found in the project's chat: an admitted Owner's only.
     Memory {},
+    /// The agents' latest pictures: an admitted Owner's only. `have` is the stamp of each one the
+    /// asker's window holds, by agent.
+    Pictures {
+        #[serde(default)]
+        have: BTreeMap<String, String>,
+    },
 }
 
 impl Ask {
@@ -96,6 +102,11 @@ pub const OWNERS_EDIT: &str = "Only Admins and Team leads can change or remove L
 pub const LEAD_EDIT: &str = "A Team lead can't change or remove what an Admin or the owner added";
 /// Why a guest who isn't an admitted Owner can't open the project's Memory.
 pub const OWNERS_MEMORY: &str = "Only an Admin the owner let in can open the project's Memory";
+/// Why a guest who isn't an admitted Owner can't see the agents' latest pictures.
+pub const OWNERS_PICTURES: &str = "Only an Admin the owner let in can see the agents' pictures";
+/// Why the host's app can't answer with them yet.
+pub const PICTURES_UNREADY: &str =
+    "The owner's Yoke can't read the agents' pictures right now. Trying again.";
 
 /// The host's answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122,6 +133,9 @@ pub enum Reply {
     Memory {
         moments: Vec<crate::sparkle::Moment>,
     },
+    /// The agents' latest pictures follow as JSON: [`crate::progress_pictures::Picture`]s, which
+    /// can take more than a header may.
+    Pictures {},
 }
 
 impl Reply {
@@ -225,6 +239,27 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
     };
     Ok((ask, payload))
 }
+
+/// What an Owner's window says when the host's app couldn't answer with the agents' pictures: the
+/// words the Library uses for the same trouble would name the wrong thing.
+pub fn pictures_refusal(error: String) -> String {
+    let old = error
+        .get(..NOT_AN_ASK.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK));
+    if old || error == crate::guest::LIBRARY_HOST_UPDATE {
+        PICTURES_HOST_UPDATE.into()
+    } else if error == crate::guest::LIBRARY_OFFLINE {
+        PICTURES_OFFLINE.into()
+    } else {
+        error
+    }
+}
+
+/// What an Owner's window says when the host's Yoke predates sharing the agents' pictures.
+pub const PICTURES_HOST_UPDATE: &str =
+    "The owner's Yoke needs an update before it can share the agents' pictures.";
+const PICTURES_OFFLINE: &str =
+    "The owner's Yoke has to be open and online to share the agents' pictures.";
 
 /// The finds the host's Memory keeps for `project` in `dir` (its signed-in person's Memory
 /// folder), as an admitted Owner sees them: none the host dismissed, and without which Library
@@ -838,6 +873,15 @@ mod tests {
             assert_eq!(memory_refusal(error), MEMORY_HOST_UPDATE);
         }
         assert_eq!(memory_refusal(OWNERS_MEMORY.into()), OWNERS_MEMORY);
+        assert_eq!(
+            pictures_refusal("Not a Library ask: unknown variant `pictures`.".into()),
+            "The owner's Yoke needs an update before it can share the agents' pictures."
+        );
+        assert_eq!(
+            pictures_refusal(crate::guest::LIBRARY_OFFLINE.into()),
+            "The owner's Yoke has to be open and online to share the agents' pictures."
+        );
+        assert_eq!(pictures_refusal(OWNERS_PICTURES.into()), OWNERS_PICTURES);
         assert_eq!(memory_refusal("é".into()), "é");
         let old = format!("{NOT_AN_ASK}: unknown field `labels`");
         assert_eq!(labels_refusal(old), LABELS_HOST_UPDATE);
