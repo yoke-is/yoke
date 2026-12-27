@@ -35,6 +35,9 @@ function inAskScope(el: Element | null, project: string | null): boolean {
 /** Whether `text` repeats a message only the host sees: many views draw a thread's words. */
 const hostOnlyWords = (text: string): boolean => [...chat.threads.values()].some((events) => repeatsHostOnly(events, text));
 
+/** What a click presses. Rows and cards that take one show the hand instead. */
+const CLICKED = "button, a, label, summary, [role='button']";
+
 /** A row of a thread, which `HOST_ONLY` marks when only the host sees it. */
 const CHAT_ROW = ".msg[data-msg]";
 
@@ -344,10 +347,11 @@ export function installDragToChat(): void {
       if (start.still) {
         const { pressed, moved } = start.still;
         endDrag();
-        // The browser clicks whatever holds both ends of the drag: from a dialog out of it, that is the
-        // backdrop, whose click closes the dialog. A button the pointer slid on and is still over is pressed.
-        const control = pressed.closest("button, a, label, summary, [role='button']");
-        if (moved && !(e.target instanceof Node && control?.contains(e.target))) swallowClick();
+        // The browser clicks whatever holds both ends of the drag. From a dialog out of it, that is the
+        // backdrop, whose click closes the dialog; on one button or row, it is what the person pressed.
+        let both: Element | null = pressed;
+        while (both && !(e.target instanceof Node && both.contains(e.target))) both = both.parentElement;
+        if (moved && !(both && (both.closest(CLICKED) || getComputedStyle(both).cursor === "pointer"))) swallowClick();
         return;
       }
       if (!box) {

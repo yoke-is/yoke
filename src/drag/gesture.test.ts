@@ -211,6 +211,13 @@ it("turned off, a drag out of a dialog doesn't click its backdrop, and a slip on
     expect(await drag(button, scrim, 75, scrim)).toBe(0);
     expect(await drag(label, mark, 12, button)).toBe(1);
     expect(await drag(scrim, scrim, 3, scrim)).toBe(1);
+    // A row that shows the hand is pressed as a button is.
+    const row = document.createElement("div");
+    row.style.cursor = "pointer";
+    row.append(label, mark);
+    dialog.append(row);
+    expect(await drag(label, mark, 12, row)).toBe(1);
+    expect(await drag(label, scrim, 75, scrim)).toBe(0);
   } finally {
     localStorage.removeItem("yoke.drag-capture");
   }
