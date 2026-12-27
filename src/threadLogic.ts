@@ -1,5 +1,7 @@
-// Reply threads, worked out from what each message quotes. A message that answers another carries a
-// quote of it (replyLogic.ts), so nothing else is stored: an older quoted reply is in a thread too.
+// Reply threads, worked out from what each message answers. One a person sends carries a quote of
+// what it answers (replyLogic.ts), so an older quoted reply is in a thread too; one an agent posts
+// unasked names it.
+import { lineAbout } from "./imessageLogic";
 import { decodeReply } from "./replyLogic";
 import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
@@ -39,7 +41,7 @@ export interface Threads {
   goesTo: (context: string | undefined) => string | null;
 }
 
-/** `groups` sorted into threads. One whose quoted message isn't among them stands on its own. */
+/** `groups` sorted into threads. One that answers a message not among them stands on its own. */
 export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<string, string>): Threads {
   const at = new Map(groups.map(([first]) => [first.id, first]));
   const roots = new Map<string, string>();
@@ -49,16 +51,17 @@ export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<str
     return roots.get(first) ?? first;
   };
   // Help is a talk in the channel itself, so nothing hangs from it.
-  const parentOf = (context: string | undefined) => {
-    const ref = decodeReply(context);
-    const above = ref && at.get(firstId.get(ref.id) ?? ref.id);
+  const parent = (id: string | undefined) => {
+    const above = id ? at.get(firstId.get(id) ?? id) : undefined;
     return above && !isHelpTurn(above) ? above : null;
   };
+  const parentOf = (context: string | undefined) => parent(decodeReply(context)?.id);
   for (const group of groups) {
     const [first] = group;
-    const above = parentOf(first.context);
-    // Only what came before can be answered.
-    if (!above || above === first || above.at > first.at) continue;
+    const above = first.posted ? parent(first.answers) : parentOf(first.context);
+    // Only what came before can be answered. A post's was checked when it was made, by a Mac whose
+    // clock can be behind an invited person's.
+    if (!above || above === first || (!first.posted && above.at > first.at)) continue;
     const root = top(above.id);
     if (root === first.id) continue;
     roots.set(first.id, root);
@@ -71,6 +74,9 @@ export function threadsIn(groups: readonly TurnGroup[], firstId: ReadonlyMap<str
 
 /** Whether what answers `t` goes in its thread: not Help's, nor the one reply a posted message is. */
 export const answersInThread = (t: Turn): boolean => !t.posted && !isHelpTurn(t);
+/** Whether an agent's words in `t` are under `root`, the message its thread hangs from: a posted
+ *  message there is one of its replies. */
+export const underRoot = (t: Turn, root: string): boolean => (t.posted ? t.id !== root : answersInThread(t));
 
 /** A message as a thread lists it: its anchors, and whose it is when a person sent it. */
 interface ThreadRow { keys: string[]; at: number; sent?: Turn; progress?: boolean }
@@ -82,7 +88,7 @@ export function threadRows(groups: readonly TurnGroup[]): ThreadRow[] {
     if (t.interrupted) continue;
     if (t === group[0] && !t.posted) rows.push({ keys: group.map((x) => x.id), at: group === groups[0] ? 0 : t.at, sent: t });
     if (!t.steered) t.replies.forEach((r, n) => {
-      if (!r.note) rows.push({ keys: [`${t.id}#${n}`], at: answersInThread(t) ? r.at : 0, progress: !r.isFinal });
+      if (!r.note) rows.push({ keys: [`${t.id}#${n}`], at: underRoot(t, groups[0][0].id) ? r.at : 0, progress: !r.isFinal });
     });
   }
   return rows.sort((a, b) => a.at - b.at);
@@ -92,7 +98,7 @@ export function threadRows(groups: readonly TurnGroup[]): ThreadRow[] {
  *  above their message `reply` (or the thread's end, for one not in it yet). Their own messages and
  *  agents' progress don't count as between, since the message box answers the newest answer. */
 export function answersAbove(rows: readonly ThreadRow[], key: string, by: Author, reply?: Turn): boolean {
-  const end = reply ? rows.findIndex((row) => row.sent === reply) : rows.length;
+  const end = reply ? rows.findIndex((row) => row.sent?.id === reply.id) : rows.length;
   for (let i = end - 1; i >= 0; i--) {
     const row = rows[i];
     if (row.keys.includes(key)) return true;
@@ -116,20 +122,21 @@ export interface ThreadSummary {
   newest: { by: Participant; text: string; own: boolean } | null;
 }
 
-export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: (t: Turn) => boolean): ThreadSummary | null {
+/** `project` is the one the thread is in, whose Concierge posts there. */
+export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: (t: Turn) => boolean, project: string): ThreadSummary | null {
   const sum: ThreadSummary = { count: 0, progress: false, who: [], last: 0, lastOther: 0, newest: null };
   const said: { at: number; key: string; by: Participant; own: boolean; text: string }[] = [];
   for (const group of [root, ...replies]) {
     const [first] = group;
-    if (group !== root) said.push({ at: first.at, key: `p|${first.author.role}|${first.author.id ?? first.author.name}`, by: { person: first.author }, own: mine(first), text: first.text });
-    for (const t of group) for (const r of answersInThread(t) ? t.replies : []) {
+    if (group !== root && !first.posted) said.push({ at: first.at, key: `p|${first.author.role}|${first.author.id ?? first.author.name}`, by: { person: first.author }, own: mine(first), text: first.text });
+    for (const t of group) for (const r of underRoot(t, root[0].id) ? t.replies : []) {
       if (r.note) continue;
       if (!r.isFinal) {
         sum.progress = true;
         continue;
       }
       const agent = r.from || t.cook || "";
-      said.push({ at: r.at, key: `a|${t.to}|${agent || t.label}`, by: { agent, turn: t }, own: false, text: r.text });
+      said.push({ at: r.at, key: `a|${t.posted ? project : t.to}|${agent || t.bot || ""}`, by: { agent, turn: t }, own: false, text: r.text });
     }
   }
   if (!said.length && !sum.progress) return null;
@@ -150,8 +157,9 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
 export interface MyThread { root: Turn; turns: Turn[]; channel: string; sum: ThreadSummary }
 
 /** The threads with replies that `viewer` started, wrote in or was @-mentioned in (by one of the
- *  handles `me`), in every channel of `view`, the one with the newest reply first. */
-export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[]): MyThread[] {
+ *  handles `me`), in every channel of `view`, the one with the newest reply first. `project` is the
+ *  one they are in. */
+export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[], project: string): MyThread[] {
   const byChannel = new Map<string, Turn[]>();
   for (const t of turns) {
     const channel = channelOf(t, view);
@@ -169,7 +177,7 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
       const [root] = group;
       if (top(root.id) !== root.id || isHelpTurn(root)) continue;
       const replies = under.get(root.id) ?? [];
-      const sum = summarize(group, replies, mine);
+      const sum = summarize(group, replies, mine, project);
       const turns = [group, ...replies].flat();
       if (sum?.count && turns.some((t) => mine(t) || names(t))) out.push({ root, turns, channel, sum });
     }
@@ -188,13 +196,14 @@ export const threadLinked = (id: string): string | null => (id.startsWith(THREAD
 
 const privates = new WeakMap<readonly ChatEvent[], Set<string>>();
 /** The messages only the host may see, by id, which no secret link may hold: their iMessages, and
- *  what quotes one. Yoke marks the first two in their text; an answer has its message's id. */
+ *  what quotes or answers one, and the lines about either. Yoke marks the first two in their text; an answer has its message's id. */
 export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   let ids = privates.get(events);
   if (ids) return ids;
   privates.set(events, (ids = new Set()));
   for (const e of events) {
-    if (e.type === "sent" && (e.text.includes("<!-- yoke:imessage") || ids.has(decodeReply(e.context)?.id ?? ""))) ids.add(e.id);
+    const is = (id: string | undefined) => ids!.has(id ?? "");
+    if (e.type === "sent" ? e.text.includes("<!-- yoke:imessage") || is(decodeReply(e.context)?.id) : is(lineAbout(e)) || (e.type === "posted" && is(e.answers))) ids.add(e.id);
   }
   return ids;
 }
