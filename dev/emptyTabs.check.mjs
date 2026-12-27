@@ -24,7 +24,7 @@ async function run(engine) {
     const box = (page) => page.locator('.composer-wrap .vc-text').first().evaluate((el) => el.value);
     for (const [width, scheme] of [[1280, 'light'], [820, 'dark']]) {
       const page = await open(NEW, width, scheme);
-      for (const [label, title] of [['Build', 'No tasks yet'], ['Ship', 'Nothing shipped yet']]) {
+      for (const [label, title] of [['Build', 'No tasks yet'], ['Ship', 'Nothing shipped from Yoke yet']]) {
         await tab(page, label);
         await intro(page).waitFor();
         assert.equal(await intro(page).locator('h2').textContent(), title);
@@ -50,6 +50,13 @@ async function run(engine) {
       await page.locator('.deploy-view .empty-tab').waitFor();
       await page.close();
     }
+    // Opened, the other ways to say how it ships stay open through a redraw.
+    const other = await open(NEW);
+    await tab(other, 'Ship');
+    await other.locator('.deploy-already > summary').click();
+    await other.evaluate(() => new Promise((r) => setTimeout(r, 100)).then(() => import('/src/app.ts')).then((a) => a.render()));
+    assert.ok(await other.locator('.deploy-already .deploy-document').isVisible());
+    await other.close();
     // Something to deploy: Deploy preview is the way in.
     const ready = await open(NEW.replace('&site=none', ''));
     await tab(ready, 'Ship');

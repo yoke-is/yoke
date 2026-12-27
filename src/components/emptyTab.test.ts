@@ -1,0 +1,109 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+const app = vi.hoisted(() => ({ call: vi.fn(), lastBuildView: () => "board", render: vi.fn(), setView: vi.fn(), swarmPreparing: () => false }));
+const chat = vi.hoisted(() => ({ sendMessage: vi.fn(), threadTurns: vi.fn(() => [] as unknown[]) }));
+const writeRequest = vi.hoisted(() => vi.fn());
+const role = vi.hoisted(() => ({ access: "contributor", server: undefined as object | undefined }));
+vi.mock("../app", () => app);
+vi.mock("../chat", () => chat);
+vi.mock("./composer", () => ({ writeRequest }));
+vi.mock("../role", async (original) => ({ ...(await original<object>()), accessIn: () => role.access, onServer: () => role.server }));
+vi.mock("./starterCi", () => ({ starterCi: () => null, reloadCi: vi.fn() }));
+vi.mock("./knightwatchAsk", () => ({ knightwatchAsk: () => null, reloadAsk: vi.fn() }));
+vi.mock("./shippingStats", () => ({ shippingSection: () => null, reloadShipping: vi.fn() }));
+import { discoveryView } from "./deployView";
+import { noTasks } from "./emptyTab";
+import { firstDeploy } from "./sitePreview";
+import type { Project } from "../logic";
+
+let n = 0;
+let project: Project;
+beforeEach(() => { vi.clearAllMocks(); project = { id: `p${++n}`, name: "Garden" } as Project; });
+
+const folder = { local: true, site: null, live: null, history: [], products: [], unlisted: [], pack: { state: "none", paid_until: null, price_credits: 5 } };
+/** Reads the project's site as `site` answers. */
+async function reads(site: object | Error) {
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd !== "site_deploy_state") return null;
+    if (site instanceof Error) throw site;
+    return { ...folder, ...site };
+  });
+  firstDeploy(project);
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+}
+const NO_ORIGIN = "No GitHub.com origin was detected. Other hosts and folders can use a deployment note.";
+const value = { repository: null, methods: [], instructions: null, warnings: [NO_ORIGIN], needs_instructions: true };
+const state = (more: object = {}, over: object = {}) => ({ loading: false, sending: false, sent: false, value: { ...value, ...more }, ...over });
+const ship = (more: object = {}, over: object = {}) => discoveryView(project, state(more, over) as never, vi.fn());
+const intro = (view: HTMLElement) => view.querySelector(".empty-tab");
+
+it("says what Ship is for while nothing has shipped, with a request to start from that it doesn't send", async () => {
+  await reads({});
+  const view = ship();
+  expect([...view.querySelectorAll("h2")].map((e) => e.textContent)).toEqual(["Nothing shipped from Yoke yet"]);
+  expect(intro(view)!.textContent).toContain("Ship is where your work goes out to people, such as a web page, an app or a release.");
+  intro(view)!.querySelector<HTMLButtonElement>(".btn.primary")!.click();
+  expect(writeRequest).toHaveBeenCalledWith(project, expect.stringMatching(/^Make a simple web page/));
+  expect(chat.sendMessage).not.toHaveBeenCalled();
+  const other = view.querySelector<HTMLDetailsElement>(".deploy-already")!;
+  expect([other.open, !!other.querySelector(".deploy-document"), !!other.querySelector(".deploy-note-write")]).toEqual([false, true, true]);
+});
+
+it("keeps the other ways to say how it ships open across a redraw, once opened", async () => {
+  await reads({});
+  const s = state();
+  const draw = () => { const v = discoveryView(project, s as never, vi.fn()); document.body.replaceChildren(v); return v.querySelector<HTMLDetailsElement>(".deploy-already")!; };
+  const first = draw();
+  first.open = true;
+  first.dispatchEvent(new Event("toggle"));
+  expect(draw().open).toBe(true);
+});
+
+it("leaves the first step to Deploy preview once the folder has something to deploy", async () => {
+  await reads({ site: "dist" });
+  expect(intro(ship())).not.toBeNull();
+  expect(intro(ship())!.querySelector("button.primary")).toBeNull();
+});
+
+it.each([
+  ["a taken-down preview", { history: [{ action: "take_down" }] }],
+  ["a live preview", { live: "https://x.example" }],
+  ["a preview the relay holds", { pack: { state: "paused" } }],
+  ["a product of its own", { products: [{ id: "p.a", name: "Dash" }] }],
+  ["a preview this Mac never logged", { unlisted: [{ id: "p.b" }] }],
+  ["a project on another Mac", { local: false }],
+  ["a site that couldn't be read", new Error("x")],
+])("keeps Ship's usual words, and its request to the Concierge in view, for %s", async (_what, site) => {
+  await reads(site);
+  const view = ship();
+  expect(intro(view)).toBeNull();
+  expect(view.querySelector("header > .deploy-document")).not.toBeNull();
+});
+
+it("doesn't say nothing has shipped when GitHub or the note couldn't be read", async () => {
+  await reads({});
+  const repository = "acme/garden";
+  expect(intro(ship({ repository, warnings: [], open_pulls: [] }))).not.toBeNull();
+  expect(intro(ship({ repository, warnings: [], open_pulls: null }))).toBeNull();
+  expect(intro(ship({ repository, warnings: ["Could not inspect GitHub releases."], open_pulls: [] }))).toBeNull();
+  expect(intro(ship({ warnings: [NO_ORIGIN, "The deployment note couldn't be read."] }))).toBeNull();
+});
+
+it("drops Ship's first words once something ships or is on its way", async () => {
+  await reads({});
+  for (const more of [{ methods: [{ name: "Release", evidence: "v1", candidate: true }] }, { repository: "acme/garden", warnings: [], open_pulls: [{ number: 1 }] }, { instructions: "How", needs_instructions: false }]) expect(intro(ship(more))).toBeNull();
+  expect(intro(ship({}, { sent: true }))).toBeNull();
+});
+
+it("offers Build's example to whoever can ask for a task, and only the words to a Viewer or on the server", () => {
+  const says = "Build shows this project's tasks: what's waiting, what agents are working on, and what's done.";
+  const button = () => { const el = noTasks(project); expect(el.textContent).toContain(says); return el.querySelector("button"); };
+  button()!.click();
+  expect(writeRequest).toHaveBeenCalledWith(project, expect.stringMatching(/^Break the first version/));
+  role.access = "viewer";
+  expect(button()).toBeNull();
+  role.access = "contributor";
+  role.server = {};
+  expect(button()).toBeNull();
+  role.server = undefined;
+});

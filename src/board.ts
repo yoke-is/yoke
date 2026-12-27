@@ -1769,14 +1769,14 @@ class Board {
     if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
-    const empty = !this.presentation && !this.error && known.length === 0 && !this.links.omittedBeads?.() ? this.links.noTasks?.() : undefined;
-    if (empty) nodes.push(empty);
     if (!this.presentation && this.server?.write) nodes.push(newTask(this.newTask, (title) => this.create(title), () => this.render()));
     const byId = new Map(known.map((b) => [b.id, b]));
     // A guest's work waits in the same line as the host's: their cards say where.
     // A snapshot that left tasks out can't number the line truly, so it doesn't number it.
     this.order = this.snapshot && !(this.links.omittedBeads?.() ?? 0) ? workOrder(known) : new Map();
     if (this.order.size) model.columns.backlog = inLineOrder(model.columns.backlog, this.order);
+    const empty = !this.presentation && !this.error && known.length === 0 && !this.links.omittedBeads?.() ? this.links.noTasks?.() : undefined;
+    if (empty) nodes.push(empty);
     if (!this.presentation) nodes.push(
       h(
         "div",

@@ -113,6 +113,7 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
 }
 type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; draft?: string; saving?: boolean; saveError?: string;
   /** The saved note open for editing, as typed so far. */ editing?: string; changing?: boolean; changeError?: string;
+  /** The other ways to say how it ships are open. */ already?: boolean;
   /** The last edit or clear: the note before it, which Undo puts back, and the note it left (null when cleared). */ undo?: { was: string; left: string | null } };
 /** How often, and for how long, the tab looks for the note the Concierge was asked to write. */
 export const NOTE_POLL_MS = 20_000;
@@ -140,6 +141,13 @@ function watchNote(p: Project, state: Loaded) {
       render();
     }, () => {}).finally(() => (reading = false));
   }, NOTE_POLL_MS);
+}
+
+/** Ship's ways to say how a project ships, folded while nothing has shipped; it stays open across redraws. */
+function already(state: Loaded, ...content: (Node | null)[]): HTMLElement {
+  const el = h("details", { class: "deploy-already", ...(state.already || state.draft || state.sendError ? { open: "" } : {}) }, ...content) as HTMLDetailsElement;
+  el.addEventListener("toggle", () => { if (el.isConnected) state.already = el.open; });
+  return el;
 }
 
 /** The person writes the note themselves: how it ships, or a link to where that is written down. */
@@ -287,16 +295,19 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   const showAsk = value?.needs_instructions && !state.sent;
   const reply = conciergeReply(threadTurns(p.id), p.id);
   const first = firstDeploy(p);
-  const nothingYet = !!showAsk && !reply && !!first && first !== "shipped" && !value.methods.length && !value.open_pulls?.length && !value.knightwatch?.length;
+  // Any other warning is a read that failed, which may have hidden something shipped.
+  const allRead = !!value && value.warnings.every(w => w.startsWith("No GitHub.com origin ")) && (!value.repository || !!value.open_pulls);
+  const nothingYet = !!showAsk && !reply && allRead && (first === "nothing" || first === "ready")
+    && !value.methods.length && !value.open_pulls?.length && !value.knightwatch?.length;
   return h("main", { class: "deploy-view", "aria-label": "Ship" },
     nothingYet ? h("header", { class: "deploy-title" },
       emptyTab({
-        title: "Nothing shipped yet",
+        title: "Nothing shipped from Yoke yet",
         says: "Ship is where your work goes out to people, such as a web page, an app or a release.",
         aside: retry,
         next: first === "nothing" ? firstRequest(p, "Make a simple web page about this project in its folder, ready to publish from Ship.") : [],
       }),
-      h("details", { class: "deploy-already", ...(state.draft || state.sendError ? { open: "" } : {}) },
+      already(state,
         h("summary", {}, "This project already ships another way"),
         h("p", {}, "Ask the Concierge to find out how and write it down here, or write it yourself."),
         ask,

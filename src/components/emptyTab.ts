@@ -2,6 +2,7 @@
 // to get the first thing in.
 import type { Project } from "../logic";
 import { button, focusKeyed, h, type Child } from "../dom";
+import { accessIn, onServer } from "../role";
 import { writeRequest } from "./composer";
 
 interface EmptyTab {
@@ -25,4 +26,14 @@ export function firstRequest(p: Project, request: string): Child[] {
     h("p", { class: "empty-tab-example" }, `Ask for it in Chat, for example: “${request}”`),
     focusKeyed(button("Put this in the message box", () => writeRequest(p, request), "btn primary"), `empty-tab:${p.id}`),
   ];
+}
+
+/** Build with no tasks. */
+export function noTasks(p: Project): HTMLElement {
+  return emptyTab({
+    title: "No tasks yet",
+    says: "Build shows this project's tasks: what's waiting, what agents are working on, and what's done.",
+    // On the server there is no Concierge to ask: the board has its own form for a new task. A Viewer can't add one.
+    next: onServer(p.id) || accessIn(p.id) === "viewer" ? [] : firstRequest(p, "Break the first version of this project into a few small tasks and add them to the board."),
+  });
 }
