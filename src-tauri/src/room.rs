@@ -4976,15 +4976,17 @@ impl HostRoom {
     /// there, routed to that person alone and holding only their own role's reusable link, made
     /// here when there is none yet. A link that can't be made fails the whole pass, so every
     /// notice made is for everyone in `people`: the caller sends them all, then notes them told
-    /// (`told`).
+    /// (`told`). They are under the project's first key, the one people in the old room hold: this
+    /// room's key changes aren't announced there. None while this room is frozen.
     pub fn moved_notices(
         &mut self,
         people: &[(String, RoomRole)],
         links: &dyn Links,
     ) -> Result<Vec<Frame>, String> {
-        let Some(from) = self.room.moved_from.clone() else {
+        let Some(from) = self.room.moved_from.clone().filter(|_| !self.frozen()) else {
             return Ok(Vec::new());
         };
+        let key = RoomKey::decode(&self.room.key).ok_or("bad key")?;
         let mut out = Vec::new();
         let now = crate::chat::now_ms();
         for (id, role) in people {
@@ -4999,12 +5001,7 @@ impl HostRoom {
                 room: self.room.room.clone(),
                 secret: l.secret.clone(),
             };
-            out.push(crate::dm::seal(
-                &self.key,
-                Sender::Host,
-                &from.room,
-                &notice,
-            ));
+            out.push(crate::dm::seal(&key, Sender::Host, &from.room, &notice));
         }
         Ok(out)
     }
