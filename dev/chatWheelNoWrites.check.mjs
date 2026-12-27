@@ -63,7 +63,7 @@ async function run(engine) {
       localStorage.setItem(key, JSON.stringify(events.map((e) => (e.type === 'sent' && /^w/.test(e.id) ? { ...e, at: Date.now() - 3_600_000 } : e))));
     }, [`yoke-mock-thread-${ID}`, events]);
     await page.addInitScript(instrument);
-    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none&nopush`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.locator(`.thread [data-msg="q${TURNS - 1}#0"]`).waitFor({ state: 'attached' });
     await page.waitForTimeout(1500);
@@ -96,8 +96,10 @@ async function run(engine) {
       tick();
     });
 
-    // Answers land for all the waiting turns as the wheel starts to move up: the app's next poll
-    // brings them together. Landing one by one, a poll in between brought only some of them.
+    // Answers land for all the waiting turns once the wheel moves up, and with `nopush` only the app's
+    // next poll brings them, all together. Most of the growth is each turn's "Not filed yet" line, which
+    // waits for a read of the tasks, at most one every 4 s: answers read one by one got it 4 s apart.
+    await page.mouse.wheel(0, STEP_PX);
     await page.evaluate(async ([id, first, count]) => {
       const { call } = await import('/src/app.ts');
       for (let n = first; n < first + count; n++) await call('chat_record', { id, event: { type: 'reply', id: `w${n}`, at: Date.now(), file: `w${n}.md`, seq: null, is_final: true, text: `The answer to w${n}.\n\n${'It took a while to find. '.repeat(12)}` } });
