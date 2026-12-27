@@ -25,15 +25,15 @@ export function availabilityControl(owner = false): HTMLElement | null {
     modes.append(b);
   }
   if (!local) return h("span", { class: "availability" }, modes);
-  // Away was pressed with no chat chosen: opening the settings now carries on from there.
+  // Away was pressed with no chat chosen yet.
   const choose = availability.choosingAway && !availability.open;
-  const settings = button(icon(ChevronDown, 12), () => void availabilitySettings(choose), "availability-settings");
+  const settings = button(icon(ChevronDown, 12), () => void availabilitySettings(), "availability-settings");
   settings.setAttribute("aria-label", "Here/Away settings");
   settings.setAttribute("aria-expanded", String(availability.open));
   const problem = availability.error ?? value?.problem;
   const note = choose ? "Choose iMessage chat" : value?.stopped && value.mode === "away" ? "iMessage paused" : problem ? "iMessage needs attention" : value?.automatic ? "Automatically Away" : "";
   const wrap = h("span", { class: "availability" }, modes, settings,
-    note ? button([problem && !choose ? icon(CircleAlert, 12) : null, note], () => void availabilitySettings(choose), problem && !choose ? "availability-note problem" : "availability-note") : null);
+    note ? button([problem && !choose ? icon(CircleAlert, 12) : null, note], () => void availabilitySettings(), problem && !choose ? "availability-note problem" : "availability-note") : null);
   if (choose) wrap.querySelector<HTMLElement>(".availability-note")!.title = "Away sends to your private iMessage chat. Choose it to go Away.";
   if (!availability.open) return wrap;
   const minutes = h("select", { "aria-label": "Automatically Away" });

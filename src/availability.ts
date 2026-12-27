@@ -50,9 +50,9 @@ export async function refreshAvailability() {
   } finally { reading = false; }
   if (mine === generation && JSON.stringify([availability.value, availability.error]) !== shown) render(SOON);
 }
-export async function availabilitySettings(away = false) {
-  availability.open = !availability.open || away;
-  availability.choosingAway = away;
+export async function availabilitySettings() {
+  availability.open = !availability.open;
+  if (!availability.open) availability.choosingAway = false;
   render();
   if (!availability.open) return;
   // Read again on every open: Plow may have been connected since.
