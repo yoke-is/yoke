@@ -81,6 +81,10 @@ let owner: string | null | undefined;
 /** Counts sends, so a read that a send overtook doesn't put back the thread from before it. */
 let sends = 0;
 
+/** What was open when `who`'s saved sign-in turned out to have ended, for when they sign in again,
+ *  however they do: they never signed out, so nothing they typed goes. */
+let ended: { who: string; open: OpenTicket | null; left: Map<number, OpenTicket> } | null = null;
+
 /** Who is signed in now. What the last account's list gave goes the moment that changes. */
 function sameAccount(): string | null {
   const who = signedInPerson()?.user_id ?? null;
@@ -97,6 +101,17 @@ function sameAccount(): string | null {
   if (list) {
     list = { tickets: null, more: false, error: null, loading: false };
     if (who) queueMicrotask(() => void readTickets());
+  }
+  if (who) {
+    if (ended?.who === who) {
+      for (const [n, o] of ended.left) left.set(n, o);
+      if (!open && ended.open) {
+        open = ended.open;
+        startPolling();
+        queueMicrotask(() => void refreshTicket());
+      }
+    }
+    ended = null;
   }
   return who;
 }
@@ -145,30 +160,16 @@ export async function readTickets() {
   } catch (e) {
     l.loading = false;
     // The saved sign-in ended while Yoke ran: ask for it again, unless this list is no longer shown.
-    if (list === l && sameAccount() === who && signInAgain(e, "See your tickets", signedBackIn(who))) return;
+    if (list === l && sameAccount() === who) {
+      ended = { who, open: open?.link ? open : null, left: new Map(left) };
+      if (signInAgain(e, "See your tickets", () => { if (openTicket() && !list) openTicketList(); })) return;
+      ended = null;
+    }
     l.error = words(e, "Yoke couldn't read your tickets. Try again.");
   }
   l.loading = false;
   // Another account's sign-in or a new opening made a list of its own meanwhile.
   if (list === l) render();
-}
-
-/** What to do once someone signs in after `who`'s sign-in ended: the ticket picked from the list and
- *  the half-written answers, which went with it, come back if it is `who` again. */
-function signedBackIn(who: string): () => void {
-  const was = open;
-  const drafts = [...left];
-  return () => {
-    if (sameAccount() === who) {
-      for (const [n, o] of drafts) left.set(n, o);
-      if (!open && was) {
-        open = was;
-        list = { tickets: null, more: false, error: null, loading: false };
-        startPolling();
-      }
-    }
-    void readTickets();
-  };
 }
 
 /** Opens `t`, picked in the list, in place of the ticket under it. */
@@ -226,6 +227,7 @@ export function closeTicket() {
   open = null;
   list = null;
   left.clear();
+  ended = null;
   stopPolling();
   render();
 }
@@ -341,6 +343,7 @@ export function resetTicket() {
   open = null;
   list = null;
   left.clear();
+  ended = null;
   owner = undefined;
   stopPolling();
   reading = null;

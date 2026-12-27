@@ -390,7 +390,10 @@ describe("all of a person's tickets", () => {
     t.resetTicket();
   });
 
-  it.each([["user_a", 9, "Half an ans"], ["user_b", undefined, undefined]])("when the saved sign-in ended, asks for it again, and %s signing in gets %s back", async (next, number, draft) => {
+  it.each([
+    ["user_a", "there", 9, "Half an ans"], ["user_a", "later, elsewhere", 9, "Half an ans"],
+    ["user_b", "there", undefined, undefined], ["user_b", "later, elsewhere", undefined, undefined],
+  ])("when the saved sign-in ended, asks for it again, and %s signing in %s gets ticket %s back", async (next, where, number, draft) => {
     const { t } = await opened();
     app.render.mockImplementation(() => void t.openTicket());
     app.call.mockResolvedValue(read(9, "hi"));
@@ -403,12 +406,16 @@ describe("all of a person's tickets", () => {
     expect(signin.signInAgain).toHaveBeenLastCalledWith(expect.anything(), "See your tickets", expect.any(Function));
     expect(t.openTicket()).toBeNull();
     who.id = next;
-    app.call.mockResolvedValue({ tickets: [row(9)], more: false });
-    signin.back();
+    app.call.mockReset();
+    app.call.mockImplementation(async (cmd: string) => (cmd === "support_tickets_mine" ? { tickets: [row(9)], more: false } : read(9, "newer")));
+    // Cancelled, the prompt's own callback never runs.
+    if (where === "there") signin.back();
+    else t.openTicket();
     await settle();
     expect(t.openTicket()?.ticket?.number).toBe(number);
     expect(t.openTicket()?.draft).toBe(draft);
-    expect(t.ticketList()?.tickets?.map((x) => x.number)).toEqual(number && [number]);
+    expect(t.openTicket()?.ticket?.messages[0].body).toBe(number && "newer");
+    expect(t.ticketList()?.tickets?.map((x) => x.number)).toEqual(where === "there" ? number && [number] : undefined);
     app.render.mockReset();
     t.resetTicket();
   });
