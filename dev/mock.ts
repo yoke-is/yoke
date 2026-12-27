@@ -210,7 +210,7 @@
 //   restart=closed|refused  the local project's kitchen was closed, or Kitchen refuses to say how it is
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
-//   shared              a second local project, Orchard
+//   shared              a second local project, DROdio's
 //   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
