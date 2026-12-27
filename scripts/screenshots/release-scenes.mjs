@@ -52,6 +52,22 @@ const settled = (page, selector, quietMs = 500) => page.waitForFunction(({ selec
   return true;
 }, { selector, quietMs }, { polling: 50 });
 
+const SAM = { id: 'm1', name: 'Sam Ortiz', role: 'guest' }, PRIYA = { id: 'm2', name: 'Priya Nair', role: 'guest' };
+const said = (id, minutes, text, author) => ({ type: 'sent', id, at: Date.now() - minutes * 60_000, label: 'AD', text, author });
+
+/** Shows the selected project's chat holding only `events`, once the message `last` is drawn. */
+const chatOf = async (page, events, last) => {
+  await view(page, 'chat');
+  await page.evaluate(async (events) => {
+    const [{ state, render }, { chat, loadThreads }] = await Promise.all([import('/src/app.ts'), import('/src/chat.ts')]);
+    localStorage.setItem(`yoke-mock-thread-${state.selected}`, JSON.stringify(events.map((e) => ({ ...e, to: state.selected }))));
+    chat.threads.delete(state.selected);
+    await loadThreads(state.projects);
+    render();
+  }, events);
+  await page.locator(`.thread [data-msg="${last}"]`).waitFor();
+};
+
 /** Rewinds every project's read marks, for its chat and its agents' talk, so the mock's lines count as new. */
 const unread = (page) => page.evaluate(async () => {
   const [{ render, state }, { chat }, { agentsCursor }, { saveCursors }] = await Promise.all(
@@ -2270,6 +2286,83 @@ export const SCENES = {
       await page.keyboard.press('Enter');
       await page.locator('.copy-logs-copy:not(:disabled)').waitFor();
       return { selector: '.copy-logs', pad: 24 };
+    },
+  },
+  'agents-panel-layout': {
+    alt: 'The Agents panel of a project whose agents aren’t running: the note sits under This Mac, with the other Mac’s agents in their usual place below',
+    query: 'restart=off&signedin=1&update=none',
+    steps: [
+      { text: 'What’s wrong, under the Mac those agents run on.', at: '.agents .mac-note' },
+      { text: 'Your other Macs stay where they always are.', at: '.agents .mac-note ~ .mac-head' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.locator('.agents .mac-note').waitFor();
+      await settled(page, '.agents .mac-note');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'mention-tint': {
+    alt: 'Two chat messages that mention you, tinted light blue across their width, and one between them that isn’t',
+    query: 'silent&signedin=1&update=none&people=1',
+    steps: [
+      { text: 'This message mentions you, so it’s tinted.', at: '[data-msg="tint-named"] .bubble' },
+      { text: 'Your name stands out in it.', at: '[data-msg="tint-named"] .mention.you' },
+      { text: '@all reaches you too.', at: '[data-msg="tint-all"] .mention.you' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await chatOf(page, [
+        said('tint-named', 7, '@Ana could you read the pricing page before noon?', SAM),
+        { type: 'posted', id: 'tint-plain', at: Date.now() - 5 * 60_000, file: 'tint.md', text: 'The pricing page is up, and its links all work.' },
+        said('tint-all', 3, '@all lunch is at one.', PRIYA),
+      ], 'tint-all');
+      await page.locator('[data-msg="tint-all"].names-you').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'library-labels': {
+    alt: 'The Library showing only items labelled Launch, with the list of labels open and labels on each item',
+    query: 'library=demo',
+    steps: [
+      { text: 'Open Labels to find one, or press a label on any item.', at: '.lib-labels-open' },
+      { text: 'Choose a label to see only the items that have it.', at: '.lib-label-pick[aria-pressed="true"]' },
+      { text: 'This gives an item labels of your own.', at: '.lib-item button[aria-label^="Label "]' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
+      const library = page.locator('main.library');
+      await library.locator('.lib-item').first().waitFor();
+      await page.getByRole('button', { name: 'Compact', exact: true }).click();
+      for (const [title, words] of [['Onboarding screen.png', 'Launch, Design review'], ['Launch checklist', 'Launch']]) {
+        await page.getByRole('button', { name: `Label ${title}` }).click();
+        await page.keyboard.type(words);
+        await page.keyboard.press('Enter');
+        await library.locator('.lib-item', { hasText: title }).locator('.lib-label', { hasText: 'Launch' }).waitFor();
+      }
+      await library.locator('.lib-labels-open').click();
+      await library.locator('.lib-label-pick', { hasText: 'Launch' }).click();
+      await library.locator('.lib-label-pick[aria-pressed="true"]').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'short-links': {
+    alt: 'A chat where long web addresses show their site and the start of their path',
+    query: 'silent&signedin=1&update=none&people=1',
+    steps: [
+      { text: 'A long address shows its site and the start of its path. Click to open it.', at: '[data-msg="link-first"] a' },
+      { text: 'Rest your pointer on one to see the whole address.', at: '[data-msg="link-next"] a' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await chatOf(page, [
+        said('link-first', 6, 'The steps are at https://docs.example.com/guides/getting-started/installing-on-a-mac/with-homebrew?from=chat#step-2', SAM),
+        said('link-next', 4, 'Thanks. I used https://help.example.com/articles/moving-to-a-new-mac/before-you-start/checklist for the old one.', PRIYA),
+      ], 'link-next');
+      await page.locator('[data-msg="link-first"] a').waitFor();
+      return { selector: '.window', pad: 0 };
     },
   },
 };
