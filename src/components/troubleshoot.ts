@@ -1,6 +1,6 @@
 // "Troubleshoot": words to paste into Claude Code in Terminal when a project's agents aren't running.
 // They say what is wrong and carry the diagnostics Report a problem shows, secrets already removed.
-// Nothing else goes in: no project, folder or Mac name, and none of kitchen's own error.
+// Yoke's own words name no project, folder or Mac; the log lines in the diagnostics can, as they do there.
 import { call } from "../app";
 import { focusAgain, h } from "../dom";
 import { closeX } from "./closeX";
@@ -8,7 +8,7 @@ import { controlInUse } from "./controlInUse";
 import { copyButton } from "./copyButton";
 import { modal } from "./modal";
 
-const ASK = `Please find out why and help me fix it. Before you change or restart anything, tell me what it will do: \`kitchen open --resume\` can replace a saved agent with a new one.`;
+const ASK = "Please find out why and help me fix it. Before you change or restart anything, tell me what it will do: starting these agents again can replace a saved one with a new one.";
 
 /** The words for agents that never started again (`failed`) or are down, on this Mac or another. */
 export const troubleshootText = (o: { failed: boolean; otherMac: boolean }, diagnostics: string): string => {
@@ -31,7 +31,7 @@ export function openTroubleshoot(o: { failed: boolean; otherMac: boolean }) {
   const box = h("div", { class: "whats-new report troubleshoot", "aria-label": "Troubleshoot" },
     x,
     h("h2", {}, "Troubleshoot"),
-    h("p", { class: "help" }, "Copy this and paste it into Claude Code in Terminal, opened in your project's folder."),
+    h("p", { class: "help" }, `Copy this and paste it into Claude Code in Terminal, opened in your project's folder${o.otherMac ? " on the Mac those agents are on" : ""}.`),
     h("div", { class: "troubleshoot-text" }, text, copy));
   const scrim = h("div", { class: "whats-new-scrim" }, box);
   scrim.addEventListener("click", (e) => e.target === scrim && close());

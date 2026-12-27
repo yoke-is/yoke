@@ -48,7 +48,10 @@ try {
         await page.screenshot({ path: `${out}/chat-${flag}-${scheme}-${tag}.png`, animations: 'disabled' });
       }
       assert.doesNotMatch(await panel.innerText(), /supervisor unavailable|kitchen open|No Concierge in swarm/, flag);
-      const [b, box] = [await line.boundingBox(), await panel.boundingBox()];
+      // Null when a poll replaced the line while it was being measured.
+      let b = null;
+      for (let left = 5; !b && left; left--) b = await line.boundingBox();
+      const box = await panel.boundingBox();
       assert.ok(b.x >= box.x && b.x + b.width <= box.x + box.width, `${flag}: the words fit the panel`);
       await shoot(panel, `${out}/not-running-${flag}-${scheme}.png`);
       await page.close();
@@ -72,6 +75,7 @@ try {
     await page.screenshot({ path: `${out}/troubleshoot-${scheme}.png`, animations: 'disabled' });
     await trouble.getByRole('button', { name: 'Copy' }).click();
     await trouble.getByRole('button', { name: 'Copied' }).waitFor();
+    await page.screenshot({ path: `${out}/copied-${scheme}.png`, animations: 'disabled' });
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await trouble.locator('pre').textContent());
     await page.evaluate(async () => (await import('/src/app.ts')).render());
     assert.equal(await trouble.count(), 1, 'a redraw keeps it open');
