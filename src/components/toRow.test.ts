@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({
   render: vi.fn(), call: vi.fn(), select: vi.fn(), setMode: vi.fn(),
-  state: { projects: [] as unknown[], selected: "p" as string | null, mode: { kind: "view" }, joined: null as unknown },
+  state: { projects: [] as unknown[], selected: "p" as string | null, mode: { kind: "view" }, joined: [] as unknown[] },
 }));
 vi.mock("../app", () => app);
 const room = vi.hoisted(() => ({ members: {} as Record<string, unknown[]> }));
@@ -13,9 +13,9 @@ vi.mock("../room", () => ({
   isShared: (id: string) => id in room.members,
 }));
 const role = vi.hoisted(() => ({ guest: [] as string[] }));
-vi.mock("../role", () => ({ isGuestIn: (id: string) => role.guest.includes(id), admittedOwner: () => null, featuresIn: () => ({ library: false }) }));
-const chat = vi.hoisted(() => ({ turns: [] as unknown[] }));
-vi.mock("../chat", () => ({ chat: { threads: { get: () => chat.turns, has: () => true } }, threadTurns: () => chat.turns, writableAgents: () => new Set(), beadPriority: () => null }));
+vi.mock("../role", () => ({ joinedIn: (id: string) => (app.state.joined as { room: string }[]).find((v) => v.room === id), isGuestIn: (id: string) => role.guest.includes(id), admittedOwner: () => null, featuresIn: () => ({ library: false }) }));
+const chat = vi.hoisted(() => ({ turns: [] as unknown[], by: {} as Record<string, unknown[]> }));
+vi.mock("../chat", () => ({ chat: { threads: { get: (id: string) => chat.by[id] ?? chat.turns, has: () => true } }, threadTurns: (id: string) => chat.by[id] ?? chat.turns, writableAgents: () => new Set(), beadPriority: () => null }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));
 vi.mock("./hands", () => ({ handsIn: () => [], handsTaskIds: () => new Set() }));
 vi.mock("./libraryView", () => ({ libraryItemsIn: () => [], libraryTile: vi.fn() }));
@@ -46,10 +46,11 @@ describe("who Send DM can write to", () => {
     });
     app.state.projects = [{ id: "p", name: "Demo" }, { id: "q", name: "Solo" }];
     app.state.selected = "p";
-    app.state.joined = null;
+    app.state.joined = [];
     room.members = { p: [{ id: "user_sam", name: "Sam Ortiz", admitted: true }, { id: "user_wren", name: "Wren Ito", admitted: false }] };
     role.guest = [];
     chat.turns = [];
+    chat.by = {};
     localStorage.clear();
     document.body.replaceChildren();
   });
@@ -426,7 +427,8 @@ describe("who Send DM can write to", () => {
     app.state.projects = [{ id: "g", name: "Theirs" }];
     app.state.selected = "g";
     role.guest = ["g"];
-    app.state.joined = { room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" }, admitted: true, removed: false };
+    const joined = { room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" }, admitted: true, removed: false };
+    app.state.joined = [joined];
     chat.turns = [{ author: { role: "guest", id: "user_kim", name: "Kim" } }, { author: { role: "guest", id: "user_me", name: "Me" } }, { author: { role: "guest", id: "user_kim", name: "Kim" } }];
     const { s, draw } = await load();
     const { dmLists } = await import("../dm");
@@ -435,13 +437,12 @@ describe("who Send DM can write to", () => {
     // Someone whose name this Mac doesn't know can't be told from another, so they aren't listed.
     dmLists.set("g", { me: "user_me", conversations: [{ with: "user_unnamed", unread: 0, last: { id: "0", from: "user_unnamed", to: "user_me", text: "hi", at: 1, delivered: true, when: 1 } }] });
     expect(people()).toEqual(["Kim · Theirs", "Mo · Theirs"]);
-    const joined = app.state.joined as object;
     // Still waiting, or taken out: the relay would refuse every message.
     for (const out of [{ admitted: false }, { removed: true }, { not_let_in: true }, { other_account: true }]) {
-      app.state.joined = { ...joined, ...out };
+      app.state.joined = [{ ...joined, ...out }];
       expect(people(), JSON.stringify(out)).toBeUndefined();
     }
-    app.state.joined = { ...joined, access: "viewer" };
+    app.state.joined = [{ ...joined, access: "viewer" }];
     expect(people()).toBeUndefined();
     dmLists.set("g", { me: "user_me", conversations: [{ with: "user_host", unread: 0, last: { id: "1", from: "user_host", to: "user_me", text: "hi", at: 1, delivered: true, when: 1 } }] });
     expect(people()).toEqual(["Mo · Theirs"]);
@@ -454,7 +455,8 @@ describe("who Send DM can write to", () => {
     app.state.projects = [mine, theirs];
     app.state.selected = "g";
     role.guest = ["g"];
-    app.state.joined = { room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" }, admitted: true, removed: false };
+    const joined = { room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" }, admitted: true, removed: false };
+    app.state.joined = [joined];
     chat.turns = [{ author: { role: "guest", id: "user_kim", name: "Kim" } }];
     expect(guestDm(mine as never), "their own project's Help keeps the full list").toBeNull();
     guestDm(theirs as never)!();
@@ -468,8 +470,36 @@ describe("who Send DM can write to", () => {
     const { writeToFounder } = await import("../supportDm");
     await writeToFounder(HEY);
     expect(offered(draw()).map(([l]) => l)).toEqual(["Yoke team", "People in your projects", "Only on this Mac"]);
-    (app.state.joined as { access?: string }).access = "viewer";
+    app.state.joined = [{ ...joined, access: "viewer" }];
     expect(guestDm(theirs as never), "a Viewer no one has written to").toBeNull();
+  });
+
+  it("someone in several shared projects is offered each one's people by their own place in it", async () => {
+    app.state.projects = [{ id: "g", name: "Theirs" }, { id: "k", name: "Hers" }];
+    app.state.selected = "g";
+    role.guest = ["g", "k"];
+    const g = { room: "g", member: "me_g", host_id: "host_g", host: { name: "Mo" }, admitted: true, removed: false };
+    const k = { room: "k", member: "me_k", host_id: "host_k", host: { name: "Kay" }, admitted: true, removed: false };
+    app.state.joined = [g, k];
+    const wrote = (id: string, name: string) => ({ author: { role: "guest", id, name } });
+    chat.by = { g: [wrote("me_g", "Me"), wrote("kim", "Kim")], k: [wrote("me_k", "Me"), wrote("lee", "Lee"), wrote("ana", "Ana")] };
+    const { s, draw } = await load();
+    const { dmLists } = await import("../dm");
+    const from = (who: string, me: string) => ({ me, conversations: [{ with: who, unread: 0, last: { id: who, from: who, to: me, text: "hi", at: 1, delivered: true, when: 1 } }] });
+    // Someone who wrote to them in one project only, by a name its chat gives.
+    chat.by.k.push({ author: { role: "host", id: "bo", name: "Bo" } });
+    dmLists.set("k", from("bo", "me_k"));
+    await s.writeToFounder(HEY);
+    const people = () => offered(draw()).find(([l]) => l === "People in your projects")?.[1];
+    expect(people()).toEqual(["Ana · Hers", "Bo · Hers", "Kay · Hers", "Kim · Theirs", "Lee · Hers", "Mo · Theirs"]);
+    // Out of the first, or waiting in it, says nothing about the second; and the other way round.
+    app.state.joined = [{ ...g, removed: true }, k];
+    expect(people()).toEqual(["Ana · Hers", "Bo · Hers", "Kay · Hers", "Lee · Hers"]);
+    app.state.joined = [g, { ...k, admitted: false }];
+    expect(people()).toEqual(["Kim · Theirs", "Mo · Theirs"]);
+    // A Viewer in one answers whoever wrote to them there, and writes to anyone in the other.
+    app.state.joined = [g, { ...k, access: "viewer" }];
+    expect(people()).toEqual(["Bo · Hers", "Kim · Theirs", "Mo · Theirs"]);
   });
 
   it("To names whose conversation is open after going from yourself to someone and back", async () => {

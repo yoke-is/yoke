@@ -62,6 +62,11 @@ export function isCapturedScreenshot(file: SentFile): boolean {
   return REMOTE_COPY.test(name) && /^Screenshot-[0-9A-HJKMNP-TV-Z]{26}\.png$/.test(fileName(path));
 }
 
+/** The id of the sketch whose picture is at `path`, also when copied to another Mac. */
+export function sketchId(path = ""): string | undefined {
+  return /(?:\/|-)Sketch-([0-9A-HJKMNP-TV-Z]{26})\.png$/.exec(path)?.[1];
+}
+
 /** Whether `alt`, a picture's caption, names the file at `path` (whose copy on another Mac
  *  has a name with only letters, digits, `.`, `-` and `_`). */
 function names(alt: string, path: string): boolean {

@@ -28,7 +28,7 @@ const app = {
   state: {
     role: "host",
     relayUp: true,
-    joined: null as unknown,
+    joined: [] as unknown[],
     projects: [p],
     selected: "p" as string | null,
     status: new Map<string, unknown>(),
@@ -74,7 +74,7 @@ describe("@-mentioning the project's people", () => {
     store.clear();
     document.body.replaceChildren();
     app.state.role = "host";
-    app.state.joined = null;
+    app.state.joined = [];
     signedIn.person = null;
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
   });
@@ -296,7 +296,7 @@ describe("@-mentioning the project's people", () => {
 
   it("offers a guest the host and the room's other people, then themself", async () => {
     app.state.role = "guest";
-    app.state.joined = { room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true };
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true }];
     const { type } = await composerOn();
     await type("hi @");
     expect([...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"))).toEqual(["Ana Lee", "Mark Smith", "Sam You"]);
@@ -306,7 +306,7 @@ describe("@-mentioning the project's people", () => {
 
   it("offers everyone the room's view names in the browser, where the host's own name may not have come yet", async () => {
     app.state.role = "guest";
-    app.state.joined = { room: "p", member: "m9", name: "Ana Test", host: null, people: ["Ana", "Mark Smith", "Ana Test"], access: "owner", admitted: true };
+    app.state.joined = [{ room: "p", member: "m9", name: "Ana Test", host: null, people: ["Ana", "Mark Smith", "Ana Test"], access: "owner", admitted: true }];
     const { type } = await composerOn();
     await type("hi @");
     expect(offered()).toEqual(["Ana", "Mark Smith", "Ana Test You"]);
@@ -340,7 +340,7 @@ describe("@-mentioning the project's people", () => {
     app.state.role = "guest";
     const person = (id: string, name: string, role: string, admitted = true) => ({ id, name, photo: null, role, admitted, online: false });
     const people = [person("u1", "Ana Lee", "owner"), person("m9", "Sam", "collaborator"), person("u2", "Mary", "viewer"), person("u3", "Wren Ito", "viewer", false), person("u4", "Someone with no name", "viewer")];
-    app.state.joined = { room: "p", member: "m9", name: "Sam", host: null, server: { requests: {}, mine: false, people }, access: "collaborator", admitted: true };
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: null, server: { requests: {}, mine: false, people }, access: "collaborator", admitted: true }];
     const { type } = await composerOn();
     await type("hi @");
     expect(offered()).toEqual(["Ana Lee", "Mary", "Sam You"]);

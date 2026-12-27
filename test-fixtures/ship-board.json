@@ -1,0 +1,79 @@
+{
+  "repo": "acme/notes",
+  "other_repos": ["acme/notes-site"],
+  "read_at": 1797984000000,
+  "shipped": {
+    "state": "known",
+    "target": { "kind": "releases", "name": null },
+    "chosen": true,
+    "tag": "v1.8.0",
+    "sha": "1f0c5b7e9a3d2c4b6e8f0a1b3c5d7e9f1a2b3c4d",
+    "at": 1797974100000,
+    "compared": "all"
+  },
+  "stage": {
+    "state": "known",
+    "name": "web-staging",
+    "sha": "9b8a7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+    "at": 1797980000000,
+    "compared": "all"
+  },
+  "choices": [
+    { "kind": "releases", "name": null, "at": 1797974100000, "recommended": true },
+    { "kind": "environment", "name": "web-staging", "at": 1797980000000, "recommended": false }
+  ],
+  "merged_limit": null,
+  "prs": [
+    {
+      "number": 412,
+      "title": "Settings remembers the last tab",
+      "url": "https://github.com/acme/notes/pull/412",
+      "draft": false,
+      "changed_at": 1797983000000,
+      "merged_at": null,
+      "column": "open",
+      "unknown": [],
+      "tasks": [
+        { "id": "task-a1b2", "from": "commit" },
+        { "id": "notes-a1b2.3", "from": "branch" }
+      ],
+      "commits_all_read": true
+    },
+    {
+      "number": 398,
+      "title": "Fix a typo in the welcome screen",
+      "url": "https://github.com/acme/notes/pull/398",
+      "draft": false,
+      "changed_at": 1797982000000,
+      "merged_at": 1797982000000,
+      "column": "merged",
+      "unknown": [],
+      "tasks": [],
+      "commits_all_read": true
+    },
+    {
+      "number": 395,
+      "title": "Print a project",
+      "url": "https://github.com/acme/notes/pull/395",
+      "draft": false,
+      "changed_at": 1797979000000,
+      "merged_at": 1797979000000,
+      "column": "stage",
+      "unknown": [],
+      "tasks": [{ "id": "task-p9rt", "from": "description" }],
+      "commits_all_read": true
+    },
+    {
+      "number": 390,
+      "title": "Dark mode",
+      "url": "https://github.com/acme/notes/pull/390",
+      "draft": false,
+      "changed_at": 1797970000000,
+      "merged_at": 1797970000000,
+      "column": "delivered",
+      "unknown": [],
+      "tasks": [{ "id": "task-d4rk", "from": "commit" }],
+      "commits_all_read": true
+    }
+  ]
+}

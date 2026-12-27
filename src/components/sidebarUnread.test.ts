@@ -68,11 +68,11 @@ it("gives a guest Mac the People row only where it is an admitted Owner", () => 
   app.state.role = "guest";
   app.state.selected = "q";
   try {
-    st.joined = { room: "q", access: "collaborator", admitted: true, removed: false };
+    st.joined = [{ room: "q", access: "collaborator", admitted: true, removed: false }];
     expect(rows()).not.toContain("People");
-    st.joined = { room: "q", access: "owner", admitted: true, removed: false };
+    st.joined = [{ room: "q", access: "owner", admitted: true, removed: false }];
     expect(rows()).toContain("People");
-    st.joined = { room: "q", access: "owner", admitted: false, removed: false };
+    st.joined = [{ room: "q", access: "owner", admitted: false, removed: false }];
     expect(rows()).not.toContain("People");
   } finally {
     delete st.joined;

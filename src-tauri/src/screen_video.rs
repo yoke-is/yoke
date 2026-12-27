@@ -74,20 +74,33 @@ pub struct Saved {
     pub early: bool,
 }
 
-/// What a start tells the window: the cap in seconds, and whether the video has sound.
+/// What a start tells the window: the cap in seconds, whether the video has sound, and where the
+/// page was.
 #[derive(Debug, Serialize)]
 pub struct Started {
     pub cap: u64,
+    /// Where the page's top left was on the screen, in points, when the area was fixed there.
+    pub x: f64,
+    pub y: f64,
     pub sound: bool,
 }
 
-/// Whether Yoke may record the microphone, asking macOS first when it never has, so the bar is
-/// true about sound. Blocking while that prompt is up: call it off the async workers, before
-/// the recording starts. Builds without voice, which aren't released, can't ask and say yes.
+/// Ask macOS for the microphone when it never has. Blocking while that prompt is up (120 s at
+/// most): call it off the async workers, before the camera or the recording starts.
+pub fn ask_for_sound() {
+    // A refusal doesn't stop the video: it records without sound, and the bar says so.
+    #[cfg(feature = "voice")]
+    let _ = crate::voice::permission::ensure_access_blocking();
+}
+
+/// Whether Yoke may record the microphone, so the bar is true about sound. Never asks: the camera
+/// may be on by now, and a prompt left unanswered would keep it on. Builds without voice, which
+/// aren't released, can't tell and say yes.
 pub fn sound_allowed() -> bool {
     #[cfg(feature = "voice")]
     {
-        crate::voice::permission::ensure_access_blocking().is_ok()
+        use crate::voice::permission::{status, MicAuth};
+        status() == MicAuth::Authorized
     }
     #[cfg(not(feature = "voice"))]
     {

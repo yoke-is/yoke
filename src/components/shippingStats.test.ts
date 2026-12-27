@@ -73,7 +73,7 @@ it("shows no graph in a project this Mac joined as a guest, whose closings stay 
   expect(call).not.toHaveBeenCalled();
 });
 
-it("names the host Host when the Mac's account name couldn't be read", async () => {
+it("names the host Owner when the Mac's account name couldn't be read", async () => {
   vi.mocked(call).mockImplementation(async (cmd: string) => {
     if (cmd === "beads_list") return [bead({ id: "a", close_reason: "Merged in #1" })];
     if (cmd === "host_name") throw new Error("no name");
@@ -82,7 +82,7 @@ it("names the host Host when the Mac's account name couldn't be read", async () 
   const p = { id: "nameless", name: "Nameless" } as Project;
   shippingSection(p);
   await vi.waitFor(() => expect(render).toHaveBeenCalled());
-  expect([...shippingSection(p)!.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Host"]);
+  expect([...shippingSection(p)!.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Owner"]);
 });
 
 it("waits out a swarm still being prepared, and reads again on the next draw", async () => {
@@ -149,7 +149,7 @@ it("draws one person's year for their page, listed even when they shipped nothin
   const beads = [bead({ id: "a", close_reason: "Merged in #1" }), bead({ id: "b", close_reason: "Merged in #2" })];
   const value = { beads, host: "Me", members: [{ name: "Sam", admitted: true }, { name: "Vi", admitted: true, role: "viewer" }], chosen: {} };
   const mine = shippingView("p", value, false, now, "me");
-  expect(mine.getAttribute("aria-label")).toBe("Shipped by me");
+  expect(mine.getAttribute("aria-label")).toBe("Shipped tasks me was Accountable for");
   expect([...mine.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Me"]);
   expect(mine.querySelector(".ship-person span")?.textContent).toBe("2 shipped in the last year");
   // A Viewer is never Accountable, so their page says they shipped nothing rather than showing no graph.
@@ -157,6 +157,23 @@ it("draws one person's year for their page, listed even when they shipped nothin
   expect([...vi.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Vi"]);
   expect(vi.textContent).toContain("Nothing shipped in the last year yet.");
   expect(vi.querySelectorAll(".ship-days > .ship-day")).toHaveLength(WEEKS * 7);
+});
+
+it("draws a person's page with no explanation, and never counts a task closed without a merge as shipped", () => {
+  const beads = [
+    bead({ id: "a", close_reason: "Merged in #1" }),
+    bead({ id: "b", close_reason: "Closed", closed_at: "2026-12-09T11:00:00" }),
+    bead({ id: "c", close_reason: "Not merged: the plan changed", closed_at: "2026-12-10T11:00:00" }),
+  ];
+  const view = shippingView("p", { beads, host: "Me", members: [], chosen: {} }, false, now, "Me");
+  expect(view.querySelector("h3")!.textContent).toBe("Shipped tasks Me was Accountable for");
+  expect(view.querySelectorAll("p")).toHaveLength(0);
+  expect(view.querySelector(".ship-person")!.textContent).toBe("1 shipped in the last year, and 1 more closed without naming a merge");
+  const day = (d: string) => view.querySelector(`[data-day="${d}"]`)!;
+  expect([day("2026-12-14"), day("2026-12-09"), day("2026-12-10")].map((c) => [c.className, c.getAttribute("data-count")]))
+    .toEqual([["ship-day ship-l4", "1"], ["ship-day ship-l0 ship-closed", "0"], ["ship-day ship-l0", "0"]]);
+  // The Deploy tab's graph of everyone keeps its explanation.
+  expect(shippingView("p", { beads, host: "Me", members: [], chosen: {} }, false, now).querySelector("p")!.textContent).toMatch(/^Tasks each person was Accountable for/);
 });
 
 it("rings the host's own row on each day their agent sessions started, and only theirs", () => {

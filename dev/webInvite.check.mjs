@@ -26,7 +26,7 @@ const { relay, issuer } = WEB_ORIGINS.production;
 const app = 'https://app.yoke.is';
 const timeout = live ? 30_000 : 15_000;
 const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
-const refusal = "This invite was already used, or isn't valid. Ask the host for a new link.";
+const refusal = "This invite was already used, or isn't valid. Ask the owner for a new link.";
 
 /** What answers the pages without --live: the built app through its worker, and the relay's copy of the invite page. */
 async function builtHere() {
@@ -135,7 +135,7 @@ async function survives({ page, seen, room, key, secret }, press, how) {
     await page.getByText("Sign-in didn't finish.").waitFor();
     return holds("after a sign-in that didn't finish");
   }
-  await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+  await page.locator('.app-bar').waitFor();
   if (press !== 'Join' && !direct) return holds('after signing in');
   // The join carries on by itself after the sign-in. The stand-in turns it down.
   await page.getByText(refusal).waitFor().catch(() => assert.fail("after signing in: the join didn't carry on"));
