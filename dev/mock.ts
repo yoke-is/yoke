@@ -177,7 +177,6 @@
 //   personpanel         with people and dms: AP asks Priya a question that waits on her answer, and
 //                       the first project's Library holds two things she added and a picture the host added
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
-//   phonestaging        Settings → Your phone: the phones are paired through the test server
 //   photos              every other room member has a photo
 //   pictures            two agents of the first project have a latest picture; app saves another before
 //                       each later read. With mode=guest, only access=owner is sent them
@@ -1185,8 +1184,6 @@ if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name:
 /** Each project's room, once Invite people opens one. */
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
-/** `?phonestaging`: the phones are paired through the test server, until they pair again. */
-let phoneStaging = params.has("phonestaging");
 /** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
 let limitMoved = false;
 /** The move `agent_last_move` offers to undo, as the core logs it. */
@@ -3406,11 +3403,10 @@ mockIPC(async (cmd, args) => {
         svg: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 21 21'><rect width='21' height='21' fill='#fff'/><path d='M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2zM14 14h3v3h-3z' fill='#15140F'/></svg>",
       };
     case "phone_devices":
-      return { paired: phonePaired, devices: phones, error: null, test_server: phonePaired && phoneStaging };
+      return { paired: phonePaired, devices: phones, error: null };
     case "phone_unpair":
       phones = [];
       phonePaired = false;
-      phoneStaging = false;
       return null;
     case "room_join_request": {
       // Admit marks the request invited (the relay emails it); Dismiss hides it; Undo of either opens it again.
