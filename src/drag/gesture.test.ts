@@ -137,6 +137,13 @@ it("asks nothing about a box over a row only the host sees, or over its words dr
   expect(await drag(200)).toEqual([false, refused]);
   expect(await drag(300)).toEqual([false, refused]);
   expect(await drag(400)).toEqual([true, null]);
+  // A box over a pill that cites the message, wherever it is drawn.
+  const { messagePill } = await import("../components/messageReference");
+  const pill = messagePill("i1#0", () => {});
+  document.body.append(pill);
+  at(pill, 400);
+  expect(await drag(400)).toEqual([false, refused]);
+  pill.remove();
   // An open dialog doesn't take what is behind it out of the picture.
   const dialog = document.createElement("dialog");
   document.body.append(dialog);
@@ -218,8 +225,32 @@ it("offers no message made of words selected in a row only the host sees, alone 
   card.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
   expect(document.querySelector<HTMLButtonElement>(".yk-copy-ask")!.disabled).toBe(true);
   document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
-  // The same words in a view that doesn't mark them.
+  // A task's words around a citation of the host's iMessage, which its pill shortens.
+  const { messageReferences } = await import("../components/messageReference");
+  const cited = document.createElement("p");
+  cited.className = "plain";
+  cited.append(...messageReferences("From msg-01M9R1DFEHMFYJGSZP7BT3DPGM, see there.", () => {}), " Why?");
+  document.body.append(cited);
+  const across = () => {
+    cited.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+    const all = document.createRange();
+    all.selectNodeContents(cited);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(all);
+    cited.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+    const refused = document.querySelector<HTMLButtonElement>(".yk-copy-ask")!.disabled;
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    return refused;
+  };
   const { chat } = await import("../chat");
+  const sentAs = (text: string) => chat.threads.set("p", [{ type: "sent", id: "01M9R1DFEHMFYJGSZP7BT3DPGM", at: 1, to: "p", label: "AD", text }]);
+  sentAs("Go");
+  expect(across()).toBe(false);
+  // Known only now: the chat can be read after the task was drawn.
+  sentAs('<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nGo');
+  expect(across()).toBe(true);
+  cited.remove();
+  // The same words in a view that doesn't mark them.
   const copy = document.createElement("p");
   copy.className = "plain";
   open.textContent = copy.textContent = "Book the clinic on Baker Street";

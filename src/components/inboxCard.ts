@@ -410,12 +410,14 @@ function drawTalk(source: CardSource) {
     ...(going.length ? [`${going.every((t) => t.sending) ? "Sending to" : "Waiting for"} ${lead}…`] : []),
   ];
   const events = (p && chat.threads.get(p.id)) ?? [];
+  const only = hostOnlyIds(events);
+  const alone = isHostOnly(source) || unmovedLines(turns, key).some((l) => only.has(l.key.split("#")[0]!));
   const unsure = Object.fromEntries(cardTurns(turns, key).flatMap((t) => {
     const detail = deliveryDetail(events, t, lead);
     return detail ? [[t.id, detail]] : [];
   }));
   const inFlight = moving.has(key);
-  const sig = JSON.stringify([lines, moved, unmoved, waiting, unsure, talk.sending, talk.problem, lead, inFlight]);
+  const sig = JSON.stringify([lines, moved, unmoved, alone, waiting, unsure, talk.sending, talk.problem, lead, inFlight]);
   const button_ = talk.el.querySelector<HTMLButtonElement>(".card-chat-box button")!;
   button_.disabled = talk.sending;
   if (sig === talk.drawn) return;
@@ -431,7 +433,7 @@ function drawTalk(source: CardSource) {
   const move = Object.assign(button("Take it to the main chat", () => void takeToChat(source)), {
     // An answer still to come goes with the next move.
     disabled: !unmoved || talk.sending || inFlight,
-    title: moved && !unmoved ? "Everything said here is in the main chat already" : isHostOnly(source) ? "Posts what was said here to the project's chat, where only you see it" : "Posts what was said here to the project's chat, where everyone in it can read it",
+    title: moved && !unmoved ? "Everything said here is in the main chat already" : alone ? "Posts what was said here to the project's chat, where only you see it" : "Posts what was said here to the project's chat, where everyone in it can read it",
   });
   foot.replaceChildren(
     ...(talk.problem ? [h("p", { class: "notice", role: "status" }, ...withSettingsLinks(talk.problem))] : []),
