@@ -1298,8 +1298,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Blogs: reading the list and forgetting one stay on this Mac.
     "blog_disconnect",
     "blog_list",
-    // Direct messages already on this Mac.
+    // What this Mac has already heard of a project's call.
     "call_seen",
+    // Direct messages already on this Mac.
     "dm_conversation",
     "dm_conversations",
     "dm_read",
