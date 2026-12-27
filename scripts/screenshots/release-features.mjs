@@ -88,7 +88,8 @@ export async function openMock(browser, url, csp, query = '', throttle = 1) {
     page.setDefaultTimeout(15000);
     if (throttle > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: throttle });
     await page.route('**/dev/mock.html*', async (route) => {
-      const response = await route.fetch();
+      // Tries again only when the connection is reset.
+      const response = await route.fetch({ maxRetries: 2 });
       await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
     });
     await page.route('**/dev/mock.ts*', async (route) => {
