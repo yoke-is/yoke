@@ -289,40 +289,23 @@ pub fn node_level(dir: &Path, defs: &Definitions, project: &str, cook: &str) -> 
         .unwrap_or(Autonomy::Intern))
 }
 
-/// [`node_level`] for a new agent called `cook`, which starts with nothing an earlier agent of that
-/// name was set to. A name in `on_node` or `in_swarm`, the project's agents now, is refused: its
-/// setting is that agent's. A swarm that can't be read refuses only a name with a setting. A
-/// setting that can't be cleared starts nothing.
+/// The name a node agent's setting is kept under, which no swarm agent can have (theirs are
+/// letters, digits, - and _): what one is set to is never the other's.
+pub fn on_node(cook: &str) -> String {
+    format!("node:{cook}")
+}
+
+/// [`node_level`] for a new node agent called `cook`, which starts with nothing an earlier one of
+/// that name was set to. A setting that can't be cleared starts nothing.
 pub fn new_node_level(
     dir: &Path,
     defs: &Definitions,
     project: &str,
     cook: &str,
-    on_node: &[String],
-    in_swarm: Result<Vec<String>>,
 ) -> Result<Autonomy> {
-    let set = read(dir)?
-        .get(project)
-        .is_some_and(|p| p.contains_key(cook));
-    if let Err(e) = &in_swarm {
-        crate::applog::write(&format!("{cook}: the swarm's names weren't checked: {e}"));
-    }
-    let in_swarm = match in_swarm {
-        Err(_) if set => {
-            return Err(BridgeError::Invalid(format!(
-                "Yoke couldn't check whether {cook} is still used here. Try again, or choose another name."
-            )));
-        }
-        // With no swarm to read, the node's agents are the ones there.
-        read => read.unwrap_or_default(),
-    };
-    if (on_node.iter().chain(&in_swarm)).any(|n| n.eq_ignore_ascii_case(cook)) {
-        return Err(BridgeError::Invalid(format!(
-            "{cook} is already used here: choose another name."
-        )));
-    }
-    forget(dir, project, cook)?;
-    node_level(dir, defs, project, cook)
+    let own = on_node(cook);
+    forget(dir, project, &own)?;
+    node_level(dir, defs, project, &own)
 }
 
 /// Add each agent's level, and whether it follows the host's, to a project's `status` for its row.
@@ -640,46 +623,13 @@ mod tests {
     #[test]
     fn a_new_node_agent_starts_with_nothing_an_earlier_one_of_its_name_was_set_to() {
         let d = tempfile::tempdir().unwrap();
-        let host = Definitions {
-            ask_before_acting_at: Some(crate::risk::Level::High),
-            ..defs(Autonomy::Teammate)
-        };
-        let left = Setting {
-            level: Some(Autonomy::Yolo),
-            approves: vec![megan()],
-        };
-        set(d.path(), &host, "P", "scout", left, "Dan", true, 0).unwrap();
-        let names = |n: &[&str]| n.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        let start = |cook: &str, on_node: &[&str], in_swarm: Result<Vec<String>>| {
-            new_node_level(d.path(), &host, "P", cook, &names(on_node), in_swarm)
-        };
-        let unread = || Err(BridgeError::Failed("ssh: no route".into()));
-        let says = |r: Result<Autonomy>| r.unwrap_err().to_string();
-        let lets = |who: &str| lets_others_task(d.path(), &host, "P", "scout", who);
-
-        // One that still has the name keeps its setting, also when nobody can say.
-        let used = "scout is already used here: choose another name.";
-        assert_eq!(says(start("scout", &["Scout"], Ok(vec![]))), used);
-        assert_eq!(
-            says(start("scout", &[], Ok(names(&["app", "SCOUT"])))),
-            used
-        );
-        assert_eq!(
-            says(start("scout", &[], unread())),
-            "Yoke couldn't check whether scout is still used here. Try again, or choose another name."
-        );
-        assert_eq!(
-            own_level(d.path(), "P", "scout").unwrap(),
-            Some(Autonomy::Yolo)
-        );
-        assert!(lets("m1") && lets("m2"));
-        // A used name with no setting is refused too; a free one needs no swarm.
-        assert!(start("app", &[], Ok(names(&["App"]))).is_err());
-        assert!(start("app", &["app"], unread()).is_err());
-        assert_eq!(
-            start("app", &["scout"], unread()).unwrap(),
-            Autonomy::Teammate
-        );
+        let host = defs(Autonomy::Teammate);
+        for cook in ["scout", "node:scout"] {
+            let yolo = at(Autonomy::Yolo);
+            set(d.path(), &host, "P", cook, yolo, "Dan", true, 0).unwrap();
+        }
+        let start = || new_node_level(d.path(), &host, "P", "scout");
+        let own = |cook: &str| own_level(d.path(), "P", cook).unwrap();
 
         // A clear that can't be logged isn't made, and nothing starts.
         let log = d.path().join(LOG);
@@ -687,11 +637,13 @@ mod tests {
         let mut read_only = writable.clone();
         read_only.set_readonly(true);
         std::fs::set_permissions(&log, read_only).unwrap();
-        assert!(start("scout", &[], Ok(vec![])).is_err());
+        assert!(start().is_err());
         std::fs::set_permissions(&log, writable).unwrap();
 
-        assert_eq!(start("scout", &[], Ok(vec![])).unwrap(), Autonomy::Teammate);
-        assert!(!lets("m1") && !lets("m2"));
+        assert_eq!(start().unwrap(), Autonomy::Teammate);
+        assert_eq!(own("node:scout"), None);
+        // The swarm's agent of that name keeps what it was set to.
+        assert_eq!(own("scout"), Some(Autonomy::Yolo));
     }
 
     #[test]

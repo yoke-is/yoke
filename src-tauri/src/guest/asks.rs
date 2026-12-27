@@ -8,6 +8,7 @@
 //! restarts. Every step is a line in `agent-asks.jsonl`, without the message's words.
 
 use super::*;
+use crate::agent_autonomy;
 use crate::dm::{Ask, AskState, Sealed};
 use crate::risk::Autonomy;
 
@@ -699,10 +700,9 @@ impl OwnNode for ThisMac {
     }
 
     fn lets(&self, project: &str, name: &str, sender: &str) -> bool {
+        let own = agent_autonomy::on_node(name);
         match crate::risk::for_ticket(&self.dir) {
-            Ok(defs) => {
-                crate::agent_autonomy::lets_others_task(&self.dir, &defs, project, name, sender)
-            }
+            Ok(defs) => agent_autonomy::lets_others_task(&self.dir, &defs, project, &own, sender),
             Err(e) => {
                 eprintln!("yoke: a message for {name} waits for its owner: {e}");
                 false
@@ -712,8 +712,8 @@ impl OwnNode for ThisMac {
 
     fn level(&self, project: &str, name: &str) -> Result<Autonomy, String> {
         let defs = crate::risk::for_ticket(&self.dir)?;
-        crate::agent_autonomy::node_level(&self.dir, &defs, project, name)
-            .map_err(|e| e.to_string())
+        let own = agent_autonomy::on_node(name);
+        agent_autonomy::node_level(&self.dir, &defs, project, &own).map_err(|e| e.to_string())
     }
 
     fn message(
@@ -733,5 +733,37 @@ impl OwnNode for ThisMac {
 
     fn stop(&self, run: &str) -> bool {
         crate::node_local::stop_agent(&crate::store::home(), run).is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_autonomy::{on_node, set, Person, Setting};
+
+    #[test]
+    fn a_message_wakes_a_node_agent_at_its_own_setting_never_a_swarm_agents_of_its_name() {
+        let d = tempfile::tempdir().unwrap();
+        let mac = ThisMac {
+            dir: d.path().into(),
+        };
+        let defs = crate::risk::for_ticket(d.path()).unwrap();
+        let give = |cook: &str| {
+            let megan = Person {
+                id: "m1".into(),
+                name: "Megan".into(),
+            };
+            let to = Setting {
+                level: Some(Autonomy::Yolo),
+                approves: vec![megan],
+            };
+            set(d.path(), &defs, "P", cook, to, "Dan", true, 0).unwrap();
+        };
+        let wakes = || (mac.lets("P", "Atlas", "m1"), mac.level("P", "Atlas"));
+
+        give("Atlas");
+        assert_eq!(wakes(), (false, Ok(Autonomy::Teammate)));
+        give(&on_node("Atlas"));
+        assert_eq!(wakes(), (true, Ok(Autonomy::Yolo)));
     }
 }

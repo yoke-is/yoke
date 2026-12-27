@@ -855,17 +855,6 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
-/// The names of `project`'s agents that may still run on this Mac's node.
-pub fn live_names(home: &Path, project: &str) -> Result<Vec<String>, String> {
-    Ok(names_live(&list_agents(home, project)?))
-}
-
-fn names_live(agents: &[Value]) -> Vec<String> {
-    (agents.iter().filter(|a| !ended(a)))
-        .filter_map(|a| Some(a["name"].as_str()?.into()))
-        .collect()
-}
-
 /// This Mac's node agents that may still run, across its projects, as `agent.list` gives them, or
 /// why the node didn't say. A Mac with no node runs none, but agents can outlive a node that died.
 pub fn live_agents(home: &Path) -> Result<Vec<Value>, String> {
@@ -1915,17 +1904,6 @@ mod tests {
             assert!(!why.contains("sam"), "{why}");
         }
         assert_eq!(said(json!({"state": "new"})), None);
-    }
-
-    #[test]
-    fn a_name_is_in_use_until_every_agent_that_has_it_ended() {
-        let agents = [
-            json!({"name": "Scout", "life": "running"}),
-            json!({"name": "probe", "life": "unconfirmed"}),
-            json!({"name": "old", "life": "exited"}),
-            json!({"name": "gone", "life": "stopped"}),
-        ];
-        assert_eq!(names_live(&agents), ["Scout", "probe"]);
     }
 
     #[test]
