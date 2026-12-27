@@ -1045,21 +1045,29 @@ it("a joined project's items clear once its chat is read, or with Mark all read,
   expect(listed()).toBe(0);
 });
 
-it("two joined projects each list their own items, and leaving one keeps the other's", async () => {
+it("two joined projects each list their own items and keep their own place, and leaving one keeps the other's", async () => {
   const state = await joinLenas(rocket);
+  // One person has the same member id in every room, so both places are kept under it.
   state.projects = [...state.projects, { id: "s", name: "Saturn", chief: "AD", kitchen: { host: "the owner's Mac" } }];
-  state.joined = [...state.joined!, { room: "s", member: "m-bea", name: "Ana", access: "collaborator", admitted: true }];
-  const bea = { ...me, id: "m-bea" };
+  state.joined = [...state.joined!, { room: "s", member: "m-ana", name: "Ana", access: "collaborator", admitted: true }];
   chat.threads.set("s", [
-    { type: "sent", id: "a2", at: now - 6_000, text: "Is the form live?", to: "s", label: "AD", author: bea },
+    { type: "sent", id: "a2", at: now - 6_000, text: "Is the form live?", to: "s", label: "AD", author: me },
     { type: "reply", id: "a2", at: now - 5_000, file: "g", seq: 1, is_final: true, text: "The form is live." },
   ]);
-  readFrom({ "guest:m-ana": { r: { k: "sent|a1", n: 0 } }, "guest:m-bea": { s: { k: "sent|a2", n: 0 } } });
+  const unread = { "guest:m-ana": { r: { k: "sent|a1", n: 0 }, s: { k: "sent|a2", n: 0 } } };
+  readFrom(unread);
   const { inboxView } = await import("./inboxView");
-  const listed = (name: string) => Object.values(sections(inboxView())).flat().filter((t) => String(t).includes(name)).length;
-  expect([listed("Rocket"), listed("Saturn")]).toEqual([2, 1]);
-  state.joined = [{ ...state.joined[0], removed: true }, state.joined[1]];
-  expect([listed("Rocket"), listed("Saturn")]).toEqual([0, 1]);
+  const listed = () => ["Rocket", "Saturn"].map((name) => Object.values(sections(inboxView())).flat().filter((t) => String(t).includes(name)).length);
+  expect(listed()).toEqual([2, 1]);
+  [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
+  expect(listed()).toEqual([0, 0]);
+  expect(JSON.parse(localStorage.getItem("yoke.inbox.read")!)["guest:m-ana"]).toMatchObject({ r: { k: "sent|l1" }, s: { k: "reply|a2|g" } });
+
+  // They leave Rocket.
+  readFrom(unread);
+  state.projects = state.projects.filter((p) => p.id !== "r");
+  state.joined = state.joined.slice(1);
+  expect(listed()).toEqual([0, 1]);
 });
 
 it("lists nothing from a joined project this person is shut out of, or a message its channel's closing took away", async () => {
