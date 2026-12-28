@@ -2110,6 +2110,77 @@ impl KitchenBridge {
             .clone()
     }
 
+    /// Message `id` as `agent` reads it: what Yoke tells it of the project and of how to answer,
+    /// then the words. With it, for the lead reading the host's, up to when the front line's own
+    /// answers in it go ([`crate::instant::notes::told`], once the lead has them).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn message_body(
+        &self,
+        project: &Project,
+        agent: &str,
+        id: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        thread: &str,
+        threads: &crate::chat::Threads,
+        hand_off: bool,
+    ) -> Result<(String, Option<u64>)> {
+        let text = with_library(self.store.dir(), project, thread, author, text);
+        let text = self.guest_images_for(project, author, &text)?;
+        let guidelines = self.store.guidelines_or_empty();
+        let mut scope = self.scope(project);
+        scope.storage = crate::storage::brief(self.store(), project)?;
+        let jobs =
+            crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
+        scope.jobs = preamble::jobs_brief(&jobs, agent);
+        scope.asked = self.asked_lines(project, author, thread, threads, context, &text);
+        // A person's message says where messages that join it wait, so its turn answers them.
+        let person = matches!(author.role, Role::Host | Role::Guest);
+        scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
+        scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
+        scope.owner = self.asked_by_owner(project, author);
+        // An agent's words to another start with that one's name, which isn't a call for Help.
+        let text = if author.role == Role::Agent {
+            preamble::with_context(context, &text)
+        } else {
+            scope.context = context.map(String::from);
+            text
+        };
+        let body = preamble::render_with_risks(
+            id,
+            &scope,
+            author,
+            &guidelines,
+            &text,
+            crate::chat::now_ms(),
+            &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
+        );
+        // After the line that names the ticket's own message, ahead of all it asks for.
+        let body = match body.split_once('\n') {
+            Some((top, rest)) if !person => {
+                let ahead = crate::waiting::ahead(&project.id, agent);
+                format!("{top}\n{ahead}\n{rest}")
+            }
+            _ => body,
+        };
+        // Never beside an invited person's words: it can quote a channel they don't read.
+        let answered = (author.role == Role::Host && agent == CHIEF_OF_STAFF)
+            .then(|| crate::instant::notes::brief(self.store.dir(), &project.id))
+            .transpose()
+            .unwrap_or_else(|e| {
+                eprintln!("yoke: what the front line answered in {}: {e}", project.id);
+                None
+            })
+            .flatten();
+        Ok(match (answered, body.split_once('\n')) {
+            (Some((note, upto)), Some((top, rest))) => {
+                (format!("{top}\n{note}\n{rest}"), Some(upto))
+            }
+            _ => (body, None),
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn send_ticket_id_with(
         &self,
@@ -2154,44 +2225,10 @@ impl KitchenBridge {
                 false
             }
         };
-        let text = with_library(self.store.dir(), project, thread, author, text);
-        let text = self.with_guest_images(&k.host, author, &text)?;
-        let guidelines = self.store.guidelines_or_empty();
-        let mut scope = self.scope(project);
-        scope.storage = crate::storage::brief(self.store(), project)?;
-        let jobs =
-            crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
-        scope.jobs = preamble::jobs_brief(&jobs, agent);
-        scope.asked = self.asked_lines(project, author, thread, threads, context, &text);
-        // A person's message says where messages that join it wait, so its turn answers them.
+        let (body, read) = self.message_body(
+            project, agent, id, text, context, author, thread, threads, hand_off,
+        )?;
         let person = matches!(author.role, Role::Host | Role::Guest);
-        scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
-        scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
-        scope.owner = self.asked_by_owner(project, author);
-        // An agent's words to another start with that one's name, which isn't a call for Help.
-        let text = if author.role == Role::Agent {
-            preamble::with_context(context, &text)
-        } else {
-            scope.context = context.map(String::from);
-            text
-        };
-        let body = preamble::render_with_risks(
-            id,
-            &scope,
-            author,
-            &guidelines,
-            &text,
-            crate::chat::now_ms(),
-            &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
-        );
-        // After the line that names the ticket's own message, ahead of all it asks for.
-        let body = match body.split_once('\n') {
-            Some((top, rest)) if !person => {
-                let ahead = crate::waiting::ahead(&project.id, agent);
-                format!("{top}\n{ahead}\n{rest}")
-            }
-            _ => body,
-        };
         if project.kitchen.host != LOCAL {
             crate::remote_recovery::running(self).map_err(|e| {
                 if author.role == Role::Guest {
@@ -2248,6 +2285,11 @@ impl KitchenBridge {
                 sent
             }
         };
+        if let Some(upto) = read.filter(|_| sent.ticket_id().is_some()) {
+            if let Err(e) = crate::instant::notes::told(self.store.dir(), &project.id, upto) {
+                eprintln!("yoke: the lead read what the front line answered: {e}");
+            }
+        }
         if recovered {
             // Delivery already happened. A failed activity write must not invite a retry.
             if let Err(e) = crate::remote_recovery::note(
@@ -3652,7 +3694,9 @@ printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit
 const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
 [ -e "$c/$2" ] || exit 0
 t=$(mktemp "$c/.note.XXXXXXXX") || exit 1
-printf '%s\n' "$4" > "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
+# One post can fail for several agents: each reason stays, once.
+[ "$3" = why ] && [ -f "$c/$2.why" ] && grep -vxF -e "$4" "$c/$2.why" > "$t"
+printf '%s\n' "$4" >> "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
 # An ack that moved the file meanwhile left nothing to clear this note.
 [ -e "$c/$2" ] || rm -f "$c/$2.$3"
 "#;
@@ -4283,7 +4327,7 @@ fn temp_file_script(name: &str, bytes: &[u8]) -> String {
 /// A shell script that writes `bytes` to the file `name` in the folder `folder_f` sets `$f` to.
 /// Without `then`, it refuses to overwrite a file already there and prints the path; with it,
 /// `then` runs once the file is written.
-fn file_script(folder_f: &str, name: &str, bytes: &[u8], then: Option<&str>) -> String {
+pub(crate) fn file_script(folder_f: &str, name: &str, bytes: &[u8], then: Option<&str>) -> String {
     use base64::Engine;
     // `_` isn't in the base64 alphabet, so no data line can end the heredoc early.
     const END: &str = "YOKE_DATA_END";
@@ -4915,6 +4959,17 @@ pub(crate) mod tests {
         );
         ack("c.md");
         assert!(!d.join("sent/c.md.why").exists(), "an older reason goes");
+        // A post that failed for two agents keeps both reasons, each once.
+        fs::write(d.join("f.md"), "to two").unwrap();
+        poll();
+        for text in ["not to AP", "not to eng", "not to AP"] {
+            note("f.md", "why", text);
+        }
+        ack("f.md");
+        let both = fs::read_to_string(d.join("sent/f.md.why")).unwrap();
+        let mut both: Vec<_> = both.lines().collect();
+        both.sort_unstable();
+        assert_eq!(both, ["not to AP", "not to eng"]);
         // A note that can't be moved is dropped, and the ack still succeeds.
         fs::write(d.join("e.md"), "last").unwrap();
         poll();
