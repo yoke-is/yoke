@@ -23,6 +23,7 @@ import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
 import { closeOnPressOutside } from "./pressOutside";
 import { openDialog } from "./dialogs";
+import { spelled } from "../spelledName";
 import { inviteOffer } from "./inviteOffer";
 
 type Navigate = (go: () => void) => void;
@@ -360,7 +361,7 @@ function subtitle(p: Project): string {
   // Someone else's project on their Mac says whose it is.
   if (isGuestIn(p.id) && !at) {
     const host = joinedIn(p.id)?.host?.name;
-    return own || (host ? `Shared by ${host}` : kitchenLabel(p));
+    return own || (host ? `Shared by ${spelled(host)}` : kitchenLabel(p));
   }
   const rest = own || (!at && !p.kitchen.name ? "finding swarm" : "");
   return rest ? `${hostedOn(p, at)} · ${rest}` : hostedOn(p, at);

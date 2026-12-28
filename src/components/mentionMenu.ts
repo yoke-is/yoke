@@ -25,6 +25,7 @@ import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionIte
 import { isGuestIn, joinedIn, ownProjects } from "../role";
 import { browserGuest } from "../platform";
 import { signedInPerson } from "../signin";
+import { spelled } from "../spelledName";
 import { supportChoices, supportMentionAction, supportTeamNow, type SupportMember } from "../supportTeam";
 
 export type Choice = MentionItem;
@@ -146,7 +147,7 @@ function choicesFor(p: Project, query: string, leading: boolean, data: MenuData)
   // A guest's message goes to one agent, so a guest is offered only the group of people.
   // Yoke's customer success group: a pick opens a conversation with them beside the chat and writes
   // nothing into the draft.
-  const support: Choice[] = supportChoices(data.support, query).map((m) => ({ kind: "people", insert: null, name: m.name, detail: "Yoke support", data: m }));
+  const support: Choice[] = supportChoices(data.support, query).map((m) => ({ kind: "people", insert: null, name: spelled(m.name), detail: "Yoke support", data: m }));
   const people = [...personChoices(p, query), ...groupChoices(p, query, !guest), ...support];
   // Guests reach the room's own agents and tasks.
   if (guest) return { people, agents: [...cooks, ...owned], chats, epics, tasks, library };
@@ -171,7 +172,7 @@ function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
   const known = knownMentions(p);
   const people = known.some((m) => isPersonMention(m) && !m.person.self);
   return completions(query, offeredGroups(known.filter(isGroupMention), { people, agents }))
-    .map((m) => ({ kind: "people", insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.label }));
+    .map((m) => ({ kind: "people", insert: `@${m.handle} `, name: `@${m.handle}`, detail: spelled(m.label) }));
 }
 
 /** The project's people whose handle starts with `query`, each once, shown by full name and
@@ -183,7 +184,7 @@ function personChoices(p: Project, query: string): Choice[] {
   return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
     if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
-    return [{ kind: "people" as const, insert: `@${m.handle} `, name: m.label, detail: m.person.self ? "You" : "" }];
+    return [{ kind: "people" as const, insert: `@${m.handle} `, name: spelled(m.label), detail: m.person.self ? "You" : "" }];
   });
 }
 
