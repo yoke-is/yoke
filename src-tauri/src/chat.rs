@@ -3171,10 +3171,13 @@ struct Asked {
     state: Option<Delivered>,
 }
 
-/// Whether a message is a bare thumbs up or down quoting an image: feedback nobody waits on an
-/// answer to (`isReaction` in src/imageFeedbackLogic.ts).
+/// Whether a message is a thumbs up or down quoting an image, or takes one back: feedback nobody
+/// waits on an answer to (`isReaction` in src/imageFeedbackLogic.ts).
 fn image_reaction(text: &str, context: Option<&str>) -> bool {
-    matches!(text.trim(), "👍" | "👎") && context.is_some_and(|c| c.contains("\"image\":"))
+    matches!(
+        text.trim(),
+        "👍" | "👎" | "Took back my 👍" | "Took back my 👎"
+    ) && context.is_some_and(|c| c.contains("\"image\":"))
 }
 
 impl Asked {

@@ -76,9 +76,9 @@ import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
-import { imageTools } from "./imageFeedback";
+import { folded, imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
-import { isReaction } from "../imageFeedbackLogic";
+import { isReaction, takenBack } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments, sketchId, type SentFile } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
@@ -1838,6 +1838,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined,
           (image, opener, step) => openChatScreenshot(p, t.id, image, opener, step), editFile,
         ) : null,
+        isReaction(t) && read(() => takenBack(folded(chat.threads.get(p.id) ?? []), t)) ? h("div", { class: "taken-back" }, "Taken back") : null,
       ),
       reactionRow(p, t.id),
     );

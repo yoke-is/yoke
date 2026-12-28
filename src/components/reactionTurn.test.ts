@@ -13,6 +13,14 @@ const asked = [
   { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "![Option A](data:image/png;base64,iVBORw0KGgo=)" },
 ];
 
+/** The message `r1` itself: whether it says it was taken back. */
+async function taken(...events: unknown[]) {
+  await view(...events);
+  const { threadMessages } = await import("./chatView");
+  const nodes = threadMessages(p as never, "m1")!.replies as HTMLElement[];
+  return nodes.find((n) => n.dataset.msg === "r1")!.querySelector(".taken-back")?.textContent ?? null;
+}
+
 async function view(...events: unknown[]) {
   const { chat } = await import("../chat");
   const { threadMessages } = await import("./chatView");
@@ -34,6 +42,16 @@ describe("a reaction to an image is feedback, not a question", () => {
 
   it("never says no answer came", async () => {
     expect(await view({ type: "sent", id: "r1", at: Date.now() - 11 * 60 * 1000, text: "👎", to: "p", label: "Concierge", context: image })).not.toContain("No answer");
+  });
+
+  it("says it was taken back once its sender takes it back, and nothing waits on that either", async () => {
+    const at = Date.now();
+    const up = { type: "sent", id: "r1", at, text: "👍", to: "p", label: "Concierge", context: image };
+    const back = { ...up, id: "r2", text: "Took back my 👍" };
+    expect([await taken(up), await view(up)]).toEqual([null, ""]);
+    expect([await taken(up, back), await view(up, back)]).toEqual(["Taken back", ""]);
+    const second = [{ ...up, id: "r0" }, { ...back, id: "r1" }];
+    expect([await taken(...second), await view(...second)]).toEqual([null, ""]);
   });
 
   it("isn't marked Not filed yet once answered (notFiled skips one-word messages)", async () => {
