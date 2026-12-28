@@ -145,13 +145,15 @@ async function browserFor(type, viewport, who) {
   });
   const page = await context.newPage();
   collectErrors(page, problems);
-  return { browser, page, problems };
+  // What the page is still asking for is dropped with it: the relay may stop before it answers.
+  const close = async () => { await context.unrouteAll({ behavior: 'ignoreErrors' }); await browser.close(); };
+  return { close, page, problems };
 }
 
 async function check(name, type, viewport, host, visitor) {
   const size = `${viewport.width}x${viewport.height}`;
   const p = await project(host, 'collaborator');
-  const { browser, page, problems } = await browserFor(type, viewport, visitor);
+  const { close, page, problems } = await browserFor(type, viewport, visitor);
   const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
   const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
   const chat = page.locator('.thread, .messages, main').first();
@@ -188,9 +190,11 @@ async function check(name, type, viewport, host, visitor) {
     await fits(); await shot('4-board');
 
     // They work on it: a new task, then who has it, where it stands and a message about it.
+    await page.getByRole('button', { name: 'New task', exact: true }).click();
     await page.getByRole('textbox', { name: 'New task' }).fill('Paint the fence');
-    await page.getByRole('button', { name: 'Add task' }).click();
-    await page.locator('.card').getByText('Paint the fence').click();
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    // Adding it opens it.
+    await page.locator('.drawer .title-edit[title="Paint the fence"]').waitFor();
     await page.getByRole('combobox', { name: 'Responsible' }).selectOption('Vera Visitor');
     const made = async () => (await api(host, 'GET', `${p.at}/tasks`)).tasks.find(t => t.title === 'Paint the fence');
     await until('who has the task', async () => (await made()).assignee === 'Vera Visitor');
@@ -257,7 +261,7 @@ async function check(name, type, viewport, host, visitor) {
     await shot('10-removed');
     assert.deepEqual(problems, []);
     console.log(`${name} ${size}: invited, joined, chat, channel, board, its tasks, a takeover, a Stop, reload and removal passed.`);
-  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size}: ${e.message}\n${problems.join('\n')}` }); } finally { await browser.close(); }
+  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size}: ${e.message}\n${problems.join('\n')}` }); } finally { await close(); }
 }
 
 /** The person who made the project runs it from a browser too. */
@@ -265,7 +269,7 @@ async function creator(name, type, viewport, host, visitor) {
   const size = `${viewport.width}x${viewport.height}`;
   const p = await project(host, 'viewer');
   await api(host, 'PATCH', `${p.at}/name`, { name: `Orchard ${size} ${name}` });
-  const { browser, page, problems } = await browserFor(type, viewport, host);
+  const { close, page, problems } = await browserFor(type, viewport, host);
   const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
   try {
     await page.goto(app);
@@ -301,13 +305,13 @@ async function creator(name, type, viewport, host, visitor) {
     await until('the removal', async () => !(await api(host, 'GET', `${p.at}/members`)).members.some(m => m.id === 'user_visitor'));
     assert.deepEqual(problems, []);
     console.log(`${name} ${size}: the creator's own project, invite, withdraw and remove passed.`);
-  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} creator: ${e.message}\n${problems.join('\n')}` }); } finally { await browser.close(); }
+  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} creator: ${e.message}\n${problems.join('\n')}` }); } finally { await close(); }
 }
 
 /** Someone signing in with no project, then with one on the server and one still on their Mac: always the app's own layout. */
 async function landing(name, type, viewport, host, gus) {
   const size = `${viewport.width}x${viewport.height}`, phone = viewport.width < 600;
-  const { browser, page, problems } = await browserFor(type, viewport, gus);
+  const { close, page, problems } = await browserFor(type, viewport, gus);
   const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
   const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
   const menu = page.locator('.project-menu');
@@ -390,13 +394,13 @@ async function landing(name, type, viewport, host, gus) {
       await other.page.reload();
       await other.page.locator('.vc-box').first().waitFor({ timeout: 20_000 });
       assert.deepEqual(other.problems, []);
-    } catch (e) { await other.page.screenshot({ path: `${out}/${name}-${size}-failed-create.png` }).catch(() => {}); throw e; } finally { await other.browser.close(); }
+    } catch (e) { await other.page.screenshot({ path: `${out}/${name}-${size}-failed-create.png` }).catch(() => {}); throw e; } finally { await other.close(); }
     await api(gus, 'POST', `${waiting.at}/join`, {});
     made.push([host, `${waiting.at}/members/user_guest`]);
     assert.deepEqual(problems, []);
     console.log(`${name} ${size}: the signed-in landing, with no project and with one on the server and one on a Mac, passed.`);
   } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} landing: ${e.message}\n${problems.join('\n')}` }); } finally {
-    await browser.close();
+    await close();
     // The next round starts with no project again.
     for (const [who, path] of made) await api(who, 'DELETE', path);
   }

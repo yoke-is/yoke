@@ -5,6 +5,7 @@ import { stop } from "../stop";
 import { button, focusKeyed, h } from "../dom";
 import { isRoomConversation, stripMarkers, type Turn } from "../thread";
 import { markdown } from "./markdownView";
+import { rereadPrPills } from "./prPill";
 import { plainSentence, type Project } from "../logic";
 import { reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
 import { reloadCi, starterCi } from "./starterCi";
@@ -85,7 +86,7 @@ function pullRow(pull: Pull, saved: KnightwatchReview | undefined, ask: Ask): HT
   const sending = ask.asking === pull.number;
   const go = !pull.refused && !busy && !current && ask.mode !== "off" && ask.setup?.ready
     ? button(sending ? "Asking…" : saved || pull.review === "failed" ? "Review again" : "Review now", () => ask.review(pull.number), "deploy-kw-review") : null;
-  if (go) { go.disabled = ask.asking !== null; go.setAttribute("aria-label", `${go.textContent} PR #${pull.number}`); }
+  if (go) { focusKeyed(go, `deploy-kw-review:${pull.number}`, `deploy-pull:${pull.number}`); go.disabled = ask.asking !== null; go.setAttribute("aria-label", `${go.textContent} PR #${pull.number}`); }
   return h("li", { "data-pr": String(pull.number) },
     rowHead(pull.number, state, pull.title, go),
     ...(pull.review === "running" ? [h("p", { role: "status" }, "Reviewing on this Mac. This usually takes a few minutes.")]
@@ -100,7 +101,7 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
   if (ask.mode === "off") return [h("p", {}, "Knightwatch is off for this project. Turn it on in Settings to ask for a review."), error];
   if (!ask.pulls) return [error];
   const setup = ask.setup;
-  const install = button(ask.installing ? "Installing…" : "Install Knightwatch", ask.install, "deploy-kw-install");
+  const install = focusKeyed(button(ask.installing ? "Installing…" : "Install Knightwatch", ask.install, "deploy-kw-install"), "deploy-kw-install");
   install.disabled = ask.installing;
   return [
     h("p", {}, `${ask.mode === "automatic" ? "New commits are reviewed on their own, except on pull requests from forks." : "Reviews run only when you ask."} ${COST} Nothing is posted to GitHub.`),
@@ -111,6 +112,7 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
   ];
 }
 type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; draft?: string; saving?: boolean; saveError?: string;
+  /** Whether "Or write it yourself" is open, once it was opened or closed. */ writing?: boolean;
   /** The saved note open for editing, as typed so far. */ editing?: string; changing?: boolean; changeError?: string;
   /** The last edit or clear: the note before it, which Undo puts back, and the note it left (null when cleared). */ undo?: { was: string; left: string | null } };
 /** How often, and for how long, the tab looks for the note the Concierge was asked to write. */
@@ -144,6 +146,7 @@ function watchNote(p: Project, state: Loaded) {
 /** The person writes the note themselves: how it ships, or a link to where that is written down. */
 function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement {
   const box = h("textarea", { class: "deploy-note-text", rows: "4", "aria-label": "How this project ships", placeholder: "For example: this ships through the release workflow in GitHub Actions, with its link" }) as HTMLTextAreaElement;
+  focusKeyed(box, "deploy-note-text", "deploy-note-write");
   box.value = state.draft ?? "";
   box.addEventListener("input", () => (state.draft = box.value));
   const save = button(state.saving ? "Saving…" : "Save note", () => {
@@ -153,16 +156,36 @@ function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement 
     state.saveError = undefined;
     render();
     call("deploy_note_save", { id: p.id, text }).then(
-      () => { state.draft = undefined; refresh(); },
+      () => { state.draft = state.writing = undefined; refresh(); },
       (e) => { state.saveError = plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't save the note." }); },
     ).finally(() => { state.saving = false; render(); });
   }, "deploy-note-save");
+  focusKeyed(save, "deploy-note-save", "deploy-note-text");
   save.disabled = !!state.saving;
-  return h("details", { class: "deploy-note-write", ...(state.draft ? { open: "" } : {}) },
-    h("summary", {}, "Or write it yourself"),
+  const form = h("details", { class: "deploy-note-write", ...(state.writing ?? state.draft ? { open: "" } : {}) },
+    focusKeyed(h("summary", {}, "Or write it yourself"), "deploy-note-write"),
     h("p", {}, "Saved as .yoke/deploy.md in the project. Nothing is deployed."),
     box, save,
     state.saveError ? h("p", { role: "alert" }, state.saveError) : null);
+  form.addEventListener("toggle", () => (state.writing = form.open));
+  return form;
+}
+/** Each project's note and Concierge reply as last drawn. */
+const bodies = new Map<string, { text: string; el: HTMLElement }>();
+/** Text drawn from Markdown. While focus is on a link or button in it, one that came in late (a pull
+ *  request's pill) included, a redraw with the same words keeps the element. Otherwise it is drawn
+ *  anew, which tries a failed read again; so it is with focus on a page's card, whose buttons change it. */
+function noteBody(p: Project, text: string, kind: "note" | "reply"): HTMLElement {
+  const key = `${kind}:${p.id}`;
+  const drawn = bodies.get(key);
+  const at = document.activeElement;
+  if (drawn?.text === text && at && drawn.el.contains(at) && !at.closest(".page-preview")) {
+    rereadPrPills(drawn.el);
+    return drawn.el;
+  }
+  const el = h("div", { class: "deploy-note-body" }, ...markdown(text, undefined, undefined, "", undefined, p.id, undefined, /* agent */ kind === "reply"));
+  bodies.set(key, { text, el });
+  return el;
 }
 /** Send `text` as the note in place of `previous`, the note shown: empty text clears it. */
 function changeNote(p: Project, state: Loaded, refresh: () => void, text: string, previous: string | null, undo: string | undefined) {
@@ -184,6 +207,7 @@ function savedNote(p: Project, note: string, state: Loaded, refresh: () => void)
   const head = [h("h3", {}, "Project deployment note"), h("p", {}, ".yoke/deploy.md · project guidance, not an executed deployment")];
   if (state.editing !== undefined) {
     const box = h("textarea", { class: "deploy-note-text", rows: "8", "aria-label": "Deployment note" }) as HTMLTextAreaElement;
+    focusKeyed(box, "deploy-note-text");
     box.value = state.editing;
     box.readOnly = busy;
     box.addEventListener("input", () => (state.editing = box.value));
@@ -193,14 +217,18 @@ function savedNote(p: Project, note: string, state: Loaded, refresh: () => void)
       changeNote(p, state, refresh, text, note, note);
     }, "deploy-note-save");
     const cancel = button("Cancel", () => { state.editing = undefined; state.changeError = undefined; render(); }, "deploy-note-cancel");
+    focusKeyed(save, "deploy-note-save", "deploy-note-text");
+    focusKeyed(cancel, "deploy-note-cancel", "deploy-note-edit");
     save.disabled = cancel.disabled = busy;
     return h("section", { class: "deploy-note" }, ...head, box, h("div", { class: "deploy-note-actions" }, save, cancel), error);
   }
   const edit = button("Edit", () => { state.editing = note.trim(); state.changeError = undefined; render(); }, "deploy-note-edit");
   const clear = button(busy ? "Clearing…" : "Clear", () => changeNote(p, state, refresh, "", note, note), "deploy-note-clear");
+  focusKeyed(edit, "deploy-note-edit", "deploy-note-text");
+  focusKeyed(clear, "deploy-note-clear");
   edit.disabled = clear.disabled = busy;
   return h("section", { class: "deploy-note" }, ...head,
-    h("div", { class: "deploy-note-body" }, ...markdown(note, undefined, undefined, "", undefined, p.id)),
+    noteBody(p, note, "note"),
     h("div", { class: "deploy-note-actions" }, edit, clear), error);
 }
 
@@ -210,6 +238,7 @@ function undoNote(p: Project, state: Loaded, refresh: () => void, now: string | 
   const last = state.undo;
   if (!last || now !== last.left) return null;
   const undo = button(state.changing ? "Undoing…" : "Undo", () => changeNote(p, state, refresh, last.was, last.left, undefined), "deploy-note-undo");
+  focusKeyed(undo, "deploy-note-undo");
   undo.disabled = !!state.changing;
   const status = h("p", { class: "deploy-note-undone", role: "status" }, now === null ? "Deployment note cleared." : "Deployment note saved.", " ", undo);
   // With no note there is no note section to say why an Undo failed, so it is said here.
@@ -282,6 +311,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     }).catch(() => { state.sendError = "The request was not sent. Try again from Chat."; })
       .finally(() => { state.sending = false; render(); });
   }, "deploy-document");
+  focusKeyed(ask, "deploy-document");
   ask.disabled = state.sending || state.loading;
   const showAsk = value?.needs_instructions && !state.sent;
   const reply = conciergeReply(threadTurns(p.id), p.id);
@@ -291,7 +321,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
         h("h2", {}, showAsk ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),
         retry),
       showAsk ? ask : null,
-      value?.needs_instructions && state.sent ? button("View request in Chat", () => setView("chat"), "deploy-chat-link") : null,
+      value?.needs_instructions && state.sent ? focusKeyed(button("View request in Chat", () => setView("chat"), "deploy-chat-link"), "deploy-chat-link") : null,
       state.sendError && value?.needs_instructions ? h("p", { role: "alert" }, state.sendError) : null,
       value?.needs_instructions ? writeNote(p, state, refresh) : null),
     sitePreview(p, value?.head_checks),
@@ -310,7 +340,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     reply ? h("section", { class: "deploy-note deploy-reply", "aria-label": "Concierge's reply" },
       h("h3", {}, "Concierge's reply"),
       h("p", {}, "Its final answer in Chat to the request to document deployment."),
-      h("div", { class: "deploy-note-body" }, ...markdown(reply, undefined, undefined, "", undefined, p.id, undefined, /* agent */ true))) : null,
+      noteBody(p, reply, "reply")) : null,
     shippingSection(p),
   );
 }

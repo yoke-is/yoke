@@ -1,13 +1,66 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p1", name: "Search", kitchen: { host: "local" } }, { id: "p2", name: "Mail", kitchen: { host: "imac" } }] } }));
+vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p1", name: "Search", kitchen: { host: "local" } }, { id: "p2", name: "Mail", kitchen: { host: "imac" } }], status: new Map() } }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("Settings section navigation", () => {
+  /** Settings with `get_settings` held until `answer`; `grow` is a section changing size. */
+  const held = async () => {
+    let grow = () => {};
+    vi.stubGlobal("ResizeObserver", class { constructor(run: () => void) { grow = run; } observe() {} disconnect() {} });
+    let answer = () => {};
+    const settings = new Promise((done) => { answer = () => done({ bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" }); });
+    const call = vi.fn(async (cmd: string) => (cmd === "get_settings" ? settings : cmd === "accounts_list" ? [] : null)) as never;
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call);
+    document.body.append(el);
+    await flush();
+    const section = (name: string) => [...el.querySelectorAll<HTMLElement>(".settings-content > section")].find((s) => s.querySelector("h2")?.textContent === name)!;
+    const shown: Element[] = [];
+    const scrolls = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { shown.push(this); });
+    return {
+      el, section, answer: async () => { answer(); await flush(); },
+      /** What a change in size scrolls to. */
+      grow: () => { shown.length = 0; grow(); return [...shown]; },
+      done: () => { scrolls.mockRestore(); el.remove(); closeSettings(); vi.stubGlobal("ResizeObserver", undefined); },
+    };
+  };
+
+  it("keeps a section picked before the settings load in place once they redraw it", async () => {
+    const s = await held();
+    try {
+      const before = s.section("Risk levels");
+      [...s.el.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find((b) => b.textContent === "Risk levels")!.click();
+      expect(s.grow()).toEqual([before]);
+      await s.answer();
+      const after = s.section("Risk levels");
+      expect(after).not.toBe(before);
+      expect(s.grow()).toEqual([after]);
+    } finally { s.done(); }
+  });
+
+  it("keeps a section chosen in search in place, but not a single setting", async () => {
+    const s = await held();
+    try {
+      await s.answer();
+      const input = s.el.querySelector<HTMLInputElement>('input[type="search"]')!;
+      const choose = (query: string, heading: boolean) => {
+        input.value = query;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        [...s.el.querySelectorAll<HTMLButtonElement>(".settings-search-results button")].find((b) => !b.querySelector("small") === heading)!.click();
+      };
+      choose("Risk levels", true);
+      expect(s.grow()).toEqual([s.section("Risk levels")]);
+      choose("Yoke", false);
+      expect(s.grow()).toEqual([]);
+    } finally { s.done(); }
+  });
+
   it("opens on Keep improving for the project behind it, above Autonomy", async () => {
     const { state } = (await import("./app")) as unknown as { state: { selected?: string | null } };
     state.selected = "p2";
@@ -439,7 +492,7 @@ describe("Settings: Memory", () => {
       expect(box.getAttribute("aria-label")).toBe("Search: chat + agents + sessions. Send Search's chat, agent conversations and their terminal sessions to Sparkle");
       expect(el.textContent).toContain("including your agents' conversations, tickets and reports, and their terminal sessions");
       expect(el.textContent).toContain("and their terminal sessions, only when someone opens Memory.");
-      expect(el.textContent).toContain("Words that look like keys or tokens are hidden before any of it is kept or sent.");
+      expect(el.textContent).toContain("Passwords, API keys and invite links are hidden before any of it is kept or sent, though Yoke can miss one.");
       box.checked = true;
       box.dispatchEvent(new Event("change"));
       await flush();

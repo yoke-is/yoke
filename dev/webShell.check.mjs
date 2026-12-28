@@ -306,7 +306,8 @@ async function checkChannels(browser, name, dir, viewport) {
     const shot = view => page.screenshot({ path: `${dir}/${viewport.width}x${viewport.height}-channels-${view}.png` });
     await thread.getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
     await list.locator('[data-channel="c-plans"]').waitFor();
-    assert.deepEqual(await list.locator('.channel-name').allTextContents(), ['General', 'launch', 'plans']);
+    assert.deepEqual(await list.locator('.channel-name').allTextContents(), ['plans', 'General', 'launch']);
+    assert.equal(await list.locator('.group-list [data-channel="c-plans"]').count(), 1, 'a channel for chosen people is a group');
     assert.equal(await list.locator('.channel-add').count(), 0);
     // Long enough for a redraw that waits for a still page (`whenStill` in src/scrollStill.ts).
     await page.waitForTimeout(1_000);
