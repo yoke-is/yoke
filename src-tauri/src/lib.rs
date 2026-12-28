@@ -10732,6 +10732,11 @@ pub fn run() {
             let opened = app.handle().clone();
             app.deep_link()
                 .on_open_url(move |e| keep_opened_links(&opened, &e.urls()));
+            match support_api::forget_subjects(&store::Store::default_dir()) {
+                Ok(true) => eprintln!("yoke: took the subjects out of the saved support tickets"),
+                Ok(false) => {}
+                Err(e) => eprintln!("yoke: couldn't check the saved support tickets: {e}"),
+            }
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
             // A first launch can become a host without restarting. The listener
             // checks host mode, Stop and the opt-in file before binding.

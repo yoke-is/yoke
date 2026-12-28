@@ -154,16 +154,38 @@ fn lines() -> Vec<(&'static str, Vec<(Value, bool)>)> {
                     ),
                     false,
                 ),
+                // Said before a message woke them.
                 (
                     ev(
                         6,
-                        json!({"kind": "agent.said", "project": "room-1", "text": "one's"}),
+                        json!({"kind": "agent.said", "agent": "a-9", "text": "one's"}),
                     ),
                     true,
                 ),
                 (
                     ev(
                         7,
+                        json!({"kind": "agent.said", "agent": "a-8", "text": "two's"}),
+                    ),
+                    false,
+                ),
+                (
+                    ev(
+                        8,
+                        json!({"kind": "agent.said", "agent": "a-7", "text": "two's"}),
+                    ),
+                    false,
+                ),
+                (
+                    ev(
+                        9,
+                        json!({"kind": "agent.said", "project": "room-1", "text": "one's"}),
+                    ),
+                    true,
+                ),
+                (
+                    ev(
+                        10,
                         json!({"kind": "agent.said", "agent": "a-1", "text": "one's"}),
                     ),
                     true,
@@ -260,6 +282,9 @@ pub(super) fn unnamed() -> Vec<String> {
         format!("temp/yoke-shots/Screenshot-{S1}.png"),
         format!("temp/yoke-canvas-{S1}.png"),
         "yoke/yoked/agents/a-1/output.log".into(),
+        // Its first run's, which a message woke it from.
+        "yoke/yoked/agents/a-0/output.log".into(),
+        "yoke/yoked/agents/a-0/system-prompt.txt".into(),
         // Joined through its room, the node knows the project by that.
         "yoke/yoked/agents/a-3/output.log".into(),
         format!("yoke/replies/{M1}.1.md"),
@@ -289,6 +314,7 @@ fn left() -> Vec<String> {
         format!("temp/yoke-paste-{S2}.png"),
         "temp/somebody-elses.png".into(),
         "yoke/yoked/agents/a-2/output.log".into(),
+        "yoke/yoked/agents/a-8/output.log".into(),
         format!("yoke/replies/{M2}.md"),
         format!("yoke/replies/shown/{R2}.md"),
         "yoke/replies/shown/plan.md".into(),
@@ -373,8 +399,11 @@ pub(super) fn a_mac(dir: &Path) -> Vec<Source> {
         format!("msg-{M1}\n"),
     );
     put(dir, "yoke/replies/shown/plan.md.msg", format!("msg-{M2}\n"));
-    let agents =
-        json!({"a-1": {"project": "p-1"}, "a-2": {"project": "p-2"}, "a-3": {"project": "room-1"}});
+    let agents = json!({
+        "a-1": {"project": "p-1", "was": ["a-0", "a-9"]},
+        "a-2": {"project": "p-2", "was": ["a-8", "a-7"]},
+        "a-3": {"project": "room-1", "was": ["a-2", "a-7"]},
+    });
     put(dir, "yoke/yoked/agents/agents.json", agents.to_string());
     let control = json!({"key": "secret", "announced": [["tk1", "p-1"], ["tk2", "p-2"]]});
     put(dir, "data/control.json", control.to_string());
@@ -669,10 +698,10 @@ fn the_nodes_log_still_counts_on_from_its_last_number() {
     take_out(&p, &disk, &sources).unwrap();
     let mut log = Log::open(&d.path().join("mac/yoke/yoked/log")).unwrap();
     // Its last two events were the project's.
-    assert_eq!(log.last(), 7);
+    assert_eq!(log.last(), 10);
     let numbers: Vec<u64> = log.since(0).unwrap().into_iter().map(|(n, _)| n).collect();
-    assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7]);
-    assert_eq!(log.append(json!({"kind": "outbox"})).unwrap(), 8);
+    assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(log.append(json!({"kind": "outbox"})).unwrap(), 11);
 }
 
 /// What `take_out` leaves of the shared file `path` holding `was`, and what the image has of it.

@@ -50,7 +50,7 @@ struct Ids {
     replies: BTreeSet<String>,
     /// What was asked of the person, by the id the phone answers with.
     asks: BTreeSet<String>,
-    /// Its agents on this Mac's node.
+    /// Its agents on this Mac's node, by each id they have had that the node keeps.
     agents: BTreeSet<String>,
 }
 
@@ -464,11 +464,19 @@ pub(super) fn sources(
     );
 
     let agents = document(roots.yoke, "yoked/agents/agents.json")?;
-    let agents = agents.as_object().into_iter().flatten();
-    ids.agents = agents
-        .filter(|(_, a)| ids.project(&a["project"]))
-        .map(|(id, _)| id.clone())
-        .collect();
+    // An agent a message woke has a new id. Its earlier ones are still in the log, and its first run's
+    // files stay under the first. One given since to another project's agent is that one's.
+    let (own, others): (Vec<_>, Vec<_>) =
+        (agents.as_object().into_iter().flatten()).partition(|(_, a)| ids.project(&a["project"]));
+    let had = |agents: Vec<(&String, &Value)>| -> BTreeSet<String> {
+        (agents.into_iter())
+            .flat_map(|(id, a)| {
+                let was = a["was"].as_array().into_iter().flatten();
+                strings(was).into_iter().chain([id.clone()])
+            })
+            .collect()
+    };
+    ids.agents = &had(own) - &had(others);
 
     let mut yoke: Vec<String> = Vec::new();
     for id in &ids.agents {

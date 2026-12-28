@@ -146,6 +146,10 @@ fn moved_with(more: &[&str]) -> tempfile::TempDir {
     for path in more {
         put(d.path(), path, format!("{MARK} of {path}"));
     }
+    let tickets =
+        format!(r#"[{{"number": 7, "token": "ab", "url": "u", "subject": "{MARK}", "at": 1}}]"#);
+    put(d.path(), "data/support-tickets.json", tickets);
+    with_roots(d.path(), |r| crate::support_api::forget_subjects(r.app)).unwrap();
     move_and_sign_out(d.path(), &p, &keys, &disk);
     d
 }
@@ -337,7 +341,7 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("store.rs", "project-actions.json", Words(&["data/project-actions.json"])),
     ("store.rs", "allocation-announced.json allocation.json config.json guidelines.md projects.json seed.json shares-gone.json", NoWords("settings, and each project's name and folder")),
     ("streams.rs", "streams-ended.json streams.json", NoWords("links to streams, by id")),
-    ("support_api.rs", "support-tickets.json", NoWords("tickets to Yoke's support")),
+    ("support_api.rs", "support-tickets.json", NoWords("links to tickets, once the app's start has taken out the subjects an earlier version kept")),
     ("task_informed.rs", "informed-notices.json", Words(&["data/informed-notices.json"])),
     ("tracker_upkeep.rs", "config_global.json", NoWords("another program's file")),
     ("transcripts.rs", "transcripts-{project}.json", Words(&["data/memory/transcripts-p-1.json", "data/memory-accounts/acct-1/memory/transcripts-p-1.json"])),

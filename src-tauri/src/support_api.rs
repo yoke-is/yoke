@@ -48,6 +48,9 @@ pub struct Kept {
     pub number: u64,
     pub token: String,
     pub url: String,
+    /// Always empty: it is the person's own words, which stay off the disk. Earlier versions kept
+    /// it here, and can't read a ticket without one.
+    #[serde(default)]
     pub subject: String,
     pub at: u64,
 }
@@ -172,13 +175,37 @@ pub fn kept(dir: &Path) -> std::io::Result<Vec<Kept>> {
 }
 
 fn keep(dir: &Path, t: Kept) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let mut all = kept(dir)?;
     all.retain(|k| k.number != t.number);
     all.push(t);
+    write(dir, all)
+}
+
+/// Takes the subjects an earlier version kept out of the tickets on this Mac; true when any had one.
+pub fn forget_subjects(dir: &Path) -> std::io::Result<bool> {
+    // What a write that was cut short left can have them too.
+    match std::fs::remove_file(unfinished(dir)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let all = kept(dir)?;
+    let had = all.iter().any(|k| !k.subject.is_empty());
+    if had {
+        write(dir, all)?;
+    }
+    Ok(had)
+}
+
+fn unfinished(dir: &Path) -> PathBuf {
+    dir.join(format!(".{FILE}.tmp"))
+}
+
+fn write(dir: &Path, mut all: Vec<Kept>) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    all.iter_mut().for_each(|k| k.subject.clear());
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".{FILE}.tmp"));
+    let tmp = unfinished(dir);
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -223,7 +250,7 @@ pub fn create(
         number,
         token: secret.into(),
         url: link.into(),
-        subject,
+        subject: String::new(),
         at: now,
     };
     keep(dir, t.clone()).map_err(|_| NOT_KEPT.to_string())?;
@@ -231,7 +258,7 @@ pub fn create(
     // twice. The panel's next read has the rest.
     Ok(read_kept(base, &t).unwrap_or_else(|_| Ticket {
         number: t.number,
-        subject: t.subject,
+        subject,
         url: t.url,
         status: "awaiting_support".into(),
         messages: vec![Message {
@@ -269,7 +296,7 @@ fn read_kept(base: &str, k: &Kept) -> Result<Ticket, String> {
         .map_err(|_| FAILED.to_string())?;
     Ok(Ticket {
         number: k.number,
-        subject: t["subject"].as_str().unwrap_or(&k.subject).into(),
+        subject: t["subject"].as_str().unwrap_or("Support").into(),
         url: k.url.clone(),
         status: t["status"].as_str().unwrap_or("awaiting_support").into(),
         messages,
@@ -427,10 +454,42 @@ mod tests {
                 number: 7,
                 token: SECRET.into(),
                 url: format!("{base}/support/t/#{SECRET}"),
-                subject: "My agents stopped".into(),
+                subject: String::new(),
                 at: 99
             }]
         );
+        let words = std::fs::read_to_string(&file).unwrap();
+        assert!(!words.contains("My agents stopped"), "{words}");
+    }
+
+    #[test]
+    fn subjects_an_earlier_version_kept_are_taken_out_and_the_links_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!forget_subjects(dir.path()).unwrap());
+        let file = dir.path().join("support-tickets.json");
+        let left = dir.path().join(".support-tickets.json.tmp");
+        std::fs::write(
+            &file,
+            r#"[{"number":7,"token":"ab","url":"u7","subject":"zqxv one","at":1},{"number":8,"token":"cd","url":"u8","subject":"zqxv two","at":2}]"#,
+        )
+        .unwrap();
+        std::fs::write(&left, r#"[{"subject":"zqxv"#).unwrap();
+        assert!(forget_subjects(dir.path()).unwrap());
+        assert!(!left.exists());
+        let now: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            now,
+            serde_json::json!([
+                {"number": 7, "token": "ab", "url": "u7", "subject": "", "at": 1},
+                {"number": 8, "token": "cd", "url": "u8", "subject": "", "at": 2},
+            ])
+        );
+        assert!(!forget_subjects(dir.path()).unwrap());
+        // One that can't be read is left as it is.
+        std::fs::write(&file, "[{").unwrap();
+        assert!(forget_subjects(dir.path()).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{");
     }
 
     #[test]
