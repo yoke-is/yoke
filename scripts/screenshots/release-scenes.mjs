@@ -2420,7 +2420,7 @@ export const SCENES = {
     alt: 'A Concierge’s reply in a thread, with the model that wrote it beside its time',
     query: 'models&silent&signedin=1&update=none',
     steps: [
-      { text: 'The Concierge’s reply, in the message’s thread.', at: '.thread-panel .msg.spoken:has(.who-model) .reply-body' },
+      { text: 'The Concierge’s reply, in the message’s thread.', at: '.thread-panel .msg.spoken:has(.who-model) .reply-body p' },
       { text: 'The model that wrote this reply. Rest your pointer on it for its full name.', at: '.thread-panel .who-model' },
     ],
     run: async ({ page }) => {
@@ -2444,9 +2444,17 @@ export const SCENES = {
       await page.setViewportSize({ width: 1200, height: 675 });
       await view(page, 'chat');
       await page.locator('main.chat .thread .msg').first().waitFor();
-      await page.mouse.move(420, 130);
+      await settled(page, 'main.chat .thread .msg');
+      // The mock answers a selection with a stock drawing: show what is really there.
+      const clip = { x: 428, y: 212, width: 440, height: 166 };
+      const picture = `data:image/png;base64,${(await page.screenshot({ clip })).toString('base64')}`;
+      await page.evaluate((shot) => {
+        const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
+        ipc.invoke = async (cmd, ...rest) => (cmd === 'selection_capture' ? shot : mock(cmd, ...rest));
+      }, picture);
+      await page.mouse.move(clip.x, clip.y);
       await page.mouse.down();
-      await page.mouse.move(860, 460, { steps: 6 });
+      await page.mouse.move(clip.x + clip.width, clip.y + clip.height, { steps: 6 });
       await page.mouse.up();
       await page.getByRole('dialog', { name: 'Selection' }).getByRole('button', { name: 'Help', exact: true }).waitFor();
       return { selector: '.window', pad: 0 };
