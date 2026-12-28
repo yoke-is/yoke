@@ -20,7 +20,17 @@ This repository is public, and a pull request runs its own copy of a workflow, s
 - **The Mac refuses.** The runner calls `own-mac-job-started.sh` before every job. It ends any job that isn't this repository's merge queue or a push to its main, before the job's first step.
 - **Outside contributors' runs wait for approval.** Settings, Actions, General: "Require approval for all external contributors".
 
-A merge queue job does run the queued pull request's code on that Mac, so what is queued has to be reviewed first. The runner has a standard macOS user of its own, with no sign-ins or keys in it. `own-mac-job-completed.sh` empties the checkout after each job; downloaded crates stay in `~/.cargo`.
+## What keeps one job from the next
+
+A merge queue job runs the queued pull request's code on that Mac, so what is queued has to be reviewed first. Jobs share one macOS user, so each gets an environment of its own: `own-mac-worker.py` stands in for the runner's `Runner.Worker`, which the runner starts once per job.
+
+- **Copied for the job, deleted after it:** the runner, the checkout, the home folder, the temporary folder, and Rust, Node and the downloaded crates. No cache carries over: what a job downloads or changes goes with it.
+- **A sandbox lets it write nowhere else** but macOS's two shared temporary folders, which some tools use whatever `TMPDIR` says. What it adds there is deleted with the rest, and what was there it can't change. It also can't have macOS start something later or outside it, change settings, use the keychain or signal the runner, and it can't read the runner's sign-in.
+- **Every process it started is ended,** including ones that cut themselves loose.
+
+A few Rust tests can't run in a sandbox: they start a sandbox of their own, `top`, or an app. `own-mac-skip.txt` lists them, and the "default features" leg runs them on GitHub's Macs. A new test like that fails only on our Mac: add it to the list.
+
+A job doesn't start when its environment can't be made or the last one can't be cleared. What stays shared is the Mac itself: its network, what a job can read outside its own folder, which must hold no secrets, and macOS's own services for that user, of which the sandbox closes the ones known to start or keep things.
 
 ## Turn it off
 
@@ -32,10 +42,13 @@ After a restart, a Mac with FileVault stays offline until someone unlocks it and
 
 As a standard user made for it, signed in on that Mac (use Fast User Switching, and leave it signed in):
 
-1. Install Rust with rustup, at the version in `.github/actions/rust/action.yml`, and Node 22. Some Rust tests start Node.
-2. Copy `own-mac-job-started.sh` and `own-mac-job-completed.sh` to `~/own-mac-hooks`. Copy them again whenever they change here.
-3. Unpack the [runner](https://github.com/actions/runner/releases) in `~/actions-runner`. In its `.env`, set `ACTIONS_RUNNER_HOOK_JOB_STARTED` and `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` to those two files. Do this before it first starts.
-4. Run `./config.sh` with the label `yoke-bravo`, with Rust and Node on `PATH`: it saves that `PATH` for jobs.
-5. Run `./svc.sh install`. Add `SoftResourceLimits` with `NumberOfFiles` 65536 to the plist it names: macOS gives a service 256 open files, and hundreds of Rust tests then fail. Load it with `launchctl bootstrap gui/$(id -u) PLIST`.
+1. Make `~/own-mac` and copy `own-mac-worker.py` and `own-mac-job-started.sh` there. Copy them again whenever they change here.
+2. Install Rust with rustup, at the version in `.github/actions/rust/action.yml`, and Node 22, then move them to `~/own-mac/home` as `.cargo`, `.rustup` and `node22`. Some Rust tests start Node. Run `cargo fetch` once with `CARGO_HOME` there, so jobs don't download every crate.
+3. Unpack the [runner](https://github.com/actions/runner/releases) in `~/actions-runner`. In its `.env`, set `ACTIONS_RUNNER_HOOK_JOB_STARTED` to `~/own-mac/own-mac-job-started.sh`, with the full path. Do this before it first starts.
+4. Run `./config.sh` with the label `yoke-bravo` and `--disableupdate`: an update would put the runner's own worker back, and every job would then be refused.
+5. Copy `bin`, `externals` and `.runner` from there to `~/own-mac/runner`, and nothing else: `.credentials` and `.credentials_rsaparams` are the sign-in. Then replace `~/actions-runner/bin/Runner.Worker` with a link to `~/own-mac/own-mac-worker.py`.
+6. Run `./svc.sh install`. Add `SoftResourceLimits` with `NumberOfFiles` 65536 to the plist it names: macOS gives a service 256 open files, and hundreds of Rust tests then fail. Load it with `launchctl bootstrap gui/$(id -u) PLIST`.
+
+GitHub stops sending jobs to a runner more than 30 days behind its newest version. To update, stop the service, unpack the new version over `~/actions-runner`, and do step 5 again.
 
 To remove it: delete the variable, `./svc.sh uninstall`, then `./config.sh remove`.

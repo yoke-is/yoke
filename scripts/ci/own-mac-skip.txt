@@ -1,0 +1,8 @@
+capture::tests::a_pdf_is_drawn_a_few_pages_at_a_time
+capture::tests::a_pdf_page_is_drawn_as_it_shows_and_a_heavy_one_as_a_jpeg
+capture::tests::held_sips_reads_and_writes_only_its_folder
+first_contact::live::tests::ssh_itself_refuses_the_password_login_to_a_key_revoked_under_any_name
+library::tests::library_preview_draws_a_room_image_unasked_up_to_a_pixel_limit
+library::tests::library_preview_only_decodes_a_room_file_when_requested
+preamble::tests::the_room_check_reads_this_mac_s_top_and_sysctl
+yoked::tree::tests::an_app_the_agent_opened_is_the_persons

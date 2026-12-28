@@ -28,7 +28,7 @@ function job(event, body, { repo = "yoke-is/yoke", env = {}, cancel = [] } = {})
   const child = spawn("/bin/sh", ["-c", `trap : INT; /bin/sh -c 'echo $$ >&3; exec /bin/bash -e ${HOOK}'; echo "hook $?"; echo always-step`], {
     stdio: ["ignore", "pipe", "inherit", "pipe"],
     detached: true, // A process group of its own, for SIGINT below.
-    env: { PATH: "/usr/bin:/bin", GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: file, ...env },
+    env: { PATH: "/usr/bin:/bin", GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: file, OWN_MAC_JOB: "1", ...env },
   });
   let out = "";
   let pid = "";
@@ -84,6 +84,10 @@ describe.concurrent("the own Mac's guard", { timeout: 20_000 }, () => {
   it("ends a job of any other event", async () => {
     const events = ["workflow_dispatch", "schedule", "workflow_run", "issue_comment", "merge_group\n", ""];
     await Promise.all(events.map((event) => refused(job(event, { ...group(), ref: "refs/heads/main" }), "not the merge queue or a push")));
+  });
+
+  it("ends a job that has no environment of its own", async () => {
+    for (const OWN_MAC_JOB of ["", "0"]) await refused(job("merge_group", group(), { env: { OWN_MAC_JOB } }), "no environment of its own");
   });
 
   it("ends a job when the event can't be read", async () => {

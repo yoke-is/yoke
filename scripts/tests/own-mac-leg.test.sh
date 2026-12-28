@@ -1,6 +1,6 @@
 #!/bin/bash
-# Test which merge queue entries scripts/ci/own-mac-leg.sh sends to our own Mac, how ci.yml uses its
-# answer, and that scripts/ci/own-mac-job-completed.sh empties only the runner's own checkout.
+# Test which merge queue entries scripts/ci/own-mac-leg.sh sends to our own Mac, and how ci.yml uses
+# its answer.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 fail=0
@@ -48,22 +48,13 @@ fi
 # The leg sent there has no script tests, so it never mounts a disk image.
 if grep -qF '{"name":"voice","rust":true,' "$ci"; then echo "ok   the voice leg runs Rust only"; else echo "FAIL the voice leg changed"; fail=1; fi
 
-home=$(mktemp -d); trap 'rm -rf "$home"' EXIT
-mkdir -p "$home/actions-runner/_work/yoke/yoke/.git" "$home/other/a/b"
-touch "$home/actions-runner/_work/yoke/yoke/file" "$home/actions-runner/_work/keep" "$home/other/a/b/file"
-ln -s "$home/other/a/b" "$home/actions-runner/_work/yoke/link"
-clean() { HOME=$home GITHUB_WORKSPACE=$1 bash -e scripts/ci/own-mac-job-completed.sh >/dev/null 2>&1; }
-if clean "$home/actions-runner/_work/yoke/yoke" && [ -z "$(ls -A "$home/actions-runner/_work/yoke/yoke")" ] && [ -e "$home/actions-runner/_work/keep" ]; then
-  echo "ok   a finished job's checkout is emptied"
-else echo "FAIL the checkout wasn't emptied"; fail=1; fi
-for path in "$home/other/a/b" "$home/actions-runner/_work/yoke/link" "$home/actions-runner/_work" "$home/missing"; do
-  if ! clean "$path" && [ -e "$home/other/a/b/file" ] && [ -e "$home/actions-runner/_work/keep" ]; then echo "ok   ${path#"$home"/} is left alone"
-  else echo "FAIL ${path#"$home"/} was accepted"; fail=1; fi
-done
-# With no _work folder nothing is emptied. `find` is a stub here, and the system protects /usr/bin.
-find() { echo "find $*"; }
-export -f find
-if out=$(HOME=$home/other GITHUB_WORKSPACE=/usr/bin bash -e scripts/ci/own-mac-job-completed.sh 2>/dev/null) || [ -n "$out" ]; then
-  echo "FAIL without a _work folder it ran: $out"; fail=1
-else echo "ok   without a _work folder nothing is emptied"; fi
+# A test skipped on our Mac still runs in the other Rust leg, on GitHub's. The list names real tests only.
+while read -r t; do
+  if ! grep -rqF "fn ${t##*::}(" src-tauri/src; then echo "FAIL no such test: $t"; fail=1; fi
+done < scripts/ci/own-mac-skip.txt
+if grep -qF '{"name":"default features","ui":true,"rust":true,' "$ci" && [ "$(grep -c 'own-mac-skip.txt' "$ci")" = 1 ]; then
+  echo "ok   the leg that stays on GitHub runs what ours skips"
+else
+  echo "FAIL the default features leg or the skip list's use changed"; fail=1
+fi
 exit $fail

@@ -13,6 +13,9 @@
 # its own environment and the GITHUB_* and RUNNER_* values, and adds `env:` only to a job's steps
 # (JobHookProvider.cs and ActionRunner.cs in actions/runner 2.339.1).
 #
+# It also refuses a job that own-mac-worker.py didn't start, as after an update of the runner put its own
+# worker back: that job would have no environment of its own.
+#
 # Anything unexpected refuses too. The file name has to end in .sh, or the runner won't run it. The Mac
 # uses its own copy, outside the checkout: after a change here, copy it there again.
 trap '' HUP INT TERM # A job cancelled meanwhile is refused all the same.
@@ -29,11 +32,12 @@ trap finish EXIT
 
 why=$(env -i /usr/bin/perl -MJSON::PP -e '
   use strict; use warnings;
-  my ($repo, $event, $file) = @ARGV;
+  my ($repo, $event, $file, $own) = @ARGV;
   my $ours = "yoke-is/yoke";
   open(my $in, "<", $file) or die "no event file\n";
   local $/;
   my $e = decode_json(<$in>);
+  die "no environment of its own\n" unless $own eq "1";
   die "another repository\n" unless $repo eq $ours && $e->{repository}{full_name} eq $ours;
   if ($event eq "merge_group") {
     my $group = $e->{merge_group};
@@ -45,5 +49,5 @@ why=$(env -i /usr/bin/perl -MJSON::PP -e '
     die "not the merge queue or a push\n";
   }
   print "ok";
-' "$GITHUB_REPOSITORY" "$GITHUB_EVENT_NAME" "$GITHUB_EVENT_PATH" 2>&1) || true
+' "$GITHUB_REPOSITORY" "$GITHUB_EVENT_NAME" "$GITHUB_EVENT_PATH" "${OWN_MAC_JOB:-}" 2>&1) || true
 if [ "$why" = ok ]; then allowed=1; else echo "Why: $why"; fi
