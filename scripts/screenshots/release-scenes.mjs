@@ -2369,4 +2369,145 @@ export const SCENES = {
       return { selector: '.window', pad: 0 };
     },
   },
+  'sketch-send': {
+    alt: 'The sketch canvas over the whole window, with a drawing and the list of people to send it to as a DM',
+    query: 'demochannels&calm&silent&signedin=1&update=none&relay=up&members=3',
+    steps: [
+      { text: 'Send the sketch and its note to the chat.', at: '.inline-sketch button:has-text("Send to chat")' },
+      { text: 'Or pick one or more people to send it to as a DM.', at: '.inline-sketch .sketch-dm-people' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click();
+      const sketch = page.locator('.inline-sketch');
+      await sketch.locator('.excalidraw').waitFor();
+      const box = await sketch.locator('canvas').last().boundingBox();
+      const drag = async (tool, from, to) => {
+        await sketch.locator(`label:has([data-testid="toolbar-${tool}"])`).click();
+        await page.mouse.move(box.x + box.width * from[0], box.y + box.height * from[1]);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width * to[0], box.y + box.height * to[1], { steps: 8 });
+        await page.mouse.up();
+      };
+      await drag('rectangle', [0.36, 0.27], [0.64, 0.56]);
+      await drag('ellipse', [0.57, 0.32], [0.62, 0.42]);
+      await drag('arrow', [0.55, 0.37], [0.41, 0.37]);
+      await sketch.getByLabel('Sketch note', { exact: true }).fill('Move the logo to the left');
+      await sketch.getByRole('button', { name: 'or Send as a DM', exact: true }).click();
+      await sketch.getByLabel('Priya Nair').check();
+      await sketch.getByText('Keeping draft on this Mac…').waitFor({ state: 'hidden' });
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'agent-queue': {
+    alt: 'The Inbox, where an approved new agent named Finch waits its turn to start',
+    query: 'members=1&relay=up&heldhire=busy&silent=1&signedin=1&update=none',
+    steps: [
+      { text: 'Approved once, this agent starts by itself when it’s its turn.', at: '.inbox-hire-note' },
+      { text: 'Changed your mind? Deny it before it starts.', at: '.inbox-request:has(.inbox-hire-note) button:has-text("Deny")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.locator('nav.side').getByRole('button', { name: /^Inbox/ }).click();
+      const row = page.locator('.inbox-request', { hasText: 'Finch' });
+      await row.getByRole('button', { name: 'Approve', exact: true }).click();
+      await row.locator('.inbox-hire-note', { hasText: 'Queued.' }).waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'reply-model': {
+    alt: 'A Concierge’s reply in a thread, with the model that wrote it beside its time',
+    query: 'models&silent&signedin=1&update=none',
+    steps: [
+      { text: 'The Concierge’s reply, in the message’s thread.', at: '.thread-panel .msg.spoken:has(.who-model) .reply-body p' },
+      { text: 'The model that wrote this reply. Rest your pointer on it for its full name.', at: '.thread-panel .who-model' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      // Without the pointer, whose hover card would cover the reply.
+      await page.locator('.thread [data-msg="01MODELOPUS"]').locator('xpath=following::b[.="1 reply"][1]').dispatchEvent('click');
+      await page.locator('.thread-panel .who-model').waitFor();
+      await settled(page, '.thread-panel .who-model');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'selection-help': {
+    alt: 'A selected part of Yoke, with an Ask Help button among the image’s buttons',
+    query: 'silent&signedin=1&update=none',
+    steps: [
+      { text: 'Drag over any part of Yoke to select it.', at: '[role="dialog"][aria-label="Selection"] img' },
+      { text: 'Press Ask Help to ask about it.', at: '[role="dialog"][aria-label="Selection"] button[aria-label="Ask Help"]' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.locator('main.chat .thread .msg').first().waitFor();
+      await settled(page, 'main.chat .thread .msg');
+      // The mock answers a selection with a stock drawing: show what is really there.
+      const clip = { x: 428, y: 212, width: 440, height: 166 };
+      const picture = `data:image/png;base64,${(await page.screenshot({ clip })).toString('base64')}`;
+      await page.evaluate((shot) => {
+        const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
+        ipc.invoke = async (cmd, ...rest) => (cmd === 'selection_capture' ? shot : mock(cmd, ...rest));
+      }, picture);
+      await page.mouse.move(clip.x, clip.y);
+      await page.mouse.down();
+      await page.mouse.move(clip.x + clip.width, clip.y + clip.height, { steps: 6 });
+      await page.mouse.up();
+      await page.getByRole('dialog', { name: 'Selection' }).getByRole('button', { name: 'Ask Help', exact: true }).waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'send-key': {
+    alt: 'Settings, with ⌘Return picked as the key that sends a message',
+    query: 'silent&signedin=1&update=none',
+    steps: [
+      { text: 'Pick this, and Return only adds a line.', at: '#settings-sending-messages label:has-text("⌘Return sends")' },
+      { text: 'Or keep Return as the key that sends.', at: '#settings-sending-messages label:has-text("Return sends")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
+      const section = page.locator('#settings-sending-messages');
+      await section.getByLabel('⌘Return sends, Return adds a line', { exact: true }).check();
+      await settled(page, '#settings-sending-messages');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'ticket-list': {
+    alt: 'The list of your support tickets beside the chat, each with where it stands',
+    query: 'silent&signedin=1&update=none',
+    steps: [
+      { text: 'Each ticket says where it stands.', at: '.ticket-list-panel .ticket-row-state.answered' },
+      { text: 'Click a ticket to read it and answer.', at: '.ticket-list-panel .ticket-row .ticket-row-name' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.evaluate(async () => (await import('/src/supportTicket.ts')).startTicket((await import('/src/app.ts')).selectedProject(), 'My agents stopped after the update'));
+      const panel = page.locator('aside.ticket-panel');
+      await panel.getByRole('button', { name: 'Create ticket' }).click();
+      await panel.getByRole('button', { name: 'View all your tickets' }).click();
+      await page.locator('.ticket-list-panel .ticket-row').nth(3).waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'inbox-recheck': {
+    alt: 'The Inbox’s Only you can do list, where Yoke marked an item handled and says why',
+    query: 'hands=swept&silent&signedin=1&update=none',
+    steps: [
+      { text: 'What still needs you says what to do.', at: '[data-hands-id="device"] .hands-todo' },
+      { text: 'Yoke took this one off your list, and says why.', at: '[data-hands-id="merged"] .hands-settled' },
+      { text: 'Undo puts it back, and Yoke leaves it there.', at: '[data-hands-id="merged"] button:text-is("Undo")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      await page.locator('[data-hands-id="merged"] .hands-settled').waitFor();
+      await settled(page, '[data-hands-id="merged"]');
+      return { selector: '.window', pad: 0 };
+    },
+  },
 };

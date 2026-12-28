@@ -26,7 +26,9 @@ async function run(name, engine) {
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(mock.href);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.waitForFunction(async () => (await import('/src/app.ts')).state.loaded);
+    // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+    await page.evaluate(async () => { window.__app = (await import('/src/app.ts')).state; });
+    await page.waitForFunction(() => window.__app.loaded);
     await page.evaluate(async () => {
       const app = await import('/src/app.ts');
       app.setView('chat');
