@@ -1,6 +1,6 @@
 // The sidebar's bottom row: who is signed in (or Sign up or log in), and a menu above it with
 // Settings, Sign out and Yoke's version and updates.
-import { ChevronDown, ChevronRight, CloudOff, LogIn } from "lucide";
+import { Check, ChevronDown, ChevronRight, CloudOff, LogIn } from "lucide";
 import { call, render, setMode, state } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import { avatar } from "../photos";
@@ -14,6 +14,7 @@ import { browserGuest } from "../platform";
 import { guestWindow } from "../role";
 import { themeChoices } from "../theme";
 import { askForNotifications, mayAskForNotifications } from "../web/attention";
+import { cmdReturn, cmdReturnSends, setCmdReturnSends } from "../sendKey";
 
 let open = false;
 /** The signed-in header's own actions (Remove this Mac, Delete account), folded until it is clicked. */
@@ -75,6 +76,18 @@ function item(label: string, onClick: () => void): HTMLButtonElement {
   return menuFocusKey(b, label);
 }
 
+/** An invited person has no Settings, so the key that sends is picked here. */
+function sendKeyItem(): HTMLButtonElement {
+  const on = cmdReturnSends();
+  const b = button([h("span", { class: "tick" }, on ? icon(Check, 14) : null), `Send messages with ${cmdReturn()}`], () => {
+    setCmdReturnSends(!on);
+    render();
+  }, "item check-item");
+  b.setAttribute("role", "menuitemcheckbox");
+  b.setAttribute("aria-checked", String(on));
+  return menuFocusKey(b, "send-key");
+}
+
 function menu(p: Person | null): HTMLElement {
   const then = (go: () => void) => () => { close(); go(); };
   const head = p
@@ -102,7 +115,7 @@ function menu(p: Person | null): HTMLElement {
       : null,
     p ? item("Edit profile", then(openProfile)) : null,
     // Settings (bots, tool paths) are the host's (D9).
-    guestWindow() ? null : item("Settings", then(() => setMode({ kind: "settings" }))),
+    guestWindow() ? sendKeyItem() : item("Settings", then(() => setMode({ kind: "settings" }))),
     guestWindow() ? h("div", { class: "menu-theme" }, h("span", {}, "Theme"), themeChoices()) : null,
     // The browser's banners need the person's yes, which the browser asks only from a click.
     browserGuest && mayAskForNotifications() ? item("Turn on notifications", then(() => void askForNotifications().then(render))) : null,

@@ -1230,11 +1230,15 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
     ("set_environment", "change the project environment"),
+    // Asks Claude Code and Codex, on the project's Mac, whether they are signed in.
+    ("concierge_model", "check what the Concierge can run on"),
+    ("set_concierge_model", "change what the Concierge runs on"),
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
     ("setup_open", "add a project"),
     ("short_clip_record", "record a short video"),
     ("stream_create", "start a live stream"),
+    ("stream_set_live", "set a live stream live"),
     ("support_dm_block", "change who can message you"),
     ("support_dm_list", "read your messages with the Yoke team"),
     ("support_dm_send", "send a message to the Yoke team"),
@@ -1573,6 +1577,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "support_ticket_create",
     "support_ticket_read",
     "support_ticket_send",
+    "support_tickets_mine",
     // The host's own name; it reads config and starts nothing.
     "chat_attach",
     "drawing_save",
