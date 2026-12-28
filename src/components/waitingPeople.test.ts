@@ -235,6 +235,13 @@ it("keeps Not now, and an answer under way, while the web app has another projec
   expect(show("h", all)).toHaveLength(2);
 });
 
+it("spells the name of someone waiting the way they do, however it was recorded", async () => {
+  rooms.h = { members: [ana, { ...wren, name: "drodio" }] };
+  await changed("h");
+  expect(rows()).toEqual(["DROdio is waiting to join Harbor"]);
+  expect(waitingList(harbor as never)!.textContent).toContain("DROdio Collaborator");
+});
+
 it("asks nothing of someone invited to a project on another person's Mac", () => {
   Object.assign(app.state, { projects: [harbor], role: "guest", joined: [{ room: "h", member: "ana", admitted: true, access: "owner" }] });
   expect(waitingBar()).toBeNull();

@@ -10,6 +10,7 @@ import { isGuestIn, joinedIn, shutOut } from "../role";
 import { roleName } from "../roleNames";
 import { letIn, takeOut, waitingToJoin } from "../room";
 import { ASKED_AGAIN_CHECK } from "../shareLogic";
+import { spelled } from "../spelledName";
 import { askKey, putAway, removing } from "../waitingAsks";
 import { toast } from "./toast";
 
@@ -24,7 +25,7 @@ function waitersIn(p: Project): Waiter[] {
   const v = isGuestIn(p.id) ? joinedIn(p.id) : undefined;
   const people = v ? (v.server?.mine && !shutOut(v) ? v.server.people.filter((m) => !m.admitted) : []) : p.on_mac ? [] : waitingToJoin(p);
   return people.map((m) => ({
-    project: p, key: askKey(p.id, m.id), id: m.id, name: m.name.trim() || "Someone with no name", photo: m.photo ?? null,
+    project: p, key: askKey(p.id, m.id), id: m.id, name: spelled(m.name) || "Someone with no name", photo: m.photo ?? null,
     role: roleName(m.role ?? "collaborator"), again: "asked_again" in m && !!m.asked_again,
   }));
 }

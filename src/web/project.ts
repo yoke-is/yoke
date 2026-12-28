@@ -7,6 +7,7 @@ import type { ChatEvent } from '../thread';
 import type { GuestView, Pending as Waiting } from '../app';
 import type { RoomRole } from '../room';
 import type { Holder, ServerPerson as Person, StopOutcome, TaskLease } from '../serverProjectLogic';
+import { spelled } from '../spelledName';
 import { askedOf, type GuestEnv } from './guest';
 
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
@@ -32,7 +33,7 @@ interface Sending { id: string; text: string; at: number; channel: string; cook?
 export const UNNAMED = 'Untitled project';
 export const OPENS_LATER = "Opens fully here once it moves to Yoke's server";
 /** Where a project still kept on a Mac is: its creator's name, when the server knows it. */
-export const onMacOf = (host: string) => host ? `${host}'s Mac` : 'a Mac';
+export const onMacOf = (host: string) => host ? `${spelled(host)}'s Mac` : 'a Mac';
 const REFUSED: Record<string, string> = {
   not_member: 'This project no longer lets your Yoke account in.', no_room: 'This project was deleted.',
   project_erased: 'This project was erased from the server when the person who made it deleted their account.',

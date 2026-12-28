@@ -12,6 +12,7 @@ import type { Project } from "./logic";
 import { drawnPlaces } from "./thread";
 import { readingMarker } from "./readingLogic";
 import { readOnce } from "./readOnce";
+import { spelled } from "./spelledName";
 import { askKey, forgetAnswered, told } from "./waitingAsks";
 import { asksPerson, authorName, eventAsks, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, readPart, stripMarkers, talkIn, turns, type Author, type ChatEvent } from "./thread";
 
@@ -376,7 +377,7 @@ export function tellOfWaiting(thread: string, people: readonly { id: string; nam
     told.add(key);
     if (inFront()) continue;
     const project = state.projects.find((p) => p.id === thread)?.name;
-    const news = `${m.name.trim() || "Someone"} is waiting to join`;
+    const news = `${spelled(m.name) || "Someone"} is waiting to join`;
     void call("notify", { thread, title: project ? `${news} ${project}` : news, body: "Open Yoke to let them in." }).catch(() => {});
   }
 }

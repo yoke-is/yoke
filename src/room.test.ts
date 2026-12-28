@@ -10,7 +10,7 @@ vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLEle
 const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), awaitsSignIn: () => false, signedInPerson: () => null }));
 vi.mock("./signin", () => auth);
 
-const { watchRelay, prepareInvite, roomFacts, memberAvatars, waitingCards, liveServerMove, liveServerMoveKey, PEEK_RETRY_MS } = await import("./room");
+const { watchRelay, prepareInvite, roomFacts, heldRequests, memberAvatars, waitingCards, liveServerMove, liveServerMoveKey, PEEK_RETRY_MS } = await import("./room");
 
 afterEach(() => vi.useRealTimers());
 
@@ -190,6 +190,24 @@ describe("member avatars in the project header", () => {
     const row = await vi.waitFor(() => { const el = memberAvatars(p); if (!el) throw new Error("no avatars yet"); return el; });
     const circles = [...row.querySelectorAll(".member-avatar")];
     expect(circles.map((c) => [c.textContent, c.getAttribute("title")])).toEqual([["SO", "Sam Ortiz"], ["PN", "Priya Nair"]]);
+  });
+
+  it("spells a member recorded as drodio as DROdio, on a circle, among those past the last one, and on what they asked", async () => {
+    const member = (id: string, name: string) => ({ id, name, admitted: true });
+    const crowd = [..."abcdefgh"].map((id) => member(id, `Guest ${id}`));
+    app.state.relayUp = true;
+    const pick = { open: () => {}, pressed: () => false };
+    const drawn = async (id: string, members: object[]) => {
+      app.call.mockReset();
+      app.call.mockResolvedValue({ online: true, members, held: [{ id: "m1", member: "z", text: "hi", at: 1 }] });
+      const q = { id, name: "Site" } as Parameters<typeof memberAvatars>[0];
+      return vi.waitFor(() => { const el = memberAvatars(q, pick); if (!el) throw new Error("no avatars yet"); return [el.outerHTML, heldRequests([q as never])[0].who]; });
+    };
+    for (const [html, who] of [await drawn("first", [member("z", "drodio"), ...crowd]), await drawn("last", [...crowd, member("z", "drodio")])]) {
+      expect(html).toContain("DROdio");
+      expect(html).not.toContain("drodio");
+      expect(who).toBe("DROdio");
+    }
   });
 
   it("opens a member's panel from their circle, and marks the open one as pressed", async () => {

@@ -5,6 +5,7 @@ import { chat } from "../chat";
 import { h } from "../dom";
 import type { Project } from "../logic";
 import { isGuestIn, joinedIn, shutOut } from "../role";
+import { spelled } from "../spelledName";
 
 /** Whether this guest joined the project but isn't let in yet. */
 function waitsForAdmit(v: GuestView): boolean {
@@ -12,7 +13,7 @@ function waitsForAdmit(v: GuestView): boolean {
 }
 
 /** The name of who was asked to let this guest in, when it is known. */
-export const askedName = (v: GuestView): string | null => v.asked?.name.trim() || null;
+export const askedName = (v: GuestView): string | null => spelled(v.asked?.name ?? "") || null;
 
 /** Whom the wait is for, and whether they can answer now, as far as the server has said. */
 function whoWasAsked(v: GuestView): string {
