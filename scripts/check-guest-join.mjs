@@ -19,7 +19,7 @@ try {
     await page.getByRole('button', {name: 'Log in', exact: true}).click();
   };
   await join('&joinerror=not_member');
-  await page.locator('.add-form .error').filter({hasText: "This link can't let your Yoke account in."}).waitFor();
+  await page.locator('.first-run-join .error').filter({hasText: "This link can't let your Yoke account in."}).waitFor();
   await page.screenshot({path: `${out}/1-not-member.png`});
   await join('');
   await page.waitForFunction(async () => (await import('/src/app.ts')).state.role === 'guest');

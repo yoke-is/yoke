@@ -14,6 +14,7 @@ import { waitingRoom } from "./components/waitingRoom";
 import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWindow } from "./role";
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
+import { keepingPlace } from "./components/firstRun";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, focusKeyed, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
@@ -207,11 +208,11 @@ function renderWindow(came?: ReadonlySet<string>) {
   if (starting) {
     // The form's fields are kept between renders; so is the focus and caret in them.
     // The Sign in step stays on the page, or its error would be read out again on each redraw.
-    keepingFocus(() => mount(root, [...top, welcome(start), signInOverlay()]));
+    keepingPlace(root, () => mount(root, [...top, welcome(start), signInOverlay()]));
     return;
   }
   if (inSetup()) {
-    root.replaceChildren(...top, h("main", { class: "form-view welcome" }, setupView()));
+    keepingPlace(root, () => mount(root, [...top, setupView()]));
     return;
   }
   // Building a view can move the focused element (the composer is one element, re-parented

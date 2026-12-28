@@ -38,6 +38,7 @@ import { invitationWords, uncountedWords, type Invitation } from "./serverProjec
 import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
+import { firstRun } from "./components/firstRun";
 import { waitingRoom } from "./components/waitingRoom";
 import { TOAST_MS } from "./components/toast";
 import { icon } from "./components/icons";
@@ -93,7 +94,7 @@ let fields: { link: HTMLTextAreaElement } | null = null;
 
 function linkField(): HTMLTextAreaElement {
   fields ??= {
-    link: h("textarea", { name: "link", rows: "3", placeholder: "https://…/join/…#…" }),
+    link: h("textarea", { id: "invite-link", name: "link", rows: "3", placeholder: "https://…/join/…#…" }),
   };
   return fields.link;
 }
@@ -371,12 +372,24 @@ export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () 
   void open();
 }
 
-/** Join someone's room with their link; `joined` runs once the window is in it. */
-function joinForm(joined: (room: string) => void): HTMLElement {
+/** Join someone's room with their link; `joined` runs once the window is in it. `first`: on the
+ *  first screen, where it is one line under the main button. */
+function joinForm(joined: (room: string) => void, first = false): HTMLElement {
   const link = linkField();
+  link.placeholder = first ? "Paste your invite link" : "https://…/join/…#…";
   const join = focusKeyed(h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join"), "join-project");
   join.disabled = busy;
-  const form = h(
+  const waiting = state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its server yet. It keeps checking, and you can try Join now.");
+  const failed = joinError ? h("p", { class: "error" }, joinError) : null;
+  const form = first ? h(
+    "form",
+    { class: "first-run-join" },
+    h("label", { for: link.id }, "Have an invite link?"),
+    h("div", { class: "row" }, link, join),
+    h("p", { class: "note" }, "Your messages go to that project's agents, which run on their Mac; nothing runs on yours."),
+    waiting,
+    failed,
+  ) : h(
     "form",
     { class: "add-form" },
     h("h2", {}, "Join with a link"),
@@ -384,10 +397,16 @@ function joinForm(joined: (room: string) => void): HTMLElement {
       ? "Someone invited you to their project. It shows next to your own. What you write there goes to their agents, which run on their Mac."
       : "Someone invited you to their project. Your messages go to their agents, which run on their Mac; nothing runs on yours."),
     h("label", {}, "Invite link", link),
-    state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its server yet. It keeps checking, and you can try Join now."),
-    joinError ? h("p", { class: "error" }, joinError) : null,
+    waiting,
+    failed,
     h("div", { class: "actions" }, join),
   );
+  // One line to look at, so Return joins, as in any one-line field.
+  if (first) form.addEventListener("keydown", (ev) => {
+    if (ev.target !== link || ev.key !== "Enter" || ev.isComposing) return;
+    ev.preventDefault();
+    form.requestSubmit(join);
+  });
   // The host sees the name from the guest's Clerk account; the guest types one only when it has none.
   // `retried`: this is the attempt after signing in again, so a second refusal shows its error.
   const submit = (invite: string, retried = false): Promise<void> => joinRoom(invite, joined, (error) => {
@@ -430,8 +449,15 @@ export function welcome(start: () => void): HTMLElement {
       person ? null : button("Forget this browser's projects", () => void call("web_forget"), "link"),
     );
   }
-  return h("main", { class: "form-view welcome" }, img(logoUrl, "lockup", "Yoke"),
-    hostSetup(start), state.relayUp || invited ? joinForm(start) : null);
+  const joins = state.relayUp || invited;
+  return firstRun("welcome", [
+    img(logoUrl, "lockup", "Yoke"),
+    h("h1", {}, "Good to have you here."),
+    h("p", { class: "first-run-say" }, `Set up this Mac to run your own agents${joins ? ", or join a project you were invited to" : ""}.`),
+    hostError ? h("p", { class: "error" }, hostError) : null,
+    h("div", { class: "actions" }, hostButton(start, false, "btn first-run-main")),
+    joins ? joinForm(start, true) : null,
+  ], "How people and agents swarm together", ["handbook", "docs"]);
 }
 
 /** Where the web app's start page is: its two choices, then each step down from them. The words are
@@ -581,13 +607,14 @@ async function makeProject(name: string, start: () => void) {
 /** A guest's Add project screen on a Mac that hosts no projects yet: join another project, or set up
  *  this Mac for its own. An invite that opened the screen comes first. */
 export function guestAddProject(start: () => void): HTMLElement[] {
-  const own = hostSetup(start, true);
+  const own = hostSetup(start);
   if (!state.relayUp && !invited) return [own];
   const join = joinForm((room) => void showJoined(room));
   return invited ? [join, own] : [own, join];
 }
 
-function hostSetup(start: () => void, joined = false): HTMLElement {
+/** Set up this Mac: makes it one that runs its own projects, and opens setup. */
+function hostButton(start: () => void, joined: boolean, cls: string): HTMLButtonElement {
   const host = async () => {
     if (hosting) return;
     hosting = true;
@@ -613,11 +640,18 @@ function hostSetup(start: () => void, joined = false): HTMLElement {
     void startSetup();
     start();
   };
+  const b = focusKeyed(button(hosting ? "Setting up…" : "Set up this Mac", () => void host(), cls), "setup-next");
+  b.disabled = hosting;
+  return b;
+}
+
+/** Setting up a Mac that joined a project to run its own as well. */
+function hostSetup(start: () => void): HTMLElement {
   return h("div", { class: "add-form" },
     h("h2", {}, state.relayUp ? "Start your own project" : "Set up this Mac"),
-    h("p", { class: "note" }, joined ? "Set up this Mac to create projects of your own. The project you joined stays in Projects." : `Run your swarms on this Mac, with Claude Code and local tools${state.relayUp ? ", and invite others to your projects" : ""}.`),
+    h("p", { class: "note" }, "Set up this Mac to create projects of your own. The project you joined stays in Projects."),
     hostError ? h("p", { class: "error" }, hostError) : null,
-    h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Set up this Mac", () => void host(), "btn"), { disabled: hosting })));
+    h("div", { class: "actions" }, hostButton(start, true, "btn")));
 }
 
 /** A hosting Mac's Add project screen: its own form, and the one to join someone else's project,

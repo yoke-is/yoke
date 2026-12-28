@@ -75,4 +75,26 @@ describe("host setup", () => {
     [...setupView().querySelectorAll("button")].find((b) => b.textContent === "Check again")!.click();
     await vi.waitFor(() => expect(setupView().textContent).not.toContain("Couldn't check"));
   });
+
+  it("says in plain words what each part is for, whether it is ready, and what adds it", async () => {
+    app.call.mockResolvedValue(steps({ kitchen: true, bd: true }));
+    await startSetup();
+    const view = setupView();
+    expect(view.querySelector(".first-run-say")!.textContent).toBe("Five parts, each with one job. Two are already on this Mac.");
+    const rows = [...view.querySelectorAll("li")].map((li) => [li.querySelector("h2")!.textContent, li.querySelector("p")!.textContent, li.lastElementChild!.getAttribute("aria-label") ?? li.lastElementChild!.textContent]);
+    expect(rows).toEqual([
+      ["Your agents", "The ones who do the work: they read, write and run things in your folder.", "Install Claude Code"],
+      ["The engine", "Starts your agents, and lets many of them work at once.", "Ready"],
+      ["The task list", "One list your agents share, so each knows what to do next.", "Ready"],
+      ["A place to work", "Keeps each agent running in the background, out of your way.", "Use Yoke's tmux"],
+      ["Your Claude account", "Lets your agents work, under your own Claude account.", "Sign in…"],
+    ]);
+  });
+
+  it("shows why a sign-in couldn't be checked, and no file paths", async () => {
+    app.call.mockResolvedValue(steps({ bd: true }).map((s) => (s.id === "sign_in" ? { ...s, detail: "couldn't check: claude timed out" } : s)));
+    await startSetup();
+    expect(setupView().querySelector("li .error")!.textContent).toBe("couldn't check: claude timed out");
+    expect(setupView().textContent).not.toContain("/x/bd");
+  });
 });
