@@ -47,6 +47,8 @@ it("names the open PRs that add a pattern, and each one it couldn't read", () =>
     const elsewhere = pr(6, base, { "src/six.ts": "wait(async src)\n" });
     const stacked = pr(7, adds.headRefOid, { "dev/seven.mjs": "nothing\n" }, { baseRefName: "pr-1", baseRefOid: adds.headRefOid });
     const mine = pr(8, base, { "dev/eight.mjs": "wait(async mine)\n" }, { headRefName: "ours" });
+    const blank = pr(10, base, { "dev/old.mjs": old.replace("wait", "\nwait") });
+    const spaced = pr(11, base, { "dev/new.mjs": "\n\n  wait(async spaced)\n" });
     const gone = { ...adds, number: 9, headRefOid: "a".repeat(40) };
     git(dir, "clone", "-q", "--no-local", "--single-branch", "-b", "main", origin, work);
     git(work, "switch", "-qc", "ours");
@@ -70,6 +72,10 @@ it("names the open PRs that add a pattern, and each one it couldn't read", () =>
     expect(all.status).toBe(1);
     expect(run(readable, pattern, "src").stdout).toBe("#6 PR 6\n  src/six.ts:1: wait(async src)\nRead 7 open PRs, 1 add the pattern, 0 not read\n");
     expect(run([near, merged, stacked], pattern).status).toBe(0);
+
+    expect(run([blank], "^\\s*wait\\(").status).toBe(0);
+    expect(run([spaced], "^\\s*wait\\(").stdout).toContain("  dev/new.mjs:3: wait(async spaced)\n");
+    expect(run([blank], "one\\n\\n").stdout).toContain("  dev/old.mjs:1: one\n");
 
     const partial = run([gone, adds], pattern);
     expect(partial.status).toBe(2);

@@ -20,6 +20,8 @@ run, fetch, fetch_missing, missing_commits = (
 
 HUNK = re.compile(rb"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", re.M)
 
+LEADING_BLANK_LINES = re.compile(r"(?:\s*\n)?")
+
 
 def files_at(head, paths):
     """Each path's text at that commit. Anything but a file, such as a submodule, is left out."""
@@ -57,8 +59,11 @@ def hits(pattern, base, head, only):
     for path, text in files_at(head, [name for name in names.split(b"\0") if name]):
         found = []
         for match in pattern.finditer(text):
-            first = text.count("\n", 0, match.start()) + 1
-            found.append((first, first + match.group().rstrip("\n").count("\n")))
+            matched = match.group()
+            # `^\s*call` starts on the blank lines above the call: the call's own line is the one to name.
+            blank = LEADING_BLANK_LINES.match(matched).end() if matched.strip() else 0
+            first = text.count("\n", 0, match.start() + blank) + 1
+            found.append((first, first + matched[blank:].removesuffix("\n").count("\n")))
         if not found:
             continue
         changed = list(changed_lines(fork, head, path))
