@@ -2,7 +2,7 @@
 // ticket made on yoke.is (its number, its link and both sides of its conversation) stays in a side
 // panel. Nothing is made until the first Send, so opening the panel and closing it costs nothing. A ticket
 // about a selected part of the window is sent by the press that asks for it, with its picture.
-import { call, render, setMode, state } from "./app";
+import { call, render, state } from "./app";
 import { toast } from "./components/toast";
 import { describe, parseContextBlock } from "./drag/selection";
 import { provideBugReport, provideHelpOffer } from "./help";
@@ -37,6 +37,8 @@ export interface TicketSelection {
   dropped: boolean;
   /** yoke.is has the ticket but this Mac couldn't keep its link: sending again would make a second one. */
   made: boolean;
+  /** The screen it was asked for on, which shows its panel too: leaving that screen could lose what was typed there. */
+  from: string;
 }
 
 export interface OpenTicket {
@@ -71,6 +73,9 @@ let reading = false;
 let sends = 0;
 
 export const openTicket = () => open;
+
+/** Whether the screen on show, other than a project's own view, is where the open ticket was asked for. */
+export const ticketAskedHere = () => !!open?.selection && open.selection.from === state.mode.kind;
 
 const words = (e: unknown, other: string) => ["support", "support-made"].includes((e as UiError)?.kind) ? (e as UiError).message : other;
 /** The words for a ticket's own link no longer working, when that is what `e` says. */
@@ -109,7 +114,7 @@ export function reportSelection(p: Project, s: { context: string; picture: strin
   if (open?.sending) return toast("Your last message to support is still being sent. Try again in a moment.");
   stopPolling();
   open = { project: p.id, prefill: "", ticket: null, error: null, readError: null, linkDead: null, sending: false, asked: 1,
-    selection: { message: selectionMessage(s.context), picture: s.picture, dropped: false, made: false } };
+    selection: { message: selectionMessage(s.context), picture: s.picture, dropped: false, made: false, from: state.mode.kind } };
   render();
   void sendSelection();
 }
@@ -248,8 +253,6 @@ export function provideTicket(makeRoom: (project: string) => void) {
 export function provideSelectionTicket(makeRoom: (project: string) => void) {
   if (browserGuest) return;
   provideBugReport((p, s) => {
-    // Settings, the Inbox and the like draw no ticket panel, which says whether it went. Their forms keep what was typed.
-    if (state.mode.kind !== "view") setMode({ kind: "view" });
     makeRoom(p.id);
     reportSelection(p, s);
   });

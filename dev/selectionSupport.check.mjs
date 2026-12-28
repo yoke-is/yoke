@@ -97,12 +97,24 @@ try {
   assert.match(big.picture, /^data:image\/jpeg;base64,/);
   assert.ok(big.picture.length <= 400 * 1024);
 
-  // From a screen that draws no ticket panel, the press goes to the project, where it says what became of it.
-  for (const kind of ["settings", "inbox"]) {
+  // From any other screen the panel shows beside it, saying what became of the press, and what was typed there stays.
+  for (const kind of ["settings", "inbox", "people", "add"]) {
     const page = await open("&support=fail");
     await page.evaluate(async (kind) => (await import("/src/app.ts")).setMode({ kind }), kind);
+    const typed = page.locator("main input[type=text], main input:not([type])").first();
+    if (kind === "add") await typed.fill("zqxv");
     await (await select(page)).getByRole("button", { name: "Get support" }).click();
-    await page.locator("aside.ticket-panel").getByRole("button", { name: "Try again" }).waitFor({ timeout: 5000 });
+    const panel = page.locator("aside.ticket-panel");
+    await panel.getByRole("button", { name: "Try again" }).waitFor({ timeout: 5000 });
+    assert.equal(await page.evaluate(async () => (await import("/src/app.ts")).state.mode.kind), kind);
+    if (kind === "add") assert.equal(await typed.inputValue(), "zqxv", "what was typed in Add project is lost");
+    const [side, main] = [await panel.boundingBox(), await page.locator("main").boundingBox()];
+    assert.ok(side.x >= main.x + main.width - 1 && side.x + side.width <= 1281, `the panel covers ${kind}`);
+    await shot(page, `support-4-${kind}`);
+    await page.evaluate(async () => (await import("/src/app.ts")).setMode({ kind: "view" }));
+    await panel.waitFor();
+    await page.evaluate(async (kind) => (await import("/src/app.ts")).setMode({ kind: kind === "inbox" ? "settings" : "inbox" }), kind);
+    await panel.waitFor({ state: "detached", timeout: 5000 });
     await page.close();
   }
 

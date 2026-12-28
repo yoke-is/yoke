@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), setMode: vi.fn(), state: { mode: { kind: "view" } } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { mode: { kind: "view" } } }));
 vi.mock("./app", () => app);
 const stop = vi.hoisted(() => ({ running: true }));
 vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running }));
@@ -264,7 +264,6 @@ describe("support ticket", () => {
     app.call.mockReturnValueOnce(made.promise);
     bugReport()!(P, SELECTION);
     expect(room).toHaveBeenCalledExactlyOnceWith("p1");
-    expect(app.setMode).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(app.call).toHaveBeenCalledExactlyOnceWith("support_ticket_create", { message: MESSAGE, bug: true, picture: SELECTION.picture }));
     // While it is out: another press on the button, another selection, and Create ticket.
     expect(await t.sendSelection()).toBe(false);
