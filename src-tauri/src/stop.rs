@@ -1480,6 +1480,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_stop_token",
     "account_trust",
     "accounts_list",
+    // Reads the end of Codex's logs on another Mac; it starts nothing there.
+    "codex_limits",
     "agent_aliases",
     "agent_attach_command",
     "agent_autonomy",

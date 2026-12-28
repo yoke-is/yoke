@@ -332,6 +332,7 @@ const HOST_ONLY: &[&str] = &[
     "accountable_history",
     "accountable_list",
     "accounts_list",
+    "codex_limits",
     "add_project",
     "agent_answer",
     "agent_attach_command",
@@ -6963,6 +6964,18 @@ async fn accounts_list(
     .await
 }
 
+/// The limits of project `id`'s Codex agents on another Mac, by agent; none for this Mac's own.
+#[tauri::command]
+async fn codex_limits(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<std::collections::BTreeMap<String, accounts::Meter>> {
+    blocking(&b, move |b| {
+        Ok(remote_limits::codex(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
 /// Make the account's folder and start its CLI login in Terminal.
 #[tauri::command]
 async fn account_add(
@@ -11200,6 +11213,7 @@ pub fn run() {
             set_plow_home,
             set_tool_path,
             accounts_list,
+            codex_limits,
             account_add,
             account_sign_in_again,
             account_remove,
