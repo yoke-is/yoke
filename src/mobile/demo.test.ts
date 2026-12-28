@@ -66,7 +66,10 @@ describe("the demo", () => {
     expect(text()).not.toContain("Demo.");
   });
 
-  it("makes no network call and asks the app core for nothing, wherever the person goes in it", async () => {
+  it.each([false, true])("makes no network call and asks the app core for nothing, wherever the person goes in it (usage shared: %s)", async (shared) => {
+    const answer = core.invoke.getMockImplementation()!;
+    core.invoke.mockImplementation(async (cmd: string) =>
+      cmd === "usage_view" ? { available: shared, on: shared, ask: false, sent: false } : answer(cmd));
     const net = vi.fn(() => {
       throw new Error("the demo went to the network");
     });
@@ -94,7 +97,7 @@ describe("the demo", () => {
       expect(net).not.toHaveBeenCalled();
       // Leaving does the wake that was held off: it also retries what an offline unpair left undone.
       tap("Leave demo");
-      expect(core.invoke.mock.calls).toEqual([["link_wake"]]);
+      expect(core.invoke.mock.calls).toEqual([["link_wake"], ...(shared ? [["usage_opened", { signedIn: false }], ["usage_view"]] : [])]);
     } finally {
       vi.unstubAllGlobals();
     }

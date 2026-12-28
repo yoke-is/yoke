@@ -121,6 +121,7 @@ function openDemo() {
     render();
     // What coming back to the app does, which the demo held off.
     invoke("link_wake").catch(() => {});
+    usage.opened();
   });
   document.getElementById("app")!.replaceChildren(demo);
 }
@@ -318,12 +319,12 @@ followControl({
 // iOS drops the connection in the background: coming back connects again and catches up.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return chat.left();
-  usage.opened();
   if (demo) return;
   notifications.reset();
   invoke("link_wake").catch(() => {});
   refreshStop();
   chat.refresh();
+  usage.opened();
 });
 // The keyboard covers the page: the chat takes the height left above it, so its text box stays in sight.
 const seen = window.visualViewport;
