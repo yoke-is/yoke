@@ -38,6 +38,8 @@ export interface InboxProject {
   concierge: string;
   /** The agents the viewer can write to there (see `waitingAsks`). */
   reachable: ReadonlySet<string>;
+  /** Whether a question there is over, though nobody answered it in the chat (see `taskAskOver`). */
+  over?: (e: { at: number; text: string }) => boolean;
 }
 
 /** Where someone stopped reading a thread: the key of the last event they saw ("" when it was
@@ -179,7 +181,7 @@ export function inboxOf(
     const drawn = drawnPlaces(talk);
     const unseen = new Set(drawn.flatMap((d, i) => (places[i] >= from && (d.place === i || d.edit) ? [d.key] : [])));
     for (const { ask: e, at } of waitingAsksAt(talk, viewer, p.reachable)) {
-      if (!("text" in e)) continue;
+      if (!("text" in e) || p.over?.(e)) continue;
       const by = asker(e);
       add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(drawn[at].key) ? { fresh: true as const } : {}) });
     }

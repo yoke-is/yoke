@@ -23,6 +23,7 @@ import { handledTaskIds, handsCount, handsSection, handsTaskIds, markTaskHandled
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { blockedFor } from "../blockedFor";
 import { needsYouTasks } from "./needsYouTasks";
+import { taskAskOver, taskAsksVersion } from "../taskAsks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
 import { openInboxCard } from "./inboxCard";
 import { leaveInboxFor, onLeavingInbox } from "./inboxArrival";
@@ -165,7 +166,7 @@ let memo: { from: string; inbox: Inbox } | null = null;
 export function currentInbox(now = Date.now()): Inbox {
   const threads = savedThreads();
   const own = ownProjects().filter((p) => !isRemoteAgent(p));
-  const projects = own.map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p) }));
+  const projects = own.map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p), over: (e: { at: number; text: string }) => taskAskOver(p.id, e) }));
   // What the chat's rail marks blue: the viewer's handles there and the mentions they opened.
   const handles = own.map(ownHandles);
   const selves = own.map(selfHandles);
@@ -181,7 +182,7 @@ export function currentInbox(now = Date.now()): Inbox {
     read,
     projects.map((p, i) => {
       const events = threads.get(p.id) ?? [];
-      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]]];
+      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]], taskAsksVersion(p.id)];
     }),
     // A mention stops being marked once it is older than the marks reach.
     Math.floor(now / 3_600_000),
@@ -615,6 +616,12 @@ function taskNews(): TaskNews[] {
 function openTask(n: TaskNews) {
   seenTaskNews([n]);
   openTaskCard(n.project, n.id);
+}
+
+/** What a task needs from the person, on its card over the project's Inbox, where cards show. */
+export function openTaskAsk(project: string, id: string) {
+  openInboxFor(project);
+  openInboxCard({ kind: "task", news: { project, id, title: beadTitle(project, id) ?? id }, discuss: () => openTaskCard(project, id), approved: () => rereadMergeAsks(project) });
 }
 
 function openTaskCard(project: string, id: string) {

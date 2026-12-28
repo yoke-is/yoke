@@ -31,6 +31,7 @@ import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
+import { noteNeeds } from "./taskAsks";
 import { decodeReply } from "./replyLogic";
 import { listen } from "@tauri-apps/api/event";
 import { channelName, currentChannel, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
@@ -283,6 +284,8 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   // A list whose read started before the newest one taken is older than it: it tells nothing.
   if (read < (newestRead.get(projectId) ?? 0)) return false;
   newestRead.set(projectId, read);
+  const needs = new Set(beads.filter(needsYou).map((b) => b.id));
+  noteNeeds(projectId, needs);
   // The very list read last time (an unchanged poll hands it back): nothing to do.
   if (noted.get(projectId) === beads) return false;
   const before = noted.get(projectId);
@@ -303,7 +306,6 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   const oldOwners = chat.beadOwners.get(projectId);
   const work = workOf(beads, filed, columns);
   const oldWork = chat.workFor.get(projectId);
-  const needs = new Set(beads.filter(needsYou).map((b) => b.id));
   const oldNeeds = chat.beadNeedsYou.get(projectId);
   const held = new Set(beads.filter((b) => b.status !== "closed" && b.labels.includes(ONE_READING)).map((b) => b.id));
   const oldHeld = chat.beadHeld.get(projectId);

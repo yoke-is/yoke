@@ -5,6 +5,7 @@ import { agents } from "../agents";
 import { atTip, leadAgents } from "../agentPrompts";
 import { agentColor, colorWhy, taskBead, type TaskFacts } from "../agentLogic";
 import { chat, writableAgents } from "../chat";
+import { taskAskOver } from "../taskAsks";
 import { asksByAsker, CONCIERGE, type AgentAsk } from "../thread";
 import type { LightColor } from "../agentLogic";
 import type { AgentState, Project } from "../logic";
@@ -25,7 +26,7 @@ function beadFacts(project: string, bead: string): { bead: string } & TaskFacts 
  *  Concierge's for the project's sous, else those in answer to messages sent to `a`. */
 export function questionsOf(p: Project, a: Pick<AgentState, "name" | "role">): readonly AgentAsk[] {
   const by = asksByAsker(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
-  return by.get(a.role === "sous" ? CONCIERGE : a.name) ?? [];
+  return (by.get(a.role === "sous" ? CONCIERGE : a.name) ?? []).filter((e) => !taskAskOver(p.id, e));
 }
 
 /** `borrowed`: the task a row shows from another project's board (a remote agent working the
