@@ -7,6 +7,7 @@ import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsks
 import { isSelectionBlock } from "./drag/selection";
 import { mentionsAny } from "./peopleMentionLogic";
 import { decodeReply } from "./replyLogic";
+import { spelled } from "./spelledName";
 
 export interface InboxItem {
   project: string;
@@ -183,13 +184,13 @@ export function inboxOf(
     const who = (e: ChatEvent): string | null => {
       switch (e.type) {
         case "sent":
-          return e.author?.name?.trim() || (e.author?.role === "guest" ? "Invited person" : "Owner");
+          return spelled(e.author?.name ?? "") || (e.author?.role === "guest" ? "Invited person" : "Owner");
         case "reply":
           return sentTo.get(e.id) ?? p.concierge;
         case "posted":
           return p.concierge;
         case "bot":
-          return e.role === "bot" ? e.from || e.alias : e.role === "me" ? e.author?.name?.trim() || "Owner" : null;
+          return e.role === "bot" ? e.from || e.alias : e.role === "me" ? spelled(e.author?.name ?? "") || "Owner" : null;
         case "agent_chat":
           return e.from.name;
         default:

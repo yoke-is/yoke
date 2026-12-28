@@ -364,7 +364,7 @@ class Board {
   /** Focus the drawer's close button only when a bead is first opened. */
   private focusDrawer = false;
   /** The open priority menu: whose, and where in the board it sits. */
-  private menu: { id: string; top: number; left: number } | null = null;
+  private menu: { id: string; from: string[]; top: number; left: number } | null = null;
   /** A one-line note over the board, e.g. a priority change that failed. */
   private flash: string | null = null;
   /** The panel's audit log is open; closed again for each card opened. */
@@ -2241,6 +2241,7 @@ class Board {
     badge.setAttribute("role", "button");
     badge.setAttribute("tabindex", "0");
     badge.setAttribute("aria-haspopup", "menu");
+    focusKeyed(badge, `rank:${epic.id}`);
     badge.setAttribute("aria-label", `Rank ${n}, change it`);
     badge.title = "Change rank";
     const open = (ev: Event) => {
@@ -2278,6 +2279,7 @@ class Board {
           h("b", {}, `#${i + 1}`),
           h("span", {}, e.epic.id === at.id ? "" : e.epic.title),
         );
+        focusKeyed(item, `rank-menu:${i}`, `rank:${at.id}`);
         item.addEventListener("click", () => {
           this.rankMenu = null;
           void this.rerank(at.id, i);
@@ -2651,8 +2653,9 @@ class Board {
     });
   }
 
-  /** The priority chiclet; on the host's board it opens the menu that changes it. */
-  private pill(b: Bead): HTMLElement {
+  /** The priority chiclet; on the host's board it opens the menu that changes it. An open task
+   *  has two more, `at` its head and among its properties, and shows one of them at a time. */
+  private pill(b: Bead, at: "card" | "head" | "property" = "card"): HTMLElement {
     const pill = chiclet(b.priority);
     const name = priorityLabel(b.priority);
     const title = name ?? "No priority";
@@ -2668,13 +2671,16 @@ class Board {
     pill.setAttribute("role", "button");
     pill.setAttribute("tabindex", "0");
     pill.setAttribute("aria-haspopup", "menu");
+    // One that is hidden can't take focus, so the other gets it.
+    const keys = (at === "card" ? ["card"] : at === "head" ? ["head", "property"] : ["property", "head"]).map((k) => `prio:${b.id}:${k}`);
+    focusKeyed(pill, keys[0]!, ...keys.slice(1));
     const open = (ev: Event) => {
       ev.stopPropagation();
       ev.preventDefault();
       const r = pill.getBoundingClientRect();
       const box = this.el.getBoundingClientRect();
       this.rankMenu = null;
-      this.menu = this.menu?.id === b.id ? null : { id: b.id, top: r.bottom - box.top + 4, left: r.left - box.left };
+      this.menu = this.menu?.id === b.id ? null : { id: b.id, from: keys, top: r.bottom - box.top + 4, left: r.left - box.left };
       this.render();
       this.el.querySelector<HTMLElement>(".prio-menu [aria-checked=true], .prio-menu button")?.focus();
     };
@@ -2700,13 +2706,14 @@ class Board {
     ].filter((x): x is HTMLElement => x !== null);
   }
 
-  private priorityMenu(at: { id: string; top: number; left: number }): HTMLElement {
+  private priorityMenu(at: { id: string; from: string[]; top: number; left: number }): HTMLElement {
     const current = this.beads?.find((b) => b.id === at.id)?.priority ?? null;
     return h(
       "div",
       { class: "prio-menu", role: "menu", "aria-label": "Priority", style: `top: ${at.top}px; left: ${at.left}px` },
       ...PRIORITIES.map(({ p, name }) => {
         const item = h("button", { type: "button", role: "menuitemradio", "aria-checked": String(p === current) }, chiclet(p), ` ${name}`);
+        focusKeyed(item, `prio-menu:${p}`, ...at.from);
         item.addEventListener("click", () => this.setPriority(at.id, p));
         return item;
       }),
@@ -2843,7 +2850,7 @@ class Board {
       // Each named by its data-name where the panel lists them; elsewhere they are a row of chips.
       const named = (name: string, chip: HTMLElement, ...classes: string[]) => h("span", { class: ["task-prop", ...classes].join(" "), "data-name": name }, chip);
       // Left out while the header carries them.
-      const inHeader = [named("Priority", this.pill(known), "in-header"), size ? named("Size", h("span", { class: "size pill-size", title: `Size ${size.code}: ${size.meaning}` }, size.code), "in-header") : null].filter((n) => n !== null);
+      const inHeader = [named("Priority", this.pill(known, "property"), "in-header"), size ? named("Size", h("span", { class: "size pill-size", title: `Size ${size.code}: ${size.meaning}` }, size.code), "in-header") : null].filter((n) => n !== null);
       const chips = [...(risk ? [named("Risk", risk)] : []), ...others.map((w) => taskAgent(w)), ...labels.map((l) => this.labelChip(l))];
       // The box uses comments read on their own when they hold more than the copy drawn: none
       // when drawn from the list, or a saved copy older than the Board's latest comment read.
@@ -3035,7 +3042,7 @@ class Board {
     const known = byId.get(id) ?? (data && !("kind" in data) ? data.bead : undefined);
     const action = hasTitle ? "Focus task title" : "Focus task status";
     return known
-      ? this.identityPill(known, byId, { open: focus, action, ...(canvasOpen ? {} : { priorityControl: this.pill(known) }) })
+      ? this.identityPill(known, byId, { open: focus, action, ...(canvasOpen ? {} : { priorityControl: this.pill(known, "head") }) })
       : taskIdPill({ id }, focus, { action });
   }
 

@@ -41,6 +41,7 @@ pub mod chat;
 pub mod claude_pointer;
 mod codex_update;
 mod concierge_brief;
+pub mod concierge_model;
 pub mod control;
 pub mod deploy;
 pub mod desktop;
@@ -284,6 +285,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_create",
     "stream_dismiss_ended",
     "stream_ended",
+    "stream_set_live",
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
@@ -379,6 +381,7 @@ const HOST_ONLY: &[&str] = &[
     "chat_interrupt",
     "claude_pointer_offer",
     "codex_accounts",
+    "concierge_model",
     "dismiss_project_action",
     "ensure_project_swarms",
     "epic_deploy_target_set",
@@ -450,6 +453,7 @@ const HOST_ONLY: &[&str] = &[
     "set_agent_alias",
     "set_bot_alias",
     "set_chief",
+    "set_concierge_model",
     "set_default_instructions",
     "set_environment",
     "set_front_desk",
@@ -700,6 +704,7 @@ const GUEST_SAFE: &[&str] = &[
     "support_ticket_create",
     "support_ticket_read",
     "support_ticket_send",
+    "support_tickets_mine",
     // Silencing speech is always allowed; a guest can't start it.
     "tts_stop",
 ];
@@ -745,6 +750,8 @@ fn sharing_error_kind(message: &str) -> &'static str {
         "sharing_throttled"
     } else if SIGN_IN_AGAIN.contains(&message) {
         "auth"
+    } else if [rooms::INVITE_NOT_EMAILED, rooms::REQUESTER_NOT_EMAILED].contains(&message) {
+        "invite_not_emailed"
     } else {
         "failed"
     }
@@ -1060,6 +1067,15 @@ fn stopped_refusal(stopped: bool, cmd: &str) -> Option<UiError> {
         kind: "stopped".into(),
         message: format!("Everything is stopped. Resume to {what}."),
     })
+}
+
+/// Why `cmd` sent no invite: that everything is stopped, if it is, or else `e`. An error that says
+/// the invite may still work stays as it is, since the host has to act on it.
+fn unsent_refusal(stopped: bool, cmd: &str, e: UiError) -> UiError {
+    if [rooms::INVITE_NOT_WITHDRAWN, rooms::REQUESTER_NOT_REOPENED].contains(&e.message.as_str()) {
+        return e;
+    }
+    stopped_refusal(stopped, cmd).unwrap_or(e)
 }
 
 /// The global stop's state, for the window's bar.
@@ -1451,16 +1467,38 @@ async fn support_ticket_create<Rt: tauri::Runtime>(
     .await
 }
 
-/// A ticket this Mac made, as yoke.is has it now.
+/// `expected_user`'s tickets on yoke.is, wherever they were made. Once someone else is signed in,
+/// nothing is asked: the window drew this for the person before.
 #[tauri::command]
-async fn support_ticket_read(number: u64) -> R<support_api::Ticket> {
-    on_support(move |dir| support_api::read(support_api::SITE, dir, number)).await
+async fn support_tickets_mine(expected_user: String) -> R<support_api::Mine> {
+    on_support(move |_| {
+        let token = match auth::token_of(&expected_user, support_api::SITE) {
+            Err(auth::AuthError::Account(_)) => None,
+            token => support_answer(token)?,
+        };
+        support_api::mine(support_api::SITE, token.as_deref())
+    })
+    .await
 }
 
-/// The person's reply on a ticket this Mac made; None when it went but couldn't be read back.
+/// A ticket as yoke.is has it now: one this Mac made, or by `link`, as the person's list gave it.
 #[tauri::command]
-async fn support_ticket_send(number: u64, message: String) -> R<Option<support_api::Ticket>> {
-    on_support(move |dir| support_api::send(support_api::SITE, dir, number, &message)).await
+async fn support_ticket_read(number: u64, link: Option<String>) -> R<support_api::Ticket> {
+    on_support(move |dir| support_api::read(support_api::SITE, dir, number, link.as_deref())).await
+}
+
+/// The person's reply on a ticket, found as [`support_ticket_read`] does; None when it went but
+/// couldn't be read back.
+#[tauri::command]
+async fn support_ticket_send(
+    number: u64,
+    link: Option<String>,
+    message: String,
+) -> R<Option<support_api::Ticket>> {
+    on_support(move |dir| {
+        support_api::send(support_api::SITE, dir, number, link.as_deref(), &message)
+    })
+    .await
 }
 
 /// The customer success group, by handle and name, for @mention and direct messages.
@@ -2003,6 +2041,32 @@ async fn set_front_desk(b: State<'_, Bridge>, id: String, cook: Option<String>) 
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
         Ok(b.set_front_desk(&project, cook.as_deref())?)
+    })
+    .await
+}
+
+/// What Settings offers for a project's Concierge to run on, and what it is on now.
+#[tauri::command]
+async fn concierge_model(b: State<'_, Bridge>, id: String) -> R<concierge_model::Offer> {
+    blocking(&b, move |b| {
+        Ok(concierge_model::offer(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
+/// Restart a project's Concierge on `pick`, the id of one of [`concierge_model`]'s picks, and save
+/// it. Answers once the Concierge has checked in, or after a minute; later if it had to be put back.
+#[tauri::command]
+async fn set_concierge_model(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    pick: String,
+) -> R<concierge_model::Switch> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(concierge_model::switch(b, &stop, &project, &pick)?)
     })
     .await
 }
@@ -3860,7 +3924,7 @@ fn steer_refusal(
         return Some(STEER_ONE_AGENT);
     }
     if context.is_some_and(|c| !c.trim().is_empty()) {
-        return Some("A quote can't be steered. Remove it, or press Enter to queue the message.");
+        return Some("A quote can't be steered. Remove it, or press Send to queue the message.");
     }
     None
 }
@@ -7367,7 +7431,7 @@ async fn dm_read(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String,
     .await
 }
 
-/// Send `text` from this person directly to `to` in project `id`. It goes sealed through the
+/// Send `text`, with `picture` (a data URL) if given, from this person directly to `to` in project `id`. It goes sealed through the
 /// project's relay to that person's Mac alone; a sent one can't be recalled.
 #[tauri::command]
 async fn dm_send(
@@ -7376,12 +7440,13 @@ async fn dm_send(
     id: String,
     to: String,
     text: String,
+    picture: Option<String>,
 ) -> R<()> {
     on_dms(g, r, move |g, r| {
         if g.hosts(&id) {
-            r.dm_send(&id, &to, &text)
+            r.dm_send(&id, &to, &text, picture)
         } else {
-            g.dm_send(&id, &to, &text)
+            g.dm_send(&id, &to, &text, picture)
         }
     })
     .await
@@ -7682,11 +7747,18 @@ async fn room_invite(
     id: String,
     name: Option<String>,
     bead: Option<String>,
+    canvas: Option<String>,
     role: Option<String>,
-) -> R<String> {
+) -> R<rooms::Invite> {
     let role = invite_role(role.as_deref())?;
     on_rooms(r, move |r| {
-        r.invite(&id, bead.as_deref(), None, role, name.as_deref())
+        r.invite(
+            &id,
+            bead.as_deref(),
+            canvas.as_deref(),
+            role,
+            name.as_deref(),
+        )
     })
     .await
 }
@@ -8071,6 +8143,33 @@ async fn stream_set_visibility(
         }
         let api = stream_api(&streams, &id, &stream)?;
         streams.set_visibility(&id, &stream, visibility, &api, &|| stop.is_stopped())
+    })
+    .await
+}
+
+/// Set stream `stream`, which something newer than this Mac's last Stop holds paused, live again.
+/// Refused while everything is stopped; one whose answer is lost is set live by the retry.
+#[tauri::command]
+async fn stream_set_live(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    stream: String,
+) -> R<streams::StreamView> {
+    let streams = Arc::clone(streams.inner());
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |_| {
+        if !guest.hosts(&id) {
+            return Err("Only the project's owner can manage its live streams.".into());
+        }
+        let api = stream_api(&streams, &id, &stream)?;
+        let set = streams.set_live(&id, &stream, &api, &|| stop.is_stopped());
+        if set.is_err() && streams.pause_pending(stop.is_stopped()) {
+            retry_stream_stops(streams, stop);
+        }
+        set
     })
     .await
 }
@@ -8471,16 +8570,8 @@ pub(crate) fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError>
     }
 }
 
-/// How an email invite went out, and the invite's id, for `room_link_revoke` to withdraw it by.
-#[derive(Serialize)]
-struct InviteOut {
-    /// `emailed` by Yoke's relay, or left to the host in a `mail_app` message.
-    how: &'static str,
-    invite: String,
-}
-
-/// Email a single-use invite for `role` to `email`. Yoke's relay sends it when it can; otherwise a
-/// new message opens in the host's own mail app, addressed and filled in, for them to send.
+/// Have Yoke's relay email a single-use invite for `role` to `email`: the invite's id, for
+/// `room_link_revoke` to withdraw it by. One that doesn't go is withdrawn, and the error says so.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn room_invite_email(
@@ -8492,50 +8583,32 @@ async fn room_invite_email(
     bead: Option<String>,
     canvas: Option<String>,
     role: Option<String>,
-) -> R<InviteOut> {
+) -> R<String> {
     let email = email.trim().to_string();
     if !links::is_email(&email) {
         return Err(BridgeError::Invalid("That isn't an email address.".into()).into());
     }
     let role = invite_role(role.as_deref())?;
     let stop = Arc::clone(&s);
-    let made = on_rooms(r, move |r| {
-        let stopped = || stop.is_stopped();
-        let made = r.invite_by_email(
+    on_rooms(r, move |r| {
+        r.invite_by_email(
             &id,
             &email,
             bead.as_deref(),
             canvas.as_deref(),
             role,
             &name,
-            stopped,
-        )?;
-        if !made.sent {
-            r.mail_or_withdraw(&id, &made.id, || {
-                // Stopped while the invite was being made: the mail app doesn't open either.
-                if stopped() {
-                    return Err("Everything is stopped.".into());
-                }
-                let (subject, body) = room::invite_mail(&name, role, &made.link);
-                links::open_mail(&email, &subject, &body).map_err(|_| {
-                    "Couldn't open your mail app. Use Copy invite link instead.".into()
-                })
-            })?;
-        }
-        Ok(made)
+            || stop.is_stopped(),
+        )
     })
     .await
-    .map_err(|e| stopped_refusal(s.is_stopped(), "room_invite_email").unwrap_or(e))?;
-    Ok(InviteOut {
-        how: if made.sent { "emailed" } else { "mail_app" },
-        invite: made.id,
-    })
+    .map_err(|e| unsent_refusal(s.is_stopped(), "room_invite_email", e))
 }
 
-/// Answer someone's request to join project `id` from a shared item: `admit` emails them a
-/// single-use Viewer invite (through the relay when it can, otherwise from the host's own mail
-/// app) that lets them in once they use it; `dismiss`, `reopen`, or `uninvite` to undo Admit.
-/// Returns how Admit's invite went out, and nothing for the other answers.
+/// Answer someone's request to join project `id` from a shared item: `admit` has the relay email
+/// them a single-use Viewer invite that lets them in once they use it (one that doesn't go is
+/// withdrawn, the request stays open, and the error says so); `dismiss`, `reopen`, or `uninvite`
+/// to undo Admit.
 #[tauri::command]
 async fn room_join_request(
     r: RoomsState<'_>,
@@ -8544,38 +8617,16 @@ async fn room_join_request(
     member: String,
     act: String,
     name: String,
-) -> R<Option<InviteOut>> {
+) -> R<()> {
     let stop = Arc::clone(&s);
-    let out = on_rooms(r, move |r| {
+    on_rooms(r, move |r| {
         if act != "admit" {
-            return r.answer_request(&id, &member, &act).map(|()| None);
+            return r.answer_request(&id, &member, &act);
         }
-        let stopped = || stop.is_stopped();
-        let (made, email) = r.admit_request(&id, &member, &name, stopped)?;
-        if !made.sent {
-            let opened = if stopped() {
-                Err("Everything is stopped.".to_string())
-            } else {
-                let (subject, body) = room::invite_mail(&name, room::RoomRole::Viewer, &made.link);
-                links::open_mail(&email, &subject, &body)
-                    .map_err(|_| "Couldn't open your mail app, so no invite went.".to_string())
-            };
-            // An invite that went nowhere is withdrawn and the request opened again.
-            if let Err(e) = opened {
-                if let Err(w) = r.answer_request(&id, &member, "uninvite") {
-                    eprintln!("yoke: couldn't withdraw an invite that went nowhere: {w}");
-                }
-                return Err(e);
-            }
-        }
-        Ok(Some(InviteOut {
-            how: if made.sent { "emailed" } else { "mail_app" },
-            invite: made.id,
-        }))
+        r.admit_request(&id, &member, &name, || stop.is_stopped())
     })
     .await
-    .map_err(|e| stopped_refusal(s.is_stopped(), "room_join_request").unwrap_or(e))?;
-    Ok(out)
+    .map_err(|e| unsent_refusal(s.is_stopped(), "room_join_request", e))
 }
 
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the
@@ -10743,8 +10794,8 @@ pub fn run() {
             ) {
                 Ok(reviews) => {
                     let reviews = Arc::new(reviews);
-                    app.manage(Arc::clone(&reviews));
-                    stop.govern(reviews);
+                    reviews.begin(&stop);
+                    app.manage(reviews);
                 }
                 Err(e) => eprintln!("yoke: automatic unblock reviews disabled: {e}"),
             }
@@ -10961,6 +11012,8 @@ pub fn run() {
             set_chief,
             front_desks,
             set_front_desk,
+            concierge_model,
+            set_concierge_model,
             set_improving,
             remove_project,
             list_kitchens,
@@ -11162,6 +11215,7 @@ pub fn run() {
             support_ticket_create,
             support_ticket_read,
             support_ticket_send,
+            support_tickets_mine,
             support_team,
             log_ui,
             updater::update_schedule,
@@ -11235,6 +11289,7 @@ pub fn run() {
             stream_create,
             stream_dismiss_ended,
             stream_ended,
+            stream_set_live,
             stream_set_visibility,
             stream_state,
             stream_stop,
@@ -14066,6 +14121,28 @@ mod tests {
         );
         assert!(super::stopped_refusal(true, "tts_stop").is_none());
         assert!(super::stopped_refusal(true, "tts_voices").is_none());
+    }
+
+    #[test]
+    fn while_stopped_an_invite_that_couldnt_be_withdrawn_is_still_told() {
+        let told = |stopped, message: &str| {
+            let e = super::UiError {
+                kind: "failed".into(),
+                message: message.into(),
+            };
+            super::unsent_refusal(stopped, "room_invite_email", e).message
+        };
+        for left in [
+            super::rooms::INVITE_NOT_WITHDRAWN,
+            super::rooms::REQUESTER_NOT_REOPENED,
+        ] {
+            assert_eq!(told(true, left), left);
+        }
+        assert_eq!(
+            told(true, super::rooms::INVITE_NOT_EMAILED),
+            "Everything is stopped. Resume to invite someone."
+        );
+        assert_eq!(told(false, "other"), "other");
     }
 
     #[test]

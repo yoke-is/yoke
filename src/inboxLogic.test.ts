@@ -444,3 +444,13 @@ describe("a message someone else deleted", () => {
     expect(inboxCount(box(deleted.slice(0, 3)))).toBe(2);
   });
 });
+
+it("spells who wrote a mention as they do, from Yoke and from a chat outside it", () => {
+  const author = { id: "m-d", name: "drodio", role: "guest" as const };
+  const ev: ChatEvent[] = [
+    { type: "sent", id: "n3", at: 10, text: "@Sam look", to: "p", label: "AD", author },
+    { type: "bot", id: "b1", at: 11, alias: "grok", role: "me", text: "@Sam and here", author } as ChatEvent,
+  ];
+  const inbox = inboxOf([project("p")], new Map([["p", ev]]), HOST, ["Sam"], { p: { k: "", n: -1 } });
+  expect(inbox.mentions.map((i) => [i.key, i.who])).toEqual([["b1", "DROdio"], ["n3", "DROdio"]]);
+});
