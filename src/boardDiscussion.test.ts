@@ -212,6 +212,16 @@ it("stays with a details control focused from out of view, though the page hasn'
   el.remove();
 });
 
+it("opens a card pressed in another's details at its newest message, however tall its details are", async () => {
+  const { el, scroller } = await measured({ discussion: () => lines });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(() => el.querySelector<HTMLElement>(".drawer")?.dataset.card === "demo-2" ? 900 : 400);
+  const pill = [...scroller.querySelectorAll<HTMLElement>(".task-meta .pill-open")].find((b) => b.closest(".task-id-pill, [data-bead]")?.textContent?.includes("task-2"))!;
+  pill.click();
+  await vi.waitFor(() => expect(el.querySelector<HTMLElement>(".drawer")!.dataset.card).toBe("demo-2"));
+  expect(el.querySelector(".drawer .task-scroll")!.scrollTop).toBe(600);
+  el.remove();
+});
+
 it("shows what was just sent, wherever the card was scrolled", async () => {
   const shown = [...lines];
   const discuss = vi.fn(async () => { shown.push({ ...lines[0], key: "sent", mine: true }); return null; });

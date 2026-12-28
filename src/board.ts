@@ -1728,7 +1728,7 @@ class Board {
   private mount(nodes: Node[]) {
     const shown = this.content.querySelector<HTMLElement>(":scope > .drawer");
     const next = nodes.find((n): n is HTMLElement => n instanceof HTMLElement && n.matches(".drawer"));
-    if (!shown || shown.dataset.card !== next?.dataset.card) this.chatAtEnd = null;
+    if (!shown || shown.dataset.card !== next?.dataset.card) this.chatAtEnd = this.pressedDetails = null;
     if (shown && next && shown.dataset.card === next.dataset.card && shown.dataset.parts === next.dataset.parts) {
       for (const part of [".task-top", ".task-meta", ".task-chat"]) {
         shown.querySelector(part)?.replaceChildren(...next.querySelector(part)!.childNodes);
