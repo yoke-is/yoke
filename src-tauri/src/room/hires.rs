@@ -326,13 +326,13 @@ mod tests {
     fn waiting(dir: &Path, names: &[&str]) -> (HostRoom, FakeSous) {
         let sous = FakeSous::default();
         let mut h = host_room(dir);
-        let mark = Member {
+        let nadia = Member {
             id: "m1".into(),
-            name: "Mark".into(),
+            name: "Nadia".into(),
             role: RoomRole::Owner,
             ..Default::default()
         };
-        h.admit("m1", &sous, &FakeMembers(vec![mark])).1.unwrap();
+        h.admit("m1", &sous, &FakeMembers(vec![nadia])).1.unwrap();
         h.room.members[0].role = RoomRole::Owner;
         *sous.later.borrow_mut() = Some(Vec::new());
         for name in names {
@@ -587,7 +587,7 @@ exec "$d/ssh-rig" "$@" < "$in"
         // Whoever asked was removed, or is no longer an Owner.
         let started = stalled(|h, _, _| h.revoke("m1", &FakeMembers(vec![])).unwrap());
         assert_eq!(started, [""; 0]);
-        let started = stalled(|h, _, _| h.joined("m1", "Mark", None, RoomRole::Viewer));
+        let started = stalled(|h, _, _| h.joined("m1", "Nadia", None, RoomRole::Viewer));
         assert_eq!(started, [""; 0]);
         // Nothing changed: it is added.
         assert_eq!(stalled(|_, _, _| {}), ["finch"]);

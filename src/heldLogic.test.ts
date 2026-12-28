@@ -45,7 +45,7 @@ describe("a new agent whose start failed", () => {
     expect(denyTip(held, "Sam")).toBe("Stop trying to add it; Sam is told why it didn't start");
   });
   it("a message kept for its agent's day still reads as waiting for Approve", () => {
-    const capped = { member: "m1", id: "c1", text: "hi", capped: "full", approved: { state: "approved_by", name: "Dan" } };
+    const capped = { member: "m1", id: "c1", text: "hi", capped: "full", approved: { state: "approved_by", name: "Omar" } };
     expect([approveLabel(capped), hireNote(capped), needsHost(capped)]).toEqual(["Approve", null, true]);
   });
 });

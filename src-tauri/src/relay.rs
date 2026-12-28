@@ -3730,14 +3730,16 @@ mod tests {
         *sous.later.borrow_mut() = Some(Vec::new());
         let owner = crate::room::tests::FakeMembers(vec![Member {
             id: "m1".into(),
-            name: "Mark".into(),
+            name: "Nadia".into(),
             role: crate::room::RoomRole::Owner,
             admitted: true,
             ..Default::default()
         }]);
         let mut h = host_room(d.path());
         h.admit("m1", &sous, &owner).1.unwrap();
-        let approved = crate::audit::Approval::ApprovedBy { name: "Dan".into() };
+        let approved = crate::audit::Approval::ApprovedBy {
+            name: "Omar".into(),
+        };
         let queued = serde_json::json!({
             "member": "m1", "id": "a1", "text": "Add a Claude agent called finch", "logged": true,
             "hire": {"name": "finch", "backend": "claude", "reply": crate::seal::RoomKey::random().encode()},

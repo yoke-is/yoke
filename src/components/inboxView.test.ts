@@ -813,7 +813,7 @@ it("an approved agent says it is queued, starting, failed or added, and only one
   const before = [inboxBadge(), inboxUnreadCount()];
   const show = (more: { approved?: unknown; start?: unknown }) => {
     const hire = { name: "eng2", backend: "codex", ...(more.start ? { start: more.start } : {}) };
-    room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "a1", text: "Add a Codex agent called eng2", hire, approved: more.approved, held_at: Date.now() }, who: "Mark", admitted: true }];
+    room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "a1", text: "Add a Codex agent called eng2", hire, approved: more.approved, held_at: Date.now() }, who: "Nadia", admitted: true }];
     const el = inboxView().querySelector<HTMLElement>("section[aria-label='Requests to your agents']")!;
     return {
       note: el.querySelector(".inbox-hire-note")?.textContent ?? null,
@@ -823,13 +823,13 @@ it("an approved agent says it is queued, starting, failed or added, and only one
     };
   };
   expect(show({})).toEqual({ note: null, buttons: ["Approve", "Deny"], count: "1", counted: [1, 1] });
-  expect(show({ approved: { state: "approved_by", name: "Dan" } })).toEqual({
+  expect(show({ approved: { state: "approved_by", name: "Omar" } })).toEqual({
     note: "Queued. New agents start one at a time, and this one starts by itself when it's its turn.", buttons: ["Deny"], count: null, counted: [0, 0],
   });
   expect(show({ start: { state: "starting" } })).toEqual({ note: "Starting eng2…", buttons: [], count: null, counted: [0, 0] });
   expect(show({ start: { state: "failed", error: "This Mac has no room." } })).toEqual({ note: "Failed: This Mac has no room.", buttons: ["Retry", "Deny"], count: "1", counted: [1, 1] });
   room.held = [];
-  room.added = [{ project: { id: "p", name: "Yoke" }, who: "Mark", added: { member: "m1", id: "a1", name: "eng2", at: Date.now() } }];
+  room.added = [{ project: { id: "p", name: "Yoke" }, who: "Nadia", added: { member: "m1", id: "a1", name: "eng2", at: Date.now() } }];
   const done = inboxView().querySelector("section[aria-label='Requests to your agents']")!;
   expect([done.querySelector(".inbox-hire-added")!.textContent, done.querySelector(".inbox-count"), inboxBadge() - before[0]]).toEqual(["Added eng2.", null, 0]);
 });

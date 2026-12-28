@@ -419,7 +419,7 @@ function queuesHire(a: Record<string, string>): boolean {
   const x = hireQueues && a.act === "approve" ? room?.held.find((m) => m.hire && m.member === a.member && m.id === a.msg) : undefined;
   if (!x?.hire) return false;
   delete x.hire.start;
-  x.approved = { state: "approved_by", name: "DROdio" };
+  x.approved = { state: "approved_by", name: "Me" };
   return true;
 }
 // `&heldoffer`: an admitted Owner's own agent, on their Mac, waits for the host's Approve to return, after they removed it.
