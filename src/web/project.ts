@@ -7,6 +7,7 @@ import type { ChatEvent } from '../thread';
 import type { GuestView, Pending as Waiting } from '../app';
 import type { RoomRole } from '../room';
 import type { Holder, ServerPerson as Person, StopOutcome, TaskLease } from '../serverProjectLogic';
+import { spelled } from '../spelledName';
 import type { GuestEnv } from './guest';
 
 /** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
@@ -32,7 +33,7 @@ interface Sending { id: string; text: string; at: number; channel: string; cook?
 export const UNNAMED = 'Untitled project';
 export const OPENS_LATER = "Opens fully here once it moves to Yoke's server";
 /** Where a project still kept on a Mac is: its creator's name, when the server knows it. */
-export const onMacOf = (host: string) => host ? `${host}'s Mac` : 'a Mac';
+export const onMacOf = (host: string) => host ? `${spelled(host)}'s Mac` : 'a Mac';
 const REFUSED: Record<string, string> = {
   not_member: 'This project no longer lets your Yoke account in.', no_room: 'This project was deleted.',
   project_erased: 'This project was erased from the server when the person who made it deleted their account.',
@@ -48,10 +49,11 @@ const REFUSED: Record<string, string> = {
   room_quota: "You've reached 50 projects, the most one account can make. Delete one you no longer use to make another.",
   org_refused: "Yoke can't make projects for this account. Ask for help at yoke.is/support.", bad_name: 'Give the project a name.',
 };
-/** Why a request didn't go through. `refused`: the server said no, so sending it again won't help. */
+/** Why a request didn't go through. `refused`: the server said no, so sending it again won't help. `lost`: no answer
+ *  that says either way, so a write may have been done. */
 export class ApiError extends Error {
   readonly kind = 'project';
-  constructor(readonly code: string, readonly refused: boolean) {
+  constructor(readonly code: string, readonly refused: boolean, readonly lost = false) {
     super(REFUSED[code] ?? (code === 'unreachable' ? "Yoke couldn't reach the server. Try again." : "Yoke couldn't do that just now. Try again."));
   }
 }
@@ -64,9 +66,9 @@ export class ProjectApi {
     const token = await this.env.token();
     try {
       r = await this.env.fetch(`${this.relay}/api/projects${path}`, { method, headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': 'application/json' }) }, ...(body && { body: JSON.stringify(body) }) });
-    } catch { throw new ApiError('unreachable', false); }
+    } catch { throw new ApiError('unreachable', false, true); }
     const said = r.status === 204 ? {} : await r.json().catch(() => ({}));
-    if (!r.ok) throw new ApiError(String(said?.error ?? ''), r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 429);
+    if (!r.ok) throw new ApiError(String(said?.error ?? ''), r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 429, r.status >= 500);
     return said as T;
   }
   mine() { return this.call<MyProjects>('GET', ''); }
@@ -354,10 +356,13 @@ export class ServerProject {
   status() {
     return { kitchen_id: this.id, agents: this.agents().map(({ name, owner }) => ({ name, role: 'cook', state: 'unknown', active: null, owner: { id: owner, name: this.name(owner) } })) };
   }
-  async create(title: string): Promise<string> {
-    const { id, seq } = await this.write<{ id: string; seq: number }>('POST', '/tasks', { title });
+  async create(title: string, kind: 'task' | 'epic'): Promise<string> {
+    const maybe = { kind: 'unconfirmed', message: "the server didn't say whether it was added" };
+    const { id, seq } = await this.write<{ id?: string; seq: number }>('POST', '/tasks', { title, issue_type: kind })
+      .catch((e) => { throw e instanceof ApiError && e.lost ? maybe : e; });
+    if (!id) throw maybe;
     // Its own event, with every field, may have come first.
-    if (!this.tasks.has(id)) await this.apply({ kind: 'task', ref: id, seq, data: { title, status: 'open', issue_type: 'task', priority: 2, labels: [] } } as unknown as LogEvent);
+    if (!this.tasks.has(id)) await this.apply({ kind: 'task', ref: id, seq, data: { title, status: 'open', issue_type: kind, priority: 2, labels: [] } } as unknown as LogEvent);
     return id;
   }
   /** Changes fields, and shows them at once rather than when their event comes back. */

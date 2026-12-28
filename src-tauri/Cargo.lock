@@ -6387,11 +6387,10 @@ dependencies = [
 
 [[package]]
 name = "yoke"
-version = "0.1.39"
+version = "0.1.51"
 dependencies = [
  "base64 0.22.1",
  "block2",
- "bzip2 0.4.4",
  "chacha20poly1305",
  "cpal",
  "dispatch2",
@@ -6427,7 +6426,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sherpa-onnx",
- "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-deep-link",

@@ -150,6 +150,9 @@ impl Disk for FakeDisk {
     fn mounted(&self, at: &Path) -> bool {
         self.open.borrow().contains_key(at)
     }
+    fn busy_gap(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 /// Adds a line to a chat in `at`, as `chat.rs` and `dm.rs` do: opening the file each time, and
@@ -627,25 +630,54 @@ fn a_copy_of_another_id_that_comes_while_an_image_is_made_is_left_as_it_is() {
 }
 
 #[test]
-fn a_damaged_copy_is_never_taken_for_an_id_and_is_mended_from_a_good_one() {
+fn a_damaged_copy_is_never_taken_for_an_id_nor_written_over() {
     let (d, keys, disk, p) = stand_ins();
     make(&p, &keys, &disk).unwrap();
     let (id, copy) = (d.path().join("private/id"), d.path().join("private/made"));
     let good = std::fs::read(&id).unwrap();
-    std::fs::write(&copy, "cut sh").unwrap();
-    std::fs::remove_file(&id).unwrap();
-    let why = open(&p, &keys, &disk).unwrap_err();
-    assert!(why.contains("can't be read as an id"), "{why}");
-    assert!(!id.exists());
-    std::fs::write(&id, &good).unwrap();
     let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
-    make(&direct, &keys, &disk).unwrap();
-    assert_eq!(std::fs::read(&copy).unwrap(), good);
-    // Nor is one that isn't text.
-    std::fs::write(&copy, [0xff; 32]).unwrap();
-    let another = Place::project(d.path(), "p-2", "https://sign-in", "acct-1").unwrap();
-    make(&another, &keys, &disk).unwrap();
-    assert_eq!(std::fs::read(&copy).unwrap(), good);
+    // The last still holds the right id, after the byte-order mark an editor added.
+    let marked = [b"\xef\xbb\xbf", &good[..]].concat();
+    for damaged in [b"cut sh".to_vec(), vec![0xff; 32], marked] {
+        std::fs::write(&copy, &damaged).unwrap();
+        std::fs::remove_file(&id).unwrap();
+        let why = open(&p, &keys, &disk).unwrap_err();
+        assert!(why.contains("can't be read as an id"), "{why}");
+        assert!(!id.exists());
+        for held in [b"0123456789abcdef0123456789abcdef", &good[..]] {
+            std::fs::write(&id, held).unwrap();
+            let why = make(&direct, &keys, &disk).unwrap_err();
+            let may = format!("The right id may still be in {}", copy.display());
+            assert!(why.contains(&may), "{why}");
+            assert_eq!(std::fs::read(&copy).unwrap(), damaged);
+        }
+    }
+    std::fs::write(&copy, &good).unwrap();
+    assert_eq!(make(&direct, &keys, &disk), Ok(State::Closed));
+}
+
+#[test]
+fn an_unfinished_image_is_kept_while_the_id_is_not_the_one_its_copy_holds() {
+    for at in [Step::KeyKept, Step::Noted] {
+        let (d, keys, disk, p) = stand_ins();
+        // Another image, so the id has its copy before this one's making reaches it.
+        let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+        make(&direct, &keys, &disk).unwrap();
+        settle(&p, &keys, &disk).unwrap();
+        steps(&p, &keys, &disk, &killed_at(at)).unwrap_err();
+        let id = d.path().join("private/id");
+        let (first, saved) = (std::fs::read(&id).unwrap(), keys.items.borrow().clone());
+        std::fs::write(&id, "0123456789abcdef0123456789abcdef").unwrap();
+        let why = settle(&p, &keys, &disk).unwrap_err();
+        assert!(why.contains("names different keys"), "{at:?}: {why}");
+        assert!(p.making().exists(), "{at:?}");
+        assert_eq!(*keys.items.borrow(), saved, "{at:?}");
+        // With the right id back, what was left is cleared and the image can be made.
+        std::fs::write(&id, &first).unwrap();
+        assert_eq!(make(&p, &keys, &disk), Ok(State::Closed), "{at:?}");
+        assert_eq!(keys.items.borrow().len(), 2, "{at:?}");
+        open(&p, &keys, &disk).unwrap();
+    }
 }
 
 #[test]
@@ -669,11 +701,13 @@ fn a_link_in_place_of_the_ids_copy_is_replaced_not_written_through() {
     let (d, keys, disk, p) = stand_ins();
     settle(&p, &keys, &disk).unwrap();
     let theirs = d.path().join("theirs.txt");
-    std::fs::write(&theirs, "theirs").unwrap();
+    // The right id, with a line break that writing through the link would drop.
+    let held = std::fs::read_to_string(d.path().join("private/id")).unwrap() + "\n";
+    std::fs::write(&theirs, &held).unwrap();
     let copy = d.path().join("private/made");
     std::os::unix::fs::symlink(&theirs, &copy).unwrap();
     make(&p, &keys, &disk).unwrap();
-    assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), held);
     assert!(copy.symlink_metadata().unwrap().is_file());
 }
 
@@ -912,6 +946,45 @@ fn a_forced_close_told_the_volume_is_busy_goes_on_until_it_is_closed() {
     }
 }
 
+/// macOS kept a disk busy for 15 tries on a CI Mac, with the volume out of its folder already.
+#[test]
+fn a_forced_close_outlasts_macos_being_busy_and_says_which_part_stayed_busy() {
+    let opened = || {
+        let (d, keys, disk, p) = stand_ins();
+        make(&p, &keys, &disk).unwrap();
+        open(&p, &keys, &disk).unwrap();
+        (d, disk, p)
+    };
+    let (_d, disk, p) = opened();
+    disk.held.set(15);
+    assert_eq!(close(&p, &disk, true), Ok(()));
+    assert!(!disk.mounted(&p.at) && disk.attached.borrow().is_empty());
+
+    let failed = |disk: &FakeDisk, p: &Place| match close(p, disk, true) {
+        Err(Closing::Failed(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    // Never let go of: it ends, still in its folder.
+    let (_d, disk, p) = opened();
+    disk.held.set(u32::MAX);
+    let why = failed(&disk, &p);
+    assert!(why.contains("still busy after"), "{why}");
+    assert!(
+        why.ends_with("when taking the volume out of its folder"),
+        "{why}"
+    );
+    // Or out of it, and the next close finishes the job.
+    let (_d, disk, p) = opened();
+    disk.closing.set(FakeClosing::LeftUnlocked);
+    let _ = disk.detach(&p.at, true);
+    disk.held.set(u32::MAX);
+    let why = failed(&disk, &p);
+    assert!(why.ends_with("when ejecting its disk"), "{why}");
+    disk.held.set(0);
+    assert_eq!(close(&p, &disk, true), Ok(()));
+    assert!(disk.attached.borrow().is_empty());
+}
+
 #[test]
 fn an_image_that_opens_after_its_opening_was_given_up_on_still_covers_a_locked_folder() {
     let (_d, keys, disk, p) = stand_ins();
@@ -1005,6 +1078,27 @@ fn an_unlocked_image_is_found_in_what_hdiutil_lists() {
     // Not being able to tell isn't "no".
     assert!(found("", &ours).is_err());
     assert!(found("<plist version=\"1.0\"><dict/></plist>", &ours).is_err());
+}
+
+#[test]
+fn an_open_image_that_hdiutil_leaves_out_for_a_moment_still_counts_as_attached() {
+    let dev = || Ok(Some("/dev/disk9".to_string()));
+    let cant = || Err("couldn't list".to_string());
+    // What each look answers, then what they say together, and how many looks that took.
+    let said = |looks: Vec<Result<Option<String>, String>>| {
+        let taken = std::cell::Cell::new(0);
+        let look = || {
+            taken.set(taken.get() + 1);
+            looks[taken.get() - 1].clone()
+        };
+        (seen_attached(look, Duration::ZERO), taken.get())
+    };
+    assert_eq!(said(vec![dev()]), (dev(), 1));
+    assert_eq!(said(vec![Ok(None), dev()]), (dev(), 2));
+    assert_eq!(said(vec![Ok(None), Ok(None), dev()]), (dev(), 3));
+    assert_eq!(said(vec![Ok(None), Ok(None), Ok(None)]), (Ok(None), 3));
+    // Not being able to tell isn't "no".
+    assert_eq!(said(vec![Ok(None), cant()]), (cant(), 2));
 }
 
 #[test]
@@ -1183,6 +1277,40 @@ mod real {
             }
         }
         out
+    }
+
+    #[test]
+    #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
+    fn hdiutil_keeps_a_linked_tracker_readable_only_while_open() {
+        asked();
+        let d = tempfile::tempdir().unwrap();
+        let (keys, p) = (FakeKeys::default(), place(d.path()));
+        let _guard = Opened(&p);
+        let probe = |phase: &str| {
+            let output = std::process::Command::new("python3")
+                .arg("-I")
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../scripts/private-image-tracker-probe.py"
+                ))
+                .arg("--output")
+                .arg(d.path().join("tracker-probe"))
+                .arg("--image-root")
+                .arg(&p.at)
+                .args(["--bd", "bd", "--phase", phase])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            println!("{phase}: {}", String::from_utf8_lossy(&output.stdout));
+        };
+        make(&p, &keys, &Hdiutil).unwrap();
+        open(&p, &keys, &Hdiutil).unwrap();
+        probe("prepare");
+        close(&p, &Hdiutil, false).unwrap();
+        probe("closed");
+        open(&p, &keys, &Hdiutil).unwrap();
+        probe("reopened");
+        close(&p, &Hdiutil, false).unwrap();
     }
 
     #[test]
