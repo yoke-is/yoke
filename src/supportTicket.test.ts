@@ -3,7 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { mode: { kind: "view" } } }));
 vi.mock("./app", () => app);
 const stop = vi.hoisted(() => ({ running: true }));
-vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running }));
+const onStop = vi.hoisted(() => [] as (() => void)[]);
+vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running, onStop: (fn: () => void) => void onStop.push(fn) }));
+const stopThenResume = () => {
+  stop.running = false;
+  for (const fn of onStop) fn();
+  stop.running = true;
+};
 const signin = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()) }));
 vi.mock("./signin", () => signin);
 vi.mock("./components/toast", () => ({ toast: vi.fn() }));
@@ -329,6 +335,56 @@ describe("support ticket", () => {
     await vi.waitFor(() => expect(t.openTicket()?.sending).toBe(false));
     expect(app.call).not.toHaveBeenCalled();
     expect(t.openTicket()?.error).toBe("Everything is stopped. Resume to send.");
+    t.resetTicket();
+  });
+
+  it("sends nothing for a press that Stop caught waiting, even once resumed: it takes another press", async () => {
+    const t = await import("./supportTicket");
+    const waiting: (() => void)[] = [];
+    const stopped = "Everything was stopped before this was sent. Try again.";
+    const settle = () => new Promise((r) => setTimeout(r));
+    // While the sign-in is being read.
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => void waiting.push(then));
+    t.reportSelection(P, SELECTION);
+    stopThenResume();
+    waiting[0]();
+    await settle();
+    expect([app.call.mock.calls.length, t.openTicket()?.error]).toEqual([0, stopped]);
+    // While the picture is being made smaller.
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => then());
+    void t.sendSelection();
+    expect(t.openTicket()?.sending).toBe(true);
+    stopThenResume();
+    await settle();
+    expect([app.call.mock.calls.length, t.openTicket()?.error, t.openTicket()?.sending]).toEqual([0, stopped, false]);
+    // One already sent keeps what came of it.
+    const made = deferred<unknown>();
+    app.call.mockReturnValueOnce(made.promise);
+    const again = t.sendSelection();
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledTimes(1));
+    stopThenResume();
+    made.resolve(ticket([["user", MESSAGE]]));
+    expect(await again).toBe(true);
+    expect([t.openTicket()?.ticket?.number, t.openTicket()?.error]).toEqual([42, null]);
+    t.resetTicket();
+    // Create ticket's first Send waits for the sign-in too.
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => void waiting.push(then));
+    t.startTicket(P, "");
+    const send = t.sendTicket("My agents stopped");
+    stopThenResume();
+    waiting[1]();
+    expect(await send).toBe(false);
+    expect([app.call.mock.calls.length, t.openTicket()?.error]).toEqual([1, stopped]);
+    // An old press that comes back after a new one made the ticket says nothing.
+    const late = t.sendTicket("My agents stopped");
+    stopThenResume();
+    app.call.mockResolvedValueOnce(ticket([["user", "My agents stopped"]]));
+    const fresh = t.sendTicket("My agents stopped");
+    waiting[3]();
+    expect(await fresh).toBe(true);
+    waiting[2]();
+    expect(await late).toBe(false);
+    expect([app.call.mock.calls.length, t.openTicket()?.error]).toEqual([2, null]);
     t.resetTicket();
   });
 

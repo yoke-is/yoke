@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { selected: "p1", view: "chat", mode: { kind: "view" }, projects: [] } }));
 vi.mock("../app", () => app);
-vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
+vi.mock("../stopSignal", () => ({ connectionsRunning: () => true, onStop: () => () => {} }));
 const signin = vi.hoisted(() => ({ then: null as null | (() => void) }));
 vi.mock("../signin", () => ({ signedIn: (_what: string, then: () => void) => void (signin.then = then) }));
 vi.mock("./chatTaskPanel", () => ({ chatTaskRequest: () => null }));

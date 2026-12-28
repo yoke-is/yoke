@@ -10,7 +10,7 @@ import type { Project, UiError } from "./logic";
 import { browserGuest } from "./platform";
 import { fitRoomImage } from "./roomImage";
 import { signedIn } from "./signin";
-import { connectionsRunning } from "./stopSignal";
+import { connectionsRunning, onStop } from "./stopSignal";
 
 export interface TicketMessage {
   role: "user" | "admin";
@@ -72,6 +72,10 @@ let reading = false;
 /** Counts sends, so a read that a send overtook doesn't put back the thread from before it. */
 let sends = 0;
 
+/** Counts Stops, so a press one caught before anything left isn't taken up again by Resume. */
+let stops = 0;
+onStop(() => { stops += 1; });
+
 export const openTicket = () => open;
 
 /** Whether the screen on show, other than a project's own view, is where the open ticket was asked for. */
@@ -124,12 +128,14 @@ export function sendSelection(): Promise<boolean> {
   const o = open;
   const s = o?.selection;
   if (!o || !s || o.ticket || o.sending || s.made || stopped(o)) return Promise.resolve(false);
-  return new Promise((done) => signedIn("Get support", () => void sendWith(o, async () => {
+  const press = stops;
+  return new Promise((done) => signedIn("Get support", () => void sendWith(o, press, async () => {
     // A second press that waited on the same sign-in finds the ticket made.
     if (o.ticket) return;
     // A picture that can't be made small enough doesn't hold back the rest.
     const picture = await fitRoomImage(s.picture, PICTURE_MAX).catch(() => null);
     if (!connectionsRunning()) throw { kind: "support", message: STOPPED };
+    if (stops !== press) throw { kind: "support", message: STOPPED_FIRST };
     o.ticket = await call<Ticket>("support_ticket_create", { message: s.message, bug: true, ...(picture && { picture }) });
     s.dropped = !picture || o.ticket.picture_dropped === true;
     if (open === o) startPolling();
@@ -177,6 +183,7 @@ export async function refreshTicket() {
 }
 
 const STOPPED = "Everything is stopped. Resume to send.";
+const STOPPED_FIRST = "Everything was stopped before this was sent. Try again.";
 
 /** What the panel says went wrong. That everything was stopped isn't said once it is running again. */
 export function ticketError(o: OpenTicket): string | null {
@@ -192,11 +199,19 @@ function stopped(o: OpenTicket): boolean {
   return true;
 }
 
-/** Runs one send for `o`, `sending` while it is out, and says in its panel why it failed. */
-async function sendWith(o: OpenTicket, send: () => Promise<void>): Promise<boolean> {
+/** Runs one send for `o`, pressed when `stops` was `press`: `sending` while it is out, and says in its panel why it failed. */
+async function sendWith(o: OpenTicket, press: number, send: () => Promise<void>): Promise<boolean> {
   // The sign-in can take a while. A second press made meanwhile waits here too (one ticket, not
   // two), and a panel closed or a Stop pressed meanwhile sends nothing.
   if (open !== o || o.sending || o.selection?.made || stopped(o)) return false;
+  if (stops !== press) {
+    // Unless a later press has made the ticket meanwhile.
+    if (!o.ticket) {
+      o.error = STOPPED_FIRST;
+      render();
+    }
+    return false;
+  }
   o.sending = true;
   o.error = null;
   sends += 1;
@@ -223,7 +238,8 @@ export function sendTicket(text: string): Promise<boolean> {
   const o = open;
   if (!o || o.sending || !text.trim() || (o.selection && !o.ticket)) return Promise.resolve(false);
   if (stopped(o)) return Promise.resolve(false);
-  const go = () => sendWith(o, async () => {
+  const press = stops;
+  const go = () => sendWith(o, press, async () => {
     if (o.ticket) {
       const was = o.ticket;
       // Null when the answer went but the ticket couldn't be read back: the next read has the rest.
