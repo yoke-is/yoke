@@ -46,8 +46,8 @@ pub enum Sealed {
         of: String,
         from: String,
         to: String,
-        /// The copy it kept has the picture. An app from before pictures drops one and says
-        /// nothing of it here.
+        /// The copy it kept has the picture. An older app says nothing of it here, whether it
+        /// kept the picture (v0.1.48) or dropped it (before that).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         picture: bool,
     },
@@ -383,8 +383,9 @@ pub struct Shown {
     pub message: Message,
     /// For one this person sent: the other person's app has it.
     pub delivered: bool,
-    /// For one this person sent with a picture: the other person's app has the words alone.
-    pub picture_dropped: bool,
+    /// For one this person sent with a picture: the other person's app has the words, and hasn't
+    /// said it has the picture.
+    pub picture_unconfirmed: bool,
     /// When it happened as this Mac counts it: what `mark_read` takes.
     pub when: u64,
 }
@@ -579,7 +580,7 @@ impl Store {
                     }
                     Some(Shown {
                         delivered: receipt.is_some(),
-                        picture_dropped: m.picture.is_some() && receipt == Some(&false),
+                        picture_unconfirmed: m.picture.is_some() && receipt == Some(&false),
                         when: m.when(),
                         message,
                     })
@@ -1045,6 +1046,121 @@ mod tests {
     }
 
     #[test]
+    fn undo_keeps_a_picture_that_was_sent_again_while_the_words_were_deleted() {
+        let d = tmp();
+        let (_, m) = sent_by_ada(d.path(), Some(PICTURE));
+        let bo = Store::new(d.path(), "bo");
+        let mut bare = m.clone();
+        bare.picture = None;
+        bo.keep("bo", &bare, 2).unwrap();
+        assert!(bo.forget("ada", 3).unwrap());
+        bo.take("bo", &m, 4).unwrap();
+        assert!(bo.unforget("ada", 5).unwrap());
+        let c = bo.conversation("bo", "ada").unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].when, 2);
+        assert_eq!(c[0].message.picture.as_deref(), Some(PICTURE));
+    }
+
+    const PICTURE: &str = "data:image/png;base64,AAAA";
+
+    /// Ada's Mac with one message to Bo on it, with a picture or not.
+    fn sent_by_ada(dir: &Path, picture: Option<&str>) -> (Store, Message) {
+        let ada = Store::new(dir, "ada");
+        let m = compose("ada", "bo", "look", 1)
+            .unwrap()
+            .with_picture(picture.map(Into::into))
+            .unwrap();
+        ada.keep("ada", &m, 1).unwrap();
+        (ada, m)
+    }
+
+    /// (delivered, picture_unconfirmed) on Ada's Mac after `receipt`, sealed and opened on the way.
+    fn after_receipt(ada: &Store, receipt: &Sealed) -> (bool, bool) {
+        let key = RoomKey::random();
+        let body = seal(&key, Sender::Guest, "r1", receipt).body.unwrap();
+        let Ok(Sealed::Receipt { of, picture, .. }) =
+            open(&key, Sender::Guest, "r1", "bo", "ada", &body)
+        else {
+            panic!("not a receipt")
+        };
+        ada.delivered("ada", "bo", &of, picture).unwrap();
+        let c = ada.conversation("ada", "bo").unwrap();
+        assert_eq!(c.len(), 1);
+        (c[0].delivered, c[0].picture_unconfirmed)
+    }
+
+    /// What an app up to v0.1.48 answers, with or without the picture.
+    fn old_receipt(of: &str) -> Sealed {
+        serde_json::from_value(
+            serde_json::json!({"kind": "receipt", "of": of, "from": "bo", "to": "ada"}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_picture_the_other_app_kept_is_delivered() {
+        let d = tmp();
+        let (ada, m) = sent_by_ada(d.path(), Some(PICTURE));
+        let bo = Store::new(d.path(), "bo");
+        let receipt = bo.take("bo", &m, 2).unwrap();
+        assert_eq!(after_receipt(&ada, &receipt), (true, false));
+        assert_eq!(bo.take("bo", &m, 3).unwrap(), receipt, "sent again");
+        let c = bo.conversation("bo", "ada").unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].message.picture.as_deref(), Some(PICTURE));
+        let file = std::fs::read_to_string(d.path().join("dm/bo/ada.jsonl")).unwrap();
+        assert_eq!(file.lines().count(), 1, "the picture is kept once");
+    }
+
+    #[test]
+    fn a_picture_v0_1_48_kept_is_unconfirmed_until_sent_again_to_an_updated_app() {
+        let d = tmp();
+        let (ada, m) = sent_by_ada(d.path(), Some(PICTURE));
+        let bo = Store::new(d.path(), "bo");
+        bo.keep("bo", &m, 2).unwrap();
+        assert_eq!(after_receipt(&ada, &old_receipt(&m.id)), (true, true));
+        let receipt = bo.take("bo", &m, 3).unwrap();
+        assert_eq!(after_receipt(&ada, &receipt), (true, false));
+        let file = std::fs::read_to_string(d.path().join("dm/bo/ada.jsonl")).unwrap();
+        assert_eq!(file.lines().count(), 1, "the picture is kept once");
+    }
+
+    #[test]
+    fn an_older_apps_receipt_for_words_alone_is_delivered() {
+        let d = tmp();
+        let (ada, m) = sent_by_ada(d.path(), None);
+        assert_eq!(after_receipt(&ada, &old_receipt(&m.id)), (true, false));
+    }
+
+    #[test]
+    fn a_picture_an_older_app_dropped_is_unconfirmed_until_sent_again_to_an_updated_one() {
+        let d = tmp();
+        let (ada, m) = sent_by_ada(d.path(), Some(PICTURE));
+        // The older app kept the words alone.
+        let bo = Store::new(d.path(), "bo");
+        let mut bare = m.clone();
+        bare.picture = None;
+        bo.keep("bo", &bare, 2).unwrap();
+        assert_eq!(after_receipt(&ada, &old_receipt(&m.id)), (true, true));
+        // Updated, it adds the picture to the message it has.
+        let again = ada.sent("ada", "bo", &m.id).unwrap().unwrap();
+        let receipt = bo.take("bo", &again, 3).unwrap();
+        let c = bo.conversation("bo", "ada").unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].message.picture.as_deref(), Some(PICTURE));
+        assert_eq!(c[0].when, 2, "it stays where it was");
+        assert_eq!(after_receipt(&ada, &receipt), (true, false));
+        // A late receipt from before the update takes nothing back.
+        assert_eq!(after_receipt(&ada, &old_receipt(&m.id)), (true, false));
+        // Deleted and brought back, it still has its picture.
+        assert!(bo.forget("ada", 4).unwrap());
+        assert!(bo.unforget("ada", 5).unwrap());
+        let c = bo.conversation("bo", "ada").unwrap();
+        assert_eq!(c[0].message.picture.as_deref(), Some(PICTURE));
+    }
+
+    #[test]
     fn compose_refuses_empty_long_and_self() {
         assert_eq!(compose("a", "b", "  ", 1), Err(EMPTY.into()));
         assert_eq!(
@@ -1178,108 +1294,6 @@ mod tests {
             bo.conversations("bo").unwrap()[0].last.message.picture,
             None
         );
-    }
-
-    #[test]
-    fn undo_keeps_a_picture_that_was_sent_again_while_the_words_were_deleted() {
-        let d = tmp();
-        let (_, m) = sent_by_ada(d.path(), Some(PICTURE));
-        let bo = Store::new(d.path(), "bo");
-        let mut bare = m.clone();
-        bare.picture = None;
-        bo.keep("bo", &bare, 2).unwrap();
-        assert!(bo.forget("ada", 3).unwrap());
-        bo.take("bo", &m, 4).unwrap();
-        assert!(bo.unforget("ada", 5).unwrap());
-        let c = bo.conversation("bo", "ada").unwrap();
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].when, 2);
-        assert_eq!(c[0].message.picture.as_deref(), Some(PICTURE));
-    }
-
-    const PICTURE: &str = "data:image/png;base64,AAAA";
-
-    /// Ada's Mac with one message to Bo on it, with a picture or not.
-    fn sent_by_ada(dir: &Path, picture: Option<&str>) -> (Store, Message) {
-        let ada = Store::new(dir, "ada");
-        let m = compose("ada", "bo", "look", 1)
-            .unwrap()
-            .with_picture(picture.map(Into::into))
-            .unwrap();
-        ada.keep("ada", &m, 1).unwrap();
-        (ada, m)
-    }
-
-    /// (delivered, picture_dropped) on Ada's Mac after `receipt`, sealed and opened on the way.
-    fn after_receipt(ada: &Store, receipt: &Sealed) -> (bool, bool) {
-        let key = RoomKey::random();
-        let body = seal(&key, Sender::Guest, "r1", receipt).body.unwrap();
-        let Ok(Sealed::Receipt { of, picture, .. }) =
-            open(&key, Sender::Guest, "r1", "bo", "ada", &body)
-        else {
-            panic!("not a receipt")
-        };
-        ada.delivered("ada", "bo", &of, picture).unwrap();
-        let c = ada.conversation("ada", "bo").unwrap();
-        assert_eq!(c.len(), 1);
-        (c[0].delivered, c[0].picture_dropped)
-    }
-
-    /// What an app from before pictures answers.
-    fn old_receipt(of: &str) -> Sealed {
-        serde_json::from_value(
-            serde_json::json!({"kind": "receipt", "of": of, "from": "bo", "to": "ada"}),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn a_picture_the_other_app_kept_is_delivered() {
-        let d = tmp();
-        let (ada, m) = sent_by_ada(d.path(), Some(PICTURE));
-        let bo = Store::new(d.path(), "bo");
-        let receipt = bo.take("bo", &m, 2).unwrap();
-        assert_eq!(after_receipt(&ada, &receipt), (true, false));
-        assert_eq!(bo.take("bo", &m, 3).unwrap(), receipt, "sent again");
-        let c = bo.conversation("bo", "ada").unwrap();
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].message.picture.as_deref(), Some(PICTURE));
-        let file = std::fs::read_to_string(d.path().join("dm/bo/ada.jsonl")).unwrap();
-        assert_eq!(file.lines().count(), 1, "the picture is kept once");
-    }
-
-    #[test]
-    fn an_older_apps_receipt_for_words_alone_is_delivered() {
-        let d = tmp();
-        let (ada, m) = sent_by_ada(d.path(), None);
-        assert_eq!(after_receipt(&ada, &old_receipt(&m.id)), (true, false));
-    }
-
-    #[test]
-    fn a_picture_an_older_app_dropped_says_so_until_sent_again_to_an_updated_one() {
-        let d = tmp();
-        let (ada, m) = sent_by_ada(d.path(), Some(PICTURE));
-        // The older app kept the words alone.
-        let bo = Store::new(d.path(), "bo");
-        let mut bare = m.clone();
-        bare.picture = None;
-        bo.keep("bo", &bare, 2).unwrap();
-        assert_eq!(after_receipt(&ada, &old_receipt(&m.id)), (true, true));
-        // Updated, it adds the picture to the message it has.
-        let again = ada.sent("ada", "bo", &m.id).unwrap().unwrap();
-        let receipt = bo.take("bo", &again, 3).unwrap();
-        let c = bo.conversation("bo", "ada").unwrap();
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].message.picture.as_deref(), Some(PICTURE));
-        assert_eq!(c[0].when, 2, "it stays where it was");
-        assert_eq!(after_receipt(&ada, &receipt), (true, false));
-        // A late receipt from before the update takes nothing back.
-        assert_eq!(after_receipt(&ada, &old_receipt(&m.id)), (true, false));
-        // Deleted and brought back, it still has its picture.
-        assert!(bo.forget("ada", 4).unwrap());
-        assert!(bo.unforget("ada", 5).unwrap());
-        let c = bo.conversation("bo", "ada").unwrap();
-        assert_eq!(c[0].message.picture.as_deref(), Some(PICTURE));
     }
 
     #[test]

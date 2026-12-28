@@ -5612,7 +5612,7 @@ pub(crate) mod tests {
             for s in &c {
                 assert_eq!(s.message.picture, picture(), "{me}: {}", s.message.text);
                 assert_eq!(
-                    (s.delivered, s.picture_dropped),
+                    (s.delivered, s.picture_unconfirmed),
                     (s.message.from == me, false),
                     "{me}: {}",
                     s.message.text

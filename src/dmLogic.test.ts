@@ -7,8 +7,8 @@ describe("direct messages", () => {
   it("says whether only this person's own messages arrived", () => {
     expect(deliveryOf(msg("me", 1, true), "me")).toBe("Delivered");
     expect(deliveryOf(msg("me", 1), "me")).toBe("Not delivered yet");
-    expect(deliveryOf({ ...msg("me", 1, true), picture_dropped: true }, "me")).toBe("Delivered without the picture");
-    expect(deliveryOf({ ...msg("me", 1, true), picture_dropped: false }, "me")).toBe("Delivered");
+    expect(deliveryOf({ ...msg("me", 1, true), picture_unconfirmed: true }, "me")).toBe("Delivered, but the picture isn't confirmed");
+    expect(deliveryOf({ ...msg("me", 1, true), picture_unconfirmed: false }, "me")).toBe("Delivered");
     expect(deliveryOf(msg("ann", 1, true), "me")).toBeNull();
     expect(deliveryOf(msg("me", 1), null)).toBeNull();
   });
