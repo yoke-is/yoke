@@ -14,8 +14,9 @@ interface Seen {
   /** Each stretch Yoke saw a task need them that has ended, newest first, and when that was taken as
    *  final: 0 while the task still needs them, for one that ended only because Yoke stopped reading. */
   over: [id: string, from: number, to: number, final: number][];
-  /** When the newest read taken began. */
+  /** When the newest read taken began, and the first of those since Yoke last stopped reading. */
   at?: number;
+  since?: number;
 }
 
 /** Stretches kept for each project, of those final and of those not yet. */
@@ -77,18 +78,19 @@ export function noteNeeds(project: string, needs: ReadonlySet<string>, ids: read
   known.set(project, ids);
   if (knew?.length !== ids.length || knew.some((id, i) => id !== ids[i])) changed(project);
   const was = seenIn(project);
-  const now: Seen = { needs: { ...was.needs }, over: was.over, at: began };
+  // Closed or hidden, Yoke reads nothing. After longer than a label must stay off, one may have gone, and
+  // come back for something else, unseen: what was seen before and after is never joined into one stretch.
+  const missed = began - (was.at ?? -Infinity) > NEAR_MS;
+  const since = missed ? began : was.since ?? began;
+  const now: Seen = { needs: { ...was.needs }, over: was.over, at: began, since };
   const end = (id: string, from: number, to: number, final: number) => {
     // A single read after a gap covers no question.
     if (to > from) now.over = [[id, from, to, final], ...now.over];
   };
-  // Closed or hidden, Yoke reads nothing. After longer than a label must stay off, one may have gone, and
-  // come back for something else, unseen: what was seen before and after is never joined into one stretch.
-  const missed = began - (was.at ?? -Infinity) > NEAR_MS;
   for (const id of needs) {
     const had = was.needs[id];
     if (had && missed) end(id, had[0], had[1], 0);
-    now.needs[id] = [!had ? began - NEAR_MS : missed ? began : had[0], began];
+    now.needs[id] = [had && !missed ? had[0] : Math.max(since, began - NEAR_MS), began];
   }
   for (const [id, [from, to, wentOff]] of Object.entries(was.needs)) {
     if (needs.has(id)) continue;

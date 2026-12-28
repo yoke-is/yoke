@@ -77,8 +77,10 @@ it("a slow read says what a task needed when it began, not when it landed", asyn
   for (let i = 0; i < 100; i++) beadsRead();
   noteBeads("old", needs, old);
   noteBeads("old", [...needs]);
+  clock.mockReturnValue(24 * MIN);
+  noteBeads("old", [...needs]);
   noteBeads("old", [task]);
-  clock.mockReturnValue(25 * MIN);
+  clock.mockReturnValue(26 * MIN);
   noteBeads("old", [{ ...task }]);
   expect([over("old", 1), over("old", 23)]).toEqual([false, true]);
   clock.mockRestore();
