@@ -46,8 +46,8 @@ export function dmPeople(p: Project): DmPerson[] {
   const list = dmLists.get(p.id);
   // The host knows everyone let in; a conversation can outlast someone the host removed.
   if (room) {
-    // The host names only people let in.
-    for (const [id, name] of Object.entries(room.channels?.names ?? {})) add(id, name);
+    // The host names only people let in, and gives the id of one with no name in place of it.
+    for (const [id, name] of Object.entries(room.channels?.names ?? {})) if (name !== id) add(id, name);
     for (const c of list?.conversations ?? []) add(c.with, dmName(p.id, c.with));
     // An invited person knows the others by the ids on their messages.
     for (const e of chat.threads.get(p.id) ?? []) {

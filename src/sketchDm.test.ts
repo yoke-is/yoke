@@ -52,11 +52,11 @@ it("a group holds those of its people who can be written to, and says how many i
 });
 
 it("an invited person's group reaches its owner and people who never wrote, not themselves", () => {
-  Object.assign(app, { guest: true, joined: { member: "me", admitted: true, access: "collaborator", host_id: "host", channels: { names: { me: "Me", m5: "Quiet Kim" } } } });
+  Object.assign(app, { guest: true, joined: { member: "me", admitted: true, access: "collaborator", host_id: "host", channels: { names: { me: "Me", m5: "Quiet Kim", m9: "m9" } } } });
   // As guestChannels gives them: the owner by a word, and never the person here.
-  app.channels = [{ id: "g1", name: "Design", people: ["host", "m5"] }];
+  app.channels = [{ id: "g1", name: "Design", people: ["host", "m5", "m9"] }];
   expect(dmPeople(p).map((x) => x.name)).toEqual(["Marlow", "Quiet Kim", "Noor"]);
-  expect(dmGroups(p, dmPeople(p))).toEqual([{ id: "g1", name: "Design", people: ["host", "m5"], size: 2 }]);
+  expect(dmGroups(p, dmPeople(p))).toEqual([{ id: "g1", name: "Design", people: ["host", "m5"], size: 3 }]);
   // A Viewer can only answer, so a group holds only those who wrote to them.
   app.joined.access = "viewer";
   app.list = talk("m5");

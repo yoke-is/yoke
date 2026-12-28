@@ -5,10 +5,10 @@ import { dmLists, openDm, refreshDms, sendDmTo } from "../dm";
 import { focusAgain, h } from "../dom";
 import type { Project } from "../logic";
 import { newMessageId } from "../messageIdLogic";
-import { dmPeople } from "../sketchDm";
 import { channelsOf, showChannel } from "./channelsPanel";
 import { closeX } from "./closeX";
 import { modal } from "./modal";
+import { dmPeople } from "../sketchDm";
 
 type Kind = "channel" | "group" | "person";
 export interface Recipient {

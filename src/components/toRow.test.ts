@@ -412,7 +412,7 @@ describe("who Send DM can write to", () => {
 
   it("picking someone while the team is looked up keeps them, and the team is listed once found", async () => {
     let found!: (v: unknown) => void;
-    app.call.mockImplementationOnce(() => new Promise((r) => { found = r; }));
+    answers.support_dm_team = new Promise((r) => { found = r; });
     const { s, draw, pick } = await load();
     const finding = s.writeToFounder(HEY);
     draw();
