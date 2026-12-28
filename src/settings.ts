@@ -1,4 +1,5 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the Agents panel's Add agents.
+import { sendKeySection } from "./sendKey";
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
 import { scrollToShow } from "./settingsNavLogic";
@@ -12,12 +13,15 @@ import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, slideTo, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { plainSentence, plainWords } from "./logic";
-import { autoRetire } from "./agents";
+import { agents, autoRetire } from "./agents";
 import { DEFAULT_DELAY_MS, STANDBY_MS, optIn, saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
+import { agentLimits, agentLimitsList } from "./agentLimits";
+import { state } from "./app";
 import { macsSection } from "./components/macsSection";
 import { yourMacsSection } from "./components/yourMacsSection";
+import { signedInPerson } from "./signin";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
@@ -128,6 +132,8 @@ let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 let cancelTry: (() => void) | null = null;
 let stopMacs: (() => void) | null = null;
+/** Draws Paired Macs again, for whoever is signed in now. */
+let redrawYourMacs: (() => void) | null = null;
 let stopRoomList: (() => void) | null = null;
 
 /** Saves not yet read back, one begun in a Settings left since included. */
@@ -320,10 +326,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
   const accounts = accountsSection(call, undefined, (list, sequence) => {
     if (view === el) onAccountsRead?.(list, sequence);
-  });
+  }, (list, nowSec) => agentLimitsList(agentLimits(ownProjects(), state.status, agents.aliases, list, nowSec)));
   stopMacs?.();
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) }, async (id, part) => (await import("./components/dialogs")).openAddOnMac(id, part));
-  const yourMacs = yourMacsSection(call);
+  const yourMacs = yourMacsSection(call, Date.now, () => signedInPerson()?.user_id ?? null);
+  redrawYourMacs = yourMacs.redraw;
   stopMacs = () => { macs.stop(); yourMacs.stop(); };
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);
@@ -780,6 +787,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ai.element,
       h("section", {}, h("h2", {}, "Appearance"), themeChoices(), settingsHelp("System follows this Mac's light or dark setting, and changes when it does.")),
       readAloud.element,
+      sendKeySection(),
       h(
         "section",
         {},
@@ -976,11 +984,17 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
 }
 
 /** Drop the cached screen (e.g. when navigating away). */
+/** Settings is on screen again after the app drew: a sign-out or another account shows at once. */
+export function settingsDrawn() {
+  redrawYourMacs?.();
+}
+
 export function closeSettings() {
   cancelTry?.();
   cancelTry = null;
   stopMacs?.();
   stopMacs = null;
+  redrawYourMacs = null;
   stopRoomList?.();
   stopRoomList = null;
   requestedSection = null;

@@ -9,6 +9,7 @@ import { annotationScene, choiceText, chosenImage, imageReactions, imageReferenc
 import type { Project } from "../logic";
 import { encodeReply } from "../replyLogic";
 import { read } from "../messageReads";
+import { TAKE_BACK_TEXT } from "../imageFeedbackLogic";
 import { sourceAt } from "../replySources";
 import { turns, type ChatEvent, type Turn } from "../thread";
 import { roleIn, viewerIn } from "../role";
@@ -23,7 +24,7 @@ const NAMES: Record<Reaction, string> = { up: "thumbs up", down: "thumbs down" }
 
 /** A thread's turns, folded once per thread update however many images it shows. */
 const foldedTurns = new WeakMap<object, Turn[]>();
-function folded(events: ChatEvent[]): Turn[] {
+export function folded(events: ChatEvent[]): Turn[] {
   let all = foldedTurns.get(events);
   if (!all) foldedTurns.set(events, (all = turns(events)));
   return all;
@@ -62,10 +63,12 @@ export function imageTools(p: Project, key: string): ImageTools {
       }
     };
     const react = (reaction: Reaction) => () => {
-      if (counts.mine !== reaction) void reply(REACTION_TEXT[reaction], "reaction");
+      if (counts.mine === reaction) void reply(TAKE_BACK_TEXT[reaction], "change");
+      else void reply(REACTION_TEXT[reaction], "reaction");
     };
     const buttons = (["up", "down"] as Reaction[]).map((r) => {
       const b = iconButton(r === "up" ? ThumbsUp : ThumbsDown, r === "up" ? "Thumbs up" : "Thumbs down", react(r), "image-tool");
+      if (counts.mine === r) b.title = `Take back your ${NAMES[r]}`;
       b.setAttribute("aria-pressed", String(counts.mine === r));
       return b;
     });
