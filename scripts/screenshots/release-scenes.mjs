@@ -1973,8 +1973,8 @@ export const SCENES = {
       await page.locator('main.chat .thread-bar').last().click();
       const panel = page.locator('.thread-panel');
       const b = panel.locator('.message-media', { has: page.locator('img[alt="Option B"]') }).first();
-      // Option B came in a progress update, which folds into one line once the answer is in.
-      await panel.locator('.chat-fold', { has: page.locator('img[alt="Option B"]') }).locator('.chat-fold-line').click();
+      // Option B came in a progress update, which stays in view once the answer is in, since it holds an option.
+      await b.waitFor();
       await b.scrollIntoViewIfNeeded();
       await b.hover();
       await b.getByRole('button', { name: 'Choose option B' }).click();
