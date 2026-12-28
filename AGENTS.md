@@ -80,6 +80,8 @@ A task is not done until you have run the checks for what you touched and pasted
 The macOS Rust legs also run when `scripts/private-image-tracker-probe.py` changes:
 the real-image tracker test executes that script.
 
+- A change that adds a quota, a daily count or a rate limit: before its first commit, list who draws on each count (the host, a member signed in, a member signed out or whose session has lapsed, someone outside the project) and, for each, what they see when it runs out and how they get past it. Paste the list into the PR body and test each row. A video link's daily loads needed all four: outsiders used up the members' loads, a member on a public link had no way to sign in, and one whose session had lapsed was told only to come back tomorrow (`src/sharedVideoClient.test.ts` and `relay/test/videoLinks.test.ts` now test them).
+
 ## How we work
 - Brainstorm, plan, test first, implement, review.
 - A change that departs from a rule in this file or REVIEW.md edits that rule's text in the same PR: a reviewer judges against the rule as written, not against a reason in the PR body. When the host asked for the exception, cite their message id in the new text; when no one did, stop and ask (an agent reports NEEDS_CONTEXT) before building on it.
