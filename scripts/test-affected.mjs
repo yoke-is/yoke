@@ -3,7 +3,9 @@
 //   npm run test:affected                  for what changed since origin/main, committed or not
 //   npm run test:affected -- --list        name the tests without running them
 //   npm run test:affected -- --base REF    compare with REF instead of origin/main
-//   npm run test:affected -- --ui          only the UI tests among them
+//   npm run test:affected -- --ui          only the UI tests among them, to rerun that part after a fix
+//   npm run test:affected -- --rust        only the Rust tests, likewise
+//   npm run test:affected -- --scripts     only the script tests (scripts/tests/), likewise
 //   npm run test:affected -- --anyway      run the rest even if the UI tests can't run; it still fails
 //
 // A test is picked when it changed, when it uses a changed file, or when it uses a file that uses
@@ -26,6 +28,8 @@ const COMMON = 8, SHOWN = 6;
 const RUST = "src-tauri/src/";
 /** The features CI's Rust tests are built with, except in the voice build. */
 const USUAL = ["dev-tools", "update-e2e"];
+/** The parts that can be run alone, each with an option of its name, and what a person calls each. */
+const PARTS = { ui: "UI", rust: "Rust", scripts: "script" };
 
 const isUiTest = (f) => /\.test\.(ts|tsx|mjs|js)$/.test(f) && !f.startsWith("relay/");
 const isShellTest = (f) => /^scripts\/tests\/[^/]+\.test\.sh$/.test(f);
@@ -282,7 +286,11 @@ function lacksWasmTarget(root) {
 const WASM_ADVICE = "\nThe relay tests need relay/src/redact.wasm, and Rust's wasm32-unknown-unknown target, which builds it, doesn't seem to be installed. If that is what failed, whoever looks after this computer runs `rustup target add wasm32-unknown-unknown` once; then run this again, which builds the file itself. Until then, CI's relay job runs these tests.";
 
 function main() {
-  const { values } = parseArgs({ options: { base: { type: "string", default: "origin/main" }, list: { type: "boolean", default: false }, ui: { type: "boolean", default: false }, anyway: { type: "boolean", default: false } } });
+  const { values } = parseArgs({ options: { base: { type: "string", default: "origin/main" }, list: { type: "boolean", default: false }, ui: { type: "boolean", default: false }, rust: { type: "boolean", default: false }, scripts: { type: "boolean", default: false }, anyway: { type: "boolean", default: false } } });
+  const asked = Object.keys(PARTS).filter((part) => values[part]), flags = asked.map((part) => `--${part}`).join(" ");
+  const runs = (part) => !asked.length || asked.includes(part);
+  const inWords = (names) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]);
+  const askedFor = inWords(asked.map((part) => PARTS[part]));
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
   const since = changedSince(root, values.base);
   if (!since) {
@@ -301,18 +309,22 @@ function main() {
     return texts.get(f);
   };
   const picked = pick(files, read, changed, diff);
-  if (values.ui) Object.assign(picked, { shell: [], integration: [], rust: [], voice: [], voiceLeftToCi: [], relay: false, binaries: false, phone: false });
+  if (!runs("ui")) picked.ui = [];
+  if (!runs("rust")) Object.assign(picked, { integration: [], rust: [], voice: [], voiceLeftToCi: [], binaries: false, phone: false });
+  if (!runs("scripts")) picked.shell = [];
+  if (asked.length) picked.relay = false;
   // A deleted file counts as changed, but there is nothing left of it to run.
   const here = (tests) => (tests === "all" ? tests : tests.filter((f) => existsSync(join(root, f))));
   const ui = here(picked.ui), shell = here(picked.shell), integration = integrationArgs(here(picked.integration), read);
 
   const say = (name, tests, total) => console.log(`${name}: ${tests === "all" ? `all ${total}` : `${tests.length} of ${total}${values.list && tests.length ? `: ${tests.join(" ")}` : ""}`}`);
   console.log(`${changed.length} ${changed.length === 1 ? "file" : "files"} changed since ${values.base} (${from.slice(0, 8)}). Tests that use ${changed.length === 1 ? "it" : "them"}, directly or through one other file:`);
-  say("UI test files", ui, here(files.filter(isUiTest)).length);
-  if (values.ui) console.log(`Only the UI tests (--ui): the Rust, script and relay tests that use ${changed.length === 1 ? "it" : "them"} aren't looked at.`);
-  else {
-    say("Rust modules", picked.rust, new Set(files.map(moduleOf).filter(Boolean)).size);
-    say("Script tests", shell, here(files.filter(isShellTest)).length);
+  if (runs("ui")) say("UI test files", ui, here(files.filter(isUiTest)).length);
+  if (runs("rust")) say("Rust modules", picked.rust, new Set(files.map(moduleOf).filter(Boolean)).size);
+  if (runs("scripts")) say("Script tests", shell, here(files.filter(isShellTest)).length);
+  if (asked.length) {
+    const others = [...Object.keys(PARTS).filter((part) => !runs(part)).map((part) => PARTS[part]), "relay"];
+    console.log(`Only the ${askedFor} tests (${flags}): the ${inWords(others)} tests that use ${changed.length === 1 ? "it" : "them"} aren't looked at.`);
   }
   if (picked.voice.length) console.log(`Rust modules in the voice build: ${picked.voice.join(" ")}`);
   for (const args of integration) console.log(`Rust integration tests: ${args.join(" ")}`);
@@ -337,7 +349,7 @@ function main() {
     const relayCantRun = picked.relay && !hasPackages(join(root, "relay"));
     if (relayCantRun) console.log(installAdvice(root, "relay/"));
     const others = shell.length || integration.length || picked.rust.length || picked.voice.length || picked.binaries || (picked.relay && !relayCantRun);
-    console.log(`\nNo tests were run.${others ? ` To run all but the UI tests as things are: npm run test:affected -- --anyway${values.base === "origin/main" ? "" : ` --base ${values.base}`}` : ""}`);
+    console.log(`\nNo tests were run.${others ? ` To run all but the UI tests as things are: npm run test:affected -- ${asked.length ? `${flags} ` : ""}--anyway${values.base === "origin/main" ? "" : ` --base ${values.base}`}` : ""}`);
     return 1;
   }
 
@@ -385,7 +397,7 @@ function main() {
   // Every Rust test in the usual build includes its integration tests.
   for (const args of integration) if (picked.rust !== "all" || args[1] !== usual[1]) cargo("Rust integration tests", args);
   if (picked.voice.length) cargo("voice build's tests", ["--lib", "--features", "voice,dev-tools"], rustFilters(picked.voice, read));
-  console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : `\n${values.ui ? "The UI tests picked passed; --ui runs no others" : "Everything picked passed"}${picked.untested.length ? `, but no test was found for: ${picked.untested.join(" ")}` : "."}`);
+  console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : `\n${asked.length ? `The ${askedFor} tests picked passed; ${flags} ${asked.length > 1 ? "run" : "runs"} no others` : "Everything picked passed"}${picked.untested.length ? `, but no test was found for: ${picked.untested.join(" ")}` : "."}`);
   // Said again here: the Rust tests' output may have pushed it out of sight.
   for (const text of [...new Set(flakes), ...advice]) console.log(text);
   return failed.length ? 1 : 0;

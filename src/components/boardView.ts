@@ -27,6 +27,7 @@ import { beadChip } from "./beadChip";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
 import "./projectRegistry.css";
+import { taskAsksVersion } from "../taskAsks";
 import { lastSyncLine, loadLastSync, saveLastSync, syncDoneWords, type LastSync, type SyncOutcome } from "./syncOutcomeLogic";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
@@ -34,8 +35,9 @@ import { lastSyncLine, loadLastSync, saveLastSync, syncDoneWords, type LastSync,
  *  drawer, such as an assignment, is read here first), and the task pills in the bd copy's note. */
 export function onBeads(id: string, beads: Bead[], read?: number) {
   const changed = lightFactsChange(id, lightCounts(beads));
+  const asks = taskAsksVersion(id);
   const news = noteBeads(id, beads, read);
-  if (changed || (news && (state.view === "chat" || copyLines(copies.get(id) ?? null).length))) render();
+  if (changed || asks !== taskAsksVersion(id) || (news && (state.view === "chat" || copyLines(copies.get(id) ?? null).length))) render();
 }
 
 /** Bead id → the agents on it, as the agents panel's task pills map them. */
