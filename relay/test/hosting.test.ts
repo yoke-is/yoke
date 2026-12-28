@@ -127,6 +127,7 @@ describe("a hosted page installed as an app", () => {
     // Browsers read one only from the head, which a page may leave out.
     expect(await page("<!doctype html><title>Words</title><p>hi</p>")).toContain(`<title>Words</title>${LINK}<p>hi</p>`);
     expect(await page("<head><title>Words</title><body><p>hi</p>")).toContain(`<title>Words</title>${LINK}<body>`);
+    expect(await page("<title>Words</title><script src=/app.js></script>")).toContain(`</script>${LINK}`);
     expect(await page("<title>Words</title><noscript><img src=/x.gif></noscript><template><b>x</b></template><p>hi</p>")).toContain(`<b>x</b></template>${LINK}<p>hi</p>`);
     expect((await page('<head><title>A</title></head><body><svg><title>Close</title></svg></body>')).split(LINK)).toHaveLength(2);
   });
@@ -135,6 +136,7 @@ describe("a hosted page installed as an app", () => {
     const own = await page('<head><link rel="manifest" href="/site.webmanifest"></head>');
     expect(own).toContain('<link rel="manifest" href="/site.webmanifest" crossorigin="use-credentials">');
     expect(own).not.toContain("/__yoke/app.webmanifest");
+    expect(await page("<title>Words</title><link rel=manifest href=/own.json><script src=/app.js></script>")).not.toContain("/__yoke/app.webmanifest");
     for (const start of ["<title>Words</title>", "<head><title>Words</title>"]) expect(await page(`${start}<link rel=manifest href=/own.json><p>hi</p>`)).not.toContain("/__yoke/app.webmanifest");
     const elsewhere = await page('<head><link rel="manifest" href="https://cdn.example/site.webmanifest"></head>');
     expect(elsewhere).toContain('<link rel="manifest" href="https://cdn.example/site.webmanifest">');
@@ -175,6 +177,7 @@ describe("a hosted page installed as an app", () => {
     expect(JSON.parse(await read('{"start_url":"/app/","scope":"/app/"}'))).toMatchObject({ start_url: "/__yoke/open?to=%2Fapp%2F", scope: "/" });
     // Its start address is read from where the manifest is.
     const opens = async (start: string) => JSON.parse(await read(JSON.stringify({ start_url: start }), "/app/site.webmanifest")).start_url;
+    expect(await opens("")).toBe("/__yoke/open");
     expect([await opens("."), await opens("index.html"), await opens(`https://${host}/deck`)]).toEqual(["/__yoke/open?to=%2Fapp%2F", "/__yoke/open?to=%2Fapp%2Findex.html", "/__yoke/open?to=%2Fdeck"]);
     // Many are served as plain JSON: then it is one only when asked for as one.
     const json = '{"name":"Words"}';
