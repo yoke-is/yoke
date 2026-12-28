@@ -2434,11 +2434,11 @@ export const SCENES = {
     },
   },
   'selection-help': {
-    alt: 'A selected part of Yoke, with a Help button beside the image’s buttons',
+    alt: 'A selected part of Yoke, with an Ask Help button among the image’s buttons',
     query: 'silent&signedin=1&update=none',
     steps: [
       { text: 'Drag over any part of Yoke to select it.', at: '[role="dialog"][aria-label="Selection"] img' },
-      { text: 'Press Help to ask about it.', at: '.viewer-support button[aria-label="Help"]' },
+      { text: 'Press Ask Help to ask about it.', at: '[role="dialog"][aria-label="Selection"] button[aria-label="Ask Help"]' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
@@ -2456,7 +2456,57 @@ export const SCENES = {
       await page.mouse.down();
       await page.mouse.move(clip.x + clip.width, clip.y + clip.height, { steps: 6 });
       await page.mouse.up();
-      await page.getByRole('dialog', { name: 'Selection' }).getByRole('button', { name: 'Help', exact: true }).waitFor();
+      await page.getByRole('dialog', { name: 'Selection' }).getByRole('button', { name: 'Ask Help', exact: true }).waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'send-key': {
+    alt: 'Settings, with ⌘Return picked as the key that sends a message',
+    query: 'silent&signedin=1&update=none',
+    steps: [
+      { text: 'Pick this, and Return only adds a line.', at: '#settings-sending-messages label:has-text("⌘Return sends")' },
+      { text: 'Or keep Return as the key that sends.', at: '#settings-sending-messages label:has-text("Return sends")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
+      const section = page.locator('#settings-sending-messages');
+      await section.getByLabel('⌘Return sends, Return adds a line', { exact: true }).check();
+      await settled(page, '#settings-sending-messages');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'ticket-list': {
+    alt: 'The list of your support tickets beside the chat, each with where it stands',
+    query: 'silent&signedin=1&update=none',
+    steps: [
+      { text: 'Each ticket says where it stands.', at: '.ticket-list-panel .ticket-row-state.answered' },
+      { text: 'Click a ticket to read it and answer.', at: '.ticket-list-panel .ticket-row .ticket-row-name' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.evaluate(async () => (await import('/src/supportTicket.ts')).startTicket((await import('/src/app.ts')).selectedProject(), 'My agents stopped after the update'));
+      const panel = page.locator('aside.ticket-panel');
+      await panel.getByRole('button', { name: 'Create ticket' }).click();
+      await panel.getByRole('button', { name: 'View all your tickets' }).click();
+      await page.locator('.ticket-list-panel .ticket-row').nth(3).waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'inbox-recheck': {
+    alt: 'The Inbox’s Only you can do list, where Yoke marked an item handled and says why',
+    query: 'hands=swept&silent&signedin=1&update=none',
+    steps: [
+      { text: 'What still needs you says what to do.', at: '[data-hands-id="device"] .hands-todo' },
+      { text: 'Yoke took this one off your list, and says why.', at: '[data-hands-id="merged"] .hands-settled' },
+      { text: 'Undo puts it back, and Yoke leaves it there.', at: '[data-hands-id="merged"] button:text-is("Undo")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      await page.locator('[data-hands-id="merged"] .hands-settled').waitFor();
+      await settled(page, '[data-hands-id="merged"]');
       return { selector: '.window', pad: 0 };
     },
   },

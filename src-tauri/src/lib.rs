@@ -1461,11 +1461,14 @@ async fn on_support<T: Send + 'static>(
 }
 
 /// Help's Create ticket: a ticket on yoke.is for the signed-in person, with `message` as its first
-/// words. Its secret link is kept on this Mac; the window gets it with the number and thread.
+/// words. Its secret link is kept on this Mac; the window gets it with the number and thread. `bug`
+/// and `picture` come with one about a selected part of the window.
 #[tauri::command]
 async fn support_ticket_create<Rt: tauri::Runtime>(
     app: tauri::AppHandle<Rt>,
     message: String,
+    bug: Option<bool>,
+    picture: Option<String>,
 ) -> R<support_api::Ticket> {
     let version = app.package_info().version.to_string();
     on_support(move |dir| {
@@ -1474,7 +1477,11 @@ async fn support_ticket_create<Rt: tauri::Runtime>(
             support_api::SITE,
             dir,
             token.as_deref(),
-            &message,
+            support_api::New {
+                message: &message,
+                bug: bug.unwrap_or(false),
+                picture: picture.as_deref(),
+            },
             &version,
             chat::now_ms(),
         )

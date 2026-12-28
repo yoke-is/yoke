@@ -37,6 +37,8 @@ const READ_FAILED: &str = "Yoke couldn't check for support's answer.";
 const LIST_FAILED: &str = "Yoke couldn't read your tickets. Try again.";
 const LIST_TOO_MANY: &str = "Too many tries. Wait a minute, then try again.";
 const UNREADABLE: &str = "Yoke couldn't read the tickets saved on this Mac. Nothing was sent.";
+/// yoke.is's own limit for a ticket's picture, as a data URL.
+pub const PICTURE_MAX: usize = 400 * 1024;
 const NOT_KEPT: &str = "Yoke made the ticket but couldn't save its link on this Mac.";
 
 /// One member of the customer success group, as yoke.is names them: never an account id.
@@ -67,6 +69,27 @@ pub struct Ticket {
     pub url: String,
     pub status: String,
     pub messages: Vec<Message>,
+    /// Only on the answer to a create: yoke.is had no room for the picture and kept the rest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picture_dropped: bool,
+}
+
+/// What a new ticket says. `bug` and `picture` come with one made from a selected part of the window.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct New<'a> {
+    pub message: &'a str,
+    pub bug: bool,
+    /// The selection as the person saw it, a PNG or JPEG data URL.
+    pub picture: Option<&'a str>,
+}
+
+impl<'a> From<&'a str> for New<'a> {
+    fn from(message: &'a str) -> Self {
+        New {
+            message,
+            ..New::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,10 +138,12 @@ pub fn request(base: &str, method: &str, path: &str, token: Option<&str>) -> ure
 }
 
 /// The kind of a window error that says `message`: a ticket's dead link has its own, so the panel
-/// stops offering that link, and so does a list no one is signed in for, so it offers Sign in.
+/// stops offering that link; so has a ticket that was made but not kept, so it isn't made twice, and
+/// a list no one is signed in for, so it offers Sign in.
 pub fn error_kind(message: &str) -> &'static str {
     match message {
         LINK_DEAD => "support-link",
+        NOT_KEPT => "support-made",
         SIGN_IN_LIST => "auth",
         _ => "support",
     }
@@ -185,6 +210,19 @@ fn checked(message: &str) -> Result<&str, String> {
     Ok(m)
 }
 
+fn is_picture(p: &str) -> bool {
+    p.len() <= PICTURE_MAX
+        && ["data:image/png;base64,", "data:image/jpeg;base64,"]
+            .iter()
+            .find_map(|kind| p.strip_prefix(kind))
+            .is_some_and(|data| {
+                !data.is_empty()
+                    && data
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            })
+}
+
 fn path(dir: &Path) -> PathBuf {
     dir.join(FILE)
 }
@@ -242,25 +280,45 @@ fn write(dir: &Path, mut all: Vec<Kept>) -> std::io::Result<()> {
     std::fs::rename(tmp, path(dir))
 }
 
-/// Make a ticket for the signed-in person (`token`) with `message`, keep its link on this Mac and
+/// Make a ticket for the signed-in person (`token`) with `new`, keep its link on this Mac and
 /// read it back. A person who isn't signed in gets told to sign in; nothing is sent.
-pub fn create(
+pub fn create<'a>(
     base: &str,
     dir: &Path,
     token: Option<&str>,
-    message: &str,
+    new: impl Into<New<'a>>,
     version: &str,
     now: u64,
 ) -> Result<Ticket, String> {
     let token = token.ok_or(SIGN_IN)?;
-    let message = checked(message)?;
+    let new = new.into();
+    let message = checked(new.message)?;
+    if new.picture.is_some_and(|p| !is_picture(p)) {
+        return Err(FAILED.into());
+    }
     // Before anything is sent: a ticket whose link can't be kept could never be read here.
     kept(dir).map_err(|_| UNREADABLE.to_string())?;
     let subject = subject_of(message);
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "subject": subject, "message": message, "source": "app", "app_version": version,
     });
-    let v = answer(request(base, "POST", "/api/tickets", Some(token)).send_json(body))?;
+    if new.bug {
+        body["type"] = "bug".into();
+    }
+    if let Some(p) = new.picture {
+        body["picture"] = p.into();
+    }
+    let v = answer(request(base, "POST", "/api/tickets", Some(token)).send_json(body)).map_err(
+        // Yoke wrote and cut this message, so there is nothing for the person to shorten.
+        |e| {
+            if new.bug && e == TOO_LONG {
+                FAILED.into()
+            } else {
+                e
+            }
+        },
+    )?;
+    let picture_dropped = v["picture_dropped"] == true;
     let (Some(number), Some(link), Some(secret)) =
         (v["number"].as_u64(), v["url"].as_str(), v["token"].as_str())
     else {
@@ -279,7 +337,7 @@ pub fn create(
     keep(dir, t.clone()).map_err(|_| NOT_KEPT.to_string())?;
     // The ticket is made whether or not it reads back: an error here would have the person make it
     // twice. The panel's next read has the rest.
-    Ok(read_kept(base, &t).unwrap_or_else(|_| Ticket {
+    let mut made = read_kept(base, &t).unwrap_or_else(|_| Ticket {
         number: t.number,
         subject,
         url: t.url,
@@ -289,7 +347,10 @@ pub fn create(
             body: message.into(),
             created_at: String::new(),
         }],
-    }))
+        picture_dropped: false,
+    });
+    made.picture_dropped = picture_dropped;
+    Ok(made)
 }
 
 /// The token in a ticket's secret `link`: None for a link that isn't this site's own.
@@ -341,6 +402,7 @@ fn read_kept(base: &str, k: &Kept) -> Result<Ticket, String> {
         url: k.url.clone(),
         status: t["status"].as_str().unwrap_or("awaiting_support").into(),
         messages,
+        picture_dropped: false,
     })
 }
 
@@ -490,6 +552,7 @@ mod tests {
                     body: "My agents stopped\nafter the update".into(),
                     created_at: "2026-12-21T00:00:00Z".into()
                 }],
+                picture_dropped: false,
             }
         );
         let made = asked.recv().unwrap();
@@ -562,6 +625,68 @@ mod tests {
     }
 
     #[test]
+    fn a_ticket_about_a_selection_is_a_bug_with_its_picture_and_says_when_that_was_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        const DROPPED: &str = r#"{"ok":true,"number":7,"url":"BASE/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef","token":"0123456789abcdef0123456789abcdef0123456789abcdef","picture_dropped":true}"#;
+        let (base, asked) = site(vec![
+            (200, MADE),
+            (200, THREAD),
+            (200, DROPPED),
+            (200, THREAD),
+            (413, "{}"),
+        ]);
+        let new = New {
+            message: "About a button",
+            bug: true,
+            picture: Some("data:image/jpeg;base64,aGk="),
+        };
+        let make = |new: New| create(&base, dir.path(), Some("t"), new, "0.1.30", 1);
+        assert!(!make(new).unwrap().picture_dropped);
+        let sent = asked.recv().unwrap();
+        let body: serde_json::Value = serde_json::from_str(sent.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "subject": "About a button", "message": "About a button", "source": "app",
+                "app_version": "0.1.30", "type": "bug", "picture": "data:image/jpeg;base64,aGk=" })
+        );
+        assert!(make(new).unwrap().picture_dropped);
+        assert_eq!(make(new).unwrap_err(), FAILED);
+        assert_eq!(error_kind(NOT_KEPT), "support-made");
+    }
+
+    #[test]
+    fn only_a_small_enough_png_or_jpeg_goes_as_a_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        // Nothing listens here: a request would fail as unreachable, not with these words.
+        let long = format!("data:image/png;base64,{}", "A".repeat(400 * 1024));
+        for picture in [
+            "data:image/svg+xml;base64,aGk=",
+            "data:image/png;base64,",
+            "data:image/png;base64,a\"b",
+            "https://example.com/a.png",
+            &long,
+        ] {
+            let new = New {
+                message: "x",
+                bug: true,
+                picture: Some(picture),
+            };
+            assert_eq!(
+                create(
+                    "http://127.0.0.1:9",
+                    dir.path(),
+                    Some("t"),
+                    new,
+                    "0.1.30",
+                    1
+                )
+                .unwrap_err(),
+                "Yoke couldn't send that. Try again."
+            );
+        }
+    }
+
+    #[test]
     fn signed_out_or_empty_sends_nothing() {
         let dir = tempfile::tempdir().unwrap();
         // Nothing listens here: a request would fail as unreachable, not with these words.
@@ -575,7 +700,15 @@ mod tests {
             "Write a message first."
         );
         assert_eq!(
-            create(base, dir.path(), Some("t"), &"x".repeat(8001), "0.1.30", 1).unwrap_err(),
+            create(
+                base,
+                dir.path(),
+                Some("t"),
+                "x".repeat(8001).as_str(),
+                "0.1.30",
+                1
+            )
+            .unwrap_err(),
             "That message is too long. Shorten it and try again."
         );
         assert_eq!(
@@ -683,6 +816,7 @@ mod tests {
                     body: "help".into(),
                     created_at: "".into()
                 }],
+                picture_dropped: false,
             }
         );
         assert_eq!(kept(dir.path()).unwrap().len(), 1);
