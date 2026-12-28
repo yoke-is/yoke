@@ -54,7 +54,7 @@ import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
-import { closeSettings, focusSettingsSection, settingsView } from "./settings";
+import { closeSettings, focusSettingsSection, settingsDrawn, settingsView } from "./settings";
 import { OPEN_SETTINGS_EVENT } from "./settingsLink";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
@@ -242,6 +242,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   if (stays) main = drawn!.main;
   else if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings, setLimitMovePaused));
+    settingsDrawn();
   } else if (browserGuest && webStartShown()) main = welcome(start);
   else if (later) main = laterView(later);
   else if (state.mode.kind === "add") main = state.role === "guest"

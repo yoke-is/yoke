@@ -5,6 +5,7 @@
 //!
 //! - [`scope`]: who wrote a message and where, and what `authorize` answers for it.
 //! - [`session`]: one front-line session, the account it runs on and what it is bound to.
+//! - [`node`]: the app's connection to the node that runs the sessions.
 //! - [`record`]: one message's saved record, with every state its handoff can be in.
 //! - [`settle`]: who gets a message, before a model is asked, and which questions are open.
 //! - [`said`]: a session's instructions, each message as it gets it, and its decision line.
@@ -13,6 +14,7 @@
 //! - [`notes`]: what the front line answered by itself, for the lead to read.
 
 pub mod files;
+pub mod node;
 pub mod notes;
 pub mod record;
 pub mod said;

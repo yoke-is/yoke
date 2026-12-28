@@ -1972,6 +1972,22 @@ mod tests {
     }
 
     #[test]
+    fn a_front_line_reply_can_t_mark_itself_urgent_or_quiet() {
+        for mark in ["<!-- yoke:urgent -->", "<!-- yoke:quiet -->"] {
+            let mut w = World::on(LOCAL);
+            w.answers_first(Line::Answer, &format!("{mark}\nThree agents are busy."));
+            assert_eq!(w.replies(), [(None, "Three agents are busy.".into(), true)]);
+            // Nothing to show without the mark, so the lead gets the message.
+            for said in [mark.to_string(), format!("{mark} HANDOFF lead\nOn it.")] {
+                let mut w = World::on(LOCAL);
+                w.answers_first(Line::Answer, &said);
+                assert!(!w.replies()[0].1.contains(mark), "{:?}", w.replies());
+                assert_eq!(w.record().unwrap().handoff.unwrap().to.name, LEAD);
+            }
+        }
+    }
+
+    #[test]
     fn answers_are_told_once_to_a_lead_that_took_and_answered_between_two_looks() {
         let mut w = World::on(LOCAL);
         w.answers_first(Line::Answer, "Three agents are busy.");
