@@ -117,19 +117,19 @@ said "$tmp/err"; idle
 YOKE_SLOTS=1 bash "$slot" -- sh -c "echo newer >> $tmp/order" 2> "$tmp/err2"; wait $older
 expect "a new waiter doesn't overtake an older one that is between tries" "older newer" "$(paste -sd' ' - < "$tmp/order")"
 expect "and says why it waits beside a free slot" yes "$(grep -q 'earlier work is waiting' "$tmp/err2" && echo yes)"
-expect "and nothing is left in the queue" "" "$(ls "$YOKE_SLOT_DIR/.waiting")"
+expect "and nothing is left in the queue" "" "$(ls "$YOKE_SLOT_DIR.waiting")"
 
 for sig in TERM KILL; do
   fresh; busy; : > "$tmp/err"
   YOKE_SLOTS=1 YOKE_SLOT_RETRY=2 bash "$slot" -- true 2> "$tmp/err" & older=$!
   said "$tmp/err"; kill -$sig $older; wait $older 2>/dev/null; idle
   s=$(date +%s); YOKE_SLOTS=1 YOKE_SLOT_TIMEOUT=30 bash "$slot" -- true 2>/dev/null
-  expect "a waiter ended by SIG$sig holds nobody back" "yes " "$([ $(( $(date +%s) - s )) -lt 10 ] && echo yes) $(ls "$YOKE_SLOT_DIR/.waiting")"
+  expect "a waiter ended by SIG$sig holds nobody back" "yes " "$([ $(( $(date +%s) - s )) -lt 10 ] && echo yes) $(ls "$YOKE_SLOT_DIR.waiting")"
 done
 
-fresh; mkdir -p "$YOKE_SLOT_DIR/.waiting"
+fresh; mkdir -p "$YOKE_SLOT_DIR.waiting"
 sleep 60 & live=$!
-echo 1 > "$YOKE_SLOT_DIR/.waiting/1000000000.$live"; touch -t 202001010000 "$YOKE_SLOT_DIR/.waiting/1000000000.$live"
+echo 1 > "$YOKE_SLOT_DIR.waiting/1000000000.$live"; touch -t 202001010000 "$YOKE_SLOT_DIR.waiting/1000000000.$live"
 s=$(date +%s); YOKE_SLOTS=1 YOKE_SLOT_TIMEOUT=30 bash "$slot" -- true 2>/dev/null
 expect "a place whose process stopped trying (or whose PID was reused) holds nobody back" yes "$([ $(( $(date +%s) - s )) -lt 10 ] && echo yes)"
 idle

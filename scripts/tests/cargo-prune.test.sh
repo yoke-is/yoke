@@ -183,13 +183,13 @@ cat > "$queueing" <<EOS
 #!/usr/bin/env bash
 if [ "\$1" != metadata ]; then
   YOKE_SLOT_HELD="" YOKE_SLOT_RETRY=0.1 bash "${script%/*}/slot.sh" -- sh -c "find '$debug' -name '*.rcgu.o' | wc -l | tr -d ' ' > '$tmp/queued-saw'" > /dev/null 2>&1 &
-  until [ -n "\$(ls "$YOKE_CARGO_SLOT_DIR/.waiting" 2>/dev/null)" ]; do sleep 0.1; done
+  until [ -n "\$(ls "$YOKE_CARGO_SLOT_DIR.waiting" 2>/dev/null)" ]; do sleep 0.1; done
 fi
 exec "$stub" "\$@"
 EOS
 chmod +x "$queueing"
 YOKE_CARGO="$queueing" YOKE_CARGO_PRUNE_WAIT=30 bash "$script" build > /dev/null 2>&1 & pruning=$!
-for _ in $(seq 200); do [ "$(ls "$YOKE_CARGO_SLOT_DIR/.waiting" 2>/dev/null | wc -l)" -eq 2 ] && break; sleep 0.1; done
+for _ in $(seq 200); do [ "$(ls "$YOKE_CARGO_SLOT_DIR.waiting" 2>/dev/null | wc -l)" -eq 2 ] && break; sleep 0.1; done
 kill $holder; wait $holder 2>/dev/null; wait $pruning
 for _ in $(seq 100); do [ -s "$tmp/queued-saw" ] && break; sleep 0.1; done
 expect "the clearing goes ahead of a build already queued" 0 "$(cat "$tmp/queued-saw")"

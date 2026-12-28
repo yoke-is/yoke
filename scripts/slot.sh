@@ -13,7 +13,7 @@
 # wins it. The holder writes its PID and start time there, and a waiter reclaims a slot whose
 # holder is gone (killed, crashed), so a dead holder can't wedge everyone.
 #
-# Waiters go in the order they came: each keeps a file in slots/.waiting, renewed at every try, and
+# Waiters go in the order they came: each keeps a file in slots.waiting, renewed at every try, and
 # leaves a free slot to those ahead of it that could take it. One that is gone, or hasn't tried for
 # a minute, holds nobody back.
 #
@@ -103,7 +103,7 @@ age() {
 # named TIME.PID and says how many slots it may choose from, which its cap and the load decide.
 leave_to_earlier() {
   local f pid may i kept gave old
-  for f in "$slots_dir/.waiting"/*; do
+  for f in "$slots_dir.waiting"/*; do
     [ -n "$free" ] && [ "$f" != "$place" ] || return 0
     [ -f "$f" ] || continue # it left the queue just now
     pid="${f##*.}"
@@ -128,7 +128,7 @@ acquire() {
   began=$(date +%s)
   deadline=$(( began + timeout ))
   # Without a place in the queue (its folder can't be made), it just tries for any free slot.
-  mkdir -p "$slots_dir/.waiting" 2>/dev/null && place="$slots_dir/.waiting/${YOKE_SLOT_FIRST:+0}$began.$$"
+  mkdir -p "$slots_dir.waiting" 2>/dev/null && place="$slots_dir.waiting/${YOKE_SLOT_FIRST:+0}$began.$$"
   local said=""
   while :; do
     n=$all; if overloaded; then n=1; fi
