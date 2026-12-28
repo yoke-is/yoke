@@ -15,7 +15,7 @@ vi.mock("./settings", () => ({ focusSettingsSection: routes.focusSettingsSection
 const chat = vi.hoisted(() => ({ threads: new Map<string, any[]>() }));
 vi.mock("./chat", () => ({ chat }));
 const channels = vi.hoisted(() => ({ choose: vi.fn(), list: [{ id: "general", name: "General", at: 0 }, { id: "c2", name: "Design review", at: 0 }] }));
-vi.mock("./components/channelsPanel", () => ({ hasChannels: () => true, channelsOf: () => ({ channels: channels.list, placed: {} }), showChannel: channels.choose, onLeaving: () => {} }));
+vi.mock("./components/channelsPanel", () => ({ hasChannels: () => true, channelsOf: () => ({ channels: channels.list, placed: {} }), showChannel: channels.choose, onLeaving: () => {}, onOpened: () => {} }));
 const people = vi.hoisted(() => ({ known: [] as any[] }));
 vi.mock("./components/chatView", () => ({ showInChat: routes.showInChat, knownMentions: () => people.known }));
 const talk = vi.hoisted(() => ({ projects: new Set<string>(), unread: 0, open: vi.fn() }));
@@ -396,6 +396,11 @@ it("offers the open project's people and chats, and opens a person's page or the
   openCommandPalette(); search("design");
   expect(document.querySelector('[aria-label="Chats"] .command-option-label')!.textContent).toBe("#Design-review");
   key("Enter"); expect(app.select).toHaveBeenCalledWith("local"); expect(app.setView).toHaveBeenCalledWith("chat"); expect(channels.choose).toHaveBeenCalledWith("local", "c2");
+});
+it("spells a person's name as they do, and finds them by it", () => {
+  people.known = [{ handle: "drodio", label: "drodio", project: "local", person: { id: "u2", name: "drodio", self: false } }];
+  openCommandPalette(); search("drodio");
+  expect(document.querySelector('[aria-label="People"] .command-option-label')!.textContent).toBe("DROdio");
 });
 it("leaves people out of a project this Mac joined", () => {
   app.state.selected = "remote"; (app.state as any).joined = [{ room: "remote" }];

@@ -27,6 +27,7 @@ import { openShortClip } from "./components/shortClip";
 import { openCopyLogs } from "./components/copyLogs";
 import { focusSettingsSection } from "./settings";
 import { featuresIn, roleIn } from "./role";
+import { spelled } from "./spelledName";
 
 interface Palette {
   el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
@@ -70,7 +71,7 @@ function destinations(): PaletteEntry[] {
         const key = personKey({ you: m.person.self, id: m.person.id, name: m.person.name });
         if (seen.has(key)) continue;
         seen.add(key);
-        entries.push({ id: `person:${p.id}:${key}`, label: m.label, detail: m.person.self ? "You" : p.name, keywords: `@${m.handle} people`, target: { kind: "person", project: p.id, person: key } });
+        entries.push({ id: `person:${p.id}:${key}`, label: spelled(m.label), detail: m.person.self ? "You" : p.name, keywords: `@${m.handle} people`, target: { kind: "person", project: p.id, person: key } });
       }
     }
     if (hasChannels(p.id)) {

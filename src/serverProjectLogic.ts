@@ -2,6 +2,7 @@
 // uses for it where a project on someone's Mac would speak of that Mac.
 import { ago } from "./agoLogic";
 import type { RoomRole } from "./room";
+import { spelled } from "./spelledName";
 import { roleName } from "./roleNames";
 
 export interface ServerPerson { id: string; name: string; photo: string | null; role: RoomRole; admitted: boolean; online: boolean; email?: string }
@@ -37,8 +38,8 @@ export const invitationWords = (i: Invitation) => {
   const role = roleName(i.role);
   const as = `as ${/^[AEIOU]/.test(role) ? "an" : "a"} ${role}`;
   return i.domain
-    ? `${i.host || "Someone"} opened ${i.name ?? "a project"} to everyone at ${i.domain}. Join ${as}.`
-    : `${i.host || "Someone"} invited you to ${i.name ?? "a project"} ${as}.`;
+    ? `${spelled(i.host ?? "") || "Someone"} opened ${i.name ?? "a project"} to everyone at ${i.domain}. Join ${as}.`
+    : `${spelled(i.host ?? "") || "Someone"} invited you to ${i.name ?? "a project"} ${as}.`;
 };
 
 /** Why joining through a domain was refused, naming the domain, as the server's code can't. */
