@@ -56,7 +56,7 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
   // WebKit doesn't focus a pressed button but what holds it: without a tabindex here that is a thread's
   // whole list, and the focusout below would close the menu before the click lands.
-  const items = h("div", { class: "items", role: "menu", tabindex: "-1" }, item("grok"), item("codex"));
+  const items = h("div", { class: "items", role: "menu", "aria-label": "More", tabindex: "-1" }, item("grok"), item("codex"));
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
   // A long thread has one menu per message; the rest of its markup is built on opening.
   menu.addEventListener("toggle", () => {
@@ -80,6 +80,8 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     const del = items.querySelector<HTMLButtonElement>("button.delete-message");
     if (del && remove) del.hidden = !remove.allowed();
     if (reference && !items.querySelector(".message-menu-id")) items.prepend(...[idRow(reference), answersRow(reference)].filter((row) => row !== null));
+    // From its button, focus goes in with the menu.
+    if (document.activeElement === summary) items.querySelector<HTMLElement>('[role="menuitem"]:not([hidden])')?.focus();
   });
   const close = () => (menu.open = false);
   menu.addEventListener("keydown", (e) => {
