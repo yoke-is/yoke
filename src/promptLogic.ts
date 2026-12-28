@@ -3,6 +3,7 @@
 // No DOM, no Tauri.
 
 import { notTakingTickets } from "./agentLogic";
+import { inBrackets } from "./kitchenWords";
 import type { AgentState } from "./logic";
 
 /** A prompt found on an agent's screen (`agent_prompts`); option `i` is answered with `i + 1`. */
@@ -21,7 +22,7 @@ export interface AgentPrompt {
   /** An optional offer or tip of the agent's tool ("Not now", "Don't show again"): nothing waits on it. */
   optional?: boolean;
   /** Whether the project's lead has it or the person does (`prompt_route.rs`); none when no lead can take it. */
-  route?: { at: "lead" } | { at: "unanswered" } | { at: "escalated"; doing: string; why: string; recommendation: string };
+  route?: { at: "lead" } | { at: "escalated"; doing: string; why: string; recommendation: string };
 }
 
 /** Whether a prompt is the person's to answer now: not an optional tip, nor one the lead has. */
@@ -63,9 +64,9 @@ export function waitingWhy(names: string[]): string {
  */
 export function answerFailed(kind: string | undefined, detail: string, name: string): string {
   if (kind === "timeout") return `The answer may have gone through. Check ${name} before answering again.`;
-  if (kind === "unreachable") return `Couldn't reach ${name}'s Mac, so nothing was pressed (${detail}). Try again when it's back.`;
+  if (kind === "unreachable") return `Couldn't reach ${name}'s Mac, so nothing was pressed (${inBrackets(detail)}). Try again when it's back.`;
   // The press checks the prompt's line is still showing: it changed or left after the read.
   if (kind === "failed" && /\bexpected\b/i.test(detail) && !/argument/i.test(detail)) return pressedTooLate(name);
   if (kind === "invalid") return detail;
-  return `Couldn't answer ${name} (${detail}).`;
+  return `Couldn't answer ${name} (${inBrackets(detail)}).`;
 }
