@@ -2077,6 +2077,45 @@ mod tests {
     }
 
     #[test]
+    fn with_reviews_on_a_front_line_reply_and_the_agents_answers_show_with_no_review() {
+        let on = || {
+            let w = World::on(LOCAL);
+            w.rig.review_replies();
+            w.says(&["sous", "researcher-1", "reviewer"], &[]);
+            assert!(crate::reply_review::enabled(&w.rig.bridge));
+            w
+        };
+        let mut w = on();
+        w.answers_first(Line::Answer, "Three agents are busy.");
+        // No poll or later look has run.
+        assert_eq!(w.replies(), [(None, "Three agents are busy.".into(), true)]);
+        assert!(w.tickets().is_empty(), "{:?}", w.tickets());
+
+        let mut w = on();
+        w.hand_to("researcher-1");
+        let promise = (None, PROMISE.to_string(), false);
+        assert_eq!(w.replies(), std::slice::from_ref(&promise));
+        let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+        w.agents_run();
+        w.later(LOOK_MS);
+        let found = format!("<!-- yoke:helper-reply {slot} -->\nThe badge redraws.");
+        w.writes(&slot, &found);
+        w.later(LOOK_MS);
+        let found = (
+            Some("researcher-1".into()),
+            "The badge redraws.".into(),
+            false,
+        );
+        assert_eq!(w.replies(), [promise.clone(), found.clone()]);
+        w.writes(&w.id, "Fixed: it was the badge.");
+        w.later(LOOK_MS);
+        let answer = (None, "Fixed: it was the badge.".into(), true);
+        assert_eq!(w.replies(), [promise, found, answer]);
+        let asked: Vec<_> = w.tickets().into_iter().map(|(to, _)| to).collect();
+        assert_eq!(asked, ["researcher-1", "sous"], "none for a review");
+    }
+
+    #[test]
     fn a_cancel_takes_a_waiting_handoff_back_and_tells_an_agent_that_has_it() {
         for (taken, host) in [(false, LOCAL), (true, LOCAL), (false, "box"), (true, "box")] {
             let mut w = World::on(host);
