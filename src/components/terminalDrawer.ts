@@ -310,7 +310,7 @@ export function runButton(p: Project, block: string): HTMLButtonElement {
 /** The focus key of the composer's terminal icon, which opens the drawer and gets focus back as it goes. */
 const ICON = "terminal-icon";
 /** What gets focus as the drawer goes: that icon, or in Threads with no message box, its first filter. */
-const HANDS_TO = [ICON, "threads-pick:Unread", "threads-pick:All"];
+const HANDS_TO = [ICON, "threads-pick:Unread"];
 
 /** The composer's terminal icon; `project` is whichever the composer writes to. */
 export function terminalIcon(project: () => Project | null): HTMLButtonElement {
