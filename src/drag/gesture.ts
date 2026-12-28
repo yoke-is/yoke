@@ -165,7 +165,7 @@ export function installDragToChat(): void {
     // Loaded when used: the composer brings the whole chat with it.
     return () => {
       void import("../components/composer").then(({ replyQuoting }) => {
-        if (selectedProject()?.id === project.id && state.view === "chat") replyQuoting(project, text, message.split("#")[0]);
+        if (selectedProject()?.id === project.id && state.view === "chat") replyQuoting(project, text, message);
       }, (e) => console.warn("quote reply: the composer didn't load", e));
     };
   });
@@ -275,7 +275,7 @@ export function installDragToChat(): void {
         // Help is the Concierge's to answer: with none running, there is no one to ask.
         ...(conciergeUp(p, roleIn(p.id), state.status.get(p.id)) && { help: (shown: string) => ask(shown, "help") }),
         ...(report && { bug: (shown: string) => {
-          if (stillHere()) report(p, { context: block ?? imageOnly(), picture: shown });
+          if (stillHere()) report(p, { context: block ?? contextBlock([{ kind: "region", text: "A part of the window with no text" }], location), picture: shown });
         } }),
       });
     } catch {
