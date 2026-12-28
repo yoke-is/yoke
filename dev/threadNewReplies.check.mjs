@@ -76,11 +76,24 @@ async function run(engine) {
     assert.equal(await button.innerText(), '1 new reply', at('the one still below'));
     await shot('pressed');
     await panel.locator('.thread-list').hover();
-    await page.mouse.wheel(0, 3000);
+    // A scroll to the end that is still under way as the next reply is drawn, as where the engine
+    // animates a wheel step. Scripted: a wheel step here arrives at once.
+    await panel.evaluate((panel) => {
+      const list = panel.querySelector('.thread-list');
+      const end = list.scrollHeight - list.clientHeight;
+      const glide = () => {
+        const drawn = list.querySelector('[data-msg="n3#0"]');
+        if (drawn) window.__shortAt ??= end - list.scrollTop;
+        list.scrollTop = Math.min(list.scrollTop + 3, drawn ? end : end - 30);
+        if (list.scrollTop < end) requestAnimationFrame(glide);
+      };
+      glide();
+    });
     await button.waitFor({ state: 'hidden' });
 
     await arrive('n3', 'And it is live.');
-    // Once the reader's own scroll is over.
+    const short = await page.evaluate(() => window.__shortAt);
+    assert.ok(short > 24, at(`the reply is drawn before the scroll is near the end (${short}px)`));
     await page.waitForFunction(() => { const l = document.querySelector('.thread-list'); return l.scrollHeight - l.clientHeight - l.scrollTop <= 1; }, null, { timeout: 5_000 })
       .catch(() => assert.fail(at('back at the end, it follows again')));
     assert.equal(await button.isVisible(), false, at('and offers nothing'));

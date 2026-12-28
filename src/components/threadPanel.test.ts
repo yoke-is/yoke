@@ -1177,6 +1177,42 @@ describe("the thread panel", () => {
     expect(offer()).toBeNull();
   });
 
+  it.each([0, 40])("goes by where a scroll under way as a reply came stops: %ipx short of the end", async (short) => {
+    const { STILL } = await import("../scrollStill");
+    STILL.ms = 200;
+    try {
+      const { list, scrollTo, arrive, offer } = await laidOut();
+      const end = list.scrollHeight - 100;
+      scrollTo(end - 60);
+      await arrive(post("f", 6));
+      // No wheel step or key: the glide outlasts them.
+      scrollTo(end - short);
+      await new Promise((done) => setTimeout(done, 900));
+      expect(list.scrollTop).toBe(short ? end - short : list.scrollHeight);
+      expect(offer()).toBe(short ? "1 new reply" : null);
+    } finally {
+      STILL.ms = 0;
+    }
+  });
+
+  it("follows two replies that come before it has gone to the first, and offers one further up at once", async () => {
+    const { STILL } = await import("../scrollStill");
+    STILL.ms = 200;
+    try {
+      const { list, scrollTo, arrive, offer } = await laidOut();
+      scrollTo(list.scrollHeight - 100);
+      await arrive(post("f", 6));
+      await arrive(post("g", 7));
+      await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 3000);
+      expect(offer()).toBeNull();
+      scrollTo(0);
+      await arrive(post("h", 8));
+      expect(offer()).toBe("1 new reply");
+    } finally {
+      STILL.ms = 0;
+    }
+  });
+
   it("gives a scroll it hasn't heard of yet time to arrive before it follows", async () => {
     const { STILL } = await import("../scrollStill");
     const { list, scrollTo, arrive, offer } = await laidOut();
@@ -1195,15 +1231,21 @@ describe("the thread panel", () => {
   });
 
   it("leaves a reader who went down into the new replies where they are", async () => {
-    const { list, scrollTo, arrive, offer } = await laidOut();
-    const end = list.scrollHeight - 100;
-    scrollTo(end);
-    list.dispatchEvent(new Event("wheel"));
-    await arrive(post("f", 6), post("g", 7), post("h", 8));
-    scrollTo(end + 60);
-    await new Promise((done) => setTimeout(done, 500));
-    expect(list.scrollTop).toBe(end + 60);
-    expect(offer()).toBe("2 new replies");
+    const { STILL } = await import("../scrollStill");
+    STILL.ms = 200;
+    try {
+      const { list, scrollTo, arrive, offer } = await laidOut();
+      const end = list.scrollHeight - 100;
+      scrollTo(end);
+      list.dispatchEvent(new Event("wheel"));
+      await arrive(post("f", 6), post("g", 7), post("h", 8));
+      scrollTo(end + 60);
+      await new Promise((done) => setTimeout(done, 900));
+      expect(list.scrollTop).toBe(end + 60);
+      expect(offer()).toBe("2 new replies");
+    } finally {
+      STILL.ms = 0;
+    }
   });
 
   it("goes to the first new reply on the page, whichever came first", async () => {

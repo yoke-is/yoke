@@ -180,13 +180,14 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const show = open.show;
   open.show = undefined;
   queueMicrotask(() => {
-    // By height, not by rows: an answer takes the place of the line that waited for it.
-    if (!show && known && atEnd && d.list.scrollHeight > height) follow(d, end);
+    // By height, not by rows: an answer takes the place of the line that waited for it. Short of the
+    // end, a scroll may still be on its way there. One waiting for that keeps the end it was for.
+    if (!show && known && (atEnd || !d.callOff) && d.list.scrollHeight > height) follow(d, end);
     if (show || !known) {
       stay(d);
       goTo(d, show);
     }
-    if (!d.callOff) offerNew(d);
+    if (!d.callOff || !atEnd) offerNew(d);
   });
   return d.panel;
 }
