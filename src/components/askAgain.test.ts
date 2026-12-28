@@ -96,7 +96,7 @@ describe("Ask again", () => {
     ]);
     const note = m.draw().querySelector(".asked-again")!;
     expect(note.textContent).toMatch(/^Asked again at /);
-    expect(note.getAttribute("title")).toBe("Dragon no longer had it, so it was sent again");
+    expect(note.getAttribute("title")).toBe("Dragon may not have had it, so it was sent again");
   });
 
   it("says which of Yoke's own retries it is on, and how it asked", async () => {

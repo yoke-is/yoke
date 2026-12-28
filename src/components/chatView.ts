@@ -2070,7 +2070,7 @@ function askedAgainNote(t: Turn, name: string, grouped: boolean, trying: boolean
   if (isAskingAgain(t.id)) return [h("div", { class: "working note asked-again" }, `${who}Asking again…`)];
   if (!t.askedAgain) return [];
   const { at, resent, retry } = t.askedAgain;
-  const how = resent ? `${name} no longer had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
+  const how = resent ? `${name} may not have had it, so it was sent again` : `${name} still had it, so it was reminded of it`;
   if (retry) return [h("div", { class: "working note asked-again", title: `Yoke asked again on its own: ${how}` }, `${who}${trying ? "Still trying: retry" : "Retry"} ${retry} of ${AUTO_RETRIES} at ${time(at)}`)];
   return [h("div", { class: "working note asked-again", title: how }, `${who}Asked again at ${time(at)}`)];
 }
@@ -2284,7 +2284,7 @@ function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mi
   const err = chat.pollError.get(t.id);
   const own = mine && roleIn(p.id) === "host";
   // While the lead's own request to answer from the findings may still be in its queue, Yoke says when to ask.
-  const ask = (line.ask || (long && line.stage !== "findings_in")) && own ? askAgainButton(p, t, name, grouped) : null;
+  const ask = (line.ask || (long && !line.given && line.stage !== "findings_in")) && own ? askAgainButton(p, t, name, grouped) : null;
   const cancel = own ? iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel") : null;
   if (cancel) (cancel as HTMLButtonElement).disabled = isCancelling(t.id);
   return h("div", { class: "working handoff" }, waitingDots(cancel && withContext(cancel, controlContext("Cancel this message", p))), h("span", {}, words), ask,

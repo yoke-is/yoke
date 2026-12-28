@@ -169,7 +169,9 @@ it("says who a message waits on in each state it can be in", () => {
     ["given on", given, { note: WENT }, passed, []],
     ["given on, blocked lead", given, { note: WENT, blocked: "lead" }, passed, []],
     ["given on, blocked agent", given, { note: WENT, blocked: "researcher" }, "Waiting for Researcher 1, who is blocked", []],
-    ["given on, slow", given, { note: WENT, ago: HOUR }, `${passed} · no answer after 10 minutes`, ["Ask again"]],
+    ["given on, slow", given, { note: WENT, ago: HOUR }, `${passed} · no answer after 10 minutes`, []],
+    ["given on, quiet lead", { ...given, ask: true }, { note: WENT, ago: HOUR }, `${passed} · no answer after 10 minutes`, []],
+    ["given on from the findings, slow", { ...given, stage: "findings_in" }, { note: WENT, ago: HOUR }, `${passed} · no answer after 10 minutes`, []],
     ["given on from the findings", { ...given, stage: "findings_in" }, { note: WENT }, passed, []],
     ["given on, then taken by another", { stage: "picked_up", to: "researcher-1" }, { note: WENT }, "With Researcher 1", []],
     // Nobody could take it, so the lead still has it.

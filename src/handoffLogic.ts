@@ -33,7 +33,8 @@ export function waitsOn(h: HandoffLine): string | undefined {
  *  are in the thread and the lead has it again. */
 export function followed(t: Pick<Turn, "handedOff">, h: HandoffLine): HandoffLine {
   const { given, ...line } = h;
-  return given && t.handedOff ? { ...h, stage: "picked_up", to: given } : line;
+  // Ask again reaches the lead, which no longer has it.
+  return given && t.handedOff ? { ...h, stage: "picked_up", to: given, ask: false } : line;
 }
 
 /** Where message `h` stands. `lead` and `to` are what the chat calls the lead and the agent that has

@@ -114,6 +114,8 @@ impl State {
             (_, Ended) => true,
             // Words in a ticket that may have gone out can't be taken back.
             (Queued | Unconfirmed, Withdrawn) => !words,
+            // They can only be sent again.
+            (Unconfirmed, Queued) => words,
             (Saved | Held | Sending | Refused | Taken, Withdrawn) => true,
             (Saved, Held | Sending) | (Held, Saved) => true,
             (Sending, Queued | Unconfirmed | Refused | Saved) => true,
@@ -446,7 +448,7 @@ mod tests {
             (
                 Unconfirmed,
                 vec![Taken, Withdrawn, Ended],
-                Some(vec![FindingsIn, Answered, Ended]),
+                Some(vec![Queued, FindingsIn, Answered, Ended]),
             ),
             (Refused, vec![Withdrawn, Ended], None),
             (Taken, vec![FindingsIn, Withdrawn, Answered, Ended], None),

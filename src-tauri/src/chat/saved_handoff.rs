@@ -537,9 +537,7 @@ impl Threads {
             ));
         };
         let project = bridge.store().get_project(to)?;
-        let moved = (a.ticket.as_deref())
-            .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
-        let agent = moved.map_or_else(|| a.to.name.clone(), |route| route.cook);
+        let agent = has_now(bridge, to, a);
         let ticket = match &a.slot {
             Some(slot) => {
                 let words = format!(
@@ -576,22 +574,27 @@ impl Threads {
             };
             let project = bridge.store().get_project(&r.scope.project)?;
             let reach = Reach::new(self, bridge, &project, thread, id, &locked, now_ms());
+            let agent = has_now(bridge, &project.id, a);
             let body = under_top(
-                &reach.words(&r, &a.to.name)?,
+                &reach.words(&r, &agent)?,
                 &format!("(Note from Yoke: msg-{id} may have reached you before. If it did, this is that same message: do its work once.)"),
             );
-            (bridge.send_desk_prompt(&project, &a.to.name, id, &body)?).ticket_id()
+            (bridge.send_desk_prompt(&project, &agent, id, &body)?).ticket_id()
         };
         self.goes_by(id, a.n, &ticket)?;
         Ok(ticket)
     }
 
-    /// Attempt `n` of message `id` goes by `ticket`'s turn from now on.
+    /// Attempt `n` of message `id` goes by `ticket`'s turn from now on, and is known to have gone
+    /// once there is one.
     fn goes_by(&self, id: &str, n: u32, ticket: &Option<String>) -> Result<()> {
         let locked = self.handoff_records().lock(id)?;
         if let Some(mut r) = locked.read()? {
             if let Some(now) = r.handoff.as_mut().filter(|now| now.n == n) {
                 now.ticket.clone_from(ticket);
+                if ticket.is_some() && now.state.may_become(State::Queued, now.to.words) {
+                    now.state = State::Queued;
+                }
                 locked.save(&r)?;
             }
         }
@@ -934,6 +937,13 @@ impl<'a> Reach<'a> {
             }
         }
     }
+}
+
+/// The agent that has attempt `a` now, by name: its ticket may have moved off a usage limit.
+fn has_now(bridge: &KitchenBridge, project: &str, a: &Handoff) -> String {
+    (a.ticket.as_deref())
+        .and_then(|t| crate::limit_move::ticket_route(bridge.store(), project, t))
+        .map_or_else(|| a.to.name.clone(), |route| route.cook)
 }
 
 /// `body` with `line` after its first line, which names the message.
@@ -2224,6 +2234,11 @@ mod tests {
             assert!(sent[0].1.contains(&w.id), "{state:?}: {}", sent[0].1);
             assert_eq!(sent[0].1.contains(WORDS), resent, "{}", sent[0].1);
             assert_eq!(sent[0].1.contains("do its work once"), resent);
+            // A copy went for certain, so the next press only reminds.
+            assert_eq!(line(&w)["stage"], "sent");
+            let again = w.ask_again().unwrap();
+            assert!(matches!(again, Event::AskedAgain { resent: false, .. }));
+            assert!(!w.tickets().last().unwrap().1.contains(WORDS));
         }
     }
 
