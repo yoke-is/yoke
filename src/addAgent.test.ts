@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_NAMES, AGENT_TYPES, accountChoices, guestHireText, heldHireText, aliasFor, andList, deriveAlias, listCommand, listProblem, modelText, busyByAccount, nextCookName, preselect, reachesPeople, signinText, slugAlias, type PickableAccount, type PlowChat } from "./addAgent";
+import { AGENT_NAMES, AGENT_TYPES, accountChoices, guestHireText, heldHireText, aliasFor, andList, deriveAlias, listCommand, listProblem, modelText, busyByAccount, nextCookName, preselect, reachesPeople, signinText, slugAlias, writtenBy, type PickableAccount, type PlowChat } from "./addAgent";
 
 describe("the alias Add agent suggests", () => {
   it("is the chat's name, lowercased, with anything but letters and digits as one dash", () => {
@@ -138,6 +138,10 @@ describe("Add agent's account picker", () => {
       ["codex-default", null],
       ["cx2", "not yet usable by agents"],
     ]);
+    const cx2 = (codex: { supported: boolean; sign_in_again: string[] }) => accountChoices(accounts, "codex", now, codex).find((c) => c.id === "cx2")!.disabled;
+    expect(cx2({ supported: false, sign_in_again: [] })).toBe("not yet usable by agents");
+    expect(cx2({ supported: true, sign_in_again: ["cx2"] })).toBe("sign in to it again to use it");
+    expect(cx2({ supported: true, sign_in_again: [] })).toBeNull();
   });
 
   it("starts on the usable account with the most headroom, never a signed-out one", () => {
@@ -250,6 +254,7 @@ describe("Add agent's account picker", () => {
     expect(signinText({ state: "failed", provider: "claude", message: "It timed out." })).toBe("It timed out.");
     expect(signinText({ state: "saved", account: { id: "1", provider: "claude", label: "w@x.com" } })).toBe("Saved w@x.com. New agents can use it from now on.");
     expect(signinText({ state: "saved", account: { id: "2", provider: "codex", label: "Second" } })).toContain("once multiple Codex accounts are supported");
+    expect(signinText({ state: "saved", account: { id: "2", provider: "codex", label: "Second" } }, true)).toBe("Saved Second. New agents can use it from now on.");
   });
 });
 
@@ -259,6 +264,16 @@ it("proposes short memorable names from one pool across runtimes", () => {
 });
 
 describe("an agent's model and effort in words", () => {
+  it("shortens the model a session log names", () => {
+    expect(writtenBy("claude-opus-5-5")).toBe("Opus 5.5");
+    expect(writtenBy("claude-fable-5")).toBe("Fable 5");
+    expect(writtenBy("claude-haiku-4-5-20251001")).toBe("Haiku 4.5");
+    expect(writtenBy("claude-sonnet-4-20250514")).toBe("Sonnet 4");
+    expect(writtenBy("us.anthropic.claude-opus-5-6")).toBe("Opus 5.6");
+    expect(writtenBy("gpt-6.1-sol")).toBe("Codex");
+    expect(writtenBy("someone-elses-model")).toBe("someone-elses-model");
+  });
+
   it("names what was chosen and nothing for the runtime's own defaults", () => {
     expect(modelText("opus", "high")).toBe("Opus, high effort");
     expect(modelText("sol", "xhigh")).toBe("Sol, extra high effort");
@@ -272,13 +287,13 @@ describe("an agent's model and effort in words", () => {
 
 describe("an Owner guest's new agent", () => {
   it("says whether it started or waits for the host's approval", () => {
-    expect(guestHireText({ state: "added", name: "eng2" })).toBe("Added eng2 on the host's Mac. It shows under Agents when it's ready.");
+    expect(guestHireText({ state: "added", name: "eng2" })).toBe("Added eng2 on the owner's Mac. It shows under Agents when it's ready.");
     expect(guestHireText({ state: "waiting", name: "eng2" })).toContain("Nothing starts until they approve it");
   });
 
   it("says how the host answered one they kept for approval", () => {
-    expect(heldHireText({ id: "a", name: "eng2", state: "waiting" })).toBe("eng2 waits for the host's approval.");
-    expect(heldHireText({ id: "a", name: "eng2", state: "added" })).toContain("The host approved eng2");
-    expect(heldHireText({ id: "a", name: "eng2", state: "refused", error: "the host declined it." })).toBe("eng2 wasn't added: the host declined it.");
+    expect(heldHireText({ id: "a", name: "eng2", state: "waiting" })).toBe("eng2 waits for the owner's approval.");
+    expect(heldHireText({ id: "a", name: "eng2", state: "added" })).toContain("The owner approved eng2");
+    expect(heldHireText({ id: "a", name: "eng2", state: "refused", error: "the owner declined it." })).toBe("eng2 wasn't added: the owner declined it.");
   });
 });

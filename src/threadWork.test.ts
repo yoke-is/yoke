@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [], mode: { kind: "view" }, view: "chat" } }));
 
 import { itemsIn } from "./attention";
+import { hostOnlyIds } from "./imessageLogic";
 import { inboxOf, seenAll } from "./inboxLogic";
 import { readingsIn } from "./readingLogic";
 import { readOnce } from "./readOnce";
@@ -21,6 +22,8 @@ const preview = (over: object) => `\`\`\`preview\n${JSON.stringify({ id: "landin
 function longThread(rounds: number): ChatEvent[] {
   return Array.from({ length: rounds }, (_, i): ChatEvent[] => [
     { type: "sent", id: `s${i}`, at: i, text: `OLD ask ${i} ${PICTURE}`, to: "p", label: "AD" },
+    { type: "sent", id: `i${i}`, at: i, text: `<!-- yoke:imessage {"chat":"c","message":"m${i}"} Private. -->\nOLD iMessage ${i}`, to: "p", label: "AD" },
+    { type: "sent", id: `k${i}`, at: i, text: `<!-- yoke:imessage quoted Private. -->\nOLD quoting ${i}`, to: "p", label: "AD" },
     { type: "sent", id: `g${i}`, at: i, text: `OLD guest's ask ${i}`, to: "p", label: "AD", author: { name: "Sam", role: "guest", id: "u_sam" } },
     { type: "agent_chat", id: `t${i}`, at: i, from: agent("AD"), to: agent("wren"), activity: "ticket", text: `OLD ticket ${i}` },
     { type: "agent_chat", id: `r${i}`, at: i, from: agent("wren"), to: agent("AD"), activity: "report", text: `OLD report ${i} \`code\`` },
@@ -44,6 +47,7 @@ function passes(events: ChatEvent[], shown: ChatEvent[], cursor: ReturnType<type
   const { thread } = mergePolled(events, shown);
   return {
     turns: turns(thread).map((t) => t.replies.map((r) => r.text)),
+    hostOnly: hostOnlyIds(thread).size,
     places: drawnPlaces(thread).length,
     settled: settledAsks(thread).size,
     waiting: waitingAsksAt(thread, HOST, reachable).map((w) => w.ask.id),

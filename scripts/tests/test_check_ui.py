@@ -39,7 +39,7 @@ server.serve_forever()
         self.command = lambda port: [sys.executable, "-u", str(self.server_script), str(port)]
         self.port = self.free_port()
         # Slots of its own: waiting for one of the Mac's while this test run holds another could deadlock.
-        slots = patch.dict(os.environ, {"YOKE_SLOT_DIR": str(self.repo / "slots"), "YOKE_SLOTS": "1"})
+        slots = patch.dict(os.environ, {"YOKE_SLOT_DIR": str(self.repo / "slots"), "YOKE_SLOTS": "1", "YOKE_SLOT_RETRY": "1"})
         slots.start()
         self.addCleanup(slots.stop)
         os.environ.pop("YOKE_SLOT_HELD", None)
@@ -211,6 +211,14 @@ server.serve_forever()
         self.assertEqual((logs / "check.log").read_text(), "x" * 300000 + "end\n")
         self.assert_server_gone()
 
+    def test_loads_the_screenshot_retry_into_a_node_check_and_keeps_the_callers_node_options(self):
+        repo = self.repo / "a checkout"
+        (repo / "dev").mkdir(parents=True)
+        (repo / "dev/webBuild.mjs").write_text("globalThis.loaded = true;")
+        code = "process.exit(globalThis.loaded && process.title === 'mine' ? 0 : 5)"
+        with patch.dict(os.environ, {"NODE_OPTIONS": "--title=mine"}):
+            self.assertEqual(ui.check(repo, ["node", "-e", code], 10, 5, self.port, self.command), 0)
+
     def test_checker_signal_exit_uses_shell_convention(self):
         self.assertEqual(self.run_check("import os,signal; os.kill(os.getpid(), signal.SIGTERM)"), 128 + signal.SIGTERM)
         self.assert_server_gone()
@@ -234,6 +242,29 @@ server.serve_forever()
         self.assert_server_gone()
         with self.assertRaises(ProcessLookupError):
             os.kill(int((self.repo / "checker.pid").read_text()), 0)
+
+    def test_a_timeout_python_reports_before_the_deadline_is_waited_out(self):
+        # Python 3.15.0 to 3.15.3 can raise TimeoutExpired as a child exits, once half the limit has passed.
+        spawn = subprocess.Popen
+        early = []
+        def raises_early_once(*args, **kwargs):
+            child = spawn(*args, **kwargs)
+            wait = child.wait
+            def first_early(timeout=None):
+                if child.args not in early:
+                    early.append(child.args)
+                    raise subprocess.TimeoutExpired(child.args, timeout)
+                return wait(timeout=timeout)
+            child.wait = first_early
+            return child
+        for status in (0, 23):
+            with self.subTest(status), patch.object(ui.subprocess, "Popen", side_effect=raises_early_once), \
+                    patch.object(ui.os, "killpg", wraps=os.killpg) as killed:
+                self.assertEqual(self.run_check(f"import sys; sys.exit({status})", timeout=20), status)
+                self.assertNotIn(signal.SIGKILL, [call.args[1] for call in killed.call_args_list])
+            self.assert_server_gone()
+            self.port = self.free_port()
+        self.assertEqual(len(early), 4)
 
     def test_port_collision_never_runs_check_or_kills_preexisting_listener(self):
         with socket.socket() as foreign:

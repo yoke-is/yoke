@@ -73,6 +73,12 @@ fn ulid(id: &str) -> bool {
         })
 }
 
+/// The web link to a message (`https://yoke.is/m/<project>/<message>`), whose page opens it in
+/// Yoke: the two ids and nothing else. `None` unless both are ids the page takes.
+pub(crate) fn message_url(project: &str, id: &str) -> Option<String> {
+    (ulid(project) && ulid(id)).then(|| format!("{}/m/{project}/{id}", crate::relay::base()))
+}
+
 /// `yoke://message?project=<id>&id=<id>`, as a message link's page opens it: the ids of a project
 /// and of a message in it, and nothing else.
 fn message_link(url: &Url) -> Option<Destination> {
@@ -322,6 +328,28 @@ mod tests {
             format!("yoke://message?project=../{}&id={MESSAGE}", &PROJECT[3..]),
         ] {
             assert!(opened(&url).is_none(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_message_url_is_the_two_ids_and_nothing_else() {
+        const PROJECT: &str = "01M9SK7RAMXYTNN0VZ47N2FD5W";
+        const MESSAGE: &str = "01MAJNVQCMBZ9X1Y1VVWKPGANS";
+        let url = message_url(PROJECT, MESSAGE).unwrap();
+        assert_eq!(
+            url,
+            "https://yoke.is/m/01M9SK7RAMXYTNN0VZ47N2FD5W/01MAJNVQCMBZ9X1Y1VVWKPGANS"
+        );
+        // Room keys and invite secrets travel in a link's fragment or query: this has neither.
+        let url = Url::parse(&url).unwrap();
+        assert_eq!((url.query(), url.fragment()), (None, None));
+        for (project, id) in [
+            (PROJECT, "not-picked-up-01MAJNVQCMBZ9X1Y1VVWKPGANS"),
+            (PROJECT, "01MAJNVQCMBZ9X1Y1VVWKPGANS#k=secret"),
+            (PROJECT, ""),
+            ("yoke", MESSAGE),
+        ] {
+            assert_eq!(message_url(project, id), None, "{project} {id}");
         }
     }
 }

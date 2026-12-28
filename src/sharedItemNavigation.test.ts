@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const state = { role: "host", setup: false, projects: [{ id: "01M9HVYV5NYG2WAZ2W2D2HCSFV" }], joined: null as unknown };
+const state = { role: "host", setup: false, projects: [{ id: "01M9HVYV5NYG2WAZ2W2D2HCSFV" }], joined: [] as unknown[] };
 const select = vi.fn();
 const showInChat = vi.fn();
 const openSharedBead = vi.fn();
 vi.mock("./app", () => ({ call: vi.fn(), select, setView: vi.fn(), state }));
 vi.mock("./board", () => ({ openSharedBead }));
-vi.mock("./role", () => ({ isGuestIn: () => false }));
+vi.mock("./role", () => ({ isGuestIn: () => false, joinedIn: () => undefined }));
 vi.mock("./components/chatView", () => ({ showInChat }));
 vi.mock("./components/toast", () => ({ toast: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));

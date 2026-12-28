@@ -162,11 +162,18 @@ stub "$tmp/fake/gh" 'if [ "$1" = api ]; then echo '"$tip"'; fi'
 check "the deploy step dispatches yoke-site's Deploy with yoke-website main's full sha" \
   "gh api repos/yoke-is/yoke-website/commits/main -q .sha
 gh workflow run deploy.yml -R yoke-is/yoke-site -f sha=$tip" "$(cat "$log")"
+stub "$tmp/fake/gh" ''
+: > "$log"; step 'gh workflow run' | PATH="$tmp/fake:$PATH" /bin/bash
+check "the deploy step starts nothing when gh gives no sha" "gh api repos/yoke-is/yoke-website/commits/main -q .sha" "$(cat "$log")"
+: > "$log"; step 'gh run list' | PATH="$tmp/fake:$PATH" /bin/bash
+check "a step after it shows yoke-site's Deploy run" "gh run list -R yoke-is/yoke-site -w deploy.yml -L 1" "$(cat "$log")"
+# An interactive zsh has no comments: it hands a pasted "# note" to the command as arguments.
+check "no step ends in a note, which zsh would pass to the command" "" "$(grep -E '^  (gh|curl|python3|sha=)' "$tmp/out" | grep -E '(^|[[:space:]])#')"
 # GH_REPO, or another remote's default, would send a release step without -R to another repository.
 check "every release step names Yoke's repository" \
   "create yes, upload yes, view yes, edit yes" \
   "$(for s in create upload view edit; do
-    [ "$(step "gh release $s" | grep -c .)" = 1 ] && step "gh release $s" | sed 's/ *#.*//' | grep -qE ' -R yoke-is/yoke( |$)' && r=yes || r=no
+    [ "$(step "gh release $s" | grep -c .)" = 1 ] && step "gh release $s" | grep -qE ' -R yoke-is/yoke( |$)' && r=yes || r=no
     printf '%s %s' "$s" "$r"; [ "$s" = edit ] || printf ', '
   done)"
 stub "$tmp/fake/node" ''

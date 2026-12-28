@@ -3,6 +3,7 @@
  *  Yoke, to which the host's app sends the changes that concern them. */
 import { beadLabel, columnOf, openBlockers, type Bead } from "./boardLogic";
 import { accountableFor, accountablePeople, type AccountableIdentity, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
+import { spelled } from "./spelledName";
 import { arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 
 export interface TaskChange {
@@ -138,7 +139,7 @@ export interface AddedToList {
 
 /** What someone put on a list is told, before the task's pill: "Dan is consulting you about". */
 export function addedLead(a: Pick<AddedToList, "by" | "list">): string {
-  return a.list === "consulted" ? `${a.by} is consulting you about` : `${a.by} is keeping you informed about`;
+  return a.list === "consulted" ? `${spelled(a.by)} is consulting you about` : `${spelled(a.by)} is keeping you informed about`;
 }
 
 /** The same in one line, for a banner: "Dan is consulting you about task-abc Ship it". */

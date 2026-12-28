@@ -6,7 +6,7 @@ const views = { channels: [{ id: "general", name: "General", at: 0 }, launch, { 
 const message = { id: "d1", from: "m1", to: "me", text: "hi", at: 5, delivered: true, when: 5 };
 const app = vi.hoisted(() => ({
   call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), select: vi.fn(), showNotice: vi.fn(),
-  state: { role: "host", joined: null, projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() },
+  state: { role: "host", joined: [], projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() },
 }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
@@ -23,8 +23,11 @@ let log: typeof import("./components/agentChatLogPanel");
 let dm: typeof import("./dm");
 let dmp: typeof import("./components/dmPanel");
 let ticket: typeof import("./components/ticketPanel");
+let task: typeof import("./components/chatTaskPanel");
 let room: typeof import("./components/ticketRoom");
 let tickets: typeof import("./supportTicket");
+let support: typeof import("./supportDm");
+let supportPanel: typeof import("./components/supportDmPanel");
 
 beforeAll(async () => {
   // One at a time: these import each other, and loading them together never finishes.
@@ -36,8 +39,11 @@ beforeAll(async () => {
   dm = await import("./dm");
   dmp = await import("./components/dmPanel");
   ticket = await import("./components/ticketPanel");
+  task = await import("./components/chatTaskPanel");
   room = await import("./components/ticketRoom");
   tickets = await import("./supportTicket");
+  support = await import("./supportDm");
+  supportPanel = await import("./components/supportDmPanel");
 }, 30_000);
 beforeEach(async () => {
   app.call.mockReset();
@@ -62,6 +68,8 @@ afterEach(() => {
   agent.closeAgentPanel();
   dm.closeDm();
   tickets.resetTicket();
+  task.clearChatTask();
+  support.closeSupport();
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
@@ -69,8 +77,10 @@ afterEach(() => {
 /** What main.ts's draw does: settle the agent panel, then the first panel open has the column. */
 const draw = (inChat = true): string | null => {
   agent.keepAgentPanelFor("p");
-  const panel = log.agentChatLogPanel(p) ?? person.personPanel(p) ?? agent.agentPanel(p) ?? dmp.dmPanel(p) ?? (inChat ? channels.channelSettingsPanel(p) : null) ?? ticket.ticketPanel(p);
-  document.body.replaceChildren(...(panel ? [panel] : []));
+  const panel = log.agentChatLogPanel(p) ?? person.personPanel(p) ?? agent.agentPanel(p) ?? supportPanel.supportDmPanel() ?? dmp.dmPanel(p) ?? (inChat ? channels.channelSettingsPanel(p) : null) ?? ticket.ticketPanel(p);
+  const list = channels.channelsPanel(p, [], new Set());
+  channels.markOnlyShown(list, panel?.dataset.panel);
+  document.body.replaceChildren(list, ...(panel ? [panel] : []));
   return panel?.dataset.panel ?? null;
 };
 const settings = () => channels.openChannelSettings("p", launch.id);
@@ -153,6 +163,21 @@ it.each(Object.entries(others))("shows a support ticket asked for over the setti
   expect(draw()).toBe("ticket");
 });
 
+it("shows a support ticket asked for over a conversation with the Yoke team, and the other way round", () => {
+  support.openSupportConversation(1);
+  expect(draw()).toBe("support-dm");
+  document.querySelector("textarea")!.value = "half a thought";
+  room.roomForTicket("p");
+  tickets.startTicket(p, "I need support for...");
+  expect(draw()).toBe("ticket");
+  supportPanel.clearForSupport();
+  support.openSupportConversation(1);
+  expect(draw()).toBe("support-dm");
+  expect(document.querySelector("textarea")!.value, "what was typed and not sent").toBe("half a thought");
+  support.closeSupport();
+  expect(draw()).toBe("ticket");
+});
+
 it("keeps what was chosen in the settings when the gear brings them forward again", () => {
   // The Channels list offers the people a private channel can be for.
   channels.channelsPanel(p, [], new Set(), [], [{ id: "m1", label: "Mark" }]);
@@ -197,6 +222,165 @@ it("says nothing under the settings is open or read: not the person, the convers
   expect(log.agentChatLogOpen("p")).toBe(false);
   channels.closeChannelSettings();
   expect(log.agentChatLogOpen("p")).toBe(true);
+});
+
+const expanded = () => document.querySelector(".channel-settings")!.getAttribute("aria-expanded");
+const conversation = () => {
+  const row = document.querySelector(".dm-row")!;
+  return [row.getAttribute("aria-current"), row.classList.contains("current")];
+};
+
+it.each(Object.entries(others))("marks the gear open only while the settings show, not under the %s panel", (name, open) => {
+  draw();
+  expect(expanded()).toBe("false");
+  settings();
+  draw();
+  expect(expanded()).toBe("true");
+  open();
+  expect(draw()).toBe(name);
+  expect(expanded()).toBe("false");
+  close();
+  expect(draw()).toBe("channel-settings");
+  expect(expanded()).toBe("true");
+});
+
+it("doesn't mark the gear open under a conversation with the Yoke team", () => {
+  settings();
+  supportPanel.clearForSupport();
+  support.openSupportConversation(1);
+  expect(draw()).toBe("support-dm");
+  expect(expanded()).toBe("false");
+  support.closeSupport();
+  expect(draw()).toBe("channel-settings");
+  expect(expanded()).toBe("true");
+});
+
+it.each(["person", "agent-chat-log"] as const)("marks a conversation's row only while it shows, not under the %s panel", async (over) => {
+  await dm.refreshDms();
+  others.dm();
+  expect(draw()).toBe("dm");
+  expect(conversation()).toEqual(["true", true]);
+  others[over]();
+  expect(draw()).toBe(over);
+  expect(conversation()).toEqual([null, false]);
+  close();
+  expect(draw()).toBe("dm");
+  expect(conversation()).toEqual(["true", true]);
+});
+
+it("marks the list of threads, and not the conversation another panel covers beside it", async () => {
+  await dm.refreshDms();
+  others.dm();
+  const { listThreads, closeThreadList } = await import("./threadOpen");
+  listThreads("p");
+  try {
+    others.person();
+    expect(draw()).toBe("person");
+    expect(conversation()).toEqual([null, false]);
+    const row = document.querySelector(".threads-row")!;
+    expect([row.getAttribute("aria-current"), row.classList.contains("current")]).toEqual(["true", true]);
+  } finally {
+    closeThreadList();
+  }
+});
+
+it("brings a conversation back at its newest message once the settings over it close", async () => {
+  others.dm();
+  await flush();
+  draw();
+  await flush();
+  const body = () => document.querySelector<HTMLElement>(".dm-panel .side-panel-body")!;
+  Object.defineProperty(body(), "scrollHeight", { value: 900 });
+  // Someone reading back stays where they are across a redraw.
+  body().scrollTop = 200;
+  draw();
+  await flush();
+  expect(body().scrollTop).toBe(200);
+  settings();
+  draw();
+  close();
+  expect(draw()).toBe("dm");
+  body().scrollTop = 0;
+  await flush();
+  expect(body().scrollTop).toBe(900);
+});
+
+it("brings a support ticket back at its newest message once the settings over it close", async () => {
+  room.roomForTicket("p");
+  tickets.startTicket(p, "I need support for...");
+  expect(draw()).toBe("ticket");
+  await flush();
+  const body = () => document.querySelector<HTMLElement>(".ticket-panel .side-panel-body")!;
+  Object.defineProperty(body(), "scrollHeight", { value: 900 });
+  // Someone reading back stays where they are across a redraw.
+  body().scrollTop = 200;
+  draw();
+  await flush();
+  expect(body().scrollTop).toBe(200);
+  settings();
+  expect(draw()).toBe("channel-settings");
+  close();
+  expect(draw()).toBe("ticket");
+  body().scrollTop = 0;
+  await flush();
+  expect(body().scrollTop).toBe(900);
+});
+
+it("brings a conversation with the Yoke team back at its newest message once the settings over it close", async () => {
+  support.openSupportConversation(1);
+  expect(draw()).toBe("support-dm");
+  await flush();
+  const body = () => document.querySelector<HTMLElement>('[data-panel="support-dm"] .side-panel-body')!;
+  Object.defineProperty(body(), "scrollHeight", { value: 900 });
+  // Someone reading back stays where they are across a redraw.
+  body().scrollTop = 200;
+  draw();
+  await flush();
+  expect(body().scrollTop).toBe(200);
+  settings();
+  expect(draw()).toBe("channel-settings");
+  close();
+  expect(draw()).toBe("support-dm");
+  body().scrollTop = 0;
+  await flush();
+  expect(body().scrollTop).toBe(900);
+});
+
+it("gives a task opened after the settings the column, and keeps their choices for when it closes", () => {
+  channels.channelsPanel(p, [], new Set(), [], [{ id: "m1", label: "Mark" }]);
+  const isPrivate = () => document.querySelector(".channel-access-private")!.getAttribute("aria-pressed");
+  settings();
+  draw();
+  document.querySelector<HTMLButtonElement>(".channel-access-private")!.click();
+  others["agent-chat-log"]();
+  expect(draw()).toBe("agent-chat-log");
+  task.openChatTask("p", "yoke-1", null);
+  // No side panel, so main.ts draws the task.
+  expect(draw()).toBeNull();
+  expect(expanded()).toBe("false");
+  // The gear brings them forward over the task, with what was chosen there.
+  settings();
+  expect(draw()).toBe("channel-settings");
+  expect(isPrivate()).toBe("true");
+  task.openChatTask("p", "yoke-2", null);
+  expect(draw()).toBeNull();
+  settings();
+  expect(draw()).toBe("channel-settings");
+  expect(isPrivate()).toBe("true");
+  task.openChatTask("p", "yoke-3", null);
+  expect(draw()).toBeNull();
+  task.clearChatTask();
+  expect(draw()).toBe("channel-settings");
+  expect(isPrivate()).toBe("true");
+});
+
+it("shows the conversation under the settings when something else brings another channel up", () => {
+  others.dm();
+  settings();
+  expect(draw()).toBe("channel-settings");
+  channels.showChannel("p", "c-ops");
+  // Before the draw, which reads the settings only after the conversation.
+  expect(draw()).toBe("dm");
 });
 
 // Three panels: the one opened over the settings shows, not the one the settings covered.

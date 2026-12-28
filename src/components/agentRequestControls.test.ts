@@ -3,13 +3,13 @@ import {beforeEach,afterEach,expect,it,vi} from "vitest";
 import type {GuestView} from "../app";
 import type {AgentRequestState} from "../agentRequestLogic";
 const p={id:"p",name:"Yoke",folder:"/y",kitchen:{host:"local",name:"yoke"}};
-const app={call:vi.fn(async(..._args:unknown[])=>null as unknown),render:vi.fn(),refreshProject:vi.fn(),setView:vi.fn(),selectedProject:()=>p,state:{role:"host",projects:[p],selected:"p",view:"chat",joined:null as GuestView|null,mode:{kind:"view"},status:new Map(),beads:new Map(),rooms:new Map()}};
+const app={call:vi.fn(async(..._args:unknown[])=>null as unknown),render:vi.fn(),refreshProject:vi.fn(),setView:vi.fn(),selectedProject:()=>p,state:{role:"host",projects:[p],selected:"p",view:"chat",joined:[] as GuestView[],mode:{kind:"view"},status:new Map(),beads:new Map(),rooms:new Map()}};
 vi.mock("../app",()=>app);
 vi.mock("../signin",()=>({signedInPerson:()=>null}));
 vi.mock("./team",()=>({teamLine:()=>null}));
 const event={type:"agent_chat" as const,id:"request",at:Date.now(),from:{name:"AD",project:"p"},to:{name:"AP",project:"remote"},text:"Check delivery",file:"request.md",request_hash:"hash"};
 const request=(state:AgentRequestState["state"]="uncertain",extra:Partial<AgentRequestState>={}):AgentRequestState=>({id:"request",state,can_cancel:true,can_resend:state==="uncertain",can_poll:true,resend_id:null,...extra});
-beforeEach(()=>{vi.resetModules();vi.clearAllMocks();app.render.mockReset();app.state.role="host";app.state.joined=null;document.body.replaceChildren();const saved=new Map<string,string>();vi.stubGlobal("localStorage",{getItem:(key:string)=>saved.get(key)??null,setItem:(key:string,value:string)=>saved.set(key,value),removeItem:(key:string)=>saved.delete(key),clear:()=>saved.clear()})});
+beforeEach(()=>{vi.resetModules();vi.clearAllMocks();app.render.mockReset();app.state.role="host";app.state.joined=[];document.body.replaceChildren();const saved=new Map<string,string>();vi.stubGlobal("localStorage",{getItem:(key:string)=>saved.get(key)??null,setItem:(key:string,value:string)=>saved.set(key,value),removeItem:(key:string)=>saved.delete(key),clear:()=>saved.clear()})});
 afterEach(()=>{vi.clearAllTimers();vi.useRealTimers();vi.unstubAllGlobals()});
 async function setup(status:AgentRequestState|null=request()){
   const {chat}=await import("../chat");
@@ -25,7 +25,7 @@ const control=(name:string)=>document.querySelector<HTMLButtonElement>(`[data-ag
 
 it("keeps activity-only and guest rows free of lifecycle controls",async()=>{
   await setup(null);expect(document.querySelector('.agent-request-controls')).toBeNull();
-  app.state.role="guest";app.state.joined={name:"Sam",member:"guest",room:"p",connected:true,host_online:true,admitted:true,removed:false,problem:null,omitted_beads:0,outbox:[]} as GuestView;const {chat,draw}=await setup();draw();expect(document.querySelector('.agent-request-controls')).toBeNull();
+  app.state.role="guest";app.state.joined=[{name:"Sam",member:"guest",room:"p",connected:true,host_online:true,admitted:true,removed:false,problem:null,omitted_beads:0,outbox:[]} as GuestView];const {chat,draw}=await setup();draw();expect(document.querySelector('.agent-request-controls')).toBeNull();
   const {agentRequestAction}=await import('../chat');await agentRequestAction(p as never,'request','cancel');expect(actionCalls()).toHaveLength(0);expect(chat.threads.get('p')).toHaveLength(1);
 });
 

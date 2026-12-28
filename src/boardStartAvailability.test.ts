@@ -26,7 +26,7 @@ async function setup(over = {}, working = false) {
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card, .epic")).not.toBeNull());
   await openBead("demo-1");
-  await vi.waitFor(() => expect(el.querySelector(".drawer dl")).not.toBeNull());
+  await vi.waitFor(() => expect(el.querySelector(".drawer .arci-rows")).not.toBeNull());
   return { el, draw, tell, setReason: (value: string | null) => { why = value; } };
 }
 
@@ -53,7 +53,7 @@ it.each([{ assignee: "cook" }, { issue_type: "epic" }, { status: "closed" }])("d
 
 it.each(["open", "in_progress"])("does not imply an agent is missing when a worker is already on the unassigned %s task", async (status) => {
   const { el } = await setup({ status }, true);
-  expect(el.querySelector(".drawer .worker")?.textContent).toContain("worker");
+  expect(el.querySelector(".drawer .task-agent")?.textContent).toContain("worker");
   expect(el.querySelector(".start-availability")).toBeNull();
   expect(el.querySelector(".drawer")?.textContent).not.toContain("Waiting for an agent assignment");
   expect(el.querySelector(".start-task")).toBeNull();
@@ -66,4 +66,16 @@ it("keeps the availability note beside the greyed Start now of a task nobody hol
   expect(start.disabled).toBe(true);
   expect(el.querySelector(".start-availability")?.textContent).toContain("All agents are busy");
   expect(tell).not.toHaveBeenCalled();
+});
+
+it("still says why the task can't start while ARCI is folded, and says nothing once someone has it", async () => {
+  const { el } = await setup();
+  el.querySelector<HTMLElement>(".arci-toggle")!.click();
+  expect(el.querySelector(".arci-row")).toBeNull();
+  expect(el.querySelector(".start-availability")?.textContent).toBe("Pick who is Responsible to start it. All agents are busy right now. The Concierge can queue the start request.");
+  stopBoard();
+  document.body.replaceChildren();
+  const held = await setup({ assignee: "cook" });
+  held.el.querySelector<HTMLElement>(".arci-toggle")!.click();
+  expect(held.el.querySelector(".start-availability")).toBeNull();
 });
