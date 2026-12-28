@@ -372,6 +372,7 @@ struct Fake {
     hold: Mutex<bool>,
     lost: Mutex<bool>,
     no_end: Mutex<bool>,
+    refuse: Mutex<Option<Reason>>,
 }
 
 fn gone() -> Failed {
@@ -386,6 +387,10 @@ impl Node for Fake {
         assert_eq!(start.system, said::INSTRUCTIONS);
         while *self.hold.lock().unwrap() {
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Some(reason) = *self.refuse.lock().unwrap() {
+            let why = "zqxv".into();
+            return Err(Failed { reason, why });
         }
         let id = {
             let mut made = self.made.lock().unwrap();
@@ -419,11 +424,11 @@ impl Node for Fake {
                 why: "You hit your limit".into(),
             });
         }
-        while say.text == "slow" {
-            if !runs() {
-                return Err(gone());
+        if say.text == "slow" {
+            while runs() {
+                std::thread::sleep(Duration::from_millis(5));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            return Err(gone());
         }
         Ok("I have it.".into())
     }
@@ -752,27 +757,85 @@ fn a_node_that_can_t_be_reached_or_an_account_with_no_room_is_said_at_once() {
 }
 
 #[test]
-fn a_lost_connection_leaves_no_session_behind_and_a_dropped_pool_ends_them() {
+fn a_lost_connection_leaves_no_session_behind_and_is_made_again() {
     let (pool, set, old) = open();
+    *set.node.lock().unwrap() = Err("zqxv".into());
+    *old.lost.lock().unwrap() = true;
+    wait_for("the loss", || pool.0.lock().unreachable == "zqxv");
+    assert_eq!(pool.0.lock().book.total(), 0);
+    let general = scope("general", Writer::Host);
+    let got = pool.take(&general, HANG).err();
+    assert_eq!(got, Some(NoSession::Node("zqxv".into())));
     let new = Arc::new(Fake::default());
     *set.node.lock().unwrap() = Ok(new.clone());
-    pool.0.lock().node = None;
-    pool.0.lock().book = Book::default();
-    drop(pool);
-    drop(old);
-
-    let pool = Pool::with(Box::new(set.clone()));
     wait_for("two spares", || ready(&pool) == 2);
-    *new.lost.lock().unwrap() = true;
-    wait_for("the loss", || pool.0.lock().node.is_none());
-    assert_eq!(pool.0.lock().book.total(), 0);
-    let got = pool.take(&scope("general", Writer::Host), HANG).err();
-    assert!(matches!(got, Some(NoSession::Node(_))));
-    drop(pool);
+    assert_eq!(new.runs.lock().unwrap().len(), 2);
+}
 
+#[test]
+fn a_dropped_pool_ends_its_sessions() {
     let (pool, _set, node) = open();
     drop(pool);
     assert_eq!(node.runs.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn a_message_waiting_for_a_session_gets_its_conversation_s_own_once_that_is_free() {
+    let (pool, _set, node) = open();
+    *node.hold.lock().unwrap() = true;
+    let general = scope("general", Writer::Host);
+    let own = pool.take(&general, HANG).unwrap();
+    let id = own.session().session.clone();
+    let _other = pool.take(&scope("design", Writer::Host), HANG).unwrap();
+    // one-shot: joined before the scope ends.
+    std::thread::scope(|threads| {
+        let waits = threads.spawn(|| pool.take(&general, HANG));
+        std::thread::sleep(Duration::from_millis(200));
+        let freed = Instant::now();
+        drop(own);
+        let got = waits.join().unwrap();
+        *node.hold.lock().unwrap() = false;
+        assert_eq!(got.unwrap().session().session, id);
+        assert!(freed.elapsed() < HANG / 2);
+    });
+}
+
+#[test]
+fn an_answer_written_while_access_changed_is_thrown_away() {
+    let (pool, set, node) = open();
+    let taken = pool.take(&scope("general", Writer::Host), HANG).unwrap();
+    let id = taken.session().session.clone();
+    // Nobody tells the pool, and the session answers all the same.
+    let got = taken.send("Hello?", |_| {
+        Epochs::channel_changed(set.dir.path(), "p1", "general").unwrap();
+    });
+    assert_eq!(got.unwrap_err().reason, Reason::Gone);
+    wait_for("its end", || !node.runs.lock().unwrap().contains(&id));
+}
+
+#[test]
+fn a_node_that_starts_no_session_says_why() {
+    for reason in [Reason::Replacing, Reason::Failed] {
+        let (set, node) = set();
+        *node.refuse.lock().unwrap() = Some(reason);
+        let pool = Pool::with(Box::new(set));
+        wait_for("the refusal", || !pool.0.lock().book.refused.is_empty());
+        let got = pool.take(&scope("general", Writer::Host), HANG).err();
+        assert_eq!(got, Some(NoSession::Node("zqxv".into())), "{reason:?}");
+    }
+}
+
+#[test]
+fn a_message_that_comes_as_ai_is_turned_on_wakes_the_accounts_too() {
+    let (set, _node) = set();
+    set.switches.lock().unwrap().ai = false;
+    let pool = Pool::with(Box::new(set.clone()));
+    wait_for("the first look", || pool.0.lock().node.is_none());
+    set.switches.lock().unwrap().ai = true;
+    let mut s = pool.0.lock();
+    pool.0.switch(&mut s, ON);
+    drop(s);
+    wait_for("two spares", || ready(&pool) == 2);
 }
 
 #[cfg(target_os = "macos")]

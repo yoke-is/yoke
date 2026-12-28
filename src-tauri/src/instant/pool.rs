@@ -59,7 +59,7 @@ const COUNT: Duration = Duration::from_secs(5);
 /// How often it reads which accounts have room.
 const ACCOUNTS: Duration = Duration::from_secs(60);
 /// How long it waits before trying again to reach a node it couldn't.
-const RECONNECT: Duration = Duration::from_secs(30);
+const RECONNECT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 
 /// About how many tokens `text` is. The node doesn't say what a session has used. A token is
 /// rarely under 3 bytes, so this errs towards ending a session early.
@@ -113,6 +113,8 @@ struct Book {
     /// Accounts a session couldn't start on: until when, and how many times in a row.
     resting: BTreeMap<AccountId, (Instant, u32)>,
     paused_until: Option<Instant>,
+    /// Why the last session that didn't start didn't.
+    refused: String,
 }
 
 fn before(until: Option<Instant>, now: Instant) -> bool {
@@ -304,9 +306,13 @@ impl Book {
             }
             Err(Failed {
                 reason: Reason::Stopped | Reason::Replacing | Reason::Full,
-                ..
-            }) => self.paused_until = Some(now + PAUSE),
-            Err(_) => {
+                why,
+            }) => {
+                self.refused = why.clone();
+                self.paused_until = Some(now + PAUSE);
+            }
+            Err(Failed { why, .. }) => {
+                self.refused = why.clone();
                 let (until, times) = self.resting.entry(account.clone()).or_insert((now, 0));
                 *until = now + REST.saturating_mul(1 << (*times).min(10)).min(REST_MOST);
                 *times += 1;
@@ -374,9 +380,9 @@ pub trait Desk: Send + Sync {
 pub enum NoSession {
     /// AI Enabled is off, or everything is stopped.
     Off,
-    /// This Mac's node can't be used: why, in words for a person.
+    /// This Mac's node can't be used, or starts no session now: why, in words for a person.
     Node(String),
-    /// No account has room, or a session won't start on any that has.
+    /// No account has room.
     Accounts,
     /// Every session is answering someone, and there can be no more.
     Full,
@@ -499,7 +505,7 @@ impl Pool {
             // Before the lock and read again each time round: it may change while this waits.
             let epochs = inner.desk.epochs(&scope.project);
             let mut s = inner.lock();
-            s.ai = switches.ai && !switches.stopped;
+            inner.switch(&mut s, switches);
             if !s.on() {
                 inner.tend(&mut s);
                 return Err(NoSession::Off);
@@ -537,11 +543,12 @@ impl Pool {
             inner.tend(&mut s);
             let known = s.rooms.as_deref();
             if known.is_some_and(|r| !s.book.coming(r, now)) {
-                let any = known.is_some_and(|r| !s.book.open(r, now).is_empty());
-                return Err(if any {
+                return Err(if known.is_some_and(<[_]>::is_empty) {
+                    NoSession::Accounts
+                } else if s.book.total() >= MOST {
                     NoSession::Full
                 } else {
-                    NoSession::Accounts
+                    NoSession::Node(s.book.refused.clone())
                 });
             }
             let left = until.saturating_duration_since(now);
@@ -606,20 +613,23 @@ impl Taken {
             let node = s.node.clone().filter(|_| held);
             node.ok_or_else(|| gone("That session has ended."))?
         };
-        let epochs = self.inner.desk.epochs(&self.scope.project);
-        let current = |e: &Epochs| {
+        let current = || {
+            let epochs = self.inner.desk.epochs(&self.scope.project);
             let bound = self.session.bound();
-            bound.is_some_and(|b| b.is_current(&self.scope.project, e))
+            epochs.is_ok_and(|e| bound.is_some_and(|b| b.is_current(&self.scope.project, &e)))
         };
-        let answer = if epochs.as_ref().is_ok_and(current) {
+        let changed = || gone("Who can read this channel changed.");
+        let answer = if current() {
             let say = Say {
                 session: id.clone(),
                 scope: self.scope.clone(),
                 text: text.into(),
             };
-            node.send(&say, &mut on)
+            let said = node.send(&say, &mut on);
+            // It may have changed while the session wrote, before anyone ended it.
+            said.and_then(|said| current().then_some(said).ok_or_else(changed))
         } else {
-            Err(gone("Who can read this channel changed."))
+            Err(changed())
         };
         let mut s = self.inner.lock();
         match &answer {
@@ -649,6 +659,8 @@ impl Drop for Taken {
             h.used = Instant::now();
         }
         self.inner.tend(&mut s);
+        // A message of the same conversation may be waiting for it.
+        self.inner.changed.notify_all();
     }
 }
 
@@ -660,6 +672,14 @@ impl Inner {
     fn wait<'a>(&self, s: MutexGuard<'a, State>, most: Duration) -> MutexGuard<'a, State> {
         let waited = self.changed.wait_timeout(s, most);
         waited.unwrap_or_else(|e| e.into_inner()).0
+    }
+
+    /// Note the app's switches. Whatever waited for instant replies to be on is told.
+    fn switch(&self, s: &mut State, now: Switches) {
+        let was = std::mem::replace(&mut s.ai, now.ai && !now.stopped);
+        if s.ai && !was {
+            self.changed.notify_all();
+        }
     }
 
     /// Do what the book says is due.
@@ -749,11 +769,7 @@ impl Inner {
                 if s.closed {
                     return;
                 }
-                let was = s.on();
-                s.ai = switches.ai && !switches.stopped;
-                if s.on() && !was {
-                    self.changed.notify_all();
-                }
+                self.switch(&mut s, switches);
                 if low {
                     s.low_until = Some(Instant::now() + LOW_FOR);
                 }
