@@ -80,8 +80,38 @@ async function run(engine) {
     await button.waitFor({ state: 'hidden' });
 
     await arrive('n3', 'And it is live.');
-    assert.ok((await look()).fromEnd <= 1, at('back at the end, it follows again'));
+    // Once the reader's own scroll is over.
+    await page.waitForFunction(() => { const l = document.querySelector('.thread-list'); return l.scrollHeight - l.clientHeight - l.scrollTop <= 1; }, null, { timeout: 5_000 })
+      .catch(() => assert.fail(at('back at the end, it follows again')));
     assert.equal(await button.isVisible(), false, at('and offers nothing'));
+
+    // Small wheel steps up from the end, with a reply drawn while the list is still near enough to it
+    // to follow: the scroll goes its whole way.
+    const from = (await look()).top;
+    await panel.evaluate((panel) => {
+      const list = panel.querySelector('.thread-list');
+      window.__tops = [];
+      const tick = () => { window.__tops.push(list.scrollTop); window.__frame = requestAnimationFrame(tick); };
+      tick();
+    });
+    await panel.locator('.thread-list').hover();
+    const STEPS = 60, STEP = 3;
+    let coming;
+    for (let i = 0; i < STEPS; i++) {
+      await page.mouse.wheel(0, -STEP);
+      if (i === 0) await page.waitForFunction((from) => document.querySelector('.thread-list').scrollTop < from, from);
+      // Not waited for: the wheel goes on turning while it is drawn.
+      if (i === 1) coming = record(page, { type: 'posted', id: 'n4', at: Date.now(), file: 'n4.md', text: 'One more thing.', answers: 'b' });
+      await page.waitForTimeout(16);
+    }
+    await coming;
+    await page.waitForTimeout(600);
+    const tops = await page.evaluate(() => { cancelAnimationFrame(window.__frame); return window.__tops; });
+    const downs = tops.slice(1).filter((top, i) => top > tops[i] + 1).length;
+    console.log(at(`scrolled ${from - tops.at(-1)}px of ${STEPS * STEP} up over ${tops.length} frames as a reply came; ${downs} frames went down`));
+    assert.equal(downs, 0, at('no frame of the scroll goes back down'));
+    assert.ok(Math.abs(from - tops.at(-1) - STEPS * STEP) <= 2, at('the scroll runs its full length'));
+    assert.equal(await button.innerText(), '1 new reply', at('the one that came meanwhile'));
     assert.deepEqual(errors, []);
     console.log(at('ok'));
   } finally {

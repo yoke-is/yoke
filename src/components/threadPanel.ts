@@ -16,7 +16,7 @@ import { sidePanel } from "./sidePanel";
 
 /** `known`: the messages of the last draw, by id. `unseen`: those that came since below what the
  *  person has scrolled to, in order, which `more` offers to go to. */
-interface Drawn { known: Set<string>; unseen: string[]; more: HTMLButtonElement; key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; beside: string }
+interface Drawn { known: Set<string>; unseen: string[]; more: HTMLButtonElement; reading: () => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; beside: string }
 let drawn: Drawn | null = null;
 /** Within this of the end, the list follows what comes in. */
 const NEAR_END_PX = 24;
@@ -51,12 +51,16 @@ function goToNew(d: Drawn) {
   offerNew(d);
 }
 
-/** Keep a list at its end there as the message box under it grows and takes its room. */
-function followBox(list: HTMLElement) {
-  if (typeof ResizeObserver === "undefined") return;
+/** Whether the person is scrolling `list` now, when a write to its position would stop their scroll. */
+function scrollingOf(list: HTMLElement): () => boolean {
   let inputAt = -Infinity;
   onReaderScroll(list, () => { inputAt = performance.now(); });
-  const reading = () => performance.now() - inputAt < READER_MS;
+  return () => performance.now() - inputAt < READER_MS;
+}
+
+/** Keep a list at its end there as the message box under it grows and takes its room. */
+function followBox(list: HTMLElement, reading: () => boolean) {
+  if (typeof ResizeObserver === "undefined") return;
   let was = 0;
   let waiting = false;
   const follow = () => {
@@ -69,7 +73,6 @@ function followBox(list: HTMLElement) {
   new ResizeObserver(() => {
     if (waiting) return;
     if (!reading()) return follow();
-    // A write now would stop the reader's scroll.
     waiting = true;
     whenStill(list, reading, () => {
       waiting = false;
@@ -91,7 +94,8 @@ function close() {
 function make(key: string, beside: string): Drawn {
   const line = h("div", { class: "thread-count" });
   const list = h("div", { class: "thread-list", role: "log", "aria-label": "Thread messages", tabindex: "0" });
-  followBox(list);
+  const reading = scrollingOf(list);
+  followBox(list, reading);
   const box = h("div", { class: "thread-box-slot" });
   const more = button([icon(ArrowDown, 14), h("span", {})], () => goToNew(made), "thread-new-replies");
   more.hidden = true;
@@ -103,7 +107,7 @@ function make(key: string, beside: string): Drawn {
     e.preventDefault();
     close();
   });
-  const made: Drawn = { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, link: null, beside, known: new Set(), unseen: [], more };
+  const made: Drawn = { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, link: null, beside, known: new Set(), unseen: [], more, reading };
   list.addEventListener("scroll", () => offerNew(made), { passive: true });
   return made;
 }
@@ -132,7 +136,8 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const { top, replies, notes, sum } = messages;
   const rest = [...replies, ...notes];
   const height = d.list.scrollHeight;
-  const atEnd = height - d.list.clientHeight - d.list.scrollTop <= NEAR_END_PX;
+  const end = height - d.list.clientHeight - NEAR_END_PX;
+  const atEnd = d.list.scrollTop >= end;
   d.kicker.textContent = channelName(p.id, currentChannel(p.id));
   d.line.textContent = sum?.count ? repliesLabel(sum.count) : "";
   d.line.hidden = !sum?.count;
@@ -144,7 +149,8 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     d.link = link;
   }
   mount(d.list, [...top, d.line, ...rest]);
-  const now = rows(d.list);
+  // A progress note isn't counted as a reply, here or in the thread's own count.
+  const now = rows(d.list).filter((m) => !m.classList.contains("progress"));
   if (!first) d.unseen.push(...now.filter((m) => !d.known.has(idOf(m)) && !m.classList.contains("me")).map(idOf));
   d.known = new Set(now.map(idOf));
   mount(d.box, [composer(p, open.root)]);
@@ -156,14 +162,21 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   open.show = undefined;
   queueMicrotask(() => {
     // By height, not by rows: an answer takes the place of the line that waited for it.
-    if (show || first || (atEnd && d.list.scrollHeight > height)) goTo(d, show);
+    if (show || first) goTo(d, show);
+    else if (atEnd && d.list.scrollHeight > height) {
+      if (!d.reading()) goTo(d);
+      else whenStill(d.list, d.reading, () => {
+        if (d.list.scrollTop >= end) goTo(d);
+        offerNew(d);
+      });
+    }
     offerNew(d);
   });
   return d.panel;
 }
 
 /** Scroll to the message `show`, or to the end. */
-function goTo(d: Drawn, show: string | undefined) {
+function goTo(d: Drawn, show?: string) {
   const el = show ? d.list.querySelector<HTMLElement>(`[data-msg="${CSS.escape(show)}"]`) : null;
   if (!el) {
     d.list.scrollTop = d.list.scrollHeight;

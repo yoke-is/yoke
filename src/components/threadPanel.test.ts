@@ -1135,6 +1135,30 @@ describe("the thread panel", () => {
     expect(offer()).toBeNull();
     scrollTo(0);
     expect(offer(), "seen once is enough").toBeNull();
+    // A progress note is no reply yet.
+    const at = Date.now();
+    await arrive(sent("c", at, "And the font?", { context: encodeReply({ id: "b", source: "reply|b|b.md", from: "AD", text: "Thanks." }) }), { ...answer("c", at, "Looking."), is_final: false });
+    expect(list.querySelector(':scope > .progress[data-msg="c#0"]')).not.toBeNull();
+    expect(offer()).toBeNull();
+  });
+
+  it("lets a scroll that has just left the end run on, and follows once it is over if it came back", async () => {
+    const { list, scrollTo, arrive, offer } = await laidOut();
+    for (const [back, id] of [[false, "f"], [true, "g"]] as const) {
+      const end = list.scrollHeight - 100;
+      scrollTo(end - 10);
+      list.dispatchEvent(new Event("wheel"));
+      await arrive(post(id, id === "f" ? 6 : 7));
+      expect(list.scrollTop, "nothing written under the scroll").toBe(end - 10);
+      expect(offer()).toBe("1 new reply");
+      scrollTo(back ? end : end - 100);
+      if (back) await vi.waitFor(() => expect(list.scrollTop).toBe(end + 160), 2000);
+      else {
+        await new Promise((done) => setTimeout(done, 500));
+        expect(list.scrollTop).toBe(end - 100);
+      }
+      expect(offer()).toBe(back ? null : "1 new reply");
+    }
   });
 
   it("offers nothing for the person's own message, or for a reply that is taken away", async () => {
