@@ -14,7 +14,7 @@ import { topLayer } from "../components/modal";
 import { reviewBadge } from "../components/reviewBadge";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
-import { chiefLabel, elapsed, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
+import { chiefLabel, deliveryDetail, elapsed, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
 import { HELP, isHelpTurn, pendingTicket, toHelp, withoutTicket } from "../help";
 import { isGuestIn } from "../role";
 import { SEND_FAILED } from "../voice/backend";
@@ -34,9 +34,13 @@ const COMPOSER_ROOM = 84;
 /** How long the opening question waits, so Esc right after the drag still sends nothing. */
 export const OPENING_GRACE_MS = 1500;
 
+/** The words left unsent when a window closed, by project, channel and what it was about. They come back when
+ *  it is opened on the same thing again, until Yoke quits. */
+const unsent = new Map<string, string>();
+
 export interface Popover {
   el: HTMLElement;
-  /** Cancel: drop what's unsent and give the mic back to the main composer. */
+  /** Cancel: send nothing more, keep the unsent words for the next time, and give the mic back to the main composer. */
   close(): Promise<void>;
 }
 
@@ -46,6 +50,13 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   const addressed = (text: string) => (asks === "help" ? toHelp(text) : text);
   // Opened over the chat, it asks in the channel on screen then, whose words the selection may hold.
   let channel: string | false = state.view === "chat" ? currentChannel(p.id) : false;
+  // Filed by the channel they were for: a private one's words mustn't come back over another.
+  const about = (to: string | false) => JSON.stringify([p.id, block, to]);
+  const keep = (words: string[], to: string | false) => {
+    const all = words.filter((w) => w.trim()).join(" ");
+    if (all) unsent.set(about(to), all);
+  };
+  const kept = (to: string | false) => unsent.get(about(to)) ?? "";
   const gone = () => (channel && channelGone(p.id, channel) ? channel : null);
   const thread = h("div", { class: "yk-pop-thread" });
   const where = h("div", { class: "words-for-slot" });
@@ -57,7 +68,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     { class: "yk-pop", role: "dialog", "aria-label": `Ask ${label} about the ${subject}` },
     h("div", { class: "yk-pop-head" }, h("b", {}, `Ask ${label} about`), closeBtn),
     selectionTagLine(block),
-    prepareOpening ? h("p", { class: "muted", role: "status" }, `The ${subject === "screenshot" ? "screenshot" : "annotated image"} is included with the opening question.`) : null,
+    prepareOpening ? h("p", { class: "muted", role: "status" }, `The ${subject === "screenshot" ? "screenshot" : "image with your sketch"} is included with the opening question.`) : null,
     thread,
     failed,
     where,
@@ -92,13 +103,14 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   let shown = "";
 
   // The main view re-renders on its own schedule; this only redraws when its turns change.
+  const unsure = (t: Turn) => deliveryDetail(chat.threads.get(p.id) ?? [], t, t.label);
   const mine = (): Turn[] => threadTurns(p.id).filter((t) => t.context === block);
   function refresh() {
     const turns = mine();
-    const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered, t.cancelled]));
+    const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered, t.cancelled, unsure(t)]));
     if (key !== shown) {
       shown = key;
-      thread.replaceChildren(...turns.map((t) => turnEl(p, t)));
+      thread.replaceChildren(...turns.map((t) => turnEl(p, t, unsure(t))));
       thread.hidden = turns.length === 0;
       thread.scrollTop = thread.scrollHeight;
     }
@@ -183,8 +195,13 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       send: async (text) => {
         const to = channel;
         await openingQuestion();
-        // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.
-        if (!closed) return ask(text, to);
+        if (!closed) return ask(text, to).catch((e) => {
+          // Closed meanwhile: no box is left to put the unsent words back in.
+          if (closed) keep([text, kept(to)], to);
+          throw e;
+        });
+        // Closing (Esc, ×) means send nothing: what it flushes is kept, ahead of what was typed after it.
+        keep([text, kept(to)], to);
       },
     });
     // While this composer has the mic, the project's marked answers are counted here.
@@ -194,6 +211,9 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     };
     composerRoom = 0;
     slot.replaceChildren(vc.el);
+    const words = kept(channel);
+    unsent.delete(about(channel));
+    if (words) vc.controller.handBack(words);
     vc.focus();
   })();
 
@@ -212,7 +232,8 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     await unparkComposer(token, async () => {
       if (!vc) return;
       try {
-        await vc.controller.release();
+        const words = await vc.controller.release();
+        keep([kept(channel), words], channel);
       } finally {
         vc.destroy();
       }
@@ -222,7 +243,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   return { el, close };
 }
 
-function turnEl(p: Project, t: Turn): HTMLElement {
+function turnEl(p: Project, t: Turn, unsure: string | null): HTMLElement {
   const label = isHelpTurn(t) ? HELP : t.label;
   const parts: HTMLElement[] = [];
   if (!t.posted) {
@@ -245,13 +266,14 @@ function turnEl(p: Project, t: Turn): HTMLElement {
   // Filing it is the host's: only their chat shows the card.
   if (pendingTicket(t) && !isGuestIn(p.id)) parts.push(h("div", { class: "working note" }, "Help wrote a support ticket for this. File it in the project’s chat."));
   if (t.cancelled && !t.answered) parts.push(h("div", { class: "working note cancelled" }, "Cancelled"));
+  else if (t.notSent && !t.answered) parts.push(h("div", { class: "working slow" }, `Not sent to ${label}. Ask again in the chat.`));
   else if (!t.answered) {
     parts.push(
       h(
         "div",
-        { class: "working" },
+        { class: "working", ...(unsure ? { title: unsure } : {}) },
         h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {})),
-        h("span", {}, `Waiting for ${label}, `, h("span", { "data-since": String(t.at) }, elapsed(Date.now() - t.at))),
+        h("span", {}, `${t.sending ? "Sending to" : "Waiting for"} ${label}, `, h("span", { "data-since": String(t.at) }, elapsed(Date.now() - t.at))),
       ),
     );
   }

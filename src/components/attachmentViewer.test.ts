@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import shareBoxSvg from "../assets/share-box.svg?raw";
 import { openViewer, useViewerBackend } from "./attachmentViewer";
 import { attachmentTile, sentAttachmentStrip, useReveal } from "./attachmentTile";
-import { CanvasIcon, icon } from "./icons";
+import { icon, ScreenRecordIcon, SketchPencilIcon } from "./icons";
 import { createViewerAnnotation } from "./viewerAnnotation";
 
 vi.mock("./viewerAnnotation", () => ({ createViewerAnnotation: vi.fn() }));
@@ -57,7 +57,7 @@ describe("the attachment viewer", () => {
     let viewer = open({ help, bug, video: vi.fn() });
     const groups = [...viewer.querySelectorAll('.viewer-action-groups > [role="group"]')];
     expect(groups.map((g) => [g.getAttribute("aria-label"), ...[...g.querySelectorAll("button")].map((b) => b.title)]))
-      .toEqual([["Image actions", "Copy", "Download", "Annotate", "Video", "Share", "Chat"], ["Help and bugs", "Help", "Bug"]]);
+      .toEqual([["Image actions", "Copy", "Download", "Sketch", "Video", "Share", "Chat"], ["Help and bugs", "Help", "Bug"]]);
     const [helpButton, bugButton] = groups[1].querySelectorAll("button");
     expect([helpButton, bugButton].map((b) => b.querySelector("svg")!.innerHTML)).toEqual([icon(LifeBuoy).innerHTML, icon(Bug).innerHTML]);
     const tab = () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); return document.activeElement; };
@@ -102,9 +102,9 @@ describe("the attachment viewer", () => {
     const chat = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
     const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy, download, chat })!;
     const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Share", "Chat"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Sketch", "Share", "Chat"]);
     expect(buttons.slice(2, 4).map((b) => b.querySelector("svg")?.innerHTML))
-      .toEqual([icon(CanvasIcon).innerHTML, icon(shareBoxSvg).innerHTML]);
+      .toEqual([icon(SketchPencilIcon).innerHTML, icon(shareBoxSvg).innerHTML]);
     expect(buttons.every((b) => b.textContent === "" && b.title !== "")).toBe(true);
     expect(buttons[2].getAttribute("aria-disabled")).toBeNull();
     expect(buttons[3].getAttribute("aria-expanded")).toBe("false");
@@ -134,7 +134,10 @@ describe("the attachment viewer", () => {
     const video = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
     const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn(), video })!;
     const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Video", "Share", "Chat"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Sketch", "Video", "Share", "Chat"]);
+    expect(buttons[3].querySelector("svg")!.innerHTML).toBe(icon(ScreenRecordIcon).innerHTML);
+    expect(buttons.map((b) => b.querySelector("svg")!.getAttribute("width"))).toEqual(["16", "16", "16", "20", "16", "16"]);
+    expect(buttons[3].querySelector("svg")!.getAttribute("height")).toBe("16");
     buttons[3].click();
     expect(video).toHaveBeenCalledOnce();
     expect(viewer.isConnected).toBe(false);
@@ -487,7 +490,7 @@ describe("the attachment viewer", () => {
     })!;
     const share = shareButton(viewer);
     share.click();
-    viewer.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!.click();
     expect(share.getAttribute("aria-expanded")).toBe("false");
     expect(editor.mount).toHaveBeenCalledOnce();
 
@@ -506,7 +509,7 @@ describe("the attachment viewer", () => {
       copy: vi.fn(), download: vi.fn(), chat: ask, requiresAnnotationToChat: true,
     })!;
     const chat = viewer.querySelector<HTMLButtonElement>('[aria-label="Chat"]')!;
-    const annotate = viewer.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!;
+    const annotate = viewer.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!;
     expect(chat.getAttribute("aria-disabled")).toBe("true");
     chat.click();
     expect(ask).not.toHaveBeenCalled();
@@ -624,7 +627,7 @@ describe("attachment thumbnails", () => {
     ], "p", false, "msg", undefined, viewScreenshot));
     const [shot, photo] = strip.querySelectorAll<HTMLButtonElement>(".attach-open");
     shot.click();
-    expect(viewScreenshot).toHaveBeenCalledWith({ name: "Screenshot-1.png", picture: page(1) }, expect.any(Function));
+    expect(viewScreenshot).toHaveBeenCalledWith({ name: "Screenshot-1.png", picture: page(1) }, expect.any(Function), null);
     const opener = viewScreenshot.mock.calls[0][1] as () => HTMLElement;
     expect(opener()).toBe(shot);
     photo.click();

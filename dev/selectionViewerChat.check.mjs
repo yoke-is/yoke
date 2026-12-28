@@ -111,7 +111,7 @@ try {
       if (output) await page.screenshot({ path: `${output}/help-and-bug-${width}.png` });
     }
     await page.setViewportSize({ width: 1024, height: 900 });
-    await viewer.getByRole("button", { name: "Annotate" }).click();
+    await viewer.getByRole("button", { name: "Sketch" }).click();
     await viewer.locator(".viewer-annotation").waitFor();
     assert.equal(await support.isVisible(), false, "Help and Bug stay while annotating");
     await page.keyboard.press("Escape");

@@ -1,38 +1,82 @@
 {
-  "version": "0.1.37",
-  "source": "626cf875eb57c0898da419d09dbd5c7df7ed1c90",
+  "version": "0.1.46",
+  "source": "c29fd6609ebbfa15c41515cc2581089726a4389a",
   "images": [
     {
-      "id": "several-shared-projects",
-      "file": "several-shared-projects.png",
-      "alt": "The project list with two projects shared by other people, the second just joined",
+      "id": "mention-tint",
+      "file": "mention-tint.png",
+      "alt": "Two chat messages that mention you, tinted blue across their width, and one between them that isn’t",
       "steps": [
         {
-          "text": "Each project you joined is in your list, with who shared it.",
-          "x": 9.6,
-          "y": 56.7
+          "text": "This message mentions you, so it’s tinted.",
+          "x": 56.1,
+          "y": 30
         },
         {
-          "text": "Leave one here. The others stay.",
-          "x": 40.1,
-          "y": 43
+          "text": "Your name stands out in it.",
+          "x": 42.1,
+          "y": 30.3
+        },
+        {
+          "text": "@all reaches you too.",
+          "x": 41.4,
+          "y": 60.9
         }
       ]
     },
     {
-      "id": "yoke-team-mention",
-      "file": "yoke-team-mention.png",
-      "alt": "The @ list with a person marked Yoke support, beside a conversation with that person",
+      "id": "agents-panel-layout",
+      "file": "agents-panel-layout.png",
+      "alt": "The Agents panel of a project whose agents aren’t running: the note sits under This Mac, with the other Mac’s agents in their usual place below",
       "steps": [
         {
-          "text": "Type @ and a name. People on the Yoke team are marked Yoke support.",
-          "x": 26.3,
-          "y": 78.1
+          "text": "What’s wrong, under the Mac those agents run on.",
+          "x": 88.5,
+          "y": 27.4
         },
         {
-          "text": "Pick one and write here. It goes to that person, not into the project’s chat.",
-          "x": 82.5,
-          "y": 86.9
+          "text": "Your other Macs stay where they always are.",
+          "x": 89.3,
+          "y": 52.6
+        }
+      ]
+    },
+    {
+      "id": "library-labels",
+      "file": "library-labels.png",
+      "alt": "The Library showing only items labelled Launch, with the list of labels open and labels on each item",
+      "steps": [
+        {
+          "text": "Open Labels to find one, or press a label on any item.",
+          "x": 50,
+          "y": 29.7
+        },
+        {
+          "text": "Choose a label to see only the items that have it.",
+          "x": 77.8,
+          "y": 43.4
+        },
+        {
+          "text": "This gives an item labels of your own.",
+          "x": 96.3,
+          "y": 51.5
+        }
+      ]
+    },
+    {
+      "id": "short-links",
+      "file": "short-links.png",
+      "alt": "A chat where long web addresses show their site and the start of their path",
+      "steps": [
+        {
+          "text": "A long address shows its site and the start of its path. Click to open it.",
+          "x": 54.9,
+          "y": 31.7
+        },
+        {
+          "text": "Rest your pointer on one to see the whole address.",
+          "x": 56.4,
+          "y": 54.5
         }
       ]
     }
