@@ -12,7 +12,7 @@ import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
 import { button, h } from "../dom";
-import { dmPeople, sketchSender, sketchSent } from "../sketchDm";
+import { dmGroups, dmPeople, sketchSender, sketchSent } from "../sketchDm";
 import { sendBox } from "../sketchSend";
 import { toast } from "./toast";
 import { plainWords, type Project, type UiError } from "../logic";
@@ -382,6 +382,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     },
     dm: {
       people: () => dmPeople(p),
+      groups: (people) => dmGroups(p, people),
       send: (draft, png, people) => sendDm(draft, sketchName(draft), png, people),
       sent: (people) => sketchSent(p, people),
     },

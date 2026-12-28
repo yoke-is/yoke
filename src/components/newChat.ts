@@ -1,14 +1,14 @@
 // New chat, opened from the top of the sidebar: pick a channel, a group, or one or several people,
 // and write the message. Several people each get it as a direct message of their own.
 import { chat, sendMessage } from "../chat";
-import { dmLists, dmName, openDm, refreshDms, sendDmTo } from "../dm";
+import { dmLists, openDm, refreshDms, sendDmTo } from "../dm";
 import { focusAgain, h } from "../dom";
 import type { Project } from "../logic";
 import { newMessageId } from "../messageIdLogic";
+import { dmPeople } from "../sketchDm";
 import { channelsOf, showChannel } from "./channelsPanel";
 import { closeX } from "./closeX";
 import { modal } from "./modal";
-import { peopleIn } from "./toRow";
 
 type Kind = "channel" | "group" | "person";
 export interface Recipient {
@@ -21,7 +21,7 @@ const HEADS: Record<Kind, string> = { channel: "Channels", group: "Groups", pers
 /** Where a message can go from here. People only where this Yoke has direct messages. */
 export function recipients(p: Project): Recipient[] {
   const channels = channelsOf(p.id).channels.map((c) => ({ kind: c.people ? "group" as const : "channel" as const, id: c.id, name: c.name }));
-  const people = dmLists.has(p.id) ? peopleIn(p).map((id) => ({ kind: "person" as const, id, name: dmName(p.id, id) })) : [];
+  const people = dmLists.has(p.id) ? dmPeople(p).map(({ id, name }) => ({ kind: "person" as const, id, name })) : [];
   return [...channels, ...people.sort((a, b) => a.name.localeCompare(b.name))];
 }
 
