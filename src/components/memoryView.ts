@@ -28,6 +28,7 @@ import { memoryId } from "../memoryIdLogic";
 import { showInChat } from "./chatView";
 import { beadsRead } from "../beadsReads";
 import { signedInPerson } from "../signin";
+import { spelled } from "../spelledName";
 
 const KIND: Record<Category, { icon: Icon; word: string }> = {
   decision: { icon: Gavel, word: "Decision" },
@@ -119,7 +120,7 @@ function feedbackNotes(p: Project, m: MemoryState | "loading"): HTMLElement {
     const moment = m.moments.find((item) => item.id === action.moment);
     const undo = button("Undo dismissal", () => void giveFeedback(p, action.moment, false, action.action));
     undo.disabled = feedbackPending.has(p.id);
-    details.append(h("p", {}, moment ? headline(moment) : "Found moment", ` — dismissed by ${action.actor} on ${new Date(action.at).toLocaleString()}. `, undo));
+    details.append(h("p", {}, moment ? headline(moment) : "Found moment", ` — dismissed by ${spelled(action.actor)} on ${new Date(action.at).toLocaleString()}. `, undo));
   }
   box.append(details);
   return box;
@@ -802,7 +803,7 @@ export function savedMemory(project: string, key: string): SavedMemory | undefin
 
 /** "Lena Ortiz, Sat, Dec 13, 1:20 AM" for a saved memory; null when it records nobody. */
 export function savedTrail(m: SavedMemory): string | null {
-  return m.said ? [m.said.by, when(m.said.at)].filter(Boolean).join(", ") : null;
+  return m.said ? [spelled(m.said.by), when(m.said.at)].filter(Boolean).join(", ") : null;
 }
 
 /** The project drawn, and its thread, to link items back to their message. */

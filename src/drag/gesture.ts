@@ -14,6 +14,7 @@ import { toast } from "../components/toast";
 import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { topLayer } from "../components/modal";
 import { h } from "../dom";
+import { bugReport, conciergeUp } from "../help";
 import { HOST_ONLY, repeatsHostOnly } from "../imessageLogic";
 import type { Project } from "../logic";
 import { chat } from "../chat";
@@ -23,7 +24,7 @@ import { attachQuestionImage } from "./questionImage";
 import { chatChannel, selectionSender } from "./sendToAgent";
 import { GENERAL } from "../channelsLogic";
 import { installTextSelection } from "./textSelection";
-import { guestHere, isGuestIn } from "../role";
+import { guestHere, isGuestIn, roleIn } from "../role";
 import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, sentBlock, startsAsk, textUnder, type Point, type Rect } from "./selection";
 
 /** In a mixed window, only panes showing the joined project can supply its context. */
@@ -98,7 +99,8 @@ function visibleText(sel: Rect, max?: number, skip?: string, within?: Element): 
     const range = document.createRange();
     range.selectNodeContents(n);
     const rects = [...range.getClientRects()].map((b) => ({ left: Math.max(b.left, c.left), top: Math.max(b.top, c.top), right: Math.min(b.right, c.right), bottom: Math.min(b.bottom, c.bottom) }));
-    runs.push({ text: n.textContent, rects });
+    // The whole address of a link that draws it in short.
+    runs.push({ text: (parent.querySelector(":scope > .link-unseen") ? parent : n).textContent!, rects });
   }
   return textUnder(runs, sel, max);
 }
@@ -322,19 +324,30 @@ export function installDragToChat(): void {
       const send = await selectionSender(p, "Yoke selection.png", sentBlock(picked, location), [...said, ...saidUnder(sel, p.id)], here);
       if (capture !== rect || !stillHere()) return;
       const name = "Yoke selection.png";
-      openViewer({ name: "Selection", picture }, opener, { ...pngViewerActions(name, (shown) => {
+      const imageOnly = () => contextBlock([{ kind: "region", text: "Sketch on the selected image" }], location);
+      const ask = (shown: string, asks: "concierge" | "help") => {
         const current = selectedProject();
         if (!current || !stillHere()) return;
         const attachment = shown === picture ? undefined : (text: string) => attachQuestionImage(current, text, name, shown);
         if (block === null && !attachment) return;
         if (rect.left < window.innerWidth && rect.top < window.innerHeight) topLayer().append(outline);
-        const context = block ?? contextBlock([{ kind: "region", text: "Image of the annotated selection" }], location);
+        const context = block ?? imageOnly();
         const pop = openPopover(current, rect, context, () => {
           outline.remove();
           if (popover === pop) popover = null;
-        }, attachment);
+        }, attachment, "selection", asks);
         popover = pop;
-      }, block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))), send });
+      };
+      const report = bugReport();
+      openViewer({ name: "Selection", picture }, opener, {
+        ...pngViewerActions(name, (shown) => ask(shown, "concierge"), block === null, () => void startSelectionVideo(call, rect, (text) => toast(text))),
+        // Help is the Concierge's to answer: with none running, there is no one to ask.
+        ...(conciergeUp(p, roleIn(p.id), state.status.get(p.id)) && { help: (shown: string) => ask(shown, "help") }),
+        ...(report && { bug: (shown: string) => {
+          if (stillHere()) report(p, { context: block ?? imageOnly(), picture: shown });
+        } }),
+        send,
+      });
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {

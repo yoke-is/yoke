@@ -7,6 +7,7 @@ import { settingsInFront } from "../settingsFront";
 import { closeDm, dmDeleted, dmName, dmOpen, forgetDm, markDmRead, openThread, resendDm, sendDm, unforgetDm } from "../dm";
 import { deliveryOf, firstSend, readUpTo, type DmMessage } from "../dmLogic";
 import type { Project } from "../logic";
+import { openViewer } from "./attachmentViewer";
 import { toPerson } from "../sendDm";
 import { signedInPerson } from "../signin";
 import { whenKnown } from "../supportDm";
@@ -94,7 +95,14 @@ function line(m: DmMessage, me: string | null, name: string, d: Drawn): HTMLElem
   return h("li", { class: `dm-line${mine ? " mine" : ""}`, "data-dm": m.id },
     h("div", { class: "dm-who muted" }, mine ? "You" : name, ", ", time(m.when)),
     h("div", { class: "dm-text" }, m.text),
+    m.picture ? picture(m, m.picture) : null,
     status ? h("div", { class: "dm-status muted" }, status, again ? " · " : null, again) : null);
+}
+
+function picture(m: DmMessage, src: string): HTMLElement {
+  const open: HTMLButtonElement = button([h("img", { src, alt: m.text })], () => openViewer({ name: m.text, picture: src }, () => (open.isConnected ? open : document.querySelector<HTMLElement>(`.dm-line[data-dm="${CSS.escape(m.id)}"] .dm-picture`))), "dm-picture");
+  open.setAttribute("aria-label", `Open picture: ${m.text}`);
+  return open;
 }
 
 function showError(d: Drawn, e: string | null, fromRead = false) {
@@ -193,12 +201,17 @@ export function dmPanel(p: Project): HTMLElement | null {
   d.list.replaceChildren(...(gone ? [gone] : []), ...(messages.length
     ? messages.map((m) => line(m, me, name, d))
     : gone ? [] : [h("li", { class: "note" }, t ? `No messages with ${name} yet.` : "Loading…")]));
-  // Only a new message scrolls to the newest, so a redraw never pulls someone reading back down.
-  if (messages.length !== d.count) {
+  // Only a new message scrolls to the newest, so a redraw never pulls someone reading back down. So
+  // does coming back to the page, where taking the panel off it left the list at its oldest.
+  if (messages.length !== d.count || !d.panel.isConnected) {
     d.count = messages.length;
     queueMicrotask(() => {
       const body = d.list.parentElement;
-      if (body) body.scrollTop = body.scrollHeight;
+      if (!body) return;
+      const newest = () => void (body.scrollTop = body.scrollHeight);
+      newest();
+      // A picture has no height until it loads.
+      for (const pic of d.list.querySelectorAll<HTMLImageElement>(".dm-picture img")) if (!pic.complete) pic.addEventListener("load", newest, { once: true });
     });
   }
   // On screen and in front is read; a window in the background leaves it unread.

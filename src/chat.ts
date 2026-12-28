@@ -5,7 +5,7 @@ import { noteBlockStarts } from "./blockedFor";
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
 import { pruneAsks } from "./mergeAskStore";
-import { beadsRead } from "./beadsReads";
+import { beadsRead, beadsReadAt } from "./beadsReads";
 import { Arrival, SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
@@ -31,12 +31,14 @@ import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
+import { dropTaskAsks, noteNeeds } from "./taskAsks";
 import { decodeReply } from "./replyLogic";
 import { listen } from "@tauri-apps/api/event";
 import { channelName, currentChannel, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
 import { sentAttachments } from "./attachLogic";
 import type { OwnerAgentMention } from "./ownerAgentsLogic";
+import { spelled } from "./spelledName";
 
 /** A message on its way, as the chat shows it until the thread has it. `id` is the id it is sent
  *  under, or its group's when it goes to several agents. */
@@ -214,6 +216,7 @@ export function resetTracker(p: Project) {
   noted.delete(p.id);
   noteBeads(p.id, []);
   noted.delete(p.id);
+  dropTaskAsks(p.id);
   // Which asks the new tracker's tasks cite isn't known until it is read.
   chat.filedFor.delete(p.id);
   void loadBeadIds(p.id);
@@ -283,8 +286,11 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   // A list whose read started before the newest one taken is older than it: it tells nothing.
   if (read < (newestRead.get(projectId) ?? 0)) return false;
   newestRead.set(projectId, read);
-  // The very list read last time (an unchanged poll hands it back): nothing to do.
-  if (noted.get(projectId) === beads) return false;
+  const needs = new Set(beads.filter(needsYou).map((b) => b.id));
+  const began = beadsReadAt(read);
+  const asksChanged = began !== undefined && noteNeeds(projectId, needs, beads.map((b) => b.id), began);
+  // The very list read last time (an unchanged poll hands it back): nothing else to do.
+  if (noted.get(projectId) === beads) return asksChanged;
   const before = noted.get(projectId);
   noted.set(projectId, beads);
   noteTaskNews(projectId, beads);
@@ -303,7 +309,6 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   const oldOwners = chat.beadOwners.get(projectId);
   const work = workOf(beads, filed, columns);
   const oldWork = chat.workFor.get(projectId);
-  const needs = new Set(beads.filter(needsYou).map((b) => b.id));
   const oldNeeds = chat.beadNeedsYou.get(projectId);
   const held = new Set(beads.filter((b) => b.status !== "closed" && b.labels.includes(ONE_READING)).map((b) => b.id));
   const oldHeld = chat.beadHeld.get(projectId);
@@ -349,7 +354,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   chat.blocked.set(projectId, counts.blocked);
   chat.needsYou.set(projectId, counts.needsYou);
   chat.inProgress.set(projectId, counts.inProgress);
-  return !same;
+  return !same || asksChanged;
 }
 
 /** The list each project's facts were last taken from. */
@@ -433,7 +438,7 @@ const MAX_OWNER_ASK = 20_000;
 function ownerAgentRefusal(p: Project, to: OwnerAgentMention, text: string, recipientText: string, context: string | undefined, sketches: string[], inChannel: SaidIn): string | null {
   const at = `@${to.handle}`;
   if (!saysSomething(recipientText.replace(leadingMention(recipientText)?.[0] ?? "", ""))) return `Say something after ${at}.`;
-  if (limitedChannel(p.id, saidIn(p, inChannel))) return `${at} runs on ${to.owned.owner.trim() || "its person"}'s Mac, and this channel holds only some of the project's own agents. Write to it in another channel.`;
+  if (limitedChannel(p.id, saidIn(p, inChannel))) return `${at} runs on ${spelled(to.owned.owner) || "its person"}'s Mac, and this channel holds only some of the project's own agents. Write to it in another channel.`;
   if (context) return `${at} takes a message of its own, not a reply or a quote. Write to it in the channel without the quote.`;
   if (sketches.length || sentAttachments(text) || /!\[[^\]]*\]\(data:/.test(text)) return `${at} runs on another Mac and takes words only. Remove what's attached.`;
   // Characters as the host's app counts them, which refuses it only after a guest's box has let it go.

@@ -129,6 +129,7 @@ async function channels(engine, guest) {
       await app("setMode", { kind: "view" });
       await app("setView", "chat");
       await page.locator(".threads-row").click();
+      await page.locator(".threads-picks button", { hasText: "All" }).click();
       assert.match(await sendBox(page, page.locator('.threads-item[data-thread="01MSGDESIGN1"]')), /^Queued for /);
       assert.deepEqual(await sent(), ["c-design", "c-design"], "from Threads");
       // A message in its own chat, with a closed menu and a closed fold beside it, still goes.

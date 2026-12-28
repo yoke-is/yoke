@@ -1,5 +1,6 @@
 // A conversation with Yoke's customer success group, beside any project: who the other person is,
-// the messages, and a box to write the next. yoke.is keeps it and can read it, which the panel says.
+// the messages, and a box to write the next. yoke.is keeps it and can read it, which the privacy page
+// (yoke.is/docs/privacy) says, not the panel.
 import { MessageCircle } from "lucide";
 import { render, state } from "../app";
 import { button, h } from "../dom";
@@ -12,11 +13,10 @@ import { closePersonPanel } from "./personPanel";
 import { founderOf, type SupportConversation, type SupportMessage } from "../supportDmLogic";
 import { FINDING, toTeam } from "../sendDm";
 import { selfOpen } from "../selfDm";
+import { spelled } from "../spelledName";
 import { selfDmPanel } from "./selfDmPanel";
 import { sidePanel } from "./sidePanel";
 import { syncTo } from "./toRow";
-
-export const SITE_READS = "yoke.is keeps this conversation and can read it: unlike messages in a shared project, it isn't sealed. No agent sees it, and a message you send can't be recalled.";
 
 interface Drawn {
   key: string;
@@ -131,8 +131,7 @@ function make(key: string, prefill: string): Drawn {
       go();
     }
   });
-  const notice = h("p", { class: "note dm-notice support-dm-notice" }, SITE_READS);
-  const form = h("div", { class: "dm-compose support-dm-compose" }, notice, box, h("div", { class: "dm-actions" }, error, d.send));
+  const form = h("div", { class: "dm-compose support-dm-compose" }, box, h("div", { class: "dm-actions" }, error, d.send));
   d.panel = sidePanel({ name: "support-dm", label: "Message to the Yoke team", kicker: "Yoke team", icon: MessageCircle, title: "", onClose: () => { closeSupport(); render(); } }, d.card, d.list, form);
   d.panel.classList.add("dm-panel", "support-dm-panel");
   return d;
@@ -185,7 +184,7 @@ export function supportDmPanel(): HTMLElement | null {
     const why = restoreWords(d);
     o.error ??= why;
   }
-  const name = c?.with.name ?? o.to?.name ?? "";
+  const name = spelled(c?.with.name ?? o.to?.name ?? "");
   const title = d.panel.querySelector<HTMLElement>(".side-panel-head h3");
   if (title) title.textContent = name || "Finding the Yoke team…";
   d.panel.setAttribute("aria-label", name ? `Conversation with ${name}` : "Message to the Yoke team");
@@ -225,7 +224,8 @@ export function supportDmPanel(): HTMLElement | null {
   // On screen and in front is read; a window in the background leaves it unread.
   const visible = typeof document === "undefined" || (document.visibilityState === "visible" && document.hasFocus());
   if (c && visible) markSupportRead(c.id);
-  if (messages.length !== d.count) {
+  // As in dmPanel.ts: a new message scrolls to the newest, and so does coming back to the page.
+  if (messages.length !== d.count || !d.panel.isConnected) {
     d.count = messages.length;
     queueMicrotask(() => {
       const body = d.list.parentElement;
