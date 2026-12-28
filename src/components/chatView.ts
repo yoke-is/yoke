@@ -33,13 +33,13 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
 import { accountHandles, peopleMentions } from "../people";
-import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
-import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
+import { isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { groupMentions, isGroupMention, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
 import { photoKey, rosterKey } from "../ownerRoster";
@@ -68,8 +68,8 @@ import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
-import { closeThreadList, dropThread, openThread, setThread, threadsListed, threadUnread } from "../threadOpen";
+import { answersInThread, groupTurns, mentionsFirst, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { closeThreadList, dropThread, openThread, pickThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
@@ -122,6 +122,7 @@ import { admittedOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, view
 import { mayCancel } from "../steerLogic";
 import { withSettingsLinks } from "../settingsLink";
 import { readableTurns } from "./channelsPanel";
+import { spelled } from "../spelledName";
 import "../toolsInView";
 
 /** Which board column's colour each work state's mark takes. */
@@ -297,11 +298,24 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
   const name = written.replace(/^@/, "");
   const words = h("span", { class: "person-name" }, ...(name !== written ? [h("span", { class: "mention-at" }, "@")] : []), name);
+  const look = `mention person-mention${m.person.self ? " you" : ""}`;
   const who = mentionAuthor(m.person, isGuestIn(p.id));
-  if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, words);
-  const pill = pressesPanel(button([face, words], () => togglePersonPanel(p, who), "mention person-mention"), p, who);
+  if (!who) return h("span", { class: look, title: m.label }, face, words);
+  const pill = pressesPanel(button([face, words], () => togglePersonPanel(p, who), look), p, who);
   pill.setAttribute("title", m.label);
   return pill;
+}
+
+/** A group's @name, marked as the reader's when it reaches them. */
+const groupMentionPill = (group: GroupMention, written: string) =>
+  h("span", { class: `mention${reachesPeople(group.group) ? " you" : ""}`, title: group.label }, written);
+
+/** Sets apart a message that @-mentions the reader, by the rule that marks it blue in the rail. In what an
+ *  `agent` wrote, that is also their whole name with its spaces, which is drawn as their pill. */
+function namesYou(p: Project, text: string, own: boolean, agent = false): string {
+  if (!text.includes("@")) return "";
+  const written = () => agent && spacedNameRuns(mentionSource(text), knownMentions(p).filter(isPersonMention)).some((run) => typeof run !== "string" && run.mention.person.self);
+  return mentionsAny(text, own ? selfHandles(p) : ownHandles(p)) || written() ? " names-you" : "";
 }
 
 /** What an @name in `p` can name, as the window knows it now. */
@@ -610,7 +624,7 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
   // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
   const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id)]);
   const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds).map((t) => t.id));
-  const people = admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }));
+  const people = admittedMembers(p).map((m) => ({ id: m.id, label: spelled(m.name), old: needsYokeUpdate(p, m.id) }));
   return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length);
 }
 
@@ -639,6 +653,37 @@ const THREADS_PAGE = 50;
 /** `drawn`: the threads listed since it was opened, which stay however far down they are. */
 let list: { project: string; main: HTMLElement; box: HTMLElement; el: HTMLElement; drawn: Set<string> } | null = null;
 
+/** The messages in `p` that the viewer's Inbox lists for an answer. It lists only their own projects'. */
+const inboxAnswers = (p: Project): ReadonlySet<string> => new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
+const openAsks = (p: Project) => waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
+/** Every message in `p` that waits on the viewer, as the channels count them: one that asks, or one their
+ *  reply to didn't go. */
+const waitingOn = (p: Project, answers = inboxAnswers(p), asks = openAsks(p)): ReadonlySet<string> => new Set([...answers, ...asks.map((e) => e.id),
+  ...(isGuestIn(p.id) ? joinedIn(p.id)?.outbox ?? [] : []).filter(notSent).map((m) => decodeReply(m.context)?.id ?? "")]);
+
+/** The threads the list shows, as picked above it. Unread keeps a read one while it waits on the viewer. */
+function pickedThreads(p: Project, due: ReadonlySet<string>): MyThread[] {
+  const { all, mentions } = threadsPick();
+  const threads = all ? myThreads(p) : myThreads(p).filter((t) => listedUnread(p, t) || threadWaits(t, due));
+  return mentions ? mentionsFirst(threads) : threads;
+}
+
+/** Two of the list's choices side by side, the one in use pressed. */
+function threadsChoice(label: string, sides: [string, Partial<ThreadsPick>][]): HTMLElement {
+  const now = threadsPick();
+  return h("div", { class: "modes", role: "group", "aria-label": label }, ...sides.map(([words, change]) => {
+    const on = (Object.keys(change) as (keyof ThreadsPick)[]).every((k) => now[k] === change[k]);
+    const b = focusKeyed(button(words, () => {
+      pickThreads(change);
+      // The new list starts from its first page.
+      list?.drawn.clear();
+      render();
+    }, ""), `threads-pick:${words}`);
+    b.setAttribute("aria-pressed", String(on));
+    return b;
+  }));
+}
+
 /** The threads the viewer is in, in every channel, in place of the channel: each opens beside them. */
 export function threadsView(p: Project): HTMLElement {
   if (list?.project !== p.id) {
@@ -648,20 +693,24 @@ export function threadsView(p: Project): HTMLElement {
   const { main, box, el } = list;
   const now = list;
   if (!main.isConnected) now.drawn = new Set();
-  const all = myThreads(p);
-  const answerIds = new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
-  const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
-  const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, answerIds) || listedUnread(p, t));
+  const answerIds = inboxAnswers(p);
+  const asks = openAsks(p);
+  const due = waitingOn(p, answerIds, asks);
+  const all = pickedThreads(p, due);
+  const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, due) || listedUnread(p, t));
   for (const t of shown) now.drawn.add(t.root.id);
   // Replies waiting to be read aloud are the channel's, which is off screen.
   chatHidden();
   mount(el, sameAsBefore(el, [
     h("h2", {}, "Threads"),
-    ...(all.length ? [] : [h("p", { class: "note" }, "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
-    ...shown.map((t) => threadRow(p, t, answerIds)),
+    h("div", { class: "threads-picks" },
+      threadsChoice("Which threads", [["Unread", { all: false }], ["All", { all: true }]]),
+      threadsChoice("Order", [["Most recent", { mentions: false }], ["Mentions first", { mentions: true }]])),
+    ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
+    ...shown.map((t) => threadRow(p, t, due)),
     ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
       // Read at the press: a redraw keeps a button that looks the same, with this handler.
-      for (const t of myThreads(p).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
+      for (const t of pickedThreads(p, waitingOn(p)).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
       render();
     }, "link threads-more")] : []),
   ]));
@@ -678,18 +727,18 @@ export function threadsView(p: Project): HTMLElement {
   return main;
 }
 
-const threadWaits = (t: MyThread, answerIds: ReadonlySet<string>) => t.turns.some((x) => underRoot(x, t.root.id) && answerIds.has(x.id));
+const threadWaits = (t: MyThread, due: ReadonlySet<string>) => t.turns.some((x) => due.has(x.id));
 
-function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTMLElement {
+function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>): HTMLElement {
   const { root, channel, sum } = t;
   const unread = listedUnread(p, t);
-  const waiting = threadWaits(t, answerIds);
+  const waiting = threadWaits(t, due);
   const name = channelName(p.id, channel);
   const by = sum.newest!.by;
   const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);
   const words = (text: string) => firstLine(quoteText(withoutTicket(sentWithFiles(text))), 200);
   const open = openThread(p.id)?.root === root.id;
-  const row = focusKeyed(button([
+  const row: HTMLElement = focusKeyed(button([
     h("span", { class: "threads-where" }, h("span", { class: "threads-channel" }, `#${name}`), h("span", { class: "threads-when" }, lastReplyAt(sum.last))),
     h("span", { class: "threads-about" }, words(root.posted ? root.replies[0]?.text ?? "" : root.text) || "Thread"),
     h("span", { class: "threads-last" }, h("b", {}, `${who}: `), words(sum.newest!.text)),
@@ -697,8 +746,13 @@ function threadRow(p: Project, t: MyThread, answerIds: ReadonlySet<string>): HTM
       h("span", { class: "thread-faces" }, ...sum.who.slice(0, 5).map((w) => participantFace(p, w))),
       repliesLabel(sum.count),
       unread ? h("span", { class: "threads-new" }, "New") : null,
-      waiting ? h("span", { class: "thread-waiting" }, "Needs your answer") : null),
-  ], () => openListed(p.id, channel, root.id), `threads-item${unread ? " unread" : ""}${open ? " current" : ""}`), `thread:${p.id}|${root.id}`);
+      waiting ? h("span", { class: "threads-needs-you" }, "Needs you") : null),
+  ], () => {
+    const held = document.activeElement === row;
+    openListed(p.id, channel, root.id);
+    // A list of only unread threads loses the row just pressed, and the keyboard's place with it.
+    if (held && document.activeElement === document.body) document.querySelector<HTMLElement>(".thread-panel .thread-list")?.focus({ preventScroll: true });
+  }, `threads-item${unread ? " unread" : ""}${open ? " current" : ""}`), `thread:${p.id}|${root.id}`);
   row.dataset.thread = root.id;
   const hostOnly = hostOnlyIds(chat.threads.get(p.id) ?? []);
   if (t.turns.some((x) => hostOnly.has(x.id))) row.setAttribute(HOST_ONLY, "");
@@ -822,6 +876,7 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
     key: `thread:${p.id}|${root}`,
     version: () => chat.threads.get(p.id),
     read: () => threadPreviewRows(p, root),
+    words: (text) => unwrapPills(beadRuns(p, text)),
     open: () => el.click(),
     shown: () => openThread(p.id)?.root === root,
   });
@@ -1085,6 +1140,8 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     state.projects,
     Object.keys(chat.bots.aliases),
     known.map((m) => [m.handle, m.label]),
+    // Which of them name the reader, whose messages are set apart.
+    ownHandles(p),
     // Every project's: a message can name another's agent, or have gone to its Concierge.
     state.projects.map((x) => (x.id === p.id ? roster : rosterOf(x)).map((a) => [a.name, a.role, a.backend])),
     readyHelpOffers().map((o) => o.key),
@@ -1665,8 +1722,7 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
       const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
       if (person) return [personMentionPill(p, person, written)];
       // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
-      const agent = group ? undefined : agentMentionPill(p, written);
-      return [agent ?? h("span", { class: "mention", ...(group ? { title: group.label } : {}) }, written)];
+      return [group ? groupMentionPill(group, written) : agentMentionPill(p, written) ?? h("span", { class: "mention" }, written)];
     }
     return agentRuns(p, unwrapPills(beadRuns(p, part)));
   }));
@@ -1739,7 +1795,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     })];
     const sent = h(
       "div",
-      { class: `msg spoken ${mine ? "me" : "them"}`, "data-msg": t.id, ...only },
+      { class: `msg spoken ${mine ? "me" : "them"}${namesYou(p, t.text, mine)}`, "data-msg": t.id, ...only },
       mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
@@ -1785,7 +1841,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const agent = agentFor(target ?? p, t, r.from);
     const msg = h(
       "div",
-      { class: `msg spoken${needsPerson(r.text) ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
+      { class: `msg spoken${needsPerson(r.text) ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}${namesYou(p, display, false, true)}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
       h("div", { class: "who" },
         help ? asFace(helpFace())
           // A Plow chat can answer with a person's words, and nothing here says which it was.
@@ -2192,7 +2248,7 @@ function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionab
         const person = people.find((k) => handleKey(k.handle) === handleKey(handle));
         if (person) return personMentionPill(p, person, text);
         const group = known().filter(isGroupMention).find((k) => k.handle === handle.toLowerCase());
-        if (group) return h("span", { class: "mention", title: group.label }, text);
+        if (group) return groupMentionPill(group, text);
         // An agent the roster names is drawn below, by name with or without its @.
         return agentMentionPill(p, text) ?? text;
       });

@@ -22,6 +22,7 @@ import { admittedOwner, featuresIn, guestHere, guestShutOut, joinedIn } from "..
 import { roleName } from "../roleNames";
 import { shownPerson } from "./directoryView";
 import { searchInbox } from "./inboxView";
+import { spelled } from "../spelledName";
 import { ownName } from "../people";
 
 /** A project's bar: the Discuss | Build | Ship | Use tabs in its middle, "Project › Section" before
@@ -70,7 +71,7 @@ export function toolbar(): HTMLElement {
         : h("h1", { class: "visually-hidden" }, p.name)),
     toggle,
     h("div", { class: "bar-side bar-end" },
-      guest && room ? h("span", { class: "meta" }, h("span", { class: "meta-name" }, `You're ${room.name}`), room.access ? `, ${roleName(room.access)}` : null) : null,
+      guest && room ? h("span", { class: "meta" }, h("span", { class: "meta-name" }, `You're ${spelled(room.name)}`), room.access ? `, ${roleName(room.access)}` : null) : null,
       guest ? null : memberAvatars(p, {
         open: (m) => togglePersonPanel(p, memberAuthor(m)),
         pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
@@ -128,7 +129,7 @@ function pageCrumbs(): Crumb[] | null {
     case "settings": return top("Settings", () => setMode({ kind: "settings" }));
     case "add": return top("Add project", () => setMode({ kind: "add" }));
     case "inbox": {
-      const name = ownName();
+      const name = spelled(ownName());
       // Pressing it brings back the whole Inbox: a search left in it is cleared.
       return [{ label: name ? `${name}'s Inbox` : "Your Inbox", go: () => searchInbox(""), says: "Show your Inbox" }];
     }
