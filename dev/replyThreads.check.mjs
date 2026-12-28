@@ -146,10 +146,13 @@ async function run(engine) {
       ask(`long${n}`, 20 + n / 2, `Earlier detail ${n}. ${'The launch plan has many moving parts. '.repeat(12)}`, { context: quote('a', 'message|a', 'You', events[0].text) }),
       answer(`long${n}`, 20.25 + n / 2, `Detail ${n} is in the plan. What would you like to change?`),
     ]).flat();
-    await page.evaluate(async ([id, events]) => {
-      (await import('/src/chat.ts')).chat.threads.set(id, events);
-      (await import('/src/threadOpen.ts')).setThread(id, 'a');
-      (await import('/src/app.ts')).render();
+    const modules = await page.evaluateHandle(() => Promise.all([
+      import('/src/chat.ts'), import('/src/threadOpen.ts'), import('/src/app.ts'),
+    ]));
+    await modules.evaluate(([chat, open, app], [id, events]) => {
+      chat.chat.threads.set(id, events);
+      open.setThread(id, 'a');
+      app.render();
     }, [ID, [...events, ...long]]);
     await page.waitForFunction(() => document.activeElement?.closest('.thread-panel .vc-text'));
     await page.waitForFunction(() => {
@@ -159,10 +162,10 @@ async function run(engine) {
     await shot('long-thread');
     const list = panel.locator('.thread-list');
     await list.evaluate((el) => { el.scrollTop = 100; });
-    await page.evaluate(async () => (await import('/src/app.ts')).render());
+    await modules.evaluate(([, , app]) => app.render());
     assert.ok(Math.abs(await list.evaluate((el) => el.scrollTop) - 100) < 2, 'redraw does not pull a reader back to the newest message');
-    const moving = await list.evaluate(async (el) => {
-      const { render } = await import('/src/app.ts');
+    const moving = await list.evaluate(async (el, [, , app]) => {
+      const { render } = app;
       const start = el.scrollTop, target = start + 400;
       const frames = [];
       el.scrollBy({ top: 400, behavior: 'smooth' });
@@ -178,7 +181,7 @@ async function run(engine) {
         if (redrawn && Math.abs(el.scrollTop - target) < 2) break;
       }
       return { start, target, frames, redrawn, last: el.scrollTop };
-    });
+    }, modules);
     assert.ok(moving.redrawn, 'the redraw happened while smooth scrolling');
     assert.ok(Math.abs(moving.last - moving.target) < 2, 'the scroll finishes after a redraw');
     assert.ok(moving.frames.every(y => y >= moving.start - 2 && y <= moving.target + 2), 'no frame jumps to the newest message');

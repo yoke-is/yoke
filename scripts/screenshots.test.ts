@@ -216,7 +216,7 @@ it("points every scene at classes the app still draws", async () => {
   const path = join(root, "scripts/screenshots/release-scenes.mjs");
   const selectors = [
     ...Object.values(SCENES as Record<string, { steps?: { at: string }[] }>).flatMap((s) => (s.steps ?? []).map((x) => x.at)),
-    ...literals(path, readFileSync(path, "utf8")).filter((l) => l.key !== "text" && l.key !== "alt" && !l.text.startsWith("/")).map((l) => l.text),
+    ...literals(path, readFileSync(path, "utf8")).filter((l) => l.key !== "text" && l.key !== "alt" && !/^(\.\.?)?\//.test(l.text)).map((l) => l.text),
   ];
   const missing = new Set<string>();
   for (const at of selectors) {

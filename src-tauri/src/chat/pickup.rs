@@ -84,6 +84,8 @@ impl OpenIndex {
                 (PICKUP_MS - LOOK_MS..POLL_FOR_MS).contains(&age)
                     && !self.answered.contains(&m.id)
                     && !self.settled.contains(&m.id)
+                    && !m.to_people
+                    && !m.recorded
             })
             .map(|m| Waiting {
                 id: m.id.clone(),
@@ -976,6 +978,71 @@ pub(crate) fn phone_text(thread: &str, events: &[Event], note: &Event) -> Option
     })
 }
 
+/// Whether `agent` is still in the turn `ticket` started, as its swarm has it. Over only when that
+/// is known: an agent that is busy, held or can't be read may be on it still. `ticket` is none when
+/// the swarm never said which it was.
+pub(super) fn turn_of(
+    bridge: &KitchenBridge,
+    project: &Project,
+    agent: &str,
+    ticket: Option<&str>,
+) -> crate::instant::steps::Turn {
+    use crate::instant::steps::Turn;
+    let read = record(
+        bridge,
+        project,
+        ticket.map(String::from).into_iter().collect(),
+    );
+    let record = match read {
+        // No ticket to ask about, or none it still has. The roster says less, and is small.
+        Ok(record) if record.agents.is_empty() => return turn_in_roster(bridge, project, agent),
+        Ok(record) => record,
+        Err(_) => return Turn::Unknown,
+    };
+    let status = (record.tickets.iter())
+        .find(|t| Some(t.id.as_str()) == ticket)
+        .map(|t| t.status.as_str());
+    let Some(a) = record
+        .agents
+        .iter()
+        .map(|v| &v.agent)
+        .find(|a| a.name == agent)
+    else {
+        // It left the swarm, and its turn with it.
+        return Turn::Over;
+    };
+    let resting = a.active.is_none() && !a.busy && a.blocked.is_none();
+    match status {
+        Some("queued" | "delivering") => Turn::Unknown,
+        Some("delivered") if a.blocked.is_none() && a.paused.is_none() => Turn::Running,
+        Some("paused" | "failed" | "interrupted") => Turn::Over,
+        // The lead's ticket completes as its turn starts.
+        Some("completed") if agent != crate::bridge::CHIEF_OF_STAFF => Turn::Over,
+        _ if resting => Turn::Over,
+        _ => Turn::Unknown,
+    }
+}
+
+/// [`turn_of`] with no ticket to go by: over once the agent has nothing in hand.
+fn turn_in_roster(
+    bridge: &KitchenBridge,
+    project: &Project,
+    agent: &str,
+) -> crate::instant::steps::Turn {
+    use crate::instant::steps::Turn;
+    let Ok(roster) = bridge.status(project) else {
+        return Turn::Unknown;
+    };
+    let resting = |a: &crate::bridge::AgentState| {
+        a.active.is_none() && a.blocked.is_none() && (a.state == "idle" || a.paused.is_some())
+    };
+    match roster.agents.iter().find(|a| a.name == agent) {
+        None if !roster.agents.is_empty() => Turn::Over,
+        Some(a) if resting(a) => Turn::Over,
+        _ => Turn::Unknown,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1166,7 +1233,7 @@ pub(crate) mod tests {
         }
 
         /// A look every 30 s from `from` through `to` seconds after the message was sent.
-        fn looks(&self, from: u64, to: u64) {
+        pub(crate) fn looks(&self, from: u64, to: u64) {
             (from..=to).step_by(30).for_each(|s| self.look(s));
         }
 
@@ -1175,7 +1242,7 @@ pub(crate) mod tests {
         }
 
         /// The text of each line Yoke itself added, oldest first.
-        fn notes(&self) -> Vec<String> {
+        pub(crate) fn notes(&self) -> Vec<String> {
             self.threads
                 .load(&self.project.id)
                 .unwrap()

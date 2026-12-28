@@ -2,8 +2,8 @@
 //! the host adds.
 //!
 //! A project keeps one thread (`chat.rs`). A channel is a view of it: `channels/<project>.json`
-//! lists the channels the host added and the channel each message was sent in. A message the
-//! file doesn't place, and everything Yoke or an agent posts unasked, is in General; a reply is
+//! lists the channels the host added and the channel each message was sent in, or posted in
+//! unasked by an agent that named one. A message the file doesn't place is in General; a reply is
 //! in the channel of the message it answers. The file is the host's, on the host's Mac: each
 //! person let in to the project's room is sent only the channels they can read (`shared_with`),
 //! sealed and routed to them alone.
