@@ -70,7 +70,7 @@ import { factsIn, placeBefore, togglePersonPanel } from "./personPanel";
 import { redrawPersonCard } from "./personCard";
 import { waitingRoom } from "./waitingRoom";
 import { listedOwnerAgents } from "./ownerAgents";
-import { isOwnerAgentMention, ownerAgentMentions } from "../ownerAgentsLogic";
+import { fromOwnerAgent, isOwnerAgentMention, ownerAgentMentions } from "../ownerAgentsLogic";
 import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
@@ -100,7 +100,7 @@ import { currentInbox, openInboxFor, openTaskAsk } from "./inboxView";
 import { needsYouTasks } from "./needsYouTasks";
 import { openAsksIn } from "../taskAsks";
 import type { InboxItem } from "../inboxLogic";
-import { agentNamesFrom, firstLine, mentionHandlesFrom, needsPerson, showMessagesWith } from "../attention";
+import { agentNamesFrom, firstLine, mentionHandlesFrom, showMessagesWith, speaksToPerson } from "../attention";
 import { promptCards } from "./promptCard";
 import { channelsFrom } from "../attention";
 import { mentionChannels } from "./channelsPanel";
@@ -329,12 +329,21 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
 const groupMentionPill = (group: GroupMention, written: string) =>
   h("span", { class: `mention${reachesPeople(group.group) ? " you" : ""}`, title: group.label }, written);
 
+/** `ownHandles`, worked out once for each draw: it takes a list of everyone in the project. */
+const drawnHandles = new WeakMap<object, string[]>();
+function handlesInDraw(p: Project): string[] {
+  if (drawing?.project !== p.id) return ownHandles(p);
+  const me = drawnHandles.get(drawing) ?? ownHandles(p);
+  drawnHandles.set(drawing, me);
+  return me;
+}
+
 /** Sets apart a message that @-mentions the reader, by the rule that marks it blue in the rail. In what an
  *  `agent` wrote, that is also their whole name with its spaces, which is drawn as their pill. */
 function namesYou(p: Project, text: string, own: boolean, agent = false): string {
   if (!text.includes("@")) return "";
   const written = () => agent && spacedNameRuns(mentionSource(text), knownMentions(p).filter(isPersonMention)).some((run) => typeof run !== "string" && run.mention.person.self);
-  return mentionsAny(text, own ? selfHandles(p) : ownHandles(p)) || written() ? " names-you" : "";
+  return mentionsAny(text, own ? selfHandles(p) : handlesInDraw(p)) || written() ? " names-you" : "";
 }
 
 /** What an @name in `p` can name, as the window knows it now. */
@@ -1910,6 +1919,9 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const who = r.from || name;
     const replyKey = `${t.id}#${n}`;
     const display = withoutStatusLine(withoutTicket(stripMarkers(r.text)));
+    const named = namesYou(p, display, false, true);
+    // A Plow chat's reply can be a person's words, so it is never drawn as routine.
+    const loud = (!!t.bot && !help && !fromOwnerAgent(r.from, t.bot)) || speaksToPerson(r.text, () => named !== "");
     const copyReply = () => withImages(p.id, copyableReply(r.text));
     // An alias that no longer reaches a Plow chat may have answered some other way.
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
@@ -1919,7 +1931,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const agent = agentFor(target ?? p, t, r.from);
     const msg = h(
       "div",
-      { class: `msg spoken${needsPerson(r.text) ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}${namesYou(p, display, false, true)}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
+      { class: `msg spoken${loud ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}${named}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
       h("div", { class: "who" },
         help ? asFace(helpFace())
           // A Plow chat can answer with a person's words, and nothing here says which it was.
