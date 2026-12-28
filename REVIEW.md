@@ -114,6 +114,8 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    The host also asked (msg-01MADQTHXVTZV6469905F58PJ6) that folding a Mac in the Agents
    panel hides every agent on it, its Concierge too; the Mac's row, or its folded person's,
    keeps the red count.
+   And that Threads' **Unread** drops a thread once it is read, though it still needs the
+   person: a red line above the list says how many do, and opens **All**, which marks them.
    A rule that clears or hides such a row on its own is replayed over the host's saved
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker

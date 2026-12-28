@@ -247,10 +247,10 @@ describe("the thread panel", () => {
     expect([...row.querySelectorAll<HTMLElement>(".thread-faces > *")].map((f) => f.title || f.getAttribute("aria-label") || f.querySelector("[title]")?.getAttribute("title"))).toEqual(["birch", "AD"]);
   });
 
-  it("lists the unread threads until All is picked, and drops one once it is opened unless it waits on the person", async () => {
+  it("lists the unread threads until All is picked, and drops one once it is opened, though it waits on the person", async () => {
     const { chat } = await start();
     const { threadsView } = await import("./chatView");
-    const { listThreads, setThread, threadUnread } = await import("../threadOpen");
+    const { listThreads, markThreadRead, setThread, threadUnread } = await import("../threadOpen");
     threadUnread("p", "a", 0);
     const later = Date.now() + 60_000;
     chat.threads.set("p", [sent("a", 1, "Read already"), answer("a", 2, "Yes."), sent("b", 3, "First"), answer("b", later, "Done."), sent("c", 4, "Second"), answer("c", later + 1, "Done too.")] as never);
@@ -264,10 +264,22 @@ describe("the thread panel", () => {
     expect(pressed()).toEqual(["Unread", "Most recent"]);
     setThread("p", "c");
     expect(shown()).toEqual(["b"]);
-    // One still waiting on them stays though it is read.
-    (await import("../chat")).replaceThread("p", [...chat.threads.get("p")!, { type: "posted", id: "q", at: Date.now() - 1000, file: "q.md", text: "<!-- yoke:needs-answer -->\nWhich one?", answers: "a" }] as never);
-    expect(shown()).toEqual(["b", "a"]);
-    press("All");
+    const owed = () => view().querySelector<HTMLButtonElement>(".threads-owed");
+    expect(owed()).toBeNull();
+    // One that waits on them drops out too once read, and a line says how many do.
+    (await import("../chat")).replaceThread("p", [...chat.threads.get("p")!, { type: "posted", id: "q", at: later - 1, file: "q.md", text: "<!-- yoke:needs-answer -->\nWhich one?", answers: "a" }] as never);
+    expect(shown(), "not read yet").toEqual(["b", "a"]);
+    expect(owed()).toBeNull();
+    setThread("p", "a");
+    expect(shown(), "at once, while it is open").toEqual(["c", "b"]);
+    markThreadRead("p", "a", later - 1);
+    setThread("p", "c");
+    expect(shown(), "and once another is").toEqual(["b"]);
+    expect(owed()!.textContent).toBe("1 thread you've read needs you");
+    owed()!.click();
+    expect(pressed()).toEqual(["All", "Most recent"]);
+    expect(owed(), "All lists it").toBeNull();
+    expect(view().querySelector('.threads-item[data-thread="a"] .threads-needs-you')).not.toBeNull();
     press("Mentions first");
     expect(shown()).toEqual(["c", "b", "a"]);
     expect(pressed()).toEqual(["All", "Mentions first"]);
@@ -299,6 +311,7 @@ describe("the thread panel", () => {
   it("opens a waiting thread at the message that asks, from its row and from the line in the channel", async () => {
     const { chat, draw, openThread } = await start();
     const { threadsView } = await import("./chatView");
+    (await import("../threadOpen")).pickThreads({ all: true });
     const now = Date.now();
     chat.threads.set("p", [
       sent("a", now - 9000, "Which logo?"), answer("a", now - 8000, "<!-- yoke:needs-answer -->\nThe round one, or the square one?"),
@@ -949,7 +962,7 @@ describe("the thread panel", () => {
     }
   });
 
-  it("keeps a read thread in a joined person's unread list while their reply to it didn't go", async () => {
+  it("says in a joined person's unread list that a thread they read needs them, while their reply to it didn't go", async () => {
     const context = encodeReply({ id: "m", source: "reply|m|m.md", from: "AD", text: "Yes." });
     const outbox: unknown[] = [];
     Object.assign(app.state, { role: "guest", joined: [{ room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox }] });
@@ -962,6 +975,10 @@ describe("the thread panel", () => {
       outbox.push({ id: "o", at: 9, text: "Send it", context });
       expect(rows()).toEqual([]);
       outbox.splice(0, 1, { id: "o", at: 9, text: "Send it", context, ack: { status: "refused", message: "No" } });
+      expect(rows()).toEqual([]);
+      const owed = () => threadsView(p as never).querySelector<HTMLButtonElement>(".threads-owed");
+      expect(owed()?.textContent).toBe("1 thread you've read needs you");
+      owed()!.click();
       expect(rows()).toEqual([["m", true]]);
     } finally {
       Object.assign(app.state, { role: "host", joined: [] });
