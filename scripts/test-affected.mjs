@@ -88,6 +88,7 @@ function usesIn(files, read) {
   return { users, modules };
 }
 
+const STRINGS = /'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g;
 const withoutComments = (text) => text.replace(/(^[-+]?\s*(\/\/|\*|\/\*)|\s\/\/).*$/gm, "");
 /** The paths a check's code names, each read from the root and from dev/. A bare file name can be a label. */
 const pathsIn = (text) => new Set([...withoutComments(text).matchAll(/["'`}]([\w@./-]*\/[\w.-]+)/g)].flatMap(([, p]) => [path.join("/", p).slice(1), path.join("dev", p)]));
@@ -95,7 +96,7 @@ const pathsIn = (text) => new Set([...withoutComments(text).matchAll(/["'`}]([\w
 function controlsIn(text) {
   const code = withoutComments(text).replace(/\$\{[^}]*\}/g, " ");
   const found = new Set([...code.matchAll(/class(?:Name)?\s*[:=]\s*["'`]([^"'`]*)/g)].flatMap((m) => m[1].split(/\s+/)).filter((w) => /^[a-z][\w-]*$/.test(w)).map((w) => `.${w}`));
-  for (const [, a, b, c] of code.matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)) {
+  for (const [, a, b, c] of code.matchAll(STRINGS)) {
     const said = a ?? b ?? c;
     for (const [name] of said.matchAll(/(?<!\/)\.[a-z][\w-]*/g)) found.add(name);
     for (const m of said.matchAll(/aria-label[*^]?=\\?["']?([^"'\]\\]+)/g)) found.add(m[1]);
@@ -106,8 +107,11 @@ function controlsIn(text) {
 }
 
 /** The patterns a check finds controls by, each with whether it matches a label. */
-const patternsIn = (text) => [...withoutComments(text).matchAll(/(?:(?:name|hasText):\s*|getBy\w+\()\/((?:[^/\\\n]|\\.)+)\/([a-z]*)/g)]
-  .map(([, source, flags]) => ({ said: `/${source}/${flags}`, finds: (label) => !label.startsWith(".") && new RegExp(source, flags.replace(/[gy]/g, "")).test(label) }));
+const patternsIn = (text) => [...withoutComments(text).matchAll(/(?:(?:name|hasText):\s*|getBy\w+\()\/((?:[^/\\\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+)\/([a-z]*)/g)].flatMap(([, source, flags]) => {
+  let pattern;
+  try { pattern = new RegExp(source, flags.replace(/[gy]/g, "")); } catch { return []; }
+  return [{ said: `/${source}/${flags}`, finds: (label) => !label.startsWith(".") && pattern.test(label) }];
+});
 
 /** The changed lines of a diff, those that start with one of `signs`, file by file. */
 const linesOf = (diff, signs) => diff.split(/^diff --git /m).map((part) => ({ css: /^\S+\.css /.test(part), lines: part.split("\n").filter((l) => signs.includes(l[0]) && !/^(---|\+\+\+) /.test(l)).join("\n") }));
@@ -120,7 +124,9 @@ const namesOn = (diff, signs) => new Set(linesOf(diff, signs).flatMap(({ css, li
 function checksLeftBehind(files, read, changed, diff, sinceFork) {
   if (!namesOn(diff + sinceFork, "-").size) return [];
   const src = files.filter((f) => f.startsWith("src/") && !isUiTest(f)).map(read);
-  const words = new Set(src.join("\n").match(/[a-z][\w-]*/g)), left = [...new Set(src.flatMap((text) => [...controlsIn(text)]))].filter((n) => !n.startsWith("."));
+  // A class is still there when a string in the code can set it. A style left behind for it can't, nor can a sentence.
+  const strings = files.filter((f) => /^src\/.*\.(ts|tsx|js|mjs)$/.test(f) && !isUiTest(f)).flatMap((f) => [...withoutComments(read(f)).matchAll(STRINGS)].map(([, a, b, c]) => a ?? b ?? c));
+  const words = new Set(strings.filter((said) => !/^[A-Z].*\s/.test(said)).flatMap((said) => said.match(/[a-z][\w-]*/g) ?? [])), left = [...new Set(src.flatMap((text) => [...controlsIn(text)]))].filter((n) => !n.startsWith("."));
   const labelsLeft = new Set(left);
   const goneIn = (d) => [...namesOn(d, "-")].filter((n) => (n.startsWith(".") ? !words.has(n.slice(1)) : !labelsLeft.has(n)));
   const gone = goneIn(diff), goneSinceFork = goneIn(sinceFork);
@@ -148,12 +154,15 @@ function checksFor(files, read, changed, diff) {
     .filter(({ why }) => why.length).sort((a, b) => weigh(b.why) - weigh(a.why));
 }
 
-/** The command that runs a browser check, or where to read it when check-ui.py alone isn't enough. */
-export function checkCommand(check, text) {
+/** The command that runs a browser check, or where to read it when check-ui.py alone isn't enough. It
+ *  allows the longer of the times the check's own text and `ci`, CI's workflow, give it. */
+export function checkCommand(check, text, ci = "") {
   if (/\/release-[^/]+$/.test(check)) return 'python3 scripts/check-ui.py --timeout 900 -- node scripts/screenshots/release-features.mjs --all --out "$(mktemp -d)"';
   if (!/YOKE_MOCK_URL|check-ui\.py/.test(text) || /build:web|_FIXTURE=|env\.VOICE_SHOTS;/.test(text)) return `see the top of ${check} for how to run it`;
-  const timeout = text.match(/check-ui\.py.* --timeout (\d+)/)?.[1];
-  return `python3 scripts/check-ui.py ${timeout ? `--timeout ${timeout} ` : ""}-- node ${check}${text.includes("process.argv") ? ' "$(mktemp -d)"' : ""}`;
+  const inCi = ci.split("\n").filter((l) => l.includes(check)).join("\n");
+  const timeout = Math.max(0, ...[text, inCi].map((t) => Number(t.match(/check-ui\.py.* --timeout (\d+)/)?.[1] ?? 0)));
+  const folder = /path:\s*process\.argv\[2\]/.test(text) ? ' "$(mktemp -d)/shot.png"' : ' "$(mktemp -d)"';
+  return `python3 scripts/check-ui.py ${timeout ? `--timeout ${timeout} ` : ""}-- node ${check}${text.includes("process.argv") ? folder : ""}`;
 }
 
 /** The tests that use the files in `changed` or, for browser checks, share names with `diff`, and the changed files no test was found for. */
@@ -368,8 +377,8 @@ function main() {
   if (picked.untested.length) console.log(`No test found for: ${picked.untested.join(" ")}`);
   console.log("The rest is left to CI.");
   // CI runs the scenes through the script that captures them.
-  const inCi = (check) => read(".github/workflows/ci.yml").includes(check.replace("release-scenes", "release-features"));
-  const line = ({ check, why }) => `  ${why.slice(0, 3).join(", ")}: ${checkCommand(check, read(check))}${inCi(check) ? "  (CI runs it)" : ""}`;
+  const ci = read(".github/workflows/ci.yml"), inCi = (check) => ci.includes(check.replace("release-scenes", "release-features"));
+  const line = ({ check, why }) => `  ${why.slice(0, 3).join(", ")}: ${checkCommand(check, read(check), ci)}${inCi(check) ? "  (CI runs it)" : ""}`;
   const leftBehind = picked.leftBehind.filter((c) => existsSync(join(root, c.check)));
   if (leftBehind.length) {
     console.log("\nBrowser checks that still name something src/ no longer has, so they may fail now. Look at each, fix the name if it's yours, and run it:");

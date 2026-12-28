@@ -202,32 +202,39 @@ describe("the browser checks a change may break", () => {
   });
   it("that still name a label or class the change took out of src/ are told apart, whatever way they name it", () => {
     const pressing: Record<string, string> = {
-      "src/side.ts": 'button("Zap", open, "zap-row"); button("Undo the box");',
+      "src/side.ts": 'button("Zap", open, "zap-row"); button("Undo the box"); const drawer = 1; say("Open the drawer"); // drawer\nel.classList.add("sheet"); h("i", { class: `row ${on ? "lit" : ""}` });',
+      "src/side.css": ".drawer { color: red }",
       "src/side.test.ts": 'getByText("Zip it all"); // zip-row',
       "dev/whole.check.mjs": "page.getByText('Zip it all');",
       "dev/part.check.mjs": "page.getByRole('button', { name: 'Zip it' });",
       "dev/pattern.check.mjs": "page.getByRole('button', { name: /^zip/i });",
-      "dev/kept.check.mjs": "page.getByText('Zap'); page.getByText('Undo the box'); page.getByText(/the box/); page.getByText('Undo'); // Zip it all",
+      "dev/kept.check.mjs": "page.getByText('Zap'); page.getByText('Undo the box'); page.getByText(/the box/); page.getByText('Undo'); page.locator('.sheet .lit'); // Zip it all",
+      "dev/odd.check.mjs": "page.getByText(/[^/]+ it all$/); page.getByText(/(?<bad/); page.locator('.drawer');",
       "scripts/check-first-run.mjs": "page.locator('.zip-row');",
       "scripts/check-web-build.test.mjs": "page.locator('.zip-row');",
       "scripts/screenshots/release-scenes.mjs": "page.getByLabel('Zip it all');",
       ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [`dev/many${n}.check.mjs`, "page.getByText('Zip it all');"])),
     };
-    const diff = diffOf("src/side.ts", '-button("Zip it all", open, "zip-row"); button("Undo the box"); button("Open the box");', '+button("Zap", open, "zap-row"); button("Undo the box");');
+    const diff = diffOf("src/side.ts", '-button("Zip it all", open, "zip-row"); button("Undo the box"); button("Open the box"); h("i", { class: "drawer sheet lit" });', '+button("Zap", open, "zap-row"); button("Undo the box");');
     const left = pick(Object.keys(pressing), (f: string) => pressing[f] ?? "", ["src/side.ts", "dev/whole.check.mjs"], diff).leftBehind;
     expect(left.filter(({ check }) => !check.startsWith("dev/many"))).toEqual([
       { check: "dev/whole.check.mjs", why: ["Zip it all"] },
       { check: "dev/part.check.mjs", why: ["Zip it"] },
       { check: "dev/pattern.check.mjs", why: ["/^zip/i"] },
+      { check: "dev/odd.check.mjs", why: [".drawer", "/[^/]+ it all$/"] },
       { check: "scripts/check-first-run.mjs", why: [".zip-row"] },
       { check: "scripts/screenshots/release-scenes.mjs", why: ["Zip it all"] },
     ]);
-    expect(left).toHaveLength(13);
+    expect(left).toHaveLength(14);
   });
   it("come with the command that runs each", () => {
     expect(checkCommand("scripts/screenshots/release-scenes.mjs", "export const SCENES = {};")).toBe('python3 scripts/check-ui.py --timeout 900 -- node scripts/screenshots/release-features.mjs --all --out "$(mktemp -d)"');
     expect(checkCommand("dev/a.check.mjs", opens)).toBe("python3 scripts/check-ui.py -- node dev/a.check.mjs");
     expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs OUT\n${opens} process.argv[2]`)).toBe('python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs "$(mktemp -d)"');
+    expect(checkCommand("dev/a.check.mjs", `${opens} page.screenshot({ path: process.argv[2] })`)).toBe('python3 scripts/check-ui.py -- node dev/a.check.mjs "$(mktemp -d)/shot.png"');
+    const ci = "run: python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs\nrun: python3 scripts/check-ui.py --timeout 900 -- node dev/b.check.mjs";
+    expect(checkCommand("dev/a.check.mjs", opens, ci)).toBe("python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs");
+    expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py --timeout 400 -- node dev/a.check.mjs\n${opens}`, ci)).toContain("--timeout 400 ");
     for (const setup of ["// npm run build:web &&", "// PAGE_FIXTURE=...", "const out = process.env.VOICE_SHOTS; //"]) expect(checkCommand("dev/a.check.mjs", `${setup} check-ui.py\n${opens}`)).toBe("see the top of dev/a.check.mjs for how to run it");
   });
 });
