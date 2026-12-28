@@ -677,6 +677,7 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .room-role, .domain-role, .share-link-role { padding: 1px 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
 .room-held { color: var(--ink, inherit); }
 .room-held-since { color: var(--muted); }
+.room-hire-note { margin: 2px 0 0; color: var(--muted); overflow-wrap: anywhere; }
 .room-note { color: var(--faint); }
 /* A set height, so a redraw moves nothing while the picture is read again. */
 .room-held .message-image img, .inbox .inbox-request-text .message-image img { height: 120px; object-position: left; }
@@ -1540,9 +1541,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-step[hidden], .image-dialog:has(> .viewer-annotation) > .viewer-step { display: none; }
 /* Outlined, so a black button has an edge on the dark backdrop. */
 .viewer-edit, .viewer-close, .viewer-annotation-actions .btn:not(.primary) { flex: none; box-shadow: inset 0 0 0 1px #cfccc4; }
-.image-dialog:has(> .viewer-actions) > img { max-height: calc(100vh - 168px); }
-.viewer-actions { display: flex; flex-wrap: nowrap; align-self: center; }
-.viewer-actions, .viewer-zoom { gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
+.image-dialog:has(> .viewer-actions, > .viewer-action-groups) > img { max-height: calc(100vh - 168px); }
+.viewer-actions, .viewer-support { display: flex; flex-wrap: nowrap; align-self: center; }
+.viewer-actions, .viewer-support, .viewer-zoom { gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
+.viewer-action-groups { display: flex; flex-wrap: wrap; align-self: center; justify-content: center; gap: 8px; }
 .viewer-action, .viewer-zoom-step { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 4px; color: var(--ink); cursor: pointer; }
 .viewer-action:hover:not([aria-disabled="true"]), .viewer-zoom-step:hover:not([aria-disabled="true"]) { background: var(--side-hover); }
 .viewer-action:focus-visible, .viewer-zoom-step:focus-visible { outline-offset: -2px; }
@@ -1860,7 +1862,8 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .inbox .inbox-request-text { overflow-wrap: anywhere; white-space: pre-wrap; }
 .inbox .inbox-request .inbox-who { max-width: 220px; }
 .inbox .inbox-request-actions { display: flex; gap: 6px; align-items: baseline; }
-.inbox .inbox-request > .room-note { grid-column: 1 / -1; margin: 0; }
+.inbox .inbox-request > .room-note, .inbox .inbox-request > .inbox-hire-note { grid-column: 1 / -1; margin: 0; }
+.inbox .inbox-hire-note { color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 700px) { .inbox .inbox-request { grid-template-columns: max-content max-content minmax(0, 1fr) auto; } .inbox .inbox-request .inbox-who { grid-column: 4; max-width: 45vw; } .inbox .inbox-request-text, .inbox .inbox-request-actions { grid-column: 1 / -1; } }
 
 /* Unread counts in the sidebar: a project's chat. */
