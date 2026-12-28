@@ -1,9 +1,11 @@
 """own-mac-worker.py on a real Mac: what a job can't leave behind. Needs macOS's own sandbox, so it skips elsewhere."""
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = os.path.join(os.path.dirname(__file__), "..", "ci", "own-mac-worker.py")
@@ -22,10 +24,12 @@ class OwnMacWorker(unittest.TestCase):
         # The real shared folders hold other programs' files on this Mac, so stand-ins are used instead.
         with open(f"{self.root}/run.py", "w") as f:
             f.write(
-                "import importlib.util, sys\n"
+                "import importlib.util, stat, sys\n"
                 f"spec = importlib.util.spec_from_file_location('w', {self.root + '/own-mac-worker.py'!r})\n"
                 "w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)\n"
                 f"w.SHARED_TMP = {self.shared!r}\n"
+                # Only root can set the flag macOS puts on its services' folders, so one a test may set stands in for it.
+                "w.stat.SF_NOUNLINK = w.stat.UF_HIDDEN\n"
                 "sys.exit(w.main(sys.argv[1:]))\n"
             )
         self.kept = sorted(["home", "own-mac-worker.py", "runner", "run.py", "tmp0", "tmp1"])
@@ -70,6 +74,28 @@ class OwnMacWorker(unittest.TestCase):
         self.assertEqual((code, out), (0, "hi\nhi\n"))
         self.assertEqual([os.listdir(d) for d in self.shared], [[], ['was "there"']])
         self.assertTrue(os.path.exists(f"{self.root}/home/.cargo/bin/tool"))
+
+    def test_nothing_stays_in_a_folder_macos_keeps_in_the_shared_ones(self):
+        there, new = f"{self.shared[1]}/service", f"{self.shared[1]}/new-service"
+        os.mkdir(there)
+        subprocess.run(["/usr/bin/chflags", "hidden", there], check=True)
+        out = self.job(f'touch {there}/left 2>/dev/null || echo refused; mkdir {new}; chflags hidden {new}; mkdir {new}/d; touch {new}/d/left; chflags uchg {new}/d/left')[1]
+        self.assertEqual(out, "refused\n")
+        self.assertEqual((os.listdir(there), os.listdir(new)), ([], []))
+
+    def test_a_cancelled_job_ends_and_is_cleared_away(self):
+        with open(f"{self.root}/runner/bin/Runner.Worker", "w") as f:
+            f.write("#!/bin/bash\ntrap '' TERM INT\necho started\nsleep 60 & wait\n")
+        os.chmod(f"{self.root}/runner/bin/Runner.Worker", 0o755)
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            job = subprocess.Popen(["/usr/bin/python3", "-B", f"{self.root}/run.py"], stdout=subprocess.PIPE, text=True)
+            self.assertEqual(job.stdout.readline(), "started\n")
+            time.sleep(0.5)
+            job.send_signal(sig)
+            self.assertEqual(job.wait(timeout=30), 137)
+            self.assertEqual(job.stdout.read(), "")  # It ends only once no process of the job holds it.
+            job.stdout.close()
+            self.assertEqual(self.left(), self.kept)
 
     def test_ps_works_in_a_job(self):
         self.assertIn("launchd", self.job("ps -p 1 -o comm=")[1])

@@ -34,8 +34,9 @@ BEFORE = os.path.join(ROOT, "shared-before.json")  # What was in them before the
 MARK = "is.yoke.own-mac-job." + hashlib.sha256(ROOT.encode()).hexdigest()[:16]
 
 # Everything is allowed but what follows. `signal` and `mach-priv-task-port` keep a job off the runner itself, which
-# holds the sign-in that later jobs come through.
-# `ps` runs as root, which a sandbox refuses, and only reads. The rest would have another program, outside the sandbox, act for it.
+# holds the sign-in that later jobs come through. `ps` runs as root, which a sandbox refuses, and only reads. The rest
+# would have another program, outside the sandbox, act for the job. Without SecurityServer and authd, a use of the
+# keychain fails instead of asking on that Mac's screen and waiting for an answer.
 SANDBOX = """(version 1)
 (allow default)
 (deny file-write*)
@@ -49,6 +50,7 @@ SANDBOX = """(version 1)
 (deny appleevent-send)
 (deny user-preference-write)
 (deny mach-lookup (global-name "com.apple.pasteboard.1") (global-name "com.apple.DiskArbitration.diskarbitrationd"))
+(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.authd"))
 (deny process-exec* (literal "/usr/bin/hdiutil"))
 (deny mach-lookup (global-name (param "MARK")))
 """
@@ -103,16 +105,8 @@ def end_processes():
 
 
 def shared():
-    """This user's entries in the shared temporary folders, but for those macOS keeps there for its own services."""
-    found = []
-    for path in (entry.path for folder in SHARED_TMP for entry in os.scandir(folder)):
-        try:
-            is_ = os.lstat(path)
-        except FileNotFoundError:
-            continue
-        if is_.st_uid == os.getuid() and not is_.st_flags & stat.SF_NOUNLINK:  # Only root can set that flag.
-            found.append(path)
-    return found
+    """Everything in the shared temporary folders."""
+    return [entry.path for folder in SHARED_TMP for entry in os.scandir(folder)]
 
 
 def delete(path):
@@ -122,6 +116,23 @@ def delete(path):
     subprocess.run(["/bin/rm", "-rf", path])
     if os.path.lexists(path):
         raise RuntimeError(f"couldn't delete {path}")
+
+
+def delete_new(path):
+    """Deletes what appeared in a shared folder during a job. macOS's services and other users make folders there too,
+    which only they can delete: in those, whatever this user has goes."""
+    try:
+        is_ = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if is_.st_uid == os.getuid() and not is_.st_flags & stat.SF_NOUNLINK:  # Only root can set that flag.
+        return delete(path)
+    if stat.S_ISDIR(is_.st_mode):
+        mine = ["/usr/bin/find", path, "-mindepth", "1", "-user", str(os.getuid())]
+        subprocess.run([*mine, "-exec", "/usr/bin/chflags", "-h", "0", "{}", "+"], stderr=subprocess.DEVNULL)
+        subprocess.run([*mine, "-delete"], stderr=subprocess.DEVNULL)
+        if subprocess.run(mine, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout:
+            raise RuntimeError(f"couldn't empty {path}")
 
 
 def clear():
@@ -135,7 +146,7 @@ def clear():
         before = set(json.load(f))
     for path in shared():
         if path not in before:
-            delete(path)
+            delete_new(path)
     os.remove(BEFORE)
 
 
