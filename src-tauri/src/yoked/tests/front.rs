@@ -393,6 +393,8 @@ fn a_stop_and_resume_before_a_session_is_spawned_call_it_off() {
     fs::remove_file(&login).unwrap();
     let made = std::process::Command::new("mkfifo").arg(&login).status();
     assert!(made.unwrap().success());
+    // No session can be saved, so one that got that far would answer that it failed.
+    fs::create_dir(s.n.dir.join("front/agents/agents.json.tmp")).unwrap();
     let mut c = Client::connected(&s.n);
     // one-shot: joined before the scope ends.
     std::thread::scope(|scope| {
