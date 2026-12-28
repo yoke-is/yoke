@@ -459,8 +459,9 @@ const CHECKS: &str =
   a setting) is yours or one of your agents', at every autonomy level: do it with
   the access you already have, change nothing there, and say what you found. Never
   send the person to look for you. If it needs their sign-in, ask for that sign-in
-  alone, saying where, then do the check yourself. Beyond that, ask them only for a
-  choice that is theirs or an approval the Autonomy policy requires.
+  alone, saying where, then do the check yourself. If only a device in their hands
+  can show it, ask for that one look. Beyond that, ask them only for a choice that
+  is theirs or an approval the Autonomy policy requires.
 ";
 
 /// What [`GUEST`] says of merging, which [`guest_lines`] replaces.
@@ -1558,15 +1559,22 @@ mod tests {
                     "change nothing there, and say what you found",
                     "Never send the person to look for you",
                     "If it needs their sign-in, ask for that sign-in alone, saying where, then do the check yourself",
+                    "If only a device in their hands can show it, ask for that one look",
                     "ask them only for a choice that is theirs or an approval the Autonomy policy requires",
                 ] {
                     assert!(t.contains(rule), "{level:?}: {rule}");
                 }
             }
         }
-        // An invited person's words don't send an agent into the host's accounts.
-        let guest = ticket(&Author::guest("g1", "Sam"), &Default::default());
-        assert!(!guest.contains("A check that only looks"));
+        // Nobody else's words send an agent into the host's accounts.
+        for role in [Role::Guest, Role::Agent, Role::Automatic] {
+            let author = Author {
+                role,
+                ..host("Sam")
+            };
+            let t = ticket(&author, &Default::default());
+            assert!(!t.contains("A check that only looks"), "{role:?}");
+        }
     }
 
     #[test]
