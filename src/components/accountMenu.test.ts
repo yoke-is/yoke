@@ -111,14 +111,19 @@ describe("account menu", () => {
     const browser = { permission: "default", requestPermission: vi.fn(async () => (browser.permission = "granted")) };
     vi.stubGlobal("Notification", browser);
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual([]);
+    expect(labels(draw())).toEqual(["Send messages with ⌘Return"]);
     platform.browserGuest = true;
-    expect(labels(draw())).toEqual(["Turn on notifications"]);
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    expect(labels(draw())).toEqual(["Send messages with Ctrl+Return", "Turn on notifications"]);
+    // Before a project is open the web app is no one's guest yet, and has no Settings either.
+    app.state.role = "host";
+    expect(labels(draw())).toEqual(["Send messages with Ctrl+Return", "Turn on notifications"]);
+    app.state.role = "guest";
     expect(draw().querySelector(".account-more")!.getAttribute("aria-label")).toBe("More");
     press(draw(), "Turn on notifications");
     expect(browser.requestPermission).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
-    // Nothing is left to choose, so no caret opens an empty menu.
+    // Signed out there, the key that sends is no reason for a menu: there is no box to send from.
     expect(draw().querySelector(".account-more")).toBeNull();
     browser.permission = "denied";
     expect(draw().querySelector(".account-more")).toBeNull();
@@ -140,10 +145,34 @@ describe("account menu", () => {
     expect(draw().querySelector(".account-menu")).toBeNull();
   });
 
-  it("a guest gets no Settings", () => {
+  it("when the menu empties, focus goes to the sign-in button, from the caret or from inside the open menu", () => {
+    app.state.role = "guest";
+    platform.browserGuest = true;
+    const browser = { permission: "default" };
+    vi.stubGlobal("Notification", browser);
+    for (const from of [".account-more", ".account-menu .item"]) {
+      browser.permission = "default";
+      if (!draw().querySelector(".account-menu")) document.querySelector<HTMLButtonElement>(".account-more")!.click();
+      draw();
+      document.querySelector<HTMLElement>(from)!.focus();
+      expect(document.activeElement!.matches(from)).toBe(true);
+      browser.permission = "granted";
+      draw();
+      expect(document.querySelector(".account-menu, .account-more")).toBeNull();
+      expect(document.activeElement).toBe(document.querySelector(".account button.sign-in"));
+    }
+  });
+
+  it("a guest gets no Settings, and picks the key that sends here", () => {
     app.state.role = "guest";
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual([]);
+    expect(labels(draw())).toEqual(["Send messages with ⌘Return"]);
+    const tick = () => draw().querySelector<HTMLElement>("[role=menuitemcheckbox]")!;
+    expect(tick().getAttribute("aria-checked")).toBe("false");
+    tick().click();
+    expect(tick().getAttribute("aria-checked")).toBe("true");
+    tick().click();
+    expect(tick().getAttribute("aria-checked")).toBe("false");
     expect(draw().querySelector(".menu-version")).not.toBeNull();
   });
 

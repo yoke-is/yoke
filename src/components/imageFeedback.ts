@@ -1,4 +1,4 @@
-// The toolbar on an image in a chat message: thumbs up, thumbs down and Annotate. Each one
+// The toolbar on an image in a chat message: thumbs up, thumbs down and Sketch. Each one
 // answers with a reply quoting that image, so the thread keeps it and the agent gets it.
 import { Check, ThumbsDown, ThumbsUp } from "lucide";
 import { render } from "../app";
@@ -8,6 +8,7 @@ import { h } from "../dom";
 import { annotationScene, choiceText, chosenImage, imageReactions, imageReference, REACTION_TEXT, type Reaction } from "../imageFeedbackLogic";
 import type { Project } from "../logic";
 import { encodeReply } from "../replyLogic";
+import { read } from "../messageReads";
 import { sourceAt } from "../replySources";
 import { turns, type ChatEvent, type Turn } from "../thread";
 import { roleIn, viewerIn } from "../role";
@@ -15,7 +16,7 @@ import { openThread } from "../threadOpen";
 import { draw, moveSketch } from "./attachments";
 import { currentChannel } from "./channelsPanel";
 import { replyTo } from "./composer";
-import { CanvasIcon, icon, iconButton } from "./icons";
+import { icon, iconButton, SketchPencilIcon } from "./icons";
 import type { ImageTools } from "./messageImage";
 
 const NAMES: Record<Reaction, string> = { up: "thumbs up", down: "thumbs down" };
@@ -31,14 +32,17 @@ function folded(events: ChatEvent[]): Turn[] {
 /** The toolbar for each image of the message at `key` (a turn id, or `turn#n` for a reply) in `p`'s thread. */
 export function imageTools(p: Project, key: string): ImageTools {
   return ({ src, alt, index, img }) => {
-    const events = chat.threads.get(p.id) ?? [];
-    const message = sourceAt(events, key);
-    if (!message) return null;
-    const ref = imageReference(message, index, alt);
-    const all = folded(events);
-    const counts = imageReactions(all, ref.source, index, viewerIn(p.id));
-    const latest = ref.option ? chosenImage(all, ref.id, viewerIn(p.id)) : null;
-    const chosen = latest?.source === ref.source && latest.image === index;
+    const said = read(() => {
+      const events = chat.threads.get(p.id) ?? [];
+      const message = sourceAt(events, key);
+      if (!message) return null;
+      const ref = imageReference(message, index, alt);
+      const all = folded(events);
+      const latest = ref.option ? chosenImage(all, ref.id, viewerIn(p.id)) : null;
+      return { ref, counts: imageReactions(all, ref.source, index, viewerIn(p.id)), chosen: latest?.source === ref.source && latest.image === index };
+    });
+    if (!said) return null;
+    const { ref, counts, chosen } = said;
     let sending = false;
     /** Send `text` as a reply quoting this image; `what` names it in the error a failed send shows. */
     const reply = async (text: string, what: string) => {
@@ -76,7 +80,7 @@ export function imageTools(p: Project, key: string): ImageTools {
     }
     // Attaching a drawing is the host's: a guest's window attaches nothing.
     const annotate = roleIn(p.id) === "host"
-      ? iconButton(CanvasIcon, "Annotate", () => void annotateImage(p, ref, src, img), "image-tool")
+      ? iconButton(SketchPencilIcon, "Sketch", () => void annotateImage(p, ref, src, img), "image-tool")
       : null;
     const bar = h("div", { class: "image-tools", role: "toolbar", "aria-label": `${alt || "Image"}: feedback` }, ...buttons, annotate);
     const shown = (["up", "down"] as Reaction[]).filter((r) => counts[r] > 0);
@@ -104,7 +108,7 @@ async function annotateImage(p: Project, ref: Parameters<typeof replyTo>[1], src
     moveSketch(p.id, openThread(p.id)?.root ?? "");
     render();
   } catch (e) {
-    chat.sendError.set(p.id, "Couldn't open that image to annotate. Try again once it has loaded.");
+    chat.sendError.set(p.id, "Couldn't open that image to sketch on. Try again once it has loaded.");
     console.error("annotate failed", e);
     render();
   }
