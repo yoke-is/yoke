@@ -38,11 +38,13 @@ pub fn spot(place: &Place, disk: &dyn Disk, folder: &Path) -> Result<Spot, Strin
         return Err("the image isn't open".into());
     }
     let mut image = real(&place.at)?;
-    image.push(FILES);
-    if there(&image)? && !std::fs::symlink_metadata(&image).is_ok_and(|is| is.is_dir()) {
-        return Err(format!("{} isn't a folder", image.display()));
+    for part in [FILES, "tracker"] {
+        image.push(part);
+        // A link here would lead the tracker out of the image.
+        if there(&image)? && !std::fs::symlink_metadata(&image).is_ok_and(|is| is.is_dir()) {
+            return Err(format!("{} isn't a folder", image.display()));
+        }
     }
-    image.push("tracker");
     let folder = real(folder)?;
     // The project's own `.beads` is the tracker to move, so its folder isn't looked in.
     for path in [&image, &folder] {

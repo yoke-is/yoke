@@ -82,6 +82,12 @@ fn a_tracker_with_none_above_it_has_a_place_in_the_image() {
     assert_eq!(link, mac.root.join("home/code/app/.beads"));
     // The same once the image has files in use.
     std::fs::create_dir(mac.place.at.join("files")).unwrap();
+    assert_eq!(
+        mac.ask("home/code/app").unwrap(),
+        (image.clone(), link.clone())
+    );
+    // And once a tracker is there, which is for whoever moves one to deal with.
+    std::fs::create_dir(&image).unwrap();
     assert_eq!(mac.ask("home/code/app").unwrap(), (image, link));
 }
 
@@ -146,11 +152,27 @@ fn a_link_named_beads_counts_even_when_it_leads_nowhere() {
 fn what_cant_be_looked_at_is_refused() {
     let mac = Mac::new();
     assert!(mac.ask("home/code/gone").is_err());
+    let files = mac.place.at.join("files");
+    let is_refused = |why: &str| {
+        let said = mac.ask("home/code/app").unwrap_err();
+        assert!(said.contains(why), "{said}");
+    };
     // A link in the image would lead the tracker out of it.
-    symlink(mac.root.join("home"), mac.place.at.join("files")).unwrap();
-    let said = mac.ask("home/code/app").unwrap_err();
-    assert!(said.contains("isn't a folder"), "{said}");
-    std::fs::remove_file(mac.place.at.join("files")).unwrap();
+    symlink(mac.root.join("home"), &files).unwrap();
+    is_refused("files isn't a folder");
+    std::fs::remove_file(&files).unwrap();
+    std::fs::create_dir(&files).unwrap();
+    symlink(mac.root.join("home"), files.join("tracker")).unwrap();
+    is_refused("tracker isn't a folder");
+    std::fs::remove_file(files.join("tracker")).unwrap();
+    // A folder that can't be looked in might have a tracker.
+    let mode = |to| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&files, std::fs::Permissions::from_mode(to)).unwrap();
+    };
+    mode(0o000);
+    is_refused("couldn't look for");
+    mode(0o700);
 
     close(&mac.place, &mac.disk, false).unwrap();
     let said = mac.ask("home/code/app").unwrap_err();
