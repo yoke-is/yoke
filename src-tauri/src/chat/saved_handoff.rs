@@ -537,7 +537,9 @@ impl Threads {
             ));
         };
         let project = bridge.store().get_project(to)?;
-        let agent = has_now(bridge, to, a);
+        let moved = (a.ticket.as_deref())
+            .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
+        let agent = moved.map_or_else(|| a.to.name.clone(), |route| route.cook);
         let ticket = match &a.slot {
             Some(slot) => {
                 let words = format!(
@@ -574,12 +576,11 @@ impl Threads {
             };
             let project = bridge.store().get_project(&r.scope.project)?;
             let reach = Reach::new(self, bridge, &project, thread, id, &locked, now_ms());
-            let agent = has_now(bridge, &project.id, a);
             let body = under_top(
-                &reach.words(&r, &agent)?,
+                &reach.words(&r, &a.to.name)?,
                 &format!("(Note from Yoke: msg-{id} may have reached you before. If it did, this is that same message: do its work once.)"),
             );
-            (bridge.send_desk_prompt(&project, &agent, id, &body)?).ticket_id()
+            (bridge.send_desk_prompt(&project, &a.to.name, id, &body)?).ticket_id()
         };
         self.goes_by(id, a.n, &ticket)?;
         Ok(ticket)
@@ -937,13 +938,6 @@ impl<'a> Reach<'a> {
             }
         }
     }
-}
-
-/// The agent that has attempt `a` now, by name: its ticket may have moved off a usage limit.
-fn has_now(bridge: &KitchenBridge, project: &str, a: &Handoff) -> String {
-    (a.ticket.as_deref())
-        .and_then(|t| crate::limit_move::ticket_route(bridge.store(), project, t))
-        .map_or_else(|| a.to.name.clone(), |route| route.cook)
 }
 
 /// `body` with `line` after its first line, which names the message.
