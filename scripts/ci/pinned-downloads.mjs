@@ -5,8 +5,8 @@
 //
 //   node scripts/ci/pinned-downloads.mjs
 //
-// The pins are read from the code that uses them. Hugging Face gives a large file's SHA-256 without the
-// file; anything else (a few MB in all) is downloaded and hashed.
+// The pins are read from the code that uses them. Each file is downloaded whole and hashed (about 700 MB in
+// all, none of it kept), because what a server says about a file isn't the file.
 //
 // Exit 0 when every file matches, 1 when one is changed, missing or doesn't answer.
 
@@ -53,23 +53,15 @@ export function pins(read = (file) => readFileSync(join(ROOT, file), "utf8")) {
 }
 
 async function served(url, get) {
-  const answer = async (options, ok) => {
-    const res = await get(url, { ...options, signal: AbortSignal.timeout(120_000) });
-    if (!ok(res.status)) throw new Error(`HTTP ${res.status}`);
-    return res;
-  };
-  if (new URL(url).hostname === "huggingface.co") {
-    const head = await answer({ method: "HEAD", redirect: "manual" }, (s) => s < 400);
-    const sha256 = head.headers.get("x-linked-etag")?.replaceAll('"', "");
-    if (/^[0-9a-f]{64}$/.test(sha256 ?? "")) {
-      // The hash comes from Hugging Face's listing, so ask for one byte to see that the file itself is served.
-      const byte = await answer({ headers: { range: "bytes=0-0" } }, (s) => s === 206);
-      await byte.arrayBuffer();
-      return { sha256, size: Number(head.headers.get("x-linked-size")) };
-    }
+  const res = await get(url, { signal: AbortSignal.timeout(300_000) });
+  if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+  const hash = createHash("sha256");
+  let size = 0;
+  for await (const chunk of res.body) {
+    hash.update(chunk);
+    size += chunk.length;
   }
-  const body = Buffer.from(await (await answer({}, (s) => s === 200)).arrayBuffer());
-  return { sha256: createHash("sha256").update(body).digest("hex"), size: body.length };
+  return { sha256: hash.digest("hex"), size };
 }
 
 /** What is wrong with one pinned download, or null. An address that doesn't answer is tried again. */
