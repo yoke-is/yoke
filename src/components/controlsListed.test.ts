@@ -52,24 +52,33 @@ const controls = (readdirSync("src", { recursive: true }) as string[])
   // Parsing every file takes seconds.
   .flatMap(([file, source]) => (/menu|tablist|aria-modal/.test(source) ? controlsIn(file, source) : []));
 
-const check = ts.createSourceFile("check.mjs", readFileSync("dev/controls.check.mjs", "utf8"), ts.ScriptTarget.Latest, true);
-/** The control each row of the check's lists drives, by the last class of its selector. What a row only
- *  opens it with, or gives focus back to, doesn't count. */
-const COLUMN: Record<string, number> = { windows: 3, menus: 4 };
-const checked = new Set<string>();
-const read = (node: ts.Node) => {
-  if (ts.isVariableDeclaration(node) && ["windows", "menus", "tabLists"].includes(node.name.getText())) {
-    const list = node.name.getText();
+/** Which cell of a row in each of the check's lists is the control it drives. */
+const COLUMN: Record<string, number> = { windows: 3, menus: 4, tabLists: 3 };
+
+/** The controls `source`, the browser check, drives: by the last class of the selector in each row of the
+ *  lists it loops over. What a row only opens one with, or gives focus back to, doesn't count. */
+function drivenIn(source: string): Set<string> {
+  const lists = new Map<string, ts.Node>();
+  const looped = new Set<string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.initializer) lists.set(node.name.getText(), node.initializer);
+    if (ts.isForOfStatement(node)) looped.add(node.expression.getText());
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile("check.mjs", source, ts.ScriptTarget.Latest, true));
+  const driven = new Set<string>();
+  for (const [name, column] of Object.entries(COLUMN)) {
     const row = (at: ts.Node): void => {
-      const cell = list === "tabLists" ? at : ts.isArrayLiteralExpression(at) ? at.elements[COLUMN[list]] : undefined;
-      if (cell && ts.isStringLiteralLike(cell)) checked.add(cell.text.match(/\.[a-z][\w-]*/g)!.at(-1)!);
+      const cell = ts.isArrayLiteralExpression(at) ? at.elements[column] : undefined;
+      const last = cell && ts.isStringLiteralLike(cell) && cell.text.match(/\.[a-z][\w-]*/g)?.at(-1);
+      if (last) driven.add(last);
       else ts.forEachChild(at, row);
     };
-    ts.forEachChild(node.initializer!, row);
+    if (looped.has(name) && lists.has(name)) row(lists.get(name)!);
   }
-  ts.forEachChild(node, read);
-};
-read(check);
+  return driven;
+}
+const checked = drivenIn(readFileSync("dev/controls.check.mjs", "utf8"));
 
 it("the browser check drives every menu, tab list and modal window", () => {
   const missing = controls.filter((c) => !checked.has(c) && !(c in LEFT_OUT));
@@ -88,6 +97,14 @@ it("leaves out only what is there and isn't checked", () => {
 it("counts what the check drives, not what it opens it with", () => {
   expect([...checked]).toEqual(expect.arrayContaining([".release-notes", ".items", ".prio-menu", ".term-tabs"]));
   expect([".account-row", ".more-btn", ".drawer", ".panel"].filter((c) => checked.has(c))).toEqual([]);
+});
+
+it("counts only rows the check loops over", () => {
+  const loop = "for (const [name, query, open, list] of tabLists) await drive(list);";
+  const row = (list: string) => `['x', BASE, open, '${list}']`;
+  expect([...drivenIn(`const tabLists = [${row(".one")}, ${row(".side .two")}]; ${loop}`)]).toEqual([".one", ".two"]);
+  expect([...drivenIn(`const tabLists = [${row(".one")}, '.extra-tabs']; ${loop}`)], "not a row").toEqual([".one"]);
+  expect([...drivenIn(`const tabLists = [${row(".one")}, ${row(".two")}]; await drive(tabLists[0][3]);`)], "never looped over").toEqual([]);
 });
 
 it("finds a control however it is made", () => {

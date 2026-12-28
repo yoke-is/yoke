@@ -80,7 +80,14 @@ const menus = [
   }, '.drawer .prio[role=button]:visible', '.prio-menu']),
   ['rank', `${BASE}&epics=1`, board, '.board-view .rank[role=button]', '.rank-menu'],
 ];
-const tabLists = ['.term-tabs'];
+// [name, query, how at least two tabs show, the tab list]
+const twoTerminals = async (p) => {
+  await p.getByRole('button', { name: 'Terminal', exact: true }).first().click();
+  await p.locator('.term-new').click();
+};
+const tabLists = [
+  ['terminal', BASE, twoTerminals, '.term-tabs'],
+];
 
 const browser = await (kind === 'webkit' ? webkit : chromium).launch({ headless: true });
 const failures = [];
@@ -227,16 +234,17 @@ try {
     await page.locator(root).waitFor({ state: 'detached' });
   });
 
-  await scene('tabs', 'terminal', BASE, async (page) => {
-    await page.getByRole('button', { name: 'Terminal', exact: true }).first().click();
-    await page.locator('.term-new').click();
-    const tabs = page.locator(tabLists[0]).getByRole('tab');
+  for (const [name, query, open, list] of tabLists) await scene('tabs', name, query, async (page) => {
+    await open(page);
+    const tabs = page.locator(list).getByRole('tab');
     await tabs.nth(1).waitFor();
     await page.waitForTimeout(300);
-    assert.deepEqual(await tabs.evaluateAll((all) => all.map((t) => t.tabIndex)), [-1, 0], 'one Tab stop, the tab shown');
-    await tabs.nth(1).focus();
+    const last = (await tabs.count()) - 1;
+    const shown = await tabs.evaluateAll((all) => all.findIndex((t) => t.getAttribute('aria-selected') === 'true'));
+    assert.deepEqual(await tabs.evaluateAll((all) => all.flatMap((t, i) => (t.tabIndex < 0 ? [] : [i]))), [shown], 'one Tab stop, the tab shown');
+    await tabs.nth(last).focus();
     const on = (i) => tabs.nth(i).evaluate((el) => el === document.activeElement);
-    for (const [key, at] of [['ArrowLeft', 0], ['ArrowLeft', 1], ['ArrowRight', 0], ['End', 1], ['Home', 0]]) {
+    for (const [key, at] of [['ArrowLeft', last - 1], ['Home', 0], ['ArrowLeft', last], ['ArrowRight', 0], ['End', last], ['Home', 0]]) {
       await page.keyboard.press(key);
       assert.ok(await on(at), `${key} goes to tab ${at + 1}`);
     }
@@ -249,6 +257,12 @@ try {
     const panel = page.locator(`#${await tabs.nth(0).getAttribute('aria-controls')}`);
     assert.equal(await panel.getAttribute('role'), 'tabpanel');
     assert.ok(await panel.isVisible());
+  });
+
+  await scene('tabs', 'terminal-buttons', BASE, async (page) => {
+    await twoTerminals(page);
+    await page.locator('.term-tabs').getByRole('tab').nth(1).waitFor();
+    await page.waitForTimeout(300);
     await page.locator('.term-new').focus();
     await redraw(page);
     await page.waitForTimeout(100);
