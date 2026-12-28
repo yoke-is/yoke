@@ -201,6 +201,47 @@ class MutateTest(unittest.TestCase):
         self.assertTrue(out.stdout.endswith("say nothing about it:\n  waits [5ms]\n"), out.stdout)
         self.assert_restored()
 
+    def check(self, body, name="menu"):
+        """The command that runs a browser check with this body, in Node itself, so its output is Node's."""
+        path = self.dir / "dev" / f"{name}.check.mjs"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"import assert from 'node:assert/strict';\n{body}\n")
+        return f"node '{path}'"
+
+    TIMEOUT = "throw Object.assign(new Error('locator.click: Timeout 30000ms exceeded.'), { name: 'TimeoutError' });"
+
+    def test_the_assert_that_ended_a_browser_check_is_named_with_its_line(self):
+        for body, named in (("assert.equal(1, 2, 'the menu shows');", "the menu shows"),
+                            ("async function row() { assert.deepEqual([1], [2], 'one row'); }\nawait row();", "one row"),
+                            ("assert(1 > 2);", "The expression evaluated to a falsy value:")):
+            out = self.run_helper("!stopped()", "true", self.check(body))
+            self.assertEqual(out.returncode, 1)
+            self.assertIn(f"mutate: CAUGHT by:\n  {named}  (dev/menu.check.mjs:2)\nmutate: that is one run each way", out.stdout)
+            self.assert_restored()
+
+    def test_a_browser_check_that_something_else_ended_is_not_a_caught_mutation(self):
+        red = self.check("assert.ok(false, 'held');", "red")
+        timeout = self.check(self.TIMEOUT, "timeout")
+        for shell in (timeout,
+                      self.check("throw new Error('page.evaluate: Execution context was destroyed');", "navigated"),
+                      self.check("const errors = ['x is not defined'];\nassert.deepEqual(errors, []);", "page"),
+                      self.check("assert.ok(;", "unloaded"),
+                      self.check(f"try {{ assert.ok(false, 'held'); }} catch (e) {{ console.error(e); }}\n{self.TIMEOUT}", "logged"),
+                      f"{red}; echo '2:39:34 AM [vite] (client) page reload src/a.ts'; exit 1",
+                      f"{timeout}; echo 'Before (origin/main):'; {red}"):
+            out = self.run_helper("!stopped()", "true", shell)
+            self.assertEqual(out.returncode, 1, shell)
+            self.assertNotIn("CAUGHT", out.stdout)
+            self.assertIn("named no failing test", out.stdout)
+
+    def test_a_browser_check_red_without_the_mutation_proves_nothing_whatever_stopped_it(self):
+        red = self.check("assert.ok(false, 'held');")
+        for plain in (red, self.check("assert.ok(false, 'an earlier one');", "earlier"), self.check(self.TIMEOUT, "timeout")):
+            out = self.run_helper("!stopped()", "true", red, unmutated=f"{plain}; exit 1")
+            self.assertEqual(out.returncode, 4, plain)
+            self.assertNotIn("CAUGHT", out.stdout)
+            self.assertIn("mutate: NOT PROVEN: the c", out.stdout)
+
     def test_shell_test_failures_are_named(self):
         out = self.run_helper("!stopped()", "true", f"cat <<'X'\n{SHELL_RED}X\nexit 1")
         self.assertEqual(out.returncode, 1)

@@ -30,6 +30,7 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.parse import unquote
 
 INTERRUPT_GRACE = 2.0
 
@@ -53,6 +54,29 @@ PLUGIN_FAILED = re.compile(r"^\(fail\) (\S.*) \[\d+\.\d\dms\]$", re.M)
 # scripts/tests/*.test.sh: "FAIL <what>", one space, often with what it got somewhere in the line. "FAIL can't read ..."
 # is a test that couldn't find what it checks, so it is left out like a build error.
 SHELL_FAILED = re.compile(r"^FAIL (?!can't )(\S.*?)\s*$", re.M)
+
+# A browser check (dev/*.check.mjs) names no test. What failed is the node:assert error that ended it, which Node
+# prints under a line with "^"; one the check only logged may not be why it failed.
+CHECK_FAILED = re.compile(r"\^\n\nAssertionError \[ERR_ASSERTION\]: (.*)$", re.M)
+CHECK_AT = re.compile(r"^    at .*?file://(/\S*/(dev/[^/\s]+\.check\.mjs)):(\d+):\d+", re.M)
+# Its list of the page's own errors, which a broken page fills as a build error would.
+CHECK_PAGE_ERRORS = re.compile(r"\b(?:errors|problems), \[\]")
+# The dev server's log, which check-ui.py prints after a failure: a page that reloaded under the check can fail any assert.
+CHECK_RELOADED = re.compile(r"\[vite\].*\breload")
+
+
+def failed_assert(output):
+    """The assert that ended a browser check, as red_tests names a test; none when something else may be why."""
+    output = output.split("\nBefore (")[0]  # check-ui.py --base runs the check on the base's files after this
+    failed = CHECK_FAILED.search(output)
+    at = failed and CHECK_AT.search(output, failed.end())
+    if not at or CHECK_RELOADED.search(output):
+        return {}
+    with open(unquote(at.group(1)), encoding="utf-8") as f:
+        line = "".join(f.readlines()[int(at.group(3)) - 1:][:1])  # none when the mutation made this file longer
+    if CHECK_PAGE_ERRORS.search(line):
+        return {}
+    return {f"AssertionError {at.group(0)}": f"{failed.group(1)}  ({at.group(2)}:{at.group(3)})"}
 
 
 def red_tests(output):
@@ -83,7 +107,7 @@ def red_tests(output):
     if not red:
         for m in SHELL_FAILED.finditer(output):
             red.setdefault(m.group(0).rstrip(), m.group(1))
-    return red
+    return red or failed_assert(output)
 
 
 def occurrences(text, part):
@@ -245,6 +269,12 @@ def main(argv):
         print(f"mutate: NOT PROVEN: the command fails without the mutation too (exit {plain_status}), and names no test:")
         print("\n".join(plain_output.splitlines()[-20:]))
         return 4
+    a_check = any(name.startswith("AssertionError ") for name in red)
+    if a_check and plain_red:
+        print("mutate: NOT PROVEN: the check fails without the mutation too, and it stops at its first failure:")
+        for line in plain_red.values():
+            print(f"  {line}")
+        return 4
     # A shell check's line can hold what it got, so one that is red either way may read differently in each run.
     reworded = [line for name, line in plain_red.items() if name.startswith("FAIL ") and name not in red]
     if reworded:
@@ -258,6 +288,8 @@ def main(argv):
         print("mutate: CAUGHT by:")
         for line in caught:
             print(f"  {line}")
+    if a_check:
+        print("mutate: that is one run each way: if this check fails now and then without the mutation, run it again")
     if already:
         print("mutate: NOT PROVEN: these fail without the mutation too, so they say nothing about it:")
         for line in already:
