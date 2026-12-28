@@ -946,6 +946,14 @@ fn claim_text_outside_beads_states_the_rule_beads_projects_follow() {
         ] {
             assert!(text.contains(rule), "{text}");
         }
+        let skips = text
+            .split_once("Unless you are told to do that task, never claim one labelled any of: ")
+            .and_then(|(_, rest)| rest.split_once('.'))
+            .map(|(labels, _)| labels.split(", ").collect::<Vec<_>>())
+            .unwrap_or_default();
+        for label in crate::preamble::PULL_SKIPS.split(',') {
+            assert!(skips.contains(&label), "{label}: {text}");
+        }
     }
 }
 
