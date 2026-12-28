@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
+import type { VoiceEvent } from "../voice/backend";
 
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
   if (cmd === "chat_interrupt") return { type: "interrupted", id: "i1", at: Date.now(), to: a!.to, label: "Builder", cook: a!.cook };
@@ -32,6 +33,8 @@ const app = {
   state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
 };
 vi.mock("../app", () => app);
+const openFiles = vi.fn();
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openFiles }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 
@@ -45,7 +48,16 @@ async function load() {
   return { ...chat, draw: () => view.chatView(p as never) };
 }
 
+// A message box refreshes its "Goes to" line until another box replaces it, which a test's last box
+// never sees: left running, it would read the state a later test sets.
+const intervals = vi.spyOn(globalThis, "setInterval");
+
 describe("@ a cook", () => {
+  afterEach(() => {
+    for (const r of intervals.mock.results) if (r.type === "return") clearInterval(r.value);
+    intervals.mockClear();
+  });
+
   beforeEach(() => {
     vi.resetModules();
     call.mockClear();
@@ -54,6 +66,121 @@ describe("@ a cook", () => {
     Object.assign(app.state, { joined: [] });
     app.state.status = new Map([["p", status]]);
     document.body.replaceChildren();
+  });
+
+  it.each(["paste", "file", "task", "mention"])("names nobody for the empty box while a %s is being sent", async (kind) => {
+    const m = await load();
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "q1", at: now - 2, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
+      { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
+    ]);
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    const to = document.querySelector<HTMLElement>(".composer-to")!;
+    const usual = call.getMockImplementation()!;
+    let finish!: (value: unknown) => void;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "chat_send") return new Promise((resolve) => { finish = resolve; });
+      if (cmd === "chat_attach") return { path: a!.path, name: "notes.txt" };
+      return usual(cmd, a);
+    });
+    try {
+      if (kind === "paste") {
+        const paste = new Event("paste", { bubbles: true, cancelable: true });
+        const long = Array.from({ length: 30 }, (_, i) => `Log line ${i}: the test timed out.`).join("\n");
+        Object.defineProperty(paste, "clipboardData", { value: { getData: () => long } });
+        text.dispatchEvent(paste);
+        expect(paste.defaultPrevented).toBe(true);
+      } else if (kind === "file") {
+        openFiles.mockResolvedValue(["/tmp/notes.txt"]);
+        const { attachFile } = await import("./attachments");
+        await attachFile(p as never);
+      } else if (kind === "task") {
+        const { referTo } = await import("./composer");
+        referTo(p as never, "yoke-draft");
+      } else {
+        m.chat.beadIds.set("p", new Set(["yoke-draft"]));
+        m.chat.beadMarks.set("p", new Map([["yoke-draft", { epic: false, color: "gray", words: "Draft" }]]));
+        text.value = "@task-draft";
+        text.setSelectionRange(text.value.length, text.value.length);
+        text.dispatchEvent(new Event("input"));
+        expect(document.querySelectorAll('.mentions [role="option"]')).toHaveLength(1);
+        text.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+        expect(document.querySelector(".task-mentions .bead-pill")).not.toBeNull();
+      }
+      text.value = "claude-1, look at this";
+      text.dispatchEvent(new Event("input"));
+      expect(to.textContent).toBe("Goes to claude-1");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+      expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "claude-1", text: expect.stringContaining(kind === "paste" ? "Log line 0" : kind === "file" ? "/tmp/notes.txt" : "re: yoke-draft") }));
+      expect(text.value).toBe("");
+      expect(to.textContent).toBe("");
+      expect(to.hidden).toBe(true);
+      text.value = "@claude-1";
+      text.dispatchEvent(new Event("input"));
+      expect(to.textContent).toBe("");
+      expect(to.hidden).toBe(true);
+    } finally {
+      finish?.(null);
+      await new Promise((r) => setTimeout(r, 0));
+      call.mockImplementation(usual);
+      app.render.mockReset();
+    }
+  });
+
+  it.each([false, true])("previews the next reply while an earlier quote is being sent (new quote: %s)", async (chooseNext) => {
+    const m = await load();
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "old", at: now - 4, text: "@codex-1 build it", to: "p", label: "Builder", cook: "codex-1" },
+      { type: "reply", id: "old", at: now - 3, file: "old.md", seq: null, is_final: true, text: "Finished the build." },
+      { type: "sent", id: "next", at: now - 2, text: "@claude-1 check it", to: "p", label: "claude-1", cook: "claude-1" },
+      { type: "reply", id: "next", at: now - 1, file: "next.md", seq: null, is_final: true, text: "Finished the checks." },
+    ]);
+    const { composer } = await import("./composer");
+    const { chooseReply } = await import("../replyDrafts");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    chooseReply(p.id, { id: "old", source: "reply|old|old.md", from: "codex-1", text: "Finished the build." });
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    const to = document.querySelector<HTMLElement>(".composer-to")!;
+    const usual = call.getMockImplementation()!;
+    let finish!: (value: unknown) => void;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "chat_send" && !finish) return new Promise((resolve) => { finish = resolve; });
+      return usual(cmd, a);
+    });
+    try {
+      const paste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, "clipboardData", { value: { getData: () => Array.from({ length: 30 }, () => "Build output.").join("\n") } });
+      text.dispatchEvent(paste);
+      expect(paste.defaultPrevented).toBe(true);
+      text.value = "Please check this output.";
+      text.dispatchEvent(new Event("input"));
+      expect(to.textContent).toBe("Goes to Builder");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+      expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "codex-1" }));
+      if (chooseNext) chooseReply(p.id, { id: "next", source: "reply|next|next.md", from: "claude-1", text: "Finished the checks." });
+      text.value = "Thanks for the update.";
+      text.dispatchEvent(new Event("input"));
+      expect(to.hidden ? null : to.textContent).toBe(chooseNext ? "Goes to claude-1" : null);
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      finish(null);
+      await vi.waitFor(() => expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(2));
+      expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send").at(-1)?.[1]?.cook).toBe(chooseNext ? "claude-1" : undefined);
+    } finally {
+      finish?.(null);
+      await new Promise((r) => setTimeout(r, 0));
+      call.mockImplementation(usual);
+      app.render.mockReset();
+    }
   });
 
   it("sends to the named cook even when the mention is not at the start", async () => {
@@ -90,7 +217,7 @@ describe("@ a cook", () => {
     };
     const pills = (view: HTMLElement, id: string) => [...view.querySelectorAll(`[data-msg="${id}"] :is(.mention, .agent-pill)`)].map((x) => x.textContent);
     const asHost = await open();
-    expect(asHost.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask several agents, ⌥↩ to steer one mid-task");
+    expect(asHost.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD in #General — @ to ask several agents, ⌥↩ to steer one mid-task");
     expect(pills(asHost, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asHost, "g1")).toEqual(["@codex-1", "@AD"]);
     Object.assign(app.state, { role: "guest", joined: [{ name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
@@ -372,6 +499,19 @@ describe("@ a cook", () => {
     expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
   });
 
+  it("still says an agent interrupted while it was being asked again gives no answer", async () => {
+    const m = await load();
+    const sent = Date.now() - 60_000;
+    // The retry's line comes after the interrupt but holds when the retry began.
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: sent, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" },
+      { type: "interrupted", id: "i1", at: sent + 12_000, to: "p", label: "Builder", cook: "codex-1" },
+      { type: "asked_again", id: "m1", at: sent + 10_000, resent: false, ticket: "t2", retry: 1 },
+    ] as never);
+    m.chat.stillAsking.set("p", new Set());
+    expect(m.draw().querySelector(".interrupted-wait")).not.toBeNull();
+  });
+
   it("names the prompt an agent is stopped at, though it still looks busy", async () => {
     const m = await load();
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
@@ -505,6 +645,34 @@ describe("@ a cook", () => {
     expect(draft("@help how do I add an agent?")).toBeNull();
   });
 
+  it("names the agent dictated words will reach as soon as they are in the box, and no one once they are sent", async () => {
+    let hear!: (e: VoiceEvent) => void;
+    vi.doMock("../voice/backend", async (real) => ({
+      ...(await real<typeof import("../voice/backend")>()),
+      tauriVoiceBackend: () => ({
+        status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
+        prepare: async () => {}, start: async () => "Mic", stop: async () => "", openSettings: async () => {},
+        onEvent: async (cb: (e: VoiceEvent) => void) => ((hear = cb), () => {}),
+      }),
+    }));
+    onTestFinished(() => void vi.doUnmock("../voice/backend"));
+    const m = await load();
+    m.chat.threads.set("p", []);
+    const { composer } = await import("./composer");
+    document.body.replaceChildren(composer(p as never));
+    await vi.waitFor(() => expect(hear).toBeTypeOf("function"));
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    const to = document.querySelector<HTMLElement>(".composer-to")!;
+    hear({ type: "partial", text: "Builder, fix the flaky test" });
+    expect(text.value).toBe("Builder, fix the flaky test");
+    expect(to.hidden ? null : to.textContent).toBe("Goes to Builder");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    // Before the send has ended, which redraws the box.
+    expect(text.value).toBe("");
+    expect(to.hidden).toBe(true);
+    await vi.waitFor(() => expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "codex-1" })));
+  });
+
   it("lets the line go once the agent's question is too old to catch the draft", async () => {
     vi.useFakeTimers({ now: 1_000_000_000 });
     try {
@@ -526,7 +694,7 @@ describe("@ a cook", () => {
       // No typing and no redraw: the line still follows the send's choice.
       vi.advanceTimersByTime(ANSWER_WINDOW_MS + 60_000);
       expect(to.hidden).toBe(true);
-      // The voice composer empties the box after a send without an input event: the line still goes.
+      // Words that change with nothing said of it: the line still catches up.
       text.value = "Builder, fix it";
       text.dispatchEvent(new Event("input"));
       expect(to.hidden).toBe(false);
