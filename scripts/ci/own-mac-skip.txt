@@ -6,3 +6,4 @@ library::tests::library_preview_draws_a_room_image_unasked_up_to_a_pixel_limit
 library::tests::library_preview_only_decodes_a_room_file_when_requested
 preamble::tests::the_room_check_reads_this_mac_s_top_and_sysctl
 yoked::tree::tests::an_app_the_agent_opened_is_the_persons
+speech_render

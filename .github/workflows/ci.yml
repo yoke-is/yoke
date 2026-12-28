@@ -632,8 +632,8 @@ jobs:
       - name: Rust tests
         if: matrix.rust
         working-directory: src-tauri
-        # Our own Mac runs a job in a sandbox, which a few tests can't run in. The other Rust leg, always on GitHub's Macs,
-        # runs those (scripts/ci/own-mac.md).
+        # Our own Mac runs a job in a sandbox, which a few tests can't run in. scripts/ci/own-mac.md says
+        # where those run instead.
         run: |
           skip=
           if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then skip=$(sed 's/^/--skip /' ../scripts/ci/own-mac-skip.txt); fi

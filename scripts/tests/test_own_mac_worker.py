@@ -79,7 +79,7 @@ class OwnMacWorker(unittest.TestCase):
         there, new = f"{self.shared[1]}/service", f"{self.shared[1]}/new-service"
         os.mkdir(there)
         subprocess.run(["/usr/bin/chflags", "hidden", there], check=True)
-        out = self.job(f'touch {there}/left 2>/dev/null || echo refused; mkdir {new}; chflags hidden {new}; mkdir {new}/d; touch {new}/d/left; chflags uchg {new}/d/left')[1]
+        out = self.job(f'touch {there}/left 2>/dev/null || echo refused; mkdir {new}; chflags hidden {new}; mkdir {new}/d; touch {new}/d/left; chflags uchg {new}/d/left; mkdir -p {new}/e/f; chmod +a "everyone deny delete" {new}/e/f; chmod 000 {new}/e')[1]
         self.assertEqual(out, "refused\n")
         self.assertEqual((os.listdir(there), os.listdir(new)), ([], []))
 
@@ -96,6 +96,12 @@ class OwnMacWorker(unittest.TestCase):
             self.assertEqual(job.stdout.read(), "")  # It ends only once no process of the job holds it.
             job.stdout.close()
             self.assertEqual(self.left(), self.kept)
+
+    def test_the_keychain_is_out_of_reach_and_doesnt_ask(self):
+        look = "security find-generic-password -s own-mac-no-such-item 2>&1; true"
+        outside = subprocess.run(["/bin/bash", "-c", look], capture_output=True, text=True).stdout
+        self.assertNotIn("parameters", outside)
+        self.assertIn("parameters passed to a function were not valid", self.job(look)[1])
 
     def test_ps_works_in_a_job(self):
         self.assertIn("launchd", self.job("ps -p 1 -o comm=")[1])
