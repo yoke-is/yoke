@@ -34,7 +34,7 @@ const PARTS = { ui: "UI", rust: "Rust", scripts: "script" };
 
 const isUiTest = (f) => /\.test\.(ts|tsx|mjs|js)$/.test(f) && !f.startsWith("relay/");
 const isShellTest = (f) => /^scripts\/tests\/[^/]+\.test\.sh$/.test(f);
-const isCheck = (f) => /^(dev\/[^/]+\.check|scripts\/check-[^/.]+|scripts\/screenshots\/(capture|release-[^/.]+))\.mjs$/.test(f);
+const isCheck = (f) => /^(dev\/[^/]+\.check|scripts\/check-(?!web-build\.)[^/.]+|scripts\/screenshots\/(capture|release-[^/.]+))\.mjs$/.test(f);
 const isBinary = (f) => f === `${RUST}main.rs` || f.startsWith(`${RUST}bin/`);
 const isRelay = (f) => f.startsWith("relay/");
 const inPhone = (f) => f.startsWith("src-tauri-ios/");
@@ -99,7 +99,7 @@ function controlsIn(text) {
   for (const [, a, b, c] of code.matchAll(STRINGS)) {
     const said = a ?? b ?? c;
     for (const [name] of said.matchAll(/(?<!\/)\.[a-z][\w-]*/g)) found.add(name);
-    for (const m of said.matchAll(/aria-label[*^]?=\\?["']?([^"'\]\\]+)/g)) found.add(m[1]);
+    for (const m of said.matchAll(/(?:(?:aria-label|title|placeholder|alt)[*^]?=|:(?:has-)?text(?:-is)?\(|(?:^|>>\s*)text=)\\?["']?([^"'\]\\)>]+)/g)) found.add(m[1].trim());
     if (/^(?!aria-|data-)[a-z]+(-[a-z]+)+$/.test(said)) found.add(`.${said}`);
     if (/^[A-Z][^.<>]{2,}$/.test(said)) found.add(said);
   }
@@ -115,23 +115,31 @@ const patternsIn = (text) => [...withoutComments(text).matchAll(/(?:(?:name|hasT
 
 /** The changed lines of a diff, those that start with one of `signs`, file by file. */
 const linesOf = (diff, signs) => diff.split(/^diff --git /m).map((part) => ({ css: /^\S+\.css /.test(part), lines: part.split("\n").filter((l) => signs.includes(l[0]) && !/^(---|\+\+\+) /.test(l)).join("\n") }));
-const namesOn = (diff, signs) => new Set(linesOf(diff, signs).flatMap(({ css, lines }) => (css ? lines.match(/\.[a-z][\w-]*/g) ?? [] : [...controlsIn(lines)])));
+const classesIn = (style) => style.match(/\.[a-z][\w-]*/g) ?? [];
+const namesOn = (diff, signs) => new Set(linesOf(diff, signs).flatMap(({ css, lines }) => (css ? classesIn(lines) : [...controlsIn(lines)])));
 
 /** The browser checks that still name a class or label the change took out of src/, with those names.
  *  Playwright finds a control by part of its label or by a pattern too, so a check's words count when a
- *  removed label holds them and no label left does. A check the branch changed is held to `sinceFork`,
- *  which has what main removed since the branch began: the branch may have written it for the old name. */
+ *  removed label holds them and no label left does. A check the branch changed is also held to
+ *  `sinceFork`, which has what main removed since the branch began: the branch may have written it for the old name. */
 function checksLeftBehind(files, read, changed, diff, sinceFork) {
   if (!namesOn(diff + sinceFork, "-").size) return [];
-  const src = files.filter((f) => f.startsWith("src/") && !isUiTest(f)).map(read);
+  // Read whole, for text that runs over lines, and line by line, as one odd quote shifts every string after it.
+  const bothWays = (f) => [read(f), ...read(f).split("\n")];
+  const src = files.filter((f) => f.startsWith("src/") && !isUiTest(f)).flatMap(bothWays);
   // A class is still there when a string in the code can set it. A style left behind for it can't, nor can a sentence.
-  const strings = files.filter((f) => /^src\/.*\.(ts|tsx|js|mjs)$/.test(f) && !isUiTest(f)).flatMap((f) => [...withoutComments(read(f)).matchAll(STRINGS)].map(([, a, b, c]) => a ?? b ?? c));
+  const strings = files.filter((f) => /^src\/.*\.(ts|tsx|js|mjs)$/.test(f) && !isUiTest(f)).flatMap(bothWays).flatMap((text) => [...withoutComments(text).matchAll(STRINGS)].map(([, a, b, c]) => a ?? b ?? c));
   const words = new Set(strings.filter((said) => !/^[A-Z].*\s/.test(said)).flatMap((said) => said.match(/[a-z][\w-]*/g) ?? [])), left = [...new Set(src.flatMap((text) => [...controlsIn(text)]))].filter((n) => !n.startsWith("."));
-  const labelsLeft = new Set(left);
-  const goneIn = (d) => [...namesOn(d, "-")].filter((n) => (n.startsWith(".") ? !words.has(n.slice(1)) : !labelsLeft.has(n)));
-  const gone = goneIn(diff), goneSinceFork = goneIn(sinceFork);
+  // The start of a class the code finishes with a value: `count-${color}`.
+  const starts = [...new Set(strings.flatMap((said) => [...said.matchAll(/([a-z][\w-]*-)\$\{/g)].map((m) => m[1])))];
+  const canSet = (name) => words.has(name) || starts.some((start) => name.startsWith(start));
+  const labelsLeft = new Set(left), styled = new Set(files.filter((f) => /^src\/.*\.css$/.test(f)).flatMap((f) => classesIn(read(f))));
+  // An edited style takes its class off no element, so one found only on such a line is gone when no style has it.
+  const goneIn = (d) => [...new Set(linesOf(d, "-").flatMap(({ css, lines }) => (css ? classesIn(lines).filter((n) => !styled.has(n)) : [...controlsIn(lines)])))]
+    .filter((n) => (n.startsWith(".") ? !canSet(n.slice(1)) : !labelsLeft.has(n)));
+  const gone = goneIn(diff), goneToChanged = [...new Set([...gone, ...goneIn(sinceFork)])];
   return files.filter(isCheck).map((check) => {
-    const from = changed.includes(check) ? goneSinceFork : gone, labels = from.filter((n) => !n.startsWith("."));
+    const from = changed.includes(check) ? goneToChanged : gone, labels = from.filter((n) => !n.startsWith("."));
     const only = (hit) => labels.some(hit) && !left.some(hit);
     const why = [
       ...[...controlsIn(read(check))].filter((n) => from.includes(n) || (!n.startsWith(".") && only((label) => label.toLowerCase().includes(n.toLowerCase())))),
@@ -269,7 +277,8 @@ function changedSince(root, base) {
   const own = [...new Set([...differ(start), ...conflicts])], counted = new Set(own);
   const leftOut = start === from ? 0 : differ(from).filter((f) => !counted.has(f)).length;
   const changed = [...own, ...names("ls-files", "-o", "--exclude-standard", "-z")];
-  const srcSince = (since) => git("diff", "-U0", "--no-renames", "--no-prefix", "--no-ext-diff", "--no-color", since, "--", "src", ":!*.test.ts");
+  // src/assets holds data and pictures, such as each release's notes, which the next release replaces whole.
+  const srcSince = (since) => git("diff", "-U0", "--no-renames", "--no-prefix", "--no-ext-diff", "--no-color", since, "--", "src", ":!*.test.ts", ":!src/assets");
   // Merging main moves `from` up to it. The branch's own first commit still follows where it began.
   const first = git("rev-list", "--first-parent", "HEAD", "--not", base).trim().split("\n").at(-1);
   let began = from;
