@@ -11,6 +11,7 @@
 //! doesn't offer one either ([`super::cooks_of`]).
 
 use super::{failed, Move, LEAD_PROBLEM};
+use crate::account_launch as launch;
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::store::{KitchenRef, Project};
 use serde::Deserialize;
@@ -51,7 +52,8 @@ pub(super) struct SignedInAs {
     pub address: String,
 }
 
-type Login<'a> = Box<dyn Fn(&str) -> Option<SignedInAs> + 'a>;
+/// Something to ask, or do, about the login named.
+type Of<'a, T> = Box<dyn Fn(&str) -> T + 'a>;
 
 /// What Yoke knows apart from Kitchen, each read again whenever it is asked for.
 pub(super) struct Known<'a> {
@@ -61,10 +63,16 @@ pub(super) struct Known<'a> {
     /// The Yoke account recorded as the lead's owner.
     pub lead_owner: Box<dyn Fn() -> Option<String> + 'a>,
     pub login_owners: Box<dyn Fn() -> Vec<LoginOwner> + 'a>,
-    pub login: Login<'a>,
+    pub login: Of<'a, Option<SignedInAs>>,
     /// The version of the Claude Code this Mac starts.
     pub claude: Box<dyn Fn() -> Option<String> + 'a>,
     pub stopped: Box<dyn Fn() -> bool + 'a>,
+    /// The app's Stop, whose turn with the kitchen each step that changes something takes.
+    pub stop: Option<&'a crate::stop::Stop>,
+    /// Make a login known to Kitchen, which refuses one that isn't in its `kitchen.json`.
+    pub register: Of<'a, Result<()>>,
+    /// The saved login behind the name Kitchen gives an account: a person can name one there.
+    pub saved_name: Box<dyn Fn(String) -> String + 'a>,
     /// Kitchen's folder on this Mac.
     pub kitchens: PathBuf,
 }
@@ -98,7 +106,21 @@ impl<'a> Known<'a> {
             }),
             claude: Box::new(crate::accounts::claude_version),
             stopped: Box::new(|| stop.is_stopped()),
-            kitchens: crate::account_launch::kitchen_root().join("kitchens"),
+            stop: Some(stop),
+            register: Box::new(|id| {
+                let account = crate::accounts::find(b.store(), id)?;
+                let launcher = launch::launcher_for(b.store(), &account)?;
+                Ok(launch::set_kitchen_account(
+                    &launch::kitchen_root(),
+                    &account,
+                    &launcher,
+                )?)
+            }),
+            saved_name: Box::new(|name| {
+                let mut saved = launch::kitchen_accounts(b.store(), &launch::kitchen_root());
+                saved.remove(&name).unwrap_or(name)
+            }),
+            kitchens: launch::kitchen_root().join("kitchens"),
         }
     }
 }
@@ -237,18 +259,18 @@ impl Lead<'_> {
             .look()
             .filter(|l| l.works_on(&m.from) && l.session.is_some())
             .ok_or_else(|| failed("the lead isn't running on that account"))?;
-        if (self.known.stopped)() {
-            return Err(failed("Stop is on"));
-        }
-        began()?;
         let mut args = vec!["move", "--cutover"];
         if let Some(to) = crate::accounts::saved_id(Some(&m.to)) {
+            (self.known.register)(to)?;
             args.extend(["--account", to]);
         }
         args.extend(["--", "sous"]);
         // A reply that was lost doesn't say whether Kitchen began, so its own state is what counts.
         // After one, Kitchen may still begin for a while.
-        let heard = matches!(self.call(&args), Ok(_) | Err(BridgeError::Failed(_)));
+        let asked = self
+            .unless_stopped(|| began().map(|()| self.call(&args)))
+            .ok_or_else(|| failed("Stop is on"))??;
+        let heard = matches!(asked, Ok(_) | Err(BridgeError::Failed(_)));
         let Err(over) = self.wait_for_new(m, &before, heard) else {
             return Ok(());
         };
@@ -264,8 +286,22 @@ impl Lead<'_> {
             .kitchen_call(&self.kitchen.host, &self.kitchen.name, args)
     }
 
+    /// Do `step` unless everything is stopped. A Stop pressed meanwhile waits for it, then stops
+    /// what it started.
+    fn unless_stopped<T>(&self, step: impl FnOnce() -> T) -> Option<T> {
+        if (self.known.stopped)() {
+            return None;
+        }
+        match self.known.stop {
+            Some(stop) => stop.unless_stopped_in_turn(self.kitchen, step),
+            None => Some(step()),
+        }
+    }
+
     fn look(&self) -> Option<Look> {
-        parse_look(&self.call(&["status", "--full"]).ok()?)
+        let mut look = parse_look(&self.call(&["status", "--full"]).ok()?)?;
+        look.account = look.account.map(&self.known.saved_name);
+        Some(look)
     }
 
     /// The dialog that holds `execution`, if Claude Code itself says one is open: a conversation
@@ -343,14 +379,14 @@ impl Lead<'_> {
         if self.theirs(m).as_ref() != Some(&names)
             || !self.look().is_some_and(|l| ours(&l))
             || self.dialog(&now.execution).as_ref() != Some(&first)
-            || (self.known.stopped)()
         {
             return Answer::No;
         }
         let expect = format!("--expect={}", wording.only_here);
+        let sent =
+            self.unless_stopped(|| self.call(&["press", &expect, "--", "sous", wording.key]));
         // A call that failed can still have sent the key.
-        let _ = self.call(&["press", &expect, "--", "sous", wording.key]);
-        Answer::Sent
+        sent.map_or(Answer::No, |_| Answer::Sent)
     }
 
     /// Wait for the lead to take tickets on its new login, answering its dialog at most once.
@@ -438,7 +474,14 @@ impl Lead<'_> {
             );
         }
         // As with the move, what Kitchen then says of the lead is what counts, not this reply.
-        let _ = self.b.reopen_kitchen(self.kitchen, Some(&self.kitchen_id));
+        let reopened =
+            self.unless_stopped(|| self.b.reopen_kitchen(self.kitchen, Some(&self.kitchen_id)));
+        if let Some(Err(e)) = reopened {
+            eprintln!(
+                "yoke: starting the lead of kitchen {} again: {e}",
+                self.kitchen.name
+            );
+        }
         let back = self.wait(self.waits.ready, |l| {
             l.works_on(&m.from) && l.execution != replaced && l.session == before.session
         });

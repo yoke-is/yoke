@@ -33,7 +33,10 @@ const KITCHEN: &str = r#"  move|status|peek|press|open)
   fails() { [ "$(cat phase)" = failed ] || { echo failed > phase; echo false > ready; echo false > alive; }; }
   takes_tickets() { echo > phase; echo true > ready; echo '"other"' > account; rm -f "$(marks)/dialog"; }
   case "$1" in
-    move) [ -e refuses-move ] && { echo "the sous already has a move pending" >&2; exit 1; }
+    move) case " $* " in
+        *" --account "*) case " $* " in *" --account $(cat registered) "*) ;; *) echo "no such account" >&2; exit 1 ;; esac ;;
+      esac
+      [ -e refuses-move ] && { echo "the sous already has a move pending" >&2; exit 1; }
       echo e2 > execution; echo awaiting_session > phase; echo false > ready
       cp dialog screen; mkdir -p "$(marks)"; [ -e no-dialog ] || echo m1 > "$(marks)/dialog" ;;
     status) n=$(($(cat looks) + 1)); echo $n > looks
@@ -78,6 +81,7 @@ impl Stand {
             ("alive", "true"),
             ("ready", "true"),
             ("looks", "0"),
+            ("registered", "nothing"),
             ("screen", "working"),
             ("dialog", DIALOG),
             // Kitchen gives a session it restarted a limited time to check in.
@@ -108,7 +112,7 @@ impl Stand {
             .collect()
     }
     /// Everything the move needs is so: the person owns the lead and both logins.
-    fn known(&self) -> Known<'static> {
+    fn known(&self) -> Known<'_> {
         Known {
             wordings: STAND_IN,
             person: Box::new(|| Some("me".into())),
@@ -119,6 +123,12 @@ impl Stand {
             login: Box::new(signed_in),
             claude: Box::new(|| Some("9.9.9".into())),
             stopped: Box::new(|| false),
+            stop: None,
+            register: Box::new(|login| {
+                self.set("registered", login);
+                Ok(())
+            }),
+            saved_name: Box::new(|name| name),
             kitchens: self.rig.dir.path().join("kitchens"),
         }
     }
@@ -795,6 +805,66 @@ fn a_moved_lead_can_be_moved_back() {
         ("3".into(), "\"work\"".into())
     );
     assert_eq!(last_move(store).unwrap(), None);
+}
+
+/// The app's own Stop, which the stand-in's other tests replace with an answer of their own.
+#[test]
+fn the_apps_stop_keeps_the_move_from_starting() {
+    let s = Stand::new();
+    let stop = crate::stop::Stop::load(s.rig.bridge.store().dir());
+    let mut known = s.known();
+    known.stop = Some(&stop);
+    s.run(known).unwrap();
+
+    let s = Stand::new();
+    fs::write(
+        s.rig.bridge.store().dir().join(crate::stop::FILE),
+        "unreadable, so stopped",
+    )
+    .unwrap();
+    let stop = crate::stop::Stop::load(s.rig.bridge.store().dir());
+    assert!(stop.is_stopped());
+    let mut known = s.known();
+    known.stop = Some(&stop);
+    assert!(s.run(known).unwrap_err().contains("Stop is on"));
+    assert!(s.did().is_empty());
+}
+
+/// Kitchen knows a login only once it is in its `kitchen.json`, and may call it by a person's name.
+#[test]
+fn a_login_is_registered_with_kitchen_and_known_by_the_name_a_person_gave_it() {
+    let s = Stand::new();
+    let store = s.rig.bridge.store();
+    let account = |id: &str| serde_json::json!({"id": id, "provider": "claude", "label": id, "dir": format!("/logins/{id}"), "expected_email": null});
+    fs::write(
+        store.dir().join("accounts.json"),
+        serde_json::json!({"accounts": [account("lead-reg-a"), account("lead-reg-b")]}).to_string(),
+    )
+    .unwrap();
+    let stop = crate::stop::Stop::load(store.dir());
+    let known = Known::on_this_mac(&s.rig.bridge, &s.project, &stop);
+    (known.register)("lead-reg-a").unwrap();
+    assert!((known.register)("lead-reg-none").is_err());
+    let file = fs::read_to_string(launch::kitchen_root().join("kitchen.json")).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(
+        file["accounts"]["lead-reg-a"]["config_dir"],
+        "/logins/lead-reg-a"
+    );
+    assert_eq!((known.saved_name)("lead-reg-a".into()), "lead-reg-a");
+    assert_eq!((known.saved_name)("unheard-of".into()), "unheard-of");
+
+    // A lead Kitchen has on `mine`, a name for the login Yoke calls `work`.
+    let s = Stand::new();
+    s.set("account", "\"mine\"");
+    s.set("on-press", "fails");
+    let mut known = s.known();
+    known.saved_name = Box::new(|name| if name == "mine" { "work".into() } else { name });
+    let said = s.run(known).unwrap_err();
+    assert!(
+        said.ends_with("It is back on Work with its conversation."),
+        "{said}"
+    );
 }
 
 /// The app as built: nothing it reads on this Mac says a login is anyone's.
