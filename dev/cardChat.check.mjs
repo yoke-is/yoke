@@ -325,6 +325,33 @@ async function needsYou(browser, engine, size) {
   return name;
 }
 
+/** A draft too long for a small window scrolls in the message box, which keeps Send and the line under it in the window. */
+async function longDraft(browser, engine, kind) {
+  const { page, context, errors } = await open(browser, ['small', 760, 520], CARDS[kind]);
+  const box = page.locator('.drawer .task-compose');
+  const text = box.locator('.vc-text');
+  for (const mode of ['send', 'speak']) {
+    await box.locator(`[data-mode="${mode}"]`).click();
+    // What the mock's mic hears must not send the draft.
+    if (mode === 'speak') await box.locator('.vc-toggle').click();
+    await text.fill(Array.from({ length: 14 }, (_, i) => `line ${i + 1}`).join('\n'));
+    for (const height of [560, 520]) {
+      const name = `${engine} ${kind} long draft, ${mode}, ${height} high`;
+      await page.setViewportSize({ width: 760, height });
+      await page.waitForTimeout(500);
+      const at = await read(page);
+      assert.ok(at.hint.height >= 12 && at.hint.bottom <= height + 0.5 && at.send.bottom <= at.hint.top, `${name}: Send and the whole line under the box are in the window: ${JSON.stringify([at.send, at.hint])}`);
+      await box.locator('.vc-send').click({ trial: true, timeout: 5000 });
+      if (mode === 'speak') continue;
+      await page.keyboard.type('!');
+      assert.ok(await text.evaluate((el) => { const [line, view] = [getSelection().getRangeAt(0).getClientRects()[0], el.getBoundingClientRect()]; return line.top >= view.top && line.bottom <= view.bottom; }), `${name}: the line being typed shows`);
+    }
+  }
+  assert.deepEqual(errors, []);
+  await context.close();
+  return `${engine} long draft ${kind}`;
+}
+
 const engines = { chromium, webkit };
 await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
   const browser = await type.launch({ headless: true, ...(type === chromium && process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -333,6 +360,7 @@ await Promise.all(Object.entries(engines).map(async ([engine, type]) => {
       ...SIZES.flatMap((size) => KINDS.map((kind) => () => layout(browser, engine, size, kind))),
       ...SIZES.map((size) => () => states(browser, engine, size)),
       ...[...SIZES, ['slim', 1280, 900]].map((size) => () => needsYou(browser, engine, size)),
+      ...['task', 'epic', 'needs'].map((kind) => () => longDraft(browser, engine, kind)),
       () => redraw(browser, engine),
       () => saved(browser, engine),
       () => beside(browser, engine),
