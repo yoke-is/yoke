@@ -1,7 +1,7 @@
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent, projectLabel } from "../logic";
@@ -332,7 +332,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
       h("span", { class: "inbox-ago muted" }, blockedFor(n.project, n.id, now) ?? ago(n.at, now)),
     ], () => openNews(n), "inbox-item");
     row.setAttribute("title", "Open what it needs from you");
-    return h("li", {}, row);
+    return h("li", {}, focusKeyed(row, `inbox:news:${n.project}:${n.id}`));
   };
   const labelled = (t: { project: string; id: string }, p: Priority) => {
     const project = projectName(t.project);
@@ -346,7 +346,7 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
       howLong ? h("span", { class: "inbox-ago muted" }, howLong) : null,
     ], () => openTaskCard(t.project, t.id), "inbox-item");
     row.setAttribute("title", `Open in ${project}'s Board`);
-    return h("li", {}, row);
+    return h("li", {}, focusKeyed(row, `inbox:task:${t.project}:${t.id}`));
   };
   return h(
     "section",
@@ -725,7 +725,7 @@ function section(title: string, all: InboxItem[], now: number, f: InboxFilter, a
         else open(i, false);
       }, i.mention ? "inbox-item mentioned" : "inbox-item");
       row.setAttribute("title", answer ? "Open what it needs from you" : `Open in ${i.projectName}'s chat`);
-      return h("li", hostOnlyMark(chat.threads.get(i.project), i.key), row);
+      return h("li", hostOnlyMark(chat.threads.get(i.project), i.key), focusKeyed(row, `inbox:${title}:${i.project}:${i.key}`));
     }));
   const attrs = { class: "inbox-section", "aria-label": title };
   return title === NEEDS_YOU_TITLE ? needsDisclosure("inbox", title, attrs, heading, list) : h("section", attrs, heading, list);

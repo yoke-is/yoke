@@ -1004,3 +1004,13 @@ it("says how long a task labelled needs-you has been blocked, on its row", async
   noteBlockStarts("p", null);
   needs.ids = [];
 });
+
+it("each item that opens a card has a focus key of its own, the same on every draw", async () => {
+  const { inboxView } = await import("./inboxView");
+  needs.ids = ["t-1", "t-2"];
+  const keys = () => [...inboxView().querySelectorAll<HTMLElement>("section:is([aria-label='Needs you'], [aria-label='Tasks that need you']) .inbox-item")].map((b) => b.dataset.focusKey);
+  const first = keys();
+  expect(first).toHaveLength(3);
+  expect(first.every(Boolean) && new Set(first).size === 3).toBe(true);
+  expect(keys()).toEqual(first);
+});

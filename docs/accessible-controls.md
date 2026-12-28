@@ -35,7 +35,8 @@ A menu also needs its own code to put focus on its first item as it opens, and a
 item with its button as the fallback, so a redraw and closing both leave focus somewhere sensible.
 A window appended straight to `<body>` uses `modal()` in `src/components/modal.ts`.
 
-`dev/controls.check.mjs` checks all of this in a browser. Add a new menu or window to its lists.
+`dev/controls.check.mjs` checks all of this in a browser. Add a new menu, tab list or window to its lists:
+`src/components/controlsListed.test.ts` fails until it is there, or is left out with a reason.
 
 ## The audit
 
