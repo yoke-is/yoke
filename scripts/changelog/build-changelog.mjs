@@ -61,7 +61,7 @@ HARD RULES (never violate):
 // FF writes entries only for conventional "feat/fix/…" subjects. Yoke's subjects are plain English, so the
 // same cut is made on what a commit is: a chore by its subject, or a change to no product file.
 // Markdown counts as non-product only at the top level: src-tauri/preamble/*.md ships in the app.
-const CHORE_SUBJECT = /^(chore|ci|docs?|tests?)(\(.*\))?!?:|^release \d+\.\d+\.\d+|^bump /i;
+const CHORE_SUBJECT = /^(chore|ci|docs?|tests?)(\(.*\))?!?:|^release v?\d+\.\d+\.\d+|^bump /i;
 const NON_PRODUCT = [/^\.github\//, /^docs\//, /^PRD\//, /^evidence\//, /^\.beads\//, /^\.claude\//, /^scripts\/(ci|tests|changelog)\//, /^[^/]+\.md$/i, /(^|\/)[^/]*\.test\.[cm]?[jt]sx?$/, /^src-tauri\/tests\//, /^LICENSE/];
 export function choreReason(c) {
   if (CHORE_SUBJECT.test(c.subject)) return /^release /i.test(c.subject) ? "version bump" : "chore";
