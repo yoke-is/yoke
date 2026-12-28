@@ -298,10 +298,10 @@ function moveTo(project: string, channel: string) {
   turnTo(project, channel);
 }
 
-/** Open the thread under `root` in `channel` beside the list of threads, which stays. */
-export function openListed(project: string, channel: string, root: string) {
+/** Open the thread under `root` in `channel` beside the list of threads, which stays. `show`: the reply to bring into view. */
+export function openListed(project: string, channel: string, root: string, show?: string) {
   turnTo(project, channel);
-  setThread(project, root);
+  setThread(project, root, show);
   render();
 }
 

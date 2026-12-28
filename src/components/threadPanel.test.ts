@@ -8,7 +8,7 @@ let next = 0;
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> =>
   cmd === "chat_send" ? { type: "sent", id: `new${next++}`, at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" } : null);
 const app = {
-  call, render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), setMode: vi.fn(), initBeads: vi.fn(), showNotice: vi.fn(), statusWriter: vi.fn(), selectedProject: () => p,
+  call, render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), setMode: vi.fn(), initBeads: vi.fn(), showNotice: vi.fn(), inboxShown: () => true, statusWriter: vi.fn(), selectedProject: () => p,
   state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), rooms: new Map(), mode: { kind: "view" } },
 };
 vi.mock("../app", () => app);
@@ -306,6 +306,69 @@ describe("the thread panel", () => {
     ] as never);
     const rows = [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item")];
     expect(rows.map((r) => [r.dataset.thread, !!r.querySelector(".threads-needs-you")])).toEqual([["f", true], ["c", false]]);
+  });
+
+  it("opens a waiting thread at the message that asks, from its row and from the line in the channel", async () => {
+    const { chat, draw, openThread } = await start();
+    const { threadsView } = await import("./chatView");
+    (await import("../threadOpen")).pickThreads({ all: true });
+    const now = Date.now();
+    chat.threads.set("p", [
+      sent("a", now - 9000, "Which logo?"), answer("a", now - 8000, "<!-- yoke:needs-answer -->\nThe round one, or the square one?"),
+      sent("b", now - 7000, "I like round.", { author: { role: "guest", id: "m1", name: "Bo" }, context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "Which?" }) }), answer("b", now - 6000, "Noted."),
+    ] as never);
+    const row = threadsView(p as never).querySelector<HTMLElement>(".threads-item")!;
+    expect(row.querySelector(".threads-last")!.textContent).toBe("AD: The round one, or the square one?");
+    app.render.mockImplementation(() => {});
+    row.click();
+    expect(openThread("p")).toMatchObject({ root: "a", show: "a#0" });
+    (await import("../threadOpen")).dropThread();
+    draw();
+    document.querySelector<HTMLButtonElement>(".thread .thread-bar")!.click();
+    expect(openThread("p")).toMatchObject({ root: "a", show: "a#0" });
+  });
+
+  it("opens what the task needs from Needs you, and stops saying it once the task needs nothing", async () => {
+    const { chat } = await start();
+    const { noteBeads, replaceThread } = await import("../chat");
+    const { threadsView } = await import("./chatView");
+    const { currentInbox } = await import("./inboxView");
+    const { inboxCardOverlay } = await import("./inboxCard");
+    (await import("../threadOpen")).pickThreads({ all: true });
+    const bead = (labels: string[]) => ({ id: "yoke-k1", title: "Turn the key on", status: "open", issue_type: "task", labels, dependencies: [] }) as never;
+    noteBeads("p", [bead(["needs-you"])]);
+    const now = Date.now();
+    replaceThread("p", [
+      sent("a", now - 9000, "Is the key on?"), answer("a", now, "<!-- yoke:needs-answer -->\ntask-k1 needs you."),
+      sent("b", now - 7000, "Thanks", { author: { role: "guest", id: "m1", name: "Bo" }, context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "x" }) }), answer("b", now - 6000, "Any time."),
+    ] as never);
+    const needs = () => threadsView(p as never).querySelector<HTMLButtonElement>(".threads-needs-you");
+    expect(needs()!.closest(".threads-item")).toBeNull();
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => cmd === "bead_show" ? { bead: bead(["needs-you"]), comments: [{ author: "AD", text: "Unblock:\nThe blocker: the key is off.\nProposed fix: turn it on.\nWhat you can do: press On in the console.", created_at: "2026-12-27T00:00:00Z" }] } : usual(cmd, a));
+    needs()!.click();
+    await flush();
+    call.mockImplementation(usual);
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" });
+    expect(inboxCardOverlay()!.textContent).toContain("press On in the console");
+    expect(currentInbox().answer.map((i) => i.key)).toEqual(["a"]);
+    const { lightOf } = await import("../statusLights");
+    expect(lightOf(p as never)?.why).toContain("question");
+
+    // The next poll still finds it needing them, the ones after don't.
+    noteBeads("p", [bead(["needs-you"])]);
+    noteBeads("p", [bead([])]);
+    expect(needs()?.tagName).toBe("SPAN");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 180_000);
+    expect(noteBeads("p", [bead([])])).toBe(true);
+    expect(threadsView(p as never).querySelectorAll(".threads-item")).toHaveLength(1);
+    expect(needs()).toBeNull();
+    expect(currentInbox().answer).toEqual([]);
+    expect(lightOf(p as never)?.why ?? "").not.toContain("question");
+    // Asked again after that: a new question, which waits.
+    replaceThread("p", [...chat.threads.get("p")!, { ...answer("b", now + 60_000, "<!-- yoke:needs-answer -->\ntask-k1 is done. Shall I ship it?"), file: "b2.md" }] as never);
+    expect(needs()?.textContent).toBe("Needs you");
+    clock.mockRestore();
   });
 
   it("names the Concierge on a post's face before the agents are read", async () => {

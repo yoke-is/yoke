@@ -942,6 +942,15 @@ export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.
 export const stripMarkers = (text: string) => text.replace(MARKERS, "").trimStart()
   .replace(REVIEW_NOTICE, "").replace(/\n{3,}/g, "\n\n").trimStart();
 
+const STATUS_LINE = /(?:^|\n)[ \t]*(?:\*\*)?STATUS:(?:\*\*)?[ \t]*(DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT)(?:\*\*)?\s*$/;
+const STATUS_WORDS: Record<string, string> = { DONE: "Done.", DONE_WITH_CONCERNS: "Done, with concerns.", BLOCKED: "Blocked.", NEEDS_CONTEXT: "Needs more information." };
+/** `text` without the "STATUS: DONE" line an agent's report to its lead ends with. A report that is
+ *  nothing else says it in words. */
+export function withoutStatusLine(text: string): string {
+  const end = STATUS_LINE.exec(text);
+  return end ? text.slice(0, end.index).trimEnd() || STATUS_WORDS[end[1]] : text;
+}
+
 /** Agents' messages marked as needing an answer that came after anything `viewer` last wrote in
  *  the thread: a final answer, a message posted unasked, or a bot's reply. Thread order decides,
  *  not timestamps, which come from more than one clock. */
@@ -1376,7 +1385,7 @@ export const CONCIERGE = "";
 export type AgentAsk = Extract<ChatEvent, { type: "posted" | "reply" }>;
 
 /**
- * The questions waitingOnYou counts, by which of the project's agents asked them, each list oldest
+ * The questions waitingAsks lists, by which of the project's agents asked them, each list oldest
  * first: what an agent's mark is red for. The asker is the cook a message went to, for its answer;
  * CONCIERGE for the Concierge's answers and unasked posts, but not for Yoke's own note that the
  * agents' thread is paused (`agentsPaused`). A bot's reply isn't an agent's in the panel, and an
