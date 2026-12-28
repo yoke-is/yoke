@@ -276,7 +276,7 @@ describe("sign-in", () => {
     expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x&i=s");
   });
 
-  it("Share from a card's canvas: outside a room it offers Create room first; in one, the first card's link opens on that card", async () => {
+  it("Share from a card's canvas: outside a room it offers Create room first; in one, the link made opens on that card", async () => {
     await loadRoom(null, "p8");
     const outside = roomFacts({ ...project, id: "p8" }, "t-1");
     expect([...outside.querySelectorAll("button")].map((x) => x.textContent)).toEqual(["Invite someone to this project"]);
@@ -288,7 +288,7 @@ describe("sign-in", () => {
     click(roomFacts({ ...project, id: "p9" }, "t-1"), "Create secret link");
     if (signInOverlay()) await signInFromStep("Share the Site project");
     await settle();
-    expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "owner", name: "Site", lasts: null });
+    expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "collaborator", name: "Site", lasts: null });
     expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x&i=s&b=t-1");
   });
 
@@ -387,6 +387,49 @@ describe("sign-in", () => {
     expect(signInOverlay()).toBeNull();
     const shown = command === "guest_join" ? welcome(() => {}).textContent : roomFacts({ ...project, id }).textContent;
     expect(shown).toContain("didn't accept your sign-in");
+  });
+
+  it.each([
+    ["is refused", { kind: "failed", message: "This link can't let your Yoke account in." }],
+    ["finds the session ended, once the Sign in step is closed", { kind: "auth", message: "signed out; sign in again" }],
+  ])("Join keeps focus while it joins, and has it when the join %s", async (_, failure) => {
+    const page = document.body.appendChild(document.createElement("div"));
+    let link: string | undefined;
+    app.render.mockImplementation(() => keepingFocus(() => {
+      page.replaceChildren(welcome(() => {}));
+      if (link) page.querySelector("textarea")!.value = link;
+      const o = signInOverlay();
+      if (o && !o.isConnected) document.body.append(o);
+      else if (!o) document.querySelector(".whats-new-scrim")?.remove();
+    }));
+    let fail = (_: unknown) => {};
+    app.call.mockImplementation((cmd: string) =>
+      cmd === "guest_join" ? new Promise((_, no) => (fail = no)) : Promise.resolve(cmd === "auth_person" ? ANA : null));
+    app.state.role = "fresh";
+    await loadPerson();
+    link = "https://yoke.is/join/r#k=x&i=y";
+    app.render();
+    const join = [...page.querySelectorAll("button")].find((b) => b.textContent === "Join")!;
+    join.focus();
+    join.click();
+    await vi.waitFor(() => expect(calls()).toContain("guest_join"));
+    const joining = document.activeElement as HTMLButtonElement;
+    expect(joining.textContent).toBe("Joining…");
+    expect(joining.getAttribute("aria-disabled")).toBe("true");
+    joining.click();
+    fail(failure);
+    await settle();
+    if (failure.kind === "auth") {
+      expect(document.querySelector(".signin")).not.toBeNull();
+      dropSignIn("join this project");
+      await settle();
+    }
+    expect(document.querySelector(".signin")).toBeNull();
+    expect(document.activeElement?.textContent).toBe("Join");
+    expect(document.activeElement?.hasAttribute("aria-disabled")).toBe(false);
+    expect(calls().filter((c) => c === "guest_join")).toHaveLength(1);
+    page.remove();
+    app.render.mockReset();
   });
 
   it("puts Sign in before Join, then joins under the Clerk name", async () => {
@@ -988,11 +1031,11 @@ describe("Remove this Mac and Delete account", () => {
     expect(personChip()).not.toBeNull();
     expect(buttons()).toEqual(["Close", "Cancel", "Sign out", "Unpair and sign out"]);
     // Words that weren't written to be shown aren't.
-    unpairFail = { kind: "failed", message: "command failed: os error 13" };
+    unpairFail = { kind: "refused", message: "This Mac's Yoke node refused: couldn't forget the pairing: Permission denied (os error 13)" };
     click(dialog(), "Unpair and sign out");
     await settle();
     await settle();
-    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("Couldn't unpair this Mac, so Yoke didn't sign you out. Try again.");
+    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("Couldn't unpair this Mac, so Yoke didn't sign you out. Try again, and use Report a problem if it keeps happening.");
   });
 
   it("an unpair that fails because the session ended says so, and offers nothing more", async () => {

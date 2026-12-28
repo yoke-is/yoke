@@ -738,6 +738,7 @@ impl Store {
             improving: false,
         };
         validate(&p)?;
+        refuse_help(&p.name)?;
         if plan != Default::default() {
             file.storage.insert(p.id.clone(), plan);
         }
@@ -763,6 +764,13 @@ impl Store {
         let mut p = slot.clone();
         change(&mut p);
         validate(&p)?;
+        // One already called "help" keeps its name through any other change.
+        if p.name != slot.name {
+            refuse_help(&p.name)?;
+        }
+        if p.chief != slot.chief {
+            refuse_help(&p.chief)?;
+        }
         *slot = p.clone();
         self.save_projects_file(&file)?;
         Ok(p)
@@ -980,6 +988,10 @@ fn validate(p: &Project) -> io::Result<()> {
         return bad("kitchen host is empty");
     }
     Ok(())
+}
+
+fn refuse_help(name: &str) -> io::Result<()> {
+    crate::preamble::refuse_help(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
 }
 
 fn not_found(id: &str) -> io::Error {
@@ -1241,6 +1253,49 @@ mod tests {
         assert_eq!(reopened.get_project(&a.id).unwrap().chief, "AD");
         assert_eq!(s.set_chief(&a.id, " ").unwrap().chief, "");
         assert!(s.set_chief("nope", "AD").is_err());
+    }
+
+    #[test]
+    fn nothing_saved_is_newly_named_help_and_a_project_already_named_it_keeps_it() {
+        let (d, s) = store();
+        let a = s.add_project("Alpha", "/tmp/a", local("a")).unwrap();
+        for name in ["help", "Help"] {
+            let why = format!("{name} is used by Yoke's Help: choose another name.");
+            let refused = [
+                s.add_project(name, "/tmp/b", local("b")),
+                s.add_mac(name, "/tmp/b", local("b")),
+                s.rename_project(&a.id, name, None),
+                s.set_chief(&a.id, name),
+            ];
+            for r in refused {
+                let e = crate::bridge::BridgeError::from(r.unwrap_err());
+                assert_eq!(e, crate::bridge::BridgeError::Invalid(why.clone()));
+            }
+        }
+        assert_eq!(
+            s.load_projects().unwrap().unwrap(),
+            std::slice::from_ref(&a)
+        );
+        s.add_project("helper", "/tmp/c", local("c")).unwrap();
+
+        // Saved before the name was kept for Help.
+        let old = Project {
+            name: "Help".into(),
+            chief: "help".into(),
+            ..a
+        };
+        s.save_projects(std::slice::from_ref(&old)).unwrap();
+        let s = Store::new(d.path().join("is.yoke.app"));
+        assert_eq!(s.get_project(&old.id).unwrap(), old);
+        let p = s.rename_project(&old.id, "Help", Some("the desk")).unwrap();
+        assert_eq!((p.name.as_str(), p.subtitle.as_str()), ("Help", "the desk"));
+        let p = s.set_improving(&old.id, true).unwrap();
+        assert_eq!((p.name.as_str(), p.chief.as_str()), ("Help", "help"));
+        assert_eq!(s.set_chief(&old.id, "AD").unwrap().name, "Help");
+        assert_eq!(
+            s.rename_project(&old.id, "Desk", None).unwrap().name,
+            "Desk"
+        );
     }
 
     #[test]
