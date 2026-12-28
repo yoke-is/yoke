@@ -30,9 +30,12 @@ try {
     assert.equal(await bar.getByText(asked).count(), 0, 'answered, it is not asked again');
     await shot('yes');
     await press('Undo');
-    await says(asked);
     await says('Any autonomy level you set meanwhile stays.');
     await shot('undone');
+    await press("Yes, they're mine");
+    await says('count as yours now');
+    await press('Undo');
+    await says(asked);
     await press('No');
     await says("Yoke won't ask about them again.");
     await press('OK');
