@@ -1,6 +1,6 @@
 {
   "version": "0.1.48",
-  "source": "a6b433ca3c7488f60546b7a392f900ff98beafbb",
+  "source": "2db92bf02297bdca69dc5608a2f18ccb44a72d13",
   "images": [
     {
       "id": "sketch-send",
@@ -43,7 +43,7 @@
       "steps": [
         {
           "text": "The Concierge’s reply, in the message’s thread.",
-          "x": 77,
+          "x": 58.6,
           "y": 41.9
         },
         {
@@ -66,7 +66,7 @@
         {
           "text": "Press Help to ask about it.",
           "x": 63.2,
-          "y": 64.9
+          "y": 77.6
         }
       ]
     }
