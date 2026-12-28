@@ -119,7 +119,7 @@ function feedbackNotes(p: Project, m: MemoryState | "loading"): HTMLElement {
     const moment = m.moments.find((item) => item.id === action.moment);
     const undo = button("Undo dismissal", () => void giveFeedback(p, action.moment, false, action.action));
     undo.disabled = feedbackPending.has(p.id);
-    details.append(h("p", {}, moment ? headline(moment) : "Found moment", ` — dismissed by ${action.actor} on ${new Date(action.at).toLocaleString()}. `, undo));
+    details.append(h("p", {}, moment ? headline(moment) : "Found moment", ` — dismissed by ${spelled(action.actor)} on ${new Date(action.at).toLocaleString()}. `, undo));
   }
   box.append(details);
   return box;
