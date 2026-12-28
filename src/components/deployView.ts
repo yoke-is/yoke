@@ -115,7 +115,7 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
 type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; draft?: string; saving?: boolean; saveError?: string;
   /** Whether "Or write it yourself" is open, once it was opened or closed. */ writing?: boolean;
   /** The saved note open for editing, as typed so far. */ editing?: string; changing?: boolean; changeError?: string;
-  /** The other ways to say how it ships are open. */ already?: boolean;
+  /** Whether the other ways to say how it ships are open, once they were opened or closed. */ already?: boolean;
   /** The last edit or clear: the note before it, which Undo puts back, and the note it left (null when cleared). */ undo?: { was: string; left: string | null } };
 /** How often, and for how long, the tab looks for the note the Concierge was asked to write. */
 export const NOTE_POLL_MS = 20_000;
@@ -145,9 +145,10 @@ function watchNote(p: Project, state: Loaded) {
   }, NOTE_POLL_MS);
 }
 
-/** Ship's ways to say how a project ships, folded while nothing has shipped; it stays open across redraws. */
+/** Ship's ways to say how a project ships, folded while nothing has shipped. Opened or closed, it stays so
+ *  across redraws; until then, a note half typed or a request that failed opens it. */
 function already(state: Loaded, ...content: (Node | null)[]): HTMLElement {
-  const el = h("details", { class: "deploy-already", ...(state.already || state.draft || state.sendError ? { open: "" } : {}) }, ...content) as HTMLDetailsElement;
+  const el = h("details", { class: "deploy-already", ...(state.already ?? (state.draft || state.sendError) ? { open: "" } : {}) }, ...content) as HTMLDetailsElement;
   el.addEventListener("toggle", () => { if (el.isConnected) state.already = el.open; });
   return el;
 }
@@ -318,7 +319,12 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
       }
       else state.sendError = "The request was not sent. Open Chat to check the connection and try again.";
     }).catch(() => { state.sendError = "The request was not sent. Try again from Chat."; })
-      .finally(() => { state.sending = false; render(); });
+      .finally(() => {
+        state.sending = false;
+        // The reason shows inside the fold, so a new failure opens it even after it was closed.
+        if (state.sendError) state.already = undefined;
+        render();
+      });
   }, "deploy-document");
   focusKeyed(ask, "deploy-document");
   ask.disabled = state.sending || state.loading;

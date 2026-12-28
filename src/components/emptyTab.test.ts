@@ -155,3 +155,31 @@ it("goes by the last read of the site, not by how a deploy went", async () => {
   await press(".deploy-site");
   expect(says()).toBe("Document how the Garden project ships");
 });
+
+it("keeps the other ways to say how it ships closed once closed, with a note half typed or after a failed request", async () => {
+  await reads({});
+  for (const over of [{ draft: "Ships from CI" }, { sendError: "Couldn't send" }]) {
+    const s = state({}, over);
+    const draw = () => { const v = discoveryView(project, s as never, vi.fn()); document.body.replaceChildren(v); return v.querySelector<HTMLDetailsElement>(".deploy-already")!; };
+    const first = draw();
+    expect(first.open).toBe(true);
+    first.open = false;
+    first.dispatchEvent(new Event("toggle"));
+    expect(draw().open).toBe(false);
+  }
+});
+
+it("opens the other ways again when a request sent from there fails after they were closed", async () => {
+  await reads({});
+  const s = state();
+  const draw = () => { const v = discoveryView(project, s as never, vi.fn()); document.body.replaceChildren(v); return v.querySelector<HTMLDetailsElement>(".deploy-already")!; };
+  const first = draw();
+  let fail!: (e: Error) => void;
+  chat.sendMessage.mockReturnValue(new Promise((_, no) => (fail = no)));
+  first.querySelector<HTMLButtonElement>(".deploy-document")!.click();
+  first.open = false;
+  first.dispatchEvent(new Event("toggle"));
+  expect(draw().open).toBe(false);
+  fail(new Error("offline"));
+  await vi.waitFor(() => expect(draw().open).toBe(true));
+});
