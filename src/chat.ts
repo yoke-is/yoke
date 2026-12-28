@@ -6,7 +6,7 @@ import { noteBlockStarts } from "./blockedFor";
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
 import { pruneAsks } from "./mergeAskStore";
-import { beadsRead } from "./beadsReads";
+import { beadsRead, beadsReadAt } from "./beadsReads";
 import { Arrival, SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
@@ -26,12 +26,13 @@ import { newMessageId } from "./messageIdLogic";
 import { hasCompactMemoryId, withMemoryKeys } from "./memoryIdLogic";
 import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
-import { cooksOf } from "./agentLogic";
+import { conciergeName, cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { callOwner, isGuestIn, joinedIn, ownProjects, roleIn, viewerIn } from "./role";
+import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
+import { dropTaskAsks, noteNeeds } from "./taskAsks";
 import { decodeReply } from "./replyLogic";
 import { listen } from "@tauri-apps/api/event";
 import { channelName, currentChannel, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
@@ -215,6 +216,7 @@ export function resetTracker(p: Project) {
   noted.delete(p.id);
   noteBeads(p.id, []);
   noted.delete(p.id);
+  dropTaskAsks(p.id);
   // Which asks the new tracker's tasks cite isn't known until it is read.
   chat.filedFor.delete(p.id);
   void loadBeadIds(p.id);
@@ -285,8 +287,11 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   // A list whose read started before the newest one taken is older than it: it tells nothing.
   if (read < (newestRead.get(projectId) ?? 0)) return false;
   newestRead.set(projectId, read);
-  // The very list read last time (an unchanged poll hands it back): nothing to do.
-  if (noted.get(projectId) === beads) return false;
+  const needs = new Set(beads.filter(needsYou).map((b) => b.id));
+  const began = beadsReadAt(read);
+  const asksChanged = began !== undefined && noteNeeds(projectId, needs, beads.map((b) => b.id), began);
+  // The very list read last time (an unchanged poll hands it back): nothing else to do.
+  if (noted.get(projectId) === beads) return asksChanged;
   const before = noted.get(projectId);
   noted.set(projectId, beads);
   noteTaskNews(projectId, beads);
@@ -305,7 +310,6 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   const oldOwners = chat.beadOwners.get(projectId);
   const work = workOf(beads, filed, columns);
   const oldWork = chat.workFor.get(projectId);
-  const needs = new Set(beads.filter(needsYou).map((b) => b.id));
   const oldNeeds = chat.beadNeedsYou.get(projectId);
   const held = new Set(beads.filter((b) => b.status !== "closed" && b.labels.includes(ONE_READING)).map((b) => b.id));
   const oldHeld = chat.beadHeld.get(projectId);
@@ -351,7 +355,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   chat.blocked.set(projectId, counts.blocked);
   chat.needsYou.set(projectId, counts.needsYou);
   chat.inProgress.set(projectId, counts.inProgress);
-  return !same;
+  return !same || asksChanged;
 }
 
 /** The list each project's facts were last taken from. */
@@ -530,9 +534,16 @@ function bodyFor(text: string, cook: string): string {
   return leading?.[1].toLowerCase() === cook.toLowerCase() ? text.slice(leading[0].length) : text;
 }
 
+/** Whether `context` quotes what one of `p`'s agents, not its Concierge, answered. */
+export function answersAgent(p: Project, context: string | undefined): boolean {
+  const reply = decodeReply(context);
+  return !!reply?.source.startsWith("reply|") && !!threadTurns(p.id).find((t) => t.id === reply.id)?.cook;
+}
+
 /**
  * Who a draft in `p`'s composer would reach if sent now, by the labels the thread will show, when
- * that isn't `p`'s Concierge alone: worked out as `sendMessage` does, from the same `text` (the
+ * that isn't `p`'s Concierge alone (named too to an invited person whose words answer an agent and
+ * go to the Concierge instead): worked out as `sendMessage` does, from the same `text` (the
  * message as it will go, references and attachments included), `recipientText` (the words typed)
  * and `context` (a chosen Reply, or what a message written `inThread` answers there). Empty for the Concierge, Help, or a Plow bot.
  */
@@ -544,7 +555,9 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   if (isGuestIn(p.id)) {
     const { target: g } = guestTarget(p, text, recipientText, context, true, true, inThread);
     // A bare @name is refused on send, so it reaches no one.
-    return g.kind === "cook" && saysSomething(g.body) ? [g.label] : [];
+    if (g.kind === "cook") return saysSomething(g.body) ? [g.label] : [];
+    // Nor does one to the Concierge from a channel that doesn't hold it.
+    return g.kind === "kitchen" && !onServer(p.id) && !limitedChannel(p.id) && answersAgent(p, context) ? [conciergeName(p)] : [];
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups, true)) return [];
