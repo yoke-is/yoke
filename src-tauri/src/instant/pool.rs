@@ -52,6 +52,9 @@ const REST_MOST: Duration = Duration::from_secs(30 * 60);
 /// How long nothing starts after the node refused for a reason that is no account's.
 const PAUSE: Duration = Duration::from_secs(5);
 
+/// What a person reads when a session won't start on any account.
+const NOT_STARTED: &str = "This Mac's Yoke node couldn't start an instant-reply session.";
+
 /// How often the pool looks at the settings, memory and the sessions' ages.
 const LOOK: Duration = Duration::from_secs(1);
 /// How often it asks the node which sessions still run.
@@ -311,8 +314,9 @@ impl Book {
                 self.refused = why.clone();
                 self.paused_until = Some(now + PAUSE);
             }
-            Err(Failed { why, .. }) => {
-                self.refused = why.clone();
+            // Its own words can be a program's raw error: they are in the log.
+            Err(_) => {
+                self.refused = NOT_STARTED.into();
                 let (until, times) = self.resting.entry(account.clone()).or_insert((now, 0));
                 *until = now + REST.saturating_mul(1 << (*times).min(10)).min(REST_MOST);
                 *times += 1;
@@ -613,24 +617,28 @@ impl Taken {
             let node = s.node.clone().filter(|_| held);
             node.ok_or_else(|| gone("That session has ended."))?
         };
-        let current = || {
-            let epochs = self.inner.desk.epochs(&self.scope.project);
-            let bound = self.session.bound();
-            epochs.is_ok_and(|e| bound.is_some_and(|b| b.is_current(&self.scope.project, &e)))
+        let current = || match self.inner.desk.epochs(&self.scope.project) {
+            Ok(e) => {
+                let bound = self.session.bound();
+                let same = bound.is_some_and(|b| b.is_current(&self.scope.project, &e));
+                same.then_some(())
+                    .ok_or_else(|| gone("Who can read this channel changed."))
+            }
+            Err(e) => {
+                eprintln!("yoke: couldn't check who an instant reply is for: {e}");
+                Err(gone(&NoSession::Unchecked.to_string()))
+            }
         };
-        let changed = || gone("Who can read this channel changed.");
-        let answer = if current() {
+        let answer = current().and_then(|()| {
             let say = Say {
                 session: id.clone(),
                 scope: self.scope.clone(),
                 text: text.into(),
             };
-            let said = node.send(&say, &mut on);
+            let said = node.send(&say, &mut on)?;
             // It may have changed while the session wrote, before anyone ended it.
-            said.and_then(|said| current().then_some(said).ok_or_else(changed))
-        } else {
-            Err(changed())
-        };
+            current().map(|()| said)
+        });
         let mut s = self.inner.lock();
         match &answer {
             Ok(said) => {

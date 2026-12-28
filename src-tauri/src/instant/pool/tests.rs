@@ -460,6 +460,8 @@ struct Set {
     switches: Mutex<Switches>,
     rooms: Mutex<Vec<AccountId>>,
     low: Mutex<bool>,
+    /// How often the switches were read.
+    looks: Mutex<usize>,
     dir: tempfile::TempDir,
 }
 
@@ -470,6 +472,7 @@ impl Desk for Arc<Set> {
     }
 
     fn switches(&self) -> Switches {
+        *self.looks.lock().unwrap() += 1;
         *self.switches.lock().unwrap()
     }
 
@@ -507,6 +510,7 @@ fn set() -> (Arc<Set>, Arc<Fake>) {
         switches: Mutex::new(ON),
         rooms: Mutex::new(rooms(&["a", "b"])),
         low: Mutex::new(false),
+        looks: Mutex::new(0),
         dir: tempfile::tempdir().unwrap(),
     };
     (Arc::new(set), node)
@@ -814,14 +818,33 @@ fn an_answer_written_while_access_changed_is_thrown_away() {
 }
 
 #[test]
-fn a_node_that_starts_no_session_says_why() {
-    for reason in [Reason::Replacing, Reason::Failed] {
+fn who_can_read_a_channel_that_can_t_be_checked_gets_no_answer() {
+    let (pool, set, node) = open();
+    let general = scope("general", Writer::Host);
+    let taken = pool.take(&general, HANG).unwrap();
+    let file = set.dir.path().join("front-line-epochs/p1.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "zqxv").unwrap();
+    let e = taken.send("Hello?", |_| {}).unwrap_err();
+    assert_eq!(e.why, "Who can read this channel can't be checked now.");
+    assert_eq!(node.said.lock().unwrap().len(), 0);
+    let got = pool.take(&general, HANG).err();
+    assert_eq!(got, Some(NoSession::Unchecked));
+}
+
+#[test]
+fn a_node_that_starts_no_session_says_why_and_never_a_raw_error() {
+    let couldn_t = "This Mac's Yoke node couldn't start an instant-reply session.";
+    for (reason, says) in [(Reason::Replacing, "zqxv"), (Reason::Failed, couldn_t)] {
         let (set, node) = set();
         *node.refuse.lock().unwrap() = Some(reason);
         let pool = Pool::with(Box::new(set));
-        wait_for("the refusal", || !pool.0.lock().book.refused.is_empty());
+        wait_for("the refusal", || {
+            let s = pool.0.lock();
+            !s.book.refused.is_empty() && s.book.starting.is_empty()
+        });
         let got = pool.take(&scope("general", Writer::Host), HANG).err();
-        assert_eq!(got, Some(NoSession::Node("zqxv".into())), "{reason:?}");
+        assert_eq!(got.unwrap().to_string(), says, "{reason:?}");
     }
 }
 
@@ -830,11 +853,13 @@ fn a_message_that_comes_as_ai_is_turned_on_wakes_the_accounts_too() {
     let (set, _node) = set();
     set.switches.lock().unwrap().ai = false;
     let pool = Pool::with(Box::new(set.clone()));
-    wait_for("the first look", || pool.0.lock().node.is_none());
+    // The second look comes once the first is over.
+    wait_for("a look", || *set.looks.lock().unwrap() >= 2);
+    // The message asks first: the next look is a second away.
     set.switches.lock().unwrap().ai = true;
-    let mut s = pool.0.lock();
-    pool.0.switch(&mut s, ON);
-    drop(s);
+    let got = pool.take(&scope("general", Writer::Host), Duration::ZERO);
+    assert!(got.is_err());
+    // Well within the minute the accounts are otherwise read again in.
     wait_for("two spares", || ready(&pool) == 2);
 }
 
