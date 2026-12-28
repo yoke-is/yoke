@@ -410,6 +410,37 @@ fn a_stop_and_resume_before_a_session_is_spawned_call_it_off() {
 }
 
 #[test]
+fn a_stop_that_can_t_be_saved_still_ends_a_session_being_spawned() {
+    let s = stage();
+    let app = s.app();
+    // Its start writes its settings here before spawning it: a pipe holds it there until read.
+    let held = s.n.dir.join("front/agents/f1");
+    fs::create_dir_all(&held).unwrap();
+    let pipe = held.join("settings.json");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let mut starter = Client::connected(&s.n);
+    let asked = json!(wanted("acc-2"));
+    // one-shot: a test's start, joined below.
+    let start = std::thread::spawn(move || starter.ask("f1", "front.start", asked));
+    wait_for("the start", &|| {
+        app.list().unwrap().iter().any(|r| r["state"] == "starting")
+    });
+    // A folder in its place: no request can be saved.
+    let done = s.n.dir.join("done.jsonl");
+    fs::remove_file(&done).unwrap();
+    fs::create_dir(&done).unwrap();
+    let mut c = Client::connected(&s.n);
+    assert_eq!(body(&c.ask("s1", "stop", json!({})))["ok"], false);
+    assert!(!s.n.shared.lock().stopped());
+    drop(fs::read(&pipe).unwrap());
+    let r = start.join().unwrap();
+    assert_eq!(body(&r)["reason"], "stopped", "{r:?}");
+    assert!(s.all_ended());
+    assert_eq!(app.list().unwrap(), Vec::<Value>::new());
+}
+
+#[test]
 fn a_session_ends_with_the_connection_that_started_it() {
     let s = stage();
     let (app, other) = (s.app(), s.app());

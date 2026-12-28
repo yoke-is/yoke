@@ -391,6 +391,7 @@ fn start(shared: &Arc<Shared>, owner: u64, id: &str, start: Start) -> Result<Ses
     .map(Arc::new);
     let (to, answer) = mpsc::channel();
     let late = {
+        let s = shared.lock();
         let mut f = shared.front();
         let cancelled = f.cancelled.remove(id);
         let pid = sp.child.id() as i32;
@@ -400,6 +401,9 @@ fn start(shared: &Arc<Shared>, owner: u64, id: &str, start: Start) -> Result<Ses
         // A Stop from here on finds it running and ends it.
         if cancelled.is_some() {
             cancelled
+        } else if s.stops != stops {
+            // One that couldn't be saved ends no session, but calls off the starts before it.
+            Some((Reason::Stopped, STOPPED_MEANWHILE.into()))
         } else if !f.open.contains(&owner) {
             Some((Reason::Gone, OWNER_GONE.into()))
         } else {
