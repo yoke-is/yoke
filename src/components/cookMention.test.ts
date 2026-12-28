@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
 import type { VoiceEvent } from "../voice/backend";
 
@@ -46,7 +46,16 @@ async function load() {
   return { ...chat, draw: () => view.chatView(p as never) };
 }
 
+// A message box refreshes its "Goes to" line until another box replaces it, which a test's last box
+// never sees: left running, it would read the state a later test sets.
+const intervals = vi.spyOn(globalThis, "setInterval");
+
 describe("@ a cook", () => {
+  afterEach(() => {
+    for (const r of intervals.mock.results) if (r.type === "return") clearInterval(r.value);
+    intervals.mockClear();
+  });
+
   beforeEach(() => {
     vi.resetModules();
     call.mockClear();
