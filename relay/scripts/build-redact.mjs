@@ -62,11 +62,10 @@ copyFileSync(join(release, "yoke_redact_wasm.wasm"), wasm);
 try {
   const files = [...new Set([...ALWAYS, ...compiled()])];
   const outside = files.some((file) => file.startsWith("..") || isAbsolute(file));
+  const built = { wasm: sha(wasm), compiler: compiler(), sources: hashes(files) };
+  // Asked after hashing: a file saved later than this differs from its hash, and one saved before it shows here.
   const changedMeanwhile = files.some((file) => statSync(join(repo, file)).mtimeMs >= started);
-  const version = compiler();
-  if (!outside && !changedMeanwhile && version) {
-    writeFileSync(record, JSON.stringify({ wasm: sha(wasm), compiler: version, sources: hashes(files) }, null, 1));
-  }
+  if (!outside && !changedMeanwhile && built.compiler) writeFileSync(record, JSON.stringify(built, null, 1));
 } catch (error) {
   console.error(`Built, but not noted as built (${error.message}): the next run builds again.`);
 }

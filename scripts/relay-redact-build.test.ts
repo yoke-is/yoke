@@ -95,6 +95,16 @@ describe("npm run build:redact", () => {
     expect(wasm()).toBe("libedited\n");
   });
 
+  it("nor when it changed while the build was being noted", () => {
+    // The compiler is asked its version just then: this one saves a source as it answers.
+    put("rustc", `#!/bin/bash\n[ -z "$EDIT_LATE" ] || echo late > "${repo}/src-tauri/src/redact.rs"\necho "$RUST_IS"\n`);
+    expect(run({ EDIT_LATE: "1" }).status).toBe(0);
+    expect(wasm()).toBe("libredact");
+    run();
+    expect(builds()).toHaveLength(2);
+    expect(wasm()).toBe("liblate\n");
+  });
+
   it("fails as Cargo did, and the next run tries again", () => {
     expect(run({ FAIL: "1" }).status).toBe(7);
     expect(existsSync(at("relay/src/redact.wasm"))).toBe(false);
