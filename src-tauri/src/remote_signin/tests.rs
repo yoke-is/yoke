@@ -353,6 +353,20 @@ fn an_old_kitchen_or_no_claude_there_is_said_before_anyone_signs_in() {
     );
     assert_eq!(m.text("claude.log"), "", "Claude never ran");
     m.untouched(&was);
+
+    // Said from that Mac's answer: with the stand-in gone, its PATH could reach a real Claude here.
+    let run = Run::new(Signin::Idle);
+    let job = Job {
+        b: &m.b,
+        stop: &m.stop,
+        me: None,
+        host: "box",
+        run: &run,
+    };
+    assert_eq!(
+        job.compared("missing"),
+        Err("Claude Code isn't on box. Install it there, then try again.".to_string())
+    );
 }
 
 #[test]
@@ -576,19 +590,7 @@ fn a_login_yoke_added_can_be_taken_away_unless_an_agent_is_on_it() {
     );
 
     // An agent running on it, in any Kitchen there.
-    let agent = m.at("agent");
-    fs::copy(std::env::current_exe().unwrap(), &agent).unwrap();
-    let mut running = std::process::Command::new(&agent)
-        .args([
-            "--exact",
-            "remote_signin::tests::stands_in_for_an_agent",
-            "--ignored",
-        ])
-        .env("CLAUDE_CONFIG_DIR", &dir)
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    let mut running = runs_on(&m, "claude --model x", &dir);
     let why = refused(&id);
     running.kill().unwrap();
     running.wait().unwrap();
@@ -610,7 +612,56 @@ fn a_login_yoke_added_can_be_taken_away_unless_an_agent_is_on_it() {
     assert!(m.at("spare/who").exists());
 }
 
-/// Run by the test above in a process of its own, with an agent's environment.
+/// A process on that Mac whose command line begins `command`, with the login in `dir`.
+fn runs_on(m: &Mac, command: &str, dir: &Path) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    let program = m.at("agent");
+    if !program.exists() {
+        fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    }
+    let child = std::process::Command::new(&program)
+        .arg0(command)
+        .args([
+            "--exact",
+            "remote_signin::tests::stands_in_for_an_agent",
+            "--ignored",
+        ])
+        .env("CLAUDE_CONFIG_DIR", dir)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    child
+}
+
+#[test]
+fn a_sign_in_left_running_doesnt_keep_its_folder_and_an_agent_does() {
+    for (command, stays) in [
+        ("/opt/bin/claude auth login --claudeai", false),
+        ("/opt/bin/claude --model x", true),
+    ] {
+        let m = mac();
+        let dir = m.at("Library/Application Support/is.yoke.app/remote-logins/01left");
+        let marker = dir.join("yoke-signin");
+        fs::create_dir_all(&marker).unwrap();
+        assert!(std::process::Command::new("touch")
+            .args(["-t", "202601010000"])
+            .arg(&marker)
+            .status()
+            .unwrap()
+            .success());
+        let mut running = runs_on(&m, command, &dir);
+        // It goes even when the sign-in then stops at a login that can't say whose it is.
+        m.put("spare/noemail", "");
+        m.begin();
+        m.failed();
+        running.kill().unwrap();
+        running.wait().unwrap();
+        assert_eq!(dir.exists(), stays, "{command}");
+    }
+}
+
+/// Run by `runs_on` in a process of its own, with an agent's environment.
 #[test]
 #[ignore]
 fn stands_in_for_an_agent() {

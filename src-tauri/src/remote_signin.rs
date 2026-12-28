@@ -323,9 +323,9 @@ impl Job<'_> {
     fn run(&self) -> Step<usize> {
         self.kitchen_takes_logins()?;
         self.go_on()?;
+        self.sweep()?;
         self.known_logins()?;
         self.go_on()?;
-        self.sweep()?;
         let id = new_id().to_lowercase();
         let made = self.prepare(&id).and_then(|dir| self.finish(&id, &dir));
         made.map_err(|why| match self.undo(&id) {
@@ -365,8 +365,7 @@ impl Job<'_> {
     /// Make the login's folder there.
     fn prepare(&self, id: &str) -> Step<String> {
         let script = format!(
-            r#"command -v claude >/dev/null || exit 10
-mkdir -p "$root" || exit 11
+            r#"mkdir -p "$root" || exit 11
 dir="$root/{id}"
 mkdir "$dir" "$dir/yoke-signin" || exit 11
 printf %s "$PATH" > "$dir/yoke-signin/path"
@@ -379,10 +378,6 @@ printf %s "$dir"
         );
         match self.sh(&script, CALL_TIMEOUT)? {
             (Some(0), dir) if dir.starts_with('/') && dir.ends_with(id) => Ok(dir),
-            (Some(10), _) => Err(format!(
-                "Claude Code isn't on {}. Install it there, then try again.",
-                self.host
-            )),
             _ => Err(format!(
                 "Yoke couldn't make a folder for the login on {}.",
                 self.host
@@ -501,7 +496,10 @@ printf %s "$dir"
     /// Whether every login that Mac has can say whose it is, asked before anyone signs in: a new one
     /// couldn't be compared with one that can't.
     fn known_logins(&self) -> Step<()> {
-        let script = format!("{WHO}{}echo new\n", self.others("")?);
+        let script = format!(
+            "{WHO}command -v claude >/dev/null || {{ echo missing; exit 0; }}\n{}echo new\n",
+            self.others("")?
+        );
         self.compared(self.sh(&script, CHECK_LIMIT)?.1.trim())
     }
 
@@ -537,6 +535,7 @@ printf %s "$dir"
                 };
                 format!("{which} can't say whose it is, so Yoke couldn't tell whether a new one on {host} is the same. Sign in to it again there or take it out, then try again.")
             }
+            ("missing", _) => format!("Claude Code isn't on {host}. Install it there, then try again."),
             ("out", _) => format!("Claude on {host} didn't keep the sign-in. Its Keychain may be locked: log in at that Mac's screen, then try again."),
             _ => format!("Yoke couldn't check the Claude logins on {host}. Start the sign-in again."),
         })
