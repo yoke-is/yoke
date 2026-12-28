@@ -82,19 +82,30 @@ it("counts every project's agents on the Mac this one runs on, each once", async
   expect(await tree()).toEqual(["# You", "# Hana 2 working, 1 idle, 1 waiting, 1 needs you", "Studio 3 working, 1 idle, 1 waiting, 1 needs you", "# Ben 1 working, 0 idle"]);
 });
 
-it("counts the agents of a Mac that has a row of its own there, not on the project's too", async () => {
+it("leaves to a Mac's own row only the agents that row counts", async () => {
   const there = { ...project, kitchen: { host: "attic.local", name: "yoke" } };
   const attic = { id: "attic", name: "Attic", folder: "/a", kitchen: { host: "attic.local", name: "a" }, remote_agent: true };
   app.state.projects = [there, attic];
-  const busy = { ...agent, name: "ph-1", role: "eng", state: "busy" };
+  const mine = { ...agent, owner: { name: "Hana", this_mac: true } };
+  const ben = { ...agent, name: "ben", role: "eng", state: "busy", owner: { name: "Ben", this_mac: false } };
+  // The project's swarm k, the Attic row's a, and a third nobody here lists.
+  const swarms = { k: { ...none, working: 1, idle: 1 }, a: { ...none, working: 1 }, z: { ...none, idle: 2 } };
+  const mac = { name: "Attic", here: true, agents: { ...none, working: 2, idle: 3 }, others: { ...none, working: 1, idle: 2 }, swarms };
   app.state.status = new Map<string, unknown>([
-    ["p", { kitchen_id: "k", agents: [{ ...agent, owner: { name: "Hana", this_mac: true } }], macs: [{ name: "Attic", here: true, agents: { ...none, working: 1, idle: 1 }, others: { ...none, working: 1 } }] }],
-    ["attic", { kitchen_id: "a", agents: [busy] }],
+    ["p", { kitchen_id: "k", agents: [mine, ben], macs: [mac] }],
+    ["attic", { kitchen_id: "a", agents: [{ ...agent, name: "ph-1", role: "eng", state: "busy" }] }],
   ]);
   const { agentsPanel } = await import("./agentsPanel");
   await tree();
-  const rows = [...agentsPanel(there as never).querySelectorAll(".owner-head, .mac-head")].slice(0, 3);
-  expect(rows.map((r) => r.querySelector(".agent-counts")?.getAttribute("aria-label"))).toEqual(["1 working, 1 idle", "0 working, 1 idle", "1 working, 0 idle"]);
+  const says = () => [...agentsPanel(there as never).querySelectorAll(".owner-head, .mac-head")].slice(0, 4).map((r) => r.querySelector(".agent-counts")?.getAttribute("aria-label"));
+  // The person, the project's Mac with Ben's agent and the third swarm's, the Attic row, and Ben.
+  expect(says().slice(0, 3)).toEqual(["1 working, 3 idle", "1 working, 3 idle", "1 working, 0 idle"]);
+  // With that row's agents unread, they count on the project's Mac.
+  app.state.status.set("attic", { kind: "failed", message: "It broke." });
+  expect(says()[1]).toBe("2 working, 3 idle");
+  // A row for the project's own swarm takes nothing from the others.
+  app.state.status.set("attic", { kitchen_id: "k", agents: [] });
+  expect(says()[1]).toBe("2 working, 3 idle");
 });
 
 it("shows an invited person no counts while the host's Yoke is away, but the Macs and their roles", async () => {

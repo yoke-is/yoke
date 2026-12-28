@@ -13,6 +13,8 @@ export interface SharedMac {
   agents?: { working: number; idle: number; blocked: number; other: number };
   /** Of those, the ones that aren't the project's own, on the Mac those run on. */
   others?: SharedMac["agents"];
+  /** The agents of each swarm on that Mac, by the swarm's id; only in the host's own window. */
+  swarms?: Record<string, NonNullable<SharedMac["agents"]>>;
   /** What it does for the project: `ci`. */
   role?: string;
   /** Its person listed it by name: Yoke has no connection to it. */
@@ -61,6 +63,19 @@ export const roleOf = (all: readonly SharedMac[], name: string): string | undefi
 export function sharedCounts(m: Pick<SharedMac, "agents">): MarkCounts {
   const a = m.agents;
   return { green: a?.working ?? 0, gray: a?.idle ?? 0, amber: (a?.blocked ?? 0) + (a?.other ?? 0), red: 0, stopped: 0 };
+}
+
+/** The agents on the project's own Mac that no other row counts: not the project's, nor those of the
+ *  swarms `shown`, which have rows of their own. Null while that isn't known. */
+export function agentsElsewhere(here: SharedMac | undefined, shown: readonly string[]): MarkCounts | null {
+  if (!here?.others) return null;
+  // Read at once with `others`, so what is left is exact.
+  const left = { ...here.others };
+  for (const id of new Set(shown)) {
+    const swarm = here.swarms?.[id];
+    if (swarm) for (const k of ["working", "idle", "blocked", "other"] as const) left[k] -= swarm[k];
+  }
+  return sharedCounts({ agents: left });
 }
 
 /** What a Mac's row says where its counts would be, when it has none to show. */

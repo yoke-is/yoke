@@ -70,6 +70,7 @@ fn mac(name: &str, agents: Option<Counts>) -> Mac {
         by_hand: false,
         here: false,
         others: None,
+        swarms: None,
     }
 }
 
@@ -384,6 +385,10 @@ fn the_projects_mac_says_apart_how_many_agents_arent_the_projects() {
         own(d.path(), Some((LOCAL, "k")), NOW + FRESH_MS).1[0].others,
         None
     );
-    // Only the host's app says so of a Mac.
+    // Only the host's app says so of a Mac, and which swarms it has only to its person's window.
     assert_eq!(clean(vec![here("k")])[0].others, None);
+    let window = for_window(d.path(), (LOCAL, "k"), NOW).remove(0);
+    assert_eq!(window.swarms.as_ref().unwrap()["k2"], counts(1, 0));
+    assert_eq!(here("k").swarms, None);
+    assert_eq!(clean(vec![window])[0].swarms, None);
 }

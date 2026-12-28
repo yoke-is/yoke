@@ -62,6 +62,10 @@ pub struct Mac {
     /// the project's live beside them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub others: Option<Counts>,
+    /// The agents of each swarm on that Mac, by the swarm's id, for its person's own window, which
+    /// lists some of those swarms in rows of their own. Never sent to anyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarms: Option<BTreeMap<String, Counts>>,
 }
 
 /// One Mac and whose it is, as the agents snapshot carries it.
@@ -177,6 +181,7 @@ fn clean(macs: Vec<Mac>) -> Vec<Mac> {
             // Only the host's own app says where the project's agents run.
             here: false,
             others: None,
+            swarms: None,
         })
         .filter(|m| !m.name.is_empty())
         .collect()
@@ -198,6 +203,7 @@ fn with_listed(mut read: Vec<Mac>, listed: Vec<Listed>) -> Vec<Mac> {
                 by_hand: true,
                 here: false,
                 others: None,
+                swarms: None,
             }),
         }
     }
@@ -238,6 +244,7 @@ pub fn own(dir: &Path, here: Option<Here>, now: u64) -> (String, Vec<Mac>) {
                 agents: swarms.map(|all| total(all.values())),
                 role: None,
                 by_hand: false,
+                swarms: None,
             }
         })
         .collect();
@@ -252,8 +259,12 @@ pub fn own(dir: &Path, here: Option<Here>, now: u64) -> (String, Vec<Mac>) {
 /// is old, nothing is shared any more, so only what the person listed still holds.
 pub fn for_window(dir: &Path, here: Here, now: u64) -> Vec<Mac> {
     let mut macs = own(dir, Some(here), now).1;
-    if now.abs_diff(kept(dir).at) >= FRESH_MS {
+    let k = kept(dir);
+    if now.abs_diff(k.at) >= FRESH_MS {
         macs.retain(|m| m.by_hand || m.role.is_some());
+    } else if let Some(m) = macs.iter_mut().find(|m| m.here) {
+        let read = k.macs.into_iter().find(|r| r.host == here.0);
+        m.swarms = read.and_then(|r| r.swarms);
     }
     macs
 }
