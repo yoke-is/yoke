@@ -48,6 +48,9 @@ describe("@-mentions in the composer", () => {
     text.selectionStart = text.selectionEnd = text.value.length;
     text.dispatchEvent(new Event("input", { bubbles: true }));
     expect([...document.querySelectorAll(".mentions li b")].map((b) => b.textContent)).toContain("@improver");
+    // The Return that takes an input method's word, as WebKit sends it, picks nothing.
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }));
+    expect(text.value).toBe("@impro");
     text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(text.value).toBe("@improver ");
     const marks = () => [...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent);

@@ -5,6 +5,7 @@ import { dmLists, dmName, openDm, refreshDms, sendDmTo } from "../dm";
 import { focusAgain, h } from "../dom";
 import type { Project } from "../logic";
 import { newMessageId } from "../messageIdLogic";
+import { composing } from "../sendKey";
 import { channelsOf, showChannel } from "./channelsPanel";
 import { closeX } from "./closeX";
 import { modal } from "./modal";
@@ -148,7 +149,7 @@ export async function openNewChat(p: Project): Promise<void> {
   });
   // As the message box: Enter sends, Shift+Enter starts a line.
   text.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    if (e.key !== "Enter" || e.shiftKey || composing(e)) return;
     e.preventDefault();
     if (!e.repeat) form.requestSubmit();
   });
