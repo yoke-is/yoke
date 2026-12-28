@@ -130,6 +130,15 @@ def slot(label):
             holder.terminate()
 
 
+def screenshot_retry(repo):
+    """NODE_OPTIONS that load dev/webBuild.mjs into the check, which tries a refused screenshot again."""
+    module = repo / "dev/webBuild.mjs"
+    if not module.is_file():
+        return {}
+    # As a URL, a path with spaces needs no quoting.
+    return {"NODE_OPTIONS": f"{os.environ.get('NODE_OPTIONS', '')} --import={module.resolve().as_uri()}".strip()}
+
+
 def dependencies_ready(repo):
     """npm writes node_modules/.package-lock.json on every install; a copy emptied through a link has none."""
     modules = repo / "node_modules"
@@ -214,7 +223,7 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
         # Kept, stdout and stderr share one file in the order they were written, shown on stdout.
         # A Python check writing to a file holds its output back unless it's told not to.
         unbuffered = {"PYTHONUNBUFFERED": "1"} if kept else {}
-        checker = subprocess.Popen(command, cwd=repo, env={**os.environ, **unbuffered, **(env or {}), "YOKE_MOCK_URL": url},
+        checker = subprocess.Popen(command, cwd=repo, env={**os.environ, **unbuffered, **screenshot_retry(repo), **(env or {}), "YOKE_MOCK_URL": url},
                                    stdin=subprocess.DEVNULL, stdout=kept, stderr=subprocess.STDOUT if kept else None,
                                    start_new_session=True)
         if kept:

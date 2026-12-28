@@ -546,3 +546,23 @@ it("reads each ask and knows each refusal in the shared format", () => {
     expect(REFUSED[refusal!.error]).toBe(status);
   }
 });
+
+it("a room the call server lost is replaced, and the people in it come back to a new one", () => {
+  const p = talking();
+  const { room, id, gen } = p.call;
+  p.do({ is: "gone", room: "r_other" });
+  expect(p.call).toMatchObject({ room, state: "live" });
+  p.do({ is: "gone", room });
+  expect(p.call).toMatchObject({ id, gen: gen + 1, state: "changing", people: [] });
+  expect(p.call.room).not.toBe(room);
+  // One already being replaced isn't replaced again.
+  p.do({ is: "gone", room: p.call.room });
+  expect(p.gen).toBe(gen + 1);
+});
+
+it("someone given another pass has only just arrived", () => {
+  const p = talking("relay");
+  p.at += 5000;
+  p.join("ada");
+  expect(p.call.people).toMatchObject([{ member: "ada", since: p.at }, { member: "bo", since: p.at - 5000 }]);
+});

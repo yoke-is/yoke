@@ -6,7 +6,7 @@ import { vi } from "vitest";
 
 // Drawing an agent row starts a page-wide poll; a tick after a file's DOM is torn down throws
 // 'document is not defined' and fails whichever run it lands in.
-afterEach(stopPoll);
+afterEach(() => { stopPoll(); stopPoll("pictures"); });
 
 // The real module, but mocked: `vi.resetModules()` keeps a mock, so the pause set below outlives it.
 vi.mock("./scrollStill", (real) => real());

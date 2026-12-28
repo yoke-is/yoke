@@ -50,6 +50,16 @@ export function blockReason(a: Pick<AgentState, "blocked">): string {
   return typeof reason === "string" ? reason.trim() : "";
 }
 
+const BLOCK_KINDS = ["approval", "startup", "stopped", "unclaimed", "unconfirmed"] as const;
+type BlockKind = (typeof BLOCK_KINDS)[number];
+
+/** Why kitchen says it holds the agent, whatever words it gives. None from an older kitchen, which
+ *  sends only the words, or for a kind Yoke doesn't know: then the words tell. */
+function blockKind(a: Pick<AgentState, "blocked">): BlockKind | undefined {
+  const kind = (a.blocked as { kind?: unknown } | null | undefined)?.kind;
+  return BLOCK_KINDS.find((k) => k === kind);
+}
+
 /**
  * Kitchen gave up handing the agent a ticket ("Claude stopped picking up
  * tickets; ticket requeued; restart the cook."). Kitchen reports it as
@@ -57,15 +67,16 @@ export function blockReason(a: Pick<AgentState, "blocked">): string {
  * and done, and its queued work waits until it is restarted or released.
  */
 export function notTakingTickets(a: Pick<AgentState, "blocked">): boolean {
-  return !!a.blocked && /stopped picking up tickets/i.test(blockReason(a));
+  const kind = blockKind(a);
+  return kind ? kind === "unclaimed" : !!a.blocked && /stopped picking up tickets/i.test(blockReason(a));
 }
 
-/** Reasons the runtime gives for holding an agent, and what the row says instead: what is
+/** Reasons the runtime gives for holding an agent, by kind, and what the row says instead: what is
  *  wrong and the one thing to do, in a few words. The runtime's own text stays in `heldDetails`. */
-const HELD_PLAINLY: [RegExp, (m: RegExpExecArray) => string][] = [
-  [/needs approval:\s*(.*)$/is, (m) => (m[1].trim() ? `Needs your OK: ${m[1].trim()}` : "Needs your OK on its live screen")],
-  [/delivery mod|startup check-in|waiting at a popup/i, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
-  [/could not confirm delivery of ticket/i, () => "A ticket may not have reached it: check its live screen"],
+const HELD_PLAINLY: [BlockKind, RegExp, (m: RegExpExecArray | null) => string][] = [
+  ["approval", /needs approval:\s*(.*)$/is, (m) => (m?.[1].trim() ? `Needs your OK: ${m[1].trim()}` : "Needs your OK on its live screen")],
+  ["startup", /delivery mod|startup check-in|waiting at a popup/i, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
+  ["unconfirmed", /could not confirm delivery of ticket/i, () => "A ticket may not have reached it: check its live screen"],
 ];
 
 /** The row's second line for a held agent: what is wrong, in plain words when Yoke knows the
@@ -77,9 +88,12 @@ export function heldLine(a: Pick<AgentState, "blocked">, tip = false, lead = fal
   if (notTakingTickets(a)) return `Not taking tickets: ${reason}`;
   if (tip) return "At an optional tip";
   if (lead) return "Waits on the lead's answer to its permission prompt";
-  for (const [known, say] of HELD_PLAINLY) {
+  const kind = blockKind(a);
+  for (const [means, known, say] of HELD_PLAINLY) {
+    if (kind && kind !== means) continue;
     const m = known.exec(reason);
-    if (m) return say(m);
+    // A start fails in many ways, so its words still say which.
+    if (m || (kind && kind !== "startup")) return say(m);
   }
   return reason ? `Blocked: ${reason}` : "";
 }
@@ -183,18 +197,71 @@ export function taskBead(
 
 /** The task an agent row shows, and the project it belongs to: the agent's own project's task,
  *  else, for another Mac's agent, its ticket's leading id among the panel's project's tasks, since
- *  that Mac's project often has no task list while its agents work the panel's. */
+ *  that Mac's project often has no task list while its agents work the panel's; failing that, the
+ *  task it claimed there (`claim`, `macClaim`'s), as this Mac's rows fall back to theirs. */
 export function rowTask(
   own: string | null,
   ticket: string | undefined,
   project: string,
   panel: string | null,
   panelIds: ReadonlySet<string>,
+  claim: string | null = null,
 ): { bead: string; project: string } | null {
   if (own) return { bead: own, project };
   if (!panel || panel === project) return null;
-  const bead = leadingBead(ticket, panelIds);
+  const bead = leadingBead(ticket, panelIds) ?? claim;
   return bead ? { bead, project: panel } : null;
+}
+
+/** A Mac as Yoke saved it: its ssh host, and its name in Yoke. */
+export interface MacNames {
+  host: string;
+  name: string;
+}
+
+/** The names that say a claim on a board several Macs share is `agent`'s on `mac`: its own after the
+ *  Mac's, as in "imac-ph-1" (the host, or the last word of the host or the Mac's name), and its own
+ *  alone when it already starts that way. */
+export function claimNames(agent: string, mac: MacNames): string[] {
+  const host = mac.host.replace(/^.*@/, "").split(".")[0];
+  const lastWord = (s: string) => s.split(/[^A-Za-z0-9]+/).filter(Boolean).at(-1)?.toLowerCase();
+  const prefixes = [...new Set([host, lastWord(host), lastWord(mac.name)])].filter((x): x is string => !!x).map((x) => `${x}-`);
+  return [...prefixes.map((x) => x + agent), ...(prefixes.some((x) => agent.startsWith(x)) ? [agent] : [])];
+}
+
+/** The other agents in a panel by Mac: `mac` null for one whose agents sign only their bare name,
+ *  `agents` null for one whose agents can't be read. */
+export type OtherAgents = readonly { mac: MacNames | null; agents: readonly string[] | null }[];
+
+/** Whether another agent may have signed a claim `name`: one in `others`, by its bare name or after its
+ *  Mac's; a Mac that can't be read may have one called `agent` too. */
+function othersSign(name: string, agent: string, others: OtherAgents): boolean {
+  return others.some((o) => (o.agents ?? [agent]).some((x) => x === name || (!!o.mac && claimNames(x, o.mac).includes(name))));
+}
+
+/** The task another Mac's agent claimed on the panel's board, under a name only it can have signed;
+ *  `unsure` when its only claims are under names another agent may have signed too, its bare name
+ *  among them. `others` includes the agents beside it on its own Mac. */
+export function macClaim(
+  agent: string,
+  mac: MacNames,
+  claims: ReadonlyMap<string, string> | undefined,
+  others: OtherAgents,
+): { bead: string | null; unsure: boolean } {
+  const signed = claimNames(agent, mac).filter((n) => claims?.has(n));
+  const name = signed.find((n) => !othersSign(n, agent, others));
+  return { bead: name ? claims!.get(name)! : null, unsure: !name && (signed.length > 0 || !!claims?.has(agent)) };
+}
+
+/** Why another Mac's agent's row lacks its task, or its task's priority and size; null when it lacks
+ *  nothing. `listRead`: the task's list, or the open project's when no task is known, was read
+ *  last time it was asked for; `ticketRead`: so was the agent's ticket, if it has one. `unsure`: from
+ *  `macClaim`. */
+export function taskGap(f: { busy: boolean; task: boolean; listRead: boolean; ticketRead: boolean; unsure?: boolean }): string | null {
+  if (f.task) return f.listRead ? null : "Priority and size not read";
+  if (!f.busy) return null;
+  if (!f.listRead || !f.ticketRead) return "Task not read";
+  return f.unsure ? "Can't tell which task" : "No task found in this project";
 }
 
 /** A guest's line for a busy agent: the Board's title for its task, never the host's ticket id. */

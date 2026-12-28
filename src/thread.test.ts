@@ -1250,6 +1250,24 @@ describe("Yoke's notes that a message didn't get through", () => {
   });
 });
 
+describe("Yoke's note that a request wasn't delivered or picked up", () => {
+  const note = (to: { name: string; project: string; person?: boolean }): ChatEvent => ({
+    type: "agent_chat", id: "not-delivered-r1", at: 2, from: { name: "Yoke", project: "p" }, to, reply_to: "r1", is_final: true,
+    text: `${NEEDS_ANSWER_MARKER}\nAgent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically.`,
+  });
+  it.each(["not-picked-up", "cut-short"])("a %s note waits on the person about their own message only", (kind) => {
+    const pickup = (to: { name: string; project: string; person?: boolean }) => ({ ...note(to), id: `${kind}-r1`, is_final: false, text: `${NEEDS_ANSWER_MARKER}\nNot picked up: AP is busy.` }) as ChatEvent;
+    expect(waitingAsks([pickup({ name: "sous", project: "p" })], HOST, new Set(["sous"]))).toEqual([]);
+    for (const to of [{ name: "you", project: "p" }, { name: "DROdio", project: "p", person: true }]) expect(waitingAsks([pickup(to)], HOST, new Set())).toHaveLength(1);
+  });
+  it("waits on no one when an agent sent the request, even saved marked before the upgrade", () => {
+    expect(waitingAsks([note({ name: "Dragon", project: "p" })], HOST, new Set(["Dragon"]))).toEqual([]);
+  });
+  it("still waits on the person when the person sent it", () => {
+    expect(waitingAsks([note({ name: "DROdio", project: "p", person: true })], HOST, new Set()).map((e) => e.id)).toEqual(["not-delivered-r1"]);
+  });
+});
+
 describe("an earlier version's notice that no reviewer came, after the viewer answered", () => {
   const gone = "<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.";
   const question = `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nMerge it?`;

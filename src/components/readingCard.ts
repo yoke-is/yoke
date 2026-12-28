@@ -7,9 +7,10 @@ import type { Project } from "../logic";
 import { READING_CHOICES, answerLine, choiceRefusal, type Ask, type ReadingCard } from "../readingLogic";
 import { answerReading, answersIn, answersUnread, loadAnswers, readingBusy, readingProblem, retryReading, undoReading } from "../readings";
 import { stop } from "../stop";
-import { authorPlace } from "../thread";
 import { beadChip } from "./beadChip";
 import { messagePill } from "./messageReference";
+import { placeBefore } from "./personPanel";
+import { spelled } from "../spelledName";
 import { personPill } from "./personPill";
 
 const when = (at: number) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -24,7 +25,7 @@ function side(p: Project, label: string, ask: Ask, show: (id: string) => void): 
   }
   return h("div", { class: "reading-ask", ...read(() => hostOnlyMark(chat.threads.get(p.id), ask.id)) },
     h("h4", {}, label),
-    h("p", { class: "reading-who" }, personPill(p, ask.author), h("span", {}, `${authorPlace(ask.author)}, ${when(ask.at)}`), pill),
+    h("p", { class: "reading-who" }, personPill(p, ask.author), h("span", {}, `${read(() => placeBefore(p, ask.author))}${when(ask.at)}`), pill),
     h("p", { class: "reading-words" }, ask.text));
 }
 
@@ -32,7 +33,7 @@ function side(p: Project, label: string, ask: Ask, show: (id: string) => void): 
 function holdLine(card: ReadingCard): string {
   if (!card.held) return "Agents aren't held from this task.";
   const held = "Agents won't claim it until one reading is agreed.";
-  return card.owner ? `${held} ${card.owner} has it; Yoke can't tell whether it has paused.` : held;
+  return card.owner ? `${held} ${spelled(card.owner)} has it; Yoke can't tell whether it has paused.` : held;
 }
 
 /** The card above a Concierge's word that flags two asks for one reading. `who` is the agent
