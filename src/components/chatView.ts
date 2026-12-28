@@ -430,7 +430,7 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
     if ((!waiting || waiting.has(t.id)) && t.at >= newest.at) newest = { ...newest, at: t.at, key: `${t.id}#0` };
   }
   const ref = sourceAt(events, newest.key) ?? sourceAt(events, topKey(top, root));
-  return ref && { ...ref, thread: true };
+  return ref && { ...ref, unchosen: true };
 }
 
 /** The chat's one column: the thread, then the composer. */

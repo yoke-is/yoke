@@ -118,7 +118,7 @@ fn free_of_agents(context: Option<&str>) -> bool {
         .and_then(|c| c.strip_suffix("\n[End quoted Yoke message]"))
         .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
         .is_some_and(|quoted| {
-            quoted["thread"] == true
+            quoted["unchosen"] == true
                 || quoted["source"]
                     .as_str()
                     .is_some_and(|source| source.starts_with("message|"))
@@ -308,7 +308,7 @@ mod tests {
     /// What a message written in a thread quotes when the person chose no message to answer.
     fn in_thread(source: &str) -> String {
         quoted(serde_json::json!({
-            "id": "x", "source": source, "from": "AP", "text": "Done.", "thread": true
+            "id": "x", "source": source, "from": "AP", "text": "Done.", "unchosen": true
         }))
     }
 

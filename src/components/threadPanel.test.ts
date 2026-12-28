@@ -481,8 +481,7 @@ describe("the thread panel", () => {
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
     expect(sends().map((s) => s.text)).toEqual(["Make it blue"]);
-    // Marked as the thread's own: nobody chose to answer AD.
-    expect(decodeReply(sends()[0].context)).toMatchObject({ id: "b", source: "reply|b|b.md", thread: true });
+    expect(decodeReply(sends()[0].context)).toMatchObject({ id: "b", source: "reply|b|b.md" });
     expect(box().value).toBe("");
     await to(null);
     expect(box().value).toBe("for the channel");
@@ -490,6 +489,8 @@ describe("the thread panel", () => {
     await flush();
     expect(sends()[1].text).toBe("for the channel");
     expect(sends()[1].context ?? null).toBeNull();
+    // The thread picked what the first one answers: nobody chose to answer AD.
+    expect(decodeReply(sends()[0].context)).toHaveProperty("unchosen", true);
   });
 
   it("takes words quoted from a message into its thread, after what was drafted there", async () => {
@@ -652,7 +653,6 @@ describe("the thread panel", () => {
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
     expect(decodeReply(sends()[0].context)).toMatchObject({ id: "a", source: "reply|a|a.md" });
-    expect(decodeReply(sends()[0].context)).not.toHaveProperty("thread");
   });
 
   it("takes Reply on an agent's own message in the channel as answering that agent, and opening its thread as not", async () => {
@@ -671,10 +671,10 @@ describe("the thread panel", () => {
     };
     const chosen = await send("Yes. @Lee FYI");
     expect(chosen).toMatchObject({ id: "o", source: "posted|o" });
-    expect(chosen).not.toHaveProperty("thread");
+    expect(chosen).not.toHaveProperty("unchosen");
     await to(null);
     await to("o");
-    expect(await send("@Lee ready?")).toMatchObject({ id: "o", source: "posted|o", thread: true });
+    expect(await send("@Lee ready?")).toMatchObject({ id: "o", source: "posted|o", unchosen: true });
   });
 
   it("lets Reply on a person's message in the channel take the place of an agent's words chosen before", async () => {
@@ -694,7 +694,7 @@ describe("the thread panel", () => {
     write("@Lee soon");
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
-    expect(decodeReply(sends()[0].context)).toMatchObject({ source: "posted|o", thread: true });
+    expect(decodeReply(sends()[0].context)).toMatchObject({ source: "posted|o", unchosen: true });
   });
 
   describe("an agent's message picked to answer", () => {
@@ -730,11 +730,11 @@ describe("the thread panel", () => {
       await to(open ? "o" : null);
       const decision = await press(() => change("o#0"), wait);
       expect(decision).toMatchObject({ id: "o", source: "posted|o" });
-      expect(decision).not.toHaveProperty("thread");
+      expect(decision).not.toHaveProperty("unchosen");
       await to(open ? "a" : null);
       const quoted = await press(() => quote("This one.", "a#0"), wait);
       expect(quoted).toMatchObject({ id: "a", source: "reply|a|a.md" });
-      expect(quoted).not.toHaveProperty("thread");
+      expect(quoted).not.toHaveProperty("unchosen");
     });
 
     it.each([
@@ -752,7 +752,7 @@ describe("the thread panel", () => {
         if (key === "h#0") expect(box().placeholder).toMatch(/^Reply to AD in this thread…/);
         const answered = await press(stage, wait);
         expect(answered).toMatchObject({ id: key[0], source });
-        expect(answered).not.toHaveProperty("thread");
+        expect(answered).not.toHaveProperty("unchosen");
       }
     });
 
@@ -763,7 +763,7 @@ describe("the thread panel", () => {
       app.render();
       await flush();
       await to(null);
-      expect(await press(() => quote("Nice", "b"), "@Lee look")).toMatchObject({ thread: true });
+      expect(await press(() => quote("Nice", "b"), "@Lee look")).toMatchObject({ unchosen: true });
     });
   });
 
@@ -787,7 +787,7 @@ describe("the thread panel", () => {
       await flush();
       const answered = decodeReply(sends().at(-1)!.context);
       expect(answered).toMatchObject({ id: "n", source: "agent_chat|n", from: "otter" });
-      expect(answered).not.toHaveProperty("thread");
+      expect(answered).not.toHaveProperty("unchosen");
     }
     // The line leaves the chat once answered; the agents' log always has it, from the box and from the
     // message sent.
