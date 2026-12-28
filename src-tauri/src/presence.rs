@@ -1027,6 +1027,10 @@ fn asks_unmarked(text: &str) -> bool {
         .map(str::trim)
         .any(|line| !line.starts_with('>') && question.is_match(&quotation.replace_all(line, "")))
 }
+/// Whether an agent's message asks the person it is to something, marked as an ask or not.
+pub(crate) fn asks_a_question(text: &str) -> bool {
+    has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text)
+}
 /// Whether a message needs something from the person, as `itemsIn` in src/attention.ts decides.
 fn asks(text: &str) -> bool {
     let (quiet, urgent, _) = feedback_markers(text);
