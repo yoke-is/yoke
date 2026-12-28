@@ -2125,6 +2125,8 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         };
         let host = || crate::auth::tests::someone("Quillon");
         assert_eq!(texted(Standing::NotYet, text), 1);
+        let to_all = "@all-agents, @Quillon: should I ship #12?";
+        assert_eq!(texted(Standing::NotYet, to_all), 1);
         assert_eq!(texted(host(), text), 1);
         // One to the agent alone is no one else's, once the host's name is known.
         let agents_only = "@Dragon: should I ship #12?";
