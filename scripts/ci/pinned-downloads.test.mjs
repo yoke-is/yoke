@@ -22,7 +22,7 @@ describe("pinned downloads", () => {
       expect(sha256).toMatch(/^[0-9a-f]{64}$/);
     }
     const names = all.map((p) => p.url.split("/").pop());
-    expect(names).toEqual(expect.arrayContaining(["encoder.int8.onnx", "tokens.txt", "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx", "knightwatch-darwin-arm64", "tmux-3.5a.tar.gz", "libevent-2.1.12-stable.tar.gz"]));
+    expect(names).toEqual(expect.arrayContaining(["encoder.int8.onnx", "tokens.txt", "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx", "knightwatch-darwin-arm64", "kitchen-darwin-arm64", "kitchen-darwin-x86_64", "tmux-3.5a.tar.gz", "libevent-2.1.12-stable.tar.gz"]));
   });
 
   it("covers every SHA-256 pinned in the app and its build scripts", () => {

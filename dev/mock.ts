@@ -45,6 +45,7 @@
 //   claude=out          Claude Code is signed out on this Mac, so Settings greys out its Concierge picks
 //   claude-md           every local project already points CLAUDE.md at AGENTS.md
 //   code                a Concierge post with inline code and a code block
+//   codexused=N         with accounts, Codex's weekly limit is N% used (without it, no reading)
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
@@ -56,7 +57,8 @@
 //                       and one private without Sam
 //   deploy=1            mounts the deploy-tab mock instead of the app
 //   dms                 with people: Priya wrote in the chat and sent you two direct messages you
-//                       haven't read; a message you send with OFFLINE in it stays not delivered.
+//                       haven't read; a message you send with OFFLINE in it stays not delivered,
+//                       and one with a picture and OLDER in it has it unconfirmed until it is sent again.
 //                       With mode=guest, the host wrote Sam one instead
 //   donestages          three more done tasks whose pull requests are open, merged and in production
 //   dup                 a second sign-in to the work account's login, flagged as a duplicate
@@ -216,6 +218,7 @@
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
+//   invitemail=down     Email invite and Admit can't email the invite: Share offers Copy invite link
 //   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
@@ -382,7 +385,7 @@ const peopleDemo = params.has("people");
 /** Notes to oneself (self_dm_*). */
 const mockSelf: { notes: { id: string; text: string; when: number }[]; deleted: { id: string; text: string; when: number }[] | null } = { notes: [], deleted: null };
 /** Direct messages: project → the other member → the messages, oldest first; and what was read. */
-type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number; picture?: string };
+type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number; picture?: string; picture_unconfirmed?: boolean };
 const mockDms = new Map<string, Map<string, MockDm[]>>();
 const mockDmRead = new Map<string, number>();
 /** Conversations deleted from this Mac, kept for Undo: "project|with" → its messages. */
@@ -588,7 +591,8 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
   ? [
       mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81), spend: spendOf, same_login_as: params.has("maclogin") ? "Personal" : null }),
       ...(params.has("solo") ? [] : [mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34), spend: params.has("spend") ? { used_percent: null, as_of: Math.floor(Date.now() / 1000) } : null })]),
-      mockAccount("codex-default", "codex", "This Mac's Codex login"),
+      // `&codexused=12`: Codex's own log says its weekly limit is 12% used; without it, no reading.
+      mockAccount("codex-default", "codex", "This Mac's Codex login", params.has("codexused") ? { meter: { windows: [{ name: "7-day", used_percent: Number(params.get("codexused")) || 0, resets_at: nowSec() + 400000 }], plan: null, as_of: nowSec(), source: "codex log" } } : {}),
       // `&codex=old|new`: a saved Codex account, on a swarm that can't run agents on it yet or can; and one that needs a fresh sign-in.
       ...(params.has("codex") ? [mockAccount("01jcodex", "codex", "Codex work", { meter: meterOf(8, 20) }), mockAccount("01jdeep", "codex", "Codex old")] : []),
       // `&dup`: a second sign-in to the work account's login, flagged as a likely duplicate.
@@ -1149,7 +1153,7 @@ const askedAgents = (): KitchenStatus["agents"] => ["hazel", "maple", "otter", "
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
   { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: marlow },
   { name: "ph-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: marlow },
-  { name: "ph-2", role: "eng", state: "busy", active: "remote-2", backend: "claude", queued: 2, owner: marlow },
+  { name: "ph-2", role: "eng", state: "busy", active: "remote-2", backend: "claude", queued: 2, owner: marlow, limits: meterOf(47, 73).windows },
   { name: "ph-3", role: "eng", state: "idle", active: null, backend: "codex", owner: marlow },
   { name: "ph-4", role: "eng", state: "blocked", active: "remote-4", backend: "claude", blocked: { reason: "permission prompt" }, owner: marlow },
 ] };
@@ -3121,7 +3125,7 @@ mockIPC(async (cmd, args) => {
       if (cmd === "dm_resend") {
         const m = list.find((x) => x.id === a.message && x.from === me);
         if (!m) throw { kind: "invalid", message: "That message isn't one you sent here" };
-        setTimeout(() => { m.delivered = true; }, 1200);
+        setTimeout(() => { m.delivered = true; m.picture_unconfirmed = false; }, 1200);
         return null;
       }
       const text = String(a.text ?? "").trim();
@@ -3131,7 +3135,7 @@ mockIPC(async (cmd, args) => {
       const now = Date.now();
       const m: MockDm = { id: `dm-${now}`, from: me, to: a.to, text, ...(a.picture ? { picture: a.picture } : {}), at: now, delivered: false, when: now };
       of.set(a.to, [...list, m]);
-      if (!text.includes("OFFLINE")) setTimeout(() => { m.delivered = true; }, 1200);
+      if (!text.includes("OFFLINE")) setTimeout(() => { m.delivered = true; m.picture_unconfirmed = !!m.picture && text.includes("OLDER"); }, 1200);
       return null;
     }
     case "room_create": {
@@ -3167,9 +3171,10 @@ mockIPC(async (cmd, args) => {
       return old;
     }
     case "room_invite_email":
-      return { how: "emailed", invite: Math.random().toString(16).slice(2, 18).padEnd(16, "0") };
+      if (params.get("invitemail") === "down") throw { kind: "invite_not_emailed", message: "Yoke couldn't email the invite, so its link was turned off. You can send a new one yourself." };
+      return Math.random().toString(16).slice(2, 18).padEnd(16, "0");
     case "room_invite":
-      return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
+      return { id: Math.random().toString(16).slice(2, 18).padEnd(16, "0"), link: `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}` };
     // Secret links: one live link per role per project, the same link until it is revoked or runs
     // out (`lasts` milliseconds after it was made).
     case "room_link": {
@@ -3364,10 +3369,12 @@ mockIPC(async (cmd, args) => {
       const r = rooms.get(a.id) as { requests?: { member: string; status: string }[] } | undefined;
       const x = r?.requests?.find((q) => q.member === a.member);
       if (!r || !x) throw { kind: "failed", message: "That request to join is gone: they may have joined already." };
+      if (a.act === "admit" && params.get("invitemail") === "down")
+        throw { kind: "invite_not_emailed", message: "Yoke couldn't email them the invite, so its link was turned off and their request is open again. You can send a new one yourself." };
       if (a.act === "admit") x.status = "invited";
       if (a.act === "reopen" || a.act === "uninvite") x.status = "open";
       if (a.act === "dismiss") x.status = "dismissed";
-      return a.act === "admit" ? { how: "emailed", invite: "inv-mock" } : null;
+      return null;
     }
     case "room_act": {
       if (a.act === "close") rooms.delete(a.id);
@@ -3860,7 +3867,7 @@ mockIPC(async (cmd, args) => {
     case "setup_status":
       return ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => {
         const done = setupDone.has(id);
-        const detail = id === "sign_in" ? (done ? "signed in" : "sign in to Claude, then come back") : done ? `/Users/me/.local/bin/${id}` : "not installed";
+        const detail = id === "sign_in" ? (done ? "signed in" : "sign in to Claude, then come back") : done ? (id === "kitchen" ? "/Users/me/.yoke/kitchen/0.1.0-39/kitchen" : `/Users/me/.local/bin/${id}`) : "not installed";
         return { id, done, detail };
       });
     case "setup_open": {

@@ -6,7 +6,7 @@ import { call } from "../app";
 import { sendKeyHint, sendsNow } from "../sendKey";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
-import { closeTicket, openTicket, openTicketList, sendTicket, ticketError, ticketList, type OpenTicket, type Ticket, type TicketMessage } from "../supportTicket";
+import { closeTicket, openTicket, openTicketList, sendSelection, sendTicket, ticketError, ticketList, type OpenTicket, type Ticket, type TicketMessage } from "../supportTicket";
 import { chatTaskRequest } from "./chatTaskPanel";
 import { LINK_COPIED_MS, writeClipboard } from "./copyButton";
 import { icon } from "./icons";
@@ -59,7 +59,29 @@ function head(t: Ticket, copy: HTMLElement, picked: boolean, linkDead: boolean):
     h("p", { class: "ticket-created" }, picked ? "Ticket " : "Created ticket ", pill, linkDead ? null : copy),
     h("p", { class: "ticket-status muted", role: "status" }, statusWords(t.status)),
     linkDead ? null : h("p", { class: "note ticket-link-note" }, LINK_NOTE),
-    focusKeyed(button("View all your tickets", openTicketList, "link ticket-all"), "ticket:all"));
+    allTickets());
+}
+
+const allTickets = () => focusKeyed(button("View all your tickets", openTicketList, "link ticket-all"), "ticket:all");
+
+/** The top of a ticket about a selection: whether it went, what went, and the way to all of them. */
+function selectionHead(d: Drawn, o: OpenTicket): (HTMLElement | null)[] {
+  const s = o.selection!;
+  if (o.ticket) {
+    const sent = s.dropped ? "Yoke's support team has the text of what you selected, but not the picture, which couldn't be sent." : "Yoke's support team has this picture and the text of what you selected.";
+    return [h("p", { class: "ticket-thanks", role: "status" }, "Thank you. ", sent), head(o.ticket, d.copy, o.link !== null, o.linkDead !== null), s.dropped ? null : d.picture];
+  }
+  if (s.made) return [h("p", { class: "ticket-error", role: "alert" }, ticketError(o) ?? ""), d.picture, allTickets()];
+  const error = ticketError(o);
+  const retry = focusKeyed(button(o.sending ? "Sending…" : error ? "Try again" : "Send", () => void sendSelection(), "btn primary ticket-retry"), "ticket:retry");
+  retry.disabled = o.sending;
+  return [
+    o.sending || !error
+      ? h("p", { class: "note", role: "status" }, o.sending ? "Sending this picture and the text of what you selected to Yoke's support team…" : "This picture and the text of what you selected go to Yoke's support team once you're signed in.")
+      : h("p", { class: "ticket-error", role: "alert" }, `Not sent. ${error}`),
+    d.picture,
+    h("div", { class: "ticket-actions" }, retry),
+  ];
 }
 
 interface Drawn {
@@ -74,7 +96,10 @@ interface Drawn {
   top: HTMLElement;
   /** One for as long as the ticket is open, so a redraw doesn't take back its "Copied". */
   copy: HTMLElement;
+  /** The selection as sent, for a ticket about one. */
+  picture: HTMLElement | null;
   list: HTMLElement;
+  form: HTMLElement;
   box: HTMLTextAreaElement;
   send: HTMLButtonElement;
   error: HTMLElement;
@@ -95,7 +120,7 @@ function toBox(box: HTMLTextAreaElement) {
 
 function make(p: Project, o: OpenTicket): Drawn {
   const box = h("textarea", { class: "ticket-box", rows: "4", "aria-label": "Message to Yoke's support" }) as HTMLTextAreaElement;
-  box.value = o.ticket ? o.draft : o.prefill;
+  box.value = o.ticket ? o.draft : o.draft || o.prefill;
   box.addEventListener("input", () => void (o.draft = box.value));
   const error = h("p", { class: "ticket-error", role: "alert" });
   error.hidden = true;
@@ -123,8 +148,9 @@ function make(p: Project, o: OpenTicket): Drawn {
   const form = h("div", { class: "ticket-compose" }, note, box, sendKeyHint(), h("div", { class: "ticket-actions" }, error, send));
   const panel = sidePanel({ name: "ticket", label: "Support ticket", kicker: "Yoke support", icon: LifeBuoy, title: "New ticket", onClose: closeTicket }, top, list, form);
   panel.classList.add("ticket-panel");
-  toBox(box);
-  return { open: o, asked: o.asked, prefill: o.prefill, over: chatTaskRequest(p.id), note, panel, top, copy: copyLink(o), list, box, send, error, count: -1, covered: false };
+  if (!o.selection) toBox(box);
+  const picture = o.selection && h("img", { class: "ticket-picture", src: o.selection.picture, alt: "The part of the window you selected" });
+  return { open: o, asked: o.asked, prefill: o.prefill, over: chatTaskRequest(p.id), note, panel, top, copy: copyLink(o), picture, list, form, box, send, error, count: -1, covered: false };
 }
 
 /** Create ticket, or a member of support, was picked while this panel was open: the box takes the
@@ -135,6 +161,7 @@ function askedAgain(d: Drawn, o: OpenTicket, project: string) {
   const untouched = !o.ticket && !o.sending && (d.box.value === d.prefill || !d.box.value.trim());
   if (untouched) {
     d.box.value = o.prefill;
+    o.draft = "";
     d.prefill = o.prefill;
   }
   d.note.hidden = untouched || o.sending;
@@ -166,11 +193,13 @@ export function ticketPanel(p: Project): HTMLElement | null {
   const t = o.ticket;
   const title = d.panel.querySelector<HTMLElement>(".side-panel-head h3");
   if (title) title.textContent = t ? t.subject : "New ticket";
-  d.top.replaceChildren(t ? head(t, d.copy, o.link !== null, o.linkDead !== null) : h("p", { class: "note ticket-who-reads" }, WHO_READS));
+  d.form.hidden = o.selection !== null && !t;
+  if (o.selection) d.top.replaceChildren(...selectionHead(d, o).filter((e) => e !== null));
+  else d.top.replaceChildren(t ? head(t, d.copy, o.link !== null, o.linkDead !== null) : h("p", { class: "note ticket-who-reads" }, WHO_READS));
   if (o.unread && !o.readError && !o.linkDead) d.top.append(h("p", { class: "note", role: "status" }, connectionsRunning() ? "Loading this ticket…" : "Everything is stopped. Resume to read this ticket."));
   const messages = t?.messages ?? [];
   d.list.replaceChildren(...messages.map(line));
-  d.box.placeholder = t ? "Answer support" : "";
+  d.box.placeholder = t ? (o.selection && messages.length < 2 ? "Add a comment (optional)" : "Answer support") : "";
   d.send.disabled = o.sending;
   d.send.textContent = o.sending ? "Sending…" : t ? "Send" : "Create ticket";
   const error = ticketError(o);
@@ -185,7 +214,8 @@ export function ticketPanel(p: Project): HTMLElement | null {
     d.count = messages.length;
     queueMicrotask(() => {
       const body = d.list.parentElement;
-      if (body) body.scrollTop = body.scrollHeight;
+      // A selection's ticket just made opens on its thanks, not on the words Yoke wrote for it.
+      if (body) body.scrollTop = o.selection && d.count < 2 ? 0 : body.scrollHeight;
     });
   }
   return d.panel;

@@ -29,6 +29,10 @@ function constant(text, name) {
 const rust = (address) => (text) =>
   [...text.matchAll(/name: "([^"]+)",\s*size: ([\d_]+),\s*sha256: "([0-9a-f]{64})"/g)].map(([, name, size, sha256]) => ({ url: `${address(text)}/${name}`, size: Number(size.replaceAll("_", "")), sha256 }));
 
+// The Kitchen builds setup installs: `("name", "sha256")` pairs under one release.
+const kitchen = (text) =>
+  [...text.matchAll(/"([^"]+)",\s*"([0-9a-f]{64})"/g)].map(([, name, sha256]) => ({ url: `${constant(text, "KITCHEN_RELEASES")}${constant(text, "KITCHEN_VERSION")}/${name}`, sha256 }));
+
 // The `fetch "URL" "$NAME_SHA256"` lines of a shell script, with its variables filled in.
 function shell(text) {
   const values = Object.fromEntries([...text.matchAll(/^(\w+)=(\S+)$/gm)].map(([, name, value]) => [name, value]));
@@ -40,6 +44,7 @@ export const SOURCES = {
   "src-tauri/src/voice/model.rs": rust((t) => constant(t, "ASR_URL")),
   "src-tauri/src/voice/speaker.rs": rust((t) => constant(t, "MODEL_URL")),
   "src-tauri/src/knightwatch_setup.rs": rust((t) => `${constant(t, "RELEASES")}/${constant(t, "TAG")}`),
+  "src-tauri/src/setup.rs": kitchen,
   "scripts/build-tmux.sh": shell,
 };
 

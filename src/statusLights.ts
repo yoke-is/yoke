@@ -78,11 +78,11 @@ function sharers(p: Project): string[] {
 
 /** What a project's status read changes on screen. A redraw rebuilds the whole window, which is
  *  slow on a long thread, so a read that changes none of this draws nothing. The ticket clock
- *  (`active_seconds`) moves on every read but only the live view shows it, from its own reads. */
+ *  (`active_seconds`) and `limits` move often, but only the live view and Settings show them, on their own. */
 export function shownStatus(p: Project): string {
   const st = state.status.get(p.id);
   const seen = remoteProblem(p, st) ? Math.floor((lastSeenRemote(p) ?? 0) / 60000) : null;
-  return JSON.stringify([st, seen], (k, v) => (k === "active_seconds" ? undefined : v));
+  return JSON.stringify([st, seen], (k, v) => (k === "active_seconds" || k === "limits" ? undefined : v));
 }
 
 async function readAll() {
