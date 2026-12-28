@@ -2511,8 +2511,8 @@ mockIPC(async (cmd, args) => {
       if (agent.state !== "busy") throw { kind: "invalid", message: `${cook} isn't in the middle of a turn, so there's nothing to interrupt.` };
       const e: ChatEvent = { type: "interrupted", id: `01MSG${Date.now()}`, at: Date.now(), to, label: cook, cook };
       record(id, e);
-      // Escape ended its turn: it waits at its prompt until told to go on.
-      agent.state = "idle";
+      // Escape ended its turn: it waits at its prompt until told to go on. Kitchen hears of it a moment later.
+      setTimeout(() => { agent.state = "idle"; }, 500);
       return e;
     }
     case "chat_cancel": {
@@ -4038,7 +4038,7 @@ mockIPC(async (cmd, args) => {
       return null;
     case "screen_video_start":
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a video." };
-      return { cap: 180, sound: true, x: 0, y: 0 };
+      return { cap: 600, sound: true, x: 0, y: 0 };
     case "screen_video_stop":
       return mockStop.stopped ? null : { path: `/tmp/yoke-videos/Yoke-video-${++shots}.mp4`, early: false };
     case "screen_video_recording":
@@ -4182,10 +4182,10 @@ mockIPC(async (cmd, args) => {
         const products = [...(own ? [{ id: project, name: find(project)?.name ?? "Preview" }] : []), ...namedProducts(project)];
         return products.map(({ id, name }) => {
           const paused = siteMode === "several" && id === demoPreview(project) && !previewOnline.has(id);
-          return { id, project, name, url: previewUrl(id), visibility: previewAccess.get(id) === "public" ? "public" : "private", can_switch: !paused, state: paused ? "paused" : "live", description: null, built_by: "Wren Ito", deployed_at: opened };
+          return { id, project, name, url: previewUrl(id), visibility: previewAccess.get(id) === "public" ? "public" : "private", admins_only: previewAccess.get(id) === "admins", can_switch: !paused, state: paused ? "paused" : "live", description: null, built_by: "Wren Ito", deployed_at: opened };
         });
       }
-      return SHIPPED.map(([id, name, description, state, access, built_by, ago]) => ({ id, project, name, url: `https://ydp-${id}.yoke-is.workers.dev`, visibility: (previewAccess.get(id) ?? access) === "public" ? "public" : "private", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
+      return SHIPPED.map(([id, name, description, state, access, built_by, ago]) => ({ id, project, name, url: `https://ydp-${id}.yoke-is.workers.dev`, visibility: (previewAccess.get(id) ?? access) === "public" ? "public" : "private", admins_only: previewAccess.get(id) === "admins", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
     }
     case "product_links":
       if (params.get("links") === "fail") throw { kind: "failed", message: "Couldn't read this product's links." };
