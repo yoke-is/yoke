@@ -159,6 +159,26 @@ impl Client {
         self.next(&move |m| matches!(m, Message::Response { id: i, .. } if *i == id))
     }
 
+    /// [`Client::ask`] about an agent that ended, again while the answer is that it `may_run`. The
+    /// node says so while any process on this Mac can't be read, as one that is exiting can't,
+    /// whoever's it is, and remembers no such answer.
+    fn ask_once_ended(
+        &mut self,
+        id: &str,
+        method: &str,
+        params: &Value,
+        may_run: &dyn Fn(&Value) -> bool,
+    ) -> Message {
+        let until = Instant::now() + HANG;
+        loop {
+            let r = self.ask(id, method, params.clone());
+            if !may_run(&body(&r)) || Instant::now() >= until {
+                return r;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn next(&mut self, want: &dyn Fn(&Message) -> bool) -> Message {
         // Long: an answer can wait on a sync to disk or a system program, as pairing's does, and
         // a busy Mac has held those up for over 5 s.
@@ -958,20 +978,6 @@ fn pid_in(f: &Path) -> i32 {
 
 /// The error of a start whose id may be a running agent's.
 const MAY_RUN: &str = "An agent with this id may still be running. Start it under another id.";
-
-/// Ask for a start under the id of an agent that ended. The node refuses it while any process on
-/// this Mac can't be read, as one that is exiting can't, whoever's it is; it remembers no refusal,
-/// so ask again until every one could be read.
-fn start_under_an_ended_id(c: &mut Client, id: &str, params: &Value) -> Message {
-    let until = Instant::now() + HANG;
-    loop {
-        let r = c.ask(id, "agent.start", params.clone());
-        if body(&r)["error"] != MAY_RUN || Instant::now() >= until {
-            return r;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
 
 fn start(c: &mut Client, id: &str, folder: &Path) -> Message {
     c.ask(
@@ -6251,11 +6257,12 @@ fn a_concierge_start_under_an_ended_agents_id_is_counted_once_its_request_is_for
     let work = home.path().join("work");
     fs::create_dir_all(&work).unwrap();
     let concierge = |n: &Node| {
-        let r = start_under_an_ended_id(
-            &mut Client::connected(n),
+        let r = Client::connected(n).ask_once_ended(
             "con",
+            "agent.start",
             &json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
                     "role": "concierge", "autonomy": "teammate"}),
+            &|r| r["error"] == MAY_RUN,
         );
         assert_eq!(body(&r)["ok"], true, "{r:?}");
         n.shared.lock().agents.get("con").cloned().unwrap()
@@ -6536,7 +6543,7 @@ fn an_agent_the_node_was_starting_when_it_stopped_keeps_its_place_while_it_may_r
     assert_eq!(live(&agents), ["a1"]);
     // One that holds nothing of it frees its place: it never ran, or it ended.
     agents.set_listing(super::tree::listed);
-    assert!(live(&agents).is_empty());
+    wait_for("its place to be free", &|| live(&agents).is_empty());
     // With no tag saved, its bare id may be another node's agent: it takes no place for good.
     unconfirmed(home.path(), "old", None);
     let mut agents = Agents::open(&home.path().join("yoked")).unwrap();
@@ -6567,7 +6574,9 @@ fn agents_that_outlived_a_restart_mid_start_count_in_the_start_budget() {
         child.kill().unwrap();
         child.wait().unwrap();
     }
-    assert_eq!(tools.used(&con, "w1"), Some(false));
+    wait_for("w1 to have ended", &|| {
+        tools.used(&con, "w1") == Some(false)
+    });
 }
 
 /// A listing that skipped every process but this one, as one does a process it can't read.
@@ -6794,9 +6803,9 @@ fn an_unconfirmed_agent_the_listing_skipped_may_still_run() {
     spawned.kill().unwrap();
     spawned.wait().unwrap();
     // Any other process on this Mac that can't be read just then makes it count again.
-    wait_for("nothing of the agent to run", &|| {
-        runs(&agents) == [false; 4]
-    });
+    for i in 0..4 {
+        wait_for(&format!("answer {i} to be no"), &|| !runs(&agents)[i]);
+    }
 }
 
 #[test]
@@ -7415,11 +7424,12 @@ fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
     // Refused, not remembered: once they can be, and nothing of it runs, the same id starts an
     // agent. They can only while it is being asked for again.
     let shared = n.shared.clone();
+    // one-shot: it ends once the listing works again, joined below.
     let listable = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(400));
         shared.lock().agents.set_listing(super::tree::listed);
     });
-    let r = start_under_an_ended_id(&mut c, "a1", &start);
+    let r = c.ask_once_ended("a1", "agent.start", &start, &|r| r["error"] == MAY_RUN);
     listable.join().unwrap();
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     assert_ne!(
