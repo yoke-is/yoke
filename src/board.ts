@@ -1555,20 +1555,40 @@ class Board {
     if (this.stopped) return;
     if (this.pressed) return void (this.pressedRedraw = true);
     this.pressedRedraw = false;
-    keepingScroll(this.el, () => this.renderContent());
+    this.drawing = true;
+    try {
+      keepingScroll(this.el, () => this.renderContent());
+    } finally {
+      this.drawing = false;
+    }
     this.followChat();
     // Again once the window's own redraw, which may be around this one, has put scrolling back.
     queueMicrotask(this.followChat);
   }
 
-  /** Keep the open card's chat at its newest message while the person reads there. */
+  private drawing = false;
+
+  /** Keep the open card at its newest message while the person reads there. A card just opened goes
+   *  there once it has a message, unless it needs the person: that one opens at what it asks. */
   private followChat = () => {
-    if (this.chatAtEnd && this.chatList) this.chatList.scrollTop = this.chatList.scrollHeight;
+    const list = this.chatList;
+    if (!list) return;
+    if (this.chatAtEnd === null && list.querySelector(".discussion-line") && !list.querySelector(".task-meta > .unblock")) this.chatAtEnd = true;
+    // What the person just opened in the details, as with Show more, stays where they pressed it.
+    const meta = list.querySelector<HTMLElement>(".task-meta");
+    if (this.pressedDetails !== null && meta && meta.offsetHeight > this.pressedDetails) this.chatAtEnd = false;
+    if (this.chatAtEnd) list.scrollTop = list.scrollHeight;
+    this.markPlace();
   };
-  /** The open card's chat was at its newest message when last scrolled, or has just opened. */
-  private chatAtEnd = true;
+  /** How tall the details were when something in them was just pressed, until that press is drawn. */
+  private pressedDetails: number | null = null;
+  /** The open card was at its newest message when last scrolled; null until it first shows one or
+   *  the person moves it. */
+  private chatAtEnd: boolean | null = null;
+  /** The open card's scroller: its details, then its chat. */
   private chatList: HTMLElement | null = null;
-  /** The chat gets shorter as the message box grows with what is typed. */
+  /** The scroller gets shorter as the message box grows with what is typed, and what is in it longer
+   *  as pictures load. */
   private chatSize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(this.followChat);
 
   private watchChat(list: HTMLElement | null) {
@@ -1579,14 +1599,64 @@ class Board {
     let last = list.scrollTop;
     list.addEventListener("scroll", () => {
       const top = list.scrollTop;
-      const up = top < last;
+      const moved = top !== last, up = top < last;
       last = top;
       if (list !== this.chatList || !list.clientHeight) return;
       // Only a move up leaves the end: this can be told of a follow after the message box has grown.
       if (shouldFollow(top, list.clientHeight, list.scrollHeight)) this.chatAtEnd = true;
-      else if (up) this.chatAtEnd = false;
+      else if (up || (moved && this.chatAtEnd === null)) this.chatAtEnd = false;
+      this.markPlace();
     }, { passive: true });
-    this.chatSize?.observe(list);
+    const meta = list.querySelector<HTMLElement>(".task-meta");
+    // Focus on something out of view scrolls up to it, and a redraw can come before that scroll's
+    // event. Focus a redraw gives back scrolls nothing.
+    meta?.addEventListener("focusin", (ev) => {
+      if (!this.drawing && (ev.target as Element).getBoundingClientRect().top < list.getBoundingClientRect().top) this.chatAtEnd = false;
+    });
+    meta?.addEventListener("click", () => {
+      const tall = this.pressedDetails = meta.offsetHeight;
+      // The second frame comes after the first has told chatSize of any new height.
+      requestAnimationFrame(() => requestAnimationFrame(() => { if (this.pressedDetails === tall) this.pressedDetails = null; }));
+    }, { capture: true });
+    for (const el of [list, ...list.children]) this.chatSize?.observe(el);
+  }
+
+  /** The switch between the open card's details and its chat, which are one scroll. */
+  private placeSwitch(): HTMLElement {
+    const to = (name: string, label: string, go: () => void) => {
+      const button = h("button", { type: "button", "data-place": name, title: label }, name);
+      button.addEventListener("click", go);
+      focusKeyed(button, `task-place-${name}`);
+      return button;
+    };
+    const row = h("div", { class: "task-places", role: "group", "aria-label": "Go to" },
+      to("Details", "Go to the details", () => {
+        this.chatAtEnd = false;
+        if (this.chatList) this.chatList.scrollTop = 0;
+        this.markPlace();
+      }),
+      to("Chat", "Go to the newest message", () => this.goToNewest()));
+    // As it was, so a redraw doesn't change the scroller's height.
+    row.hidden = this.chatList?.parentElement?.querySelector<HTMLElement>(".task-places")?.hidden ?? true;
+    return row;
+  }
+  private goToNewest() {
+    this.chatAtEnd = true;
+    this.followChat();
+  }
+  /** Say which part is in view, and show the switch only when both don't fit. */
+  private markPlace() {
+    const list = this.chatList;
+    const row = list?.parentElement?.querySelector<HTMLElement>(".task-places");
+    const talk = list?.querySelector<HTMLElement>(".task-chat");
+    if (!list?.clientHeight || !row || !talk) return;
+    const hidden = list.scrollHeight <= list.clientHeight + 1;
+    if (row.hidden !== hidden) row.hidden = hidden;
+    const inChat = this.chatAtEnd || talk.getBoundingClientRect().top < list.getBoundingClientRect().top + list.clientHeight / 2;
+    for (const button of row.children) {
+      if ((button.getAttribute("data-place") === "Chat") === inChat) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+    }
   }
 
   /** Keep the open card as drawn while one of its controls is pressed. The press ends at release:
@@ -1652,13 +1722,13 @@ class Board {
     }
   }
 
-  /** Put the drawn nodes on the page. The open card's panel, its scrolling chat and its message box
+  /** Put the drawn nodes on the page. The open card's panel, its scroller and its message box
    *  stay mounted while it is the same card: taking them off the page would end a scroll under way,
    *  a word being composed and a held talk button. */
   private mount(nodes: Node[]) {
     const shown = this.content.querySelector<HTMLElement>(":scope > .drawer");
     const next = nodes.find((n): n is HTMLElement => n instanceof HTMLElement && n.matches(".drawer"));
-    if (!shown || shown.dataset.card !== next?.dataset.card) this.chatAtEnd = true;
+    if (!shown || shown.dataset.card !== next?.dataset.card) this.chatAtEnd = this.pressedDetails = null;
     if (shown && next && shown.dataset.card === next.dataset.card && shown.dataset.parts === next.dataset.parts) {
       for (const part of [".task-top", ".task-meta", ".task-chat"]) {
         shown.querySelector(part)?.replaceChildren(...next.querySelector(part)!.childNodes);
@@ -1672,7 +1742,7 @@ class Board {
     } else this.content.replaceChildren(...nodes);
     const drawer = this.content.querySelector<HTMLElement>(":scope > .drawer");
     this.placeComposer(drawer);
-    this.watchChat(drawer?.querySelector<HTMLElement>(".task-chat") ?? null);
+    this.watchChat(drawer?.querySelector<HTMLElement>(".task-scroll") ?? null);
     this.layOut(drawer);
     this.fitDescription(drawer);
   }
@@ -1773,7 +1843,7 @@ class Board {
     const n = backlog.filter((b) => claimableNow(b, byId) && !this.stopOn(b)).length;
     const count = h("p", { class: "lane-claimable", title: callOwner("Tasks an agent may claim now: open, not held, waiting on no open task, with no open child task, and not kept for you, the owner's approval, an access agents lack, or a lesson.") }, `${n} claimable now`);
     if (!this.order.size) return count;
-    const note = h("p", { class: "lane-order-note" }, `${callOwner("Your tasks share one line with the owner's.")} An agent asking for its next task gets the highest priority first, then by epic order, then the oldest.`);
+    const note = h("p", { class: "lane-order-note" }, `${callOwner("Your tasks share one line with the owner's.")} An agent asking for its next task gets the highest priority first, then what people asked for, then by epic order, then the oldest.`);
     return h("div", {}, count, note);
   }
 
@@ -2892,15 +2962,16 @@ class Board {
       : null;
     const blocked = blockedFor(this.project.id, id);
     const howLong = blocked ? h("p", { class: "task-blocked-for", "data-task": id }, blocked) : null;
-    // Only the chat scrolls: the title stays above it and the message box below. What is between
-    // the title and the chat scrolls by itself once it would take more than its share of the panel.
+    // One scroll holds the details and then the chat, with the title above it and the message box
+    // below, so the chat has the panel's whole height.
     const writes = talk && this.links.discuss && this.links.mayDiscuss?.() !== false;
     const epic = !!talk?.classList.contains("epic-discussion");
     const panel = h("aside", { class: "drawer", "aria-label": "Task details", "data-card": id, "data-parts": [talk && "chat", writes && "box", this.canvas && "canvas"].filter(Boolean).join(" ") }, this.resize,
       h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` },
-        h("div", { class: "task-top" }, head, state, lease, howLong),
-        h("div", { class: "task-meta" }, note, ...body),
-        talk ? h("div", { class: "task-chat" }, talk) : null,
+        h("div", { class: "task-top" }, head, state, lease, howLong, talk ? this.placeSwitch() : null),
+        h("div", { class: "task-scroll" },
+          h("div", { class: "task-meta" }, note, ...body),
+          talk ? h("div", { class: "task-chat" }, talk) : null),
         writes ? h("div", { class: "task-compose", "data-epic": String(epic) }) : null));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .card-comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     if (this.canvas) panel.hidden = true;
@@ -3194,7 +3265,7 @@ class Board {
       });
     };
     const informed = this.lists[b.id]?.informed ?? [];
-    const said = isEpic(b) ? "Yoke tells people about tasks, not epics, for now." : informedNote(host, guests, arciPerson(accountable.name, accountable.id), informed, p.memberNames, this.informedAgents());
+    const said = isEpic(b) ? "Yoke doesn't tell anyone when an epic is blocked or done, for now." : informedNote(host, guests, arciPerson(accountable.name, accountable.id), informed, p.memberNames, this.informedAgents());
     return {
       consulted: row("consulted", "Consulted"),
       informed: [row("informed", "Informed"), said ? h("span", { class: "muted arci-note" }, said) : null],
@@ -3437,6 +3508,8 @@ class Board {
         const data = this.detail?.id === id ? this.detail.data : null;
         const holder = (data && !("kind" in data) ? data.bead.assignee : null) || bead?.assignee || null;
         const settled = stand() ? cardPostGoing(this.project.id, id, words) : () => {};
+        // What was just sent shows, wherever the card was scrolled.
+        if (this.composer === made) this.goToNewest();
         let failure: string | null;
         try {
           failure = await this.links.discuss!(id, words, epic, holder);
