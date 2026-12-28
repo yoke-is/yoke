@@ -43,17 +43,6 @@ function setOpen(on: boolean, byPointer = false) {
   else if (!on && was && inside) document.querySelector<HTMLElement>(".account button.account-row, .account .account-more")?.focus();
 }
 
-/** Up and Down move between the menu's items, wrapping at the ends. */
-function arrows(e: KeyboardEvent) {
-  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-  const items = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(".item")];
-  const at = items.indexOf(document.activeElement as HTMLElement);
-  const down = e.key === "ArrowDown";
-  const next = at < 0 ? (down ? 0 : items.length - 1) : (at + (down ? 1 : items.length - 1)) % items.length;
-  items[next]?.focus();
-  e.preventDefault();
-}
-
 const close = () => setOpen(false);
 
 /** Escape, from the app's one Escape handler (shortcuts.ts). True when the menu was open. */
@@ -123,7 +112,6 @@ function menu(p: Person | null): HTMLElement {
     updates.length ? h("hr", { role: "separator" }) : null,
     ...updates,
   );
-  el.addEventListener("keydown", arrows);
   return menuKey(el);
 }
 

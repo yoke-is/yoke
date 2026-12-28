@@ -890,26 +890,28 @@ export const SCENES = {
     },
   },
   'task-page': {
-    alt: 'A task’s page with its description, a High risk chip, and its chat',
+    alt: 'A task’s page at its details: a High risk chip, who is on it, and Details and Chat to go between them and its chat',
     steps: [
       { text: 'The chip says it’s the risk. Point at it to see what that level means.', at: '.drawer .risk-pill' },
-      { text: 'Its chat scrolls by itself, with the message box always under it.', at: '.drawer .task-chat' },
+      { text: 'Press Chat for its newest message. The chat fills the page, with the message box always under it.', at: '.drawer .task-places [data-place="Chat"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-42"]').click();
       await page.locator('.drawer .task-compose .vc-send').waitFor();
+      // The page opens at its newest message.
+      await page.locator('.drawer .task-places').getByRole('button', { name: 'Details' }).click();
       await settled(page, '.drawer');
       return { selector: '.drawer', pad: 0 };
     },
   },
   'task-layers': {
-    alt: 'A task’s page: a large title, its description under it, a quiet column of properties on the right, and the chat below',
+    alt: 'A task’s page: a large title, its description under it, a quiet column of properties on the right, and Details and Chat above them',
     steps: [
       { text: 'The title has a line of its own, with what the task says under it.', at: '.drawer .task-title' },
       { text: 'Status, priority, size and risk sit in a quiet column, one to a line.', at: '.drawer .task-side .task-state' },
       { text: 'Who’s Accountable, Responsible, Consulted and Informed is below them.', at: '.drawer .task-side .arci-rows' },
-      { text: 'The chat runs under both.', at: '.drawer .task-chat .discussion-line >> nth=-1' },
+      { text: 'The chat runs under both. Press Chat to go to its newest message.', at: '.drawer .task-places [data-place="Chat"]' },
     ],
     run: async ({ page }) => {
       // The properties get their column only in a panel at least 620 px wide and a window 720 px high.
@@ -922,6 +924,8 @@ export const SCENES = {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-42"]').click();
       await page.locator('.drawer[data-wide] .task-compose .vc-send').waitFor();
+      // The page opens at its newest message.
+      await page.locator('.drawer .task-places').getByRole('button', { name: 'Details' }).click();
       await settled(page, '.drawer[data-wide]');
       return { selector: '.drawer', pad: 0 };
     },
@@ -2434,11 +2438,11 @@ export const SCENES = {
     },
   },
   'selection-help': {
-    alt: 'A selected part of Yoke, with a Help button beside the image’s buttons',
+    alt: 'A selected part of Yoke, with an Ask Help button among the image’s buttons',
     query: 'silent&signedin=1&update=none',
     steps: [
       { text: 'Drag over any part of Yoke to select it.', at: '[role="dialog"][aria-label="Selection"] img' },
-      { text: 'Press Help to ask about it.', at: '.viewer-support button[aria-label="Help"]' },
+      { text: 'Press Ask Help to ask about it.', at: '[role="dialog"][aria-label="Selection"] button[aria-label="Ask Help"]' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
@@ -2456,7 +2460,57 @@ export const SCENES = {
       await page.mouse.down();
       await page.mouse.move(clip.x + clip.width, clip.y + clip.height, { steps: 6 });
       await page.mouse.up();
-      await page.getByRole('dialog', { name: 'Selection' }).getByRole('button', { name: 'Help', exact: true }).waitFor();
+      await page.getByRole('dialog', { name: 'Selection' }).getByRole('button', { name: 'Ask Help', exact: true }).waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'send-key': {
+    alt: 'Settings, with ⌘Return picked as the key that sends a message',
+    query: 'silent&signedin=1&update=none',
+    steps: [
+      { text: 'Pick this, and Return only adds a line.', at: '#settings-sending-messages label:has-text("⌘Return sends")' },
+      { text: 'Or keep Return as the key that sends.', at: '#settings-sending-messages label:has-text("Return sends")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
+      const section = page.locator('#settings-sending-messages');
+      await section.getByLabel('⌘Return sends, Return adds a line', { exact: true }).check();
+      await settled(page, '#settings-sending-messages');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'ticket-list': {
+    alt: 'The list of your support tickets beside the chat, each with where it stands',
+    query: 'silent&signedin=1&update=none',
+    steps: [
+      { text: 'Each ticket says where it stands.', at: '.ticket-list-panel .ticket-row-state.answered' },
+      { text: 'Click a ticket to read it and answer.', at: '.ticket-list-panel .ticket-row .ticket-row-name' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.evaluate(async () => (await import('/src/supportTicket.ts')).startTicket((await import('/src/app.ts')).selectedProject(), 'My agents stopped after the update'));
+      const panel = page.locator('aside.ticket-panel');
+      await panel.getByRole('button', { name: 'Create ticket' }).click();
+      await panel.getByRole('button', { name: 'View all your tickets' }).click();
+      await page.locator('.ticket-list-panel .ticket-row').nth(3).waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'inbox-recheck': {
+    alt: 'The Inbox’s Only you can do list, where Yoke marked an item handled and says why',
+    query: 'hands=swept&silent&signedin=1&update=none',
+    steps: [
+      { text: 'What still needs you says what to do.', at: '[data-hands-id="device"] .hands-todo' },
+      { text: 'Yoke took this one off your list, and says why.', at: '[data-hands-id="merged"] .hands-settled' },
+      { text: 'Undo puts it back, and Yoke leaves it there.', at: '[data-hands-id="merged"] button:text-is("Undo")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      await page.locator('[data-hands-id="merged"] .hands-settled').waitFor();
+      await settled(page, '[data-hands-id="merged"]');
       return { selector: '.window', pad: 0 };
     },
   },
