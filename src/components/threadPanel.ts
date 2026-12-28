@@ -60,7 +60,9 @@ function stay(d: Drawn) {
 
 /** Go to the end once the list is still, for a person who is still about where it was (`end`). */
 function follow(d: Drawn, end: number) {
-  d.callOff ??= whenStill(d.list, d.reading, () => {
+  // One waiting already goes by where the end was before: this is the newer one.
+  stay(d);
+  d.callOff = whenStill(d.list, d.reading, () => {
     d.callOff = undefined;
     if (Math.abs(d.list.scrollTop - end) <= NEAR_END_PX) goTo(d);
     offerNew(d);

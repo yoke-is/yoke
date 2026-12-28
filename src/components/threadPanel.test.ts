@@ -1160,6 +1160,36 @@ describe("the thread panel", () => {
     }
   });
 
+  it("follows a reader who went on to the new end before the next reply came", async () => {
+    const { list, scrollTo, arrive, offer } = await laidOut();
+    const end = list.scrollHeight - 100;
+    scrollTo(end);
+    list.dispatchEvent(new Event("wheel"));
+    await arrive(post("f", 6));
+    scrollTo(end + 60);
+    list.dispatchEvent(new Event("wheel"));
+    await arrive(post("g", 7));
+    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
+    expect(offer()).toBeNull();
+  });
+
+  it("gives a scroll it hasn't heard of yet time to arrive before it follows", async () => {
+    const { STILL } = await import("../scrollStill");
+    const { list, scrollTo, arrive, offer } = await laidOut();
+    const end = list.scrollHeight - 100;
+    scrollTo(end);
+    STILL.ms = 50;
+    try {
+      await arrive(post("f", 6));
+      expect(list.scrollTop, "not written at once").toBe(end);
+      list.scrollTop = end - 60;
+      await vi.waitFor(() => expect(offer()).toBe("1 new reply"), 2000);
+      expect(list.scrollTop).toBe(end - 60);
+    } finally {
+      STILL.ms = 0;
+    }
+  });
+
   it("leaves a reader who went down into the new replies where they are", async () => {
     const { list, scrollTo, arrive, offer } = await laidOut();
     const end = list.scrollHeight - 100;
