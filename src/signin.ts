@@ -481,9 +481,11 @@ export const canLogIn = () => person === null && available !== false;
 
 /** Log in for someone who has an account: the browser page opens at once, with the Sign in step over
  *  the window to cancel from. A saved session that couldn't be checked is checked again first. */
-export function startLogIn() {
-  startSignIn();
-  if (pending) void signIn(true);
+export async function startLogIn() {
+  if (unchecked) await recheckSignIn();
+  if (person) return;
+  signInStep("sign up or log in", () => {});
+  void signIn(true);
 }
 
 /** For tests: forget the session and any step on screen. */
