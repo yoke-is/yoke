@@ -3251,7 +3251,11 @@ mockIPC(async (cmd, args) => {
         })).sort((x, y) => y.last.when - x.last.when);
         return { me, conversations };
       }
-      if (cmd === "dm_conversation") return { me, messages: (of.get(a.with) ?? []).map(shown) };
+      if (cmd === "dm_conversation") {
+        const messages = (of.get(a.with) ?? []).map((m) => (a.have?.includes(m.id) ? { ...m, picture: undefined } : shown(m)));
+        (window as unknown as { __dmPictures?: number[] }).__dmPictures?.push(messages.filter((m) => m.picture).length);
+        return { me, messages };
+      }
       if (cmd === "dm_read") {
         mockDmRead.set(`${a.id}|${a.with}`, Math.max(mockDmRead.get(`${a.id}|${a.with}`) ?? 0, Number(a.at)));
         return null;
