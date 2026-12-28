@@ -68,7 +68,7 @@ export function keepingScroll(root: HTMLElement, render: () => void) {
 
 /** The scrolled boxes of a view, remembered between visits. What is scrolled inside one message or
  *  field, or in a dialog, starts again each time it is opened. */
-const VIEW_BOXES = ["main", ".lane-cards", ".task-scroll", ".mem-saved", ".mem-timeline", ".mem-plex-viewport"];
+const VIEW_BOXES = ["main", ".lane-cards", ".mem-saved", ".mem-timeline", ".mem-plex-viewport"];
 /** How long a returning view has to load what it was scrolled over. */
 const RETURN_MS = 10_000;
 /** Where each view's boxes were when last on the page, for this session. */

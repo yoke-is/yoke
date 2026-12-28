@@ -161,12 +161,89 @@ it("opens a card at its newest message, and Details and Chat go between its two 
   shown.push({ ...lines[1], key: "later still" });
   redraw();
   expect(scroller.scrollTop).toBe(800);
-  // Pressing in the details, as on Show more, keeps them in view as they grow.
-  scroller.querySelector(".task-meta")!.dispatchEvent(new Event("pointerdown"));
+  el.remove();
+});
+
+it("stays at what a press in the details opened, and otherwise keeps to the newest message", async () => {
+  const shown = [...lines];
+  const { el, scroller, redraw } = await measured({ discussion: () => [...shown] });
+  const meta = scroller.querySelector<HTMLElement>(".task-meta")!;
+  let tall = 400;
+  vi.spyOn(meta, "offsetHeight", "get").mockImplementation(() => tall);
+  const frames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done))));
+  // Focus, and a press that opens nothing, leave the card following.
+  meta.dispatchEvent(new Event("focusin"));
+  meta.click();
+  shown.push({ ...lines[1], key: "later" });
+  redraw();
+  expect(scroller.scrollTop).toBe(700);
+  await frames();
+  // So do details that grow by themselves.
+  tall = 450;
+  shown.push({ ...lines[1], key: "later still" });
+  redraw();
+  expect(scroller.scrollTop).toBe(800);
+  meta.click();
+  tall = 600;
   shown.push({ ...lines[1], key: "last" });
   redraw();
   expect(scroller.scrollTop).toBe(800);
   el.remove();
+});
+
+it("stays with a details control focused from out of view, though the page hasn't told of the scroll", async () => {
+  const shown = [...lines];
+  const { el, scroller, press, redraw } = await measured({ discussion: () => [...shown] });
+  const toggle = () => scroller.querySelector<HTMLElement>(".task-meta .arci-toggle")!;
+  let above = false;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) { return new DOMRect(0, this.matches(".arci-toggle") && above ? -200 : 0, 10, 10); });
+  const arrives = () => { shown.push({ ...lines[1], key: `new ${shown.length}` }); redraw(); return scroller.scrollTop; };
+  toggle().focus();
+  expect(arrives()).toBe(700);
+  // The person goes back down with it still focused: the redraw that gives focus back isn't theirs.
+  above = true;
+  expect(arrives()).toBe(800);
+  expect(document.activeElement).toBe(toggle());
+  toggle().blur();
+  toggle().focus();
+  expect(arrives()).toBe(800);
+  press("Chat");
+  expect(scroller.scrollTop).toBe(900);
+  el.remove();
+});
+
+it("shows what was just sent, wherever the card was scrolled", async () => {
+  const shown = [...lines];
+  const discuss = vi.fn(async () => { shown.push({ ...lines[0], key: "sent", mine: true }); return null; });
+  const { el, scroller, press, redraw } = await measured({ discussion: () => [...shown], discuss });
+  press("Details");
+  expect(scroller.scrollTop).toBe(0);
+  typeInCard(el, "and this?");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  redraw();
+  expect(scroller.scrollTop).toBe(700);
+  el.remove();
+});
+
+it("opens a card that needs the person at what it asks, also when it was left scrolled down", async () => {
+  const asks = { ...other, id: "demo-3", status: "open" as const, labels: [] as string[] };
+  list.push(asks as never);
+  try {
+    const { el, scroller } = await measured({ discussion: () => lines }, "demo-3");
+    expect(scroller.scrollTop).toBe(600);
+    el.querySelector<HTMLElement>(".drawer button.close")!.click();
+    await vi.waitFor(() => expect(el.querySelector(".drawer .task-scroll")).toBeNull());
+    asks.labels = ["needs-you"];
+    await openBead("demo-3");
+    expect(el.querySelector(".drawer .task-meta > .unblock")).not.toBeNull();
+    // Long enough for a remembered place to have been put back.
+    await new Promise((done) => setTimeout(done, 100));
+    expect(el.querySelector(".drawer .task-scroll")!.scrollTop).toBe(0);
+    el.remove();
+  } finally {
+    list.pop();
+  }
 });
 
 it("opens a card with no messages at its details, then goes to the first one", async () => {

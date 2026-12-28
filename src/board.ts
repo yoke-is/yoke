@@ -1555,11 +1555,18 @@ class Board {
     if (this.stopped) return;
     if (this.pressed) return void (this.pressedRedraw = true);
     this.pressedRedraw = false;
-    keepingScroll(this.el, () => this.renderContent());
+    this.drawing = true;
+    try {
+      keepingScroll(this.el, () => this.renderContent());
+    } finally {
+      this.drawing = false;
+    }
     this.followChat();
     // Again once the window's own redraw, which may be around this one, has put scrolling back.
     queueMicrotask(this.followChat);
   }
+
+  private drawing = false;
 
   /** Keep the open card at its newest message while the person reads there. A card just opened goes
    *  there once it has a message, unless it needs the person: that one opens at what it asks. */
@@ -1567,9 +1574,14 @@ class Board {
     const list = this.chatList;
     if (!list) return;
     if (this.chatAtEnd === null && list.querySelector(".discussion-line") && !list.querySelector(".task-meta > .unblock")) this.chatAtEnd = true;
+    // What the person just opened in the details, as with Show more, stays where they pressed it.
+    const meta = list.querySelector<HTMLElement>(".task-meta");
+    if (this.pressedDetails !== null && meta && meta.offsetHeight > this.pressedDetails) this.chatAtEnd = false;
     if (this.chatAtEnd) list.scrollTop = list.scrollHeight;
     this.markPlace();
   };
+  /** How tall the details were when something in them was just pressed, until that press is drawn. */
+  private pressedDetails: number | null = null;
   /** The open card was at its newest message when last scrolled; null until it first shows one or
    *  the person moves it. */
   private chatAtEnd: boolean | null = null;
@@ -1595,9 +1607,17 @@ class Board {
       else if (up || (moved && this.chatAtEnd === null)) this.chatAtEnd = false;
       this.markPlace();
     }, { passive: true });
-    // Someone using the details stays there, though a longer description moves the newest message.
     const meta = list.querySelector<HTMLElement>(".task-meta");
-    for (const use of ["pointerdown", "focusin"]) meta?.addEventListener(use, () => { this.chatAtEnd = false; });
+    // Focus on something out of view scrolls up to it, and a redraw can come before that scroll's
+    // event. Focus a redraw gives back scrolls nothing.
+    meta?.addEventListener("focusin", (ev) => {
+      if (!this.drawing && (ev.target as Element).getBoundingClientRect().top < list.getBoundingClientRect().top) this.chatAtEnd = false;
+    });
+    meta?.addEventListener("click", () => {
+      const tall = this.pressedDetails = meta.offsetHeight;
+      // The second frame comes after the first has told chatSize of any new height.
+      requestAnimationFrame(() => requestAnimationFrame(() => { if (this.pressedDetails === tall) this.pressedDetails = null; }));
+    }, { capture: true });
     for (const el of [list, ...list.children]) this.chatSize?.observe(el);
   }
 
@@ -1615,13 +1635,14 @@ class Board {
         if (this.chatList) this.chatList.scrollTop = 0;
         this.markPlace();
       }),
-      to("Chat", "Go to the newest message", () => {
-        this.chatAtEnd = true;
-        this.followChat();
-      }));
+      to("Chat", "Go to the newest message", () => this.goToNewest()));
     // As it was, so a redraw doesn't change the scroller's height.
     row.hidden = this.chatList?.parentElement?.querySelector<HTMLElement>(".task-places")?.hidden ?? true;
     return row;
+  }
+  private goToNewest() {
+    this.chatAtEnd = true;
+    this.followChat();
   }
   /** Say which part is in view, and show the switch only when both don't fit. */
   private markPlace() {
@@ -3480,6 +3501,8 @@ class Board {
         const data = this.detail?.id === id ? this.detail.data : null;
         const holder = (data && !("kind" in data) ? data.bead.assignee : null) || bead?.assignee || null;
         const settled = stand() ? cardPostGoing(this.project.id, id, words) : () => {};
+        // What was just sent shows, wherever the card was scrolled.
+        if (this.composer === made) this.goToNewest();
         let failure: string | null;
         try {
           failure = await this.links.discuss!(id, words, epic, holder);
