@@ -754,6 +754,18 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .ticket-number:hover { background: var(--side-hover); }
 .ticket-created .ticket-copy { margin-left: auto; padding: 4px 10px; font-size: 12px; }
 .ticket-status { font-size: 12px; }
+.ticket-compose[hidden] { display: none; }
+.ticket-thanks, .ticket-top > .ticket-error { margin: 0 0 8px; }
+.ticket-picture { display: block; max-width: 100%; max-height: 180px; margin-bottom: 12px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
+.ticket-all { align-self: flex-start; font-size: 12px; }
+.ticket-list { display: flex; flex-direction: column; gap: 10px; outline: none; }
+.ticket-list-act { align-self: flex-start; }
+.ticket-rows { list-style: none; margin: 0; padding: 0; }
+.ticket-rows li + li { border-top: 1px solid var(--rule); }
+.ticket-row { display: block; width: 100%; padding: 10px 8px; border: 0; background: none; color: var(--ink); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.ticket-row:hover { background: var(--side-hover); }
+.ticket-row-name { display: block; margin-bottom: 2px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.ticket-row-state.answered { font-weight: 600; }
 .ticket-lines { list-style: none; margin: 0; padding: 0; flex: 1; display: flex; flex-direction: column; gap: 12px; }
 .ticket-line { display: flex; flex-direction: column; gap: 3px; max-width: 85%; }
 .ticket-line.mine { align-self: flex-end; text-align: right; }
@@ -1263,7 +1275,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* Add project's two ways in, one under the other. */
 .form-view:not(.welcome) > .add-form + .add-form, .add-own { margin-top: 28px; padding-top: 28px; border-top: 1px solid var(--line); }
 .add-own { width: min(520px, 100% - 64px); margin: 28px auto 14px; }
-.add-form button:disabled { opacity: 0.55; cursor: default; }
+.add-form button:is(:disabled, [aria-disabled="true"]) { opacity: 0.55; cursor: default; }
 .errors, .error { color: var(--danger); }
 .empty { display: grid; place-items: center; align-content: center; gap: 8px; color: var(--muted); }
 .chat-start { margin: 56px 0 24px; display: grid; gap: 10px; justify-items: start; }
@@ -1904,6 +1916,7 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .hands-list > li { padding: 12px; border: 1px solid var(--rule); border-radius: 6px; }
 .hands-list h3 { margin: 0 0 4px; font-size: 14px; }
 .hands-list ol { padding-left: 20px; }
+.hands-todo { margin: 8px 0 0; font-weight: 600; }
 .hands-list .handled h3 { text-decoration: line-through; }
 .hands-list > li > button { border-radius: 4px; padding: 5px 10px; background: var(--ink); color: var(--white); }
 .inbox-card h2 { margin: 0 32px 2px 0; font-size: 16px; }
