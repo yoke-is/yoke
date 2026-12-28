@@ -2,7 +2,7 @@
  *  left Yoke is still shown, as unavailable, until the person marks it handled. Those of a project that
  *  moved to its server only this window has. */
 import { columnOf, type Bead } from "./boardLogic";
-import { hasMoved } from "./movedProjects";
+import { hasMoved, savable, withHeld } from "./movedProjects";
 
 export interface KeptAsk {
   project: string;
@@ -37,16 +37,18 @@ export function keptAsks(store: Store | undefined = globalThis.localStorage): Ke
   const raw = store?.getItem(KEY) ?? null;
   const more = store && held.get(store);
   if (parsed?.raw === raw && parsed.held === more) return parsed.list;
-  let list: KeptAsk[] = [];
-  try {
-    const got: unknown = JSON.parse(raw ?? "[]");
-    if (Array.isArray(got)) list = got.filter(ok);
-  } catch {
-    list = [];
-  }
-  if (more) list = [...list, ...more];
+  const list = withHeld(savedIn(raw), more ?? []);
   parsed = { raw, held: more, list };
   return list;
+}
+
+function savedIn(raw: string | null): KeptAsk[] {
+  try {
+    const got: unknown = JSON.parse(raw ?? "[]");
+    return Array.isArray(got) ? got.filter(ok) : [];
+  } catch {
+    return [];
+  }
 }
 
 function save(list: KeptAsk[], store: Store | undefined) {
@@ -57,7 +59,7 @@ function put(list: readonly KeptAsk[], store: Store | undefined) {
   if (!store) return;
   held.set(store, list.filter((a) => hasMoved(a.project)));
   try {
-    store.setItem(KEY, JSON.stringify(list.filter((a) => !hasMoved(a.project))));
+    store.setItem(KEY, JSON.stringify(savable(list, savedIn(store.getItem(KEY)))));
   } catch {
     // Storage is full: the Inbox still lists what it can read now.
   }

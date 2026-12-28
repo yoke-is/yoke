@@ -4,7 +4,7 @@
  *  that moved to its server, whose news only this window has. */
 import type { Bead } from "./boardLogic";
 import { taskState, type TaskChange } from "./arciNotice";
-import { hasMoved } from "./movedProjects";
+import { hasMoved, savable, withHeld } from "./movedProjects";
 
 export interface TaskNews {
   project: string;
@@ -39,17 +39,19 @@ export function readTaskNews(store: Store | undefined = globalThis.localStorage)
   const raw = store?.getItem(KEY) ?? null;
   const more = store && held.get(store);
   if (parsed?.raw === raw && parsed.held === more) return parsed.list;
-  let list: TaskNews[] = [];
-  try {
-    const got: unknown = JSON.parse(raw ?? "[]");
-    if (Array.isArray(got)) list = got.filter(ok);
-  } catch {
-    list = [];
-  }
-  if (more) list = [...more, ...list];
+  const list = withHeld(savedIn(raw), more ?? []);
   list.sort((a, b) => b.at - a.at);
   parsed = { raw, held: more, list };
   return list;
+}
+
+function savedIn(raw: string | null): TaskNews[] {
+  try {
+    const got: unknown = JSON.parse(raw ?? "[]");
+    return Array.isArray(got) ? got.filter(ok) : [];
+  } catch {
+    return [];
+  }
 }
 
 function save(all: TaskNews[], store: Store | undefined, live?: ReadonlySet<string>): boolean {
@@ -69,7 +71,7 @@ function save(all: TaskNews[], store: Store | undefined, live?: ReadonlySet<stri
 function put(list: readonly TaskNews[], store: Store | undefined) {
   if (!store) return;
   held.set(store, list.filter((n) => hasMoved(n.project)));
-  store.setItem(KEY, JSON.stringify(list.filter((n) => !hasMoved(n.project))));
+  store.setItem(KEY, JSON.stringify(savable(list, savedIn(store.getItem(KEY)))));
 }
 
 /** Take the news of projects known to have moved out of the store, and put back that of any that hasn't. */

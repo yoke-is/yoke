@@ -33,7 +33,7 @@ const found = () => Array.from({ length: localStorage.length }, (_, i) => localS
   .flatMap((k) => (localStorage.getItem(k)!.match(new RegExp(`${MARK} \\w+`, "g")) ?? []).map((m) => `${k.replace(/\.[^.]*$/, (s) => (s === ".p" || s === ".q" ? "" : s))} ${m.slice(MARK.length + 1)}`))
   .sort();
 
-const listed = (...projects: { id: string; moved?: boolean }[]) => {
+const listed = (...projects: { id: string; moved?: boolean | null }[]) => {
   invoke.mockResolvedValueOnce(projects);
   return call("list_projects");
 };
@@ -86,7 +86,7 @@ describe("a project that moved to its server", () => {
     expect(found()).toEqual([]);
   });
 
-  it("has it all saved again once the list says it hasn't moved, as when its disk is back", async () => {
+  it("has it all saved again once the list says it hasn't", async () => {
     fill("p");
     fill("q");
     const before = found().filter((f) => !f.includes("boardSync"));
@@ -94,6 +94,15 @@ describe("a project that moved to its server", () => {
     expect(found().filter((f) => f.endsWith(" p"))).toEqual([]);
     await listed({ id: "p", moved: false }, { id: "q", moved: false });
     expect(found().filter((f) => !f.includes("boardSync")).sort()).toEqual(before.sort());
+  });
+
+  it("stays cleared, with nothing new saved, when its disk then goes away", async () => {
+    fill("p");
+    await listed({ id: "p", moved: true });
+    await listed({ id: "p", moved: null });
+    news("q", "t-1");
+    fill("p");
+    expect(found()).toEqual(["yoke.inbox.tasks q"]);
   });
 
   it("counts as moved until the list says it isn't", async () => {
@@ -105,6 +114,50 @@ describe("a project that moved to its server", () => {
     await listed({ id: "p", moved: false });
     news("p", "t-5");
     expect(found()).toEqual(["yoke.inbox.tasks p", "yoke.inbox.tasks p"]);
+  });
+});
+
+describe("a project nobody can say has moved, its disk being away", () => {
+  const saved = (key: string) => localStorage.getItem(key) ?? "";
+
+  it("keeps what was saved before, for after a restart, and saves nothing new", async () => {
+    fill("p");
+    const before = found();
+    await listed({ id: "p", moved: null });
+    expect(found()).toEqual(before);
+    news("p", "t-5");
+    keepAsks("p", [...keptAsks(), { project: "p", id: "t-6", title: "zqxv p", prs: [] }]);
+    setAskHandled({ project: "p", id: "t-2" }, true, 5);
+    keepCardDraft("p", "t-7", "zqxv p");
+    keepCardDraft("p", "t-3", "zqxv p, and more");
+    saveLastSync("p", { at: 2, words: "zqxv p", failed: false });
+    expect(found()).toEqual(before);
+    expect(saved("yoke.card-drafts.p")).toBe('{"t-3":"zqxv p"}');
+    // This window has the new ones, each once.
+    expect(readTaskNews().map((n) => n.id).sort()).toEqual(["t-1", "t-5"]);
+    expect(keptAsks().map((a) => [a.id, a.handled])).toEqual([["t-2", 5], ["t-6", undefined]]);
+    expect(cardDraft("p", "t-3")).toBe("zqxv p, and more");
+    // Back, it never moved.
+    await listed({ id: "p", moved: false });
+    expect(JSON.parse(saved("yoke.card-drafts.p"))).toEqual({ "t-3": "zqxv p, and more", "t-7": "zqxv p" });
+    expect(saved("yoke.inbox.tasks")).toContain("t-5");
+    expect(saved("yoke.inbox.mergeAsks")).toContain("t-6");
+  });
+
+  it("still drops what the person cleared or handled", async () => {
+    fill("p");
+    await listed({ id: "p", moved: null });
+    keepCardDraft("p", "t-3", "");
+    seenTaskNews([{ project: "p", id: "t-1" }]);
+    keepAsks("p", []);
+    expect(found()).toEqual(["yoke.boardSync p"]);
+  });
+
+  it("is cleared once it is known to have moved", async () => {
+    fill("p");
+    await listed({ id: "p", moved: null });
+    await listed({ id: "p", moved: true });
+    expect(found()).toEqual([]);
   });
 });
 

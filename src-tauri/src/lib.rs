@@ -809,9 +809,10 @@ struct ListedProject {
     task_tracker: Option<storage::Tasks>,
     #[serde(skip_serializing_if = "Option::is_none")]
     storage: Option<storage::Plan>,
-    /// Whether it moved to its server, so the window saves none of its words.
+    /// Whether it moved to its server, so the window saves none of its words: `null` when nothing says,
+    /// and not there for a project joined on this Mac.
     #[serde(skip_serializing_if = "Option::is_none")]
-    moved: Option<bool>,
+    moved: Option<Option<bool>>,
 }
 
 impl ListedProject {
@@ -819,7 +820,7 @@ impl ListedProject {
         Self {
             task_tracker: Some(plan.tasks),
             storage: Some(plan),
-            moved: Some(bd_mirror::may_be_kept_here(&project)),
+            moved: Some(bd_mirror::known_kept_here(&project)),
             project,
         }
     }
@@ -11378,17 +11379,22 @@ mod tests {
     #[test]
     fn the_windows_list_says_which_projects_moved_to_their_server() {
         let d = tempfile::tempdir().unwrap();
-        let listed = |config: &str| {
-            std::fs::create_dir_all(d.path().join(".beads")).unwrap();
-            std::fs::write(d.path().join(".beads/config.yaml"), config).unwrap();
-            let project = serde_json::json!({"id": "p", "name": "P", "folder": d.path(),
+        let said = |folder: &std::path::Path| {
+            let project = serde_json::json!({"id": "p", "name": "P", "folder": folder,
                 "kitchen": {"host": "local", "name": "k"}});
             let project = serde_json::from_value(project).unwrap();
             let own = super::ListedProject::own(project, Default::default());
-            serde_json::to_value(own).unwrap()["moved"].clone()
+            serde_json::to_value(own).unwrap().get("moved").cloned()
+        };
+        let listed = |config: &str| {
+            std::fs::create_dir_all(d.path().join(".beads")).unwrap();
+            std::fs::write(d.path().join(".beads/config.yaml"), config).unwrap();
+            said(d.path()).unwrap()
         };
         assert_eq!(listed("issue-prefix: p\n"), false);
         assert_eq!(listed(&format!("{}\n", super::project_tasks::LOCK)), true);
+        let away = said(&d.path().join("a closed disk"));
+        assert_eq!(away, Some(serde_json::Value::Null));
     }
 
     #[test]
