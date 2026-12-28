@@ -16,6 +16,7 @@ case "$*" in
   "auth status"|"auth status --json")
     if [ -e "$who" ] && [ "$play" != locked ] && [ "$play $*" != "unusable auth status" ]; then
       read -r email org < "$who"
+      [ -e "${who%/who}/noemail" ] && email=
       printf '{\n  "loggedIn": true,\n  "authMethod": "claude.ai",\n  "email": "%s",\n  "orgId": "%s",\n  "orgName": "Pat, and Co"\n}\n' "$email" "$org"
     else printf '{\n  "loggedIn": false\n}\n'; exit 1; fi ;;
   "auth login --claudeai")
@@ -376,51 +377,170 @@ fn a_host_that_isnt_the_persons_is_refused() {
 }
 
 #[test]
-fn an_unfinished_folder_an_hour_old_goes_at_the_next_sign_in_and_a_named_one_stays() {
+fn an_unfinished_sign_in_an_hour_old_goes_at_the_next_one_and_a_finished_login_stays() {
     let m = mac();
     let root = m.at("Library/Application Support/is.yoke.app/remote-logins");
-    for name in ["left", "young", "named"] {
-        fs::create_dir_all(root.join(name).join("yoke-signin")).unwrap();
+    let mut config = m.text(".kitchen/kitchen.json");
+    for (name, unfinished, old, named) in [
+        ("left", true, true, false),
+        ("left-named", true, true, true),
+        ("young", true, false, false),
+        ("finished", false, true, true),
+    ] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        if unfinished {
+            let marker = root.join(name).join("yoke-signin");
+            fs::create_dir(&marker).unwrap();
+            if old {
+                let touched = std::process::Command::new("touch")
+                    .args(["-t", "202601010000"])
+                    .arg(marker)
+                    .status();
+                assert!(touched.unwrap().success());
+            }
+        }
+        if named {
+            config = with_login(&config, name, Some(json!({"launcher": ["x"]}))).unwrap();
+        }
     }
-    for name in ["left", "named"] {
-        let marker = root.join(name).join("yoke-signin");
-        assert!(std::process::Command::new("touch")
-            .args(["-t", "202601010000"])
-            .arg(marker)
-            .status()
-            .unwrap()
-            .success());
-    }
-    let config = with_login(
-        &m.text(".kitchen/kitchen.json"),
-        "named",
-        Some(json!({"launcher": ["x"]})),
-    )
-    .unwrap();
     m.put(".kitchen/kitchen.json", &config);
     m.begin();
     m.link();
-    let names: Vec<_> = m
+    let mut names: Vec<_> = m
         .folders()
         .iter()
         .map(|f| f.file_name().unwrap().to_str().unwrap().to_string())
         .collect();
-    assert!(
-        names.contains(&"young".to_string()) && names.contains(&"named".to_string()),
-        "{names:?}"
-    );
-    assert!(!names.contains(&"left".to_string()), "{names:?}");
+    names.retain(|n| ulid::Ulid::from_string(n).is_err());
+    names.sort();
+    assert_eq!(names, ["finished", "young"]);
+    let v: Value = serde_json::from_str(&m.text(".kitchen/kitchen.json")).unwrap();
+    let mut entries: Vec<_> = v["accounts"].as_object().unwrap().keys().cloned().collect();
+    entries.sort();
+    assert_eq!(entries, ["finished", "spare"]);
     m.signins.cancel();
+}
+
+#[test]
+fn a_folder_stays_while_its_entry_cant_go() {
+    let m = mac();
+    m.put(".kitchen/kitchen.json", "{ 01left");
+    let dir = m.at("Library/Application Support/is.yoke.app/remote-logins/01left");
+    fs::create_dir_all(&dir).unwrap();
+    let run = Run::new(Signin::Idle);
+    let job = Job {
+        b: &m.b,
+        stop: &m.stop,
+        me: None,
+        host: "box",
+        run: &run,
+    };
+    assert!(job.undo("01left").is_err());
+    assert!(dir.exists());
+}
+
+#[test]
+fn another_login_that_cant_say_whose_it_is_stops_the_sign_in() {
+    let m = mac();
+    let was = m.text(".kitchen/kitchen.json");
+    // Signed in, with no email.
+    m.put("spare/who", " org-spare\n");
+    m.put("spare/noemail", "");
+    m.begin();
+    m.link();
+    m.signins.code("good#st4te").unwrap();
+    assert_eq!(m.failed(), "Yoke couldn't read whose login each of the others on box is, so it can't tell whether this one is new. Check the Claude logins on that Mac, then try again.");
+    m.untouched(&was);
+
+    // One that is signed out is nobody's, and is no reason to stop.
+    let m = mac();
+    fs::remove_file(m.at("spare/who")).unwrap();
+    m.begin();
+    m.link();
+    m.signins.code("good#st4te").unwrap();
+    assert_eq!(
+        m.end(),
+        Signin::SavedThere {
+            host: "box".into(),
+            logins: 3
+        }
+    );
+}
+
+#[test]
+fn a_login_yoke_added_can_be_taken_away_unless_an_agent_is_on_it() {
+    let m = mac();
+    let before: Value = serde_json::from_str(&m.text(".kitchen/kitchen.json")).unwrap();
+    let from = crate::limit_move::now_secs() as u64 * 1000 - 1000;
+    m.begin();
+    m.link();
+    m.signins.code("good#st4te").unwrap();
+    m.end();
+    let listed = list(&m.b, &m.stop).unwrap().remove(0);
+    assert_eq!(listed.logins, 3);
+    assert_eq!(listed.added.len(), 1, "not the login that Mac had before");
+    let Added { id, at } = listed.added[0].clone();
+    assert!(at >= from && at < from + 120_000, "{at}");
+    let dir = m.folders()[0].clone();
+    let refused = |id: &str| match remove(&m.b, &m.stop, "box", id) {
+        Err(BridgeError::Invalid(why)) => why,
+        r => panic!("{r:?}"),
+    };
+    assert_eq!(
+        refused("spare"),
+        "box has no such login from Yoke any more."
+    );
+    assert_eq!(
+        refused("../../x"),
+        "box has no such login from Yoke any more."
+    );
+
+    // An agent running on it, in any Kitchen there.
+    let agent = m.at("agent");
+    fs::copy(std::env::current_exe().unwrap(), &agent).unwrap();
+    let mut running = std::process::Command::new(&agent)
+        .args([
+            "--exact",
+            "remote_signin::tests::stands_in_for_an_agent",
+            "--ignored",
+        ])
+        .env("CLAUDE_CONFIG_DIR", &dir)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let why = refused(&id);
+    running.kill().unwrap();
+    running.wait().unwrap();
+    assert_eq!(
+        why,
+        "An agent on box is using that login. Remove or move the agent first."
+    );
+    assert!(dir.exists());
+
+    remove(&m.b, &m.stop, "box", &id).unwrap();
+    let after: Value = serde_json::from_str(&m.text(".kitchen/kitchen.json")).unwrap();
+    assert_eq!(after, before);
+    assert_eq!(m.folders(), Vec::<PathBuf>::new());
+    let service = crate::spend::claude_service(dir.to_str().unwrap());
+    assert_eq!(
+        m.text("security.log"),
+        format!("delete-generic-password -s {service}\n")
+    );
+    assert!(m.at("spare/who").exists());
+}
+
+/// Run by the test above in a process of its own, with an agent's environment.
+#[test]
+#[ignore]
+fn stands_in_for_an_agent() {
+    std::thread::sleep(Duration::from_secs(60));
 }
 
 #[test]
 fn a_change_to_kitchen_json_meanwhile_is_kept() {
     let m = mac();
-    let run = Run {
-        state: Mutex::new(Signin::Idle),
-        cancelled: AtomicBool::new(false),
-        tty: Mutex::new(None),
-    };
+    let run = Run::new(Signin::Idle);
     let job = Job {
         b: &m.b,
         stop: &m.stop,
@@ -468,6 +588,7 @@ fn the_list_says_how_many_logins_each_mac_has_and_why_none_can_be_added() {
         [MacLogins {
             host: "box".into(),
             logins: 2,
+            added: vec![],
             problem: None
         }]
     );
@@ -479,6 +600,7 @@ fn the_list_says_how_many_logins_each_mac_has_and_why_none_can_be_added() {
         [MacLogins {
             host: "box".into(),
             logins: 2,
+            added: vec![],
             problem: Some(old.into())
         }]
     );
@@ -490,6 +612,7 @@ fn the_list_says_how_many_logins_each_mac_has_and_why_none_can_be_added() {
         [MacLogins {
             host: "box".into(),
             logins: 0,
+            added: vec![],
             problem: Some(stopped.into())
         }]
     );
@@ -500,11 +623,7 @@ fn the_list_says_how_many_logins_each_mac_has_and_why_none_can_be_added() {
 fn a_sign_in_that_outlives_its_terminal_is_ended_and_a_reused_pid_is_not() {
     for (ours, ends) in [(true, true), (false, false)] {
         let m = mac();
-        let run = Run {
-            state: Mutex::new(Signin::Idle),
-            cancelled: AtomicBool::new(false),
-            tty: Mutex::new(None),
-        };
+        let run = Run::new(Signin::Idle);
         let job = Job {
             b: &m.b,
             stop: &m.stop,

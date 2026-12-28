@@ -35,6 +35,13 @@ try {
     const said = name === "refused" ? "studio-mini already has that Claude login" : "Signed in on studio-mini. It now has 2 Claude logins";
     await box.getByText(said).waitFor({ timeout: 10_000 });
     await box.screenshot({ path: `${out}/${name}.png` });
+    if (name === "done") {
+      await box.locator(".mac-login-remove").click();
+      await page.screenshot({ path: `${out}/remove.png` });
+      await page.getByRole("button", { name: "Remove login", exact: true }).click();
+      await box.locator(".mac-login-remove").waitFor({ state: "detached" });
+      assert.equal(await box.locator(".account .muted").first().textContent(), "One Claude login.");
+    }
     assert.deepEqual(errors, []);
     await page.close();
   }

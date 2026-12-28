@@ -147,6 +147,16 @@ struct Run {
     tty: Mutex<Option<File>>,
 }
 
+impl Run {
+    fn new(state: Signin) -> Run {
+        Run {
+            state: Mutex::new(state),
+            cancelled: AtomicBool::new(false),
+            tty: Mutex::new(None),
+        }
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -170,11 +180,7 @@ impl RemoteSignins {
             )));
         }
         let first = Signin::Starting { provider: CLAUDE };
-        let run = Arc::new(Run {
-            state: Mutex::new(first.clone()),
-            cancelled: AtomicBool::new(false),
-            tty: Mutex::new(None),
-        });
+        let run = Arc::new(Run::new(first.clone()));
         if let Some(old) = lock(&self.0).replace(Arc::clone(&run)) {
             old.cancelled.store(true, Ordering::SeqCst);
         }
@@ -306,6 +312,7 @@ impl Job<'_> {
     fn run(&self) -> Step<usize> {
         self.kitchen_takes_logins()?;
         self.go_on()?;
+        self.sweep()?;
         let id = new_id().to_lowercase();
         let made = self.prepare(&id).and_then(|dir| self.finish(&id, &dir));
         made.map_err(|why| match self.undo(&id) {
@@ -326,15 +333,25 @@ impl Job<'_> {
         }
     }
 
-    /// Make the login's folder there, and delete those of sign-ins that never finished.
+    /// Take away what an earlier sign-in there left when its Mac couldn't be reached to undo it. A
+    /// finished login has no `yoke-signin/`.
+    fn sweep(&self) -> Step<()> {
+        let (_, left) = self.sh(
+            "find \"$root\" -mindepth 2 -maxdepth 2 -name yoke-signin -mmin +60 2>/dev/null\n",
+            CALL_TIMEOUT,
+        )?;
+        for id in left.lines().filter_map(|l| l.rsplit('/').nth(1)) {
+            // One that can't go yet is left for the next sign-in.
+            let _ = self.undo(id);
+        }
+        Ok(())
+    }
+
+    /// Make the login's folder there.
     fn prepare(&self, id: &str) -> Step<String> {
         let script = format!(
-            r#"{FORGET}command -v claude >/dev/null || exit 10
+            r#"command -v claude >/dev/null || exit 10
 mkdir -p "$root" || exit 11
-find "$root" -mindepth 2 -maxdepth 2 -name yoke-signin -mmin +60 2>/dev/null | while IFS= read -r old; do
-  old=${{old%/yoke-signin}}
-  grep -qF "${{old##*/}}" "$config" 2>/dev/null || forget "$old"
-done
 dir="$root/{id}"
 mkdir "$dir" "$dir/yoke-signin" || exit 11
 printf %s "$PATH" > "$dir/yoke-signin/path"
@@ -472,7 +489,7 @@ printf %s "$dir"
             .values()
             .map(|l| {
                 format!(
-                    "who {}\nmine \"$is\" && {{ echo same; exit 0; }}\n",
+                    "who {}\nknown || {{ echo unsure; exit 0; }}\nmine && {{ echo same; exit 0; }}\n",
                     sh_join(l)
                 )
             })
@@ -484,8 +501,8 @@ printf %s "$dir"
 who() {{
   said=$("$@" auth status --json </dev/null 2>/dev/null)
   in=$(field loggedIn) email=$(field email | tr '[:upper:]' '[:lower:]') org=$(field orgId)
-  is="$email $org"
 }}
+known() {{ [ "$in" = false ] || {{ [ "$in" = true ] && [ -n "$email" ]; }}; }}
 mine() {{ [ "$in" = true ] && [ -n "$email" ] && [ "$email" = "$my_email" ] && {{ [ -z "$org" ] || [ -z "$my_org" ] || [ "$org" = "$my_org" ]; }}; }}
 who {new}
 [ "$in" = true ] || {{ echo out; exit 0; }}
@@ -498,6 +515,7 @@ my_email=$email my_org=$org
         match self.sh(&script, CHECK_LIMIT)?.1.trim() {
             "new" => Ok(()),
             "same" => Err(format!("{} already has that Claude login, so adding it again would gain nothing. Start again and sign in with another account.", self.host)),
+            "unsure" => Err(format!("Yoke couldn't read whose login each of the others on {} is, so it can't tell whether this one is new. Check the Claude logins on that Mac, then try again.", self.host)),
             "out" => Err(format!("Claude on {} didn't keep the sign-in. Its Keychain may be locked: log in at that Mac's screen, then try again.", self.host)),
             _ => Err(format!("Yoke couldn't check the new login on {}. Start the sign-in again.", self.host)),
         }
@@ -582,17 +600,99 @@ printf %s {now} > "$new" && mv -f "$new" "$config" || {{ rm -f "$new"; exit 11; 
         }
     }
 
-    /// Take away everything the sign-in made there: the entry, the folder and its saved login.
+    /// Take away everything the sign-in made there: the entry, then the folder and its saved login.
+    /// The folder stays while the entry can't go, so no entry names a login that isn't there.
     fn undo(&self, id: &str) -> Step<()> {
-        let entry = self.change_config(id, None);
+        self.change_config(id, None)?;
         let script = format!("{FORGET}forget \"$root/{id}\"\n");
-        let folder = self.sh(&script, CALL_TIMEOUT)?;
-        entry?;
-        if folder.0 != Some(0) {
-            return Err(String::new());
+        match self.sh(&script, CALL_TIMEOUT)?.0 {
+            Some(0) => Ok(()),
+            _ => Err(format!(
+                "Yoke couldn't delete the login's folder on {}. Try again.",
+                self.host
+            )),
         }
-        Ok(())
     }
+
+    /// Whether an agent there is on the login: running now, in any Kitchen, or paused in one of the
+    /// person's projects.
+    fn in_use(&self, id: &str) -> Step<bool> {
+        let script = format!(
+            r#"all=$(ps -axEww -o command=) || exit 11
+case $all in *"CLAUDE_CONFIG_DIR=$root/{id}"*) echo used ;; *) echo free ;; esac
+"#
+        );
+        match self.sh(&script, CALL_TIMEOUT)? {
+            (Some(0), said) if said.trim() == "used" => return Ok(true),
+            (Some(0), _) => {}
+            _ => return Err(self.unsure_of_use()),
+        }
+        let projects = self.b.store().load_projects().ok().flatten();
+        for p in projects.unwrap_or_default() {
+            if p.kitchen.host != self.host {
+                continue;
+            }
+            let status = self
+                .b
+                .kitchen_of(&p)
+                .and_then(|k| self.b.kitchen_call(&k.host, &k.name, &["status"]))
+                .and_then(|raw| crate::bridge::parse_status(&raw))
+                .map_err(|_| self.unsure_of_use())?;
+            if status
+                .agents
+                .iter()
+                .any(|a| a.kitchen_account.as_deref() == Some(id))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn unsure_of_use(&self) -> String {
+        format!("Yoke couldn't check whether agents on {} are using that login, so it kept it. Try again.", self.host)
+    }
+}
+
+/// Whether `kitchen.json`'s entry `id` is a login Yoke signed in: it names the folder Yoke made for it.
+fn is_ours(id: &str, entry: &Value) -> bool {
+    ulid::Ulid::from_string(id).is_ok()
+        && entry["config_dir"]
+            .as_str()
+            .is_some_and(|d| d.ends_with(&format!("/is.yoke.app/remote-logins/{id}")))
+}
+
+/// Take away the login `id` that Yoke signed in on `host`: its entry, its folder and what Claude
+/// saved for it. Only one of Yoke's own, and none an agent is on.
+pub fn remove(b: &KitchenBridge, stop: &Stop, host: &str, id: &str) -> crate::bridge::Result<()> {
+    if !remote_hosts(b)?.contains(host) {
+        return Err(BridgeError::Invalid(format!(
+            "{host} isn't one of your Macs"
+        )));
+    }
+    let run = Run::new(Signin::Idle);
+    let job = Job {
+        b,
+        stop,
+        me: None,
+        host,
+        run: &run,
+    };
+    let gone = || -> Step<()> {
+        let config: Value = serde_json::from_str(&job.config()?).map_err(|_| job.unreadable())?;
+        if !is_ours(id, &config["accounts"][id]) {
+            return Err(format!("{host} has no such login from Yoke any more."));
+        }
+        if job.in_use(id)? {
+            return Err(format!(
+                "An agent on {host} is using that login. Remove or move the agent first."
+            ));
+        }
+        job.undo(id)
+    };
+    gone().map_err(BridgeError::Invalid)?;
+    crate::applog::write(&format!("Removed a Claude login on {host}"));
+    Ok(())
 }
 
 fn old_kitchen(host: &str) -> String {
@@ -612,12 +712,34 @@ fn kitchen_takes_logins(b: &KitchenBridge, host: &str) -> Option<bool> {
         })
 }
 
+/// A login Yoke signed in on another Mac. Whose it is stays there, so it is known by when.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Added {
+    pub id: String,
+    /// When its sign-in began, in milliseconds since 1970.
+    pub at: u64,
+}
+
+fn added(config: &str) -> Vec<Added> {
+    let config: Value = serde_json::from_str(config).unwrap_or_default();
+    let entries = config["accounts"].as_object().into_iter().flatten();
+    entries
+        .filter(|(id, e)| is_ours(id, e))
+        .filter_map(|(id, _)| {
+            let at = ulid::Ulid::from_string(id).ok()?.timestamp_ms();
+            Some(Added { id: id.clone(), at })
+        })
+        .collect()
+}
+
 /// One of the person's other Macs in Settings → Accounts.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct MacLogins {
     pub host: String,
     /// How many Claude logins its Kitchen can start agents on, its own login included.
     pub logins: usize,
+    /// Those Yoke signed in, which it can take away.
+    pub added: Vec<Added>,
     /// Why nobody can sign in there now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -633,6 +755,7 @@ pub fn list(b: &KitchenBridge, stop: &Stop) -> crate::bridge::Result<Vec<MacLogi
             return MacLogins {
                 host,
                 logins: 0,
+                added: Vec::new(),
                 problem,
             };
         }
@@ -641,16 +764,22 @@ pub fn list(b: &KitchenBridge, stop: &Stop) -> crate::bridge::Result<Vec<MacLogi
             &format!("{PLACES}cat \"$config\" 2>/dev/null || true\n"),
             CALL_TIMEOUT,
         );
-        let (logins, problem) = match (config, kitchen_takes_logins(b, &host)) {
+        let (logins, added, problem) = match (config, kitchen_takes_logins(b, &host)) {
             (Ok(c), Some(takes)) if c.success() => (
                 remote_accounts(&host, &c.stdout, &[], now_secs()).0.len(),
+                added(&c.stdout),
                 (!takes).then(|| old_kitchen(&host)),
             ),
-            _ => (0, Some(format!("Yoke can't reach {host} right now."))),
+            _ => (
+                0,
+                Vec::new(),
+                Some(format!("Yoke can't reach {host} right now.")),
+            ),
         };
         MacLogins {
             host,
             logins,
+            added,
             problem,
         }
     };

@@ -523,17 +523,19 @@ const HOST_ONLY: &[&str] = &[
     "account_signin_name",
     "account_signin_poll",
     "account_signin_start",
-    "remote_logins",
-    "remote_signin_cancel",
-    "remote_signin_code",
-    "remote_signin_poll",
-    "remote_signin_start",
     "env_backup",
     "env_delete_replaced",
     "env_list",
     "env_restore",
     "env_undo_backup",
     "env_undo_restore",
+    // Claude logins on the person's other Macs.
+    "remote_login_remove",
+    "remote_logins",
+    "remote_signin_cancel",
+    "remote_signin_code",
+    "remote_signin_poll",
+    "remote_signin_start",
 ];
 
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
@@ -7088,19 +7090,41 @@ async fn remote_signin_start(
 }
 
 #[tauri::command]
-fn remote_signin_poll(r: State<'_, Arc<remote_signin::RemoteSignins>>) -> remote_signin::Signin {
-    r.poll()
+async fn remote_signin_poll(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<remote_signin::RemoteSignins>>,
+) -> R<remote_signin::Signin> {
+    let r = Arc::clone(&r);
+    blocking(&b, move |_| Ok(r.poll())).await
 }
 
 /// The code the sign-in page showed, for Claude on that Mac to finish.
 #[tauri::command]
-fn remote_signin_code(r: State<'_, Arc<remote_signin::RemoteSignins>>, code: String) -> R<()> {
-    Ok(r.code(&code)?)
+async fn remote_signin_code(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<remote_signin::RemoteSignins>>,
+    code: String,
+) -> R<()> {
+    let r = Arc::clone(&r);
+    blocking(&b, move |_| Ok(r.code(&code)?)).await
 }
 
 #[tauri::command]
-fn remote_signin_cancel(r: State<'_, Arc<remote_signin::RemoteSignins>>) {
+async fn remote_signin_cancel(r: State<'_, Arc<remote_signin::RemoteSignins>>) -> R<()> {
     r.cancel();
+    Ok(())
+}
+
+/// Take away a Claude login Yoke signed in on another Mac, unless an agent there is on it.
+#[tauri::command]
+async fn remote_login_remove(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    id: String,
+) -> R<()> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| Ok(remote_signin::remove(b, &s, &host, &id)?)).await
 }
 
 /// Give an account a new name.
@@ -11252,6 +11276,7 @@ pub fn run() {
             account_signin_code,
             account_signin_name,
             account_signin_cancel,
+            remote_login_remove,
             remote_logins,
             remote_signin_start,
             remote_signin_poll,

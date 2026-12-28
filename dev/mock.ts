@@ -575,8 +575,8 @@ let workerContact: "trust" | "login" | "ready" = "trust";
 let workerContactUndo: ("trust" | "authorize")[] = [];
 let signin: { provider: string; polls: number; coded: boolean; account?: string } | null = null;
 // Settings → Accounts: the person's other Macs, one whose Kitchen can't take a second login.
-const otherMacs: { host: string; logins: number; problem?: string }[] = params.has("othermacs")
-  ? [{ host: "studio-mini", logins: 1 }, { host: "den-imac", logins: 1, problem: "The Kitchen on den-imac is too old to start agents on a second login. Update it there first." }]
+const otherMacs: { host: string; logins: number; added: { id: string; at: number }[]; problem?: string }[] = params.has("othermacs")
+  ? [{ host: "studio-mini", logins: 1, added: [] }, { host: "den-imac", logins: 1, added: [], problem: "The Kitchen on den-imac is too old to start agents on a second login. Update it there first." }]
   : [];
 let otherSignin: { host: string; polls: number; coded: boolean } | null = null;
 const nowSec = () => Math.floor(Date.now() / 1000);
@@ -3723,7 +3723,14 @@ mockIPC(async (cmd, args) => {
       otherSignin = null;
       if (signinMode === "fail") return { state: "failed", provider: "claude", message: `${mac.host} already has that Claude login, so adding it again would gain nothing. Start again and sign in with another account.` };
       mac.logins += 1;
+      mac.added.push({ id: `added-${mac.logins}`, at: Date.now() });
       return { state: "saved_there", host: mac.host, logins: mac.logins };
+    }
+    case "remote_login_remove": {
+      const mac = otherMacs.find((m) => m.host === a.host)!;
+      mac.added = mac.added.filter((l) => l.id !== a.id);
+      mac.logins -= 1;
+      return null;
     }
     case "remote_signin_code":
       if (otherSignin) otherSignin.coded = true;

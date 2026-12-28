@@ -4,6 +4,7 @@
 import { button, h } from "../dom";
 import { plainSentence } from "../logic";
 import { signinText, type Signin } from "../addAgent";
+import { confirmDialog } from "./confirmDialog";
 import { signinPanel } from "./signinPanel";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -13,6 +14,8 @@ export interface MacLogins {
   host: string;
   /** Its Claude logins, its own included. */
   logins: number;
+  /** Those Yoke signed in, by when (ms), which it can take away. */
+  added: { id: string; at: number }[];
   /** Why nobody can sign in there now. */
   problem?: string;
 }
@@ -48,6 +51,30 @@ export function macLogins(call: Call): HTMLElement {
     p.begin();
   };
 
+  const take = async (host: string, id: string) => {
+    try {
+      await call("remote_login_remove", { host, id });
+      if (panel?.host === host && !signingIn) panel = null;
+      await read();
+    } catch (e) {
+      failure = plainSentence(call, e, { from: "Yoke", failed: `Yoke couldn't remove that login on ${host}.` });
+      draw();
+    }
+  };
+
+  const addedRow = (host: string, login: { id: string; at: number }) => {
+    const when = new Date(login.at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+    const b = button("Remove", () => void confirmDialog({
+      title: `Remove the Claude login added on ${host} ${when}?`,
+      detail: `Claude on ${host} forgets it, and agents there can no longer start on it. The account itself isn't changed. To use it there again, sign in again.`,
+      yes: "Remove login",
+      from: b,
+      act: () => void take(host, login.id),
+    }), "danger mac-login-remove");
+    b.setAttribute("aria-label", `Remove the Claude login added on ${host} ${when}`);
+    return h("div", { class: "row" }, h("span", { class: "muted" }, `Added from Yoke ${when}`), b);
+  };
+
   const signInButton = (host: string) => {
     const b = button("Sign in to another Claude login", () => signIn(host), "btn mac-sign-in");
     b.setAttribute("aria-label", `Sign in to another Claude login on ${host}`);
@@ -64,6 +91,7 @@ export function macLogins(call: Call): HTMLElement {
         h("li", { class: "account", "data-host": m.host },
           h("div", { class: "account-head" }, h("b", {}, m.host)),
           h("p", { class: "muted" }, loginsText(m)),
+          ...m.added.map((login) => addedRow(m.host, login)),
           panel?.host === m.host ? panel.el : null,
           m.problem || (signingIn && panel?.host === m.host) ? null : h("div", { class: "row" }, signInButton(m.host)),
         ))),

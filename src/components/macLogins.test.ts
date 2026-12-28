@@ -24,7 +24,7 @@ async function page(macs: MacLogins[], state: () => unknown = () => ({ state: "o
 }
 
 it("lists each other Mac's logins, and offers a sign-in only where one can be used", async () => {
-  const { el, row } = await page([{ host: "mini", logins: 1 }, { host: "imac", logins: 2, problem: "Its Kitchen is too old." }, { host: "air", logins: 0, problem: "Yoke can't reach air right now." }]);
+  const { el, row } = await page([{ host: "mini", logins: 1, added: [] }, { host: "imac", logins: 2, added: [], problem: "Its Kitchen is too old." }, { host: "air", logins: 0, added: [], problem: "Yoke can't reach air right now." }]);
   expect(el.hidden).toBe(false);
   expect(row("mini").querySelector(".muted")!.textContent).toBe("One Claude login.");
   expect(row("imac").querySelector(".muted")!.textContent).toBe("2 Claude logins. Its Kitchen is too old.");
@@ -37,7 +37,7 @@ it("shows nothing for a person with one Mac", async () => {
 });
 
 it("signs in on that Mac: its link, the code back to it, then its new number of logins", async () => {
-  const macs = [{ host: "mini", logins: 1 }];
+  const macs = [{ host: "mini", logins: 1, added: [] }];
   let done = false;
   const { call, row } = await page(macs, () => (done ? { state: "saved_there", host: "mini", logins: 2 } : { state: "open", provider: "claude", url: LINK, code: null }));
   row("mini").querySelector<HTMLButtonElement>(".mac-sign-in")!.click();
@@ -58,7 +58,7 @@ it("signs in on that Mac: its link, the code back to it, then its new number of 
 });
 
 it("ends the sign-in on that Mac when Settings closes", async () => {
-  const { el, row, cmds } = await page([{ host: "mini", logins: 1 }]);
+  const { el, row, cmds } = await page([{ host: "mini", logins: 1, added: [] }]);
   row("mini").querySelector<HTMLButtonElement>(".mac-sign-in")!.click();
   await vi.advanceTimersByTimeAsync(1100);
   expect(cmds()).not.toContain("remote_signin_cancel");
@@ -69,7 +69,7 @@ it("ends the sign-in on that Mac when Settings closes", async () => {
 });
 
 it("a sign-in on another Mac leaves this Mac's own one its Cancel", async () => {
-  const { call, row, cmds } = await page([{ host: "mini", logins: 1 }]);
+  const { call, row, cmds } = await page([{ host: "mini", logins: 1, added: [] }]);
   const mine = signinPanel({ call: call as never, backend: "claude" });
   document.body.append(mine.el);
   mine.begin();
@@ -78,4 +78,24 @@ it("a sign-in on another Mac leaves this Mac's own one its Cancel", async () => 
   mine.cancel();
   expect(cmds()).toContain("account_signin_cancel");
   expect(cmds()).not.toContain("remote_signin_cancel");
+});
+
+it("removes a login Yoke added there once the person confirms, and says why when it can't", async () => {
+  const macs: MacLogins[] = [{ host: "mini", logins: 2, added: [{ id: "01new", at: 1_800_000_000_000 }] }];
+  const { el, call, row } = await page(macs);
+  const press = async (confirm: string) => {
+    row("mini").querySelector<HTMLButtonElement>(".mac-login-remove")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === confirm)!.click();
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  await press("Cancel");
+  expect(call).not.toHaveBeenCalledWith("remote_login_remove", expect.anything());
+  call.mockImplementationOnce(async () => { throw "An agent on mini is using that login. Remove or move the agent first."; });
+  await press("Remove login");
+  expect(call).toHaveBeenCalledWith("remote_login_remove", { host: "mini", id: "01new" });
+  expect(el.querySelector('[role="alert"]')!.textContent).toContain("An agent on mini is using that login.");
+  macs[0] = { host: "mini", logins: 1, added: [] };
+  await press("Remove login");
+  expect(row("mini").querySelector(".mac-login-remove")).toBeNull();
+  expect(el.querySelector('[role="alert"]')).toBeNull();
 });
