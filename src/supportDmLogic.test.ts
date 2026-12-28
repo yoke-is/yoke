@@ -29,6 +29,12 @@ describe("unreadSupport", () => {
     expect(unreadSupport(convs, { 1: 1, 3: 6 })).toEqual([{ conversation: 1, who: "DROdio", text: "latest", at: Date.parse("2026-12-21T10:00:03.000Z"), unread: 2 }]);
   });
 
+  it("names the other person as they spell it", () => {
+    const from = conv(1, [msg(1, "them")], { with: { handle: "cs_00000000000000d1", name: "drodio" } });
+    expect(unreadSupport([from], {}).map((i) => i.who)).toEqual(["DROdio"]);
+    expect(from.with.name).toBe("drodio");
+  });
+
   it("counts nothing this person wrote", () => {
     expect(unreadSupport([conv(1, [msg(1, "me")])], {})).toEqual([]);
   });

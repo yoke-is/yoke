@@ -211,6 +211,14 @@ server.serve_forever()
         self.assertEqual((logs / "check.log").read_text(), "x" * 300000 + "end\n")
         self.assert_server_gone()
 
+    def test_loads_the_screenshot_retry_into_a_node_check_and_keeps_the_callers_node_options(self):
+        repo = self.repo / "a checkout"
+        (repo / "dev").mkdir(parents=True)
+        (repo / "dev/webBuild.mjs").write_text("globalThis.loaded = true;")
+        code = "process.exit(globalThis.loaded && process.title === 'mine' ? 0 : 5)"
+        with patch.dict(os.environ, {"NODE_OPTIONS": "--title=mine"}):
+            self.assertEqual(ui.check(repo, ["node", "-e", code], 10, 5, self.port, self.command), 0)
+
     def test_checker_signal_exit_uses_shell_convention(self):
         self.assertEqual(self.run_check("import os,signal; os.kill(os.getpid(), signal.SIGTERM)"), 128 + signal.SIGTERM)
         self.assert_server_gone()

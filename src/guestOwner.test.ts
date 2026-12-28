@@ -123,6 +123,8 @@ describe("an Owner guest's people", () => {
 
   it("calls you by the name in your profile now, not the one you joined under", async () => {
     const { loadPerson } = await import("./signin");
+    app.state.joined = [view({ member: "user_1", name: "drodio" })];
+    expect(guestFacts(project).textContent).toContain("YouDROdio · Collaborator");
     app.state.joined = [view({ member: "user_1", name: "marlow" })];
     expect(guestFacts(project).textContent).toContain("Youmarlow · Collaborator");
     app.call.mockImplementation(async (cmd: string) => (cmd === "auth_person" ? { user_id: "user_1", name: "Marlow", email: "", org: null, org_name: null } : null));

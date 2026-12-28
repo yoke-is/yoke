@@ -4,6 +4,7 @@
 import type { AgentChat } from "./agentChatLogic";
 import { beadLabel, type Comment } from "./boardLogic";
 import { afterPrefix } from "./markdown";
+import { spelled } from "./spelledName";
 import { authorName, beadMentions, isMine, leadingMention, namesBead, stripMarkers, type Author, type Turn } from "./thread";
 
 export interface DiscussionLine {
@@ -72,7 +73,7 @@ export function sendingLines(messages: readonly { id: string; at: number; text: 
 export function withComments(lines: readonly DiscussionLine[], comments: readonly Comment[]): DiscussionLine[] {
   const timed = comments.map((c, n): DiscussionLine => {
     const at = Date.parse(c.created_at ?? "");
-    return { key: `comment|${n}`, turn: `comment|${n}`, who: c.author || "someone", at: Number.isFinite(at) ? at : Number.POSITIVE_INFINITY, text: c.text, reply: false, comment: true };
+    return { key: `comment|${n}`, turn: `comment|${n}`, who: spelled(c.author) || "someone", at: Number.isFinite(at) ? at : Number.POSITIVE_INFINITY, text: c.text, reply: false, comment: true };
   }).sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? -1 : 1));
   let next = 0;
   const out: DiscussionLine[] = [];
