@@ -296,6 +296,31 @@ export const SCENES = {
       return { selector: '.window', pad: 0 };
     },
   },
+  'my-tickets': {
+    alt: 'The list of your support tickets beside the chat, each with its status and last change',
+    query: 'calm&silent&signedin=1&update=none',
+    steps: [
+      { text: 'View all your tickets, on any ticket’s panel, opens this list.', at: '.ticket-list-panel h3' },
+      { text: 'Each one says how it stands.', at: '.ticket-list-panel .ticket-row-state.answered' },
+      { text: 'Press one to read it and answer.', at: '.ticket-list-panel .ticket-row .ticket-row-name' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'chat');
+      await page.evaluate(async () => {
+        const [{ selectedProject }, { startTicket }] = await Promise.all([import('/src/app.ts'), import('/src/supportTicket.ts')]);
+        startTicket(selectedProject(), 'My agents stopped after the update');
+      });
+      const ticket = page.locator('aside.ticket-panel');
+      await ticket.getByRole('button', { name: 'Create ticket', exact: true }).click();
+      await ticket.getByRole('button', { name: 'View all your tickets', exact: true }).click();
+      await page.locator('.ticket-list-panel .ticket-row').first().waitFor();
+      // Off the list, where it would tint the ticket under it.
+      await page.mouse.move(1000, 600);
+      await settled(page, '.ticket-list-panel .ticket-row');
+      return { selector: '.window', pad: 0 };
+    },
+  },
   'yoke-team-messages': {
     alt: 'A conversation with DROdio, the founder of Yoke, beside the chat',
     query: 'signedin=1&supportdm',
