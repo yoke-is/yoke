@@ -111,10 +111,10 @@ crate
 RUNNER_ENVIRONMENT=github-hosted in_crate run --features voice,dev
 expect "run skips nothing on GitHub's Macs" "$picks" "$(cat "$tmp/log")"
 crate
+sed -i.bak 's/"render"/"speech_render"/; s/render\.rs/speech_render.rs/' "$tmp/metadata.json" "$tmp/crate/Cargo.toml"
 RUNNER_ENVIRONMENT=self-hosted in_crate run --features voice,dev
-expect "on our own Mac run skips what the list names, and only in the targets that need voice" \
-  "$picks -- $(sed 's/^/--skip /' scripts/ci/own-mac-skip.txt | paste -sd ' ' -)" "$(cat "$tmp/log")"
-has "the speech engine test is on the list" "--skip speech_render" "$tmp/log"
+expect "on our own Mac run leaves out the target the list names, and nothing else" \
+  "${picks/--test render /}" "$(cat "$tmp/log")"
 for n in 1 2 3; do
   crate
   touch "$tmp/fail-$n"
@@ -171,6 +171,26 @@ check
 expect "check passes when every voice test ran in a leg" 0 $?
 has "check counts the default leg's tests" "default leg: ran all 3 tests" "$tmp/out"
 has "check counts the voice leg's tests" "voice leg: ran 5 of the 8 tests" "$tmp/out"
+
+own_mac() { # what the voice leg's Mac is
+  crate
+  sed -i.bak 's/"render"/"speech_render"/; s/render\.rs/speech_render.rs/' "$tmp/metadata.json" "$tmp/crate/Cargo.toml"
+  sed -i.bak 's/render\.rs/speech_render.rs/' "$tmp/voice.tests"
+  in_crate list "$tmp/d" --features dev && RUNNER_ENVIRONMENT=$1 in_crate list "$tmp/v" --features voice,dev
+  check
+}
+left_out="ran in neither leg, because our own Mac took this one (scripts/ci/own-mac.md): tests/speech_render.rs (its own main)"
+own_mac self-hosted
+expect "check passes when our own Mac left out a target" 0 $?
+has "check names the target our own Mac left out" "$left_out" "$tmp/out"
+has "and doesn't count it as run" "voice leg: ran 4 of the 8 tests" "$tmp/out"
+own_mac github-hosted
+has "on GitHub's Macs it counts as run" "voice leg: ran 5 of the 8 tests" "$tmp/out"
+crate
+lists
+rm "$tmp/v/skipped.txt"
+check
+expect "check fails without the voice leg's list of what it left out" 1 $?
 
 missed() { # name, the line check must print; the fixture is already changed
   lists

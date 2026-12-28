@@ -7,14 +7,15 @@
 #   ../scripts/ci/voice-tests.sh run FEATURE_ARGS...        run the tests only the voice build has, and
 #                                                           `differs`
 #   ../scripts/ci/voice-tests.sh list DIR FEATURE_ARGS...   write DIR/all.txt (every test this build
-#                                                           has) and DIR/picked.txt (those `run` picks)
+#                                                           has), DIR/picked.txt (those `run` picks)
+#                                                           and DIR/skipped.txt (those it leaves out)
 # and from anywhere:
 #   scripts/ci/voice-tests.sh check DEFAULT_DIR VOICE_DIR   compare the two legs' lists
 # `run` picks the modules under #[cfg(feature = "voice")] in src/lib.rs and the Cargo targets whose
 # required-features name voice, so a new one of either needs no change here. A voice-only test
 # anywhere else, or a doc test, fails `check`. `run` fails when the library tests it picked didn't run.
-# On our own Mac `run` leaves out the targets own-mac-skip.txt names (scripts/ci/own-mac.md). It never
-# leaves out a library test, which would then run in neither leg.
+# On our own Mac `run` leaves out the targets own-mac-skip.txt names (scripts/ci/own-mac.md), and `check`
+# says so and passes. It never leaves out a library test.
 # `check` goes by name, so a test in both builds that expects something else in each belongs in
 # `differs` below; voice-tests.test.sh fails when another `cfg!(feature …)` appears.
 set -euo pipefail
@@ -48,6 +49,9 @@ own_main() {
   ' Cargo.toml
 }
 
+# Whether this run leaves out the target of that name.
+skipped() { [ "${RUNNER_ENVIRONMENT:-github-hosted}" != github-hosted ] && grep -qxF -- "$1" "$skips"; }
+
 pick() { # sets modules and targets
   modules=$(voice_modules)
   targets=$(voice_targets)
@@ -68,23 +72,20 @@ lib_tests() { # what they are, then cargo's arguments
 }
 
 run() {
-  local kind name path skip args=()
+  local kind name path args=()
   pick
   # One word per module: names have no spaces.
   # shellcheck disable=SC2086
   lib_tests "the voice modules" "$@" --lib -- $modules
   lib_tests "$differs" "$@" --lib -- --exact "$differs"
   while read -r kind name path; do
+    if skipped "$name"; then echo "voice-tests: $name can't run on our own Mac"; continue; fi
     case "$kind" in
       test | bin) args+=("--$kind" "$name") ;;
       *) die "can't run the $kind target $name ($path)" ;;
     esac
   done <<<"$targets"
-  if [ "${RUNNER_ENVIRONMENT:-github-hosted}" != github-hosted ]; then
-    args+=(--)
-    while read -r skip; do args+=(--skip "$skip"); done < "$skips"
-  fi
-  "$cargo" test --locked "$@" "${args[@]}"
+  [ ${#args[@]} -eq 0 ] || "$cargo" test --locked "$@" "${args[@]}"
 }
 
 # "PATH NAME" for each test in a test binary, with " (ignored)" after one that only --ignored runs:
@@ -103,7 +104,7 @@ names() { # source path, binary
 }
 
 list() {
-  local dir=$1 built binaries own path exe docs
+  local dir=$1 built binaries own path exe docs target to
   shift
   pick
   mkdir -p "$dir"
@@ -115,6 +116,7 @@ list() {
   own=$(own_main)
   : > "$dir/all.txt"
   : > "$dir/picked.txt"
+  : > "$dir/skipped.txt"
   while IFS=$'\t' read -r path exe; do
     if grep -qxF "$path" <<<"$own"; then
       echo "$path (its own main)" >> "$dir/all.txt"
@@ -124,8 +126,10 @@ list() {
     if [ "$path" = src/lib.rs ]; then
       # shellcheck disable=SC2086
       names "$path" "$exe" $modules "$differs" >> "$dir/picked.txt"
-    elif awk '{ print $3 }' <<<"$targets" | grep -qxF "$path"; then
-      grep -F "$path " "$dir/all.txt" >> "$dir/picked.txt" || true # a target with no tests
+    elif target=$(awk -v path="$path" '$3 == path { print $2; found = 1 } END { exit !found }' <<<"$targets"); then
+      to=picked
+      if skipped "$target"; then to=skipped; fi
+      grep -F "$path " "$dir/all.txt" >> "$dir/$to.txt" || true # a target with no tests
     fi
   done <<<"$binaries"
   docs=$("$cargo" test --locked "$@" --doc -- --list)
@@ -136,13 +140,15 @@ list() {
 count() { sort -u "$1" | grep -c . || true; }
 
 check() {
-  local default=$1/all.txt voice=$2/all.txt picked=$2/picked.txt f missed
+  local default=$1/all.txt voice=$2/all.txt picked=$2/picked.txt left=$2/skipped.txt f missed
   for f in "$default" "$voice" "$picked"; do
     [ -s "$f" ] || die "$f is missing or empty"
   done
-  missed=$(LC_ALL=C comm -23 <(LC_ALL=C sort -u "$voice") <(LC_ALL=C sort -u "$default" "$picked"))
+  [ -f "$left" ] || die "$left is missing"
+  missed=$(LC_ALL=C comm -23 <(LC_ALL=C sort -u "$voice") <(LC_ALL=C sort -u "$default" "$picked" "$left"))
   echo "default leg: ran all $(count "$default") tests of its build"
   echo "voice leg: ran $(count "$picked") of the $(count "$voice") tests of its build"
+  sed 's/^/  ran in neither leg, because our own Mac took this one (scripts\/ci\/own-mac.md): /' "$left"
   if [ -n "$missed" ]; then
     printf '%s\n' "$missed" | sed 's/^/  ran in neither leg: /'
     echo "Only the voice build has these tests, and its leg didn't pick them. Move them into a module"
