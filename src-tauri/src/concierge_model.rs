@@ -377,6 +377,29 @@ fn is_moving(a: &AgentState) -> bool {
     a.lead_cutover().is_some_and(|c| c.moving)
 }
 
+/// How long a change counts as under way. Kitchen ends one within a minute or so, except one whose
+/// new session stopped at a prompt and then closed: that stays `moving` until the swarm reopens.
+const CHANGE_LIMIT: Duration = Duration::from_secs(120);
+
+/// When each swarm's Concierge, by Mac and swarm name, was first and last seen changing.
+pub(crate) type Changes = BTreeMap<(String, String), (Instant, Instant)>;
+
+/// Whether kitchen is restarting `k`'s Concierge `a` on another model or account.
+pub(crate) fn changing(seen: &mut Changes, k: &KitchenRef, a: &AgentState, now: Instant) -> bool {
+    let key = (k.host.clone(), k.name.clone());
+    if !is_moving(a) {
+        seen.remove(&key);
+        return false;
+    }
+    let (first, last) = seen.entry(key).or_insert((now, now));
+    // Not looked at for that long, it is taken for another change.
+    if now - *last >= CHANGE_LIMIT {
+        *first = now;
+    }
+    *last = now;
+    now - *first < CHANGE_LIMIT
+}
+
 /// Start a Concierge that is down after a failed change again, on the model it had.
 #[allow(clippy::too_many_arguments)]
 fn put_back(
@@ -478,6 +501,22 @@ mod tests {
             r#"{{"kitchen_id":"i1","agents":[{{"name":"sous","role":"sous","state":"{state}","model":{model},"ready":{ready},"blocked":{blocked},"lead_cutover":{{"account":null,"moving":{moving}}}}}]}}"#
         );
         std::fs::write(rig.dir.path().join("lead.json"), status).unwrap();
+    }
+
+    #[test]
+    fn a_change_that_never_ends_stops_counting_and_a_later_one_counts_again() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        answers(&rig, "exit 1", "exit 1");
+        says(&rig, "null", true, "null");
+        let a = rig.bridge.status(&p).unwrap().agents.remove(0);
+        let (mut seen, start) = (Changes::new(), Instant::now());
+        let mut at = |s| changing(&mut seen, &p.kitchen, &a, start + Duration::from_secs(s));
+        assert_eq!(
+            [0, 60, 119, 120, 180].map(&mut at),
+            [true, true, true, false, false]
+        );
+        assert!(at(400));
     }
 
     /// A kitchen whose `lead-model` does `lead_model` and whose status is what [`says`] wrote.

@@ -45,6 +45,13 @@ describe("a new project's Concierge", () => {
     expect(note({ status })).toMatchObject({ state: "stuck", fix: "start" });
   });
 
+  it("is getting ready, with no button, while its model changes", () => {
+    for (const over of [{ state: "exited" }, { state: "blocked", blocked: { kind: "startup", reason: "no check-in" } }]) {
+      expect(note({ status: lead({ ...over, changing: true }), now: at + 90_000 })).toEqual(note({}));
+      expect(note({ status: lead(over), now: at + 90_000 })!.fix).toBe("start");
+    }
+  });
+
   it("offers to start it when starting it again left it closed, and not while that is under way", () => {
     const status = { kind: "concierge_down", message: "off" };
     expect(note({ status })).toMatchObject({ state: "stuck", fix: "start", says: "AD didn't start. Yoke tried to start it again, and couldn't. Your message is saved." });
