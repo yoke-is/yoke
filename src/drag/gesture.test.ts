@@ -92,7 +92,17 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   app.call.mockResolvedValueOnce(180);
   (actions as unknown as { video: () => void }).video();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("screen_video_start", { rect: { left: 205, top: 205, right: 280, bottom: 250 } }));
-  document.querySelector(".screen-video-bar")?.remove();
+  // Stop ends its one-second poll, which would otherwise outlive this test and call the reset mock.
+  const press = (name: string) => vi.waitFor(() => {
+    const control = document.querySelector<HTMLButtonElement>(`.screen-video-${name}`);
+    expect(control).not.toBeNull();
+    control!.click();
+  });
+  app.call.mockResolvedValue(null);
+  await press("stop");
+  await press("close");
+  expect(app.call).toHaveBeenCalledWith("screen_video_stop");
+  expect(document.querySelector(".screen-video-bar")).toBeNull();
 });
 
 it("a drag beside words draws no box, and one with Option held does", async () => {
