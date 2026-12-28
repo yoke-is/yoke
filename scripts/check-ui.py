@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import signal
 import socket
+import shlex
 import subprocess
 import sys
 import time
@@ -181,6 +182,21 @@ def node_too_old(repo):
     return None
 
 
+def zero_explained(repo, command, base):
+    """Whether the command shows what its exit status 0 on `base` means; says so when it may mean nothing."""
+    if "SHOT_TAG=after" in command:
+        return True  # Its own tag wins, so nothing was skipped.
+    scripts = [arg for arg in command if Path(arg).suffix in (".mjs", ".js", ".cjs", ".ts", ".mts", ".py", ".sh") and (repo / arg).is_file()]
+    for script in scripts:
+        text = (repo / script).read_text(errors="replace")
+        if "SHOT_TAG" in text and re.search(r"""(?:[!=]==?|startsWith\()\s*["'](?:before|after)["']""", text):
+            print(f"That 0 on {base} may mean nothing: {script} does something else when SHOT_TAG=before, so it may have skipped its asserts there. "
+                  f"To run them on {base}: python3 scripts/check-ui.py --base {base} -- env SHOT_TAG=after {shlex.join(command)} "
+                  "(give it another output folder: both sides save under the after names)", flush=True)
+            return True
+    return bool(scripts)
+
+
 def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None,
           log_dir=None, name="check"):
     return run_check(repo, command, timeout, startup_timeout, port, server_command, site, env, log_dir, name)[0]
@@ -299,7 +315,7 @@ def compare(repo, command, base, **options):
         print(f"Vite didn't start on {' or '.join(missing)}, so nothing was compared", flush=True)
         return after or 1
     print(f"Check exited {after} on this checkout and {before} on {base}", flush=True)
-    if before == 0:
+    if before == 0 and not zero_explained(repo, command, base):
         # One that skips its asserts under SHOT_TAG=before exits 0 whatever the base does.
         print("A check that skips its asserts when SHOT_TAG=before also exits 0 there, "
               "so read its before shots rather than that status.", flush=True)
