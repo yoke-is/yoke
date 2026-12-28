@@ -27,6 +27,7 @@ import time
 
 ROOT = os.path.dirname(os.path.realpath(__file__))
 JOB = os.path.join(ROOT, "job")
+WORKER = os.path.join(JOB, "runner/bin/Runner.Worker")
 HOME = os.path.expanduser("~")
 SHARED_TMP = ["/private/tmp", os.path.realpath(os.confstr(65537))]  # 65537: _CS_DARWIN_USER_TEMP_DIR
 BEFORE = os.path.join(ROOT, "shared-before.json")  # What was in them before the job. There until it is cleared away.
@@ -36,7 +37,8 @@ MARK = "is.yoke.own-mac-job." + hashlib.sha256(ROOT.encode()).hexdigest()[:16]
 # Everything is allowed but what follows. `signal` and `mach-priv-task-port` keep a job off the runner itself, which
 # holds the sign-in that later jobs come through. `ps` runs as root, which a sandbox refuses, and only reads. The rest
 # would have another program, outside the sandbox, act for the job. Without SecurityServer and authd, a use of the
-# keychain fails instead of asking on that Mac's screen and waiting for an answer.
+# keychain fails instead of asking on that Mac's screen and waiting for an answer. Only the runner's own worker reaches
+# SecurityServer: macOS's TLS, which its connection to GitHub uses, fails without it.
 SANDBOX = """(version 1)
 (allow default)
 (deny file-write*)
@@ -50,7 +52,8 @@ SANDBOX = """(version 1)
 (deny appleevent-send)
 (deny user-preference-write)
 (deny mach-lookup (global-name "com.apple.pasteboard.1") (global-name "com.apple.DiskArbitration.diskarbitrationd"))
-(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.authd"))
+(deny mach-lookup (global-name "com.apple.securityd.xpc") (global-name "com.apple.authd"))
+(deny mach-lookup (require-all (global-name "com.apple.SecurityServer") (require-not (process-path (param "WORKER")))))
 (deny process-exec* (literal "/usr/bin/hdiutil"))
 (deny mach-lookup (global-name (param "MARK")))
 """
@@ -60,6 +63,7 @@ def sandboxed(program):
     listener = os.path.join(HOME, "actions-runner")
     params = {
         "JOB": JOB,
+        "WORKER": WORKER,
         "MARK": MARK,
         "TMP0": SHARED_TMP[0],
         "TMP1": SHARED_TMP[1],
@@ -194,7 +198,7 @@ def main(args):
     make()
     handles = [int(h) for h in args[1:3] if h.isdigit()]  # The worker's ends of the runner's pipes.
     worker = subprocess.Popen(
-        sandboxed([os.path.join(JOB, "runner/bin/Runner.Worker"), *args]),
+        sandboxed([WORKER, *args]),
         env=environment(), cwd=os.path.join(JOB, "runner/bin"), pass_fds=handles,
     )
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):

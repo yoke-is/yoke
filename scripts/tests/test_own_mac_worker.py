@@ -108,6 +108,19 @@ class OwnMacWorker(unittest.TestCase):
         self.assertNotIn("parameters", outside)
         self.assertIn("parameters passed to a function were not valid", self.job(look)[1])
 
+    def test_only_the_runners_worker_reaches_what_its_connection_to_github_needs(self):
+        connect = f"{self.root}/connect"
+        source = os.path.join(os.path.dirname(__file__), "own-mac-connect.c")
+        subprocess.run(["/usr/bin/cc", "-o", connect, source, "-framework", "Security"], check=True)
+        run = lambda *args: subprocess.run(args, capture_output=True, text=True, timeout=60).stdout
+        self.assertEqual(self.job(f"{connect}; cp {connect} \"$HOME/Runner.Worker\"; \"$HOME/Runner.Worker\"")[1], "refused\nrefused\n")
+        shutil.copy(connect, f"{self.root}/runner/bin/Runner.Worker")
+        worker = ["/usr/bin/python3", "-B", f"{self.root}/run.py"]
+        self.assertEqual(run(*worker), "reached\n")
+        if run(connect, "github.com") != "connected\n":
+            self.skipTest("GitHub can't be reached from here")
+        self.assertEqual(run(*worker, "github.com"), "connected\n")
+
     def test_ps_works_in_a_job(self):
         self.assertIn("launchd", self.job("ps -p 1 -o comm=")[1])
 
