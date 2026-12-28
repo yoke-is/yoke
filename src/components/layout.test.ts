@@ -98,6 +98,10 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 const esc = (t: EventTarget = document.body) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 const byLabel = (el: ParentNode, label: string) => el.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
 const withText = (el: ParentNode, text: string) => [...el.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === text);
+/** The control a screen reader calls `name`: its aria-label, or its text without one. To check that one is absent, look here
+ *  and not by text, which an icon-only control doesn't have. */
+const named = (el: ParentNode, name: string) =>
+  [...el.querySelectorAll<HTMLElement>("button, a, [role=button]")].find((b) => (b.getAttribute("aria-label") ?? b.textContent ?? "").trim() === name);
 /** The sidebar with its project dropdown open. */
 const openSidebar = async () => {
   const m = await import("./sidebar");
@@ -264,7 +268,7 @@ describe("sidebar", () => {
     make.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
     // Settings, Swarms and the version moved into the account menu: the account row ends the sidebar.
-    expect([withText(el, "Settings"), withText(el, "Swarms"), el.lastElementChild?.className]).toEqual([undefined, undefined, "account"]);
+    expect([named(el, "Settings"), named(el, "Swarms"), el.lastElementChild?.className]).toEqual([undefined, undefined, "account"]);
     expect(await drawn(el.querySelector(".trash"), "Trash2")).toBe(true);
     // A guest's sets up this Mac to host its own projects.
     app.state.role = "guest";
@@ -337,7 +341,7 @@ describe("sidebar", () => {
       app.state.view = "memory";
       expect(withText(sidebar(), "Memory")!.getAttribute("aria-current")).toBe("page");
       app.state.role = "guest";
-      expect(withText(sidebar(), "Memory")).toBeUndefined();
+      expect(named(sidebar(), "Memory")).toBeUndefined();
     } finally { app.state.view = "chat"; }
   });
 });
@@ -737,7 +741,7 @@ describe("toolbar", () => {
     expect(d.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Share the Yoke project");
     expect(d.textContent).not.toContain("single-use link");
     // An X in the corner closes it; there is no Done footer.
-    expect(withText(d, "Done")).toBeUndefined();
+    expect(named(d, "Done")).toBeUndefined();
     expect(d.querySelector("[role=dialog] > .dialog-x")!.getAttribute("aria-label")).toBe("Close");
     await flush();
     expect(call).toHaveBeenCalledWith("room_view", { id: "p" });
@@ -858,7 +862,7 @@ describe("toolbar", () => {
       withText(d, "Open the Codex app")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("open_in_app", { app: "codex" }));
       withText(d, "Claude")!.click();
-      expect(withText(d, "Open the Codex app")).toBeUndefined();
+      expect(named(d, "Open the Codex app")).toBeUndefined();
     } finally {
       d.remove();
     }
@@ -1305,8 +1309,8 @@ describe("toolbar", () => {
       const d = dialogOverlay()!;
       document.body.append(d);
       withText(d, "Claude")!.click();
-      expect(withText(d, "Choose…")).toBeUndefined();
-      expect(withText(d, "Claude accountSign in")).toBeUndefined();
+      expect(named(d, "Choose…")).toBeUndefined();
+      expect(named(d, "Claude account: Sign in")).toBeUndefined();
       expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Atlas");
       withText(d, "Add")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "Atlas", folder: "/y", backend: "claude" }));
@@ -1679,7 +1683,7 @@ describe("toolbar", () => {
   it("gives a guest neither Invite people nor Add agents (D9)", async () => {
     app.state.role = "guest";
     const bar = (await import("./toolbar")).toolbar();
-    expect([byLabel(bar, "Invite people"), await addAgentsButton()].map(Boolean)).toEqual([false, false]);
+    expect([named(bar, "Invite people"), await addAgentsButton()].map(Boolean)).toEqual([false, false]);
   });
 
   it.each([
@@ -1695,7 +1699,7 @@ describe("toolbar", () => {
       expect(!!byLabel(bar, label), label).toBe(owner);
     }
     expect(!!(await addAgentsButton()), "Add agents").toBe(owner);
-    expect(!!withText(sidebar(), "People"), "People").toBe(owner);
+    expect(!!named(sidebar(), "People"), "People").toBe(owner);
     const invite = sidebar().querySelector<HTMLElement>(".people-invite");
     expect(!!invite, "Invite people").toBe(owner);
     const add = (await openSidebar()).querySelector<HTMLElement>(".add-proj")!;
