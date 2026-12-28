@@ -143,12 +143,13 @@ it("leaves Tab inside editor dialogs to the editor while trapping ordinary drawi
   const r = await keyboardPanel();
   try {
     const host = r.text.parentElement!;
-    const picker = document.createElement("div"); picker.setAttribute("role", "dialog"); picker.setAttribute("aria-modal", "true");
+    const picker = document.createElement("div"); picker.setAttribute("role", "dialog"); picker.setAttribute("aria-modal", "true"); picker.setAttribute("data-state", "open");
     const color = document.createElement("button"); color.textContent = "Blue"; picker.append(color); host.append(picker);
     color.focus();
     expect(key(color, "Tab").defaultPrevented).toBe(false);
     expect(document.activeElement).toBe(color);
-    const tool = document.createElement("button"); host.append(tool); tool.focus();
+    const row = document.createElement("div"); row.setAttribute("role", "dialog"); row.setAttribute("aria-modal", "true"); host.append(row);
+    const tool = document.createElement("button"); row.append(tool); tool.focus();
     expect(key(tool, "Tab").defaultPrevented).toBe(true);
     expect(r.panel.el.contains(document.activeElement)).toBe(true);
   } finally { await r.panel.close(true); }

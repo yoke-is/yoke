@@ -187,7 +187,7 @@ export class CanvasPanel {
         const target = e.target as Node;
         return (e.key === "Escape" && (!this.exportMenu.hidden || this.host.contains(target)))
           || (e.key === "Tab" && target instanceof Element && this.host.contains(target)
-            && (target instanceof HTMLTextAreaElement || !!target.closest('.canvas-host [role="dialog"]')));
+            && (target instanceof HTMLTextAreaElement || !!target.closest('.canvas-host [role="dialog"][data-state="open"]')));
       },
     });
     this.el.querySelector<HTMLButtonElement>(".task-canvas-toggle")?.focus();

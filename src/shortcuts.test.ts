@@ -117,6 +117,30 @@ it("opens Add project with ⌘N on a Mac that only joined a project", () => {
   expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
 });
 
+it("keeps app shortcuts available beside inline Sketch pickers", () => {
+  dispose = installShortcuts();
+  const host = document.createElement("div"); host.className = "canvas-host";
+  host.innerHTML = '<div role="dialog" aria-modal="true"><button>Stroke</button></div>';
+  document.body.append(host);
+  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
+});
+
+it("ignores inline Sketch rows for outside Escape and Back, but leaves editor popup keys alone", () => {
+  dispose = installShortcuts();
+  const host = document.createElement("div"); host.className = "canvas-host";
+  host.innerHTML = '<div role="dialog" aria-modal="true"><button>Stroke</button></div>';
+  document.body.append(host);
+  app.state.mode = { kind: "settings" };
+  expect(press("Escape").defaultPrevented).toBe(true);
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+  expect(press("ArrowLeft", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(nav.goBack).toHaveBeenCalled();
+  app.setMode.mockClear();
+  press("Escape", {}, host.querySelector("button")!);
+  expect(app.setMode).not.toHaveBeenCalled();
+});
+
 it("treats an open native dialog as a modal, and ⌘/ still works over one", () => {
   dispose = installShortcuts();
   const d = document.createElement("dialog");
@@ -542,13 +566,4 @@ it("⌘F goes to Settings' search only while Settings is open and nothing is ove
   vi.spyOn(Date, "now").mockReturnValue(now);
   expect(press("KeyF", { metaKey: true }).defaultPrevented).toBe(true);
   expect(settingsMod.focusSettingsSearch).toHaveBeenCalledOnce();
-});
-
-it("keeps app shortcuts available beside inline Sketch pickers", () => {
-  dispose = installShortcuts();
-  const host = document.createElement("div"); host.className = "canvas-host";
-  host.innerHTML = '<div role="dialog" aria-modal="true"><button>Stroke</button></div>';
-  document.body.append(host);
-  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(true);
-  expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
 });

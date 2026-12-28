@@ -29,6 +29,12 @@ for (const engine of [chromium, webkit]) {
     if (!indented) failures.push(`${engine.name()}: text Tab lost indentation or focus`);
     await page.screenshot({ path: `${out}/${engine.name()}-text-keys.png` });
     await panel.locator('label:has([data-testid="toolbar-selection"])').click();
+    const swatch = panel.locator('.color-picker-container button').first();
+    await swatch.focus();
+    await swatch.evaluate(el => el.addEventListener('keydown', e => { window.sketchRowTabTrapped = e.defaultPrevented; }, { once: true }));
+    await page.keyboard.press('Tab');
+    assert.ok(await page.evaluate(() => window.sketchRowTabTrapped), 'permanent editor swatches stay in Sketch Tab order');
+    assert.ok(await panel.evaluate(el => el.contains(document.activeElement)));
     await panel.locator('.color-picker__button.active-color').first().click();
     const picker = panel.locator('.color-picker-content');
     await picker.waitFor();
