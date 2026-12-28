@@ -54,6 +54,17 @@ describe("what only the host sees", () => {
   });
 });
 
+it("shows an agent's answer without the STATUS: DONE line it ends with", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./threadTestHelpers");
+  app.state.projects = [p];
+  chat.threads.set("p", [
+    { type: "sent", id: "m1", at: 1, text: "Show the total", to: "p", label: "Concierge" },
+    { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "The total shows.\n\nSTATUS: DONE" },
+  ]);
+  expect(chatView(p as never).querySelector('[data-msg="m1#0"] > .reply-body')!.textContent).toBe("The total shows.");
+});
+
 describe("a message to an Owner's own agent", () => {
   it("shows under it how it stands, only the newest, until the answer opens its thread", async () => {
     const { chat } = await import("../chat");
