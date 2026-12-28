@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { setCmdReturnSends } from "../sendKey";
 import { openViewer } from "./attachmentViewer";
 
 const picture = "data:image/png;base64,cGljdHVyZQ==";
@@ -40,6 +41,20 @@ describe("Send to agent in the viewer", () => {
     // The agent picked stays picked, and a sent note isn't sent again.
     trigger.click();
     expect([who.value, words.value]).toEqual(["fern", ""]);
+  });
+
+  it("follows the key chosen to send messages", async () => {
+    onTestFinished(() => setCmdReturnSends(false));
+    setCmdReturnSends(true);
+    const viewer = open();
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Send to agent"]')!.click();
+    viewer.querySelector<HTMLElement>(".viewer-send-options textarea")!.focus();
+    press("Enter");
+    await flush();
+    expect(send).not.toHaveBeenCalled();
+    press("Enter", { metaKey: true });
+    await flush();
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it("keeps the words and says why when it doesn't go", async () => {

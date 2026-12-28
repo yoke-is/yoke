@@ -17,6 +17,20 @@ import tempfile
 import threading
 
 
+def wait_for(child, timeout):
+    """child.wait(timeout), but a TimeoutExpired only counts once the time is really up.
+
+    Python 3.15.0 to 3.15.3 on macOS can raise it just as the child exits, once more than half the
+    timeout has passed: they take the time already waited off the deadline (python/cpython#162438)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return child.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                raise
+
+
 def stop(child):
     # An unreaped live child pins its PID/group identity. Never find a process by port or name.
     if child is None or child.poll() is not None:
@@ -26,13 +40,13 @@ def stop(child):
     except ProcessLookupError:
         pass
     try:
-        child.wait(timeout=3)
+        wait_for(child, 3)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(child.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        child.wait(timeout=3)
+        wait_for(child, 3)
 
 
 class NotStarted(RuntimeError):
@@ -229,7 +243,7 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
         if kept:
             shown = threading.Thread(target=follow, args=(kept, done, sys.stdout), daemon=True)
             shown.start()
-        result = checker.wait(timeout=timeout)
+        result = wait_for(checker, timeout)
         if result != 0:
             server_log(log)
         return (result if result >= 0 else 128 - result), True

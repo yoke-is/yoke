@@ -1,6 +1,6 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
-import { Bug, Copy, Download, LifeBuoy, MessageSquare } from "lucide";
+import { Copy, Download, LifeBuoy, MessageCircleQuestionMark, MessageSquare } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
 import { callOwner } from "../role";
@@ -32,10 +32,10 @@ export interface ViewerActions {
   download: (picture: string) => Promise<boolean>;
   /** Opens Chat after the image viewer closes. */
   chat: (picture: string) => void;
-  /** Asks Help about the image, and files a bug about it. Each closes the viewer first, as Chat does. */
+  /** Asks Help about the image, and files a support ticket about it. Each closes the viewer first, as Chat does. */
   help?: (picture: string) => void;
   bug?: (picture: string) => void;
-  /** Chat, Help and Bug wait for an annotation: the image alone has nothing to say about itself. */
+  /** Chat and Ask Help wait for an annotation: the image alone has nothing to say about itself. */
   requiresAnnotationToChat?: boolean;
   /** Records the area this image was taken from as a video, once the viewer has closed. */
   video?: () => void;
@@ -43,6 +43,8 @@ export interface ViewerActions {
   send?: SendTo;
 }
 
+/** What Get support sends, said before the press that sends it. */
+export const SUPPORT_TITLE = "Get support: sends this picture and its text to Yoke's support team";
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
 const BATCH = 4;
 /** How far below the view the next pages start loading. */
@@ -244,22 +246,22 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
   const canChat = () => !actions.requiresAnnotationToChat || image.src !== original;
   let left = false;
   /** A button that closes the viewer, then hands the image on, once. */
-  const leaving = (node: Parameters<typeof iconButton>[0], label: string, act: (picture: string) => void) => iconButton(node, label, () => {
-    if (left || !canChat()) return;
+  const leaving = (node: Parameters<typeof iconButton>[0], label: string, act: (picture: string) => void, ready = canChat) => iconButton(node, label, () => {
+    if (left || !ready()) return;
     left = true;
     const picture = image.src;
     close();
     act(picture);
   }, "viewer-action");
   const chat = leaving(MessageSquare, "Chat", actions.chat);
-  const support = [
-    ...(actions.help ? [leaving(LifeBuoy, "Help", actions.help)] : []),
-    ...(actions.bug ? [leaving(Bug, "Bug", actions.bug)] : []),
-  ];
+  const asks = [chat, ...(actions.help ? [leaving(MessageCircleQuestionMark, "Ask Help", actions.help)] : [])];
+  // Apart from the rest, since one press sends the picture to Yoke. It needs no words in the image: the picture is the report.
+  const support = actions.bug && leaving(LifeBuoy, "Get support", actions.bug, () => !busy);
+  if (support) support.title = SUPPORT_TITLE;
   const updateChat = () => {
     const available = canChat();
     const explanation = "No text or labeled items in this selection.";
-    for (const b of [chat, ...support]) {
+    for (const b of asks) {
       b.title = available ? b.getAttribute("aria-label")! : explanation;
       if (available) b.removeAttribute("aria-disabled");
       else b.setAttribute("aria-disabled", "true");
@@ -273,12 +275,12 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     actions.video?.();
   }, "viewer-action viewer-video");
   const camera = video && cameraToggle();
-  const buttons: HTMLElement[] = [copy, download, annotate, ...(video && camera ? [video, camera.input] : []), ...(share ? [share] : []), chat, ...(send ? [send] : [])];
+  const buttons: HTMLElement[] = [copy, download, annotate, ...(video && camera ? [video, camera.input] : []), ...(share ? [share] : []), ...asks, ...(send ? [send] : [])];
   const main = h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons.map((b) => (b === camera?.input ? camera.el : b)));
-  const bar = support.length
-    ? h("div", { class: "viewer-action-groups" }, main, h("div", { class: "viewer-support", role: "group", "aria-label": actions.help && actions.bug ? "Help and bugs" : "Support" }, ...support))
+  const bar = support
+    ? h("div", { class: "viewer-action-groups" }, main, h("div", { class: "viewer-support", role: "group", "aria-label": "Support" }, support))
     : main;
-  return { bar, buttons: [...buttons, ...support], annotate, updateChat };
+  return { bar, buttons: [...buttons, ...(support ? [support] : [])], annotate, updateChat };
 }
 
 function shareActions(image: HTMLImageElement, note: HTMLElement) {

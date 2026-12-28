@@ -5,6 +5,8 @@
 .viewer-send-options textarea { resize: vertical; }
 .viewer-send-options .help { margin: 0; color: var(--muted); }
 .viewer-send-options .btn { justify-self: start; }
+/* With Send to agent the image actions are wider than the narrowest window. */
+.image-dialog .viewer-actions { flex-wrap: wrap; justify-content: center; }
 /* One row of the window's height, so a tall picture gives way to the panel under it. */
 .image-scrim:has(> .image-dialog > .viewer-send-options) { grid-template-rows: minmax(0, 1fr); }
 .image-dialog:has(> .viewer-send-options:not([hidden])) > img { min-height: 0; }

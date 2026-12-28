@@ -15,6 +15,8 @@ vi.mock("../components/attachmentViewer", () => ({ openViewer: (...args: unknown
 vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element, _x: number, _y: number, altKey = false) => Boolean(target.closest(altKey ? ".plain" : ".plain, .beside")) }));
 
 const picture = "data:image/png;base64,cGljdHVyZQ==";
+const quote = vi.fn((..._args: unknown[]) => {});
+vi.mock("../components/composer", () => ({ replyQuoting: (...args: unknown[]) => quote(...args) }));
 beforeEach(() => {
   ask.mockClear();
   view.mockClear();
@@ -97,7 +99,17 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   app.call.mockResolvedValueOnce(180);
   (actions as unknown as { video: () => void }).video();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("screen_video_start", { rect: { left: 205, top: 205, right: 280, bottom: 250 } }));
-  document.querySelector(".screen-video-bar")?.remove();
+  // Stop ends its one-second poll, which would otherwise outlive this test and call the reset mock.
+  const press = (name: string) => vi.waitFor(() => {
+    const control = document.querySelector<HTMLButtonElement>(`.screen-video-${name}`);
+    expect(control).not.toBeNull();
+    control!.click();
+  });
+  app.call.mockResolvedValue(null);
+  await press("stop");
+  await press("close");
+  expect(app.call).toHaveBeenCalledWith("screen_video_stop");
+  expect(document.querySelector(".screen-video-bar")).toBeNull();
 });
 
 it("a drag beside words draws no box, and one with Option held does", async () => {
@@ -455,4 +467,27 @@ it.each([
   vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([all] as unknown as DOMRectList);
   document.body.innerHTML = html;
   expect(saidUnder({ left: 10, top: 10, right: 60, bottom: 30 }, "p")).toEqual(said);
+});
+
+it("Reply quoting this says which of the thread's messages the words are from", async () => {
+  await installed();
+  const message = document.createElement("div");
+  message.className = "msg";
+  message.dataset.msg = "m1#2";
+  const words = document.createElement("p");
+  words.className = "plain";
+  words.textContent = "I decided to ship Friday";
+  message.append(words);
+  document.body.append(message);
+  const rect = { left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20 } as DOMRect;
+  vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(rect);
+  vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([rect] as unknown as DOMRectList);
+  for (const type of ["pointerdown", "mousedown"]) words.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+  const range = document.createRange();
+  range.selectNodeContents(words);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  for (const type of ["pointerup", "mouseup"]) words.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+  document.querySelector<HTMLButtonElement>(".yk-quote-reply")!.click();
+  await vi.waitFor(() => expect(quote).toHaveBeenCalledExactlyOnceWith(project, "I decided to ship Friday", "m1#2"));
 });

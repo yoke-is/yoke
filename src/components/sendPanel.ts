@@ -2,6 +2,7 @@
 import "./sendPanel.css";
 import { Bot } from "lucide";
 import { button, h } from "../dom";
+import { sendKeyHint, sendsNow } from "../sendKey";
 import { iconButton } from "./icons";
 import { toast } from "./toast";
 
@@ -34,6 +35,7 @@ export function sendPanel(image: HTMLImageElement, note: HTMLElement, to: SendTo
   const panel = h("div", { class: "viewer-send-options", id: "viewer-send-options", role: "group", "aria-label": "Send to agent", hidden: "" },
     h("label", {}, "Agent", who),
     h("label", {}, "Message (optional)", words),
+    sendKeyHint(),
     h("p", { class: "help" }, "Sends the picture and the details of what’s in it."),
     go);
   let choices: SendChoice[] = [];
@@ -90,9 +92,8 @@ export function sendPanel(image: HTMLImageElement, note: HTMLElement, to: SendTo
     }
   }
 
-  // As in the chat: Enter sends, Shift+Enter starts a line.
   words.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    if (!sendsNow(e)) return;
     e.preventDefault();
     void send();
   });
