@@ -112,6 +112,14 @@ it("says a failed read failed, and Try again reads again", async () => {
   expect(joinedList(person("u"))!.querySelectorAll("li")).toHaveLength(1);
 });
 
+it("says nothing loaded when a second look fails with no rows on screen", async () => {
+  const { el } = await rows([], true);
+  app.call.mockRejectedValue({ kind: "account", message: "Too many tries." });
+  el!.querySelector("button")!.click();
+  await settled();
+  expect(joinedList(person("u"))!.querySelector(".error")!.textContent).toBe("Yoke couldn't load your projects. Too many tries. Try again");
+});
+
 it("offers to log in again when the sign-in no longer works, and never shows raw error text", async () => {
   const error = { kind: "auth", message: "zqxv raw" };
   app.call.mockRejectedValueOnce(error);
