@@ -36,9 +36,11 @@ const KITCHEN: &str = r#"  move|status|peek|press|open)
     move) case " $* " in
         *" --account "*) case " $* " in *" --account $(cat registered) "*) ;; *) echo "no such account" >&2; exit 1 ;; esac ;;
       esac
-      [ -e refuses-move ] && { echo "the sous already has a move pending" >&2; exit 1; }
+      [ -e refuses-move ] && { . ./refuses-move; echo "the sous already has a move pending" >&2; exit 1; }
+      cp account old-account; case " $* " in *" --account "*) printf '"%s"' "$(cat registered)" ;; *) echo null ;; esac > account
       echo e2 > execution; echo awaiting_session > phase; echo false > ready
-      cp dialog screen; mkdir -p "$(marks)"; [ -e no-dialog ] || echo m1 > "$(marks)/dialog" ;;
+      cp dialog screen; mkdir -p "$(marks)"; [ -e no-dialog ] || echo m1 > "$(marks)/dialog"
+      [ -e slow-move ] && exec sleep 30 ;;
     status) n=$(($(cat looks) + 1)); echo $n > looks
       [ -e on-status ] && . ./on-status
       printf '{"agents":[{"alive":%s,"agent":{"name":"sous","role":"%s","execution":"%s","session":"%s","account":%s,"ready":%s,"cutover":%s}}]}\n' \
@@ -51,6 +53,7 @@ const KITCHEN: &str = r#"  move|status|peek|press|open)
       echo "$key" >> pressed; [ -e on-press ] && . ./on-press ;;
     open) [ "$(cat alive)" = true ] && { echo two >> two-leads; exit 1; }
       echo e3 > execution; [ -e no-resume ] && exit 1
+      cp old-account account
       echo > phase; echo true > alive; echo true > ready ;;
   esac; exit 0 ;;"#;
 
@@ -145,6 +148,7 @@ impl Stand {
                 poll: Duration::from_millis(1),
                 ready,
                 gone,
+                in_turn: Duration::from_secs(20),
             },
         }
     }
@@ -504,6 +508,108 @@ fn a_lead_kitchen_restarted_again_since_isnt_answered() {
     s.assert_went_back(out, "");
 }
 
+/// Another session of the lead, put in place of the one this move started. Its dialog reads the
+/// same.
+const ANOTHER: &str = "mkdir -p ../kitchens/i1/agents/e9/mailbox; echo m1 > ../kitchens/i1/agents/e9/mailbox/dialog; echo e9 > execution";
+
+/// Someone else's change to the lead is under way, with the very dialog this move would answer.
+#[test]
+fn a_move_kitchen_refuses_never_answers_the_dialog_of_another() {
+    let s = Stand::new();
+    s.set(
+        "refuses-move",
+        &format!("{ANOTHER}; cp dialog screen; echo '\"other\"' > account; echo awaiting_session > phase; echo false > ready"),
+    );
+    let said = s.run(s.known()).unwrap_err();
+    assert_eq!(s.get("pressed"), "");
+    assert_eq!(s.did(), ["move"]);
+    assert_eq!(
+        said,
+        format!("{LEAD_PROBLEM}Kitchen didn't confirm the move, and the lead is changing logins, so Yoke did nothing more. Check on the lead's live screen that it takes messages.")
+    );
+}
+
+#[test]
+fn a_move_whose_reply_is_lost_answers_nothing() {
+    let s = Stand::new();
+    s.set("slow-move", "");
+    let within = Duration::from_secs(20);
+    let mut lead = s.lead(s.known(), within, within);
+    lead.waits.in_turn = Duration::from_secs(3);
+    let out = lead.run(&to_other(&s.project.id), || Ok(()));
+    assert!(out.unwrap_err().to_string().contains(LEAD_PROBLEM));
+    assert_eq!(s.get("pressed"), "");
+    assert_eq!(s.get("execution"), "e3");
+}
+
+#[test]
+fn a_session_that_replaces_the_moves_own_isnt_answered() {
+    // The second peek and the third look are the last of each before the key.
+    let ends = "[ $n -ge 12 ] && [ \"$(cat phase)\" = awaiting_session ] && fails";
+    for case in [
+        "during the last peek",
+        "before the last look",
+        "between two rounds",
+    ] {
+        let s = Stand::new();
+        if case == "during the last peek" {
+            s.set("peeks", "0");
+            s.set(
+                "on-peek",
+                &format!(
+                    "p=$(($(cat peeks) + 1)); echo $p > peeks; [ $p -eq 2 ] && {{ {ANOTHER}; }}"
+                ),
+            );
+        } else {
+            s.set(
+                "on-status",
+                &format!("[ $n -eq 3 ] && {{ {ANOTHER}; }}\n{ends}"),
+            );
+        }
+        // With no dialog up in its first session, the move looks again and finds the other's.
+        if case == "between two rounds" {
+            s.set("no-dialog", "");
+        }
+        let out = s.run(s.known());
+        assert_eq!(s.get("pressed"), "", "{case}");
+        s.assert_went_back(out, "");
+    }
+}
+
+#[test]
+fn a_session_on_another_login_isnt_answered() {
+    let s = Stand::new();
+    s.set("on-status", "[ $n -eq 2 ] && echo '\"third\"' > account\n[ $n -ge 12 ] && [ \"$(cat phase)\" = awaiting_session ] && fails");
+    let out = s.run(s.known());
+    assert_eq!(s.get("pressed"), "");
+    s.assert_went_back(out, "");
+}
+
+/// A dialog closed and opened again since the last peek, while Yoke waited for its turn.
+#[test]
+fn another_dialog_since_the_last_peek_isnt_answered() {
+    let s = Stand::new();
+    s.set("on-status", "[ $n -eq 3 ] && echo m2 > \"$(marks)/dialog\"\n[ $n -ge 12 ] && [ \"$(cat phase)\" = awaiting_session ] && fails");
+    let out = s.run(s.known());
+    assert_eq!(s.get("pressed"), "");
+    s.assert_went_back(out, "");
+}
+
+#[test]
+fn signing_out_during_the_last_reads_stops_the_key() {
+    for (case, file, last) in [("the last peek", "peeks", 2), ("the last look", "looks", 3)] {
+        let s = Stand::new();
+        s.set("peeks", "0");
+        s.set("on-peek", "echo $(($(cat peeks) + 1)) > peeks");
+        let mut known = s.known();
+        known.person =
+            Box::new(|| (s.get(file).parse::<u32>().unwrap_or(0) < last).then(|| "me".into()));
+        let out = s.run(known);
+        assert_eq!(s.get("pressed"), "", "{case}");
+        s.assert_went_back(out, "");
+    }
+}
+
 #[test]
 fn stop_before_the_move_leaves_the_lead_and_after_it_presses_and_starts_nothing() {
     let s = Stand::new();
@@ -532,8 +638,8 @@ fn stop_before_the_move_leaves_the_lead_and_after_it_presses_and_starts_nothing(
     }
 }
 
-/// Kitchen today: the copy has a conversation id of its own, which it takes for another
-/// conversation and ends the move.
+/// The copy has a conversation id of its own, which a Kitchen without kitchen-plow#47 takes for
+/// another conversation, so it ends the move.
 #[test]
 fn a_copy_kitchen_refuses_brings_the_lead_back_on_its_old_login() {
     let s = Stand::new();

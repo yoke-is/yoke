@@ -133,12 +133,15 @@ pub(super) struct Waits {
     pub ready: Duration,
     /// For Kitchen to end a move past `ready`, and for the session it started to exit.
     pub gone: Duration,
+    /// For one call to Kitchen made in Stop's turn with it, which a Stop waits for.
+    pub in_turn: Duration,
 }
 
 pub(super) const WAITS: Waits = Waits {
     poll: Duration::from_millis(500),
     ready: Duration::from_secs(120),
     gone: Duration::from_secs(60),
+    in_turn: Duration::from_secs(10),
 };
 
 /// The lead as Kitchen has it now.
@@ -233,6 +236,16 @@ enum Answer {
     Sent,
 }
 
+/// What Kitchen said to the move Yoke asked for. Only `Accepted` makes the session Kitchen starts
+/// this move's, so only then may its dialog be answered.
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    Accepted,
+    Refused,
+    /// The reply was lost, and Kitchen may still begin for a while.
+    NoReply,
+}
+
 /// Why a move that began is over without the lead on its new login, for the person.
 struct Over {
     why: String,
@@ -265,13 +278,15 @@ impl Lead<'_> {
             args.extend(["--account", to]);
         }
         args.extend(["--", "sous"]);
-        // A reply that was lost doesn't say whether Kitchen began, so its own state is what counts.
-        // After one, Kitchen may still begin for a while.
         let asked = self
-            .unless_stopped(|| began().map(|()| self.call(&args)))
+            .unless_stopped(|| began().map(|()| self.call_in_turn(&args)))
             .ok_or_else(|| failed("Stop is on"))??;
-        let heard = matches!(asked, Ok(_) | Err(BridgeError::Failed(_)));
-        let Err(over) = self.wait_for_new(m, &before, heard) else {
+        let asked = match asked {
+            Ok(_) => Asked::Accepted,
+            Err(BridgeError::Failed(_)) => Asked::Refused,
+            Err(_) => Asked::NoReply,
+        };
+        let Err(over) = self.wait_for_new(m, &before, asked) else {
             return Ok(());
         };
         let said = match &over.replaced {
@@ -284,6 +299,13 @@ impl Lead<'_> {
     fn call(&self, args: &[&str]) -> Result<String> {
         self.b
             .kitchen_call(&self.kitchen.host, &self.kitchen.name, args)
+    }
+
+    /// [`Lead::call`], given up sooner.
+    fn call_in_turn(&self, args: &[&str]) -> Result<String> {
+        let k = self.kitchen;
+        self.b
+            .kitchen_call_within(&k.host, &k.name, args, self.waits.in_turn)
     }
 
     /// Do `step` unless everything is stopped. A Stop pressed meanwhile waits for it, then stops
@@ -299,21 +321,30 @@ impl Lead<'_> {
     }
 
     fn look(&self) -> Option<Look> {
-        let mut look = parse_look(&self.call(&["status", "--full"]).ok()?)?;
+        self.look_in(self.call(&["status", "--full"]))
+    }
+
+    fn look_in(&self, status: Result<String>) -> Option<Look> {
+        let mut look = parse_look(&status.ok()?)?;
         look.account = look.account.map(&self.known.saved_name);
         Some(look)
     }
 
-    /// The dialog that holds `execution`, if Claude Code itself says one is open: a conversation
-    /// can hold the same words.
-    fn dialog(&self, execution: &str) -> Option<Dialog> {
+    /// The mark of the dialog that holds `execution`, if Claude Code itself says one is open.
+    fn mark(&self, execution: &str) -> Option<String> {
         let plain =
             |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
         if !plain(execution) || !plain(&self.kitchen_id) {
             return None;
         }
         let agent = (self.known.kitchens.join(&self.kitchen_id)).join("agents");
-        let mark = std::fs::read_to_string(agent.join(execution).join("mailbox/dialog")).ok()?;
+        std::fs::read_to_string(agent.join(execution).join("mailbox/dialog")).ok()
+    }
+
+    /// The dialog that holds `execution`. Its mark is read too: a conversation can hold the same
+    /// words.
+    fn dialog(&self, execution: &str) -> Option<Dialog> {
+        let mark = self.mark(execution)?;
         let screen = crate::agents::parse_screen(&self.call(&["peek", "--", "sous"]).ok()?).ok()?;
         let lines = (screen.lines.iter())
             .map(|l| l.trim().to_string())
@@ -354,14 +385,19 @@ impl Lead<'_> {
         Some((wording, names))
     }
 
-    /// Answer the dialog on the lead `now`, the one Kitchen restarted for this move. Everything is
-    /// checked again after the reads that take time, right before the key.
+    /// Answer the dialog on the lead `now`, the one Kitchen restarted for this move. What can
+    /// change is checked again in Stop's turn, after everything that takes time, with only the key
+    /// after it.
+    ///
+    /// Kitchen's `press` names the lead and a line on its screen, not the session. One started
+    /// between that last look and the key, with the same dialog up already, would get the key.
     fn answer(&self, m: &Move, before: &Look, now: &Look) -> Answer {
         let ours = |l: &Look| {
             l.phase.as_deref() == Some("awaiting_session")
                 && l.alive
                 && l.execution == now.execution
                 && l.execution != before.execution
+                && l.account.as_deref() == crate::accounts::saved_id(Some(&m.to))
                 && l.session == before.session
         };
         let Some(first) = self.dialog(&now.execution) else {
@@ -375,23 +411,26 @@ impl Lead<'_> {
         if !lines.eq(first.lines.iter().cloned()) {
             return Answer::OtherWords;
         }
-        // Whose they are can take a while to read, so the screen the key goes to comes after it.
-        if self.theirs(m).as_ref() != Some(&names)
-            || !self.look().is_some_and(|l| ours(&l))
-            || self.dialog(&now.execution).as_ref() != Some(&first)
-        {
+        if self.dialog(&now.execution).as_ref() != Some(&first) {
             return Answer::No;
         }
         let expect = format!("--expect={}", wording.only_here);
-        let sent =
-            self.unless_stopped(|| self.call(&["press", &expect, "--", "sous", wording.key]));
-        // A call that failed can still have sent the key.
-        sent.map_or(Answer::No, |_| Answer::Sent)
+        let sent = self.unless_stopped(|| {
+            let status = self.call_in_turn(&["status", "--full"]);
+            let still = self.look_in(status).is_some_and(|l| ours(&l))
+                && self.mark(&now.execution).as_ref() == Some(&first.mark)
+                && self.theirs(m).as_ref() == Some(&names);
+            // A call that failed can still have sent the key.
+            still.then(|| self.call_in_turn(&["press", &expect, "--", "sous", wording.key]))
+        });
+        sent.flatten().map_or(Answer::No, |_| Answer::Sent)
     }
 
     /// Wait for the lead to take tickets on its new login, answering its dialog at most once.
-    fn wait_for_new(&self, m: &Move, before: &Look, heard: bool) -> std::result::Result<(), Over> {
+    fn wait_for_new(&self, m: &Move, before: &Look, asked: Asked) -> std::result::Result<(), Over> {
         let began = Instant::now();
+        // The session this move started, the only one it may answer.
+        let mut started: Option<String> = None;
         let mut answer = Answer::NotShown;
         loop {
             let waited = began.elapsed();
@@ -399,7 +438,7 @@ impl Lead<'_> {
                 let same = now.execution == before.execution;
                 match now.phase.as_deref() {
                     None if (now.works_on(&m.from) || (same && now.alive))
-                        && (heard || waited >= self.waits.gone) =>
+                        && (asked != Asked::NoReply || waited >= self.waits.gone) =>
                     {
                         return Err(over(format!(
                             "Kitchen didn't move it, so the lead stays on {}.",
@@ -408,6 +447,12 @@ impl Lead<'_> {
                     }
                     // However late: it is the one lead there is, and it works.
                     None if now.works_on(&m.to) => return Ok(()),
+                    // Someone else's change to the lead, which isn't Yoke's to answer or undo.
+                    Some(_) if asked == Asked::Refused => {
+                        return Err(over(
+                            "Kitchen didn't confirm the move, and the lead is changing logins, so Yoke did nothing more. Check on the lead's live screen that it takes messages.",
+                        ));
+                    }
                     Some("failed") => {
                         let why = if matches!(answer, Answer::OtherWords | Answer::No) {
                             format!("Claude Code asked something Yoke doesn't answer when the lead started on {}.", m.to_label)
@@ -421,11 +466,17 @@ impl Lead<'_> {
                         });
                     }
                     Some("awaiting_session")
-                        if waited < self.waits.ready
+                        if asked == Asked::Accepted
+                            && waited < self.waits.ready
                             && !matches!(answer, Answer::No | Answer::Sent) =>
                     {
+                        let ours = started.get_or_insert_with(|| now.execution.clone());
+                        let now = if *ours == now.execution {
+                            self.answer(m, before, &now)
+                        } else {
+                            Answer::No
+                        };
                         // Words Yoke doesn't know still count once their dialog is closed.
-                        let now = self.answer(m, before, &now);
                         if now != Answer::NotShown {
                             answer = now;
                         }
