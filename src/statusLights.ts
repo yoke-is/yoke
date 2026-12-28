@@ -12,6 +12,7 @@ import { leadAgents, readPrompts, tipAgents, waitingAgents, waitingNames } from 
 import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 import { askingToJoin, waitingToJoin } from "./room";
+import { spelled } from "./spelledName";
 import { viewerIn } from "./role";
 
 export const LIGHT_MS = 15000;
@@ -49,7 +50,7 @@ export function lightBesidesInbox(p: Project): Light | null {
 function lightFrom(p: Project, prompted: string[], work: Pick<LightFacts, "blockedTasks" | "blockedForYou" | "needsYou" | "questions" | "inProgress">): Light | null {
   const facts = {
     ...work,
-    waiting: [...prompted, ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p)],
+    waiting: [...prompted, ...waitingToJoin(p).map((m) => spelled(m.name)), ...askingToJoin(p)],
     waitingAgents: waitingAgents(p),
     tipAgents: tipAgents(p),
     leadAgents: leadAgents(p),

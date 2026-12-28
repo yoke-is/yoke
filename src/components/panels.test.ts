@@ -706,7 +706,7 @@ describe("agents panel", () => {
     st.agents[1].owner = { name: "drodio@example.org", this_mac: false, user_id: "someone-else" };
     const signin = await import("../signin");
     vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "", email: "drodio@example.com", org: null, org_name: null });
-    expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["drodio", "drodio@example.org", "Someone unknown"]);
+    expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["DROdio", "drodio@example.org", "Someone unknown"]);
   });
 
   it("tells this Mac's account apart from the viewer of the same name once its agents aren't theirs", async () => {
@@ -1810,7 +1810,7 @@ describe("remote agents", () => {
   it("names the viewer's header by the email's first part, never the whole address", async () => {
     app.state.status.get("p")!.agents[0].owner = { name: "drodio@gmail.com", this_mac: true };
     const { agentsPanel } = await import("./agentsPanel");
-    expect(agentsPanel(p as never).querySelector(".owner-head .owner-name")!.textContent).toBe("drodio");
+    expect(agentsPanel(p as never).querySelector(".owner-head .owner-name")!.textContent).toBe("DROdio");
     // Only an email is shortened; a name with an @ in it is shown as recorded.
     app.state.status.get("p")!.agents[0].owner = { name: "Sam @ Work", this_mac: true };
     expect(agentsPanel(p as never).querySelector(".owner-head .owner-name")!.textContent).toBe("Sam @ Work");

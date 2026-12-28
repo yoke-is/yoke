@@ -122,6 +122,7 @@ import { admittedOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, view
 import { mayCancel } from "../steerLogic";
 import { withSettingsLinks } from "../settingsLink";
 import { readableTurns } from "./channelsPanel";
+import { spelled } from "../spelledName";
 import "../toolsInView";
 
 /** Which board column's colour each work state's mark takes. */
@@ -623,7 +624,7 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
   // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
   const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id)]);
   const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds).map((t) => t.id));
-  const people = admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }));
+  const people = admittedMembers(p).map((m) => ({ id: m.id, label: spelled(m.name), old: needsYokeUpdate(p, m.id) }));
   return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length);
 }
 

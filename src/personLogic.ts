@@ -1,6 +1,7 @@
 // What a person's card says about them: from what this Mac knows of the project's room.
 
 import { authorName, type Author } from "./thread";
+import { spelled } from "./spelledName";
 import { roleName } from "./roleNames";
 
 export interface KnownMember {
@@ -28,10 +29,10 @@ export function personFacts(
   host: { name: string; photo?: string | null } | null,
 ): PersonFacts {
   if (who.role === "host") {
-    return { name: host?.name.trim() || authorName(who), role: "Owner, runs this project", photo: host?.photo ?? null, note: null };
+    return { name: spelled(host?.name.trim() ?? "") || authorName(who), role: "Owner, runs this project", photo: host?.photo ?? null, note: null };
   }
   const m = who.id ? members?.find((x) => x.id === who.id) : undefined;
-  const name = m?.name.trim() || authorName(who);
+  const name = spelled(m?.name.trim() ?? "") || authorName(who);
   if (!m) {
     return { name, role: null, photo: null, note: members ? "No longer in this project." : null };
   }

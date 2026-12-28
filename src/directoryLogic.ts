@@ -2,6 +2,7 @@
  *  person it belongs to. Built from what Yoke already knows: the host, each project room's members
  *  and their roles, and each project's agents with their recorded owner. */
 import { own, type AgentOwner, type Viewer } from "./ownerLogic";
+import { spelled } from "./spelledName";
 import { stateWord } from "./agentLogic";
 
 export interface DirMember {
@@ -119,7 +120,7 @@ function status(a: DirAgent): string {
 export function directory(host: string, viewer: Viewer | null, projects: readonly DirProject[], joined?: Joined): Person[] {
   const people: Person[] = [];
   const add = (name: string, you: boolean, mac: string | null, id: string | null = null): Person => {
-    const p = { key: personKey({ you, id, name, mac }), name: name.trim(), photo: null, you, mac, roles: [], agents: [] };
+    const p = { key: personKey({ you, id, name, mac }), name: spelled(name.trim()), photo: null, you, mac, roles: [], agents: [] };
     people.push(p);
     return p;
   };
