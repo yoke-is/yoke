@@ -1027,6 +1027,10 @@ fn asks_unmarked(text: &str) -> bool {
         .map(str::trim)
         .any(|line| !line.starts_with('>') && question.is_match(&quotation.replace_all(line, "")))
 }
+/// Whether an agent's message asks the person it is to something, marked as an ask or not.
+pub(crate) fn asks_a_question(text: &str) -> bool {
+    has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text)
+}
 /// Whether a message needs something from the person, as `itemsIn` in src/attention.ts decides.
 fn asks(text: &str) -> bool {
     let (quiet, urgent, _) = feedback_markers(text);
@@ -1086,9 +1090,9 @@ fn between_agents(events: &[Event], request: &str) -> bool {
         .any(|e| matches!(e, Event::AgentChat { id, from, .. } if id == request && !from.person))
 }
 
-/// Whether `e` only says that one agent's request to another wasn't delivered, or may not have
-/// been: the agents settle that themselves.
-fn agents_delivery_error(events: &[Event], e: &Event) -> bool {
+/// Whether `e` only says that one agent's request to another wasn't delivered, may not have been, or
+/// isn't known to be picked up: the agents settle that themselves.
+fn agents_request_note(events: &[Event], e: &Event) -> bool {
     let request = match e {
         Event::Posted { file, .. } => crate::chat::uncertain_request(file),
         Event::AgentChat {
@@ -1096,7 +1100,9 @@ fn agents_delivery_error(events: &[Event], e: &Event) -> bool {
             reply_to: Some(about),
             file: None,
             ..
-        } if id.starts_with("not-delivered-") => Some(about.as_str()),
+        } if id.starts_with("not-delivered-") || crate::chat::is_pickup_note(id) => {
+            Some(about.as_str())
+        }
         _ => None,
     };
     request.is_some_and(|request| between_agents(events, request))
@@ -1163,7 +1169,7 @@ fn feedback<'a>(
     };
     let unconfirmed =
         matches!(e, Event::Posted { file, .. } if crate::chat::is_unconfirmed_file(file));
-    if quiet || !to_person || unconfirmed || agents_delivery_error(events, e) {
+    if quiet || !to_person || unconfirmed || agents_request_note(events, e) {
         return None;
     }
     let host_request = |id: &str| {
@@ -2493,6 +2499,39 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
              • Yoke: Three approvals need you, F, G and H. I've closed nine of my older questions. It needs you: open Yoke.\n\
              • Yoke: Added to your Hands list: Replace the exposed invite link. It needs you: open Yoke.\n\
              • Yoke: A reviewer marked an earlier message urgent. It needs you: open Yoke."
+        );
+    }
+
+    #[test]
+    fn an_agents_request_nobody_took_up_texts_no_one_and_the_hosts_own_still_does() {
+        const MINUTE: u64 = 60_000;
+        let s = setup();
+        request(&s, "agents", 1_500, false);
+        request(&s, "yours", 1_500, true);
+        let note = |kind: &str, about: &str, at, text: &str| {
+            let line = yokes_line(&s, kind, about, at, text);
+            add(&s, &serde_json::from_value(line).unwrap());
+        };
+        // Saved marked, as an earlier version did, and unmarked.
+        let stuck = "Not picked up: Dragon is busy and hasn't started on AP's request “Merge it.”. Check Dragon's live screen.";
+        let marked = format!("<!-- yoke:needs-answer -->\n{stuck}");
+        note("not-picked-up", "agents", 2_000, &marked);
+        note("cut-short", "agents", 2_010, &marked);
+        note("not-picked-up", "agents", 2_020, stuck);
+        assert_eq!(tick(&s, 3_000, true).pending, 0);
+        let later = tick(&s, 20 * MINUTE, true);
+        assert_eq!((later.mode, later.pending), (Mode::Here, 0));
+        s.presence.set(Mode::Away, 21 * MINUTE, false).unwrap();
+        tick(&s, 22 * MINUTE, true);
+        assert!(sends(&s.plow).is_empty());
+
+        note("not-picked-up", "yours", 23 * MINUTE, &marked);
+        tick(&s, 24 * MINUTE, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].1.contains("Not picked up: Dragon is busy"),
+            "{sent:?}"
         );
     }
 
