@@ -470,8 +470,15 @@ impl Threads {
         let attempt =
             || -> io::Result<_> { Ok((self.handoff_records().peek(id)?).and_then(|r| r.handoff)) };
         let before = attempt()?;
+        // The words are in its ticket, and a note shows that its agent started on them.
+        let mut started = false;
+        let mut left = false;
         let asked = self.on_handoff(bridge, thread, id, now_ms(), true, |r, h| {
             let open = !r.last_turn && r.state().is_some_and(|s| !s.is_final());
+            if let Some(a) = r.handoff.as_ref().filter(|a| open && a.to.words) {
+                started = h.latest_note(r).is_some();
+                left = h.seat(&a.to.name) == Seat::Empty;
+            }
             if open {
                 r.ask_again(h)?;
             }
@@ -490,6 +497,12 @@ impl Threads {
         });
         let (resent, ticket) = match now.state {
             State::Queued | State::Unconfirmed | State::Taken if again => (true, now.ticket),
+            State::Queued | State::Unconfirmed if started && left => {
+                return no("That agent has left, so it can't be asked again. Cancel the message and send it again.");
+            }
+            State::Queued | State::Unconfirmed if started => {
+                (false, self.remind(bridge, thread, id, &now)?)
+            }
             State::Taken => (false, self.remind(bridge, thread, id, &now)?),
             // The lead was asked for the answer once more.
             State::FindingsIn if now.lead_asked.is_some() => (false, None),
@@ -2398,6 +2411,47 @@ mod tests {
             w.later(MINUTE);
             assert_eq!(w.typed_to().len(), 1, "{arm}");
             assert_eq!(w.status_line().unwrap(), "eng1 has this.", "{arm}");
+        }
+    }
+
+    #[test]
+    fn asking_again_reminds_an_agent_that_stopped_after_a_note() {
+        for left in [false, true] {
+            let mut w = World::on(LOCAL);
+            let words = Target {
+                words: true,
+                ..target("eng1")
+            };
+            w.answers_first(Line::Handoff(words), PROMISE);
+            w.writes(&format!("{}.1", w.id), "Reading the sidebar code.");
+            w.later(LOOK_MS);
+            match left {
+                true => w.says(&["sous"], &[]),
+                false => w.says(&["sous", "eng1"], &[]),
+            }
+            w.later(20 * MINUTE);
+            assert!(w.record().unwrap().needs_attention(), "left: {left}");
+            let line = w.status_line().unwrap();
+            let sent = w.tickets().len();
+            let asked = w.ask_again();
+            if left {
+                assert_eq!(
+                    line,
+                    "eng1 left before it answered. Cancel this and send it again."
+                );
+                assert!(asked.unwrap_err().to_string().contains("has left"));
+                assert_eq!(w.tickets().len(), sent);
+                continue;
+            }
+            assert!(line.ends_with("Ask again or cancel it."), "{line}");
+            assert!(matches!(
+                asked.unwrap(),
+                Event::AskedAgain { resent: false, .. }
+            ));
+            let (agent, text) = w.tickets().pop().unwrap();
+            assert!(agent == "eng1" && text.contains("Reminder: msg-"), "{text}");
+            assert_eq!(w.tickets().len(), sent + 1);
+            assert!(!w.record().unwrap().needs_attention(), "it was just asked");
         }
     }
 

@@ -10,7 +10,7 @@ use std::io;
 use serde::{Deserialize, Serialize};
 
 use super::record::{Handoff, Record, State};
-use super::steps::Hands;
+use super::steps::{Hands, Seat};
 
 /// When a handoff that waits is moved up, or to an agent that is free.
 pub const MOVE_AFTER: u64 = 60_000;
@@ -335,7 +335,7 @@ impl Record {
         match f.stage {
             Stage::Held => None,
             Stage::Waiting => self.waiting_line(a, f, &name, waited, h),
-            Stage::Working => Some(self.working_line(f, &name, waited, h)),
+            Stage::Working => Some(self.working_line(a, f, &name, waited, h)),
             Stage::Answering => Some(self.answering_line(a, f, waited, h)),
         }
     }
@@ -389,7 +389,18 @@ impl Record {
         Some(line)
     }
 
-    fn working_line(&self, f: &FollowUp, name: &str, waited: u64, h: &mut dyn Hands) -> String {
+    fn working_line(
+        &self,
+        a: &Handoff,
+        f: &FollowUp,
+        name: &str,
+        waited: u64,
+        h: &mut dyn Hands,
+    ) -> String {
+        // Words in a ticket are never sent on, so with its agent gone there is no one to ask.
+        if self.attention && a.to.words && h.seat(&a.to.name) == Seat::Empty {
+            return format!("{name} left before it answered. Cancel this and send it again.");
+        }
         if self.attention {
             return format!(
                 "Yoke can't tell whether {name} is still on this. Ask again or cancel it."

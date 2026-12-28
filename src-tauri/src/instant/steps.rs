@@ -8,7 +8,7 @@
 use std::io;
 
 use super::files::Place;
-use super::follow_up::{Ahead, Told};
+use super::follow_up::{Ahead, Told, MOVE_AFTER};
 use super::record::{
     Choice, Decision, DecisionState, Handoff, Leftover, Record, Reply, State, Target, Tell,
     Waiting, Why, GIVEN_ON,
@@ -1118,10 +1118,12 @@ impl Record {
                 let Some((posted, _)) = h.latest_note(self).filter(|_| !self.last_turn) else {
                     return Ok(());
                 };
+                // A person who asked again had it reminded, and that takes a moment to start.
+                let asked = self.asked_at.unwrap_or(0);
                 let quiet = match turn {
                     Turn::Running => false,
-                    Turn::Unknown => h.now() >= posted.saturating_add(TAKEN_QUIET),
-                    Turn::Over => true,
+                    Turn::Unknown => h.now() >= posted.max(asked).saturating_add(TAKEN_QUIET),
+                    Turn::Over => h.now() >= asked.saturating_add(MOVE_AFTER),
                 };
                 if quiet != self.attention {
                     self.attention = quiet;
