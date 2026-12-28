@@ -60,7 +60,7 @@ HARD RULES (never violate):
 3. NO ticket or bead IDs, PR numbers, or code symbols. Be honest and specific about the capability, but legible to a non-engineer.
 4. NO operational rollout or coordinated upgrade instructions. Describe a product benefit, never tell everyone in a room to update or upgrade together. If coordination is the only change, skip the commit.
 5. Call the agents' runtime the swarm: say "swarm", never "kitchen", even when the commit says kitchen.
-6. ONLY what people have now. When the body or the description says nothing changes for people yet (nothing in the app calls or uses the code, it is groundwork, or it waits for later work), skip the commit, however useful the feature will be. If only part of it is unused, write about the rest and leave that part out.`;
+6. ONLY what people have now. When the body or the description says nothing changes for people yet (nothing in the app calls or uses the code, or it is only groundwork), skip the commit, however useful the feature will be. If only part of it is unused, write about the rest and leave that part out. A finished feature that says it needs another pull request or a server update first still gets its entry: that has usually landed since.`;
 
 // FF writes entries only for conventional "feat/fix/…" subjects. Yoke's subjects are plain English, so the
 // same cut is made on what a commit is: a chore by its subject, or a change to no product file.
