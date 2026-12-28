@@ -1033,18 +1033,22 @@ fn take_back(bd: &Bd, server: &dyn Server, unsure: bool, why: String) -> Failed 
         }
         Err(r) => match r.gone() {
             Some(why) => return gone(bd, why),
-            None if unsure => return keep_shut(bd, Failed::Unknown(r.why)),
+            None if unsure => return keep_shut(bd, Failed::Unknown(of_move(r.why, UNREAD))),
             None => true,
         },
     };
-    // Said of one write; by here it is known that none of it counts.
-    let reason = why.strip_prefix(UNSURE).and_then(|w| w.strip_prefix(". "));
-    let why = match reason {
+    // By here it is known that nothing sent counts.
+    unmoved(bd, of_move(why, UNREAD_MOVE), left)
+}
+
+/// `why`, said of one write of a move, as said of the move: without whether that write was made,
+/// and as `unread` when its answer couldn't be read.
+fn of_move(why: String, unread: &str) -> String {
+    match why.strip_prefix(UNSURE).and_then(|w| w.strip_prefix(". ")) {
         Some(reason) => reason.to_string(),
-        None if why == UNREAD_WRITE => UNREAD_MOVE.to_string(),
+        None if why == UNREAD_WRITE => unread.to_string(),
         None => why,
-    };
-    unmoved(bd, why, left)
+    }
 }
 
 /// Nothing moved, for this reason: bd takes writes again, when it can be made to.
@@ -1066,6 +1070,9 @@ const ERASED: &str = "The account this project was being moved with was deleted,
 fn gone(bd: &Bd, why: &str) -> Failed {
     unmoved(bd, why.into(), false)
 }
+
+/// Said while it isn't known whether anything was moved.
+const UNREAD: &str = "Yoke couldn't read the project server's answer.";
 
 const UNREAD_MOVE: &str =
     "Yoke couldn't read the project server's answer, so nothing was moved. Try again in a moment.";

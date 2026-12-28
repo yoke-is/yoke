@@ -356,6 +356,35 @@ fn a_move_whose_end_is_unknown_keeps_bd_shut_until_the_server_says() {
 }
 
 #[test]
+fn a_move_whose_end_is_unknown_never_says_one_writes_doubt_is_the_moves() {
+    let Some(rig) = Rig::new() else { return };
+    let fake = Fake::default();
+    let doubt = format!(
+        "The project server may have done that already. {}",
+        project_tasks::SIGN_IN_AGAIN
+    );
+    for (why, said) in [
+        (doubt.as_str(), project_tasks::SIGN_IN_AGAIN),
+        (
+            project_tasks::UNREAD_WRITE,
+            "Yoke couldn't read the project server's answer.",
+        ),
+    ] {
+        // The finish and all that is asked after it, the drop of what was sent included.
+        let lost = Cell::new(false);
+        let server = Seen::new(&fake, |what, _| {
+            lost.set(lost.get() || what == "POST /import/finish");
+            lost.get().then(|| Err(refusal(None, why)))
+        });
+        assert_eq!(
+            rig.run(&server).unwrap_err(),
+            format!("{UNSURE} {CHECK_AGAIN} {said}")
+        );
+        assert!(!rig.bd_takes_writes());
+    }
+}
+
+#[test]
 fn what_is_said_while_a_moves_end_is_unknown_goes_to_the_server() {
     let Some(rig) = Rig::new() else { return };
     rig.say("before");
