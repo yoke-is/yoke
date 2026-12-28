@@ -9,7 +9,7 @@ use std::io;
 use std::path::Path;
 
 use super::files::{Files, Place};
-use super::follow_up::Ahead;
+use super::follow_up::{Ahead, Told};
 use super::record::{Choice, DecisionState, Locked, Record, Records, State, Target, Why};
 use super::said::{hear, Heard, Roster};
 use super::scope::{
@@ -98,8 +98,8 @@ struct World {
     counts: BTreeSet<(String, String)>,
     thread: Vec<String>,
 
-    /// A researcher with nothing to do.
-    free: Option<Target>,
+    /// The researchers with nothing to do.
+    free: Vec<Target>,
     ahead: Ahead,
     note: Option<(u64, String)>,
     /// The attempts the lead was told of, and those whose agent was asked for an update.
@@ -174,7 +174,7 @@ impl World {
             stops: Vec::new(),
             counts: BTreeSet::new(),
             thread: Vec::new(),
-            free: None,
+            free: Vec::new(),
             ahead: Ahead::Nothing,
             note: None,
             told_lead: Vec::new(),
@@ -661,8 +661,8 @@ impl Hands for World {
         }
     }
 
-    fn free_researcher(&mut self, than: &str) -> Option<Target> {
-        self.free.clone().filter(|t| t.name != than)
+    fn free_researcher(&mut self, not: &[String]) -> Option<Target> {
+        (self.free.iter()).find(|t| !not.contains(&t.name)).cloned()
     }
 
     fn ahead(&mut self, _: &str) -> Ahead {
@@ -678,20 +678,20 @@ impl Hands for World {
         true
     }
 
-    fn tell_lead(&mut self, record: &Record) -> Sent {
+    fn tell_lead(&mut self, record: &Record) -> Told {
         if !self.swarm_up {
-            return Sent::NotDelivered;
+            return Told::No;
         }
         self.told_lead.push(record.handoff.as_ref().unwrap().n);
-        Sent::Ticket("told".into())
+        Told::Yes
     }
 
-    fn ask_update(&mut self, record: &Record) -> Sent {
+    fn ask_update(&mut self, record: &Record) -> Told {
         if !self.swarm_up {
-            return Sent::NotDelivered;
+            return Told::No;
         }
         self.updates.push(record.handoff.as_ref().unwrap().n);
-        Sent::Unknown
+        Told::Yes
     }
 
     fn latest_note(&mut self, _: &Record) -> Option<(u64, String)> {
@@ -2348,7 +2348,7 @@ fn a_question_not_taken_in_a_minute_goes_to_a_free_researcher_and_to_one_agent_o
     .concat();
     example(&path, |w| {
         w.target = agent("researcher-1");
-        w.free = Some(agent("researcher-2"));
+        w.free = vec![agent("researcher-2")];
         w.hand_over();
         w.later(MINUTE - 1);
         assert!(!w.tickets.iter().any(|t| t.0 == "researcher-2"), "early");
@@ -2370,9 +2370,9 @@ fn a_question_not_taken_in_a_minute_goes_to_a_free_researcher_and_to_one_agent_o
 fn a_question_moves_once_and_says_where_from() {
     let (_d, mut w) = waiting_on("researcher-1");
     assert_eq!(w.says(), None, "it has only just gone");
-    w.free = Some(agent("researcher-2"));
+    w.free = vec![agent("researcher-2")];
     w.later(MINUTE);
-    w.free = Some(agent("researcher-3"));
+    w.free = vec![agent("researcher-3")];
     w.later(MINUTE);
     assert_eq!((w.to(), w.n()), ("researcher-2".into(), 2));
     let from = "Yoke moved it from researcher-1, which hadn't started it.";
@@ -2384,7 +2384,7 @@ fn a_question_moves_once_and_says_where_from() {
 fn nothing_moves_unless_the_first_copy_is_known_to_be_withdrawn() {
     // Its Mac doesn't say.
     let (_d, mut w) = waiting_on("researcher-1");
-    w.free = Some(agent("researcher-2"));
+    w.free = vec![agent("researcher-2")];
     w.reachable = false;
     w.later(MINUTE);
     w.later(20 * MINUTE);
@@ -2396,7 +2396,7 @@ fn nothing_moves_unless_the_first_copy_is_known_to_be_withdrawn() {
 
     // The researcher takes it just before.
     let (_d, mut w) = waiting_on("researcher-1");
-    w.free = Some(agent("researcher-2"));
+    w.free = vec![agent("researcher-2")];
     assert!(w.command("researcher-1", 1));
     w.now += MINUTE;
     // Looked at between the check and the withdrawal: the file is already gone.
@@ -2412,14 +2412,14 @@ fn only_a_question_the_front_line_gave_a_researcher_is_moved() {
         let d = tempfile::tempdir().unwrap();
         let mut w = World::new(d.path(), None);
         w.target = agent("researcher-1");
-        w.free = Some(agent("researcher-2"));
+        w.free = vec![agent("researcher-2")];
         change(&mut w);
         w.hand_over();
         w.later(2 * MINUTE);
         assert_eq!((w.n(), w.tickets()), (1, 1));
     };
     stays(&|w| w.settled = true);
-    stays(&|w| w.free = None);
+    stays(&|w| w.free.clear());
     stays(&|w| w.target = with_words("researcher-1"));
     stays(&|w| w.target = agent("eng1"));
     stays(&|w| w.target = agent(LEAD));
@@ -2430,6 +2430,47 @@ fn only_a_question_the_front_line_gave_a_researcher_is_moved() {
         w.author = sam();
         w.settled = true;
     });
+}
+
+#[test]
+fn a_free_researcher_the_channel_doesn_t_hold_is_passed_over() {
+    let (_d, mut w) = waiting_on("researcher-1");
+    w.free = vec![agent("researcher-2"), agent("researcher-3")];
+    w.not_in_channel.insert("researcher-2".into());
+    w.later(MINUTE);
+    assert_eq!((w.to(), w.n()), ("researcher-3".into(), 2));
+}
+
+#[test]
+fn an_agent_with_the_words_in_its_ticket_isn_t_said_to_have_left_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = World::new(d.path(), None);
+    w.target = with_words("eng1");
+    w.hand_over();
+    w.later(MINUTE);
+    let line = "Yoke can't tell whether eng1 has started on this.";
+    assert_eq!(w.says().unwrap(), line);
+    w.later(14 * MINUTE);
+    assert!(w.record().needs_attention());
+    assert!(w.told_lead.is_empty(), "it may have it");
+    w.note = Some((w.now, "Reading it.".into()));
+    w.later(1);
+    assert_eq!(w.says().unwrap(), "eng1 has this.");
+    assert!(!w.record().needs_attention());
+    assert_eq!(w.record().follow.unwrap().since, w.now - 1);
+}
+
+#[test]
+fn findings_a_lead_s_turn_ended_without_answering_say_so() {
+    let (_d, mut w) = waiting_on("researcher-1");
+    w.takes();
+    w.posts(Outcome::Findings);
+    w.lead_waits = false;
+    w.lead_turn = Turn::Over;
+    w.later(LEAD_ANSWER);
+    assert!(w.record().needs_attention());
+    let line = "Findings are in, but Dragon hasn't answered. Ask again or cancel it.";
+    assert_eq!(w.says().unwrap(), line);
 }
 
 #[test]
@@ -2530,7 +2571,7 @@ fn a_note_from_an_agent_gone_quiet_shows_it_is_still_on_it() {
 #[test]
 fn findings_the_lead_leaves_go_ahead_of_its_other_tickets_and_to_no_one_else() {
     let (_d, mut w) = waiting_on("researcher-1");
-    w.free = Some(agent("researcher-2"));
+    w.free = vec![agent("researcher-2")];
     w.takes();
     w.posts(Outcome::Findings);
     w.follow_up();
@@ -2595,7 +2636,7 @@ fn a_notice_that_didn_t_go_is_sent_once_the_swarm_is_back() {
 #[test]
 fn time_under_stop_doesn_t_count_and_nothing_is_done_in_it() {
     let (_d, mut w) = waiting_on("researcher-1");
-    w.free = Some(agent("researcher-2"));
+    w.free = vec![agent("researcher-2")];
     w.later(MINUTE / 2);
     w.stopped = true;
     w.follow_up();

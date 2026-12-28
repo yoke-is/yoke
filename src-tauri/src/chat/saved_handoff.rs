@@ -12,7 +12,7 @@
 use super::*;
 use crate::bridge::{KitchenStatus, CHIEF_OF_STAFF};
 use crate::instant::files::{self, Files, Place};
-use crate::instant::follow_up::Ahead;
+use crate::instant::follow_up::{Ahead, Told};
 use crate::instant::notes::{self, Note};
 use crate::instant::record::{
     reply_file, Choice, DecisionState, Handoff, Locked, Record, Records, State, Target, Why,
@@ -62,10 +62,8 @@ pub struct NewMessage<'a> {
 /// The researchers handed a message since `since`.
 pub(super) fn given_since(dir: &Path, since: u64) -> Vec<String> {
     let records = Records::new(dir);
-    // A message is handed on soon after it is written, so the older ones needn't be read.
-    let recent = since.saturating_sub(SESSION_MS);
-    (records.ids().unwrap_or_default().into_iter())
-        .filter(|id| sent_at(id) >= recent)
+    // An older message can have been handed on again since, and its record was saved then.
+    (records.saved_since(since).unwrap_or_default().into_iter())
         .filter_map(|id| records.peek(&id).ok().flatten()?.handoff)
         .filter(|h| h.to.researcher && !h.state.is_final() && h.at.is_some_and(|at| at >= since))
         .map(|h| h.to.name)
@@ -883,9 +881,15 @@ impl<'a> Reach<'a> {
         })
     }
 
-    /// The last note an agent wrote on its way to an answer, and when.
+    /// The last note the current attempt's agent wrote on its way to an answer, and when. One from
+    /// an attempt before says nothing about this one.
     fn progress(&self) -> Option<(u64, String)> {
         let front = reply_file(self.id);
+        let a = self.last.as_ref()?.handoff.as_ref()?;
+        let from_now = |at: u64, file: &str| match &a.slot {
+            Some(slot) => file.starts_with(slot.as_str()),
+            None => a.n == 1 || a.at.is_none_or(|since| at >= since),
+        };
         self.events().ok()?.into_iter().rev().find_map(|e| match e {
             Event::Reply {
                 id,
@@ -894,7 +898,11 @@ impl<'a> Reach<'a> {
                 is_final: false,
                 text,
                 ..
-            } if id == self.id && file != front && !text.starts_with(front_desk::RECEIPT) => {
+            } if id == self.id
+                && file != front
+                && from_now(at, &file)
+                && !text.starts_with(front_desk::RECEIPT) =>
+            {
                 Some((at, text))
             }
             _ => None,
@@ -1161,9 +1169,11 @@ impl Hands for Reach<'_> {
         let a = self.last.as_ref().and_then(|r| r.handoff.as_ref());
         let since = a.and_then(|a| a.taken_at.or(a.at)).unwrap_or(self.now);
         let last_turn = self.last.as_ref().is_some_and(|r| r.last_turn);
-        // One that said how it was getting on may go on in a later turn.
+        let left = (self.roster())
+            .is_some_and(|r| !r.agents.is_empty() && !r.agents.iter().any(|a| a.name == agent));
+        // One that said how it was getting on may go on in a later turn, while it is here.
         if self.now.saturating_sub(since) < SETTLE_MS
-            || (!last_turn && !self.asked && self.progress().is_some())
+            || (!left && !last_turn && !self.asked && self.progress().is_some())
         {
             return Turn::Unknown;
         }
@@ -1227,9 +1237,9 @@ impl Hands for Reach<'_> {
         self.label(agent)
     }
 
-    fn free_researcher(&mut self, than: &str) -> Option<Target> {
+    fn free_researcher(&mut self, not: &[String]) -> Option<Target> {
         let mut taken = front_desk::recently_given(self.bridge);
-        taken.push(than.into());
+        taken.extend_from_slice(not);
         let name = front_desk::idle_researcher(self.roster()?, &taken)?;
         Some(Target {
             name,
@@ -1277,12 +1287,12 @@ impl Hands for Reach<'_> {
         crate::waiting::kept(self.bridge.store().dir(), self.id).is_some()
     }
 
-    fn tell_lead(&mut self, record: &Record) -> Sent {
+    fn tell_lead(&mut self, record: &Record) -> Told {
         let Some(a) = record.handoff.as_ref() else {
-            return Sent::Refused;
+            return Told::Maybe;
         };
         if self.stopped() || self.roster().is_none() {
-            return Sent::NotDelivered;
+            return Told::No;
         }
         let notice = format!(
             "msg-{}, a person's message, has waited 15 minutes for @{}, which hasn't picked it up. It is still that agent's: don't answer it or give it to anyone else. Look at what keeps that agent from it.",
@@ -1290,15 +1300,19 @@ impl Hands for Reach<'_> {
             self.label(&a.to.name)
         );
         let sent = self.bridge.send_notice(self.project, LEAD, &notice);
-        self.asked(sent, "telling the lead it waits")
+        match self.asked(sent, "telling the lead it waits") {
+            Sent::Ticket(_) => Told::Yes,
+            Sent::NotDelivered => Told::No,
+            Sent::Refused | Sent::Unknown => Told::Maybe,
+        }
     }
 
-    fn ask_update(&mut self, record: &Record) -> Sent {
+    fn ask_update(&mut self, record: &Record) -> Told {
         let Some(a) = record.handoff.as_ref() else {
-            return Sent::Refused;
+            return Told::Maybe;
         };
         if self.stopped() {
-            return Sent::NotDelivered;
+            return Told::No;
         }
         // A ticket would wait until the turn it asks about is over.
         let line = format!(
@@ -1310,18 +1324,20 @@ impl Hands for Reach<'_> {
         let agent = moved.unwrap_or_else(|| a.to.name.clone());
         let typing = crate::agents::Typing::Unseen;
         match crate::agents::type_line(self.bridge, self.project, &agent, &line, typing) {
-            Ok(_) => Sent::Unknown,
+            Ok(typed) if typed.sent => Told::Yes,
+            // The line is in its input, and Enter may not have been pressed.
+            Ok(_) => Told::Maybe,
             // Before any key: at a question, say.
             Err(BridgeError::Refused(e)) => {
                 eprintln!("yoke: {agent} wasn't asked about {}: {e}", self.id);
-                Sent::NotDelivered
+                Told::No
             }
             Err(e) => {
                 eprintln!(
                     "yoke: {agent} may not have been asked about {}: {e}",
                     self.id
                 );
-                Sent::Unknown
+                Told::Maybe
             }
         }
     }
@@ -2347,6 +2363,53 @@ mod tests {
     }
 
     #[test]
+    fn an_update_that_may_not_have_been_asked_for_isn_t_said_to_be_nor_asked_again() {
+        for arm in [
+            "type) echo 'connection lost' >&2; exit 1 ;;",
+            "press) echo 'connection lost' >&2; exit 1 ;;",
+        ] {
+            let mut w = World::on(LOCAL);
+            w.hand_to("eng1");
+            w.agents_run();
+            w.says(&["sous", "eng1"], &[("t1", "eng1", "delivered")]);
+            let hook = w.rig.dir.path().join("kitchen-hook");
+            let arms = fs::read_to_string(&hook).unwrap();
+            let arms = arms.replacen("case \"$1\" in", &format!("case \"$1\" in\n  {arm}"), 1);
+            fs::write(&hook, arms).unwrap();
+            w.later(LOOK_MS);
+            w.later(15 * MINUTE);
+            w.later(MINUTE);
+            assert_eq!(w.typed_to().len(), 1, "{arm}");
+            assert_eq!(w.status_line().unwrap(), "eng1 has this.", "{arm}");
+        }
+    }
+
+    #[test]
+    fn a_note_from_the_agent_before_isn_t_taken_for_the_next_one_s() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("researcher-1");
+        let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+        w.agents_run();
+        w.later(LOOK_MS);
+        w.writes(&format!("{slot}.1"), "Reading the sidebar code.");
+        w.later(LOOK_MS);
+        assert!(w.replies().pop().unwrap().1.starts_with("Reading"));
+        // It leaves the swarm, and the lead gets the message.
+        w.says(&["sous"], &[]);
+        w.later(2 * MINUTE);
+        w.agents_run();
+        w.says(&["sous"], &[("t2", "sous", "delivered")]);
+        w.later(LOOK_MS);
+        assert_eq!(w.record().unwrap().handoff.unwrap().n, 2);
+        w.later(6 * MINUTE);
+        assert_eq!(w.status_line().unwrap(), "P has this.");
+        // Its own turn ends with nothing, so it goes again.
+        w.says(&["sous"], &[]);
+        w.later(2 * MINUTE);
+        assert_eq!(w.record().unwrap().handoff.unwrap().n, 3);
+    }
+
+    #[test]
     fn findings_left_a_minute_go_first_at_the_lead_and_a_cancel_takes_them_away() {
         for cancel in [false, true] {
             let mut w = World::on(LOCAL);
@@ -2608,6 +2671,13 @@ mod tests {
         let dir = w.rig.bridge.store().dir();
         assert_eq!(given_since(dir, now_ms() - MINUTE), ["researcher-1"]);
         assert!(given_since(dir, now_ms() + MINUTE).is_empty());
+
+        // An old message that moves to a researcher now takes it as much as a new one does.
+        let mut w = World::on(LOCAL);
+        w.id = ulid::Ulid::from_parts(now_ms() - 10 * MINUTE, 1).to_string();
+        w.message("researcher-1", false);
+        let dir = w.rig.bridge.store().dir();
+        assert_eq!(given_since(dir, now_ms() - MINUTE), ["researcher-1"]);
     }
 
     #[test]

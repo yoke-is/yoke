@@ -8,7 +8,7 @@
 use std::io;
 
 use super::files::Place;
-use super::follow_up::Ahead;
+use super::follow_up::{Ahead, Told};
 use super::record::{
     Choice, Decision, DecisionState, Handoff, Leftover, Record, Reply, State, Target, Tell,
     Waiting, Why, GIVEN_ON,
@@ -120,8 +120,8 @@ pub trait Hands {
     fn is_stopped(&mut self) -> bool;
     /// What a person calls `agent`.
     fn name(&mut self, agent: &str) -> String;
-    /// A researcher other than `than` with nothing in hand or waiting.
-    fn free_researcher(&mut self, than: &str) -> Option<Target>;
+    /// A researcher that isn't in `not`, with nothing in hand or waiting.
+    fn free_researcher(&mut self, not: &[String]) -> Option<Target>;
     /// What keeps `agent` from a message in its queue.
     fn ahead(&mut self, agent: &str) -> Ahead;
     /// Whether the lead's turn on the findings is still to start, as far as Yoke can tell.
@@ -130,10 +130,10 @@ pub trait Hands {
     /// repeat. False: it couldn't.
     fn move_up(&mut self, record: &Record) -> bool;
     /// Tell the lead that another agent hasn't taken it, and that it is still that agent's.
-    fn tell_lead(&mut self, record: &Record) -> Sent;
+    fn tell_lead(&mut self, record: &Record) -> Told;
     /// Ask the agent that has it for a line on how it stands.
-    fn ask_update(&mut self, record: &Record) -> Sent;
-    /// The last note an agent wrote on its way to the answer, and when.
+    fn ask_update(&mut self, record: &Record) -> Told;
+    /// The last note the attempt's agent wrote on its way to the answer, and when.
     fn latest_note(&mut self, record: &Record) -> Option<(u64, String)>;
 }
 

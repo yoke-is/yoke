@@ -10,7 +10,7 @@ use std::io;
 use serde::{Deserialize, Serialize};
 
 use super::record::{Handoff, Record, State};
-use super::steps::{Hands, Sent};
+use super::steps::Hands;
 
 /// When a handoff that waits is moved up, or to an agent that is free.
 pub const MOVE_AFTER: u64 = 60_000;
@@ -57,11 +57,24 @@ pub struct FollowUp {
     /// When its agent was asked for an update. Saved before that goes, as above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_asked: Option<u64>,
+    /// That notice or question certainly went, so the line may say so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reached: bool,
     /// Nobody has picked it up, or answered from the findings, for too long.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
+}
+
+/// How telling an agent something went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    Yes,
+    /// It may have gone, so it isn't sent again, and nobody is told that it went.
+    Maybe,
+    /// It certainly didn't, so it is tried again.
+    No,
 }
 
 /// What keeps an agent from a message that waits for it.
@@ -148,12 +161,18 @@ impl Record {
     /// How long it has been in its stage; none when there is nothing to follow up now.
     fn keep_time(&mut self, h: &mut dyn Hands) -> io::Result<Option<u64>> {
         let now = h.now();
+        // A ticket that holds the words has no file to show who took it, but a note does.
+        let noted = (self.handoff.as_ref())
+            .filter(|a| a.to.words && is_out(a))
+            .and_then(|_| h.latest_note(self))
+            .map(|(at, _)| at);
         let stage = self.handoff.as_ref().and_then(|a| match a.state {
             _ if self.last_turn => None,
             State::Answered | State::Ended => None,
             State::Held => Some(Stage::Held),
             State::Taken => Some(Stage::Working),
             State::FindingsIn => Some(Stage::Answering),
+            _ if noted.is_some() => Some(Stage::Working),
             _ => Some(Stage::Waiting),
         });
         let Some(stage) = stage else {
@@ -170,7 +189,7 @@ impl Record {
                 Stage::Waiting if before.as_ref().is_none_or(|f| f.stage != Stage::Held) => {
                     a.and_then(|a| a.at)
                 }
-                Stage::Working => a.and_then(|a| a.taken_at),
+                Stage::Working => a.and_then(|a| a.taken_at).or(noted),
                 _ => None,
             };
             self.follow = Some(FollowUp {
@@ -182,6 +201,7 @@ impl Record {
                 moved_up: false,
                 told_lead: false,
                 update_asked: None,
+                reached: false,
                 late: false,
                 line: None,
             });
@@ -222,9 +242,9 @@ impl Record {
         }
         // A person's choice of agent stands, and an invited person's words go to no one else.
         let question = a.to.researcher && !self.settled && self.scope.guest().is_none();
-        let out = matches!(a.state, State::Queued | State::Unconfirmed) && !a.to.words;
         if !question
-            || !out
+            || !is_out(&a)
+            || a.to.words
             || f.moved_from.is_some()
             || a.next.is_some()
             || self.attention
@@ -232,12 +252,17 @@ impl Record {
         {
             return Ok(());
         }
-        let Some(free) = h.free_researcher(&a.to.name) else {
-            return Ok(());
+        // The first that is free and may have it: its channel may not hold them all.
+        let mut not = vec![a.to.name.clone()];
+        let free = loop {
+            let Some(free) = h.free_researcher(&not) else {
+                return Ok(());
+            };
+            if h.standing(self, &free.name).is_ok() {
+                break free;
+            }
+            not.push(free.name);
         };
-        if h.standing(self, &free.name).is_err() {
-            return Ok(());
-        }
         if let Some(f) = self.follow.as_mut() {
             f.moved_from = Some(a.to.name);
         }
@@ -255,27 +280,32 @@ impl Record {
         let (Some(a), Some(f)) = (self.handoff.clone(), self.follow.clone()) else {
             return Ok(());
         };
-        let out = matches!(a.state, State::Queued | State::Unconfirmed);
-        if f.stage == Stage::Waiting && out && !f.told_lead && a.to.name != h.lead().name {
+        // One whose words are in its ticket may have been picked up without a sign of it.
+        let untaken = is_out(&a) && !a.to.words;
+        if f.stage == Stage::Waiting && untaken && !f.told_lead && a.to.name != h.lead().name {
             // One that has just moved gets its minute first.
             if !been_out(&a, h.now()) {
                 return Ok(());
             }
             self.note(|f| f.told_lead = true);
             h.save(self)?;
-            if h.tell_lead(self) == Sent::NotDelivered {
-                self.note(|f| f.told_lead = false);
-                h.save(self)?;
-            }
+            let told = h.tell_lead(self);
+            self.note(|f| {
+                f.told_lead = told != Told::No;
+                f.reached = told == Told::Yes;
+            });
+            h.save(self)?;
         }
         if f.stage == Stage::Working && f.update_asked.is_none() {
             let now = h.now();
             self.note(|f| f.update_asked = Some(now));
             h.save(self)?;
-            if h.ask_update(self) == Sent::NotDelivered {
-                self.note(|f| f.update_asked = None);
-                h.save(self)?;
-            }
+            let told = h.ask_update(self);
+            self.note(|f| {
+                f.update_asked = f.update_asked.filter(|_| told != Told::No);
+                f.reached = told == Told::Yes;
+            });
+            h.save(self)?;
         }
         Ok(())
     }
@@ -318,7 +348,7 @@ impl Record {
         waited: u64,
         h: &mut dyn Hands,
     ) -> Option<String> {
-        let out = matches!(a.state, State::Queued | State::Unconfirmed);
+        let out = is_out(a);
         if self.attention {
             return Some(match out {
                 true => format!("Yoke can't tell whether {name} has this. Ask again or cancel it."),
@@ -335,6 +365,7 @@ impl Record {
         }
         let mut line = match a.state {
             State::Unconfirmed => format!("Yoke can't confirm that {name} got this."),
+            _ if a.to.words => format!("Yoke can't tell whether {name} has started on this."),
             _ => format!("{name} hasn't picked this up yet."),
         };
         if waited >= EXPLAIN_AFTER {
@@ -350,7 +381,7 @@ impl Record {
         if a.steered {
             add(&mut line, &format!("Yoke asked {name} to take it now."));
         }
-        if f.told_lead {
+        if f.told_lead && f.reached {
             let lead = h.lead().name;
             let lead = h.name(&lead);
             add(&mut line, &format!("Yoke told {lead}."));
@@ -373,7 +404,7 @@ impl Record {
             add(&mut line, &format!("Latest note: “{}”", shorten(note)));
         }
         let answered = |asked: u64| latest.as_ref().is_some_and(|(at, _)| *at > asked);
-        if f.update_asked.is_some_and(|asked| !answered(asked)) {
+        if f.reached && f.update_asked.is_some_and(|asked| !answered(asked)) {
             add(&mut line, "Yoke asked for an update.");
         }
         line
@@ -382,6 +413,9 @@ impl Record {
     fn answering_line(&self, a: &Handoff, f: &FollowUp, waited: u64, h: &mut dyn Hands) -> String {
         let lead = h.lead().name;
         let name = h.name(&lead);
+        if self.attention {
+            return format!("Findings are in, but {name} hasn't answered. Ask again or cancel it.");
+        }
         if a.lead_asked.is_none() {
             return format!("Findings are in. Yoke hasn't been able to ask {name} for the answer.");
         }
@@ -397,6 +431,11 @@ impl Record {
         }
         line
     }
+}
+
+/// A ticket is out, or may be, and nothing shows that its agent has it.
+fn is_out(a: &Handoff) -> bool {
+    matches!(a.state, State::Queued | State::Unconfirmed)
 }
 
 /// Its agent has had a minute to take it.

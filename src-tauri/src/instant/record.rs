@@ -373,6 +373,17 @@ impl Records {
         Ok(ids)
     }
 
+    /// The ids of the messages whose record was saved since `since`, in epoch ms.
+    pub fn saved_since(&self, since: u64) -> io::Result<Vec<String>> {
+        let since = std::time::UNIX_EPOCH + std::time::Duration::from_millis(since);
+        let mut ids = self.ids()?;
+        ids.retain(|id| {
+            let saved = std::fs::metadata(self.dir.join(format!("{id}.json")));
+            saved.and_then(|m| m.modified()).is_ok_and(|at| at >= since)
+        });
+        Ok(ids)
+    }
+
     /// Message `id`'s record as last saved, for a reader that changes nothing.
     pub fn peek(&self, id: &str) -> io::Result<Option<Record>> {
         let id = (id.parse::<ulid::Ulid>())
