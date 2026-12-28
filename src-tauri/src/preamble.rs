@@ -2259,10 +2259,32 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         assert!(one_line.contains(
             "Never start or continue work on a bead labelled one-reading, or one under an epic or task labelled one-reading: it waits until the people agree one reading. If you are part way through, stop at the next safe point, open no PR and merge nothing for it, and say so in your report."
         ));
-        // The Concierge's own "never idle" claim skips it too.
+    }
+
+    /// The lead's list prints no labels, so the rule sends it to the pull's own limits. Each label
+    /// the pull skips is named there, or its tasks never reach the lead's list.
+    #[test]
+    fn the_never_idle_rule_leaves_out_every_label_the_pull_skips() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let between = |from: &str, to: &str| {
+            let (_, rest) = one_line.split_once(from).expect(from);
+            rest.split_once(to).expect(to).0.to_string()
+        };
+        let rule = between("- Never idle:", "Start one at a time");
         assert!(
-            one_line.contains("claim the first task it can take that isn't labelled one-reading")
+            rule.contains("claim (bd update ID --claim) the first task the pull above allows (labels: bd show ID)"),
+            "{rule}"
         );
+        let named = between("work order that agent can take (never ", "; a task another");
+        let (_, unlisted) = WORK_ORDER.split_once("--exclude-label ").unwrap();
+        let unlisted = unlisted.split_once(' ').unwrap().0;
+        for label in PULL_SKIPS.split(',') {
+            assert!(
+                named.contains(label) || unlisted.split(',').any(|l| l == label),
+                "{label}: {named}"
+            );
+        }
     }
 
     #[test]
