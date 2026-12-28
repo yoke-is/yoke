@@ -2495,7 +2495,7 @@ export const SCENES = {
     },
   },
   'inbox-recheck': {
-    alt: 'The Inbox’s Only you can do list, where Yoke marked two items handled and says why',
+    alt: 'The Inbox’s Only you can do list, where Yoke marked an item handled and says why',
     query: 'hands=swept&silent&signedin=1&update=none',
     steps: [
       { text: 'What still needs you says what to do.', at: '[data-hands-id="device"] .hands-todo' },
