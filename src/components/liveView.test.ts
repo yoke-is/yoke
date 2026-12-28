@@ -396,6 +396,18 @@ describe("live view", () => {
     lv.closeLive();
   });
 
+  it("words a failed Enter that Kitchen refused, and logs Kitchen's own text", async () => {
+    const detail = "command failed: kitchen press on local: ERR_KITCHEN busy";
+    call.mockImplementation(async (cmd: string) => (cmd === "agent_type" ? { sent: false, detail, kind: "failed" } : cmd === "agent_peek" ? { state: "busy", lines: ["x"] } : null));
+    const { lv, el } = await open();
+    const input = el.querySelector<HTMLInputElement>(".live-input")!;
+    input.value = "deploy";
+    input.form!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(el.querySelector(".live-note span")!.textContent).toMatch(/Enter didn't go through \(Yoke couldn't get an answer from this project's agents\)\.$/));
+    expect(call).toHaveBeenCalledWith("log_ui", { line: `the window left out: failed: ${detail}` });
+    lv.closeLive();
+  });
+
   it("shows a Press Enter that failed for good and drops the button", async () => {
     call.mockImplementation(async (cmd: string) => {
       if (cmd === "agent_type") return { sent: false, detail: "can't reach imac", kind: "unreachable" };

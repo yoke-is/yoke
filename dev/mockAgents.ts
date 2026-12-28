@@ -27,6 +27,30 @@ export const rowAutonomy = (project: string, cook: string): { level: Level; inhe
   const own = mockAutonomy[`${project}:${cook}`]?.at(-1)?.after.level as Level | undefined;
   return { level: own ?? followed(), inherited: !own };
 };
+let pictureReads = 0;
+const MINUTE = 60_000;
+const openedAt = Date.now();
+const mockPictures = (read: number) => [
+  { project: "01SEEDLOCAL", agent: "app", at: read === 1 ? openedAt - 4 * MINUTE : Date.now(), words: read === 1 ? "Settings, first layout" : `Settings, layout ${read}`, hue: 210 + read },
+  { project: "01SEEDLOCAL", agent: "mock", at: openedAt - 26 * MINUTE, words: "Empty Board with its first-task hint", hue: 30 },
+];
+
+/** A made-up product screen in `hue`, titled `words`. */
+function pictureOf(words: string, hue: number): string {
+  const c = document.createElement("canvas");
+  c.width = 960; c.height = 600;
+  const g = c.getContext("2d")!;
+  const box = (fill: string, x: number, y: number, w: number, high: number) => { g.fillStyle = fill; g.fillRect(x, y, w, high); };
+  box(`hsl(${hue} 30% 96%)`, 0, 0, 960, 600);
+  box(`hsl(${hue} 35% 30%)`, 0, 0, 200, 600);
+  for (let i = 0; i < 5; i++) box(`hsl(${hue} 30% ${i === 1 ? 60 : 42}%)`, 24, 90 + i * 44, 150, 22);
+  for (let i = 0; i < 4; i++) box("#fff", 240 + (i % 2) * 350, 120 + Math.floor(i / 2) * 220, 320, 190);
+  g.fillStyle = `hsl(${hue} 40% 20%)`;
+  g.font = "600 34px -apple-system, sans-serif";
+  g.fillText(words, 240, 74);
+  return c.toDataURL("image/jpeg", 0.7);
+}
+
 export function registerMockAgent(project: string, name: string, backend: string) {
   mockBackends.set(JSON.stringify([project, name]), backend);
 }
@@ -256,6 +280,16 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       return `/var/folders/mock/T/yoke-paste-01MOCK.${a.ext}`;
     case "agent_peek":
       return (await realScreen()) ?? fakeScreen(a.cook, String(a.full) === "true");
+    case "progress_pictures": case "room_pictures": {
+      if (!params.has("pictures")) return [];
+      if (a.id === "01SEEDLOCAL") pictureReads++;
+      const have = (a as unknown as { have: Record<string, string> }).have;
+      // The first agent saves another picture before each later read, as one at work does.
+      return mockPictures(pictureReads).filter((x) => x.project === a.id).map(({ agent, at, words, hue }) => {
+        const stamp = `${Math.floor(at / 1000)}-${hue}`;
+        return { agent, stamp, at, new: have[agent] === stamp ? null : { words, image: pictureOf(words, hue) } };
+      });
+    }
     case "agent_type":
       if (!a.text.trim()) throw { kind: "invalid", message: "Nothing to type." };
       typed.push(a.text.trim());
