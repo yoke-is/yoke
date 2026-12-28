@@ -313,9 +313,10 @@ export function sendSelection(): Promise<boolean> {
 }
 
 export function closeTicket() {
+  // A selection's ticket that never went took the panel by itself: answers waiting on others still wait.
+  if (!open?.selection || open.ticket) left.clear();
   open = null;
   list = null;
-  left.clear();
   stopPolling();
   render();
 }
