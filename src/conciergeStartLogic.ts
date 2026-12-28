@@ -68,6 +68,7 @@ export function startNote(f: {
   const closed = startLeftDown(f.status);
   const down = notUp(f.status);
   const a = lead(f.status);
+  if (down && a?.changing) return getting;
   if (!down && (!a || f.asked === null)) return null;
   const from = Math.min(f.asked ?? Infinity, down ? f.since ?? f.now : Infinity);
   const ended = closed || a?.state === "exited";

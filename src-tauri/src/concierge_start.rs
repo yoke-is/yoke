@@ -139,6 +139,11 @@ fn once(
                     _ => Ok(()),
                 };
             }
+            if sous.changing {
+                return Err(refused(
+                    "The Concierge is already restarting. Try again in a minute.",
+                ));
+            }
             if st.agents.len() > 1 {
                 return Err(refused(
                     "Other agents work in this project, so Yoke won't start its Concierge over.",
@@ -358,6 +363,31 @@ mod tests {
                 (other, _) => panic!("{agents}: {other:?}"),
             }
             assert!(f.changes().is_empty(), "{agents}");
+        }
+    }
+
+    #[test]
+    fn one_changing_its_model_is_left_alone_until_the_change_fails() {
+        for (state, blocked) in [
+            ("exited", "null"),
+            ("blocked", r#"{"kind":"startup","reason":"no check-in"}"#),
+        ] {
+            let lead = |moving: bool| {
+                format!(
+                    r#"{{"name":"sous","role":"sous","state":"{state}","active":null,"blocked":{blocked},"lead_cutover":{{"account":null,"moving":{moving}}}}}"#
+                )
+            };
+            let f = Fake::new(&lead(true));
+            let st = f.rig.bridge.status(&f.p).unwrap();
+            assert_eq!(
+                serde_json::to_value(st).unwrap()["agents"][0]["changing"],
+                true
+            );
+            assert!(f.again().unwrap_err().contains("already restarting"));
+            assert!(f.changes().is_empty());
+            let failed = Fake::new(&lead(false));
+            assert_eq!(failed.again(), Ok(()));
+            assert_eq!(failed.changes(), BOTH);
         }
     }
 

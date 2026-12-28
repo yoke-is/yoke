@@ -168,6 +168,9 @@ pub struct AgentState {
     /// Present only when Kitchen supports an in-place lead account cutover.
     #[serde(default, skip_serializing, deserialize_with = "lead_cutover_status")]
     pub(crate) lead_cutover: Option<LeadCutover>,
+    /// Kitchen is restarting it on another model or account (`concierge_model::changing`).
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) changing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -385,6 +388,7 @@ pub struct KitchenBridge {
     /// overwritten, so a passing problem can't wipe the user's settings.
     persist: bool,
     last_lookup: Mutex<Option<Instant>>,
+    concierge_changes: Mutex<crate::concierge_model::Changes>,
     /// This Mac only joins a room as a guest: it runs no tools and never looks
     /// for them (spec D2).
     guest: AtomicBool,
@@ -467,6 +471,7 @@ impl KitchenBridge {
             swarm_failures: Mutex::new(Default::default()),
             persist,
             last_lookup: Mutex::new(None),
+            concierge_changes: Mutex::default(),
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
@@ -1836,7 +1841,12 @@ impl KitchenBridge {
 
     pub fn status(&self, project: &Project) -> Result<KitchenStatus> {
         let k = self.kitchen_of(project)?;
-        parse_status(&self.kitchen_call(&k.host, &k.name, &["status"])?)
+        let mut st = parse_status(&self.kitchen_call(&k.host, &k.name, &["status"])?)?;
+        if let Some(a) = st.agents.iter_mut().find(|a| a.role == "sous") {
+            let mut seen = self.concierge_changes.lock().unwrap();
+            a.changing = crate::concierge_model::changing(&mut seen, &k, a, Instant::now());
+        }
+        Ok(st)
     }
 
     /// Ticket the project's chief of staff with `text`; returns the message id

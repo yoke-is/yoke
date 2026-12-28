@@ -48,6 +48,8 @@ export interface AgentState {
   blocked?: unknown;
   /** Why the agent's CLI stopped taking turns (a plan or spend limit, say), as kitchen reports it. */
   paused?: string | null;
+  /** The swarm engine is restarting it on another model or account; absent when not. */
+  changing?: boolean;
   /** The human it belongs to, as Yoke recorded it; absent until known. */
   owner?: AgentOwner | null;
   /** The saved account Add agent hired it on; absent on its kitchen's usual login. */
