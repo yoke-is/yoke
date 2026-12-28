@@ -450,7 +450,8 @@ impl Node for Fake {
     }
 
     fn close(&self) {
-        self.runs.lock().unwrap().clear();
+        // A test that failed holding it still names itself: a second panic would end them all.
+        self.runs.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 }
 
