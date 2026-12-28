@@ -1,82 +1,72 @@
 {
-  "version": "0.1.46",
-  "source": "c29fd6609ebbfa15c41515cc2581089726a4389a",
+  "version": "0.1.48",
+  "source": "2db92bf02297bdca69dc5608a2f18ccb44a72d13",
   "images": [
     {
-      "id": "mention-tint",
-      "file": "mention-tint.png",
-      "alt": "Two chat messages that mention you, tinted blue across their width, and one between them that isn’t",
+      "id": "sketch-send",
+      "file": "sketch-send.png",
+      "alt": "The sketch canvas over the whole window, with a drawing and the list of people to send it to as a DM",
       "steps": [
         {
-          "text": "This message mentions you, so it’s tinted.",
-          "x": 56.1,
-          "y": 30
+          "text": "Send the sketch and its note to the chat.",
+          "x": 79.8,
+          "y": 77.3
         },
         {
-          "text": "Your name stands out in it.",
-          "x": 42.1,
-          "y": 30.3
-        },
-        {
-          "text": "@all reaches you too.",
-          "x": 41.4,
-          "y": 60.9
+          "text": "Or pick one or more people to send it to as a DM.",
+          "x": 21.1,
+          "y": 85.4
         }
       ]
     },
     {
-      "id": "agents-panel-layout",
-      "file": "agents-panel-layout.png",
-      "alt": "The Agents panel of a project whose agents aren’t running: the note sits under This Mac, with the other Mac’s agents in their usual place below",
+      "id": "agent-queue",
+      "file": "agent-queue.png",
+      "alt": "The Inbox, where an approved new agent named Finch waits its turn to start",
       "steps": [
         {
-          "text": "What’s wrong, under the Mac those agents run on.",
-          "x": 88.5,
-          "y": 27.4
+          "text": "Approved once, this agent starts by itself when it’s its turn.",
+          "x": 46.1,
+          "y": 41.6
         },
         {
-          "text": "Your other Macs stay where they always are.",
-          "x": 89.3,
-          "y": 52.6
+          "text": "Changed your mind? Deny it before it starts.",
+          "x": 92.3,
+          "y": 36.4
         }
       ]
     },
     {
-      "id": "library-labels",
-      "file": "library-labels.png",
-      "alt": "The Library showing only items labelled Launch, with the list of labels open and labels on each item",
+      "id": "reply-model",
+      "file": "reply-model.png",
+      "alt": "A Concierge’s reply in a thread, with the model that wrote it beside its time",
       "steps": [
         {
-          "text": "Open Labels to find one, or press a label on any item.",
+          "text": "The Concierge’s reply, in the message’s thread.",
+          "x": 58.6,
+          "y": 41.9
+        },
+        {
+          "text": "The model that wrote this reply. Rest your pointer on it for its full name.",
+          "x": 61.7,
+          "y": 38.4
+        }
+      ]
+    },
+    {
+      "id": "selection-help",
+      "file": "selection-help.png",
+      "alt": "A selected part of Yoke, with a Help button beside the image’s buttons",
+      "steps": [
+        {
+          "text": "Drag over any part of Yoke to select it.",
           "x": 50,
-          "y": 29.7
+          "y": 48.6
         },
         {
-          "text": "Choose a label to see only the items that have it.",
-          "x": 77.8,
-          "y": 43.4
-        },
-        {
-          "text": "This gives an item labels of your own.",
-          "x": 96.3,
-          "y": 51.5
-        }
-      ]
-    },
-    {
-      "id": "short-links",
-      "file": "short-links.png",
-      "alt": "A chat where long web addresses show their site and the start of their path",
-      "steps": [
-        {
-          "text": "A long address shows its site and the start of its path. Click to open it.",
-          "x": 54.9,
-          "y": 31.7
-        },
-        {
-          "text": "Rest your pointer on one to see the whole address.",
-          "x": 56.4,
-          "y": 54.5
+          "text": "Press Help to ask about it.",
+          "x": 63.2,
+          "y": 77.6
         }
       ]
     }

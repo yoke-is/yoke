@@ -9,6 +9,8 @@ export interface DmMessage {
   text: string;
   at: number;
   got?: number;
+  /** A picture sent with the words, as a data URL; `dm_conversations` leaves it out. */
+  picture?: string;
   /** For one this person sent: the other person's app has it. */
   delivered: boolean;
   when: number;

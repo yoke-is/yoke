@@ -1,35 +1,26 @@
 // A support ticket beside the chat: before the first Send, a box that makes it; after, its number
 // (which opens its page on yoke.is), a button that copies its link, both sides of its conversation
-// and a box to answer.
+// and a box to answer. All of the person's tickets open over it, to pick another.
 import { Check, LifeBuoy, Link } from "lucide";
 import { call } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
-import { closeTicket, openTicket, sendTicket, ticketError, type OpenTicket, type Ticket, type TicketMessage } from "../supportTicket";
+import { closeTicket, openTicket, openTicketList, sendTicket, ticketError, ticketList, type OpenTicket, type Ticket, type TicketMessage } from "../supportTicket";
 import { chatTaskRequest } from "./chatTaskPanel";
 import { LINK_COPIED_MS, writeClipboard } from "./copyButton";
 import { icon } from "./icons";
 import { sidePanel } from "./sidePanel";
+import { ticketListPanel } from "./ticketListPanel";
+import { statusWords, ticketTime } from "./ticketWords";
+import { connectionsRunning } from "../stopSignal";
 
 /** What the panel says about who reads a ticket, before it is made and above its conversation. */
 export const WHO_READS = "Yoke's support team reads this on yoke.is and answers here.";
 export const LINK_NOTE = "Anyone with the link can read and answer this ticket.";
 
-/** The ticket's state, in words. */
-export function statusWords(status: string): string {
-  if (status === "awaiting_user") return "Support answered";
-  if (status === "resolved") return "Resolved";
-  return "Waiting for support";
-}
-
-function time(at: string): string {
-  const d = new Date(at);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-}
-
 function line(m: TicketMessage): HTMLElement {
   const mine = m.role === "user";
-  const when = time(m.created_at);
+  const when = ticketTime(m.created_at);
   return h("li", { class: `ticket-line${mine ? " mine" : ""}` },
     h("div", { class: "ticket-who muted" }, mine ? "You" : "Support", when ? `, ${when}` : ""),
     h("div", { class: "ticket-text" }, m.body));
@@ -56,16 +47,18 @@ function copyLink(o: OpenTicket): HTMLButtonElement {
   return focusKeyed(b, "ticket:copy");
 }
 
-/** `linkDead`: the ticket's link no longer works, so it isn't offered to copy or said to open the
- *  ticket. The number stays: the page it opens leads to Your tickets. */
-function head(t: Ticket, copy: HTMLElement, linkDead: boolean): HTMLElement {
+/** `picked`: it came from the list, so it may have been made long ago or elsewhere. `linkDead`: its
+ *  link no longer works, so it isn't offered to copy or said to open the ticket. The number stays:
+ *  the page it opens leads to Your tickets. */
+function head(t: Ticket, copy: HTMLElement, picked: boolean, linkDead: boolean): HTMLElement {
   const pill = button(`#${t.number}`, () => void call("open_url", { url: t.url }).catch(() => {}), "ticket-number");
   pill.title = "Open this ticket on yoke.is";
   pill.setAttribute("aria-label", `Open ticket ${t.number} on yoke.is`);
   return h("div", { class: "ticket-made" },
-    h("p", { class: "ticket-created" }, "Created ticket ", pill, linkDead ? null : copy),
+    h("p", { class: "ticket-created" }, picked ? "Ticket " : "Created ticket ", pill, linkDead ? null : copy),
     h("p", { class: "ticket-status muted", role: "status" }, statusWords(t.status)),
-    linkDead ? null : h("p", { class: "note ticket-link-note" }, LINK_NOTE));
+    linkDead ? null : h("p", { class: "note ticket-link-note" }, LINK_NOTE),
+    focusKeyed(button("View all your tickets", openTicketList, "link ticket-all"), "ticket:all"));
 }
 
 interface Drawn {
@@ -85,6 +78,8 @@ interface Drawn {
   send: HTMLButtonElement;
   error: HTMLElement;
   count: number;
+  /** The list showed over it at the last draw. */
+  covered: boolean;
 }
 let drawn: Drawn | null = null;
 
@@ -99,7 +94,8 @@ function toBox(box: HTMLTextAreaElement) {
 
 function make(p: Project, o: OpenTicket): Drawn {
   const box = h("textarea", { class: "ticket-box", rows: "4", "aria-label": "Message to Yoke's support" }) as HTMLTextAreaElement;
-  box.value = o.prefill;
+  box.value = o.ticket ? o.draft : o.prefill;
+  box.addEventListener("input", () => void (o.draft = box.value));
   const error = h("p", { class: "ticket-error", role: "alert" });
   error.hidden = true;
   const note = h("p", { class: "note ticket-asked", role: "status" });
@@ -111,7 +107,9 @@ function make(p: Project, o: OpenTicket): Drawn {
     note.hidden = true;
     void sendTicket(text).then((ok) => {
       // Only the words that went are cleared: anything typed while sending stays.
-      if (ok && box.value === text) box.value = "";
+      // The box is another one by then when the person went to a second ticket and back.
+      const now = drawn?.open === o ? drawn.box : box;
+      if (ok && now.value === text) now.value = "";
     });
   };
   const send = button("Send", go, "btn primary ticket-send");
@@ -125,7 +123,7 @@ function make(p: Project, o: OpenTicket): Drawn {
   const panel = sidePanel({ name: "ticket", label: "Support ticket", kicker: "Yoke support", icon: LifeBuoy, title: "New ticket", onClose: closeTicket }, top, list, form);
   panel.classList.add("ticket-panel");
   toBox(box);
-  return { open: o, asked: o.asked, prefill: o.prefill, over: chatTaskRequest(p.id), note, panel, top, copy: copyLink(o), list, box, send, error, count: -1 };
+  return { open: o, asked: o.asked, prefill: o.prefill, over: chatTaskRequest(p.id), note, panel, top, copy: copyLink(o), list, box, send, error, count: -1, covered: false };
 }
 
 /** Create ticket, or a member of support, was picked while this panel was open: the box takes the
@@ -155,10 +153,20 @@ export function ticketPanel(p: Project): HTMLElement | null {
   if (d.asked !== o.asked) askedAgain(d, o, p.id);
   const task = chatTaskRequest(p.id);
   if (task !== null && task !== d.over) return null;
+  const all = ticketList();
+  if (all) {
+    d.covered = true;
+    return ticketListPanel(all);
+  }
+  if (d.covered) {
+    d.covered = false;
+    toBox(d.box);
+  }
   const t = o.ticket;
   const title = d.panel.querySelector<HTMLElement>(".side-panel-head h3");
   if (title) title.textContent = t ? t.subject : "New ticket";
-  d.top.replaceChildren(t ? head(t, d.copy, o.linkDead !== null) : h("p", { class: "note ticket-who-reads" }, WHO_READS));
+  d.top.replaceChildren(t ? head(t, d.copy, o.link !== null, o.linkDead !== null) : h("p", { class: "note ticket-who-reads" }, WHO_READS));
+  if (o.unread && !o.readError && !o.linkDead) d.top.append(h("p", { class: "note", role: "status" }, connectionsRunning() ? "Loading this ticket…" : "Everything is stopped. Resume to read this ticket."));
   const messages = t?.messages ?? [];
   d.list.replaceChildren(...messages.map(line));
   d.box.placeholder = t ? "Answer support" : "";

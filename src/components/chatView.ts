@@ -18,6 +18,7 @@ import { drewAllAfterPress, earlierLabel, fillPage, laterLabel, listWindow, show
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
+import { writtenBy } from "../addAgent";
 import { markIcon } from "./beadMark";
 import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
@@ -52,7 +53,7 @@ import { runAction, terminalDrawer } from "./terminalDrawer";
 import { sessionNames } from "./sessionMembers";
 import { agentFace, asFace, ownSpeaker, ownSpeakerKey } from "./messageFace";
 import { helpCard, helpFace, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
-import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
+import { HELP, isHelpTurn, offeredTicket, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { parseMarkdown } from "../markdown";
 import { prText } from "./prPill";
@@ -302,9 +303,9 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   const words = h("span", { class: "person-name" }, ...(name !== written ? [h("span", { class: "mention-at" }, "@")] : []), name);
   const look = `mention person-mention${m.person.self ? " you" : ""}`;
   const who = mentionAuthor(m.person, isGuestIn(p.id));
-  if (!who) return h("span", { class: look, title: m.label }, face, words);
+  if (!who) return h("span", { class: look, title: spelled(m.label) }, face, words);
   const pill = pressesPanel(button([face, words], () => togglePersonPanel(p, who), look), p, who);
-  pill.setAttribute("title", m.label);
+  pill.setAttribute("title", spelled(m.label));
   return pill;
 }
 
@@ -358,9 +359,10 @@ const inCardOnly = (t: Turn) => saidInCard(t)
 
 /** Questions asked about a selection, which stay in their Ask window: all but one the person may
  *  need to act on once the Ask window is closed (an answer waiting on them, one that couldn't be sent
- *  or no answer past the wait, which the chat offers to ask again). */
+ *  or no answer past the wait, which the chat offers to ask again), and one where Help offered a
+ *  ticket, whose card and link only the chat shows. */
 function askWindowOnly(p: Project, now = Date.now()): Set<string> {
-  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && (t.answered || t.cancelled || !t.onceNotSent && now - t.at < SLOW_MS)).map((t) => t.id);
+  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && !offeredTicket(t) && (t.answered || t.cancelled || !t.onceNotSent && now - t.at < SLOW_MS)).map((t) => t.id);
   if (!asked.length) return new Set();
   const waiting = new Set(waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).map((e) => e.id));
   return new Set(asked.filter((id) => !waiting.has(id)));
@@ -1876,7 +1878,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           : agentFace(kindOf(agent?.backend)),
         h("b", {}, who),
         r.isFinal && !help ? answerRole(agent) : null,
-        h("span", { class: "who-at" }, `${where}${r.isFinal ? "" : " · progress"}`),
+        h("span", { class: "who-at" }, `${where}${r.isFinal ? "" : " · progress"}`, r.model ? h("span", { class: "who-model", title: `Written by ${r.model}` }, ` · ${writtenBy(r.model)}`) : null),
         reviewBadge(r.review),
         h("div", { class: "who-tools" },
           r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
