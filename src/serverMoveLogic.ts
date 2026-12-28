@@ -1,5 +1,7 @@
 // What Project details says about moving a project to its project server.
 
+import { spelled } from "./spelledName";
+
 /** Where the project stands, as `server_move_state` gives it. */
 export type ServerMove =
   | { state: "hidden" | "share_first" | "live_server_first" }
@@ -22,7 +24,7 @@ export function moveRow(m: ServerMove | undefined): { text: string; button?: str
     case "unfinished":
       return { text: "A move to the project server was started and isn't settled. Until it is, bd on this Mac may be read-only.", button: "Finish the move" };
     case "moved":
-      return { text: `On its project server. ${m.by} moved it on ${new Date(m.at).toLocaleDateString(undefined, { dateStyle: "medium" })}.` };
+      return { text: `On its project server. ${spelled(m.by)} moved it on ${new Date(m.at).toLocaleDateString(undefined, { dateStyle: "medium" })}.` };
     case "unreadable":
       return { text: m.why };
     default:

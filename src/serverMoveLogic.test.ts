@@ -14,6 +14,7 @@ it("offers the move only when it can be made", () => {
   const moved = moveRow({ state: "moved", by: "Ada", at: Date.UTC(2026, 11, 20, 12) });
   expect(moved?.button).toBeUndefined();
   expect(moved?.text).toContain("Ada moved it on");
+  expect(moveRow({ state: "moved", by: "drodio", at: 0 })?.text).toContain("DROdio moved it on");
 });
 
 it("names what can't be undone, and who is affected", () => {
