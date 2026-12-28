@@ -173,7 +173,7 @@
    selects `button.more-btn[aria-label="More for NAME"]` and presses it with
    `locator.evaluate((b) => b.click())`, as dev/keepPaused.check.mjs does. */
 /* Clipped and not `display: none`, so focus can come back to it from its menu. */
-.more-btn { display: inline-flex; position: absolute; clip-path: inset(50%); width: 24px; height: 22px; border-radius: 5px; color: var(--faint); align-items: center; justify-content: center; }
+.more-btn { display: inline-flex; position: absolute; right: 0; clip-path: inset(50%); width: 24px; height: 22px; border-radius: 5px; color: var(--faint); align-items: center; justify-content: center; }
 .agent:hover .more-btn, .agent:focus-within .more-btn, .more-btn[aria-expanded="true"], .session-group .more-btn { position: static; clip-path: none; }
 .more-btn svg { width: 15px; height: 15px; }
 .more-btn:hover, .more-btn[aria-expanded="true"] { background: rgb(var(--tint) / 0.06); color: var(--ink); }

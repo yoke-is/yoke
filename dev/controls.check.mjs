@@ -50,6 +50,25 @@ const menus = [
   }, '.agent:not(.remote-cook) .more-btn', '.agent-menu'],
   ['message', `asks&${BASE}`, async () => {}, '.msg-menu > summary', '.msg-menu[open] .items'],
   ['priority', BASE, board, '.board-view .prio[role=button]', '.prio-menu'],
+  ['session', BASE, async (p) => {
+    await p.evaluate(async () => {
+      const app = await import('/src/app.ts');
+      const { connectSessionForm } = await import('/src/components/sessionMembers.ts');
+      const form = connectSessionForm(app.state.projects.find((x) => x.id === app.state.selected));
+      form.querySelector('input').value = 'my-terminal';
+      document.body.append(form);
+      form.requestSubmit();
+      setTimeout(() => form.remove(), 200);
+    });
+    await p.locator('.session-group .more-btn').first().waitFor();
+  }, '.session-group .more-btn', '.agent-menu'],
+  // Which of the task's two priority pills shows depends on how wide its panel is.
+  ...[2200, 1280, 400].map((width) => [`priority-in-task-${width}`, `project=yoke&${BASE}`, async (p) => {
+    await p.setViewportSize({ width, height: 860 });
+    await board(p);
+    await p.locator('.board-view [data-bead]').first().click();
+    await p.locator('.drawer .prio[role=button]:visible').first().waitFor();
+  }, '.drawer .prio[role=button]:visible', '.prio-menu']),
   ['rank', `${BASE}&epics=1`, board, '.board-view .rank[role=button]', '.rank-menu'],
 ];
 
@@ -140,6 +159,12 @@ try {
     await reaches(page, () => focusOn(page, button), 'focus did not go back to the button');
   });
 
+  await scene('menus', 'agents-panel-width', 'macs&signedin&silent=1', async (page) => {
+    await page.locator('.agent .more-btn').first().waitFor({ state: 'attached' });
+    const [scroll, client] = await page.locator('.panel').first().evaluate((el) => [el.scrollWidth, el.clientWidth]);
+    assert.equal(scroll, client, "a row's hidden button doesn't make the panel scroll sideways");
+  });
+
   await scene('popover', 'here-away', BASE, async (page) => {
     const [button, root] = ['.availability-settings', '.availability-popover'];
     await enter(button)(page);
@@ -179,6 +204,13 @@ try {
     const panel = page.locator(`#${await tabs.nth(0).getAttribute('aria-controls')}`);
     assert.equal(await panel.getAttribute('role'), 'tabpanel');
     assert.ok(await panel.isVisible());
+    await page.locator('.term-new').focus();
+    await redraw(page);
+    await page.waitForTimeout(100);
+    assert.ok(await focusOn(page, '.term-new'), 'a redraw keeps focus on New tab');
+    await page.locator('.term-tab-x').first().focus();
+    await page.keyboard.press('Enter');
+    await reaches(page, () => focusIn(page, '.term-host'), 'closing a tab goes on to the shell shown next');
   });
 } finally {
   await browser.close();

@@ -364,9 +364,13 @@ export function terminalDrawer(p: Project): HTMLElement | null {
       const pick = h("button", { type: "button", class: "term-tab-name", role: "tab", id: `term-tab-${i}`, "aria-controls": `term-panel-${i}`, "aria-selected": String(current), tabindex: current ? "0" : "-1", title: t.folder || "Home folder" }, t.title, t.ended ? h("span", { class: "term-ended" }, " (ended)") : null);
       focusKeyed(pick, `term-tab:${i}`);
       pick.addEventListener("click", () => show(i));
-      return h("div", { class: `term-tab${current ? " on" : ""}`, role: "none" }, pick, iconButton(X, `Close ${t.title}`, () => closeTab(i), "term-tab-x"));
+      return h("div", { class: `term-tab${current ? " on" : ""}`, role: "none" }, pick, focusKeyed(iconButton(X, `Close ${t.title}`, () => {
+        // On to the shell shown next, as its button goes.
+        drawer.focus = true;
+        closeTab(i);
+      }, "term-tab-x"), `term-close:${i}`));
     }),
-    iconButton(Plus, "New terminal tab", () => openNew(p), "term-new"),
+    focusKeyed(iconButton(Plus, "New terminal tab", () => openNew(p), "term-new"), "term-new"),
   );
   const hosts = drawer.tabs.map((t) => t.host);
   if (hosts.length !== built.body.children.length || hosts.some((x, i) => built!.body.children[i] !== x)) built.body.replaceChildren(...hosts);
