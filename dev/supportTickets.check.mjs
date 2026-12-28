@@ -15,7 +15,8 @@ try {
     await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&update=none&supporttickets`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
     // The window's own polling reads them: nothing here asks.
-    await page.waitForFunction(async () => (await import('/src/supportTickets.ts')).unreadTickets().length > 0);
+    await page.evaluate(async () => { window.__t = await import('/src/supportTickets.ts'); });
+    await page.waitForFunction(() => window.__t.unreadTickets().length > 0);
     await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
     await section.waitFor();
   };
