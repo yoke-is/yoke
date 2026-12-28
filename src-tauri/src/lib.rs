@@ -7389,7 +7389,7 @@ async fn dm_read(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String,
     .await
 }
 
-/// Send `text` from this person directly to `to` in project `id`. It goes sealed through the
+/// Send `text`, with `picture` (a data URL) if given, from this person directly to `to` in project `id`. It goes sealed through the
 /// project's relay to that person's Mac alone; a sent one can't be recalled.
 #[tauri::command]
 async fn dm_send(
@@ -7398,12 +7398,13 @@ async fn dm_send(
     id: String,
     to: String,
     text: String,
+    picture: Option<String>,
 ) -> R<()> {
     on_dms(g, r, move |g, r| {
         if g.hosts(&id) {
-            r.dm_send(&id, &to, &text)
+            r.dm_send(&id, &to, &text, picture)
         } else {
-            g.dm_send(&id, &to, &text)
+            g.dm_send(&id, &to, &text, picture)
         }
     })
     .await
