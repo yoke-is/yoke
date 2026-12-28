@@ -6,9 +6,15 @@
 
 const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
-/** The overlay on top: the last modal one in the page. */
+/** The overlay on top: the last visible modal one in the page. */
 function top(): Element | undefined {
-  return [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].at(-1);
+  return [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].filter(el => {
+    for (let at: Element | null = el; at; at = at.parentElement) {
+      const style = getComputedStyle(at);
+      if (at.hasAttribute("hidden") || style.display === "none" || style.visibility === "hidden") return false;
+    }
+    return true;
+  }).at(-1);
 }
 
 /** Where something drawn over the window goes: inside the dialog `showModal()` has open on top, since
@@ -18,14 +24,15 @@ export function topLayer(): HTMLElement {
 }
 
 /** Make `el` modal until the returned release is called. `escape` runs on Escape while `el` is
- *  on top; release gives focus back to `from` when it is still on the page. */
-export function modal(el: HTMLElement, o: { escape?: () => void; from?: HTMLElement | null } = {}): (refocus?: boolean) => void {
+ *  on top; release gives focus back to `from` when it is still on the page. `keepKey` leaves
+ *  keys owned by embedded editors or menus to their own handlers. */
+export function modal(el: HTMLElement, o: { escape?: () => void; from?: HTMLElement | null; keepKey?: (e: KeyboardEvent) => boolean } = {}): (refocus?: boolean) => void {
   el.setAttribute("role", "dialog");
   el.setAttribute("aria-modal", "true");
   const key = (e: KeyboardEvent) => {
     // Taken off the page some other way: its keys are no longer its own.
     if (!el.isConnected) return document.removeEventListener("keydown", key, true);
-    if (top() !== el || e.defaultPrevented) return;
+    if (top() !== el || e.defaultPrevented || o.keepKey?.(e)) return;
     if (e.key === "Escape" && o.escape) {
       e.preventDefault();
       e.stopImmediatePropagation();

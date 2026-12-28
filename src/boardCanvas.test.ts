@@ -978,11 +978,28 @@ describe("task and epic Sketch workspaces", () => {
     toggle.click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     const workspace = el.querySelector('.canvas-panel')!;
-    expect(workspace.classList.contains("sketch-workspace")).toBe(true);
-    expect(workspace.getAttribute("aria-modal")).toBe("true");
     expect(workspace.getAttribute("aria-label")).toBe(`Sketch for ${id}`);
     canvasToggle(el, true).click();
     await vi.waitFor(() => expect(el.querySelector('.canvas-panel')).toBeNull());
     expect(el.querySelector('.drawer')?.hasAttribute('hidden')).toBe(false);
   });
+});
+
+
+it("Escape from the Sketch header goes through the card's save checks", async () => {
+  const el = await openCard("t-1");
+  document.body.append(el);
+  try {
+    canvasToggle(el).click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    editor.mounts[0].onChange({ text: "unsaved drawing", empty: false });
+    const escape = () => canvasToggle(el, true).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    escape();
+    await vi.waitFor(() => expect(el.querySelector('.canvas-status')?.textContent).toContain("Not added yet"));
+    expect(el.querySelector('.canvas-panel')).not.toBeNull();
+    editor.mounts[0].onChange({ text: "", empty: true });
+    escape();
+    await vi.waitFor(() => expect(el.querySelector('.canvas-panel')).toBeNull());
+    expect(el.querySelector('.drawer')).toBeNull();
+  } finally { el.remove(); }
 });

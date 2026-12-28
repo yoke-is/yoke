@@ -3,7 +3,6 @@
 // and the chat's past-sketches shortcut opens only Sketch items in the Library.
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import { chromium, webkit } from 'playwright-core';
 const out = process.argv[2];
 assert.ok(out && process.env.YOKE_MOCK_URL);
@@ -19,7 +18,6 @@ for (const engine of [chromium, webkit]) {
       const shot = async name => {
         const file = `${out}/${engine.name()}-${width}-${name}-${tag}.png`;
         await page.screenshot({ path: file });
-        if (!before && process.env.KITCHEN_AGENT) execFileSync('sh', [`${process.env.HOME}/.yoke/keep-busy/progress-picture.sh`, file, `Sketch: ${name}, with made-up project data (${width}px).`], { env: { ...process.env, KITCHEN_NAME: process.env.KITCHEN_NAME || 'yoke' }, stdio: 'inherit' });
       };
       await page.goto(`${process.env.YOKE_MOCK_URL}?filed&calm&silent&update=none&library=demo`);
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
@@ -55,6 +53,23 @@ for (const engine of [chromium, webkit]) {
         assert.equal(await drawer.getAttribute('data-card'), id);
         await drawer.locator('button.close').click();
       }
+      // The same task opened over chat has a different containing panel from the Board.
+      await page.evaluate(async () => {
+        const { setView, state } = await import('/src/app.ts');
+        setView('chat');
+        (await import('/src/components/chatTaskPanel.ts')).openChatTask(state.selected, 'yoke-7k2.7', null);
+      });
+      await page.locator('.task-panel .drawer .task-canvas-toggle').click();
+      const overChat = page.locator('.task-panel .canvas-panel');
+      await overChat.locator('.excalidraw').waitFor();
+      await shot('task-from-chat');
+      if (!before) {
+        assert.deepEqual(await overChat.boundingBox(), { x: 0, y: 0, width, height: 900 });
+        assert.ok(await overChat.evaluate(el => document.elementFromPoint(3, 3) === el));
+      }
+      await overChat.locator('.task-canvas-toggle').click();
+      await overChat.waitFor({ state: 'detached' });
+      await page.locator('.task-panel .drawer button.close').click();
       await page.evaluate(async () => {
         const { setView, state } = await import('/src/app.ts');
         setView('chat');

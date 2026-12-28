@@ -67,3 +67,18 @@ describe("modal", () => {
     expect(document.activeElement).not.toBe(from);
   });
 });
+
+it("ignores hidden editor dialogs when deciding whose keys to handle", () => {
+  const el = overlay();
+  const hidden = document.createElement('div');
+  hidden.style.display = 'none';
+  const picker = document.createElement('div');
+  picker.setAttribute('aria-modal', 'true');
+  hidden.append(picker);
+  el.append(hidden);
+  const escape = vi.fn();
+  const release = modal(el, { escape });
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  expect(escape).toHaveBeenCalledOnce();
+  release();
+});

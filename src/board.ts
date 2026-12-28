@@ -1208,6 +1208,7 @@ class Board {
             void this.attachedCanvas(id, name)
               .then(() => this.goLive(id, name))
               .catch(() => {}),
+          onClose: () => void this.close(),
           onDiscard: () => void this.closeCanvas(true),
           onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           // A guest's Send goes through the host, like a message: Admit and Hold apply.

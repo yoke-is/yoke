@@ -56,6 +56,8 @@ export interface CanvasOptions {
   kind: string;
   /** It was just added to the bead, which now has a comment naming it. */
   onAttached?: () => void;
+  /** Close requested from the workspace controls, through the card's save checks. */
+  onClose?: () => void;
   /** "Close without saving" (or "without adding") was pressed. */
   onDiscard?: () => void;
   /** A snapshot was sent to agents, in folder `dir` (with a picture or not): tell the
@@ -76,7 +78,7 @@ export class CanvasPanel {
   private readonly status = h("p", { class: "canvas-status", role: "status" });
   private readonly add: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
-  private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the project; the link opens on this sketch" }, "Share");
+  private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the project; the link opens on this canvas" }, "Share");
   private readonly exportMenu = h("div", { class: "export-menu", role: "menu", hidden: "" });
   private readonly exportBox: HTMLElement;
   /** While the Export menu is open, a click anywhere else or Escape closes it. */
@@ -176,7 +178,15 @@ export class CanvasPanel {
   /** Load the scene and the editor. A scene that can't be read is never drawn, so it can't be saved over. */
   async start() {
     const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    this.releaseModal = modal(this.el, { from });
+    this.releaseModal = modal(this.el, {
+      from,
+      escape: () => this.opts.onClose?.(),
+      keepKey: e => {
+        const target = e.target as Node;
+        return (e.key === "Escape" && (!this.exportMenu.hidden || this.host.contains(target)))
+          || (e.key === "Tab" && target instanceof HTMLTextAreaElement && this.host.contains(target));
+      },
+    });
     this.el.querySelector<HTMLButtonElement>(".task-canvas-toggle")?.focus();
     this.host.append(h("p", { class: "canvas-note" }, "Opening the sketch…"));
     try {
