@@ -60,13 +60,15 @@ for (const engine of [chromium, webkit]) for (const width of [1280, 760]) {
     if (out) await page.screenshot({ path: `${out}/card-${name}.png` });
     await page.evaluate(async (id) => {
       const { noteBeads, notedBeads } = await import('/src/chat.ts');
+      const app = await import('/src/app.ts');
+      // The mock drops the label with it, so the app's own polls find it gone too.
+      await app.call('bead_write', { id, bead: 'yoke-7k2.7', write: { kind: 'status', status: 'in_progress' } });
       // A poll that still finds it needing them, then ones that don't, a few minutes apart.
       noteBeads(id, [...notedBeads(id)]);
       noteBeads(id, notedBeads(id).map((b) => b.id === 'yoke-7k2.7' ? { ...b, labels: [] } : b));
       const now = Date.now;
       Date.now = () => now() + 180_000;
       noteBeads(id, [...notedBeads(id)]);
-      const app = await import('/src/app.ts');
       app.setMode({ kind: 'view' });
       app.render();
     }, ID);

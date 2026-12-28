@@ -2,16 +2,17 @@
 // needs nothing. Losing the needs-you label doesn't settle a question by itself: an agent can take it
 // off while it words the same ask again. A question is only taken as over when it names one task and no
 // other, in its opening paragraph, came while Yoke itself saw that task labelled needs-you, the label
-// has stayed off since, and no later question that names the task still waits.
+// then stayed off, and no question about the task that came in the meantime still waits.
 import { beadIdsIn } from "./boardLogic";
 import { browserStore } from "./mentionMarksLogic";
 import { namesBead, stripMarkers, waitingAsks, type Author, type ChatEvent } from "./thread";
 
 interface Seen {
-  /** Each task that needs the person, or stopped a moment ago: from when to when Yoke saw that it did. */
-  needs: Record<string, [from: number, to: number]>;
-  /** Each time a task needed them and then stopped for good, newest first. */
-  over: [id: string, from: number, to: number][];
+  /** Each task that needs the person, or stopped a moment ago: from when to when Yoke saw that it
+   *  did, and since when that it doesn't. */
+  needs: Record<string, [from: number, to: number, off?: number]>;
+  /** Each time a task needed them and then stopped, newest first, and when that was taken as final. */
+  over: [id: string, from: number, to: number, final: number][];
 }
 
 const KEEP = 200;
@@ -61,14 +62,16 @@ export function noteNeeds(project: string, needs: ReadonlySet<string>, ids: read
   const was = seenIn(project);
   const now: Seen = { needs: { ...was.needs }, over: was.over };
   for (const id of needs) now.needs[id] = [was.needs[id]?.[0] ?? began, began];
-  for (const [id, [from, to]] of Object.entries(was.needs)) {
-    if (needs.has(id) || began - to < NEAR_MS) continue;
+  for (const [id, [from, to, off = began]] of Object.entries(was.needs)) {
+    if (needs.has(id)) continue;
+    now.needs[id] = [from, to, off];
+    if (began - off < NEAR_MS) continue;
     delete now.needs[id];
-    now.over = [[id, from, to] as Seen["over"][number], ...now.over].slice(0, KEEP);
+    now.over = [[id, from, to, began] as Seen["over"][number], ...now.over].slice(0, KEEP);
   }
   const same = Object.keys(now.needs).join() === Object.keys(was.needs).join();
   if (!same) changed(project);
-  if (!same || (needs.size && began - (savedAt.get(project) ?? 0) >= SAVE_MS)) save(project, now, began);
+  if (!same || (Object.keys(now.needs).length && began - (savedAt.get(project) ?? 0) >= SAVE_MS)) save(project, now, began);
   else seen.set(project, now);
   return taskAsksVersion(project) !== before;
 }
@@ -80,17 +83,17 @@ export function dropTaskAsks(project: string) {
   changed(project);
 }
 
-/** The task whose need the question `e` was about, once it has stopped needing the person. While it
- *  needs them again there is none: the label may be back for that same question. */
-function endedNeed(project: string, e: ChatEvent): string | null {
+const opens = (e: ChatEvent, task: string) => "text" in e && namesBead(stripMarkers(e.text ?? "").split(/\n[ \t]*\n/)[0], task);
+
+/** The task whose need the question `e` was about, once it has stopped needing the person, and when
+ *  that became final. While it needs them again there is none: the label may be back for that same
+ *  question. */
+function endedNeed(project: string, e: ChatEvent): { task: string; final: number } | null {
   if (e.type !== "reply" && e.type !== "posted") return null;
   const { needs, over: ended } = seenIn(project);
   const over = ended.filter(([id, from, to]) => !(id in needs) && e.at >= from - NEAR_MS && e.at <= to);
-  if (!over.length) return null;
-  const text = stripMarkers(e.text);
-  const opening = text.split(/\n[ \t]*\n/)[0];
-  const task = over.find(([id]) => namesBead(opening, id))?.[0];
-  return task !== undefined && beadIdsIn(text, known.get(project) ?? []).join() === task ? task : null;
+  const found = over.find(([id]) => opens(e, id));
+  return found && beadIdsIn(stripMarkers(e.text), known.get(project) ?? []).join() === found[0] ? { task: found[0], final: found[3] } : null;
 }
 
 /** Of `asks`, all the questions that wait on someone in `project`, those still asked of them. */
@@ -98,8 +101,8 @@ export function stillAsked(project: string, asks: readonly ChatEvent[]): ChatEve
   const ended = new Map(asks.map((e) => [e, endedNeed(project, e)]));
   const open = asks.filter((e) => !ended.get(e));
   return asks.filter((e) => {
-    const task = ended.get(e);
-    return !task || open.some((o) => "text" in o && o.at >= e.at && namesBead(stripMarkers(o.text ?? ""), task));
+    const need = ended.get(e);
+    return !need || open.some((o) => o.at >= e.at && o.at <= need.final && opens(o, need.task));
   });
 }
 

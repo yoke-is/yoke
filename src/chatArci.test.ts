@@ -68,6 +68,8 @@ it("a slow read says what a task needed when it began, not when it landed", asyn
   clock.mockReturnValue(20 * MIN);
   noteBeads("slow", needs, slow);
   noteBeads("slow", [task]);
+  clock.mockReturnValue(23 * MIN);
+  noteBeads("slow", [{ ...task }]);
   expect([over("slow", 9), over("slow", 15)]).toEqual([true, false]);
   // A read so old that its start is forgotten says nothing about when: it doesn't reach back to the first question.
   const old = beadsRead();
@@ -77,6 +79,6 @@ it("a slow read says what a task needed when it began, not when it landed", asyn
   noteBeads("old", [task]);
   clock.mockReturnValue(30 * MIN);
   noteBeads("old", [{ ...task }]);
-  expect([over("old", 1), over("old", 20)]).toEqual([false, true]);
+  expect([over("old", 1), over("old", 23)]).toEqual([false, true]);
   clock.mockRestore();
 });
