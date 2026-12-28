@@ -594,6 +594,10 @@ impl Threads {
         let Some(_turn) = self.take_turn(thread, id)? else {
             return Ok(false);
         };
+        // Its sender saved a handoff before it let the turn go: that sends it.
+        if self.handoff_records().has(id) {
+            return Ok(true);
+        }
         let events = self.load(thread)?;
         let over = (events.iter()).any(|e| matches!(e, Event::Cancelled { id: i, .. } if i == id));
         let Some(mut e) = sent_with_id(&events, id).filter(|_| !over).cloned() else {

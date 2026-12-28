@@ -130,6 +130,7 @@ import type { PageAccess } from "./components/pagePreview";
 import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
 import { beadsRead } from "./beadsReads";
+import { spelled } from "./spelledName";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
 import { onItsWay } from "./components/waitingRoom";
@@ -182,6 +183,11 @@ export const AGE_TICK_MS = 5000;
 const STALE_KEY = "yoke.board.stale.";
 const KINDS_KEY = "yoke.board.kinds.";
 const FACETS_KEY = "yoke.board.facets.";
+/** How wide an open card's panel is before its properties sit beside its description: a panel at
+ *  its usual half of a 1280 px window. */
+const WIDE_PANEL_PX = 620;
+/** In a shorter window the properties would leave ARCI out of view, so any panel stays narrow. */
+const WIDE_WINDOW_HEIGHT_PX = 720;
 /** The longer side of a canvas's picture above a card's comments, in px (drawn at 2x for sharpness). */
 const PREVIEW_PX = 480;
 /** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
@@ -358,7 +364,7 @@ class Board {
   /** Focus the drawer's close button only when a bead is first opened. */
   private focusDrawer = false;
   /** The open priority menu: whose, and where in the board it sits. */
-  private menu: { id: string; top: number; left: number } | null = null;
+  private menu: { id: string; from: string[]; top: number; left: number } | null = null;
   /** A one-line note over the board, e.g. a priority change that failed. */
   private flash: string | null = null;
   /** The panel's audit log is open; closed again for each card opened. */
@@ -711,7 +717,7 @@ class Board {
     if (!ok && !unsure) set(before);
     this.render();
     if (!ok) return;
-    this.toast(to ? `Assigned to ${to}.` : "No one is assigned now.", () => void this.assign({ ...b, assignee: to || null }, before));
+    this.toast(to ? `Assigned to ${spelled(to)}.` : "No one is assigned now.", () => void this.assign({ ...b, assignee: to || null }, before));
     this.reread();
   }
 
@@ -929,7 +935,7 @@ class Board {
       return;
     }
     // Someone else had already made the same choice: there's nothing of this window's to undo.
-    const name = arciName(to);
+    const name = spelled(arciName(to));
     if (done?.changed === false) return this.toast(name ? `${name} was already Accountable.` : "Accountable was already the default.");
     const message = name ? `${name} is Accountable now.` : "Accountable is back to the default.";
     // A host whose Yoke can't check an Undo first: none is offered that would only be refused.
@@ -1549,20 +1555,40 @@ class Board {
     if (this.stopped) return;
     if (this.pressed) return void (this.pressedRedraw = true);
     this.pressedRedraw = false;
-    keepingScroll(this.el, () => this.renderContent());
+    this.drawing = true;
+    try {
+      keepingScroll(this.el, () => this.renderContent());
+    } finally {
+      this.drawing = false;
+    }
     this.followChat();
     // Again once the window's own redraw, which may be around this one, has put scrolling back.
     queueMicrotask(this.followChat);
   }
 
-  /** Keep the open card's chat at its newest message while the person reads there. */
+  private drawing = false;
+
+  /** Keep the open card at its newest message while the person reads there. A card just opened goes
+   *  there once it has a message, unless it needs the person: that one opens at what it asks. */
   private followChat = () => {
-    if (this.chatAtEnd && this.chatList) this.chatList.scrollTop = this.chatList.scrollHeight;
+    const list = this.chatList;
+    if (!list) return;
+    if (this.chatAtEnd === null && list.querySelector(".discussion-line") && !list.querySelector(".task-meta > .unblock")) this.chatAtEnd = true;
+    // What the person just opened in the details, as with Show more, stays where they pressed it.
+    const meta = list.querySelector<HTMLElement>(".task-meta");
+    if (this.pressedDetails !== null && meta && meta.offsetHeight > this.pressedDetails) this.chatAtEnd = false;
+    if (this.chatAtEnd) list.scrollTop = list.scrollHeight;
+    this.markPlace();
   };
-  /** The open card's chat was at its newest message when last scrolled, or has just opened. */
-  private chatAtEnd = true;
+  /** How tall the details were when something in them was just pressed, until that press is drawn. */
+  private pressedDetails: number | null = null;
+  /** The open card was at its newest message when last scrolled; null until it first shows one or
+   *  the person moves it. */
+  private chatAtEnd: boolean | null = null;
+  /** The open card's scroller: its details, then its chat. */
   private chatList: HTMLElement | null = null;
-  /** The chat gets shorter as the message box grows with what is typed. */
+  /** The scroller gets shorter as the message box grows with what is typed, and what is in it longer
+   *  as pictures load. */
   private chatSize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(this.followChat);
 
   private watchChat(list: HTMLElement | null) {
@@ -1573,14 +1599,64 @@ class Board {
     let last = list.scrollTop;
     list.addEventListener("scroll", () => {
       const top = list.scrollTop;
-      const up = top < last;
+      const moved = top !== last, up = top < last;
       last = top;
       if (list !== this.chatList || !list.clientHeight) return;
       // Only a move up leaves the end: this can be told of a follow after the message box has grown.
       if (shouldFollow(top, list.clientHeight, list.scrollHeight)) this.chatAtEnd = true;
-      else if (up) this.chatAtEnd = false;
+      else if (up || (moved && this.chatAtEnd === null)) this.chatAtEnd = false;
+      this.markPlace();
     }, { passive: true });
-    this.chatSize?.observe(list);
+    const meta = list.querySelector<HTMLElement>(".task-meta");
+    // Focus on something out of view scrolls up to it, and a redraw can come before that scroll's
+    // event. Focus a redraw gives back scrolls nothing.
+    meta?.addEventListener("focusin", (ev) => {
+      if (!this.drawing && (ev.target as Element).getBoundingClientRect().top < list.getBoundingClientRect().top) this.chatAtEnd = false;
+    });
+    meta?.addEventListener("click", () => {
+      const tall = this.pressedDetails = meta.offsetHeight;
+      // The second frame comes after the first has told chatSize of any new height.
+      requestAnimationFrame(() => requestAnimationFrame(() => { if (this.pressedDetails === tall) this.pressedDetails = null; }));
+    }, { capture: true });
+    for (const el of [list, ...list.children]) this.chatSize?.observe(el);
+  }
+
+  /** The switch between the open card's details and its chat, which are one scroll. */
+  private placeSwitch(): HTMLElement {
+    const to = (name: string, label: string, go: () => void) => {
+      const button = h("button", { type: "button", "data-place": name, title: label }, name);
+      button.addEventListener("click", go);
+      focusKeyed(button, `task-place-${name}`);
+      return button;
+    };
+    const row = h("div", { class: "task-places", role: "group", "aria-label": "Go to" },
+      to("Details", "Go to the details", () => {
+        this.chatAtEnd = false;
+        if (this.chatList) this.chatList.scrollTop = 0;
+        this.markPlace();
+      }),
+      to("Chat", "Go to the newest message", () => this.goToNewest()));
+    // As it was, so a redraw doesn't change the scroller's height.
+    row.hidden = this.chatList?.parentElement?.querySelector<HTMLElement>(".task-places")?.hidden ?? true;
+    return row;
+  }
+  private goToNewest() {
+    this.chatAtEnd = true;
+    this.followChat();
+  }
+  /** Say which part is in view, and show the switch only when both don't fit. */
+  private markPlace() {
+    const list = this.chatList;
+    const row = list?.parentElement?.querySelector<HTMLElement>(".task-places");
+    const talk = list?.querySelector<HTMLElement>(".task-chat");
+    if (!list?.clientHeight || !row || !talk) return;
+    const hidden = list.scrollHeight <= list.clientHeight + 1;
+    if (row.hidden !== hidden) row.hidden = hidden;
+    const inChat = this.chatAtEnd || talk.getBoundingClientRect().top < list.getBoundingClientRect().top + list.clientHeight / 2;
+    for (const button of row.children) {
+      if ((button.getAttribute("data-place") === "Chat") === inChat) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+    }
   }
 
   /** Keep the open card as drawn while one of its controls is pressed. The press ends at release:
@@ -1646,13 +1722,13 @@ class Board {
     }
   }
 
-  /** Put the drawn nodes on the page. The open card's panel, its scrolling chat and its message box
+  /** Put the drawn nodes on the page. The open card's panel, its scroller and its message box
    *  stay mounted while it is the same card: taking them off the page would end a scroll under way,
    *  a word being composed and a held talk button. */
   private mount(nodes: Node[]) {
     const shown = this.content.querySelector<HTMLElement>(":scope > .drawer");
     const next = nodes.find((n): n is HTMLElement => n instanceof HTMLElement && n.matches(".drawer"));
-    if (!shown || shown.dataset.card !== next?.dataset.card) this.chatAtEnd = true;
+    if (!shown || shown.dataset.card !== next?.dataset.card) this.chatAtEnd = this.pressedDetails = null;
     if (shown && next && shown.dataset.card === next.dataset.card && shown.dataset.parts === next.dataset.parts) {
       for (const part of [".task-top", ".task-meta", ".task-chat"]) {
         shown.querySelector(part)?.replaceChildren(...next.querySelector(part)!.childNodes);
@@ -1666,9 +1742,33 @@ class Board {
     } else this.content.replaceChildren(...nodes);
     const drawer = this.content.querySelector<HTMLElement>(":scope > .drawer");
     this.placeComposer(drawer);
-    this.watchChat(drawer?.querySelector<HTMLElement>(".task-chat") ?? null);
+    this.watchChat(drawer?.querySelector<HTMLElement>(".task-scroll") ?? null);
+    this.layOut(drawer);
     this.fitDescription(drawer);
   }
+  /** A wide panel sets the task's properties beside what it says, with its status and epic first
+   *  among them; a narrower one keeps those right under the title. */
+  private layOut(drawer: HTMLElement | null) {
+    this.panelSize?.disconnect();
+    const top = drawer?.querySelector<HTMLElement>(".task-top");
+    const state = top?.querySelector<HTMLElement>(":scope > .task-state");
+    const side = drawer?.querySelector<HTMLElement>(".task-side");
+    if (!drawer || !top || !state || !side) return drawer?.removeAttribute("data-wide");
+    const place = () => {
+      const wide = drawer.clientWidth >= WIDE_PANEL_PX && window.innerHeight >= WIDE_WINDOW_HEIGHT_PX;
+      drawer.toggleAttribute("data-wide", wide);
+      if (state.parentElement === (wide ? side : top)) return;
+      const active = document.activeElement;
+      if (wide) side.prepend(state);
+      else top.querySelector(".drawer-head")!.after(state);
+      // A move takes focus off what is inside it.
+      if (active instanceof HTMLElement && state.contains(active)) active.focus({ preventScroll: true });
+    };
+    place();
+    this.panelSize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    this.panelSize?.observe(drawer);
+  }
+  private panelSize: ResizeObserver | null = null;
   /** Show the description's "Show more" only when there is more than fits. */
   private fitDescription(drawer: HTMLElement | null) {
     const desc = drawer?.querySelector<HTMLElement>(".desc");
@@ -1709,7 +1809,7 @@ class Board {
     if (!this.el.contains(document.activeElement)) this.focusDrawer = true;
   }
 
-  /** The row under the title: its status, or the Blocked button that says it and why, and the epic
+  /** The row under the title, or first beside the description in a wide panel: its status, or the Blocked button that says it and why, and the epic
    *  it is part of. */
   private stateRow(b: Bead, byId: Map<string, Bead>, status: Column, blocked: HTMLElement | null): HTMLElement {
     const parent = b.parent ? byId.get(b.parent) : undefined;
@@ -2211,6 +2311,7 @@ class Board {
     badge.setAttribute("role", "button");
     badge.setAttribute("tabindex", "0");
     badge.setAttribute("aria-haspopup", "menu");
+    focusKeyed(badge, `rank:${epic.id}`);
     badge.setAttribute("aria-label", `Rank ${n}, change it`);
     badge.title = "Change rank";
     const open = (ev: Event) => {
@@ -2248,6 +2349,7 @@ class Board {
           h("b", {}, `#${i + 1}`),
           h("span", {}, e.epic.id === at.id ? "" : e.epic.title),
         );
+        focusKeyed(item, `rank-menu:${i}`, `rank:${at.id}`);
         item.addEventListener("click", () => {
           this.rankMenu = null;
           void this.rerank(at.id, i);
@@ -2621,8 +2723,9 @@ class Board {
     });
   }
 
-  /** The priority chiclet; on the host's board it opens the menu that changes it. */
-  private pill(b: Bead): HTMLElement {
+  /** The priority chiclet; on the host's board it opens the menu that changes it. An open task
+   *  has two more, `at` its head and among its properties, and shows one of them at a time. */
+  private pill(b: Bead, at: "card" | "head" | "property" = "card"): HTMLElement {
     const pill = chiclet(b.priority);
     const name = priorityLabel(b.priority);
     const title = name ?? "No priority";
@@ -2638,13 +2741,16 @@ class Board {
     pill.setAttribute("role", "button");
     pill.setAttribute("tabindex", "0");
     pill.setAttribute("aria-haspopup", "menu");
+    // One that is hidden can't take focus, so the other gets it.
+    const keys = (at === "card" ? ["card"] : at === "head" ? ["head", "property"] : ["property", "head"]).map((k) => `prio:${b.id}:${k}`);
+    focusKeyed(pill, keys[0]!, ...keys.slice(1));
     const open = (ev: Event) => {
       ev.stopPropagation();
       ev.preventDefault();
       const r = pill.getBoundingClientRect();
       const box = this.el.getBoundingClientRect();
       this.rankMenu = null;
-      this.menu = this.menu?.id === b.id ? null : { id: b.id, top: r.bottom - box.top + 4, left: r.left - box.left };
+      this.menu = this.menu?.id === b.id ? null : { id: b.id, from: keys, top: r.bottom - box.top + 4, left: r.left - box.left };
       this.render();
       this.el.querySelector<HTMLElement>(".prio-menu [aria-checked=true], .prio-menu button")?.focus();
     };
@@ -2666,17 +2772,18 @@ class Board {
     const owned = !!b.assignee && on.some((w) => same(w.owner?.name) === same(b.assignee));
     return [
       line ? h("span", { class: "worker", title: line }, line) : null,
-      b.assignee && !owned ? h("span", { class: "assignee" }, b.assignee) : null,
+      b.assignee && !owned ? h("span", { class: "assignee" }, spelled(b.assignee)) : null,
     ].filter((x): x is HTMLElement => x !== null);
   }
 
-  private priorityMenu(at: { id: string; top: number; left: number }): HTMLElement {
+  private priorityMenu(at: { id: string; from: string[]; top: number; left: number }): HTMLElement {
     const current = this.beads?.find((b) => b.id === at.id)?.priority ?? null;
     return h(
       "div",
       { class: "prio-menu", role: "menu", "aria-label": "Priority", style: `top: ${at.top}px; left: ${at.left}px` },
       ...PRIORITIES.map(({ p, name }) => {
         const item = h("button", { type: "button", role: "menuitemradio", "aria-checked": String(p === current) }, chiclet(p), ` ${name}`);
+        focusKeyed(item, `prio-menu:${p}`, ...at.from);
         item.addEventListener("click", () => this.setPriority(at.id, p));
         return item;
       }),
@@ -2734,7 +2841,7 @@ class Board {
   /** Who has the task, and for an unassigned one a way to start it. */
   private assigneeRow(b: Bead, worker?: Worker): Node | string {
     if (this.server) {
-      return this.server.write && !isEpic(b) ? holderPicker(b.assignee?.trim() ?? "", this.server.people, (to) => void this.hold(b, to)) : b.assignee || nobody();
+      return this.server.write && !isEpic(b) ? holderPicker(b.assignee?.trim() ?? "", this.server.people, (to) => void this.hold(b, to)) : spelled(b.assignee ?? "") || nobody();
     }
     // The host picks who has a task or epic; a guest sees who does.
     if (!this.room && b.status !== "closed") {
@@ -2744,10 +2851,10 @@ class Board {
       return h("div", { class: "assignee-row" }, pick, start);
     }
     if (b.assignee && (worker || this.roster().some((name) => name.toLowerCase() === b.assignee?.trim().toLowerCase()))) {
-      return worker ? taskAgent(worker, b.assignee) : h("span", { class: "task-agent" }, b.assignee);
+      return worker ? taskAgent(worker, spelled(b.assignee)) : h("span", { class: "task-agent" }, spelled(b.assignee));
     }
-    if (this.onCards.get(b.id)?.length) return b.assignee || "Not recorded on the task";
-    if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || nobody();
+    if (this.onCards.get(b.id)?.length) return spelled(b.assignee ?? "") || "Not recorded on the task";
+    if (b.assignee || b.issue_type === "epic" || b.status === "closed") return spelled(b.assignee ?? "") || nobody();
     return this.startRow(b);
   }
 
@@ -2810,10 +2917,11 @@ class Board {
       // Agents on the task beside the one Responsible for it: nothing else on the card names them.
       const others = workers.filter((w) => w !== responsible);
       const size = sizeOf(b);
-      // Shown only while the panel is too narrow for the header to carry them.
-      const narrow = [this.pill(known), size ? h("span", { class: "size pill-size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null].filter((n) => n !== null);
-      for (const n of narrow) n.classList.add("narrow-only");
-      const chips = [...(risk ? [risk] : []), ...others.map((w) => taskAgent(w)), ...labels.map((l) => this.labelChip(l))];
+      // Each named by its data-name where the panel lists them; elsewhere they are a row of chips.
+      const named = (name: string, chip: HTMLElement, ...classes: string[]) => h("span", { class: ["task-prop", ...classes].join(" "), "data-name": name }, chip);
+      // Left out while the header carries them.
+      const inHeader = [named("Priority", this.pill(known, "property"), "in-header"), size ? named("Size", h("span", { class: "size pill-size", title: `Size ${size.code}: ${size.meaning}` }, size.code), "in-header") : null].filter((n) => n !== null);
+      const chips = [...(risk ? [named("Risk", risk)] : []), ...others.map((w) => taskAgent(w)), ...labels.map((l) => this.labelChip(l))];
       // The box uses comments read on their own when they hold more than the copy drawn: none
       // when drawn from the list, or a saved copy older than the Board's latest comment read.
       const early = this.earlyComments(b.id);
@@ -2827,8 +2935,9 @@ class Board {
       body = [
         b.description ? this.description(b.description) : null,
         waitsForPerson ? unblock : null,
-        h("div", { class: `task-labels labels${chips.length ? "" : " narrow-only"}`, role: "group", "aria-label": "Risk, agents and labels" }, ...narrow, ...chips),
-        this.peopleRows(assignee, byId, responsible),
+        h("div", { class: "task-side" },
+          h("div", { class: `task-labels labels${chips.length ? "" : " in-header"}`, role: "group", "aria-label": "Priority, size, risk, agents and labels" }, ...inHeader, ...chips),
+          this.peopleRows(assignee, byId, responsible)),
         this.mediaSection(data),
         this.filesSection(known),
         // Each child as its task ID pill, under its status column.
@@ -2853,15 +2962,16 @@ class Board {
       : null;
     const blocked = blockedFor(this.project.id, id);
     const howLong = blocked ? h("p", { class: "task-blocked-for", "data-task": id }, blocked) : null;
-    // Only the chat scrolls: the title stays above it and the message box below. What is between
-    // the title and the chat scrolls by itself once it would take more than its share of the panel.
+    // One scroll holds the details and then the chat, with the title above it and the message box
+    // below, so the chat has the panel's whole height.
     const writes = talk && this.links.discuss && this.links.mayDiscuss?.() !== false;
     const epic = !!talk?.classList.contains("epic-discussion");
     const panel = h("aside", { class: "drawer", "aria-label": "Task details", "data-card": id, "data-parts": [talk && "chat", writes && "box", this.canvas && "canvas"].filter(Boolean).join(" ") }, this.resize,
       h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` },
-        h("div", { class: "task-top" }, head, state, lease, howLong),
-        h("div", { class: "task-meta" }, note, ...body),
-        talk ? h("div", { class: "task-chat" }, talk) : null,
+        h("div", { class: "task-top" }, head, state, lease, howLong, talk ? this.placeSwitch() : null),
+        h("div", { class: "task-scroll" },
+          h("div", { class: "task-meta" }, note, ...body),
+          talk ? h("div", { class: "task-chat" }, talk) : null),
         writes ? h("div", { class: "task-compose", "data-epic": String(epic) }) : null));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .card-comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     if (this.canvas) panel.hidden = true;
@@ -2933,7 +3043,7 @@ class Board {
   }
 
   private async hold(b: Bead, to: string) {
-    if ((await this.write(b.id, { kind: "assignee", assignee: to })) !== null) this.toast(to ? `${to} has ${this.label(b)}.` : `Nobody has ${this.label(b)} now.`);
+    if ((await this.write(b.id, { kind: "assignee", assignee: to })) !== null) this.toast(to ? `${spelled(to)} has ${this.label(b)}.` : `Nobody has ${this.label(b)} now.`);
     this.reread();
     if (this.detail?.id === b.id) await this.reload(b.id);
   }
@@ -3003,7 +3113,7 @@ class Board {
     const known = byId.get(id) ?? (data && !("kind" in data) ? data.bead : undefined);
     const action = hasTitle ? "Focus task title" : "Focus task status";
     return known
-      ? this.identityPill(known, byId, { open: focus, action, ...(canvasOpen ? {} : { priorityControl: this.pill(known) }) })
+      ? this.identityPill(known, byId, { open: focus, action, ...(canvasOpen ? {} : { priorityControl: this.pill(known, "head") }) })
       : taskIdPill({ id }, focus, { action });
   }
 
@@ -3186,7 +3296,7 @@ class Board {
     if (!ok) put(before);
     this.render();
     const added = names.find((n) => !before.some((b) => arciKey(b) === arciKey(n)));
-    const said = added ? `${arciName(added)} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
+    const said = added ? `${spelled(arciName(added))} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
     if (ok) this.toast(said, () => void this.setList(b, which, before));
   }
 
@@ -3398,6 +3508,8 @@ class Board {
         const data = this.detail?.id === id ? this.detail.data : null;
         const holder = (data && !("kind" in data) ? data.bead.assignee : null) || bead?.assignee || null;
         const settled = stand() ? cardPostGoing(this.project.id, id, words) : () => {};
+        // What was just sent shows, wherever the card was scrolled.
+        if (this.composer === made) this.goToNewest();
         let failure: string | null;
         try {
           failure = await this.links.discuss!(id, words, epic, holder);
