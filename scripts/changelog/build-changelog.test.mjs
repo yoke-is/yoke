@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, onlyShas, partition, prompt, readCommits, MODEL, sync, SYSTEM, withDescriptions } from "./build-changelog.mjs";
+import { beadIds, callCli, CATEGORIES, choreReason, chunks, curate, lateCommits, leak, onlyShas, partition, prompt, readCommits, MODEL, sync, SYSTEM, withDescriptions } from "./build-changelog.mjs";
 
 const c = (o = {}) => ({ sha: "a".repeat(40), date: "2026-12-12T10:40:00-08:00", subject: "Board: drag cards (#42)", body: "", pr: 42, files: ["src/board.ts"], ...o });
 
@@ -224,8 +224,8 @@ describe("sync", () => {
 
 // Each case starts node processes, up to six, which can pass 5 s on a busy machine.
 describe("callCli", { timeout: 30_000 }, () => {
-  // A stand-in `claude`. FAKE_MODE "ok" answers with its arguments, the auth variables it was given and
-  // its call count; "fail" exits 1 on stderr; "is_error" reports an error the way --output-format json
+  // A stand-in `claude`. FAKE_MODE "ok" answers with its arguments, its input, the auth variables it was
+  // given and its call count; "fail" exits 1 on stderr; "is_error" reports an error the way --output-format json
   // does; "auth" is the CLI's rejected-token exit; "garbled" isn't JSON; "flaky" fails twice, then answers.
   const fake = () => {
     const dir = mkdtempSync(join(tmpdir(), "fake-claude-"));
@@ -243,7 +243,7 @@ if (mode === "fail" || (mode === "flaky" && n < 2)) { process.stderr.write("API 
 if (mode === "is_error") { process.stdout.write(JSON.stringify({ is_error: true, result: "API Error: 500 Internal server error" })); process.exit(0); }
 if (mode === "limit") { process.stdout.write(JSON.stringify({ is_error: true, result: process.env.FAKE_SAYS })); process.exit(0); }
 if (mode === "garbled") { process.stdout.write("not json"); process.exit(0); }
-process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ args: process.argv.slice(2), env, calls: n + 1 }) }));
+process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ args: process.argv.slice(2), env, calls: n + 1, input: fs.readFileSync(0, "utf8") }) }));
 `);
     chmodSync(bin, 0o755);
     return bin;
@@ -264,6 +264,13 @@ process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ 
     const out = JSON.parse(await withEnv(vars, () => callCli([c()], { wait: noWait })));
     expect(out.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: null, ANTHROPIC_API: null, ANTHROPIC_AUTH_TOKEN: null, CHANGELOG_TOKEN: null, GH_TOKEN: null });
     expect(out.args.slice(0, 3)).toEqual(["-p", "--model", MODEL]);
+  });
+  it("curates a batch from its pull requests' descriptions too, however late in one the news comes", async () => {
+    const body = `${"Checks and tables. ".repeat(300)}\n\nNothing in the app calls it yet.`;
+    const fetcher = async () => ({ ok: true, json: async () => ({ body }) });
+    const out = JSON.parse(await withEnv({ FAKE_MODE: "ok", CLAUDE_BIN: fake() }, () => curate([c()], { fetcher })));
+    expect(out.input).toContain("description: Checks and tables.");
+    expect(out.input).toContain("Nothing in the app calls it yet.");
   });
   it("runs with no tools, settings or MCP servers", async () => {
     const { args } = JSON.parse(await withEnv({ FAKE_MODE: "ok", CLAUDE_BIN: fake() }, () => callCli([c()], { wait: noWait })));

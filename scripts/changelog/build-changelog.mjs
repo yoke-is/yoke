@@ -27,6 +27,8 @@ import { upgradeNotice } from "./release-copy.mjs";
 export const MODEL = "claude-haiku-5-5";
 const BATCH = 8;
 const POST_MAX = 100;
+// Longer than any description so far: a note that nothing uses the code yet can come last.
+const TEXT_MAX = 10_000;
 const SCAN = 600;
 const CHECK_GRACE_MS = 2 * 60 * 60 * 1000;
 // A commit older than this when first written up is history, not news: stored as already emailed.
@@ -93,9 +95,10 @@ export function onlyShas(argv) {
   return shas;
 }
 
+const oneLine = (text) => text.slice(0, TEXT_MAX).replace(/\s+/g, " ");
 export function prompt(batch) {
   return "Write one entry per commit:\n\n" + batch.map((c, i) =>
-    `${i + 1}. commit ${c.sha.slice(0, 10)}\nsubject: ${c.subject}\nbody: ${c.body.slice(0, 1500).replace(/\n+/g, " ")}\nfiles: ${c.files.slice(0, 25).join(", ")}${c.description ? `\ndescription: ${c.description.slice(0, 1500).replace(/\s+/g, " ")}` : ""}`).join("\n\n");
+    `${i + 1}. commit ${c.sha.slice(0, 10)}\nsubject: ${c.subject}\nbody: ${oneLine(c.body)}\nfiles: ${c.files.slice(0, 25).join(", ")}${c.description ? `\ndescription: ${oneLine(c.description)}` : ""}`).join("\n\n");
 }
 
 // The commits with their pull requests' descriptions, which often say what a squash merge's body doesn't: that
@@ -214,6 +217,9 @@ export async function callCli(batch, { wait = sleep } = {}) {
   }
 }
 
+// The model's reply for one batch: what main() gives sync().
+export const curate = async (batch, options) => callCli(await withDescriptions(batch, options));
+
 const site = () => (process.env.CHANGELOG_URL || "https://yoke.is").replace(/\/$/, "");
 const auth = () => ({ authorization: `Bearer ${process.env.CHANGELOG_TOKEN}`, "user-agent": "yoke-changelog-sync" });
 
@@ -311,8 +317,7 @@ async function main() {
     return;
   }
   if (!fresh.length) { console.log("Changelog up to date: nothing new to curate."); return; }
-  const llm = async (batch) => callCli(await withDescriptions(batch));
-  const r = await sync({ fresh, llm, post, limit, backfill: process.argv.includes("--backfill") });
+  const r = await sync({ fresh, llm: (batch) => curate(batch), post, limit, backfill: process.argv.includes("--backfill") });
   if (r.allFailed) { console.error("::error::every batch failed"); process.exit(1); }
 }
 
