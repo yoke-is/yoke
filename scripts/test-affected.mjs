@@ -97,9 +97,9 @@ function controlsIn(text) {
   const code = withoutComments(text).replace(/\$\{[^}]*\}/g, " ");
   const found = new Set([...code.matchAll(/class(?:Name)?\s*[:=]\s*["'`]([^"'`]*)/g)].flatMap((m) => m[1].split(/\s+/)).filter((w) => /^[a-z][\w-]*$/.test(w)).map((w) => `.${w}`));
   for (const [, a, b, c] of code.matchAll(STRINGS)) {
-    const said = a ?? b ?? c;
+    const said = (a ?? b ?? c).replace(/\\(["'`])/g, "$1");
     for (const [name] of said.matchAll(/(?<!\/)\.[a-z][\w-]*/g)) found.add(name);
-    for (const m of said.matchAll(/(?:(?:aria-label|title|placeholder|alt)[*^]?=|:(?:has-)?text(?:-is)?\(|(?:^|>>\s*)text=)\\?["']?([^"'\]\\)>]+)/g)) found.add(m[1].trim());
+    for (const m of said.matchAll(/(?:(?:aria-label|title|placeholder|alt)[*^]?=|:(?:has-)?text(?:-is)?\(|(?:^|>>\s*)text=)(?:(["'])(.*?)\1|([^"'\])>]+))/g)) if ((m[2] ?? m[3]).trim()) found.add((m[2] ?? m[3]).trim());
     if (/^(?!aria-|data-)[a-z]+(-[a-z]+)+$/.test(said)) found.add(`.${said}`);
     if (/^[A-Z][^.<>]{2,}$/.test(said)) found.add(said);
   }
@@ -115,8 +115,10 @@ const patternsIn = (text) => [...withoutComments(text).matchAll(/(?:(?:name|hasT
 
 /** The changed lines of a diff, those that start with one of `signs`, file by file. */
 const linesOf = (diff, signs) => diff.split(/^diff --git /m).map((part) => ({ css: /^\S+\.css /.test(part), lines: part.split("\n").filter((l) => signs.includes(l[0]) && !/^(---|\+\+\+) /.test(l)).join("\n") }));
+/** `text` whole, for strings that run over lines, and line by line, as one odd quote shifts every string after it. */
+const bothWays = (text) => [text, ...text.split("\n")];
 const classesIn = (style) => style.match(/\.[a-z][\w-]*/g) ?? [];
-const namesOn = (diff, signs) => new Set(linesOf(diff, signs).flatMap(({ css, lines }) => (css ? classesIn(lines) : [...controlsIn(lines)])));
+const namesOn = (diff, signs) => new Set(linesOf(diff, signs).flatMap(({ css, lines }) => (css ? classesIn(lines) : bothWays(lines).flatMap((l) => [...controlsIn(l)]))));
 
 /** The browser checks that still name a class or label the change took out of src/, with those names.
  *  Playwright finds a control by part of its label or by a pattern too, so a check's words count when a
@@ -124,19 +126,17 @@ const namesOn = (diff, signs) => new Set(linesOf(diff, signs).flatMap(({ css, li
  *  `sinceFork`, which has what main removed since the branch began: the branch may have written it for the old name. */
 function checksLeftBehind(files, read, changed, diff, sinceFork) {
   if (!namesOn(diff + sinceFork, "-").size) return [];
-  // Read whole, for text that runs over lines, and line by line, as one odd quote shifts every string after it.
-  const bothWays = (f) => [read(f), ...read(f).split("\n")];
-  const src = files.filter((f) => f.startsWith("src/") && !isUiTest(f)).flatMap(bothWays);
+  const src = files.filter((f) => f.startsWith("src/") && !isUiTest(f)).flatMap((f) => bothWays(read(f)));
   // A class is still there when a string in the code can set it. A style left behind for it can't, nor can a sentence.
-  const strings = files.filter((f) => /^src\/.*\.(ts|tsx|js|mjs)$/.test(f) && !isUiTest(f)).flatMap(bothWays).flatMap((text) => [...withoutComments(text).matchAll(STRINGS)].map(([, a, b, c]) => a ?? b ?? c));
+  const strings = files.filter((f) => /^src\/.*\.(ts|tsx|js|mjs)$/.test(f) && !isUiTest(f)).flatMap((f) => bothWays(read(f))).flatMap((text) => [...withoutComments(text).matchAll(STRINGS)].map(([, a, b, c]) => a ?? b ?? c));
   const words = new Set(strings.filter((said) => !/^[A-Z].*\s/.test(said)).flatMap((said) => said.match(/[a-z][\w-]*/g) ?? [])), left = [...new Set(src.flatMap((text) => [...controlsIn(text)]))].filter((n) => !n.startsWith("."));
   // The start of a class the code finishes with a value: `count-${color}`.
   const starts = [...new Set(strings.flatMap((said) => [...said.matchAll(/([a-z][\w-]*-)\$\{/g)].map((m) => m[1])))];
-  const canSet = (name) => words.has(name) || starts.some((start) => name.startsWith(start));
   const labelsLeft = new Set(left), styled = new Set(files.filter((f) => /^src\/.*\.css$/.test(f)).flatMap((f) => classesIn(read(f))));
-  // An edited style takes its class off no element, so one found only on such a line is gone when no style has it.
-  const goneIn = (d) => [...new Set(linesOf(d, "-").flatMap(({ css, lines }) => (css ? classesIn(lines).filter((n) => !styled.has(n)) : [...controlsIn(lines)])))]
-    .filter((n) => (n.startsWith(".") ? !canSet(n.slice(1)) : !labelsLeft.has(n)));
+  // An edited style takes its class off no element: one found only there is gone when no style has it and no code builds it.
+  const goneIn = (d) => [...new Set(linesOf(d, "-").flatMap(({ css, lines }) => (css
+    ? classesIn(lines).filter((n) => !styled.has(n) && !starts.some((start) => n.startsWith(`.${start}`)))
+    : bothWays(lines).flatMap((l) => [...controlsIn(l)]))))].filter((n) => (n.startsWith(".") ? !words.has(n.slice(1)) : !labelsLeft.has(n)));
   const gone = goneIn(diff), goneToChanged = [...new Set([...gone, ...goneIn(sinceFork)])];
   return files.filter(isCheck).map((check) => {
     const from = changed.includes(check) ? goneToChanged : gone, labels = from.filter((n) => !n.startsWith("."));

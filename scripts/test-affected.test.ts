@@ -242,6 +242,18 @@ describe("the browser checks a change may break", () => {
     const texts = { "src/side.ts": 'button("Post");', "dev/a.check.mjs": "page.getByText('Send it');" };
     expect(left(texts, diffOf("src/side.ts", '-button("Send it");', '+button("Post");'), ["dev/a.check.mjs"], "")).toEqual([{ check: "dev/a.check.mjs", why: ["Send it"] }]);
   });
+  it("include one whose class the code wrote out in full, though it builds something else that starts the same", () => {
+    const texts = { "src/side.ts": 'h("nav", { class: "trail", "data-key": `page-${name}` });', "dev/a.check.mjs": "page.locator('.page-breadcrumb');" };
+    expect(left(texts, diffOf("src/side.ts", '-h("nav", { class: "page-breadcrumb" });'))).toEqual([{ check: "dev/a.check.mjs", why: [".page-breadcrumb"] }]);
+  });
+  it("read a label whole, with the apostrophe or bracket in it", () => {
+    const texts = { "src/side.ts": 'button("What else");', "dev/a.check.mjs": `page.locator('[aria-label="What\\'s new (all)"]');` };
+    expect(left(texts, diffOf("src/side.ts", '-button("What\'s new (all)");'))).toEqual([{ check: "dev/a.check.mjs", why: ["What's new (all)"] }]);
+  });
+  it("include one whose label was removed between the ends of two longer texts", () => {
+    const texts = { "src/side.ts": "", "dev/a.check.mjs": "page.getByText('Send it');" };
+    expect(left(texts, diffOf("src/side.ts", "-end of one`);", '-button("Send it");', "-say(`start of another"))).toEqual([{ check: "dev/a.check.mjs", why: ["Send it"] }]);
+  });
   it("aren't those whose label is still there after an odd quote, or in text over two lines", () => {
     const texts = { "src/side.ts": 'say(`Two\nlines`);\nconst odd = /`/;\nbutton("Send it", open, "send-row");\nsay(`done`);', "dev/a.check.mjs": "page.getByText('Send it'); page.locator('.send-row'); page.getByText(/^Two/);" };
     expect(left(texts, diffOf("src/side.ts", '-if (old) button("Send it", open, "send-row"); say("Two lines");', '+button("Send it", open, "send-row");'))).toEqual([]);
