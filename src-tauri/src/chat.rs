@@ -36,7 +36,7 @@ pub use deliver::Fate;
 mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
-pub(crate) use pickup::phone_text;
+pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
 mod reaction;
 mod secret_link;
