@@ -2463,7 +2463,9 @@ mod tests {
         assert!(writes_so_far(&w, " \n"));
         assert!(writes_so_far(&w, "I'm passing\nHANDOFF lead"));
         // A mark is Yoke's to act on, and goes from the finished reply too.
-        assert!(writes_so_far(&w, "<!-- yoke:urgent -->"));
+        for so_far in ["<", "<!-", "<!--", "<!-- yoke:urg", "<!-- yoke:urgent -->"] {
+            assert!(writes_so_far(&w, so_far));
+        }
         assert_eq!(told.try_iter().count(), 0);
         assert!(writes_so_far(&w, "<!-- yoke:urgent -->\nI'm passing"));
         let record = (w.rig.bridge.store().dir()).join(format!("front-line/{}.json", w.id));

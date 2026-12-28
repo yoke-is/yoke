@@ -1999,8 +1999,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const none = trying || unknown ? null : tried;
   const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
   const standing = target && !server && (wait === "working" || wait === "slow") ? handoffOf(p.id, t.id) : undefined;
-  // The agent it was written to was interrupted, and nobody else has it since.
-  const interrupted = (wait === "working" || wait === "slow") && !!t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t) && (!standing || standing.to === t.cook);
+  // The agent it was written to was interrupted, and is the one it still waits on.
+  const interrupted = (wait === "working" || wait === "slow") && !!t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t) && (!standing || waitsOn(standing) === t.cook);
   const handoff = interrupted ? undefined : standing;
   if (handoff) f.append(...again, handoffLine(p, t, handoff, target!, mine, name, grouped));
   else if (server) {
@@ -2284,7 +2284,7 @@ function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mi
   if (cancel) (cancel as HTMLButtonElement).disabled = isCancelling(t.id);
   return h("div", { class: "working handoff" }, waitingDots(cancel && withContext(cancel, controlContext("Cancel this message", p))), h("span", {}, words), ask,
     err ? h("span", { class: "poll-error" }, ` · can't check for a reply right now (${err})`) : null,
-    t.cook && line.to === t.cook && has?.state === "busy" && !blocked ? interruptControl(p, t, name) : null);
+    t.cook && on?.name === t.cook && on.state === "busy" && !blocked ? interruptControl(p, t, name) : null);
 }
 
 /** Cancel in words, for a message with no dots to hover: nothing sends it until the person asks. */

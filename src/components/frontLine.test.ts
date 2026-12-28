@@ -101,10 +101,13 @@ it("keeps what a person has to act on in view of the handoff", () => {
     // Once the findings are in, it waits on the lead alone.
     stands({ stage: "findings_in", to: "eng1", lead_ticket: "t2" });
     Object.assign(eng, held);
-    expect(line(draw())).toMatch(/^Dragon is finishing the answer/);
+    expect(line(draw())).toBe("Dragon is finishing the answer");
+    // Its own busy turn is on something else by then, so an interrupt of it says nothing of this.
     Object.assign(eng, { blocked: undefined });
+    expect(line(draw())).toBe("Dragon is finishing the answer");
+    expect(line(draw({ type: "interrupted", id: "i0", at: at + 1, to: "p", label: "eng1", cook: "eng1" }))).toBe("Dragon is finishing the answer");
     Object.assign(lead, held);
-    expect(line(draw())).toMatch(/^Findings are in, waiting for Dragon, who is blocked/);
+    expect(line(draw())).toBe("Findings are in, waiting for Dragon, who is blocked");
     Object.assign(lead, { blocked: undefined });
     stands({ stage: "picked_up", to: "eng1", at });
     chat.pollError.set("m1", "the Mac didn't answer");

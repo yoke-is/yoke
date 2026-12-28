@@ -61,6 +61,18 @@ pub struct FrontText {
 
 pub(super) type FrontTextSink = Box<dyn Fn(FrontText) + Send + Sync>;
 
+/// `text` up to a comment that has begun at its end and not closed, so none shows half written.
+fn before_open_mark(text: &str) -> &str {
+    const OPEN: &str = "<!--";
+    if let Some(at) = text.rfind(OPEN).filter(|at| !text[*at..].contains("-->")) {
+        return &text[..at];
+    }
+    (1..OPEN.len())
+        .rev()
+        .find_map(|n| text.strip_suffix(&OPEN[..n]))
+        .unwrap_or(text)
+}
+
 impl HandoffLine {
     /// None once it is answered or ended, and for one that never went: the thread says those.
     pub(super) fn of(r: &Record) -> Option<HandoffLine> {
@@ -157,8 +169,8 @@ impl Threads {
         session: &str,
         text: &str,
     ) -> Result<bool> {
-        // As the finished reply is judged.
-        let text = &crate::reply_review::without_attention_markers(text);
+        // As the finished reply is judged. A mark still being written waits for its end.
+        let text = &crate::reply_review::without_attention_markers(before_open_mark(text));
         let shown = self.front_line(bridge, thread, id, |r, h| {
             let may = r.publish(session, h)?;
             // Under the record's lock, so no piece comes after it was taken back.
