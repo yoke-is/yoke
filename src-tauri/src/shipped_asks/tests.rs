@@ -396,6 +396,15 @@ fn an_epic_is_told_of_when_the_task_that_cites_its_message_cant_be() {
         other[field] = value;
         assert!(told(&other).ends_with("“Exports”."), "{field}");
     }
+    // An epic inside it is told of by its own tasks' pull requests, so it can be.
+    asked["issue_type"] = json!("epic");
+    asked["close_reason"] = json!("All done");
+    assert!(told(&asked).ends_with("“Exports”."), "it has no tasks");
+    built["parent"] = json!("p-3");
+    let posts = Room::once(&[epic, built, asked], &github);
+    assert_eq!(posts.len(), 1);
+    let first = posts[0].1.lines().next().unwrap();
+    assert!(first.ends_with("“Pick a format”."), "{posts:?}");
 }
 
 #[test]

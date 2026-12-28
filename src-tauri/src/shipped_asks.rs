@@ -166,26 +166,38 @@ fn done<'a>(beads: &'a [Bead], seen: &Seen, now: u64) -> Vec<Done<'a>> {
             children.entry(up).or_default().push(b);
         }
     }
-    let refs_of = |b: &Bead| pull_refs(b.close_reason.as_deref().unwrap_or_default());
+    // All the pull requests a task is told of with.
+    let refs_of = |b: &Bead| {
+        let mut refs = pull_refs(b.close_reason.as_deref().unwrap_or_default());
+        if b.issue_type == "epic" {
+            for task in under(&b.id, &children) {
+                refs.extend(pull_refs(task.close_reason.as_deref().unwrap_or_default()));
+            }
+        }
+        let mut seen = HashSet::new();
+        refs.retain(|r| seen.insert(r.clone()));
+        refs
+    };
     let mut found: Vec<Done> = (beads.iter())
         .filter(|b| !seen.settled.contains_key(&b.id))
         .filter_map(|bead| {
             let closed = closed_lately(bead, seen, now)?;
-            let (mut cites, mut refs) = (cited(bead), refs_of(bead));
-            if bead.issue_type == "epic" && !cites.is_empty() {
+            let mut cites = cited(bead);
+            if cites.is_empty() {
+                return None;
+            }
+            if bead.issue_type == "epic" {
                 for task in under(&bead.id, &children) {
-                    let made = refs_of(task);
-                    if !made.is_empty() && closed_lately(task, seen, now).is_some() {
-                        let theirs = cited(task);
+                    let theirs = cited(task);
+                    if cites.iter().any(|id| theirs.contains(id))
+                        && closed_lately(task, seen, now).is_some()
+                        && !refs_of(task).is_empty()
+                    {
                         cites.retain(|id| !theirs.contains(id));
-                    }
-                    for r in made {
-                        if !refs.contains(&r) {
-                            refs.push(r);
-                        }
                     }
                 }
             }
+            let refs = refs_of(bead);
             (!cites.is_empty() && !refs.is_empty()).then_some(Done {
                 bead,
                 closed,
