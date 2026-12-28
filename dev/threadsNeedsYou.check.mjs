@@ -27,7 +27,9 @@ for (const engine of [chromium, webkit]) for (const width of [1280, 760]) {
     await page.goto(`${process.env.YOKE_MOCK_URL}?demochannels&calm&silent&update=none&relay=up&members=3`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     // The mark needs the task list, and what it asks about must have been seen needing them.
-    await page.waitForFunction(async (id) => (await import('/src/chat.ts')).chat.beadNeedsYou.get(id)?.has('yoke-7k2.7'), ID);
+    // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+    await page.evaluate(async () => { window.__chat = (await import('/src/chat.ts')).chat; });
+    await page.waitForFunction((id) => window.__chat.beadNeedsYou.get(id)?.has('yoke-7k2.7'), ID);
     // Its times are from the last two minutes, since a question from before Yoke saw the task need them
     // goes on waiting. Recorded now: the sample chat's own later messages from the person would answer the question.
     const events = [sent('t', 1.7, 'How is the board coming?'), answer('t', 1.6, `<!-- yoke:needs-answer -->\n${ASK}`), ...long];
@@ -35,7 +37,7 @@ for (const engine of [chromium, webkit]) for (const width of [1280, 760]) {
       const { call } = await import('/src/app.ts');
       for (const event of events) await call('chat_record', { id, event });
     }, [ID, events]);
-    await page.waitForFunction(async ([id, n]) => (await import('/src/chat.ts')).chat.threads.get(id)?.some((e) => e.id === n), [ID, 's13']);
+    await page.waitForFunction(([id, n]) => window.__chat.threads.get(id)?.some((e) => e.id === n), [ID, 's13']);
     await page.locator('.threads-row').click();
     await page.locator('.threads-picks button', { hasText: 'All' }).click();
     const row = page.locator('.threads-item[data-thread="t"]');
