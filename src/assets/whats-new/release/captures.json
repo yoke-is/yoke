@@ -1,72 +1,111 @@
 {
-  "version": "0.1.48",
-  "source": "2db92bf02297bdca69dc5608a2f18ccb44a72d13",
+  "version": "0.1.50",
+  "source": "5e7d22bb2fe1c28843a7eeb5b094721664d379ee",
   "images": [
     {
-      "id": "sketch-send",
-      "file": "sketch-send.png",
-      "alt": "The sketch canvas over the whole window, with a drawing and the list of people to send it to as a DM",
+      "id": "task-chat",
+      "file": "task-chat.png",
+      "alt": "A task open on the Board: its conversation fills the panel, with Details and Chat at the top and the message box at the bottom",
       "steps": [
         {
-          "text": "Send the sketch and its note to the chat.",
-          "x": 79.8,
-          "y": 77.3
+          "text": "It opens at the newest message, and the conversation fills the panel.",
+          "x": 70,
+          "y": 72.2
         },
         {
-          "text": "Or pick one or more people to send it to as a DM.",
-          "x": 21.1,
-          "y": 85.4
+          "text": "Press Details for what the task is about, and Chat to come back.",
+          "x": 54.3,
+          "y": 33.3
         }
       ]
     },
     {
-      "id": "agent-queue",
-      "file": "agent-queue.png",
-      "alt": "The Inbox, where an approved new agent named Finch waits its turn to start",
+      "id": "picture-take-back",
+      "file": "picture-take-back.png",
+      "alt": "A picture in a thread, with your thumbs up counted and the feedback buttons under the picture",
       "steps": [
         {
-          "text": "Approved once, this agent starts by itself when it’s its turn.",
-          "x": 46.1,
-          "y": 41.6
+          "text": "A click anywhere on the picture opens it, and does nothing else.",
+          "x": 65.5,
+          "y": 34.8
         },
         {
-          "text": "Changed your mind? Deny it before it starts.",
-          "x": 92.3,
-          "y": 36.4
+          "text": "The buttons are under it now. Press your thumb again to take it back.",
+          "x": 66,
+          "y": 56
         }
       ]
     },
     {
-      "id": "reply-model",
-      "file": "reply-model.png",
-      "alt": "A Concierge’s reply in a thread, with the model that wrote it beside its time",
+      "id": "thread-new-replies",
+      "file": "thread-new-replies.png",
+      "alt": "An open thread, scrolled up, with a button at its foot that says 2 new replies came in below",
       "steps": [
         {
-          "text": "The Concierge’s reply, in the message’s thread.",
-          "x": 58.6,
-          "y": 41.9
+          "text": "Scrolled up, the thread stays where you’re reading.",
+          "x": 75,
+          "y": 58.8
         },
         {
-          "text": "The model that wrote this reply. Rest your pointer on it for its full name.",
-          "x": 61.7,
-          "y": 38.4
+          "text": "Press this to go to the first new reply.",
+          "x": 75,
+          "y": 75.4
         }
       ]
     },
     {
-      "id": "selection-help",
-      "file": "selection-help.png",
-      "alt": "A selected part of Yoke, with a Help button beside the image’s buttons",
+      "id": "groups",
+      "file": "groups.png",
+      "alt": "The Groups list with a group called Engineering, and its name offered after typing @ in the message box",
       "steps": [
         {
-          "text": "Drag over any part of Yoke to select it.",
-          "x": 50,
-          "y": 48.6
+          "text": "Groups sit above your channels. Press New group to make one.",
+          "x": 24,
+          "y": 38.2
         },
         {
-          "text": "Press Help to ask about it.",
-          "x": 63.2,
-          "y": 77.6
+          "text": "Type @ and the group’s name to mention everyone in it.",
+          "x": 44.7,
+          "y": 59.2
+        }
+      ]
+    },
+    {
+      "id": "new-chat",
+      "file": "new-chat.png",
+      "alt": "New chat, with two people chosen and a message written to them",
+      "steps": [
+        {
+          "text": "Pick a channel, a group, or one or more people.",
+          "x": 36.5,
+          "y": 46.3
+        },
+        {
+          "text": "It says who gets it, and how, before you send.",
+          "x": 49.5,
+          "y": 57.8
+        }
+      ]
+    },
+    {
+      "id": "get-support",
+      "file": "get-support.png",
+      "alt": "A support ticket about a selected part of Yoke: a thank-you, the ticket’s number and the picture that was sent",
+      "steps": [
+        {
+          "text": "One press on Get support sent this ticket. Here is its number.",
+          "x": 76.4,
+          "y": 26.1
+        },
+        {
+          "text": "This is the picture that went with it.",
+          "x": 82.5,
+          "y": 50.1
+        },
+        {
+          "text": "Add anything else here, if you like.",
+          "x": 82.5,
+          "y": 82.3
         }
       ]
     }
