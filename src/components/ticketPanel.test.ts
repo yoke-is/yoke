@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { selected: "p1", view: "chat", mode: { kind: "view" }, projects: [] } }));
 vi.mock("../app", () => app);
-vi.mock("../stopSignal", () => ({ connectionsRunning: () => true, onResume: () => {} }));
+vi.mock("../stopSignal", () => ({ connectionsRunning: () => true, onResume: () => {}, onStop: () => {} }));
 const signin = vi.hoisted(() => ({ then: null as null | (() => void), who: "user_a" as string | null }));
 vi.mock("../signin", () => ({ signedIn: (_what: string, then: () => void) => void (signin.then = then), signedInPerson: () => (signin.who ? { user_id: signin.who } : null), signInAgain: () => false }));
 vi.mock("./chatTaskPanel", () => ({ chatTaskRequest: () => null }));
@@ -234,5 +234,107 @@ it("an answer that goes while another ticket is open clears only its own words f
     await new Promise((r) => setTimeout(r, 0));
     expect(box().value).toBe(left);
   }
+  resetTicket();
+});
+
+/** Types as a person does: the box tells the panel. */
+function type(box: HTMLTextAreaElement, words: string) {
+  box.value = words;
+  box.dispatchEvent(new Event("input"));
+}
+
+it("thanks the person for a selection's ticket, shows what went, keeps an unsent draft, and tells failure apart", async () => {
+  const { startTicket, reportSelection, resetTicket } = await import("../supportTicket");
+  const { ticketPanel } = await import("./ticketPanel");
+  resetTicket();
+  app.call.mockReset();
+  const p = { id: "p1", name: "Site" } as never;
+  const picture = "data:image/png;base64,aGk=";
+  const context = '[Selected in Yoke]\nBoard\n{"kind":"region","text":"Save is greyed out"}\n[End of selection]';
+  startTicket(p, "I need support for...");
+  type(ticketPanel(p)!.querySelector("textarea")!, "My half-written words");
+  reportSelection(p, { context, picture });
+  const top = () => ticketPanel(p)!.querySelector<HTMLElement>(".ticket-top")!;
+  const button = (name: string) => [...ticketPanel(p)!.querySelectorAll("button")].find((b) => b.textContent === name);
+  const compose = () => ticketPanel(p)!.querySelector<HTMLElement>(".ticket-compose")!;
+  expect(top().textContent).toContain("once you're signed in");
+  expect([compose().hidden, top().querySelector("img")!.getAttribute("src")]).toEqual([true, picture]);
+  app.call.mockRejectedValueOnce({ kind: "support", message: "Yoke couldn't reach yoke.is." });
+  signin.then!();
+  await vi.waitFor(() => expect(top().querySelector('[role="alert"]')?.textContent).toBe("Not sent. Yoke couldn't reach yoke.is."));
+  expect(top().textContent).not.toContain("Thank you");
+  const made = { number: 42, subject: "About", url: "https://yoke.is/support/t/#ab", status: "awaiting_support", messages: [{ role: "user", body: "About", created_at: "" }] };
+  let answer!: (v: unknown) => void;
+  app.call.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+  button("Try again")!.click();
+  signin.then!();
+  await vi.waitFor(() => expect(button("Sending…")!.disabled).toBe(true));
+  answer(made);
+  await vi.waitFor(() => expect(top().textContent).toContain("Thank you. Yoke's support team has this picture and the text of what you selected."));
+  expect(top().querySelector(".ticket-created")!.textContent).toContain("Created ticket #42");
+  const box = compose().querySelector("textarea")!;
+  expect([compose().hidden, box.value, box.placeholder]).toEqual([false, "My half-written words", "Add a comment (optional)"]);
+  // Those words are for that ticket now, and wait with it. Create ticket after one that didn't go: words
+  // typed before it are still there.
+  reportSelection(p, { context, picture });
+  expect(compose().querySelector("textarea")!.value).toBe("");
+  startTicket(p, "I need support for...");
+  expect(compose().querySelector("textarea")!.value).toBe("I need support for...");
+  type(compose().querySelector("textarea")!, "My half-written words");
+  reportSelection(p, { context, picture });
+  ticketPanel(p);
+  startTicket(p, "I need support for...");
+  expect([compose().hidden, compose().querySelector("textarea")!.value]).toEqual([false, "My half-written words"]);
+  reportSelection(p, { context, picture });
+  app.call.mockResolvedValueOnce(made);
+  signin.then!();
+  await vi.waitFor(() => expect(button("View all your tickets")).toBeTruthy());
+  // An answer half written there waits with that ticket when another selection's takes the panel.
+  type(compose().querySelector("textarea")!, "One more thing");
+  app.call.mockResolvedValueOnce({ ...made, number: 43, url: "https://yoke.is/support/t/#cd" });
+  reportSelection(p, { context, picture });
+  expect(compose().querySelector("textarea")!.value).toBe("");
+  signin.then!();
+  await vi.waitFor(() => expect(top().textContent).toContain("Created ticket #43"));
+  app.call.mockImplementation(async (cmd: string) => cmd === "support_tickets_mine" ? { tickets: [{ number: 42, subject: "About", status: "awaiting_support", updated_at: "", url: made.url, signed_in: true }], more: false } : made);
+  button("View all your tickets")!.click();
+  await vi.waitFor(() => expect(ticketPanel(p)!.querySelector(".ticket-row")).not.toBeNull());
+  ticketPanel(p)!.querySelector<HTMLButtonElement>(".ticket-row")!.click();
+  expect(ticketPanel(p)!.querySelector("textarea")!.value).toBe("One more thing");
+  resetTicket();
+});
+
+it("doesn't offer to send again a selection's ticket that was made but not kept, and says when the picture didn't go", async () => {
+  const { reportSelection, resetTicket } = await import("../supportTicket");
+  const { ticketPanel } = await import("./ticketPanel");
+  app.call.mockReset();
+  const p = { id: "p1", name: "Site" } as never;
+  const s = { context: "", picture: "data:image/png;base64,aGk=" };
+  const said = "Yoke made the ticket but couldn't save its link on this Mac.";
+  app.call.mockRejectedValueOnce({ kind: "support-made", message: said });
+  reportSelection(p, s);
+  signin.then!();
+  await vi.waitFor(() => expect(ticketPanel(p)!.querySelector('[role="alert"]')!.textContent).toBe(said));
+  expect([...ticketPanel(p)!.querySelectorAll(".ticket-top button")].map((b) => b.textContent)).toEqual(["View all your tickets"]);
+  app.call.mockResolvedValueOnce({ number: 43, subject: "About", url: "https://yoke.is/support/t/#ab", status: "awaiting_support", messages: [], picture_dropped: true });
+  reportSelection(p, s);
+  signin.then!();
+  await vi.waitFor(() => expect(ticketPanel(p)!.querySelector(".ticket-thanks")!.textContent).toContain("but not the picture"));
+  expect(ticketPanel(p)!.querySelector(".ticket-picture")).toBeNull();
+  resetTicket();
+});
+
+it("closing the panel throws its draft away, also where nothing redraws it before the next one", async () => {
+  const { reportSelection, resetTicket } = await import("../supportTicket");
+  const { ticketPanel } = await import("./ticketPanel");
+  resetTicket();
+  const p = { id: "p1", name: "Site" } as never;
+  const s = { context: "", picture: "data:image/png;base64,aGk=" };
+  reportSelection(p, s);
+  const panel = ticketPanel(p)!;
+  type(panel.querySelector("textarea")!, "zqxv");
+  panel.querySelector<HTMLButtonElement>(".side-panel-close")!.click();
+  reportSelection(p, s);
+  expect(ticketPanel(p)!.querySelector("textarea")!.value).toBe("");
   resetTicket();
 });
