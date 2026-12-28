@@ -78,6 +78,7 @@
 //                       heldhire=busy: another agent is starting, so Approve queues it, and
 //                       __hire("starting" | "added" | "a failure's words") moves it on
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
+//   heldrestart         the reviewer is held for a turn that was never seen to end, until its Restart
 //   kitchen=old         this Mac's kitchen is too old to change a Concierge's model
 //   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
@@ -1245,6 +1246,9 @@ let ownedRooms = [
   { room: "8899aabbccddeeff0011223344556677", created: Date.UTC(2026, 11, 9), project: null, name: "Launch plan", on_server: true, ...onLiveServer },
   { room: "7788990011aabbccddeeff2233445566", created: Date.UTC(2026, 6, 20), project: null, name: "Launch plan", old_room: true, relay: "https://relay-staging.yoke.is", test_server: true },
 ];
+/** `?heldrestart`: the reviewer is held for a turn that was never seen to end, until its Restart. */
+const held = params.has("heldrestart") ? status.agents.find((x) => x.name === "reviewer") : undefined;
+if (held) Object.assign(held, { state: "blocked", blocked: { id: "startup", kind: "startup", reason: "reviewer's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart reviewer on the delivery mod by itself. To restart it now with its conversation, run kitchen restart reviewer. If that turn is still running, this ends it." } });
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);
 
@@ -1955,6 +1959,11 @@ mockIPC(async (cmd, args) => {
     movedBack = true;
     // The lead's move back is a request Kitchen finishes when the lead resumes on the account.
     return { state: a.cook === "sous" ? "lead_pending" : "moved" };
+  }
+  if (cmd === "agent_restart") {
+    await new Promise((done) => setTimeout(done, 1500));
+    if (held) Object.assign(held, { state: "idle", blocked: null });
+    return { state: "back" };
   }
   if (cmd === "agent_retire") {
     if (status.agents.find((x) => x.name === a.cook)?.role === "sous") throw { kind: "invalid", message: "The Concierge can't be retired." };
