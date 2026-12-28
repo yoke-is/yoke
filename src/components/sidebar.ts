@@ -23,6 +23,7 @@ import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
 import { closeOnPressOutside } from "./pressOutside";
 import { openDialog } from "./dialogs";
+import { spelled } from "../spelledName";
 import { inviteOffer } from "./inviteOffer";
 
 type Navigate = (go: () => void) => void;
@@ -248,13 +249,14 @@ function projectSections(rows: HTMLElement[]): HTMLElement | null {
 
 /** Folds the sidebar to its icons, or opens it again; the choice is kept for this window. */
 function sideToggle(rail: boolean): HTMLElement {
-  return iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
+  return focusKeyed(iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
     // A rename in progress has no room in the rail: it ends unsaved, as Escape would.
     if (state.mode.kind === "rename") state.mode = { kind: "view" };
     setSideCollapsed(!rail);
     render();
+    // WebKit doesn't focus a clicked button, so the redraw had no focus to give back.
     document.querySelector<HTMLElement>("nav.side .side-toggle")?.focus();
-  }, "side-toggle");
+  }, "side-toggle"), "side-toggle");
 }
 
 /** A row's words, which a sidebar folded to icons keeps only for screen readers and tooltips. */
@@ -359,7 +361,7 @@ function subtitle(p: Project): string {
   // Someone else's project on their Mac says whose it is.
   if (isGuestIn(p.id) && !at) {
     const host = joinedIn(p.id)?.host?.name;
-    return own || (host ? `Shared by ${host}` : kitchenLabel(p));
+    return own || (host ? `Shared by ${spelled(host)}` : kitchenLabel(p));
   }
   const rest = own || (!at && !p.kitchen.name ? "finding swarm" : "");
   return rest ? `${hostedOn(p, at)} · ${rest}` : hostedOn(p, at);
